@@ -41,13 +41,13 @@ describe("the decision view is a known view", () => {
 })
 
 describe("decision.json on the dossier page", () => {
-  test("it is a tab between L1 and L2 only when the file exists, and never one of the reviewed diagrams", () => {
+  test("it is a tab after L0 (before the sequences and L2) only when the file exists, and takes verdicts like the others; L1 is no tab", () => {
     const none = dossier({ "l0.json": "w145-l0.json", "l1.json": "w145-l1.json", "l2.json": "w145-l2.json" })
-    expect(tabViews(none)).toEqual(["L0", "L1", "L2"])
-    const dir = dossier({ "l0.json": "w145-l0.json", "l1.json": "w145-l1.json", "l2.json": "w145-l2.json", "decision.json": "decision-retry.json" })
-    expect(tabViews(dir)).toEqual(["L0", "L1", DECISION_VIEW, "L2"])
-    expect(reviewViews(none)).toEqual(["L0", "L1", "L2"]) // no decision.json: the review is what it was
-    expect(reviewViews(dir)).toEqual(["L0", "L1", DECISION_VIEW, "L2"]) // decision.json: it takes verdicts like the others
+    expect(tabViews(none)).toEqual(["L0", "L2"])
+    const dir = dossier({ "l0.json": "w145-l0.json", "l1.json": "w145-l1.json", "l2.json": "w145-l2.json", "decision.json": "decision-retry.json", "seq-preview/seq-auto-w145.json": "w145-seq.json" })
+    expect(tabViews(dir)).toEqual(["L0", DECISION_VIEW, "seqpreview:seq-auto-w145", "L2"])
+    expect(reviewViews(none)).toEqual(["L0", "L2"]) // no decision.json: no decision tab
+    expect(reviewViews(dir)).toEqual(["L0", DECISION_VIEW, "seqpreview:seq-auto-w145", "L2"]) // decision.json: it takes verdicts like the others
     expect(viewFile(dir, "decision")).toBe(join(dir, "decision.json"))
   })
   test("hasVisualReview is true for a dossier with only decision.json", () => {
@@ -115,8 +115,8 @@ describe("the diff of two decision graphs", () => {
 })
 
 describe("the decision flow takes the owner's verdicts when decision.json exists", () => {
-  const withDecision = () => dossier({ "l0.json": "w145-l0.json", "l1.json": "w145-l1.json", "l2.json": "w145-l2.json", "decision.json": "decision-retry.json" })
-  const without = () => dossier({ "l0.json": "w145-l0.json", "l1.json": "w145-l1.json", "l2.json": "w145-l2.json" })
+  const withDecision = () => dossier({ "l0.json": "w145-l0.json", "l1.json": "w145-l1.json", "l2.json": "w145-l2.json", "seq-preview/seq-auto-w145.json": "w145-seq.json", "decision.json": "decision-retry.json" })
+  const without = () => dossier({ "l0.json": "w145-l0.json", "l1.json": "w145-l1.json", "l2.json": "w145-l2.json", "seq-preview/seq-auto-w145.json": "w145-seq.json" })
   const decIds = (): string[] => load("decision-retry.json").nodes.map((n: any) => n.id)
   const status = (f: () => unknown): number => { try { f() } catch (e: any) { return e.status } return 0 }
 
@@ -148,12 +148,12 @@ describe("the decision flow takes the owner's verdicts when decision.json exists
     expect(st.summary.unchecked).toBe(0)
     expect(buildAnswer(st, "W-1").option).toBe("A")
   })
-  test("without decision.json the review is what it was: approving L0, L1 and L2 alone answers A, and no decision line appears", () => {
+  test("without decision.json the review is what it was: approving L0, the sequence and L2 alone answers A, and no decision line appears", () => {
     const st = approveAll(without(), "W-1")
     expect(st.lines.some((l) => l.anchor.diagram === "decision")).toBe(false)
     expect(buildAnswer(st, "W-1").option).toBe("A")
   })
-  test("approving the three files, then adding decision.json, leaves the answer B until the decision flow is looked at", () => {
+  test("approving every view, then adding decision.json, leaves the answer B until the decision flow is looked at", () => {
     const d = without()
     expect(buildAnswer(approveAll(d, "W-1"), "W-1").option).toBe("A")
     cpSync(join(FIX, "decision-retry.json"), join(d, "decision.json"))
@@ -161,7 +161,7 @@ describe("the decision flow takes the owner's verdicts when decision.json exists
   })
   test("the page names the Decisions tab and the follow-up anchor accepts decision", () => {
     expect(PAGE).toContain("decision: 'Decisions'")
-    expect(readFileSync(join(import.meta.dir, "..", "questions", "server.ts"), "utf8")).toContain('["L0", "L1", "L2", "decision"].includes(a.diagram)')
+    expect(readFileSync(join(import.meta.dir, "..", "questions", "server.ts"), "utf8")).toContain('["L0", "L2", "decision"].includes(a.diagram)')
   })
   test("it is never promoted: ARCH_VIEWS excludes decision and decision.json is no architecture stem", () => {
     expect(ARCH_VIEWS.has("decision")).toBe(false)

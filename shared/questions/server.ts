@@ -19,7 +19,7 @@ import { readText } from "./asyncio.ts"
 import { join } from "node:path"
 import { pendingSlack, readRunThreadAsync, runSlackEnabled, runsWatchIgnored, threadChanged, writeRunThread } from "./runslack.ts"
 import { startLagWatch } from "./lagwatch.ts"
-import { archStemOf, collapsedView, hasVisualReview, visualReview, vrDir } from "./vrlayout.ts"
+import { archStemOf, previewStemOf, collapsedView, hasVisualReview, visualReview, vrDir } from "./vrlayout.ts"
 import { hasPacket, packetCache, packetDir, packetSignature, readPacket } from "./packet.ts"
 import { makeVrCache, vrSignature } from "./vrcache.ts"
 import { PREVIEW_ALL_DIR, readParts, readPreviewComments, writePreviewComment } from "./vrparts.ts"
@@ -1115,8 +1115,8 @@ export async function handle(req: Request): Promise<Response> {
     let anchor: { diagram: string; element: string; graph_hash?: string } | undefined
     if (b.anchor !== undefined) {
       const a = b.anchor
-      const ok = a && typeof a === "object" && (["L0", "L1", "L2", "decision"].includes(a.diagram) || archStemOf(a.diagram) !== null) && typeof a.element === "string" && a.element.length > 0 && a.element.length <= 200 && (a.graph_hash === undefined || (typeof a.graph_hash === "string" && a.graph_hash.length <= 64))
-      if (!ok || kind !== "followup") return json({ error: "anchor must be {diagram: L0|L1|L2|decision|arch:<stem>, element, graph_hash?} on a follow-up" }, 400)
+      const ok = a && typeof a === "object" && (["L0", "L2", "decision"].includes(a.diagram) || archStemOf(a.diagram) !== null || previewStemOf(a.diagram) !== null) && typeof a.element === "string" && a.element.length > 0 && a.element.length <= 200 && (a.graph_hash === undefined || (typeof a.graph_hash === "string" && a.graph_hash.length <= 64))
+      if (!ok || kind !== "followup") return json({ error: "anchor must be {diagram: L0|L2|decision|seqpreview:<stem>|arch:<stem>, element, graph_hash?} on a follow-up" }, 400)
       anchor = { diagram: a.diagram, element: a.element, ...(a.graph_hash ? { graph_hash: a.graph_hash } : {}) }
     }
     // A visual-review answer is only accepted on the dossier's visual-review question, and its option and text are rebuilt

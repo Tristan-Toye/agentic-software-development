@@ -3,13 +3,13 @@
 // Pure file work, no server state: the routes in server.ts call these.
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { archStemOf, archStems, DECISION_VIEW, approvalHash, graphHash, reviewViews, viewFile, VR_VIEWS } from "./vrlayout.ts"
+import { archStemOf, archStems, DECISION_VIEW, approvalHash, graphHash, previewStemOf, reviewViews, viewFile, VR_VIEWS } from "./vrlayout.ts"
 
 export const VERDICTS = ["ok", "question", "change", "remove"] as const
 export type Verdict = (typeof VERDICTS)[number]
-/** A diagram of the review: L0, L1, L2, `decision` (decision.json, when it exists), or `arch:<stem>` for a new architecture diagram drafted in arch/<stem>.json. */
-export type Diagram = (typeof VR_VIEWS)[number] | typeof DECISION_VIEW | `arch:${string}`
-const isDiagramName = (d: unknown): d is Diagram => (VR_VIEWS as readonly unknown[]).includes(d) || d === DECISION_VIEW || archStemOf(d) !== null
+/** A diagram of the review: L0, L2, `decision` (decision.json, when it exists), `seqpreview:<stem>` (a sequence of seq-preview/) or `arch:<stem>` (a draft in arch/<stem>.json). L1 stays a name only so that verdicts of an older review still load; they read as gone. */
+export type Diagram = (typeof VR_VIEWS)[number] | typeof DECISION_VIEW | `arch:${string}` | `seqpreview:${string}`
+const isDiagramName = (d: unknown): d is Diagram => (VR_VIEWS as readonly unknown[]).includes(d) || d === DECISION_VIEW || archStemOf(d) !== null || previewStemOf(d) !== null
 export type Anchor = { diagram: Diagram; element: string; graph_hash: string }
 export type ReviewLine = { anchor: Anchor; verdict: Verdict; comment: string; ts: string; blocking?: boolean }
 /**
@@ -30,7 +30,7 @@ export const isAssetAnchor = (a: unknown): a is string => typeof a === "string" 
 export type LineState = "current" | "outdated" | "gone"
 export type StateLine = ReviewLine & { state: LineState }
 export type Summary = { total: number; checked: number; ok: number; question: number; change: number; remove: number; outdated: number; gone: number; unchecked: number; text: string }
-export type ReviewState = { exists: boolean; notes: Note[]; viewed: string[]; broken: Diagram[]; hashes: Partial<Record<Diagram, string>>; lines: StateLine[]; summary: Summary; unchecked: { diagram: Diagram; element: string }[] }
+export type ReviewState = { exists: boolean; notes: Note[]; viewed: string[]; broken: Diagram[]; sequenceMissing: boolean; hashes: Partial<Record<Diagram, string>>; lines: StateLine[]; summary: Summary; unchecked: { diagram: Diagram; element: string }[] }
 
 export const MAX_COMMENT = 1000
 export const MAX_ID = 200
@@ -74,6 +74,12 @@ export function readGraphsFull(dir: string): { graphs: Graphs; broken: Diagram[]
   return { graphs, broken }
 }
 export const readGraphs = (dir: string): Graphs => readGraphsFull(dir).graphs
+/** Whether the diagram is a sequence: a seq-preview/ file or an arch draft of view seq. `dir` is needed only for the arch case. */
+export function isSequenceDiagram(d: Diagram, dir?: string): boolean {
+  if (previewStemOf(d) !== null) return true
+  if (!dir || archStemOf(d) === null) return false
+  try { return JSON.parse(readFileSync(viewFile(dir, d)!, "utf8"))?.view === "seq" } catch { return false }
+}
 
 /** The lines of review.json that have the right shape; anything else in the file is ignored (and rewritten away on the next save). */
 export function readReview(dir: string, dossier: string): Review | null {
@@ -120,8 +126,10 @@ export function reviewState(dir: string, dossier: string): ReviewState {
   const s = { total, checked: cur.size, ok: n("ok"), question: n("question"), change: n("change"), remove: n("remove"), outdated: lines.filter((l) => l.state === "outdated").length, gone: lines.filter((l) => l.state === "gone").length, unchecked: unchecked.length }
   const bits = [s.question && s.question + " question" + (s.question > 1 ? "s" : ""), s.change && s.change + " change" + (s.change > 1 ? "s" : ""), s.remove && s.remove + " to remove", s.outdated && s.outdated + " outdated"].filter(Boolean)
   if (broken.length) bits.push("unreadable: " + broken.join(", "))
+  const sequenceMissing = !(Object.keys(graphs) as Diagram[]).some((v) => isSequenceDiagram(v, dir))
+  if (sequenceMissing) bits.push("no sequence diagram")
   const text = s.checked + " of " + s.total + " elements checked" + (bits.length ? ", " + bits.join(", ") : "")
-  return { exists: review !== null, notes: review?.notes ?? [], viewed: review?.viewed ?? [], broken, hashes: Object.fromEntries(Object.keys(graphs).map((v) => [v, graphs[v]!.hash])), lines, summary: { ...s, text }, unchecked }
+  return { exists: review !== null, notes: review?.notes ?? [], viewed: review?.viewed ?? [], broken, sequenceMissing, hashes: Object.fromEntries(Object.keys(graphs).map((v) => [v, graphs[v]!.hash])), lines, summary: { ...s, text }, unchecked }
 }
 
 /** `graph_hash` is the hash of the graph the owner saw (from the review state's `hashes`); when given it must match the file on disk. */
@@ -132,7 +140,7 @@ export type VerdictInput = { diagram: unknown; element: unknown; verdict: unknow
  * the route sends it to the agent as a follow-up that carries the same anchor.
  */
 export function setVerdict(dir: string, dossier: string, b: VerdictInput): { state: ReviewState; followup: { anchor: Anchor; text: string } | null } {
-  if (!isDiagramName(b.diagram)) throw new ReviewError(400, "diagram must be L0, L1, L2, decision or arch:<stem>")
+  if (!isDiagramName(b.diagram)) throw new ReviewError(400, "diagram must be L0, L2, decision, seqpreview:<stem> or arch:<stem>")
   const diagram = b.diagram as Diagram
   if (typeof b.element !== "string" || !b.element || b.element.length > MAX_ID) throw new ReviewError(400, "element must be an id of at most " + MAX_ID + " characters")
   const unset = b.verdict === "unset"
@@ -219,7 +227,8 @@ export function submitFeedback(dir: string, dossier: string, b: FeedbackInput): 
 }
 
 /**
- * The one-click approval: every element of every diagram (L0, L1, L2, the decision flow when it exists and each architecture tab) gets an OK, in one write.
+ * The one-click approval: every element of every diagram (L0, the decision flow when it exists, each sequence, L2 and each architecture tab) gets an OK, in one write.
+ * Refused while no sequence diagram exists: the sequence part is mandatory.
  * An OK already made on the current graph keeps its comment; an outdated verdict is replaced (the owner approves the picture
  * as it is now); a line whose element is gone is kept. Refused while an element carries a current Question, Change or
  * Remove (that review says changes requested: clear those first), while a diagram file is unreadable, or when `shown`
@@ -230,6 +239,7 @@ export function approveAll(dir: string, dossier: string, shown?: unknown): Revie
   if (broken.length) throw new ReviewError(409, "unreadable diagram file: " + broken.join(", ") + "; it cannot be approved")
   const views = Object.keys(graphs) as Diagram[]
   if (!views.length) throw new ReviewError(404, "no diagrams for " + dossier)
+  if (!views.some((v) => isSequenceDiagram(v, dir))) throw new ReviewError(409, "no sequence diagram: the sequence part is mandatory (seq-preview/ or an arch draft of view seq); it cannot be approved")
   if (shown !== undefined && shown !== null) {
     if (typeof shown !== "object" || Array.isArray(shown)) throw new ReviewError(400, "hashes must be {diagram: hash}")
     for (const [v, h] of Object.entries(shown as Record<string, unknown>)) if (graphs[v] && h !== graphs[v]!.hash) throw new ReviewError(409, "the diagram changed since you opened it; reload")
@@ -274,7 +284,7 @@ const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + "…"
 export function buildAnswer(state: ReviewState, dossier: string): { option: "A" | "B"; text: string } {
   const s = state.summary
   const head = (dossier ? dossier + " " : "") + "visual review: "
-  if (s.total > 0 && s.ok === s.total && !state.broken.length && !blockingNotes(state.notes).length) return { option: "A", text: head + "approved, all " + s.total + " elements OK." }
+  if (s.total > 0 && s.ok === s.total && !state.broken.length && !state.sequenceMissing && !blockingNotes(state.notes).length) return { option: "A", text: head + "approved, all " + s.total + " elements OK." }
   const label: Record<Verdict, string> = { ok: "ok", question: "question", change: "change", remove: "remove from scope" }
   const flagged = state.lines.filter((l) => l.state === "current" && l.verdict !== "ok")
   const out = [head + "changes requested. " + s.text + ". Full verdicts: .discovery/visual-review/" + dossier + "/review.json"]
@@ -282,6 +292,7 @@ export function buildAnswer(state: ReviewState, dossier: string): { option: "A" 
   for (const n of state.notes) if (n.verdict !== "ok" && (n.blocking || n.verdict !== "comment")) out.push("- " + (n.blocking ? "BLOCKING " : "") + n.verdict + " on " + n.anchor + (n.comment ? ": " + clip(n.comment.replace(/\s+/g, " "), 240) : ""))
   const old = state.lines.filter((l) => l.state === "outdated")
   if (old.length) out.push("- outdated (made on an older graph): " + old.map((l) => l.anchor.diagram + " " + l.anchor.element).join(", "))
+  if (state.sequenceMissing) out.push("- no sequence diagram: the sequence part is mandatory and must be drawn before the review can be approved")
   if (state.broken.length) out.push("- unreadable diagram file (not reviewed): " + state.broken.join(", "))
   if (state.unchecked.length) out.push("- not yet looked at: " + state.unchecked.map((u) => u.diagram + " " + u.element).join(", "))
   let text = out.join("\n")

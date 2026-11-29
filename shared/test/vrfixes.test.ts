@@ -70,10 +70,10 @@ describe("graphs", () => {
   test("dangling edges are dropped by id sets, also when the ids hold spaces", async () => {
     const d = mkdtempSync(join(tmp, "dang-"))
     const e = (id: string, target: string) => ({ id, source: "a", target, kind: "calls", status: "context", evidence: [] })
-    writeFileSync(join(d, "l1.json"), JSON.stringify(graph("L1", { edges: [e("x", "b"), e("x y", "ghost"), e("x y z", "b")] })))
+    writeFileSync(join(d, "l2.json"), JSON.stringify(graph("L2", { edges: [e("x", "b"), e("x y", "ghost"), e("x y z", "b")] })))
     const r = await visualReview(d, "W-1")
-    expect(r.views.L1?.issues.map((i) => i.code)).toEqual(["dangling_edge"])
-    expect(r.views.L1?.graph.edges.map((x: any) => x.id)).toEqual(["x", "x y z"])
+    expect(r.views.L2?.issues.map((i) => i.code)).toEqual(["dangling_edge"])
+    expect(r.views.L2?.graph.edges.map((x: any) => x.id)).toEqual(["x", "x y z"])
   })
 })
 
