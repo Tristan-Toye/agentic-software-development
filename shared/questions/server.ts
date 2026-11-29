@@ -9,7 +9,7 @@ import { sweepOf } from "./patternsweep.ts"
 import { buildLog, getRuns, ownerRulingsFile, PHASE_NAMES, questionRepo, readDossier, readDossierAsync, shRun, undecidedDeferred, type Run } from "./runs.ts"
 import { getStubs, openWorkHtml, recordFile, refreshAfterControl } from "./stubs.ts"
 import { canIntegrate, checkRule, dossierPage, integrationPhase, integrationStopped, markIntegrating, readBlocks, readConversation, readIntegrate, readRunner, readRunnerAsync, readUpdates, readUpdatesAsync, readUpdatesSig, renderMarkdown, readViewCache, runnerActive, runsDir, writeViewCache } from "./runstore.ts"
-import { emitChange, subscribe } from "./events.ts"
+import { changeGen, emitChange, subscribe } from "./events.ts"
 import { groupByPhase, logEntries, mergeTimeline, nowPanel, parseRecord, splitSections } from "./timeline.ts"
 import { runRunner, runTarget, runnerScript } from "./controls.ts"
 import { failPending, markPending, PENDING_TTL_MS, stubResumePending } from "./pending.ts"
@@ -437,6 +437,39 @@ async function vrQuestion(dossier: string, repo: string, runs: Run[]): Promise<Q
   return (await readOpenAsync(DIR)).find((q) => q.state === "open" && q.dossier === dossier && isReviewQuestion(q) && questionRepo(q, runs) === repo)
 }
 
+/**
+ * The /api/runs body. Every open tab asks for it on every change event, and one build reads every run's live store
+ * (seconds on a loaded machine), so concurrent requests share one build: a request joins the build in flight, or one
+ * finished under 2 s ago, unless a change was announced since it started (changeGen), which starts a new one.
+ */
+let runsMemo: { gen: number; at: number; done: boolean; p: Promise<Record<string, unknown>> } | null = null
+function runsView(): Promise<Record<string, unknown>> {
+  const g = changeGen()
+  const m = runsMemo
+  if (m && m.gen === g && (!m.done || Date.now() - m.at < 2_000)) return m.p
+  const next = { gen: g, at: Date.now(), done: false, p: buildRunsView() }
+  runsMemo = next
+  next.p.then(() => { next.done = true; next.at = Date.now() }, () => { if (runsMemo === next) runsMemo = null })
+  return next.p
+}
+async function buildRunsView(): Promise<Record<string, unknown>> {
+  // Live runs carry their agent counts (this stage); the accounts carry their windows and which runs use them.
+  const v = await getRunsA()
+  const open = await readOpenAsync(DIR)
+  const openQs = new Set(open.map((q) => q.id))
+  // A refusal counts as a blocker only while the run has an open question a ruling can answer.
+  const asking = new Set(open.map((q) => `${questionRepo(q, v.runs)}.${q.dossier}`))
+  const active = new Map(await Promise.all(v.runs.filter((r) => runnerActive(r.runner)).map(async (r) => [`${r.repo}.${r.id}`, await readUpdatesAsync(`${r.repo}.${r.id}`, runsDir(), 3000)] as const)))
+  const runs0 = v.runs.map((r) => (runnerActive(r.runner) ? { ...r, agents: agentCounts(active.get(`${r.repo}.${r.id}`) ?? []), blocked: asking.has(`${r.repo}.${r.id}`) ? readBlocks(`${r.repo}.${r.id}`).length : 0 } : r))
+  const listed = new Set(await readdir(runsDir()).catch(() => [] as string[]))
+  const merged = await Promise.all(runs0.map(async (r) => { const m = await mergeState(`${r.repo}.${r.id}`, listed); return m ? { ...r, merge: m } : r }))
+  const runs = merged
+    .map((r) => ({ ...r, deferredUndecided: undecidedDeferred(r.deferred.items, r.runner?.command === "fix-deferred" && runnerActive(r.runner), openQs) }))
+  const plans = await planRuns(runs)
+  const accounts = await readAccountsAsync([...runs.filter((r) => runnerActive(r.runner)).map((r) => ({ key: r.runKey || `${r.repo}.${r.id}`, account: r.runner?.account })), ...plans.map((p) => ({ key: p.key, account: p.account }))])
+  return { ...v, runs, plans, accounts, disk: diskReading(), dirtyMain: dirtyMainReading(), slots: slotsReading(), usageBusy: usageInflight, slack: slackOn(), pageId: PAGE_ID }
+}
+
 /** Server-Sent Events: a `changed` event with the kinds that changed; a comment heartbeat keeps the stream open. */
 function events(req: Request): Response {
   let un = () => {}
@@ -494,23 +527,7 @@ export async function handle(req: Request): Promise<Response> {
     } catch (e) { return json({ error: (e as Error).message }, 404) }
   }
   if (req.method === "GET" && path === "/api/events") return events(req)
-  if (req.method === "GET" && path === "/api/runs") {
-    // Live runs carry their agent counts (this stage); the accounts carry their windows and which runs use them.
-    const v = await getRunsA()
-    const open = await readOpenAsync(DIR)
-    const openQs = new Set(open.map((q) => q.id))
-    // A refusal counts as a blocker only while the run has an open question a ruling can answer.
-    const asking = new Set(open.map((q) => `${questionRepo(q, v.runs)}.${q.dossier}`))
-    const active = new Map(await Promise.all(v.runs.filter((r) => runnerActive(r.runner)).map(async (r) => [`${r.repo}.${r.id}`, await readUpdatesAsync(`${r.repo}.${r.id}`, runsDir(), 3000)] as const)))
-    const runs0 = v.runs.map((r) => (runnerActive(r.runner) ? { ...r, agents: agentCounts(active.get(`${r.repo}.${r.id}`) ?? []), blocked: asking.has(`${r.repo}.${r.id}`) ? readBlocks(`${r.repo}.${r.id}`).length : 0 } : r))
-    const listed = new Set(await readdir(runsDir()).catch(() => [] as string[]))
-    const merged = await Promise.all(runs0.map(async (r) => { const m = await mergeState(`${r.repo}.${r.id}`, listed); return m ? { ...r, merge: m } : r }))
-    const runs = merged
-      .map((r) => ({ ...r, deferredUndecided: undecidedDeferred(r.deferred.items, r.runner?.command === "fix-deferred" && runnerActive(r.runner), openQs) }))
-    const plans = await planRuns(runs)
-    const accounts = await readAccountsAsync([...runs.filter((r) => runnerActive(r.runner)).map((r) => ({ key: r.runKey || `${r.repo}.${r.id}`, account: r.runner?.account })), ...plans.map((p) => ({ key: p.key, account: p.account }))])
-    return json({ ...v, runs, plans, accounts, disk: diskReading(), dirtyMain: dirtyMainReading(), slots: slotsReading(), usageBusy: usageInflight, slack: slackOn(), pageId: PAGE_ID })
-  }
+  if (req.method === "GET" && path === "/api/runs") return json(await runsView())
   // The review packet (packet.ts): the JSON files of scripts/review_packet.py under .discovery/review-packet/<ID>/, read-only. The id is a
   // plain name of a real run (the same check as the visual-review routes), so no path comes from anything else; an absent file is absent.
   if (req.method === "GET" && path === "/api/review-packet") {

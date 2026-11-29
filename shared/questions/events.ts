@@ -4,6 +4,12 @@ type Sub = (what: Change[]) => void
 const subs = new Set<Sub>()
 let pending = new Set<Change>()
 let timer: ReturnType<typeof setTimeout> | undefined
+let gen = 0
+
+/** Bumped on every announced change: a response built under an older value may miss that change. */
+export function changeGen(): number {
+  return gen
+}
 
 export function subscribe(fn: Sub): () => void {
   subs.add(fn)
@@ -11,6 +17,7 @@ export function subscribe(fn: Sub): () => void {
 }
 /** Announce a change; bursts within 100 ms are sent as one event. */
 export function emitChange(what: Change): void {
+  gen++
   pending.add(what)
   if (timer) return
   timer = setTimeout(() => {

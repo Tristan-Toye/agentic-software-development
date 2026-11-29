@@ -2029,6 +2029,12 @@ function connect() {
   sse.addEventListener('changed', (ev) => { let w = []; try { w = JSON.parse(ev.data).what || []; } catch (e) {} load(w.length ? w : null); });
   sse.onerror = () => { S.live = false; render(); };
 }
+// A browser opens at most 6 connections to the dashboard, and each tab's event stream holds one for good: a hidden tab
+// closes its stream, so tabs left open in the background do not queue this tab's requests; it reloads when shown again.
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { if (sse) { sse.close(); sse = null; S.live = false; } }
+  else if (!sse) { connect(); load(null); }
+});
 function navigate(href, replace) {
   const u = new URL(href, location.href);
   if (replace) history.replaceState(null, '', u.pathname + u.search + u.hash); else history.pushState(null, '', u.pathname + u.search + u.hash);
@@ -2046,7 +2052,10 @@ async function post(id, body) {
   S.qerr[id] = '';
   try {
     const r = await fetch('/api/questions/' + enc(id) + '/messages', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
-    if (!r.ok) S.qerr[id] = (await r.json().catch(() => ({}))).error || ('HTTP ' + r.status);
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) S.qerr[id] = j.error || ('HTTP ' + r.status);
+    // The reply carries the updated question: show it now, before the reload (which can wait behind slower requests).
+    else if (j && j.id === id && Array.isArray(S.q)) { const i = S.q.findIndex(q => q.id === id); if (i >= 0) S.q[i] = j; else S.q.push(j); render(); }
   } catch (e) { S.qerr[id] = 'request failed'; }
   await load(['questions']);
 }
@@ -2197,7 +2206,7 @@ function paneGo(key) {
 }
 window.addEventListener('popstate', onRoute);
 window.addEventListener('hashchange', () => { if (R.kind === 'questions') { scrollTarget = hashQ(); render(); } else onRoute(); });
-setInterval(() => { if (!S.live) load(null); }, 60000);   // fallback while the event stream is down
+setInterval(() => { if (!S.live && !document.hidden) load(null); }, 60000);   // fallback while the event stream is down
 setInterval(() => { if (!document.hidden) render(); }, 30000);
-onRoute(); connect();
+onRoute(); if (!document.hidden) connect();
 </script></body></html>`
