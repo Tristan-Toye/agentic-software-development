@@ -1216,7 +1216,10 @@ def check_settled_sites(where: str, fm: dict, repo_root: Path, status: str, rep:
 # plugin updates - is never flagged retroactively.
 VISUAL_REVIEW_RE = re.compile(r"^\s*[-*]?\s*VISUAL-REVIEW:\s*(.+?)\s*$", re.M)
 VISUAL_REVIEW_APPROVED_RE = re.compile(
-    r"^approved\b.*?\bL0\s+(\d+)\b.*?\bL1\s+(\d+)\b.*?\bL2\s+(\d+)\b", re.I)
+    r"^approved\b.*?\bL0\s+(\d+)\b(?:.*?\bL1\s+(\d+)\b)?.*?\bL2\s+(\d+)\b", re.I)
+# `seq <n>`: the number of sequence diagrams the owner approved (seq-preview/ auto-drafts plus arch drafts of view seq).
+# Required on a line without `L1` (the Flow view is no review tab since PR #657); `arch seq-<stem> <n>` is an arch entry, not this.
+VISUAL_REVIEW_SEQ_RE = re.compile(r"(?<!arch )\bseq\s+(\d+)\b", re.I)
 VISUAL_REVIEW_ARCH_RE = re.compile(r"\barch\s+([A-Za-z0-9][A-Za-z0-9_-]*)\s+(\d+)\b", re.I)
 VISUAL_REVIEW_CHANGES_RE = re.compile(r"^changes requested\b.*\S", re.I)
 # `skipped — <reason>`: the step does not apply (an unsupported repository) or the owner said go on without
@@ -1268,10 +1271,13 @@ def visual_review_problems(fm: dict, log: str, root: Path, worktree: Path | None
     """What is wrong with a dossier's visual review, [] when it is fine or does not apply.
 
     Needs, for a dossier the gate applies to (``visual_review_applies``): a ``VISUAL-REVIEW:`` line
-    in the build log, the last one being ``approved — L0 <n>, L1 <n>, L2 <n>[, arch <stem> <n> ...]`` (a ``changes
+    in the build log, the last one being ``approved — L0 <n>, L2 <n>, seq <n>[, decision <n>][, arch <stem> <n> ...]`` (a line from
+    before the Flow view left the review carries ``L1 <n>`` instead of ``seq <n>`` and is still accepted) (a ``changes
     requested — <ids>`` line sends Phase 3 back to the contract; it is history, not a pass), and
     ``.discovery/visual-review/<ID>/l0.json``, ``l1.json`` and ``l2.json``, each valid under
-    ``vr_graph.py validate`` with the view its name says, whose node counts equal the line's. Every ``Diagrams new:`` stem of the dossier needs its draft
+    ``vr_graph.py validate`` with the view its name says, whose node counts equal the line's (l1.json is the hidden
+    input of the sequence drafts: its count is checked only on a line that names ``L1``). ``seq <n>`` must equal the
+    number of sequence diagrams (``vr_graph.sequence_count``) and be at least 1. Every ``Diagrams new:`` stem of the dossier needs its draft
     ``arch/<stem>.json`` (valid, node count equal to its ``arch <stem> <n>`` entry), and every draft present
     needs an entry; a dossier with no stems and no drafts keeps the older line without arch entries. (The PR
     gate's ``Diagram <stem> not added:`` escape concerns docs/architecture at PR time and does not excuse a
@@ -1289,7 +1295,7 @@ def visual_review_problems(fm: dict, log: str, root: Path, worktree: Path | None
     lines = VISUAL_REVIEW_RE.findall(log)
     if not lines:
         return ["no VISUAL-REVIEW: line in ## Build log. Phase 3 runs the diagram step on every build: "
-                "`VISUAL-REVIEW: approved — L0 <n>, L1 <n>, L2 <n>, arch <stem> <n> (<dashboard link>)` "
+                "`VISUAL-REVIEW: approved — L0 <n>, L2 <n>, seq <n>, arch <stem> <n> (<dashboard link>)` "
                 "(the arch entries: one per `Diagrams new:` stem, none when the dossier lists none)"]
     last = lines[-1]
     if VISUAL_REVIEW_SKIPPED_RE.match(last):
@@ -1303,7 +1309,7 @@ def visual_review_problems(fm: dict, log: str, root: Path, worktree: Path | None
             return ["the last VISUAL-REVIEW: line is 'changes requested': revise the contract in Phase 3, "
                     "run the diagram step again and record 'approved'"]
         return [f"the last VISUAL-REVIEW: line is not well formed: {last[:80]!r}. Use "
-                "`approved — L0 <n>, L1 <n>, L2 <n>[, arch <stem> <n>]`, `changes requested — <element ids>` or `skipped — <reason>`"]
+                "`approved — L0 <n>, L2 <n>, seq <n>[, arch <stem> <n>]`, `changes requested — <element ids>` or `skipped — <reason>`"]
     dossier_id = str(fm.get("id") or "").strip()
     base = None
     for cand in (worktree, root):
@@ -1333,8 +1339,20 @@ def visual_review_problems(fm: dict, log: str, root: Path, worktree: Path | None
         if isinstance(graph, dict) and graph.get("view") != view:
             problems.append(f"{name}: view is {graph.get('view')!r}, expected {view!r}")
         used = vr_graph.budget(graph).get("used") if isinstance(graph, dict) else None
+        if claimed is None:
+            continue  # l1.json on a line without L1: validated above, its count is not on the line
         if used is not None and used != int(claimed):
             problems.append(f"{name}: the VISUAL-REVIEW: line says {view} {claimed}, the file holds {used}")
+    seq = VISUAL_REVIEW_SEQ_RE.search(last)
+    vdir = base / ".discovery" / "visual-review" / dossier_id
+    if seq is None and approved.group(2) is None:
+        problems.append("the approved line names neither `seq <n>` nor `L1 <n>`: record `seq <n>`, the number of sequence diagrams the owner approved")
+    elif seq is not None:
+        have = vr_graph.sequence_count(str(vdir))
+        if have < 1:
+            problems.append("the approved line says seq " + seq.group(1) + " but the review has no sequence diagram: the sequence part is mandatory")
+        elif have != int(seq.group(1)):
+            problems.append(f"the VISUAL-REVIEW: line says seq {seq.group(1)}, the review holds {have} sequence diagram(s)")
     problems.extend(_visual_review_arch_problems(last, base, root, dossier_id, vr_graph))
     problems.extend(_visual_review_decision_problems(last, base, root, dossier_id, vr_graph))
     problems.extend(_visual_review_parts_problems(base, root, dossier_id, vr_graph))
@@ -4118,7 +4136,8 @@ def selftest_visual_review() -> bool:
 
     good = {"l0.json": graph("L0", "feature", 3), "l1.json": graph("L1", "step", 4),
             "l2.json": graph("L2", "module", 5)}
-    approved = "- VISUAL-REVIEW: approved — L0 3, L1 4, L2 5 (dashboard link)\n"
+    approved = "- VISUAL-REVIEW: approved — L0 3, L1 4, L2 5 (dashboard link)\n"  # the legacy line (before PR #657), still accepted
+    with_seq = {**good, "seq-preview/seq-auto-a.json": graph("seq", "participant", 2)}
     new_fm = "---\nid: W-9\nstatus: building\ncreated: 2026-11-12\nvisual_review: required\n---\n\n"
     unmarked_fm = "---\nid: W-9\nstatus: building\ncreated: 2026-11-12\n---\n\n"
     old_fm = "---\nid: W-9\nstatus: building\ncreated: 2026-08-10\n---\n\n"
@@ -4134,6 +4153,7 @@ def selftest_visual_review() -> bool:
                 for name, g in copy.deepcopy(files).items():
                     if mutate:
                         mutate(name, g)
+                    (out / name).parent.mkdir(parents=True, exist_ok=True)
                     (out / name).write_text(json.dumps(g), encoding="utf-8")
             fmd, _, _ = split_front_matter(fm + "## Build log\n")
             return visual_review_problems(fmd, log, root)
@@ -4155,6 +4175,20 @@ def selftest_visual_review() -> bool:
         ("new dossier the step never marked: not flagged", run(unmarked_fm, "no line\n", None), False),
         ("new dossier, no line: flagged", run(new_fm, "no line\n", good), True),
         ("new dossier, line and files: clean", run(new_fm, approved, good), False),
+        ("seq line (no L1) with one sequence diagram: clean",
+         run(new_fm, "- VISUAL-REVIEW: approved — L0 3, L2 5, seq 1 (dashboard link)\n", with_seq), False),
+        ("seq line counts preview and arch seq drafts: clean",
+         run(new_fm, "- VISUAL-REVIEW: approved — L0 3, L2 5, seq 2, arch seq-login 2\n",
+             {**with_seq, "arch/seq-login.json": graph("seq", "participant", 2)}), False),
+        ("seq count differs from the review: flagged",
+         run(new_fm, "- VISUAL-REVIEW: approved — L0 3, L2 5, seq 2\n", with_seq), True),
+        ("seq line but no sequence diagram: flagged",
+         run(new_fm, "- VISUAL-REVIEW: approved — L0 3, L2 5, seq 1\n", good), True),
+        ("line with neither seq nor L1: flagged",
+         run(new_fm, "- VISUAL-REVIEW: approved — L0 3, L2 5\n", with_seq), True),
+        ("seq line still needs l1.json (hidden input): flagged",
+         run(new_fm, "- VISUAL-REVIEW: approved — L0 3, L2 5, seq 1\n",
+             {k: v for k, v in with_seq.items() if k != "l1.json"}), True),
         ("opt-in field on an old dossier: flagged", run(optin_fm, "no line\n", None), True),
         ("changes requested last: flagged", run(new_fm, "- VISUAL-REVIEW: changes requested — n1 n2\n", good), True),
         ("changes requested, then approved: clean",

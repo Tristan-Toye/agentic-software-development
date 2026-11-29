@@ -301,12 +301,16 @@ compared against this one.
 6. Record the outcome as a `## Build log` line, exactly one of:
 
    ```
-   VISUAL-REVIEW: approved — L0 <n>, L1 <n>, L2 <n>, decision <n>, arch <stem> <n>, arch <stem> <n> (<dashboard link>)
+   VISUAL-REVIEW: approved — L0 <n>, L2 <n>, seq <n>, decision <n>, arch <stem> <n>, arch <stem> <n> (<dashboard link>)
    VISUAL-REVIEW: changes requested — <element ids of the review.json lines with verdict change or remove>
    VISUAL-REVIEW: skipped — <reason>   (step 1 only: unsupported repository, that is a language with no extractor, or the owner said go on)
    ```
 
-   The counts are the node counts of the three files, then `decision <n>` when `decision.json` exists
+   `L0 <n>` and `L2 <n>` are the node counts of `l0.json` and `l2.json`. `seq <n>` is the number of sequence
+   diagrams the owner approved: the auto-drafts in `seq-preview/` plus the `arch/` drafts of view `seq`, at least 1.
+   There is no `L1` entry: `l1.json` is no review tab, only the input the sequence drafts are derived from, and it is
+   still validated. (A line written before this rule names `L1 <n>` instead of `seq <n>` and is still accepted.)
+   Then `decision <n>` when `decision.json` exists
    (required whenever the branch rule says yes; when its words are no condition of the changed behaviour and the
    author drew none, record `decision none — <reason>` instead), then one
    `arch <stem> <n>` entry per architecture draft in `arch/` (its node count;

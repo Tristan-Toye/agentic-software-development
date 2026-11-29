@@ -738,6 +738,14 @@ def has_sequence(vr_dir: str, drafts: dict | None = None) -> bool:
     return any(isinstance(g, dict) and g.get("view") == "seq" for g in drafts.values())
 
 
+def sequence_count(vr_dir: str, drafts: dict | None = None) -> int:
+    """How many sequence diagrams the review shows: the auto-drafts in seq-preview/ plus the arch drafts of view `seq`."""
+    folder = os.path.join(vr_dir, "seq-preview")
+    n = sum(1 for f in os.listdir(folder) if f.endswith(".json") and os.path.isfile(os.path.join(folder, f))) if os.path.isdir(folder) else 0
+    drafts = arch_drafts(vr_dir) if drafts is None else drafts
+    return n + sum(1 for g in drafts.values() if isinstance(g, dict) and g.get("view") == "seq")
+
+
 def load_parts(vr_dir: str):
     """(parts dict or None, issues): parts.json of the directory; None and no issue when the file does not exist."""
     path = os.path.join(vr_dir, PARTS_FILE)
