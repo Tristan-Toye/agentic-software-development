@@ -1,11 +1,11 @@
-// VR Sequence previews: the auto-drafted seq graphs in <dossier>/seq-preview/ are tabs next to Decisions, never part of the review.
+// VR Sequence previews: the auto-drafted seq graphs in <dossier>/seq-preview/ are tabs right after Decisions, and a mandatory part of the review (verdicts, approval).
 // Run: bun test shared/test/vrpreview.test.ts
 import { afterAll, describe, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { collapsedView, closeLayout, previewStemOf, previewStems, reviewViews, tabViews, viewFile, visualReview } from "../questions/vrlayout.ts"
-import { reviewState } from "../questions/vrreview.ts"
+import { collapsedView, closeLayout, l1DefaultShapes, previewStemOf, previewStems, reviewViews, tabViews, viewFile, visualReview } from "../questions/vrlayout.ts"
+import { approveAll, reviewState, setVerdict } from "../questions/vrreview.ts"
 import { PAGE } from "../questions/page.ts"
 
 afterAll(() => closeLayout())
@@ -46,13 +46,29 @@ describe("sequence previews", () => {
     writeFileSync(join(dir, "seq-preview", "notes.txt"), "x")
     expect(previewStems(dir)).toEqual(["seq-auto-f"])
   })
-  test("it is never a review view: no verdict line, no approval hash", () => {
+  test("it is a review view: a tab, an approval hash, verdicts, and part of the one-click approval", () => {
     const dir = setup()
-    expect(tabViews(dir)).not.toContain("seqpreview:seq-auto-f")
-    expect(reviewViews(dir).some((v) => v.startsWith("seqpreview:"))).toBe(false)
+    expect(tabViews(dir)).toContain("seqpreview:seq-auto-f")
+    expect(reviewViews(dir)).toEqual(["L0", "seqpreview:seq-auto-f", "L2"])
     const st = reviewState(dir, "W-1")
-    expect(Object.keys(st.hashes ?? {}).some((k) => k.includes("seqpreview"))).toBe(false)
-    expect(JSON.stringify(st.lines)).not.toContain("seq-auto")
+    expect(st.hashes["seqpreview:seq-auto-f"]).toMatch(/^[0-9a-f]{64}$/)
+    expect(st.sequenceMissing).toBe(false)
+    expect(st.unchecked.map((u) => u.diagram)).toEqual(["seqpreview:seq-auto-f", "seqpreview:seq-auto-f", "seqpreview:seq-auto-f"])
+    const r = setVerdict(dir, "W-1", { diagram: "seqpreview:seq-auto-f", element: "m1", verdict: "change", comment: "wrong order" })
+    expect(r.state.lines[0].anchor.diagram).toBe("seqpreview:seq-auto-f")
+    expect(() => approveAll(dir, "W-1")).toThrow(/marked change/)
+    setVerdict(dir, "W-1", { diagram: "seqpreview:seq-auto-f", element: "m1", verdict: "ok" })
+    expect(approveAll(dir, "W-1").lines.filter((l) => l.anchor.diagram === "seqpreview:seq-auto-f")).toHaveLength(3)
+  })
+  test("L1 is no review view: its file is hidden input, a verdict on it is refused, an old verdict on it reads as gone", () => {
+    const dir = setup()
+    expect(tabViews(dir)).not.toContain("L1")
+    expect(reviewViews(dir)).not.toContain("L1")
+    expect(() => setVerdict(dir, "W-1", { diagram: "L1", element: "s1", verdict: "ok" })).toThrow(/no L1 diagram/)
+    writeFileSync(join(dir, "review.json"), JSON.stringify({ schema_version: "1.0.0", dossier: "W-1", updated: "t", lines: [{ anchor: { diagram: "L1", element: "s1", graph_hash: "x" }, verdict: "ok", comment: "", ts: "t" }] }))
+    const st = reviewState(dir, "W-1")
+    expect(st.lines.map((l) => l.state)).toEqual(["gone"])
+    expect(st.summary.checked).toBe(0)
   })
   test("visualReview lays it out as a view marked preview with the auto-draft note; its issues are not the review's", async () => {
     const dir = setup()
@@ -63,27 +79,25 @@ describe("sequence previews", () => {
     expect(v.title).toBe("Read a page of events")
     expect(v.graph.view).toBe("seq")
     expect(v.layout).not.toBeNull()
-    expect(Object.keys(r.views).indexOf("seqpreview:seq-auto-f")).toBeGreaterThan(Object.keys(r.views).indexOf("L1"))
-    // negative: a broken preview is a tab with its issue, and does not put an issue on the change
+    expect(r.views.L1).toBeNull()
+    // negative: a broken preview is a tab with its issue, and the issue counts against the change like any other diagram
     writeFileSync(join(dir, "seq-preview", "seq-auto-g.json"), JSON.stringify({ ...seq(), view: "L1" }))
     const r2 = await visualReview(dir, "W-1")
     const bad = r2.views["seqpreview:seq-auto-g"]!
     expect(bad.layout).toBeNull()
     expect(bad.issues.length).toBeGreaterThan(0)
-    expect(r2.issues.some((i) => i.where.startsWith("seqpreview:"))).toBe(false)
+    expect(r2.issues.some((i) => i.where.startsWith("seqpreview:seq-auto-g"))).toBe(true)
   })
-  test("the rev changes with a preview and the real views are unchanged", async () => {
+  test("the rev changes with a preview", async () => {
     const dir = setup()
     const a = await visualReview(dir, "W-1")
     writeFileSync(join(dir, "seq-preview", "seq-auto-f.json"), JSON.stringify(seq({ routing_inferred: 3 })))
     const b = await visualReview(dir, "W-1")
     expect(b.rev).not.toBe(a.rev)
-    expect(b.views.L1!.layout).toEqual(a.views.L1!.layout)
+    expect(b.views.L1).toBeNull()
   })
-  test("the L1 view of the same dossier draws its steps in the new shapes and lays out clean", async () => {
-    const r = await visualReview(setup(), "W-1")
-    expect(r.views.L1!.layout!.shapes).toEqual({ s1: "terminal", s2: "io", s3: "terminal" })
-    expect(r.views.L1!.issues).toEqual([])
+  test("the L1 default shapes (hidden input, no tab) are still computed for its steps", () => {
+    expect(l1DefaultShapes(l1())).toEqual({ s1: "terminal", s2: "io", s3: "terminal" })
   })
   test("collapsedView serves a preview and refuses an unknown one", async () => {
     const dir = setup()
@@ -91,10 +105,11 @@ describe("sequence previews", () => {
     expect(c.graph.view).toBe("seq")
     await expect(collapsedView(dir, "seqpreview:nope", [])).rejects.toThrow()
   })
-  test("the page draws the Sequence tab with the preview banner and no verdict box", () => {
+  test("the page draws the Sequence tab with the auto-draft banner and the verdict box like any diagram", () => {
     expect(PAGE).toContain("seqpreview:")
     expect(PAGE).toContain("(auto draft)")
-    expect(PAGE).toContain("not part of the review")
-    expect(PAGE).toContain("st.view.indexOf('seqpreview:') !== 0")
+    expect(PAGE).toContain("Auto-drafted sequence")
+    expect(PAGE).not.toContain("st.view.indexOf('seqpreview:') !== 0")
+    expect(PAGE).not.toContain("not part of the review")
   })
 })

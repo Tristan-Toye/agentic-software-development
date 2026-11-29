@@ -1,7 +1,7 @@
 // Unified feedback control: the local draft (feedback.ts), the notes and viewed marks of review.json (vrreview.ts), and that the
 // page ships the control. Run: bun test shared/test/feedback.test.ts
 import { describe, expect, test } from "bun:test"
-import { cpSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fbCounts, fbEmpty, fbIsViewed, fbNote, fbPayload, fbPending, fbRead, fbSetNote, fbSetViewed, fbSettle, fbWrite } from "../questions/feedback.ts"
@@ -12,6 +12,9 @@ const FIX = join(import.meta.dir, "..", "..", "references", "visual-review", "fi
 const dirWith = (): string => {
   const d = mkdtempSync(join(tmpdir(), "fb-"))
   for (const v of ["l0", "l1", "l2"]) cpSync(join(FIX, `w145-${v}.json`), join(d, `${v}.json`))
+  // the sequence part is mandatory: one auto-drafted sequence
+  mkdirSync(join(d, "seq-preview"))
+  writeFileSync(join(d, "seq-preview", "seq-auto-x.json"), JSON.stringify({ schema_version: "1.0.0", view: "seq", title: "seq - x", nodes: [{ id: "m1", label: "m1" }, { id: "m2", label: "m2" }], edges: [] }))
   return d
 }
 const fails = (f: () => unknown): ReviewError => { try { f() } catch (e) { return e as ReviewError } throw new Error("did not throw") }
@@ -75,8 +78,8 @@ describe("submitFeedback and review.json", () => {
   })
   test("notes and viewed are written next to the lines, upserted by anchor, cleared on clear, and unrelated lines are kept", () => {
     const d = dirWith()
-    const id = JSON.parse(readFileSync(join(d, "l1.json"), "utf8")).nodes[0].id
-    setVerdict(d, "W-1", { diagram: "L1", element: id, verdict: "ok" })
+    const id = JSON.parse(readFileSync(join(d, "l0.json"), "utf8")).nodes[0].id
+    setVerdict(d, "W-1", { diagram: "L0", element: id, verdict: "ok" })
     let r = submitFeedback(d, "W-1", { notes: [{ anchor: "doc:problem", verdict: "question", comment: " why? ", blocking: true }, { anchor: "summary", verdict: "ok" }], viewed_add: ["summary", "doc:problem"] })
     const f = JSON.parse(readFileSync(join(d, "review.json"), "utf8"))
     expect(f.lines).toHaveLength(1)
@@ -113,13 +116,13 @@ describe("submitFeedback and review.json", () => {
   test("a verdict save and the one-click approval keep the notes and viewed marks; a blocking line is stored and named in the answer", () => {
     const d = dirWith()
     submitFeedback(d, "W-1", { notes: [{ anchor: "summary", verdict: "comment", comment: "c" }], viewed_add: ["summary"] })
-    const id = JSON.parse(readFileSync(join(d, "l1.json"), "utf8")).nodes[0].id
-    const s = setVerdict(d, "W-1", { diagram: "L1", element: id, verdict: "change", comment: "no", blocking: true }).state
+    const id = JSON.parse(readFileSync(join(d, "l0.json"), "utf8")).nodes[0].id
+    const s = setVerdict(d, "W-1", { diagram: "L0", element: id, verdict: "change", comment: "no", blocking: true }).state
     expect(s.notes).toHaveLength(1)
     expect(s.viewed).toEqual(["summary"])
     expect(s.lines[0].blocking).toBe(true)
-    expect(buildAnswer(s, "W-1").text).toContain("BLOCKING change L1 " + id)
-    setVerdict(d, "W-1", { diagram: "L1", element: id, verdict: "unset" })
+    expect(buildAnswer(s, "W-1").text).toContain("BLOCKING change L0 " + id)
+    setVerdict(d, "W-1", { diagram: "L0", element: id, verdict: "unset" })
     expect(approveAll(d, "W-1").notes).toHaveLength(1)
   })
   test("a blocking Question or Change note holds the approval back; an informing one does not", () => {
@@ -136,14 +139,14 @@ describe("submitFeedback and review.json", () => {
   })
   test("back-compat: an old review.json without notes or viewed loads, and is written back without them", () => {
     const d = dirWith()
-    const id = JSON.parse(readFileSync(join(d, "l1.json"), "utf8")).nodes[0].id
-    setVerdict(d, "W-1", { diagram: "L1", element: id, verdict: "ok" })
+    const id = JSON.parse(readFileSync(join(d, "l0.json"), "utf8")).nodes[0].id
+    setVerdict(d, "W-1", { diagram: "L0", element: id, verdict: "ok" })
     const old = JSON.parse(readFileSync(join(d, "review.json"), "utf8"))
     expect(Object.keys(old)).toEqual(["schema_version", "dossier", "updated", "lines"])
     expect(old.lines[0].blocking).toBeUndefined()
     const rv = reviewState(d, "W-1")
     expect(rv.notes).toEqual([]); expect(rv.viewed).toEqual([])
-    setVerdict(d, "W-1", { diagram: "L1", element: id, verdict: "question", comment: "q" })
+    setVerdict(d, "W-1", { diagram: "L0", element: id, verdict: "question", comment: "q" })
     expect(Object.keys(JSON.parse(readFileSync(join(d, "review.json"), "utf8")))).toEqual(["schema_version", "dossier", "updated", "lines"])
     writeFileSync(join(d, "review.json"), JSON.stringify({ ...old, notes: [{ anchor: "bad anchor", verdict: "ok" }, { anchor: "summary", verdict: "nope" }], viewed: ["summary", 4, "summary"] }))
     expect(readReview(d, "W-1")!.notes).toBeUndefined()

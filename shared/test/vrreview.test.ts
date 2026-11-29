@@ -12,27 +12,31 @@ import { archStems, collapsedView, graphHash, viewFile, visualReview } from "../
 
 const FIX = join(import.meta.dir, "..", "..", "references", "visual-review", "fixtures")
 const load = (n: string) => JSON.parse(readFileSync(join(FIX, n), "utf8"))
+/** The sequence of the fixture dossier (an auto draft built from w145-l1): the mandatory part, and the review's second diagram. L1 is no review view. */
+const SEQ = "seqpreview:seq-auto-w145", SEQ_FILE = join("seq-preview", "seq-auto-w145.json")
 const dirWith = (): string => {
   const d = mkdtempSync(join(tmpdir(), "vrr-"))
   for (const v of ["l0", "l1", "l2"]) cpSync(join(FIX, `w145-${v}.json`), join(d, `${v}.json`))
+  mkdirSync(join(d, "seq-preview"))
+  cpSync(join(FIX, "w145-seq.json"), join(d, SEQ_FILE))
   return d
 }
-const nodes = (v: string): string[] => load(`w145-${v}.json`).nodes.map((n: any) => n.id)
+const nodes = (v: string): string[] => load(`w145-${v === SEQ ? "seq" : v.toLowerCase()}.json`).nodes.map((n: any) => n.id)
 const fails = (f: () => unknown): ReviewError => { try { f() } catch (e) { return e as ReviewError } throw new Error("did not throw") }
 
 describe("setVerdict and review.json", () => {
   test("a valid verdict is written with its anchor {diagram, element, graph_hash} and counted", () => {
-    const d = dirWith(), id = nodes("l1")[0]
-    const r = setVerdict(d, "W-145", { diagram: "L1", element: id, verdict: "ok" })
+    const d = dirWith(), id = nodes("seq")[0]
+    const r = setVerdict(d, "W-145", { diagram: SEQ, element: id, verdict: "ok" })
     const file = JSON.parse(readFileSync(join(d, "review.json"), "utf8"))
     expect(file.schema_version).toBe("1.0.0")
     expect(file.dossier).toBe("W-145")
     expect(file.lines).toHaveLength(1)
-    expect(file.lines[0].anchor).toEqual({ diagram: "L1", element: id, graph_hash: reviewState(d, "W-145").hashes.L1 })
+    expect(file.lines[0].anchor).toEqual({ diagram: SEQ, element: id, graph_hash: reviewState(d, "W-145").hashes[SEQ] })
     expect(file.lines[0].anchor.graph_hash).toMatch(/^[0-9a-f]{64}$/)
     expect(r.followup).toBeNull()
     expect(r.state.summary.checked).toBe(1)
-    expect(r.state.summary.total).toBe(nodes("l0").length + nodes("l1").length + nodes("l2").length)
+    expect(r.state.summary.total).toBe(nodes("l0").length + nodes("seq").length + nodes("l2").length)
     expect(r.state.summary.text).toBe(`1 of ${r.state.summary.total} elements checked`)
   })
   test("a new verdict on the same element replaces the line; unset clears it", () => {
@@ -46,25 +50,25 @@ describe("setVerdict and review.json", () => {
   })
   test("an unknown element, diagram, verdict or a non-text comment is refused", () => {
     const d = dirWith()
-    expect(fails(() => setVerdict(d, "W-145", { diagram: "L1", element: "nope", verdict: "ok" })).status).toBe(400)
-    expect(fails(() => setVerdict(d, "W-145", { diagram: "L1", element: nodes("l2")[0], verdict: "ok" })).message).toMatch(/unknown element/)
+    expect(fails(() => setVerdict(d, "W-145", { diagram: SEQ, element: "nope", verdict: "ok" })).status).toBe(400)
+    expect(fails(() => setVerdict(d, "W-145", { diagram: SEQ, element: nodes("l2")[0], verdict: "ok" })).message).toMatch(/unknown element/)
     expect(fails(() => setVerdict(d, "W-145", { diagram: "L9", element: "x", verdict: "ok" })).status).toBe(400)
-    expect(fails(() => setVerdict(d, "W-145", { diagram: "L1", element: nodes("l1")[0], verdict: "approve" })).status).toBe(400)
-    expect(fails(() => setVerdict(d, "W-145", { diagram: "L1", element: nodes("l1")[0], verdict: "ok", comment: 5 })).status).toBe(400)
+    expect(fails(() => setVerdict(d, "W-145", { diagram: SEQ, element: nodes("seq")[0], verdict: "approve" })).status).toBe(400)
+    expect(fails(() => setVerdict(d, "W-145", { diagram: SEQ, element: nodes("seq")[0], verdict: "ok", comment: 5 })).status).toBe(400)
     expect(existsSync(join(d, "review.json"))).toBe(false)
   })
   test("an oversize comment or element id is refused (413 / 400)", () => {
     const d = dirWith()
-    expect(fails(() => setVerdict(d, "W-145", { diagram: "L1", element: nodes("l1")[0], verdict: "change", comment: "x".repeat(MAX_COMMENT + 1) })).status).toBe(413)
-    expect(fails(() => setVerdict(d, "W-145", { diagram: "L1", element: "e".repeat(201), verdict: "ok" })).status).toBe(400)
+    expect(fails(() => setVerdict(d, "W-145", { diagram: SEQ, element: nodes("seq")[0], verdict: "change", comment: "x".repeat(MAX_COMMENT + 1) })).status).toBe(413)
+    expect(fails(() => setVerdict(d, "W-145", { diagram: SEQ, element: "e".repeat(201), verdict: "ok" })).status).toBe(400)
   })
   test("a Question with a comment asks for a follow-up with the anchor, once", () => {
-    const d = dirWith(), id = nodes("l1")[1]
-    const a = setVerdict(d, "W-145", { diagram: "L1", element: id, verdict: "question", comment: "why here?" })
+    const d = dirWith(), id = nodes("seq")[1]
+    const a = setVerdict(d, "W-145", { diagram: SEQ, element: id, verdict: "question", comment: "why here?" })
     expect(a.followup?.anchor.element).toBe(id)
     expect(a.followup?.text).toBe("why here?")
-    expect(setVerdict(d, "W-145", { diagram: "L1", element: id, verdict: "question", comment: "why here?" }).followup).toBeNull()
-    expect(setVerdict(d, "W-145", { diagram: "L1", element: nodes("l1")[2], verdict: "question" }).followup).toBeNull()
+    expect(setVerdict(d, "W-145", { diagram: SEQ, element: id, verdict: "question", comment: "why here?" }).followup).toBeNull()
+    expect(setVerdict(d, "W-145", { diagram: SEQ, element: nodes("seq")[2], verdict: "question" }).followup).toBeNull()
   })
   test("a review.json of another shape is ignored, not fatal", () => {
     const d = dirWith()
@@ -103,24 +107,24 @@ describe("setVerdict and review.json", () => {
 
 describe("outdated and gone anchors", () => {
   test("a verdict on an older graph shows as outdated and is not counted as checked", () => {
-    const d = dirWith(), id = nodes("l1")[0]
-    setVerdict(d, "W-145", { diagram: "L1", element: id, verdict: "ok" })
+    const d = dirWith(), id = nodes("seq")[0]
+    setVerdict(d, "W-145", { diagram: SEQ, element: id, verdict: "ok" })
     expect(reviewState(d, "W-145").lines[0].state).toBe("current")
-    const g = load("w145-l1.json"); g.title = "regenerated"
-    writeFileSync(join(d, "l1.json"), JSON.stringify(g))
+    const g = load("w145-seq.json"); g.title = "regenerated"
+    writeFileSync(join(d, SEQ_FILE), JSON.stringify(g))
     const st = reviewState(d, "W-145")
     expect(st.lines[0].state).toBe("outdated")
     expect(st.summary.checked).toBe(0)
     expect(st.summary.outdated).toBe(1)
     expect(st.summary.text).toContain("1 outdated")
     // saving it again confirms it on the new graph
-    expect(setVerdict(d, "W-145", { diagram: "L1", element: id, verdict: "ok" }).state.lines[0].state).toBe("current")
+    expect(setVerdict(d, "W-145", { diagram: SEQ, element: id, verdict: "ok" }).state.lines[0].state).toBe("current")
   })
   test("a comment on an element the new graph no longer has stays in the file and shows as gone (S7, VC-08)", () => {
-    const d = dirWith(), id = nodes("l1")[1]
-    setVerdict(d, "W-145", { diagram: "L1", element: id, verdict: "change", comment: "keep this note" })
-    const g = load("w145-l1.json"); g.nodes = g.nodes.filter((n: any) => n.id !== id); g.edges = g.edges.filter((e: any) => e.source !== id && e.target !== id)
-    writeFileSync(join(d, "l1.json"), JSON.stringify(g))
+    const d = dirWith(), id = nodes("seq")[1]
+    setVerdict(d, "W-145", { diagram: SEQ, element: id, verdict: "change", comment: "keep this note" })
+    const g = load("w145-seq.json"); g.nodes = g.nodes.filter((n: any) => n.id !== id); g.edges = g.edges.filter((e: any) => e.source !== id && e.target !== id)
+    writeFileSync(join(d, SEQ_FILE), JSON.stringify(g))
     const st = reviewState(d, "W-145")
     expect(st.lines[0].state).toBe("gone")
     expect(st.lines[0].comment).toBe("keep this note")
@@ -128,12 +132,12 @@ describe("outdated and gone anchors", () => {
     expect(readReview(d, "W-145")!.lines).toHaveLength(1)
   })
   test("a gone line can be cleared with unset; a new verdict on a gone element is still refused", () => {
-    const d = dirWith(), id = nodes("l1")[1]
-    setVerdict(d, "W-145", { diagram: "L1", element: id, verdict: "change", comment: "old" })
-    const g = load("w145-l1.json"); g.nodes = g.nodes.filter((n: any) => n.id !== id); g.edges = g.edges.filter((e: any) => e.source !== id && e.target !== id)
-    writeFileSync(join(d, "l1.json"), JSON.stringify(g))
-    expect(fails(() => setVerdict(d, "W-145", { diagram: "L1", element: id, verdict: "ok" })).status).toBe(400)
-    const r = setVerdict(d, "W-145", { diagram: "L1", element: id, verdict: "unset" })
+    const d = dirWith(), id = nodes("seq")[1]
+    setVerdict(d, "W-145", { diagram: SEQ, element: id, verdict: "change", comment: "old" })
+    const g = load("w145-seq.json"); g.nodes = g.nodes.filter((n: any) => n.id !== id); g.edges = g.edges.filter((e: any) => e.source !== id && e.target !== id)
+    writeFileSync(join(d, SEQ_FILE), JSON.stringify(g))
+    expect(fails(() => setVerdict(d, "W-145", { diagram: SEQ, element: id, verdict: "ok" })).status).toBe(400)
+    const r = setVerdict(d, "W-145", { diagram: SEQ, element: id, verdict: "unset" })
     expect(r.state.lines).toHaveLength(0)
     expect(r.state.summary.gone).toBe(0)
   })
@@ -149,7 +153,7 @@ describe("outdated and gone anchors", () => {
 })
 
 describe("answer text", () => {
-  const okAll = (d: string) => { for (const v of ["L0", "L1", "L2"]) for (const id of nodes(v.toLowerCase())) setVerdict(d, "W-145", { diagram: v, element: id, verdict: "ok" }) }
+  const okAll = (d: string) => { for (const v of ["L0", SEQ, "L2"]) for (const id of nodes(v)) setVerdict(d, "W-145", { diagram: v, element: id, verdict: "ok" }) }
   test("every element OK gives A, approved", () => {
     const d = dirWith(); okAll(d)
     const a = buildAnswer(reviewState(d, "W-145"), "W-145")
@@ -168,15 +172,15 @@ describe("answer text", () => {
   })
   test("anything else gives B, changes requested, with element ids, comments, and what is unchecked", () => {
     const d = dirWith(); okAll(d)
-    const c = nodes("l1")[0], r = nodes("l2")[0], q = nodes("l0")[0]
-    setVerdict(d, "W-145", { diagram: "L1", element: c, verdict: "change", comment: "use a queue" })
+    const c = nodes("seq")[0], r = nodes("l2")[0], q = nodes("l0")[0]
+    setVerdict(d, "W-145", { diagram: SEQ, element: c, verdict: "change", comment: "use a queue" })
     setVerdict(d, "W-145", { diagram: "L2", element: r, verdict: "remove" })
     setVerdict(d, "W-145", { diagram: "L0", element: q, verdict: "question", comment: "is this in scope?" })
     setVerdict(d, "W-145", { diagram: "L2", element: nodes("l2")[1], verdict: "unset" })
     const a = buildAnswer(reviewState(d, "W-145"), "W-145")
     expect(a.option).toBe("B")
     expect(a.text).toMatch(/^W-145 visual review: changes requested\./)
-    expect(a.text).toContain(`- change L1 ${c}: use a queue`)
+    expect(a.text).toContain(`- change ${SEQ} ${c}: use a queue`)
     expect(a.text).toContain(`- remove from scope L2 ${r}`)
     expect(a.text).toContain(`- question L0 ${q}: is this in scope?`)
     expect(a.text).toContain(`not yet looked at: L2 ${nodes("l2")[1]}`)
@@ -186,7 +190,7 @@ describe("answer text", () => {
   test("no verdict at all is B, never approved; a long list is cut to fit the store line", () => {
     const d = dirWith()
     expect(buildAnswer(reviewState(d, "W-145"), "W-145").option).toBe("B")
-    for (const v of ["L0", "L1", "L2"]) for (const id of nodes(v.toLowerCase())) setVerdict(d, "W-145", { diagram: v, element: id, verdict: "change", comment: "x".repeat(900) })
+    for (const v of ["L0", SEQ, "L2"]) for (const id of nodes(v)) setVerdict(d, "W-145", { diagram: v, element: id, verdict: "change", comment: "x".repeat(900) })
     const a = buildAnswer(reviewState(d, "W-145"), "W-145")
     expect(a.text.length).toBeLessThanOrEqual(MAX_ANSWER)
     expect(a.text).toContain("cut")
@@ -234,7 +238,7 @@ describe("the Intent tab", () => {
 })
 
 describe("approve all (one click)", () => {
-  const total = () => nodes("l0").length + nodes("l1").length + nodes("l2").length
+  const total = () => nodes("l0").length + nodes("seq").length + nodes("l2").length
   test("every element of every diagram becomes OK in one write, and the answer is A", () => {
     const d = dirWith()
     const st = approveAll(d, "W-145")
@@ -244,8 +248,8 @@ describe("approve all (one click)", () => {
     expect(JSON.parse(readFileSync(join(d, "review.json"), "utf8")).lines).toHaveLength(total())
   })
   test("an OK already given keeps its comment; an outdated verdict is replaced; a gone line is kept", () => {
-    const d = dirWith(), id = nodes("l1")[0]
-    setVerdict(d, "W-145", { diagram: "L1", element: id, verdict: "ok", comment: "nice" })
+    const d = dirWith(), id = nodes("seq")[0]
+    setVerdict(d, "W-145", { diagram: SEQ, element: id, verdict: "ok", comment: "nice" })
     const f = JSON.parse(readFileSync(join(d, "review.json"), "utf8"))
     f.lines.push({ anchor: { diagram: "L2", element: nodes("l2")[0], graph_hash: "0".repeat(64) }, verdict: "change", comment: "old", ts: "t" })
     f.lines.push({ anchor: { diagram: "L2", element: "no-such-node", graph_hash: "0".repeat(64) }, verdict: "change", comment: "gone one", ts: "t" })
@@ -265,7 +269,7 @@ describe("approve all (one click)", () => {
     expect(e.message).toContain("marked question")
     expect(readFileSync(join(d, "review.json"), "utf8")).toBe(before)
     const d2 = dirWith()
-    expect(fails(() => approveAll(d2, "W-145", { L1: "f".repeat(64) })).status).toBe(409)
+    expect(fails(() => approveAll(d2, "W-145", { [SEQ]: "f".repeat(64) })).status).toBe(409)
     expect(existsSync(join(d2, "review.json"))).toBe(false)
     writeFileSync(join(d2, "l2.json"), "{not json")
     expect(fails(() => approveAll(d2, "W-145")).message).toContain("unreadable")
@@ -292,7 +296,7 @@ describe("diagramsOf (run detail)", () => {
 describe("Slack gets the question text only", () => {
   const q = (answer: any) => parseQuestion("r.W-145.Q1", [
     JSON.stringify({ ts: "1", from: "agent", kind: "question", text: "Does this picture match what the feature should do?", qkind: "product", topic: "visual-review", repo: "r", dossier: "W-145", options: [{ key: "A", label: "Approved", consequence: "fan-out starts" }, { key: "B", label: "Changes requested", consequence: "back to the contract" }] }),
-    JSON.stringify({ ts: "2", from: "owner", kind: "followup", text: "Element s1 (L1): why?", anchor: { diagram: "L1", element: "s1" } }),
+    JSON.stringify({ ts: "2", from: "owner", kind: "followup", text: "Element s1 (L1): why?", anchor: { diagram: SEQ, element: "s1" } }),
     JSON.stringify(answer)].join("\n"))!
   test("the question blocks have no verdicts, and an answered review shows the option only", () => {
     const open = parseQuestion("r.W-145.Q1", JSON.stringify({ ts: "1", from: "agent", kind: "question", text: "Does this picture match what the feature should do?", qkind: "product", topic: "visual-review", repo: "r", dossier: "W-145", options: [{ key: "A", label: "Approved" }, { key: "B", label: "Changes requested" }] }))!
@@ -319,6 +323,7 @@ describe("the dashboard routes", () => {
   const vdir = join(repo, ".discovery", "visual-review", "W-145")
   mkdirSync(vdir, { recursive: true })
   for (const v of ["l0", "l1", "l2"]) cpSync(join(FIX, `w145-${v}.json`), join(vdir, `${v}.json`))
+  mkdirSync(join(vdir, "seq-preview")); cpSync(join(FIX, "w145-seq.json"), join(vdir, SEQ_FILE))
   // the committed map and diagrams of repoV; the fake vr_map reports two stale elements and logs each call
   mkdirSync(join(repo, "docs", "architecture"), { recursive: true })
   const mapFile = join(repo, "docs", "architecture", "product-map.json")
@@ -372,7 +377,7 @@ else:
   }
   afterAll(() => { proc?.kill() })
   const post = (body: unknown, headers: Record<string, string> = {}) => fetch(`${base}/api/visual-review/review`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: typeof body === "string" ? body : JSON.stringify(body) })
-  const ok = { dossier: "W-145", repo: "repoV", diagram: "L1", element: nodes("l1")[0], verdict: "ok" }
+  const ok = { dossier: "W-145", repo: "repoV", diagram: SEQ, element: nodes("seq")[0], verdict: "ok" }
   const question = async () => (await (await fetch(`${base}/api/questions/repoV.W-145.Q1`)).json()) as any
 
   test("GET layout: the collapsed graph and its layout; bad names and views are refused", async () => {
@@ -419,7 +424,7 @@ else:
     const j: any = await r.json()
     expect(j.review.summary.checked).toBe(1)
     const f = JSON.parse(readFileSync(join(vdir, "review.json"), "utf8"))
-    expect(f.lines[0].anchor.diagram).toBe("L1")
+    expect(f.lines[0].anchor.diagram).toBe(SEQ)
     expect(f.lines[0].anchor.element).toBe(ok.element)
     const g: any = await (await fetch(`${base}/api/visual-review?dossier=W-145`)).json()
     expect(g.review.summary.checked).toBe(1)
@@ -444,13 +449,13 @@ else:
   })
   test("a Question verdict stores a follow-up with the anchor and the question stays open (S2, VC-01, VC-04)", async () => {
     await start()
-    const el = nodes("l1")[1]
+    const el = nodes("seq")[1]
     const r = await post({ ...ok, element: el, verdict: "question", comment: "why a queue here?" })
     expect(((await r.json()) as any).followup).toBe(true)
     const q = await question()
     expect(q.state).toBe("open")
     const l = q.lines.find((x: any) => x.kind === "followup")
-    expect(l.anchor).toEqual({ diagram: "L1", element: el, graph_hash: expect.stringMatching(/^[0-9a-f]{64}$/) })
+    expect(l.anchor).toEqual({ diagram: SEQ, element: el, graph_hash: expect.stringMatching(/^[0-9a-f]{64}$/) })
     expect(l.text).toContain("why a queue here?")
   })
   test("POST feedback: asset notes and viewed marks are saved to review.json, a Question reaches the agent as a follow-up, origin and bad anchors are refused, and the run detail carries them", async () => {
@@ -659,7 +664,7 @@ const withArch = (): string => {
 describe("architecture impact (arch:<stem>)", () => {
   test("an arch verdict is stored with its anchor and counted in the totals", () => {
     const d = withArch()
-    const base = nodes("l0").length + nodes("l1").length + nodes("l2").length
+    const base = nodes("l0").length + nodes("seq").length + nodes("l2").length
     expect(reviewState(d, "W-145").summary.total).toBe(base + 4)
     const r = setVerdict(d, "W-145", { diagram: "arch:seq-new", element: "s1", verdict: "change", comment: "wrong lane" })
     const file = JSON.parse(readFileSync(join(d, "review.json"), "utf8"))
@@ -689,7 +694,7 @@ describe("architecture impact (arch:<stem>)", () => {
   })
   test("option A needs every arch element ok on the current hash, besides L0-L2", () => {
     const d = withArch()
-    for (const v of ["L0", "L1", "L2"]) for (const id of nodes(v.toLowerCase())) setVerdict(d, "W-145", { diagram: v, element: id, verdict: "ok" })
+    for (const v of ["L0", SEQ, "L2"]) for (const id of nodes(v)) setVerdict(d, "W-145", { diagram: v, element: id, verdict: "ok" })
     expect(buildAnswer(reviewState(d, "W-145"), "W-145").option).toBe("B")
     expect(buildAnswer(reviewState(d, "W-145"), "W-145").text).toContain("arch:seq-new s1")
     for (const [st, ids] of [["seq-new", ["s1", "s2"]], ["c1-new", ["element:x"]]] as const) for (const id of ids) setVerdict(d, "W-145", { diagram: "arch:" + st, element: id, verdict: "ok" })
@@ -721,7 +726,7 @@ describe("architecture impact (arch:<stem>)", () => {
   test("visualReview serves each arch draft as a view with a layout (seq lanes, c1 structure) and diagramsOf lists the stems", async () => {
     const d = withArch()
     const r = await visualReview(d, "W-145")
-    expect(Object.keys(r.views)).toEqual(["L0", "L1", "L2", "arch:c1-new", "arch:seq-new"])
+    expect(Object.keys(r.views)).toEqual(["L0", "L1", "L2", SEQ, "arch:c1-new", "arch:seq-new"])
     expect(r.views["arch:seq-new"]!.view).toBe("seq")
     expect(r.views["arch:seq-new"]!.layout).not.toBeNull()
     expect(r.views["arch:c1-new"]!.layout).not.toBeNull()
@@ -742,31 +747,31 @@ describe("architecture impact (arch:<stem>)", () => {
 })
 
 describe("the approval key ignores pure metadata", () => {
-  const rewrite = (d: string, f: (g: any) => void) => { const g = JSON.parse(readFileSync(join(d, "l1.json"), "utf8")); f(g); writeFileSync(join(d, "l1.json"), JSON.stringify(g)) }
+  const rewrite = (d: string, f: (g: any) => void) => { const g = JSON.parse(readFileSync(join(d, SEQ_FILE), "utf8")); f(g); writeFileSync(join(d, SEQ_FILE), JSON.stringify(g)) }
   test("a moved drawn-on commit, code link or line number keeps the approval current", () => {
-    const d = dirWith(), id = nodes("l1")[0]
-    setVerdict(d, "W-145", { diagram: "L1", element: id, verdict: "ok" })
-    const before = reviewState(d, "W-145").hashes.L1
+    const d = dirWith(), id = nodes("seq")[0]
+    setVerdict(d, "W-145", { diagram: SEQ, element: id, verdict: "ok" })
+    const before = reviewState(d, "W-145").hashes[SEQ]
     rewrite(d, (g) => {
       g.meta = { ...(g.meta ?? {}), commit: "f".repeat(40), base_sha: "e".repeat(40) }
       for (const n of g.nodes) for (const ev of n.evidence ?? []) if (ev.tier === "source") { ev.line = (ev.line ?? 1) + 7; ev.path = ev.path + "" }
     })
     const st = reviewState(d, "W-145")
-    expect(st.hashes.L1).toBe(before)
+    expect(st.hashes[SEQ]).toBe(before)
     expect(st.lines[0].state).toBe("current")
     expect(st.summary.checked).toBe(1)
   })
   test("a changed label, element or arrow makes it outdated", () => {
     for (const edit of [(g: any) => { g.nodes[0].label = g.nodes[0].label + " (renamed)" }, (g: any) => { g.nodes.push({ id: "new-el", label: "New", evidence: [] }) }, (g: any) => { g.edges.pop() }]) {
-      const d = dirWith(), id = nodes("l1")[0]
-      setVerdict(d, "W-145", { diagram: "L1", element: id, verdict: "ok" })
+      const d = dirWith(), id = nodes("seq")[0]
+      setVerdict(d, "W-145", { diagram: SEQ, element: id, verdict: "ok" })
       rewrite(d, edit)
       expect(reviewState(d, "W-145").lines[0].state).toBe("outdated")
     }
   })
   test("a line recorded on the old full-file hash holds while the file is byte-identical", () => {
-    const d = dirWith(), id = nodes("l1")[0]
-    writeFileSync(join(d, "review.json"), JSON.stringify({ schema_version: "1.0.0", dossier: "W-145", updated: "t", lines: [{ anchor: { diagram: "L1", element: id, graph_hash: graphHash(load("w145-l1.json")) }, verdict: "ok", comment: "", ts: "t" }] }))
+    const d = dirWith(), id = nodes("seq")[0]
+    writeFileSync(join(d, "review.json"), JSON.stringify({ schema_version: "1.0.0", dossier: "W-145", updated: "t", lines: [{ anchor: { diagram: SEQ, element: id, graph_hash: graphHash(load("w145-seq.json")) }, verdict: "ok", comment: "", ts: "t" }] }))
     expect(reviewState(d, "W-145").lines[0].state).toBe("current")
   })
 })

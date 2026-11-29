@@ -111,7 +111,8 @@ describe("GET /api/visual-review through the server", () => {
     const a = await get(), b = await get()
     expect(a.views.L0.layout.boxes).toBeDefined()
     expect(b.rev).toBe(a.rev)
-    expect(b.views.L1.layout).toEqual(a.views.L1.layout)
+    expect(b.views.L2.layout).toEqual(a.views.L2.layout)
+    expect(a.views.L1).toBeNull() // L1 is hidden input, never a review view
     const g = JSON.parse(readFileSync(join(vdir, "l2.json"), "utf8")); g.nodes[0].label = g.nodes[0].label + " (edited)"
     writeFileSync(join(vdir, "l2.json"), JSON.stringify(g))
     const c = await get()

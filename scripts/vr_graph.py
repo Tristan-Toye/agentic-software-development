@@ -694,7 +694,7 @@ PARTS_FILE = "parts.json"
 PARTS_VERSION = "1.0.0"
 PARTS_REASON_MIN, PARTS_REASON_MAX = 8, 300
 # The statements `parts.json` can carry: part -> the key. A part with content (a file) needs no statement; a part with neither is a defect.
-PARTS_KEYS = {"schema_version", "plan", "decision_none", "sequence_none", "affected_none", "unchanged", "new_none", "new_note"}
+PARTS_KEYS = {"schema_version", "plan", "decision_none", "affected_none", "unchanged", "new_none", "new_note"}
 PARTS_PLACEHOLDER_RE = re.compile(r"^(none|n/?a|nothing|-+|<[^>]*>|tbd|todo|\.+)$", re.I)
 
 
@@ -738,6 +738,14 @@ def has_sequence(vr_dir: str, drafts: dict | None = None) -> bool:
     return any(isinstance(g, dict) and g.get("view") == "seq" for g in drafts.values())
 
 
+def sequence_count(vr_dir: str, drafts: dict | None = None) -> int:
+    """How many sequence diagrams the review shows: the auto-drafts in seq-preview/ plus the arch drafts of view `seq`."""
+    folder = os.path.join(vr_dir, "seq-preview")
+    n = sum(1 for f in os.listdir(folder) if f.endswith(".json") and os.path.isfile(os.path.join(folder, f))) if os.path.isdir(folder) else 0
+    drafts = arch_drafts(vr_dir) if drafts is None else drafts
+    return n + sum(1 for g in drafts.values() if isinstance(g, dict) and g.get("view") == "seq")
+
+
 def load_parts(vr_dir: str):
     """(parts dict or None, issues): parts.json of the directory; None and no issue when the file does not exist."""
     path = os.path.join(vr_dir, PARTS_FILE)
@@ -758,7 +766,7 @@ def parts_issues(vr_dir: str, decision: str | None = None, new=None, affected=No
 
     Every part is real content or a stated reason (`parts.json`, written by the diagram author):
       decision   decision.json, or `decision_none` (never with `decision` == "yes": the branch rule demands the file);
-      sequence   a seq-preview/*.json auto-draft or an arch draft of view seq, or `sequence_none`;
+      sequence   MANDATORY: a seq-preview/*.json auto-draft or an arch draft of view seq; no `none` statement exists for it;
       affected   per affected diagram (`affected` plus `plan.affected`): an arch draft with `meta.updates_existing`, or an
                  `unchanged` entry {stem, reason}; with none affected, `affected_none`;
       new        per `Diagrams new:` stem (`new`, else `plan.new`): its arch draft; with none, `new_none`.
@@ -770,7 +778,9 @@ def parts_issues(vr_dir: str, decision: str | None = None, new=None, affected=No
         return issues
     parts = parts or {}
     for k in parts:
-        if k not in PARTS_KEYS:
+        if k == "sequence_none":
+            issues.append(_issue("parts_unknown_key", PARTS_FILE, "`sequence_none` is no longer accepted: the sequence part is mandatory, draw a sequence (vr_promote.py --write-previews, or an arch draft of view seq)"))
+        elif k not in PARTS_KEYS:
             issues.append(_issue("parts_unknown_key", PARTS_FILE, "unknown key %r in parts.json" % k))
     if parts and parts.get("schema_version") != PARTS_VERSION:
         issues.append(_issue("parts_version", PARTS_FILE, "schema_version must be %r" % PARTS_VERSION))
@@ -801,11 +811,8 @@ def parts_issues(vr_dir: str, decision: str | None = None, new=None, affected=No
     elif not stated("decision_none"):
         issues.append(_issue("parts_missing", "decision", "no decision.json and no `decision_none` reason: the part is mandatory (`No decisions in this change: <why>`)"))
     # sequence
-    if has_sequence(vr_dir, drafts):
-        if "sequence_none" in parts:
-            issues.append(_issue("parts_conflict", "sequence_none", "a sequence draft exists, so the sequence part is not `none`: drop sequence_none"))
-    elif not stated("sequence_none"):
-        issues.append(_issue("parts_missing", "sequence", "no sequence draft and no `sequence_none` reason: the part is mandatory (`No sequence: <why>`)"))
+    if not has_sequence(vr_dir, drafts):
+        issues.append(_issue("parts_missing", "sequence", "no sequence draft: the sequence part is mandatory and has no `none` statement (vr_promote.py --write-previews derives one from l1.json, or draw an arch draft of view seq)"))
     # architecture impact: affected
     unchanged: dict = {}
     for i, u in enumerate(parts.get("unchanged") or []):
@@ -1210,12 +1217,23 @@ def _selftest() -> int:
         return d
     _g = lambda view, upd=False: {"view": view, "nodes": [], "meta": {"updates_existing": True} if upd else {}}
     _full = {"parts.json": {"schema_version": "1.0.0", "plan": {"affected": [], "new": []}, "decision_none": "no condition in the changed behaviour",
-             "sequence_none": "no flow adds or changes a step", "affected_none": "the change stays inside one module no diagram shows",
+             "affected_none": "the change stays inside one module no diagram shows",
              "new_none": "no new flow or system appears"}}
+    _full["seq-preview/seq-auto-x.json"] = _g("seq")
     _d = _pd(_full)
     check("parts:all-none-ok", parts_issues(_d) == [], json.dumps(parts_issues(_d)))
     _sh.rmtree(_d)
-    for _key, _code in (("decision_none", "decision"), ("sequence_none", "sequence"), ("affected_none", "affected"), ("new_none", "new")):
+    # the sequence is mandatory: no sequence file is a defect, and `sequence_none` is no way out
+    _f = json.loads(json.dumps(_full)); del _f["seq-preview/seq-auto-x.json"]
+    _d = _pd(_f)
+    check("parts:no-sequence-fails", [x["path"] for x in parts_issues(_d) if x["code"] == "parts_missing"] == ["sequence"], json.dumps(parts_issues(_d)))
+    _sh.rmtree(_d)
+    _f["parts.json"]["sequence_none"] = "no flow adds or changes a step"
+    _d = _pd(_f)
+    _i = parts_issues(_d)
+    check("parts:sequence-none-refused", sorted(x["code"] for x in _i) == ["parts_missing", "parts_unknown_key"], json.dumps(_i))
+    _sh.rmtree(_d)
+    for _key, _code in (("decision_none", "decision"), ("affected_none", "affected"), ("new_none", "new")):
         _f = json.loads(json.dumps(_full))
         del _f["parts.json"][_key]
         _d = _pd(_f)
@@ -1223,7 +1241,7 @@ def _selftest() -> int:
         check("parts:missing-" + _code, [x["path"] for x in _i if x["code"] == "parts_missing"] == [_code], json.dumps(_i))
         _sh.rmtree(_d)
     _d = _pd({})
-    check("parts:no-file-all-missing", sorted(x["path"] for x in parts_issues(_d)) == ["affected", "decision", "new", "sequence"])
+    check("parts:no-file-all-missing", sorted(x["path"] for x in parts_issues(_d)) == ["affected", "decision", "new", "sequence"])  # no parts.json at all: all four are missing
     check("parts:decision-yes-needs-file", any(x["path"] == "decision" for x in parts_issues(_d, decision="yes")))
     _sh.rmtree(_d)
     _f = json.loads(json.dumps(_full)); _f["parts.json"]["decision_none"] = "none"

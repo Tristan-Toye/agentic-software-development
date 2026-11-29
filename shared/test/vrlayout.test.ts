@@ -156,7 +156,8 @@ describe("visualReview: the three files", () => {
   test("all three views come back with layouts, no issues", async () => {
     const r = await visualReview(dir, "W-145")
     expect(r.issues).toEqual([])
-    for (const v of ["L0", "L1", "L2"] as const) expect(r.views[v]?.layout?.boxes).toBeDefined()
+    for (const v of ["L0", "L2"] as const) expect(r.views[v]?.layout?.boxes).toBeDefined()
+    expect(r.views.L1).toBeNull() // l1.json is hidden input: no Flow view is loaded
     expect(r.rev).toMatch(/^[0-9a-f]{16}$/)
   })
   test("a review.json next to them (VR-04) breaks nothing", async () => {
@@ -168,15 +169,15 @@ describe("visualReview: the three files", () => {
   test("a broken file reports its issue and the others still lay out; a dangling edge is dropped, not fatal", async () => {
     const d2 = mkdtempSync(join(tmpdir(), "vr-bad-"))
     writeFileSync(join(d2, "l0.json"), "{ not json")
-    const l1 = load("w145-l1.json"); l1.edges.push({ id: "ghost", source: "s1", target: "nowhere", kind: "calls", status: "added", evidence: [] })
-    writeFileSync(join(d2, "l1.json"), JSON.stringify(l1))
+    const l2 = load("w145-l2.json"); l2.edges.push({ id: "ghost", source: l2.nodes[0].id, target: "nowhere", kind: "calls", status: "added", evidence: [] })
+    writeFileSync(join(d2, "l2.json"), JSON.stringify(l2))
     const r = await visualReview(d2, "W-145")
     expect(r.views.L0?.layout).toBeNull()
     expect(r.views.L0?.issues[0].code).toBe("unreadable")
-    expect(r.views.L1?.layout).not.toBeNull()
-    expect(r.views.L1?.issues.map((i) => i.code)).toEqual(["dangling_edge"])
-    expect(r.views.L1?.graph.edges.some((e: any) => e.id === "ghost")).toBe(false)
-    expect(r.views.L2).toBeNull()
+    expect(r.views.L2?.layout).not.toBeNull()
+    expect(r.views.L2?.issues.map((i) => i.code)).toEqual(["dangling_edge"])
+    expect(r.views.L2?.graph.edges.some((e: any) => e.id === "ghost")).toBe(false)
+    expect(r.views.L1).toBeNull()
   })
 })
 
@@ -216,7 +217,7 @@ describe("GET /api/visual-review", () => {
     const j: any = await r.json()
     expect(j.dossier).toBe("W-145")
     expect(j.issues).toEqual([])
-    for (const v of ["L0", "L1", "L2"]) { expect(j.views[v].layout.boxes).toBeDefined(); expect(j.views[v].graph.nodes.length).toBeGreaterThan(0) }
+    for (const v of ["L0", "L2"]) { expect(j.views[v].layout.boxes).toBeDefined(); expect(j.views[v].graph.nodes.length).toBeGreaterThan(0) }
     const r2 = await fetch(`${base}/api/visual-review?dossier=W-145&repo=repoV`)
     expect(r2.status).toBe(200)
     expect(((await r2.json()) as any).rev).toBe(j.rev)

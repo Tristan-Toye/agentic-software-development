@@ -7,14 +7,18 @@ import { readParts, readPreviewComments, writePreviewComment } from "../question
 const dir = () => mkdtempSync(join(tmpdir(), "vrparts-"))
 const put = (d: string, rel: string, o: unknown) => { mkdirSync(join(d, rel, ".."), { recursive: true }); writeFileSync(join(d, rel), JSON.stringify(o)) }
 
-test("every part is listed, a none part carries its reason", () => {
+test("every part is listed; a none part carries its reason; L1 is no part; a missing sequence says it is mandatory", () => {
   const d = dir()
   for (const v of ["l0", "l1", "l2"]) put(d, v + ".json", { nodes: [] })
   put(d, "parts.json", { decision_none: "No decisions in this change: only data moves", sequence_none: "No sequence: no flow changes", affected_none: "No architecture diagram affected: none anchored", new_none: "No new diagram: the dossier names none" })
   const p = readParts(d)
-  expect(p.map((x) => x.key)).toEqual(["L0", "L1", "L2", "decision", "sequence", "affected", "new"])
-  expect(p.filter((x) => x.kind === "none").map((x) => x.reason)).toEqual([
-    "No decisions in this change: only data moves", "No sequence: no flow changes",
+  expect(p.map((x) => x.key)).toEqual(["L0", "decision", "sequence", "L2", "affected", "new"])
+  expect(p.find((x) => x.key === "L2")!.label).toBe("L2 code changes")
+  const seq = p.find((x) => x.key === "sequence")!
+  expect(seq.kind).toBe("none")
+  expect(seq.reason).toContain("mandatory") // sequence_none is no longer read
+  expect(p.filter((x) => x.kind === "none" && x.key !== "sequence").map((x) => x.reason)).toEqual([
+    "No decisions in this change: only data moves",
     "No architecture diagram affected: none anchored", "No new diagram: the dossier names none"])
 })
 
@@ -28,17 +32,25 @@ test("content, an unchanged statement and an update draft are separate cards", (
   const p = readParts(d)
   const by = Object.fromEntries(p.map((x) => [x.key, x]))
   expect(by.decision.kind).toBe("content")
+  expect(by.sequence.kind).toBe("content")
   expect(by.sequence.views).toEqual(["seqpreview:seq-x"])
   expect(by["affected:c4-a"].views).toEqual(["arch:c4-a"])
   expect(by["affected:c4-b"].reason).toBe("Diagram c4-b unchanged: only a body moved")
   expect(by["new:c4-new"].kind).toBe("content")
-  expect(by.L1.kind).toBe("none")
+  expect(by.L1).toBeUndefined()
+})
+
+test("an authored arch seq draft makes the sequence part content", () => {
+  const d = dir(); put(d, "arch/seq-new.json", { view: "seq" })
+  const s = readParts(d).find((x) => x.key === "sequence")!
+  expect(s.kind).toBe("content")
+  expect(s.views).toEqual(["arch:seq-new"])
 })
 
 test("an old review without parts.json still lists every part", () => {
   const d = dir(); put(d, "l1.json", {})
   const p = readParts(d)
-  expect(p.length).toBe(7)
+  expect(p.length).toBe(6)
   expect(p.find((x) => x.key === "decision")!.reason).toContain("before the parts were mandatory")
 })
 

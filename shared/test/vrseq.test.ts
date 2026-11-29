@@ -297,16 +297,21 @@ describe("seq folds hierarchically, never crops", () => {
   })
 })
 
-describe("seq tabs are on demand", () => {
-  test("the page hides the sequence tabs until the Sequence diagrams button opens them; the Flow stays the default", () => {
-    for (const s of ["isSeqTab", "Sequence diagrams", "Hide sequences", "syncSeq"]) expect(PAGE).toContain(s)
-    expect(PAGE).toContain("|| isSeqTab(k)")
+describe("seq tabs are mandatory", () => {
+  test("the page always shows the sequence tabs: no Sequence diagrams / Hide sequences toggle", () => {
+    expect(PAGE).toContain("isSeqTab")
+    for (const s of ["Sequence diagrams", "Hide sequences", "syncSeq"]) expect(PAGE).not.toContain(s)
   })
 })
 
-describe("the change diagram opens on the numbered Flow", () => {
-  test("L1 is selected on open for a dossier; a committed diagram keeps its first view", () => {
-    expect(PAGE).toContain("(!data.mapPath && data.views.L1) ? 'L1' : have[0]")
+describe("the change diagram opens on the first sequence", () => {
+  test("the first sequence tab is selected on open for a dossier; a committed diagram keeps its first view; there is no Flow tab", () => {
+    expect(PAGE).toContain("(!data.mapPath && have.find(isSeqKey)) || have[0]")
+    expect(PAGE).toContain("a change review has no Flow tab")
+    expect(PAGE).toContain("L2: 'Code changes'")
+  })
+  test("the Code changes view has a one-line caption: boxes, arrows, +/~/-", () => {
+    expect(PAGE).toContain("Boxes are the files, modules and types the change adds or touches; arrows are dependencies")
   })
 })
 

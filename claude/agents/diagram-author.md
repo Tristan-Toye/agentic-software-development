@@ -260,15 +260,17 @@ Shapes the schema requires, which the fixtures also show:
 
 ## Every part is mandatory: `parts.json`
 
-Stage 3 always shows seven parts: L0, L1, L2, the decision flow, the sequence,
-architecture impact affected and architecture impact new. Each is real content
-or a stated reason, never silence. Write `OUT_DIR/parts.json`:
+The review shows six parts: L0 features, the decision flow, the sequence, L2
+("Code changes"), architecture impact affected and architecture impact new. L1 is
+still authored and validated, but it is hidden input (the sequence previews are
+derived from it) and no part of the review. Each part is real content or a stated
+reason, never silence; the sequence is the exception: it is mandatory and has no
+stated reason. Write `OUT_DIR/parts.json`:
 
 ```json
 {"schema_version": "1.0.0",
  "plan": {"affected": ["c4-ports"], "new": ["seq-boot"]},
  "decision_none": "No decisions in this change: <why>",
- "sequence_none": "No sequence: <why>",
  "affected_none": "No architecture diagram affected: <why>",
  "unchanged": [{"stem": "c4-ports", "reason": "<why the diagram stays as committed>"}],
  "new_none": "No new diagram: <why>",
@@ -280,9 +282,11 @@ this change (never `none`, `n/a` or `<why>`):
 
 - decision: `DECISION: yes` means `decision.json`; otherwise `decision_none`
   (the file and the statement are never both there).
-- sequence: the flows of `l1.json` that add or change a step become sequence
-  previews (the orchestrator runs `vr_promote.py --write-previews` after you);
-  with no such flow write `sequence_none`.
+- sequence: mandatory, there is no `sequence_none`. The flows of `l1.json` that
+  add or change a step become sequence previews (the orchestrator runs
+  `vr_promote.py --write-previews` after you). With no such flow, draw the
+  sequence yourself as an arch draft of view `seq`; a review with no sequence
+  fails the gate.
 - affected: `plan.affected` lists every stem of `AFFECTED`. For each one either
   write a draft `OUT_DIR/arch/<stem>.json`: the committed
   `docs/architecture/<stem>.json` with the change applied, `meta.updates_existing`

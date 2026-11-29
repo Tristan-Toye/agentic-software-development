@@ -859,7 +859,7 @@ export function archStems(dir: string): string[] {
 }
 // ---- the auto-drafted sequence previews: <dir>/seq-preview/<stem>.json, written by `vr_promote.py --shadow-all` when the driver vr_promote_preview is on ----
 export const PREVIEW_DIR = "seq-preview"
-/** The view name of a preview: `seqpreview:<stem>`. A preview is context for the owner: it takes no verdicts, is no part of the approval and is never promoted. */
+/** The view name of a sequence preview: `seqpreview:<stem>`. It takes verdicts and is part of the approval (the sequence part is mandatory); it is never promoted into docs/architecture. */
 export const PREVIEW_PREFIX = "seqpreview:"
 export const previewStemOf = (d: unknown): string | null => typeof d === "string" && d.startsWith(PREVIEW_PREFIX) && ARCH_STEM.test(d.slice(PREVIEW_PREFIX.length)) ? d.slice(PREVIEW_PREFIX.length) : null
 /** The stems of the regular files `<stem>.json` in <dir>/seq-preview (symlinks and other names are ignored), sorted. */
@@ -880,10 +880,10 @@ export function viewFile(dir: string, view: string): string | null {
 }
 /** Whether the dossier directory holds a decision.json (a regular file). */
 export const hasDecision = (dir: string): boolean => { try { return lstatSync(join(dir, DECISION_VIEW + ".json")).isFile() } catch { return false } }
-/** The views a review covers, in tab order: L0, L1, the decision flow when decision.json exists (it needs the owner's verdict like the others), L2, then one `arch:<stem>` per draft in arch/. */
+/** The views a review covers, in tab order: L0, the decision flow when decision.json exists, the sequence previews, L2, then one `arch:<stem>` per draft in arch/. Every one needs the owner's verdict. L1 is no review view: it is hidden input to the sequence previews. */
 export const reviewViews = (dir: string): string[] => tabViews(dir)
-/** The views the page draws, in tab order: L0, L1, the decision flow when decision.json exists, L2, then the architecture drafts. Every one of them takes verdicts. */
-export const tabViews = (dir: string): string[] => [...VR_VIEWS.slice(0, 2), ...(hasDecision(dir) ? [DECISION_VIEW] : []), ...VR_VIEWS.slice(2), ...archStems(dir).map((s) => "arch:" + s)]
+/** The views the page draws, in tab order: L0, the decision flow when decision.json exists, the sequence previews (seq-preview/), L2, then the architecture drafts. Every one of them takes verdicts. No L1 (Flow) tab. */
+export const tabViews = (dir: string): string[] => [VR_VIEWS[0], ...(hasDecision(dir) ? [DECISION_VIEW] : []), ...previewStems(dir).map((s) => PREVIEW_PREFIX + s), VR_VIEWS[2], ...archStems(dir).map((s) => "arch:" + s)]
 
 /** Whether `root` holds a visual-review folder for the dossier with at least one of l0/l1/l2/decision.json. */
 export const hasVisualReview = (root: string, dossier: string): boolean => VR_VIEWS.some((v) => existsSync(join(vrDir(root, dossier), v.toLowerCase() + ".json"))) || hasDecision(vrDir(root, dossier))
@@ -896,7 +896,8 @@ export async function visualReview(dir: string, dossier: string): Promise<Visual
   const res: VisualReview = { dossier, dir, rev: "", views: { L0: null, L1: null, L2: null }, issues: [], hasReview: existsSync(join(dir, "review.json")) }
   const h = createHash("sha256")
   const previews = previewStems(dir).map((s) => PREVIEW_PREFIX + s)
-  for (const v of [...tabViews(dir), ...previews]) {
+  // L1 (l1.json) is no tab and no review view: the scripts still author and validate it, the sequence previews derive from it.
+  for (const v of [...new Set([...tabViews(dir), ...previews])]) {
     const file = viewFile(dir, v)!
     if (!existsSync(file)) continue
     const isPreview = previewStemOf(v) !== null
@@ -931,7 +932,6 @@ export async function visualReview(dir: string, dossier: string): Promise<Visual
     try { out.layout = await layoutGraph(out.graph); out.issues.push(...checkLayout(out.graph, out.layout)) } catch (e) { out.issues.push({ code: "layout_failed", where: "", message: (e as Error).message }) }
   }
   res.rev = h.digest("hex").slice(0, 16)
-  // A preview is context, not part of the review: its issues stay on its own tab and never count against the change.
-  res.issues = Object.keys(res.views).filter((v) => previewStemOf(v) === null).flatMap((v) => (res.views[v]?.issues ?? []).map((i) => ({ ...i, where: v + (i.where ? "." + i.where : "") })))
+  res.issues = Object.keys(res.views).flatMap((v) => (res.views[v]?.issues ?? []).map((i) => ({ ...i, where: v + (i.where ? "." + i.where : "") })))
   return res
 }

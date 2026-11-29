@@ -54,7 +54,7 @@ when every flow built, 1 when any flow failed to build (the evidence says which)
 
 `--write-previews` (stage 3, no driver) writes the same `seq-preview/<stem>.json` drafts as `--shadow-all` in `on`, whatever the driver says: the
 sequence part of the review always exists. Only L1 flows with an added or changed step and no `new_stem` qualify (at most 6); with none, nothing is
-written and the author states `sequence_none` in parts.json. Exit 0 when every flow built, 1 when one failed, 2 when l1.json is unusable.
+written and the author draws a sequence by hand (an arch draft of view seq): the sequence part is mandatory and has no `none` statement. Exit 0 when every flow built, 1 when one failed, 2 when l1.json is unusable.
 
 A draft of an EXISTING architecture diagram (the "affected" part of stage 3: `meta.updates_existing: true`, the file copied from
 docs/architecture with the change drawn, elements `added` / `changed` / `removed`) goes through the same arch/<stem>.json path. `--preview` stamps
@@ -661,7 +661,7 @@ def build_seq_drafts(l1: dict, removed: set, skip_new_stem: bool) -> tuple:
 def write_seq_previews(dossier_id: str, repo: str) -> int:
     """Stage 3, whatever the driver says: write `.discovery/visual-review/<ID>/seq-preview/<stem>.json` (at most PREVIEW_MAX) for the
     L1 flows that add or change a step and have no `Diagrams new:` stem. The sequence part of the review always exists: with no
-    qualifying flow nothing is written and the author states `sequence_none` in parts.json. Reads l1.json / review.json only; exit 0
+    qualifying flow nothing is written and the author draws a sequence by hand (an arch draft of view seq): the sequence part is mandatory and has no `none` statement. Reads l1.json / review.json only; exit 0
     when every flow built, 1 when a flow failed to build, 2 when l1.json is missing or unusable."""
     vr = os.path.join(repo, ".discovery", "visual-review", dossier_id)
     l1p = os.path.join(vr, "l1.json")
@@ -1339,7 +1339,7 @@ def _selftest() -> int:
     check("write-previews:no-new_stem-flow-no-arch", not os.path.exists(os.path.join(vrs, "arch")) and "seq-new.json" not in got_off)
     with contextlib.redirect_stdout(io.StringIO()):
         check("write-previews:no-l1-exit-2", write_seq_previews("W-404", ds) == 2)
-    # no qualifying flow: nothing written (the author then states sequence_none)
+    # no qualifying flow: nothing written (the author then draws a sequence by hand; the gate has no `none` statement for it)
     l1_ctx = copy.deepcopy(l1s)
     l1_ctx["flows"] = [f for f in l1_ctx["flows"] if f["id"] == "f-ctx"]
     json.dump(l1_ctx, open(os.path.join(vrs, "l1.json"), "w"))

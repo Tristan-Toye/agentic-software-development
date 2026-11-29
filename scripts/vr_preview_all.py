@@ -89,8 +89,7 @@ def build(repo: str, dossier_id: str, base: str | None) -> dict:
     if seq:
         vr_promote.write_previews(out, seq)
         done["seq-preview"] = sorted(seq)
-    else:
-        parts["sequence_none"] = "No sequence: no L1 flow adds or changes a step, so there is no flow to draw (%s)" % AUTO
+    # no qualifying flow: nothing to write; the sequence part is mandatory, so parts_issues reports it as a gap (no `none` statement exists)
     # architecture affected: each is shown as committed
     info = validate_pipeline.affected_diagrams_stage3(root, base or "HEAD", dossier_id)
     arch_docs = root / "docs" / "architecture"
@@ -175,8 +174,9 @@ def selftest() -> int:
         ok("l0 copied", os.path.isfile(os.path.join(out, "l0.json")))
         ok("anchored diagram shown as committed with its base hash", os.path.isfile(os.path.join(out, "arch", "c4-a.json"))
            and _load(os.path.join(out, "arch", "c4-a.json"))["meta"]["updates_existing"], res)
-        ok("none parts carry reasons, no gap for decision/sequence/new",
-           not [g for g in res["gaps"] if g.get("path") in ("decision", "sequence", "new")], res["gaps"])
+        ok("none parts carry reasons, no gap for decision/new; the sequence is mandatory, so no L1 flow is a gap",
+           not [g for g in res["gaps"] if g.get("path") in ("decision", "new")]
+           and [g.get("path") for g in res["gaps"] if g.get("path") == "sequence"] == ["sequence"], res["gaps"])
         after = {f: hashlib.sha256(open(os.path.join(vr, f), "rb").read()).hexdigest() for f in before}
         ok("review.json and the stage-3 files are untouched", before == after)
         ok("no new files beside preview-all", sorted(os.listdir(vr)) == sorted(list(before) + [PREVIEW_ALL]), os.listdir(vr))

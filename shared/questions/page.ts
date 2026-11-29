@@ -283,7 +283,7 @@ const VR = {}, VRS = {}, VRPV = {}; /* VRPV: per dossier, whether the "All diagr
 const VR_NS = 'ht' + 'tp://www.w3.org/2000/svg', VR_MARK = { added: '+', changed: '~', removed: '−', context: '=' };
 const VR_PASS = { diff: () => true, before: (s) => s !== 'added', after: (s) => s !== 'removed' };
 const VR_MODES = [['before', 'Before'], ['after', 'After'], ['diff', 'Diff']];
-const VR_TABS = { L0: 'Features', L1: 'Flow', decision: 'Decisions', L2: 'Components' };
+const VR_TABS = { L0: 'Features', L1: 'Flow', decision: 'Decisions', L2: 'Code changes' }; /* L1 (Flow) is named only for a committed diagram; a change review has no Flow tab */
 ${vrWalkOrder.toString()}
 ${vrDecisionStats.toString()}
 ${paneRead.toString()}
@@ -434,22 +434,22 @@ function vrSeqArrow(gg, a, status) {
 }
 function vrBuild(host, key, data) {
   const st = VRS[key] = VRS[key] || {}; const have = Object.keys(data.views).filter(k => data.views[k]); /* L0, L1, L2, then one arch:<stem> per new architecture diagram (Architecture impact) */
-  if (!st.view || !data.views[st.view]) st.view = (!data.mapPath && data.views.L1) ? 'L1' : have[0]; /* the numbered Flow (L1) is the view a change diagram opens on */ st.mode = st.mode || 'diff';
+  const isSeqKey = k => k.indexOf('seqpreview:') === 0 || (k.indexOf('arch:') === 0 && !!data.views[k] && data.views[k].view === 'seq');
+  if (!st.view || !data.views[st.view]) st.view = (!data.mapPath && have.find(isSeqKey)) || have[0]; /* a change diagram opens on its first sequence (the mandatory part); a committed diagram on its first view */ st.mode = st.mode || 'diff';
   if (st.rev !== data.rev) { st.rev = data.rev; st.col = {}; st.lc = {}; /* a committed diagram opens with the groups the server named folded (the areas of the product map, the big groups of a large view) */ have.forEach(k => { if (!data.mapPath && data.views[k].view !== 'seq') return; const c = data.views[k].collapsed; if (c && c.length) st.col[k] = c.slice().sort(); }); }
   const bar = vrDom('div', 'vrbar', null, host); vrDom('h2', 'vrh', (data.mapPath && data.views[have[0]] && data.views[have[0]].title) || 'Change diagram', bar);
+  /* The Code changes (L2) view says what its boxes and arrows are, one line under the heading. */
+  const cap = vrDom('p', 'small mut vrcap', 'Boxes are the files, modules and types the change adds or touches; arrows are dependencies; + added, ~ changed, − removed.', host); cap.hidden = true;
+  const syncCap = () => { cap.hidden = !!data.mapPath || st.view !== 'L2' || !!st.intent; };
   const tabs = vrDom('span', 'vrgrp', null, bar), modes = vrDom('span', 'vrgrp', null, bar);
   const tb = {}, mb = {}; modes.hidden = !!data.mapPath;
   /* The Intent tab (before L0): the run's short summary of what the change sets out to accomplish (intent.md), as context for the review. */
   const intent = !data.mapPath && data.intent ? data.intent : null; let inB = null;
   if (intent) { inB = vrDom('button', 'btn sm', 'Intent', tabs); inB.type = 'button'; inB.title = 'What this change sets out to accomplish'; inB.onclick = () => setIntent(true); }
-  /* The Sequence tabs (auto-drafted previews from the L1 flows, next to Decisions): context, no verdicts, no part of the approval. */ const prevKeys = have.filter(k => k.indexOf('seqpreview:') === 0);
-  /* Sequence diagrams are on demand: their tabs stay hidden (the numbered Flow is the default) until the Sequence diagrams button opens them. */
-  const isSeqTab = k => !data.mapPath && (k.indexOf('seqpreview:') === 0 || (k.indexOf('arch:') === 0 && !!data.views[k] && data.views[k].view === 'seq')); let sqB = null;
-  function syncSeq() { const on = !!st.seqOn || isSeqTab(st.view); Object.keys(tb).forEach(k => { if (isSeqTab(k)) tb[k].hidden = !on; }); if (sqB) { sqB.setAttribute('aria-pressed', String(on)); sqB.textContent = on ? 'Hide sequences' : 'Sequence diagrams'; } }
-  ['L0', 'L1', 'decision'].filter(k => k !== 'decision' || data.views[k]).concat(prevKeys, ['L2'], have.filter(k => k.indexOf('arch:') === 0)).forEach(k => { const isArch = k.indexOf('arch:') === 0, isPrev = k.indexOf('seqpreview:') === 0; const b = vrDom('button', 'btn sm', isPrev ? 'Sequence' + (prevKeys.length > 1 ? ' ' + (prevKeys.indexOf(k) + 1) : '') + ' (auto draft)' : isArch ? k.slice(5) : data.mapPath ? (data.views[k] && data.views[k].tab) || VR_TABS[k] : k === 'decision' ? VR_TABS[k] : k + ' ' + VR_TABS[k], tabs); if (k === 'decision') b.title = 'What happens at each condition of the change (start, steps, decisions, ends)'; if (isPrev) b.title = (data.views[k].title || k.slice(11)) + ': a sequence drawn mechanically from the Flow view. A preview: no verdicts, not part of the approval, never promoted.'; if (isArch) b.title = 'New architecture diagram ' + k.slice(5) + ' (Architecture impact)'; b.type = 'button'; b.disabled = !data.views[k]; b.hidden = (!!data.mapPath && !data.views[k]) || isSeqTab(k); tb[k] = b; b.onclick = () => { setIntent(false); st.view = k; wkOff(); draw(); }; });
-  const seqTabs = have.filter(isSeqTab);
-  if (seqTabs.length) { sqB = vrDom('button', 'btn sm', 'Sequence diagrams', tabs); sqB.type = 'button'; sqB.title = 'Show the sequence diagrams of this change (drawn on demand; the numbered Flow is the default view)'; sqB.onclick = () => { setIntent(false); if (isSeqTab(st.view)) { st.seqOn = false; st.view = data.views.L1 ? 'L1' : have.find(k => !isSeqTab(k)) || st.view; } else { st.seqOn = true; st.view = seqTabs[0]; } wkOff(); draw(); }; }
-  syncSeq();
+  /* The sequence tabs (auto drafts from the L1 flows, and sequence drafts of arch/) are always shown, right after Decisions: the sequence is a mandatory part, with verdicts like the others. */ const prevKeys = have.filter(k => k.indexOf('seqpreview:') === 0);
+  const isSeqTab = k => !data.mapPath && isSeqKey(k);
+  const archSeq = have.filter(k => k.indexOf('arch:') === 0 && isSeqTab(k)), archOther = have.filter(k => k.indexOf('arch:') === 0 && !isSeqTab(k));
+  (data.mapPath ? ['L0', 'L1', 'L2'] : ['L0'].concat(data.views.decision ? ['decision'] : [], prevKeys, archSeq, ['L2'], archOther)).forEach(k => { const isArch = k.indexOf('arch:') === 0, isPrev = k.indexOf('seqpreview:') === 0; const b = vrDom('button', 'btn sm', isPrev ? 'Sequence' + (prevKeys.length > 1 ? ' ' + (prevKeys.indexOf(k) + 1) : '') + ' (auto draft)' : isArch ? k.slice(5) : data.mapPath ? (data.views[k] && data.views[k].tab) || VR_TABS[k] : k === 'decision' ? VR_TABS[k] : k === 'L2' ? VR_TABS.L2 : k + ' ' + VR_TABS[k], tabs); if (k === 'decision') b.title = 'What happens at each condition of the change (start, steps, decisions, ends)'; if (isPrev) b.title = (data.views[k].title || k.slice(11)) + ': a sequence drawn mechanically from the L1 flows. Part of the approval, never promoted.'; if (isArch) b.title = (isSeqTab(k) ? 'Sequence diagram ' : 'New architecture diagram ') + k.slice(5) + ' (Architecture impact)'; if (k === 'L2' && !data.mapPath) b.title = 'The files, modules and types the change adds or touches, and their dependencies'; b.type = 'button'; b.disabled = !data.views[k]; b.hidden = !!data.mapPath && !data.views[k]; tb[k] = b; b.onclick = () => { setIntent(false); st.view = k; wkOff(); draw(); }; });
   /* Every part of the review is listed here, its content (an Open button for the canvas tab) or its stated "none - reason" card; nothing sits behind a driver. The preview view adds a comment box per part (kept beside the preview, never in review.json). */
   if (data.parts && !data.mapPath) {
     const nCont = data.parts.filter(x => x.kind === 'content').length;
@@ -458,7 +458,7 @@ function vrBuild(host, key, data) {
     data.parts.forEach(x => {
       const c = vrDom('div', 'vrpart ' + x.kind, null, pbox); vrDom('strong', '', x.label, c); vrDom('span', 'small mut', x.kind === 'content' ? ' drawn' : ' none', c);
       if (x.reason) vrDom('p', 'small', x.reason, c);
-      if (x.views && x.views.length) { const o = vrDom('button', 'btn sm', 'Open', c); o.type = 'button'; o.onclick = () => { const v0 = x.views.find(v => data.views[v]); if (!v0) return; if (v0.indexOf('seqpreview:') === 0 && !st.seqOn && sqB) { sqB.click(); } const t = tb[v0]; if (t) t.click(); }; }
+      if (x.views && x.views.length) { const o = vrDom('button', 'btn sm', 'Open', c); o.type = 'button'; o.onclick = () => { const v0 = x.views.find(v => data.views[v]); if (!v0) return; const t = tb[v0]; if (t) t.click(); }; }
       if (data.previewAll) {
         const ta = vrDom('textarea', 'vrpcm', null, c); ta.rows = 2; ta.placeholder = 'Is this part useful? Your comment'; ta.value = ((data.comments || {})[x.key] || {}).comment || ''; ta.setAttribute('aria-label', 'Comment on ' + x.label);
         const sv = vrDom('button', 'btn sm', 'Save comment', c); sv.type = 'button'; const mg = vrDom('span', 'small mut', '', c);
@@ -497,7 +497,7 @@ function vrBuild(host, key, data) {
   if (intent) { if (intent.title) vrDom('h3', '', intent.title, inBox); let ul = null;
     String(intent.text).split('\n').forEach(l => { const t = l.trim(); if (!t) { ul = null; return; } const m = /^([-*]|\d+\.)\s+(.*)$/.exec(t);
       if (m) { ul = ul || vrDom('ul', '', null, inBox); vrDom('li', '', m[2], ul); } else { ul = null; vrDom(/^#+\s/.test(t) ? 'h4' : 'p', '', t.replace(/^#+\s*/, ''), inBox); } });
-    vrDom('p', 'small mut', 'Written by the run with the diagrams (' + intent.file + '). The L0, L1 and L2 tabs show the change itself.', inBox); }
+    vrDom('p', 'small mut', 'Written by the run with the diagrams (' + intent.file + '). The Features, Sequence and Code changes tabs show the change itself.', inBox); }
   const body = vrDom('div', 'vrbody', null, host), svg = vrEl('svg', { class: 'vrsvg', role: 'img', 'aria-label': 'Change diagram' }); const cv = vrDom('div', 'vrcv', null, body); cv.tabIndex = -1; cv.appendChild(svg);
   /* The hover card: the full text of whatever element the pointer is on (box, group, edge), at every zoom, since box text is cut and gets small. */
   const hovIt = new WeakMap(), hc = vrDom('div', 'vrhc', null, cv); hc.hidden = true; hc.setAttribute('role', 'tooltip'); let hovOn = null;
@@ -553,7 +553,7 @@ function vrBuild(host, key, data) {
     vrDom('p', 'small mut', 'Evidence' + (tiers ? ' (' + tiers + ')' : '') + (ev.length ? '' : ': none'), insp);
     ev.forEach(x => vrDom('code', 'vrev', vrEv(x, vrHand(cur.graph)), vrDom('p', 'small', null, insp)));
     Object.keys(els).forEach(k => els[k].g.classList.toggle('sel', k === id));
-    st.sel = id; if (reviewing && st.view.indexOf('seqpreview:') !== 0 && cur.graph.nodes.some(n => n.id === id && !n.collapsed)) verdictBox(id);
+    st.sel = id; if (reviewing && cur.graph.nodes.some(n => n.id === id && !n.collapsed)) verdictBox(id);
   }
   /* VR-04: the verdict of the owner on one element. Saved to review.json by the server; a Question with a comment also goes to the agent. */
   const VD = [['ok', 'OK'], ['question', 'Question'], ['change', 'Change'], ['remove', 'Remove from scope']];
@@ -676,8 +676,8 @@ function vrBuild(host, key, data) {
     draw(b ? { id: id, sx: vp.x + b.x * vp.k, sy: vp.y + b.y * vp.k } : null, id);
   }
   function paint(v, anchor, selId) {
-    hovHide(); cur = v; Object.keys(tb).forEach(k => tb[k].setAttribute('aria-pressed', String(k === st.view))); exB.hidden = !seqGroups().length; exB.textContent = colOf(st.view).length ? 'Expand all' : 'Fold all'; syncSeq();
-    const isPv = st.view.indexOf('seqpreview:') === 0; pvB.hidden = !isPv; pvB.textContent = isPv ? 'Auto-drafted preview, not part of the review. This sequence was built mechanically from the Flow view' + (v.note ? ' (' + v.note + ')' : '') + '. Read it as a picture of the order of the steps: the arrows are not verified calls. There are no verdicts here, it is never promoted into docs/architecture, and it does not block the approval.' : '';
+    hovHide(); cur = v; syncCap(); Object.keys(tb).forEach(k => tb[k].setAttribute('aria-pressed', String(k === st.view))); exB.hidden = !seqGroups().length; exB.textContent = colOf(st.view).length ? 'Expand all' : 'Fold all';
+    const isPv = st.view.indexOf('seqpreview:') === 0; pvB.hidden = !isPv; pvB.textContent = isPv ? 'Auto-drafted sequence, built mechanically from the L1 flows' + (v.note ? ' (' + v.note + ')' : '') + '. Read it as a picture of the order of the steps: the arrows are not verified calls. Give it a verdict like the other diagrams: it is part of the approval. It is never promoted into docs/architecture.' : '';
     svg.replaceChildren(); els = {}; root = null; ovSvg = null; ovVp = null; ovRects = {}; ov.replaceChildren(); ov.hidden = true; st.sel = ''; insp.replaceChildren(); vrDom('p', 'small mut', 'Click an element for its description and evidence. Drag to pan; Ctrl or Cmd + wheel to zoom; the wheel scrolls the page; click a group header to fold it; in a folded view, click a folded box to open it.', insp);
     if (!cur.layout || !cur.graph) { note.textContent = cur.issues.map(i => i.message).join('; ') || 'This view could not be laid out.'; return; }
     const g = cur.graph, L = cur.layout, defs = vrEl('defs', {}, svg), mk = vrEl('marker', { id: 'vr-ar', viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 8, markerHeight: 8, markerUnits: 'userSpaceOnUse', orient: 'auto-start-reverse' }, defs);
@@ -826,7 +826,7 @@ function vrBuild(host, key, data) {
   cv.addEventListener('keydown', wkKey); wbar.addEventListener('keydown', wkKey);
   wkB.onclick = () => { if (wk.on) wkOff(); else wkOn(); }; wkPrev.onclick = () => wkStep(-1); wkNext.onclick = () => wkStep(1); wkExit.onclick = wkOff;
   if (reviewing && !st.review) st.review = data.review;
-  function setIntent(on) { on = !!on && !!intent; st.intent = on; inBox.hidden = !on; body.hidden = on; leg.hidden = on || !!data.mapPath; if (inB) inB.setAttribute('aria-pressed', String(on)); if (on) { wkOff(); Object.keys(tb).forEach(k => tb[k].setAttribute('aria-pressed', 'false')); } }
+  function setIntent(on) { on = !!on && !!intent; st.intent = on; syncCap(); inBox.hidden = !on; body.hidden = on; leg.hidden = on || !!data.mapPath; if (inB) inB.setAttribute('aria-pressed', String(on)); if (on) { wkOff(); Object.keys(tb).forEach(k => tb[k].setAttribute('aria-pressed', 'false')); } }
   draw(); paintBar(); setFs(!!st.fs); setIntent(st.intent === undefined ? !!intent : st.intent);
 }
 

@@ -1,5 +1,5 @@
-// The parts of a visual review, always all listed (L0, L1, L2, decision flow, sequence, architecture affected, architecture new):
-// each is real content (a diagram tab) or a stated `none - <reason>` card. Read from `.discovery/visual-review/<ID>/` (or its
+// The parts of a visual review, always all listed (L0 features, decision flow, sequence, L2 code changes, architecture affected, architecture new):
+// each is real content (a diagram tab) or a stated `none - <reason>` card; the sequence is mandatory, so it has no stated-none card, only a missing one. L1 is no part: hidden input to the sequences. Read from `.discovery/visual-review/<ID>/` (or its
 // `preview-all/` preview) on the server: parts.json holds the author's reasons, the files hold the content. A review written
 // before parts.json existed still lists every part; a missing one says it was not drawn. Also the comment boxes of the preview
 // view ("All diagrams (preview)"): comments.json beside the preview, never review.json (a preview is never an approval).
@@ -28,10 +28,11 @@ export function readParts(dir: string): PartEntry[] {
   const parts = readJson(join(dir, "parts.json")) ?? {}
   const out: PartEntry[] = []
   const reasonOf = (k: string): string => text(parts[k]) || LEGACY
-  for (const [k, label] of [["L0", "L0 features"], ["L1", "L1 flow"], ["L2", "L2 nodes"]] as const) {
+  const core = (k: "L0" | "L2", label: string) => {
     const has = existsSync(join(dir, k.toLowerCase() + ".json"))
     out.push({ key: k, label, kind: has ? "content" : "none", views: has ? [k] : [], ...(has ? {} : { reason: "not drawn: " + k.toLowerCase() + ".json is missing" }) })
   }
+  core("L0", "L0 features")
   out.push(hasDecision(dir)
     ? { key: "decision", label: "Decision flow", kind: "content", views: [DECISION_VIEW] }
     : { key: "decision", label: "Decision flow", kind: "none", views: [], reason: reasonOf("decision_none") })
@@ -42,8 +43,9 @@ export function readParts(dir: string): PartEntry[] {
   const isSeq = (s: string): boolean => (readJson(join(dir, "arch", s + ".json")) ?? {}).view === "seq"
   const seqArch = drafts.filter((s) => isSeq(s) && !isUpdate(s)).map((s) => "arch:" + s)
   out.push(seq.length || seqArch.length
-    ? { key: "sequence", label: "Sequence", kind: "content", views: [...seq, ...seqArch], reason: "on demand: open it with the Sequence diagrams button" }
-    : { key: "sequence", label: "Sequence", kind: "none", views: [], reason: reasonOf("sequence_none") })
+    ? { key: "sequence", label: "Sequence", kind: "content", views: [...seq, ...seqArch] }
+    : { key: "sequence", label: "Sequence", kind: "none", views: [], reason: "missing: the sequence part is mandatory and no sequence diagram was drawn" })
+  core("L2", "L2 code changes")
   const updates = drafts.filter(isUpdate)
   const unchanged: any[] = Array.isArray(parts.unchanged) ? parts.unchanged.filter((u: any) => u && typeof u.stem === "string") : []
   for (const s of updates) out.push({ key: "affected:" + s, label: "Architecture impact, affected: " + s, kind: "content", views: ["arch:" + s] })

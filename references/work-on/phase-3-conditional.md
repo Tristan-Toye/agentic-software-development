@@ -216,8 +216,8 @@ compared against this one.
    **Every part is mandatory.** The author also wrote `<OUT_DIR>/parts.json` and, for each `AFFECTED`
    diagram, either a draft `arch/<stem>.json` of the updated diagram (`meta.updates_existing: true`; the
    owner reviews it as before and after with the same verdicts) or an `unchanged` statement
-   (`Diagram <stem> unchanged: <why>`). Decision, sequence, affected and new are each content or a
-   stated `none — <reason>` (`No decisions in this change: <why>`, `No sequence: <why>`,
+   (`Diagram <stem> unchanged: <why>`). Decision, affected and new are each content or a
+   stated `none — <reason>` (`No decisions in this change: <why>`,
    `No architecture diagram affected: <why>`, `No new diagram: <why>`; a repository with no
    `docs/architecture/*.json` says so). Check it:
    `python3 scripts/vr_graph.py parts <OUT_DIR> --decision <yes|no> --new <stems|none> --affected <stems|none>`
@@ -230,21 +230,23 @@ compared against this one.
    from the `l1.json` flow; for `c1-*` and `c4-*` it validates the author's
    draft; nothing is written under `docs/`). The dashboard shows each draft as
    a tab of the fourth part, "Architecture impact", with the same verdicts as
-   L0, L1 and L2. A non-zero exit is a defect in the draft or in `l1.json`:
+   L0, the sequences and L2 ("Code changes"). A non-zero exit is a defect in the draft or in `l1.json`:
    re-spawn the author with the output in `ERRORS`, same two-attempt limit.
    Whatever the driver says, run
    `python3 "${PLUGIN_ROOT}/scripts/vr_promote.py" --write-previews --dossier-id <ID> --repo <repo>`
    once, after the last repair of `l1.json`: it writes `.discovery/visual-review/<ID>/seq-preview/<stem>.json`
    (the L1 flows that add or change a step and have no `Diagrams new:` stem, at most 6), the sequence part
-   of the review; with no such flow the author's `sequence_none` stands. When `ASD_DRIVER_VR_PROMOTE_PREVIEW`
+   of the review; with no such flow the author draws a
+   sequence by hand (an arch draft of view seq): the sequence is mandatory and there is no `sequence_none`. When `ASD_DRIVER_VR_PROMOTE_PREVIEW`
    is `shadow` or `on`: also run
    `python3 "${PLUGIN_ROOT}/scripts/vr_promote.py" --shadow-all --dossier-id <ID> --repo <repo>`
    once, after the last repair of `l1.json`; read nothing from its output, it only records evidence.
    A step with no `to` / `call_kind` is no failure (its routing is inferred from the step order), but
    the author writes them under `STEP_ROUTING: all` so the arrows are the author's, not inferred.
    The dashboard lists every part (a "none — reason" card for each part without content) and draws each
-   sequence preview as a "Sequence (auto draft)" tab, on demand. A preview is never promoted into
-   docs/architecture, takes no verdicts and is no part of the approval.
+   sequence preview as a "Sequence (auto draft)" tab, always visible; the canvas opens on the first one.
+   A preview is never promoted into docs/architecture, but it takes verdicts and is part of the approval.
+   L1 has no tab and no verdict: it stays only as input to the previews and to `flow_coverage.py`.
    The owner's verdicts are recorded in `review.json` against the hash of the
    file they saw; any later edit of `l1.json` or of a draft (a contract
    revision that re-runs the author) changes that hash, and Phase 9's
@@ -268,8 +270,8 @@ compared against this one.
    `B|Changes requested|back to the contract`, the dashboard view of the
    three files (and the Decisions tab when `decision.json` exists) linked in the question text, `--blocks` the Phase 4 fan-out.
    Then `ask_owner.py wait`; the run waits for the answer, with no time-boxed
-   default (OQ-08 = A). The owner reviews L0, L1, L2, the Decisions tab when `decision.json` exists, and every architecture
-   tab; the answer `A` needs every element of all of them OK. The owner gives a verdict per element on the
+   default (OQ-08 = A). The owner reviews L0 (Features), the Decisions tab when `decision.json` exists, every sequence tab (mandatory),
+   L2 (Code changes) and every architecture tab (required when a draft exists); the answer `A` needs every element of all of them OK. The owner gives a verdict per element on the
    dashboard canvas (OK, Question, Change, Remove from scope) and sends the
    review in one action (or presses **Approve all**, which marks every element
    OK and answers `A` in one click, refused while any element is flagged; the
@@ -299,12 +301,16 @@ compared against this one.
 6. Record the outcome as a `## Build log` line, exactly one of:
 
    ```
-   VISUAL-REVIEW: approved — L0 <n>, L1 <n>, L2 <n>, decision <n>, arch <stem> <n>, arch <stem> <n> (<dashboard link>)
+   VISUAL-REVIEW: approved — L0 <n>, L2 <n>, seq <n>, decision <n>, arch <stem> <n>, arch <stem> <n> (<dashboard link>)
    VISUAL-REVIEW: changes requested — <element ids of the review.json lines with verdict change or remove>
    VISUAL-REVIEW: skipped — <reason>   (step 1 only: unsupported repository, that is a language with no extractor, or the owner said go on)
    ```
 
-   The counts are the node counts of the three files, then `decision <n>` when `decision.json` exists
+   `L0 <n>` and `L2 <n>` are the node counts of `l0.json` and `l2.json`. `seq <n>` is the number of sequence
+   diagrams the owner approved: the auto-drafts in `seq-preview/` plus the `arch/` drafts of view `seq`, at least 1.
+   There is no `L1` entry: `l1.json` is no review tab, only the input the sequence drafts are derived from, and it is
+   still validated. (A line written before this rule names `L1 <n>` instead of `seq <n>` and is still accepted.)
+   Then `decision <n>` when `decision.json` exists
    (required whenever the branch rule says yes; when its words are no condition of the changed behaviour and the
    author drew none, record `decision none — <reason>` instead), then one
    `arch <stem> <n>` entry per architecture draft in `arch/` (its node count;
