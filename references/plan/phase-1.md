@@ -8,6 +8,10 @@ or confirms a no-go. Nothing is investigated in depth before that answer — a
 wrong reading of the intent is the most expensive mistake available to you,
 and a frame costs the owner one click when it is right.
 
+**One exception: a frame with no blocking question skips this stop** and rides
+as `Q0` on the Phase 3 CONFIRM card, so the owner answers once (below, "When the
+frame card is batched into Phase 3").
+
 ### Intake
 
 
@@ -144,6 +148,38 @@ Phase 2): at most one page, for a person reading on a phone.
   Phase 2 (no new dossier). Name it, its question and its timebox.
 - **Recommendation** — go, or no-go with the reason.
 
+### When the frame card is batched into Phase 3
+
+The frame card is a stop, and an owner wait costs a session start. Skip it, and
+put the frame on the Phase 3 CONFIRM card as its first question, when **every**
+one of these holds (judge each from the frame you just wrote, not from hope):
+
+1. The recommendation is **go**, and the overlap search found nothing that
+   covers the request (`Overlap: none`, or a dossier that only touches it and
+   is named for context). A no-go or a covered-by recommendation always gets its
+   own card now.
+2. The intent has **one** reading. A free-form description whose restatement
+   could mean two different products, or a Jira ticket whose comments
+   disagree, is a blocking question.
+3. **No spike** is named and no unknown could turn the plan into a no-go or
+   change its approach (the frame's **Unknowns** hold only things a scout or
+   the code answers).
+4. The frame adds or redefines **no product-model concept**, and Phase 1 did
+   not bootstrap `docs/product/model.md` (that draft keeps its own card here).
+5. It is not a re-plan of a dossier whose frame stands (that skips the card
+   already).
+
+All five hold → write `frame.md` as below, log `FRAME-CARD: batched into
+Phase 3 — no blocking question`, skip claiming the dossier ID (it is claimed in
+Phase 3 once the owner has answered), and finish Phase 1 with its checkpoint
+(`NEXT: Phase 2`). Any one fails → the card below, as before. When in doubt, ask
+now: the batch saves an owner wait, never a wrong reading, and the
+product-impact-only question rule is unchanged (a batched frame asks only what
+this card would have asked).
+
+If the owner later answers Q0 with **change** or **no-go**, Phase 3 applies it
+as the cases below say; Phase 2 may then be redone for what the change touches.
+
 ### The frame card — the owner approves before you continue
 
 Put the frame to the owner as one card, in the card layout
@@ -181,7 +217,8 @@ under `**Details**`. Then run `ask_owner.py wait <id>` for each card as a
 background command and end the turn; nothing in this run is unblocked before
 the answers.
 
-- **Go** → claim the dossier ID now (Phase 4 writes it):
+- **Go** → claim the dossier ID now (Phase 4 writes it; a batched frame claims
+  it in Phase 3 after the answer):
   `python3 ${PLUGIN_ROOT}/scripts/claim_id.py --repo <repo> --kind W --for plan/<KEY>`
   (`formats/evidence-and-ids.md` §4: final, and no open sibling plan PR holds
   it; only when the claim exits 1 — no remote, no push access — mint

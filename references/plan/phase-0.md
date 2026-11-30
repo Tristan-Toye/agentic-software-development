@@ -38,3 +38,30 @@ against `${RUN_ROOT}`, and every payload path is its absolute expansion.
 Then make the first checkpoint, `Phase 0 — plan: mode`, so the learned rules
 for `plan` reach you before intake (`primary-agents/plan.md`, "Checkpoint each
 phase").
+
+### Resuming: a fresh phase session
+
+Under the runner each phase runs in a session of its own: the session ends at the
+phase's checkpoint and the next phase starts fresh. When the message after the
+command starts `RUNNER HAND-OFF` and holds a `RESUME PACK for /plan phase <N>`,
+you are that fresh session, and the pack replaces everything this file and the
+dossier would otherwise make you read:
+
+1. **Skip the mode check.** The Phase 0 checkpoint in the pack states the mode
+   and `${RUN_ROOT}`; use them as written. Do not run `validate_pipeline.py --mode`
+   again, and do not make the Phase 0 checkpoint again.
+2. **Read only the pack and the phase doc.** The pack holds the last
+   checkpoint summaries, the dossier sections this phase needs, the paths of the
+   findings, register and frame files, and the owner's answers since the last
+   checkpoint. Then read `references/plan/phase-<N>.md` whole, once, at the path
+   the pack gives. Never read the whole dossier, another phase's doc, or
+   the investigation again.
+3. **Open more only on a named need**: a section the pack left out
+   (`dossier_edit.py section <dossier> '<heading>'`), the findings file when the
+   phase works from it (Phase 3 on: it holds conclusions), the register file in
+   Phases 4-5.
+4. Carry on from the `NEXT:` line. Your first `phase_checkpoint` returns the
+   learned rules for `plan`: open the ones that bear with `doc_section`.
+
+A start with no pack (the runner's plain hand-off, or `/plan` run by hand) goes
+through Phase 0 as above and reads the phase file of the phase it resumes in.
