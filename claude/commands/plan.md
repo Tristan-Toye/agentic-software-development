@@ -119,11 +119,11 @@ Read `${PLUGIN_ROOT}/references/plan/phase-4.md` at the start of this phase.
 
 ## Phase 5 — The stubs, and the mechanical check
 
-Read `${PLUGIN_ROOT}/references/plan/phase-5.md` at the start of this phase.
+Read `${PLUGIN_ROOT}/references/plan/phase-5.md` at the start of this phase. Its mechanical steps run through `scripts/plan_mechanics.py`, one call each; you judge only what the script prints.
 
 ## Phase 6 — The contract pre-check
 
-Read `${PLUGIN_ROOT}/references/plan/phase-6.md` at the start of this phase.
+Read `${PLUGIN_ROOT}/references/plan/phase-6.md` at the start of this phase. Its mechanical steps run through `scripts/plan_mechanics.py`, one call each; you judge only what the script prints.
 
 ## Phase 7 — The product-coherence review
 
@@ -131,7 +131,7 @@ Read `${PLUGIN_ROOT}/references/plan/phase-7.md` at the start of this phase.
 
 ## Phase 8 — Refresh, the final card, `ready`, and the PR
 
-Read `${PLUGIN_ROOT}/references/plan/phase-8.md` at the start of this phase.
+Read `${PLUGIN_ROOT}/references/plan/phase-8.md` at the start of this phase. Its mechanical steps run through `scripts/plan_mechanics.py`, one call each; you judge only what the script prints.
 
 ## Invariants
 

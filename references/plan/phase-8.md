@@ -3,42 +3,41 @@
 
 ## Phase 8 — Refresh, the final card, `ready`, and the PR
 
-### 1. Refresh the anchors and the contract targets
+### 1. Refresh the anchors, then run the overlap search again
 
-The base may have moved while the plan waited on the owner. Check it against
-the commit the plan investigated (the fork point of Phase 1, or the checkout's
-`HEAD` at Phase 2 in local mode), written as a provisional `baseline_commit`
-when it is not set yet:
+The base may have moved while the plan waited on the owner. One call checks it
+against the commit the plan investigated (the fork point of Phase 1, or the
+checkout's `HEAD` at Phase 2 in local mode), written as a provisional
+`baseline_commit` when it is not set yet, and runs the overlap search again:
 
 ```bash
-git fetch origin <base>     # committed mode; local mode refreshes against HEAD
-python3 ${PLUGIN_ROOT}/scripts/plan_flow.py refresh --root ${RUN_ROOT} --dossier W-NNN --ref origin/<base>
+python3 ${PLUGIN_ROOT}/scripts/plan_mechanics.py refresh --root ${RUN_ROOT} --dossier W-NNN --base <base> \
+  [--merge] [--local] [--prev <the Phase 1 overlap output>]
 ```
 
+It fetches `origin/<base>` (`--local`: no fetch, refresh against `HEAD`), runs
+`plan_flow.py refresh` and `plan_flow.py overlap`, and prints the refresh
+verdict and the overlap lines (with `--prev`, only the ones the Phase 1 output
+did not have). `--merge` (committed mode) merges the base into the plan
+worktree when an anchor is gone or moved; a conflict aborts the merge and exits
+2 with the paths.
+
 - `refresh: clean` → go on.
-- `anchor gone` / `anchor moved?` → merge the base into the plan worktree
-  (committed mode), open the anchors again and fix them in the dossier.
+- `anchor gone` / `anchor moved?` → open the anchors again and fix them in the
+  dossier.
 - `contract target changed <path>: <names>` (exit 3) → the code a contract
   member builds on changed. Re-check those members against the new base: fix
   the contract where needed, re-materialise the stubs on a fork of the new base
   (Phase 5), and pre-check the changed members (Phase 6, `hashes --diff`).
+- A **new file overlap** (another dossier now touches the same files) is a
+  DECIDE row: the build order, and `blocked_by` when one must merge first
+  (Phase 3, "Scope"). A **new concept overlap** (another dossier now changes
+  the same product concept) is an owner question on the final card.
 
 `/work-on` runs the same refresh when it starts, and sends the dossier back to
 `/plan` when a contract target changed after this point.
 
-### 2. Run the overlap search again
-
-```bash
-python3 ${PLUGIN_ROOT}/scripts/plan_flow.py overlap --root ${RUN_ROOT} --dossier W-NNN
-```
-
-Compare it with the Phase 1 result. A **new file overlap** (another dossier now
-touches the same files) is a DECIDE row: the build order, and `blocked_by`
-when one must merge first (Phase 3, "Scope"). A **new concept overlap** (another
-dossier now changes the same product concept) is an owner question on the final
-card.
-
-### 3. Propose the product rules
+### 2. Propose the product rules
 
 A product rule this plan introduces or relies on that `docs/product/model.md`
 does not hold yet is a proposal on the final card, one part per rule, with its
@@ -47,26 +46,26 @@ rule is a contract or approach question to fix before `ready`. A fitness check
 (`Check:` criterion) worth promoting to the repository's own gates is a DECIDE
 row, not a card question.
 
-### 4. The final card — one card, or none
+### 3. The final card — one card, or none
 
 `final-card.md` now holds every owner question of the plan after the CONFIRM
 card: the product ambiguities of Phase 6, the OWNER-QUESTIONs and PROMOTEs of
 Phase 7, a BLOCKING finding still open, the new concept overlaps and the
-product-rule proposals. When it is empty, skip the card and log
-`FINAL-CARD: none`. Otherwise ask once:
+product-rule proposals. Write each as its own `### <what it is>` block (its
+row, member or finding as the heading; the options with their consequences and
+your recommendation under it). One call turns the file into the card:
 
 ```bash
-python3 ${PLUGIN_ROOT}/scripts/ask_owner.py ask --root ${RUN_ROOT} --dossier W-NNN \
-  --kind product --topic plan-final --blocks "status: ready" --build-log <live dossier> \
-  --question "$(printf '%s\n' 'Rule on these 3 items as recommended?' \
-      '**Recommendation:** A — <why, in one line>' \
-      'Q1 (AMBIGUITY Flush.drain): a) … (recommended) b) …' 'Q2 (PROMOTE DR-4): …' 'Q3 (rule): …')" --recommend A \
-  --option "A|All as recommended|<one line>" --option "B|Change some|answer per Q in the reply"
+python3 ${PLUGIN_ROOT}/scripts/plan_mechanics.py card --root ${RUN_ROOT} --dossier W-NNN --why "<why A, in one line>" [--dry-run]
 ```
 
-Each part `Qn`, on a line of its own under the decision and the recommendation
-(`owner-questions.md`, "The card layout"), says what it is (its row, member or finding), the options with
-their consequences, and your recommendation. Run `ask_owner.py wait <id>` as a
+An empty or missing file prints `FINAL-CARD: none` and asks nothing. Otherwise
+the script numbers the blocks `Q1..Qn`, builds the question, the
+recommendation line and the A/B options, and asks once through `ask_owner.py`
+(`--kind product --topic plan-final`, logged in the build log). Whether a block
+belongs on the card, and which option you recommend, is yours.
+
+Each part `Qn` follows `owner-questions.md`, "The card layout". Run `ask_owner.py wait <id>` as a
 background command and end the turn. Apply every answer: a ruling into the
 row's `Ruling` column or an `OWNER-RULING (<date>):` build-log line, a contract
 change through Phase 5 and the Phase 6 pre-check of the changed members, an
@@ -78,23 +77,23 @@ Kanban: when the repo has kanban on (`delivery_flows.py --root ${RUN_ROOT}`),
 read `${PLUGIN_ROOT}/references/plan/kanban.md` ("Phase 8") now: it classifies
 the dossier and puts the verdict and gate evidence on this card.
 
-### 5. Write `ready`
+### 4. Write `ready`
 
-Run the last check, then write the state:
+Apply every owner answer first. Then one call runs the last check
+(`plan_flow.py register --ready`, which also checks that every CONFIRM row
+carries its ruling, and `validate_pipeline.py`) and, only when both pass,
+writes the state:
 
 ```bash
-python3 ${PLUGIN_ROOT}/scripts/plan_flow.py register --root ${RUN_ROOT} --dossier W-NNN --ready
-python3 ${PLUGIN_ROOT}/scripts/validate_pipeline.py --root ${RUN_ROOT} --dossier W-NNN
+python3 ${PLUGIN_ROOT}/scripts/plan_mechanics.py ready --root ${RUN_ROOT} --dossier W-NNN [--baseline-ref origin/<base>] [--build-repo <path>]
 ```
 
-`--ready` also checks that every CONFIRM row carries its ruling.
-
-Only after both checks pass and every owner answer is applied: set `status: ready`, bump `updated`, stamp
-`baseline_commit` — the commit at which your anchors are true. Stamp it last,
-so a run that fails part way never installs a baseline for code nobody
-checked. In committed mode stamp it **before** the dossier commit below: the
-base tip is the commit that survives a squash merge, and the plan commit is
-not.
+It sets `status: ready`, bumps `updated` and stamps `baseline_commit` (the
+resolved `--baseline-ref`, default `HEAD`), last, so a run that fails part way
+never installs a baseline for code nobody checked. A failing check prints the
+defects and writes nothing. In committed mode pass `--baseline-ref
+origin/<base>`, and stamp **before** the dossier commit below: the base tip is
+the commit that survives a squash merge, and the plan commit is not.
 
 **Stamp against the repository the dossier will build in.** `baseline_commit`
 and every `anchors:` path must resolve in the checkout `/work-on` will fork
@@ -105,67 +104,55 @@ sibling repo), resolve the sha and the anchor paths in the build repository —
 add `planning_repo: <that checkout>` to the front matter, so the validator
 treats an unresolved anchor as a re-point to make at Phase 2, not a plan
 defect. A `baseline_commit` that exists in no repository of the build
-checkout was stamped against the wrong one.
+checkout was stamped against the wrong one. For that case pass
+`--build-repo <the build checkout>`: the sha resolves there and
+`planning_repo` is written for you.
 
-### 6. Committed mode: commit, push, PR
+### 5. Committed mode: commit, push, PR
 
-In local mode you are done — go to step 7. In committed mode the dossier is
+In local mode you are done — go to step 6. In committed mode the dossier is
 a change to review, so finish it as one:
 
-1. **Commit the plan**: the dossier, the `.gitignore` lines Phase 0 added, the
-   contract hashes and, when this plan bootstrapped or extended it, the
-   product model: `git add .discovery/dossiers/W-NNN-<slug>.md .gitignore
-   .discovery/contract-review/W-NNN.json docs/product/model.md`, message
-   `<KEY>: plan — <title>`. Nothing else belongs on this branch; read
-   `git status` before you commit, and never `git add -A`.
-2. **Settle the ID against the base tip.** A sibling plan PR may have landed
-   your number first. Inside the plan worktree, after the commit above:
+1. **Ask once.** One yes covers the commit's push, the contract branch and
+   the PR: "push `plan/<KEY>` and the contract branch `<branch>`, and open a PR
+   from `plan/<KEY>` against `<base>`?" Compose the one line of review rounds
+   and owner load for the PR body.
+2. **Publish in one call**, after the yes:
 
    ```bash
-   git fetch origin <base> && git merge origin/<base>
-   python3 ${PLUGIN_ROOT}/scripts/validate_pipeline.py --finalize-ids --base origin/<base>
-   git commit --no-edit    # only when finalize renumbered something
+   python3 ${PLUGIN_ROOT}/scripts/plan_mechanics.py publish --root <plan worktree> --dossier W-NNN --key <KEY> --title "<title>" \
+     --base <base> --branch <contract branch> --review-note "<rounds, owner load>" --yes
    ```
 
-   `--finalize-ids` renumbers the dossiers this branch added whose `id:` a
-   file on the base already carries — the file name, `id:`, and every
-   mention inside this branch's own dossiers — and leaves the sibling alone.
-   Re-run the validator on the renamed file. With a claimed ID (Phase 1)
-   nothing renumbers here. A provisional ID colliding with a plan PR
-   still open cannot be seen from here: once both land,
-   `validate_pipeline.py --all` names the two files, `/work-on` Phase 0
-   stops on them, and the later one renumbers in its own PR the same way.
-   When the dossier ID is renumbered and the build branch is named after it
-   (no Jira key), rename the branch and the `branch:` field the same way.
-3. **Ask once, then push both branches and open the PR.** One yes covers it:
-   "push `plan/<KEY>` and the contract branch `<branch>`, and open a PR from
-   `plan/<KEY>` against `<base>`?" Then:
-
-   ```bash
-   git push -u origin plan/<KEY>
-   git push -u origin <branch>      # the contract commit; /work-on builds on it
-   gh pr create --base <base> --head plan/<KEY> \
-     --title "<KEY>: plan — <title>" --body-file <scratch>/plan-pr.md
-   ```
-
-   Not a draft: the plan is reviewed and final; a draft is skipped by the
-   dashboard's Merge all. The contract branch gets no PR of its own: `/work-on`
+   It commits the plan by name (the dossier, `.gitignore`, the contract hashes
+   and `docs/product/model.md`, whichever changed; never `git add -A`; other
+   dirty paths are listed and left out), merges `origin/<base>` and runs
+   `validate_pipeline.py --finalize-ids` so a sibling plan that landed your
+   number first renumbers yours, re-validates, pushes `plan/<KEY>` and the
+   contract branch, builds the PR body from the dossier (`## Problem` and
+   `## Approach` verbatim, the decisions with their rulings, the acceptance
+   criteria, your review note, the `/work-on W-NNN` handoff and the Jira key),
+   opens the PR (not a draft: the plan is reviewed and final; a draft is
+   skipped by the dashboard's Merge all) and removes the plan worktree. It
+   prints `PR: <url>`. The contract branch gets no PR of its own: `/work-on`
    opens the build PR from it.
+3. **When it exits 5** (an ID was renumbered) it has committed the renumbering
+   and stopped before the push. When the dossier ID is renumbered and the build
+   branch is named after it (no Jira key), rename the branch and the `branch:`
+   field the same way, re-run the validator, then call `publish` again with
+   `--renumbered-ok`. A provisional ID colliding with a plan PR still open
+   cannot be seen from here: once both land, `validate_pipeline.py --all` names
+   the two files, `/work-on` Phase 0 stops on them, and the later one
+   renumbers in its own PR the same way. With a claimed ID (Phase 1) nothing
+   renumbers.
+4. **A host `gh` cannot reach** (Bitbucket): add `--no-pr`. It pushes and
+   leaves the body path; give the user the create-PR link and the body, and
+   ask for the URL back.
+5. A no at step 1 leaves the worktree and the branches in place; name both, so
+   the user can push later. A worktree git calls dirty stays too, and the
+   script says so.
 
-   You write the body yourself — no drafter spawn. Five parts: `## Problem`
-   and `## Approach` verbatim, the decisions with their rulings, the
-   acceptance criteria as a list, the review rounds and the owner load, and
-   the handoff line — `/work-on W-NNN` once merged and pulled. Reference the
-   Jira ticket. Write the body outside the repository (a scratch directory).
-   On a host `gh` cannot reach (Bitbucket), push, hand the user the create-PR
-   link and the body, and ask for the URL back.
-4. **Remove the plan worktree** once the URL is in hand:
-   `git worktree remove ../<repo>-plan-<KEY>`. The branch stays on the
-   remote; the PR is the user's from here. A no at step 3 leaves the worktree
-   and the branch in place — name both, so the user can push later.
-
-
-### 7. Report
+### 6. Report
 
 The mode, the dossier ID and path, the problem in one sentence, the approach
 in one sentence, the decisions (CONFIRM rows with their rulings, the owner
