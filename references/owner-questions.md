@@ -575,7 +575,9 @@ restarted server answers at once from them while its first scan runs.
     --state merged` per open stub. A PR merged since the last look, mapped to
     its dossier by the PR number in `pr:` (taken from its URL) or the id in its head branch, starts
     `run_dossier.py <ID> --command after-merge --items <PRs>` once (sonnet);
-    a dossier with a live runner waits for the next poll. The first look only
+    a dossier with a live runner waits for the next poll. A `/stub` run's own
+    fix round (`fix/<ID>-stub<date>-<n>`) starts nothing: the stub run still
+    works in that worktree and cleans it itself. The first look only
     records a baseline in `<repo>.merges.json`. Only a main checkout counts
     (a worktree is skipped). `ASD_MERGE_DETECTOR=0` turns it off.
 - **Pages (all deep links):**

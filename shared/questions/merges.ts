@@ -20,9 +20,16 @@ export function writeMergeSeen(repo: string, seen: MergeSeen, dir = runsDir()): 
   renameSync(f + ".tmp", f)
 }
 
-/** The dossier a merged PR is: its `pr:` number, else the id named in the head branch (any case); a `plan/…` head is none. */
+/**
+ * A /stub run's own fix round, `fix/<ID>-stub<slug>-<round>` (the pattern stub_own_merge.py merges). The run merges it
+ * and still works in its worktree afterwards, so a cleanup started here would remove that worktree under it: the
+ * stub run cleans its own fix worktrees.
+ */
+export const stubFixHead = (head: string): boolean => /^fix\/[A-Za-z]+-\d+-stub\d{4}-\d{2}-\d{2}(?:-\d+)?-\d+$/.test(head)
+
+/** The dossier a merged PR is: its `pr:` number, else the id named in the head branch (any case); a `plan/…` head and a /stub fix round are none. */
 export function dossierOfPr(p: MergedPr, dossiers: { id: string; pr?: string }[]): string | undefined {
-  if (/^plan\//.test(p.headRefName)) return undefined
+  if (/^plan\//.test(p.headRefName) || stubFixHead(p.headRefName)) return undefined
   const n = (d: { pr?: string }) => { const m = (d.pr ?? "").match(/(\d+)\s*$/); return m ? Number(m[1]) : null }
   return (dossiers.find((d) => n(d) === p.number) ?? dossiers.find((d) => new RegExp(`(^|[^A-Za-z0-9])${d.id.replace(/[^\w-]/g, "")}(?![\\w])`, "i").test(p.headRefName)))?.id
 }
