@@ -1022,6 +1022,11 @@ BURN_ALPHA = 0.2
 PACE_MARGIN = {"five_hour": 10.0, "seven_day": 5.0}
 WINDOW_HOURS = {"five_hour": 5.0, "seven_day": 168.0}
 BURN_FILE = lambda: os.path.join(USAGE_DIR(), "burn.json")
+# One run cannot plausibly burn more than a whole window in half the window's time: 100 points / window hours x 2
+# (five_hour 40 points/h, seven_day ~1.19). Real rates are 0.3-6; a sample above the bound is another consumer's
+# usage (an interactive session on the same login) charged to the runs, so it is skipped (never clamped) and counted.
+BURN_MAX_FACTOR = 2.0
+BURN_MAX = lambda w: 100.0 / WINDOW_HOURS[w] * BURN_MAX_FACTOR
 BURN_MIN_SAMPLES = 3   # an account's own rate replaces the pooled one once it has this many samples (ASD_BURN_MIN_SAMPLES)
 
 
@@ -1069,7 +1074,7 @@ def running_by_account() -> dict[str, int]:
 def burn_rates() -> dict[str, float]:
     """{window: points per hour of one running run}: the pooled EWMA in burn.json, else the prior."""
     cur = (read_json(BURN_FILE(), {}) or {}).get("rates") or {}
-    return {w: float(cur[w]) if isinstance(cur.get(w), (int, float)) and cur[w] > 0 else p for w, p in BURN_PRIOR.items()}
+    return {w: float(cur[w]) if isinstance(cur.get(w), (int, float)) and 0 < cur[w] <= BURN_MAX(w) else p for w, p in BURN_PRIOR.items()}
 
 
 def burn_for(account: str) -> tuple[dict[str, float], dict[str, str]]:
@@ -1082,7 +1087,7 @@ def burn_for(account: str) -> tuple[dict[str, float], dict[str, str]]:
     rates, src = {}, {}
     for w, prior in BURN_PRIOR.items():
         own = mine.get(w) if isinstance(mine, dict) else None
-        ok = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0
+        ok = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v <= BURN_MAX(w)   # above the bound: polluted, as missing
         if isinstance(own, dict) and ok(own.get("rate")) and isinstance(own.get("n"), (int, float)) and own["n"] >= need:
             rates[w], src[w] = float(own["rate"]), "account"
         elif ok(pooled.get(w)):
@@ -1092,10 +1097,52 @@ def burn_for(account: str) -> tuple[dict[str, float], dict[str, str]]:
     return rates, src
 
 
+def _run_sessions() -> set[str]:
+    """Session ids of every run the runner knows (`session`, `result_session` of the *.runner.json files)."""
+    ids: set[str] = set()
+    try:
+        names = [x for x in os.listdir(runs_dir()) if x.endswith(".runner.json")]
+    except OSError:
+        return ids
+    for x in names:
+        st = read_json(os.path.join(runs_dir(), x), {}) or {}
+        ids.update(str(st[k]) for k in ("session", "result_session") if st.get(k))
+    return ids
+
+
+def interactive_active(account: str, t0: float, t1: float) -> bool:
+    """Whether an interactive (non-run) session on the account's login wrote a transcript in [t0, t1]. The config dirs
+    logged in as the account's email (accounts.json `email`; reads `.claude.json` only, no network) are scanned for
+    projects/*/<session>.jsonl mtimes; a file whose session id belongs to a run is not interactive. Only reached when
+    a sample would otherwise be learned, and one stat per top-level transcript."""
+    email = next((a.get("email") for a in load_accounts() if a["name"] == account), None)
+    if not email:
+        return False
+    home = os.path.expanduser("~")
+    dirs = {a["dir"] for a in load_accounts()} | {os.path.join(home, ".claude")} | set(glob.glob(os.path.join(home, ".claude-*")))
+    dirs = [d for d in sorted(dirs) if os.path.isdir(d) and account_login(d).lower() == email.lower()]
+    runs: set[str] | None = None
+    for d in dirs:
+        try:
+            projects = list(os.scandir(os.path.join(d, "projects")))
+        except OSError:
+            continue
+        for pd in projects:
+            try:
+                for f in os.scandir(pd.path):
+                    if f.name.endswith(".jsonl") and t0 <= f.stat().st_mtime <= t1:
+                        runs = _run_sessions() if runs is None else runs
+                        if f.name[:-len(".jsonl")] not in runs:
+                            return True
+            except OSError:
+                continue
+    return False
+
+
 def learn_burn(account: str, wins: dict, t: float, running: int | None = None) -> None:
     """From a new reading: delta used% / (running runs on the account x delta hours) feeds the EWMA of each window
     (burn.json: the pooled rate per window, and each account's own rate and sample count in `by_account`). An interval that crosses a reset, runs over 2 h, has no run working,
-    or shows the percentage falling is skipped. The baseline stays put until 5 minutes or 1 point have passed."""
+    or shows the percentage falling is skipped, and so is one whose rate is over BURN_MAX or in which an interactive session of the account wrote a transcript. The baseline stays put until 5 minutes or 1 point have passed."""
     if not account:
         return
     n = running_by_account().get(account, 0) if running is None else running
@@ -1105,6 +1152,8 @@ def learn_burn(account: str, wins: dict, t: float, running: int | None = None) -
     by_acct = {k: dict(v) for k, v in (cur.get("by_account") or {}).items() if isinstance(v, dict)}
     own = {w: dict(v) for w, v in (by_acct.get(account) or {}).items() if isinstance(v, dict)}
     mine = dict(last.get(account) or {})
+    skipped_all = {k: dict(v) for k, v in (cur.get("skipped_outliers") or {}).items() if isinstance(v, dict)}
+    skipped = skipped_all.setdefault(account, {})
     for w in BURN_PRIOR:
         win = wins.get(w) or {}
         used, reset = win.get("used_percentage"), win.get("resets_at")
@@ -1120,13 +1169,16 @@ def learn_burn(account: str, wins: dict, t: float, running: int | None = None) -
                 new = base   # too little to measure: keep the older baseline
             else:
                 k = (n + base.get("n", 0)) / 2   # runs working at both ends of the interval, else it was not loaded steadily
-                if n > 0 and base.get("n", 0) > 0:
-                    r = du / (k * dh)
-                    old = rates.get(w) if isinstance(rates.get(w), (int, float)) and rates[w] > 0 else BURN_PRIOR[w]
+                r = du / (k * dh) if k > 0 else 0.0
+                if n > 0 and base.get("n", 0) > 0 and (r > BURN_MAX(w) or interactive_active(account, base["t"], t)):
+                    if r > BURN_MAX(w):
+                        skipped[w] = int(skipped.get(w) or 0) + 1   # visible in burn.json, never clamped into the EWMA
+                elif n > 0 and base.get("n", 0) > 0:
+                    old = rates.get(w) if isinstance(rates.get(w), (int, float)) and 0 < rates[w] <= BURN_MAX(w) else BURN_PRIOR[w]
                     rates[w] = round(old * (1 - BURN_ALPHA) + r * BURN_ALPHA, 4)
                     # the account's own EWMA starts from the first sample (the pooled rate is another plan's), and counts them
                     o = own.get(w) or {}
-                    if isinstance(o.get("rate"), (int, float)) and o["rate"] > 0:
+                    if isinstance(o.get("rate"), (int, float)) and 0 < o["rate"] <= BURN_MAX(w):
                         o = {"rate": round(o["rate"] * (1 - BURN_ALPHA) + r * BURN_ALPHA, 4), "n": int(o.get("n") or 0) + 1}
                     else:
                         o = {"rate": round(r, 4), "n": 1}
@@ -1135,7 +1187,7 @@ def learn_burn(account: str, wins: dict, t: float, running: int | None = None) -
     last[account] = mine
     by_acct[account] = own
     try:
-        write_json(path, {"rates": rates, "by_account": by_acct, "last": last})
+        write_json(path, {"rates": rates, "by_account": by_acct, "last": last, "skipped_outliers": skipped_all})
     except OSError:
         pass
 
@@ -6238,6 +6290,50 @@ def selftest() -> int:
         check("burn: compute_cap uses the account's own rate and says so in its row",
               rows["main"]["burn_from"]["five_hour"] == "account" and abs(rows["main"]["burn"]["five_hour"] - 4.0) < 1e-6
               and rows["gmail"]["burn_from"]["five_hour"] == "pooled" and rows["main"]["runs"] > rows["gmail"]["runs"])
+        # burn learner vs interactive usage: outliers skipped and counted, interactive intervals skipped, stored outliers self-heal
+        fresh()
+        learn_burn("main", win(10, 5000), 1000.0, running=1)
+        learn_burn("main", win(60, 5000), 1000.0 + 1800, running=1)    # +50 points in 0.5 h for one run: 100/h > the 40/h bound
+        bf = read_json(BURN_FILE(), {})
+        check("burn: a sample over the bound is skipped (not clamped) and counted",
+              bf["rates"] == {} and not bf["by_account"]["main"] and bf["skipped_outliers"]["main"]["five_hour"] == 1 and BURN_MAX("five_hour") == 40.0)
+        learn_burn("main", win(64, 5000), 1000.0 + 3600, running=1)    # the baseline moved on: +4 in 0.5 h = 8/h is valid
+        check("burn: the next valid sample is learned", abs(burn_rates()["five_hour"] - (0.8 * 6 + 0.2 * 8)) < 1e-6)
+        write_json(BURN_FILE(), {"rates": {"five_hour": 1945.182, "seven_day": 18.845}, "last": {}, "by_account": {
+            "main": {"five_hour": {"rate": 1945.182, "n": 2926}, "seven_day": {"rate": 18.845, "n": 1396}},
+            "gmail": {"five_hour": {"rate": 2.9653, "n": 3}, "seven_day": {"rate": 0.3577, "n": 3}}}})
+        check("burn: a stored rate above the bound is treated as missing (prior), a sane one is kept",
+              burn_rates() == BURN_PRIOR and burn_for("main") == (BURN_PRIOR, {"five_hour": "prior", "seven_day": "prior"})
+              and burn_for("gmail")[1] == {"five_hour": "account", "seven_day": "account"})
+        learn_burn("main", win(10, 5000), 1000.0, running=1)
+        learn_burn("main", win(14, 5000), 1000.0 + 1800, running=1)    # 8/h
+        check("burn: the next valid sample restarts the account's EWMA from the prior, not from the polluted value",
+              abs(burn_rates()["five_hour"] - (0.8 * 6 + 0.2 * 8)) < 1e-6 and read_json(BURN_FILE(), {})["by_account"]["main"]["five_hour"] == {"rate": 8.0, "n": 1})
+        # an interactive transcript of the same login inside the interval skips it; a run's own transcript does not
+        fresh()
+        home_d, acc_f, old_acc = os.path.join(tmp, "ih"), os.path.join(tmp, "iacc.json"), os.environ.get("ASD_ACCOUNTS")
+        for nm, mail in (("m", "me@x.io"), ("o", "other@x.io")):
+            os.makedirs(os.path.join(home_d, nm, "projects", "p"), exist_ok=True)
+            write_json(os.path.join(home_d, nm, ".claude.json"), {"oauthAccount": {"emailAddress": mail}})
+        write_json(acc_f, {"accounts": [{"name": "main", "dir": os.path.join(home_d, "m"), "email": "me@x.io"}]})
+        os.environ["ASD_ACCOUNTS"] = acc_f
+        write_json(os.path.join(pruns, "x.runner.json"), {"session": "run-sess", "state": "done"})
+        tr = lambda d, sid, at: (open(os.path.join(home_d, d, "projects", "p", sid + ".jsonl"), "w").close(), os.utime(os.path.join(home_d, d, "projects", "p", sid + ".jsonl"), (at, at)))
+        tr("m", "run-sess", 1500.0); tr("o", "other-sess", 1500.0)
+        check("burn: a run's own transcript, and another login's, are not interactive", not interactive_active("main", 1000.0, 2800.0))
+        tr("m", "me-sess", 1500.0)
+        check("burn: an unlisted transcript of the account's login inside the interval is interactive; outside it is not",
+              interactive_active("main", 1000.0, 2800.0) and not interactive_active("main", 1600.0, 2800.0))
+        learn_burn("main", win(10, 5000), 1000.0, running=1)
+        learn_burn("main", win(14, 5000), 2800.0, running=1)
+        check("burn: an interval with interactive activity is skipped (and the baseline moves on)",
+              read_json(BURN_FILE(), {})["rates"] == {} and read_json(BURN_FILE(), {})["last"]["main"]["five_hour"]["used"] == 14)
+        learn_burn("main", win(18, 5000), 4600.0, running=1)
+        check("burn: the next quiet interval is learned", abs(burn_rates()["five_hour"] - (0.8 * 6 + 0.2 * 8)) < 1e-6)
+        if old_acc is None:
+            os.environ.pop("ASD_ACCOUNTS", None)
+        else:
+            os.environ["ASD_ACCOUNTS"] = old_acc
         os.environ["ASD_BURN_MIN_SAMPLES"] = "4"
         check("burn: ASD_BURN_MIN_SAMPLES raises the bar", burn_for("main")[1]["five_hour"] == "pooled")
         os.environ.pop("ASD_BURN_MIN_SAMPLES")
