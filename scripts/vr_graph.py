@@ -556,8 +556,8 @@ def validate(graph, root: str | None = None, schema: dict | None = None, check_b
              step_routing: bool = False, l1_steps: set | None = None, flow_rules: bool = True) -> list:
     """Typed issues for a graph, [] when valid. Each issue is {code, path, message}.
 
-    `step_routing`: the vr_promote_preview driver is in shadow, so every added or changed step of every flow
-    (not only a `new_stem` flow) needs `to` and `call_kind`; the driver builds a draft from each flow.
+    `step_routing`: every added or changed step of every flow (not only a `new_stem` flow) needs `to` and
+    `call_kind`; the sequence previews are built from each flow.
 
     `flow_rules` (view decision): False skips the flow rules (start, ends, exits, reachability, loops, paths); vr_diff passes it for a merged
     graph, which is the union of the before and the after flow and so is no flow itself. The shape and the schema are still checked.
@@ -1286,7 +1286,7 @@ def main(argv=None) -> int:
     v.add_argument("--no-budget", action="store_true")
     v.add_argument("--l1", help="view decision: the L1 graph; every node.step must be one of its node ids")
     v.add_argument("--step-routing", choices=("all", "off"), default="off",
-                   help="all: every added/changed step of every L1 flow needs to + call_kind (driver vr_promote_preview in shadow)")
+                   help="all: every added/changed step of every L1 flow needs to + call_kind (the diagram author always passes it)")
     v.set_defaults(fn=_cmd_validate)
     pt = sub.add_parser("parts", help="stage-3 check: every diagram part (decision, sequence, affected, new) is content or a stated reason; exit 1 on any")
     pt.add_argument("dir", help=".discovery/visual-review/<ID>/")

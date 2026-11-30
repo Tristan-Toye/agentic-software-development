@@ -16,8 +16,6 @@ This report puts, per driver:
                 test_round     the driver's failed-test count vs the failed counts of the
                                `SUITE:` lines
                 pre_fanout_check, strength_gate_prep: always `needs human read`
-                vr_promote_preview: always `needs human read`; its findings are the flows whose
-                               seq draft could not be built (the detail: flows built ok vs failed)
 
 and one verdict line per driver:
 
@@ -60,7 +58,6 @@ PHASE_LINES = {
     "pre_fanout_check": r"(?i)phase 3|census|frozen|checklist|receipt|validat|slice|criteria|\bgates?\b",
     "strength_gate_prep": r"(?i)strength|coverage|weak|stub|red[- ]run",
     "test_round": r"SUITE|(?i:arbitrat|round|failing|failed)",
-    "vr_promote_preview": r"(?i)vr_promote|Diagrams new|seq draft|visual review|promot",
 }
 # a SUITE line the orchestrator logged: `SUITE:` at the start of the entry, never a word inside another line
 SUITE_LINE = re.compile(r"^[\s\-*]*SUITE:")
@@ -151,10 +148,6 @@ def agreement(driver: str, runs: list[dict], log: list[str], have_log: bool) -> 
         if not missing:
             return "agree", f"driver failed counts {counts} all appear in SUITE: lines {sorted(logged)}"
         return "disagree", f"driver counted {missing} failed; the SUITE: lines say {sorted(logged)}"
-    if driver == "vr_promote_preview":
-        ok = sum(int((r.get("facts") or {}).get("built_ok") or 0) for r in runs)
-        failed = sum(int((r.get("facts") or {}).get("failed") or 0) for r in runs)
-        return human[0], f"{ok} flows built ok, {failed} failed to build a seq draft"
     return human
 
 
@@ -301,8 +294,6 @@ def selftest() -> int:
         # pre_fanout_check: only two dossiers
         for d in ("W-1", "W-2"):
             ev(evd, d, "pre_fanout_check", 1, 0)
-        # the diagram driver: always a human read, findings carried through
-        ev(evd, "W-2", "vr_promote_preview", 1, 1, ["flow f1: step s1 has no call_kind"], {"built_ok": 3, "failed": 1})
         # a corrupt evidence file is noted, not fatal
         with open(os.path.join(evd, "driver-shadow", "W-3", "pre_fanout_check-1.json"), "w") as fh:
             fh.write("{bad")
@@ -343,24 +334,21 @@ def selftest() -> int:
             fh.write("---\nid: W-77\n---\n## Build log\n- one\n- two\n")
         check("a dossier named <ID>-<slug>.md is found", dossier_log(dd, "W-77")[1].endswith("W-77-some-slug.md"))
         text = render(rep)
-        vp = rep["drivers"]["vr_promote_preview"]["dossiers"][0]
-        check("vr_promote_preview: needs human read, built ok vs failed in the detail",
-              vp["agreement"] == "needs human read" and "3 flows built ok, 1 failed" in vp["agreement_detail"] and vp["findings"] == ["flow f1: step s1 has no call_kind"])
         # rule tests on their own evidence: failed builds block a driver that has an on mode; a no-on driver is NO-ON
         evd2 = os.path.join(tmp, "evidence2")
         for d in ("W-1", "W-2", "W-3"):
             ev(evd2, d, "strength_gate_prep", 1, 0, [], {"built_ok": 0, "failed": 4})
-            ev(evd2, d, "vr_promote_preview", 1, 0, [], {"built_ok": 5, "failed": 0})
+            ev(evd2, d, "test_round", 1, 0, [], {"built_ok": 5, "failed": 0})
         dd2 = os.path.join(tmp, "dossiers2")
         for d in ("W-1", "W-2", "W-3"):
             dossier(dd2, d, ["Phase 5: merged A"])
-        rep2 = report(evd2, dd2, [], ["strength_gate_prep", "vr_promote_preview"])
-        mp2, vp2 = rep2["drivers"]["strength_gate_prep"], rep2["drivers"]["vr_promote_preview"]
+        rep2 = report(evd2, dd2, [], ["strength_gate_prep", "test_round"])
+        mp2, vp2 = rep2["drivers"]["strength_gate_prep"], rep2["drivers"]["test_round"]
         check("failed builds in the shadow facts -> NOT-YET with the counts", mp2["verdict"] == "NOT-YET" and "0 built ok, 12 failed" in mp2["reason"])
-        check("vr_promote_preview has an on mode: clean shadow evidence is READY-FOR-ON", vp2["verdict"] == "READY-FOR-ON")
-        driver_modes.NO_ON["vr_promote_preview"] = "test"
+        check("test_round has an on mode: clean shadow evidence is READY-FOR-ON", vp2["verdict"] == "READY-FOR-ON")
+        driver_modes.NO_ON["test_round"] = "test"
         try:
-            vp3 = report(evd2, dd2, [], ["vr_promote_preview"])["drivers"]["vr_promote_preview"]
+            vp3 = report(evd2, dd2, [], ["test_round"])["drivers"]["test_round"]
         finally:
             driver_modes.NO_ON.clear()
         check("a driver with no on mode is NO-ON, never READY-FOR-ON", vp3["verdict"] == "NO-ON" and "shadow only" in vp3["reason"])

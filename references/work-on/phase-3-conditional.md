@@ -185,10 +185,7 @@ compared against this one.
    `<stem> — <why>` per line, or `none`: the dossier's `Diagrams affected:` stems plus the diagrams anchored in
    files the contract commit touches, exactly `affected_diagrams_stage3` of `validate_pipeline.py`, the Phase 9 gate's
    rule; read it from `python3 ${PLUGIN_ROOT}/scripts/validate_pipeline.py --root <repo> --dossier <ID> --affected-stage3 --base <base>`
-   or derive it by hand from `arch_find`), `STEP_ROUTING: all` only when
-   `ASD_DRIVER_VR_PROMOTE_PREVIEW` is `shadow` or `on` (omit the field otherwise: the author then
-   writes `to` and `call_kind` only for `Diagrams new:` flows; with it, on every added or changed
-   L1 step, so the shadow run below builds real drafts), and `DIAGRAMS_NEW` (the stems of the
+   or derive it by hand from `arch_find`), and `DIAGRAMS_NEW` (the stems of the
    `Diagrams new:` line, one `<stem> — <what>` per line, verbatim; `none` when the dossier has no such
    line), and `DECISION: yes|no`, the branch rule's answer
    (`python3 ${PLUGIN_ROOT}/scripts/validate_pipeline.py --root <repo> --dossier <ID> --branch-rule`: yes when the
@@ -232,17 +229,14 @@ compared against this one.
    a tab of the fourth part, "Architecture impact", with the same verdicts as
    L0, the sequences and L2 ("Code changes"). A non-zero exit is a defect in the draft or in `l1.json`:
    re-spawn the author with the output in `ERRORS`, same two-attempt limit.
-   Whatever the driver says, run
+   Run
    `python3 "${PLUGIN_ROOT}/scripts/vr_promote.py" --write-previews --dossier-id <ID> --repo <repo>`
    once, after the last repair of `l1.json`: it writes `.discovery/visual-review/<ID>/seq-preview/<stem>.json`
    (the L1 flows that add or change a step and have no `Diagrams new:` stem, at most 6), the sequence part
    of the review; with no such flow the author draws a
-   sequence by hand (an arch draft of view seq): the sequence is mandatory and there is no `sequence_none`. When `ASD_DRIVER_VR_PROMOTE_PREVIEW`
-   is `shadow` or `on`: also run
-   `python3 "${PLUGIN_ROOT}/scripts/vr_promote.py" --shadow-all --dossier-id <ID> --repo <repo>`
-   once, after the last repair of `l1.json`; read nothing from its output, it only records evidence.
+   sequence by hand (an arch draft of view seq): the sequence is mandatory and there is no `sequence_none`.
    A step with no `to` / `call_kind` is no failure (its routing is inferred from the step order), but
-   the author writes them under `STEP_ROUTING: all` so the arrows are the author's, not inferred.
+   the author writes them on every added or changed step so the arrows are the author's, not inferred.
    The dashboard lists every part (a "none — reason" card for each part without content) and draws each
    sequence preview as a "Sequence (auto draft)" tab, always visible; the canvas opens on the first one.
    A preview is never promoted into docs/architecture, but it takes verdicts and is part of the approval.

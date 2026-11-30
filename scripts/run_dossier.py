@@ -5389,8 +5389,7 @@ def selftest() -> int:
         check("drivers: the file's modes are exported; an explicit ASD_DRIVER_* wins",
               done96 and drv(1) == {"ASD_DRIVER_PRE_FANOUT_CHECK": "shadow", "ASD_DRIVER_TEST_ROUND": "on"})
         check("drivers: the modes used are recorded in the runner metadata",
-              state_of("W-96").get("drivers") == {"pre_fanout_check": "shadow", "strength_gate_prep": "off", "test_round": "on",
-                                                      "vr_promote_preview": "off"})
+              state_of("W-96").get("drivers") == {"pre_fanout_check": "shadow", "strength_gate_prep": "off", "test_round": "on"})
         t96 = texts("W-96")
         check("drivers: an unknown name and an unknown mode are warned about in the runner log",
               any("unknown driver 'bogus'" in t for t in t96) and any("strength_gate_prep: unknown mode 'maybe'" in t for t in t96))
@@ -5440,22 +5439,7 @@ def selftest() -> int:
         start("W-q1").wait(timeout=60)
         check("quota: a restarted, claimed run keeps its modes after the quota is full, and does not claim again",
               qmodes("W-q1") == qshadow and len((driver_modes.load_quota(qfile_) or {})["claimed"]) == 2)
-        # the script-only drivers are exempt from the quota (full quota, non-/work-on run) and never claim a place
-        write_json(qfile_, {"test_round": "shadow", "vr_promote_preview": "shadow", "_quota": {"limit": 2, "claimed": [{"run": "x"}, {"run": "y"}]}})
-        qfree = {n: "off" for n in driver_modes.NAMES}
-        qfree.update(vr_promote_preview="shadow")
-        scenario([{"turns": [[{"final": "RUNNER: DONE"}]]}])
-        start("W-q5").wait(timeout=60)
-        check("quota full: the script-only drivers still get their file mode, the token ones are off",
-              qmodes("W-q5") == qfree and drv(1) == {"ASD_DRIVER_VR_PROMOTE_PREVIEW": "shadow"})
-        scenario([{"turns": [[{"final": "RUNNER: DONE"}]]}])
-        start("W-q6", "--command", "plan").wait(timeout=60)
-        check("a plan run gets the script-only drivers too", qmodes("W-q6") == qfree)
-        write_json(qfile_, {"vr_promote_preview": "shadow", "_quota": {"limit": 2, "claimed": []}})
-        scenario([{"turns": [[{"final": "RUNNER: DONE"}]]}])
-        start("W-q7").wait(timeout=60)
-        check("a run carrying only script-only drivers claims no quota place",
-              len((driver_modes.load_quota(qfile_) or {})["claimed"]) == 0 and drv(1) == {"ASD_DRIVER_VR_PROMOTE_PREVIEW": "shadow"})
+        # (the script-only drivers, driver_modes.FREE, are exempt from the quota; none exists today, so no run test)
         # (several processes claiming at once is proved in driver_modes.py --selftest)
         env["ASD_DRIVERS_FILE"] = os.path.join(tmp, "no-drivers.json")
 
