@@ -3,8 +3,8 @@
 
 ## Phase 4 — Write the dossier
 
-Write `${RUN_ROOT}/.discovery/dossiers/W-NNN-<slug>.md` with the ID claimed in
-Phase 1, the front matter, `flow: 2`, and the seven sections in order:
+Write `${RUN_ROOT}/.discovery/dossiers/W-NNN-<slug>.md` with the ID claimed at the
+frame's go (Phase 1, or Phase 3 for a batched frame), the front matter, `flow: 2`, and the seven sections in order:
 `## Problem`, `## Approach`, `## Decisions`, `## Contract`, `## Work packages`,
 `## Acceptance criteria`, `## Build log`. **Every section is mandatory for
 every plan**, whatever its size (a kanban dossier omits `## Decisions` when it has no choice to record). A provisional number is settled at Phase 8,

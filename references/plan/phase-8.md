@@ -143,8 +143,8 @@ a change to review, so finish it as one:
    `--renumbered-ok`. A provisional ID colliding with a plan PR still open
    cannot be seen from here: once both land, `validate_pipeline.py --all` names
    the two files, `/work-on` Phase 0 stops on them, and the later one
-   renumbers in its own PR the same way. With a claimed ID (Phase 1) nothing
-   renumbers.
+   renumbers in its own PR the same way. With a claimed ID (Phase 1, or Phase 3
+   for a batched frame) nothing renumbers.
 4. **A host `gh` cannot reach** (Bitbucket): add `--no-pr`. It pushes and
    leaves the body path; give the user the create-PR link and the body, and
    ask for the URL back.
