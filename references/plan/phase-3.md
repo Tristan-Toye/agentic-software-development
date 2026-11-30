@@ -152,6 +152,23 @@ recommendation and every acceptable alternative with its consequence. Run
 answer into the row's `Ruling` column (`owner <date>: <answer>`). No CONFIRM
 row → no card; log `CONFIRM-CARD: none`.
 
+**The batched frame.** When Phase 1 logged `FRAME-CARD: batched into Phase 3`,
+the card is always asked, even with no CONFIRM row, and its first question is
+`Q0 (FRAME)`: `Plan <intent> as framed?` with the frame's Intent, Scope and
+Overlap as its bullets (the rest under `**Details**`), `a) go (recommended)
+b) change <what the owner may correct> c) no-go <reason>`. It is not a CONFIRM
+row and does not count toward the cap of 6. Re-read the frame against what Phase 2
+found before you ask: if the findings now make it a no-go, or change its
+approach, say so in Q0 and recommend that. Then:
+
+- **Go** (including "A — All as recommended") → claim the dossier ID
+  (`claim_id.py`, as Phase 1 says), copy the frame into the findings file's
+  `## Frame` as approved, continue.
+- **Change** → apply it to the frame, redo the Phase 2 findings it touches and
+  this register, and ask again only when it changes the recommendation.
+- **No-go** → as the Phase 1 no-go: needs the owner's approval, write no
+  dossier, report the reason, remove the plan worktree (committed mode).
+
 **A DECIDE row can be overturned until `/work-on` starts.** When the owner
 overturns one (on a later card, or by a message), change the row and redo
 Phases 4–7 for what that row touches.

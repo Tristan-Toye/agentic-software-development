@@ -105,3 +105,26 @@ row in Phase 3. Log `SPIKE: <question> — <result>` in the findings file.
 7. **Record what you cannot settle** as `UNKNOWN` with the name of who or what
    answers it. Never launder an unknown into an inference.
 
+### Phase 2 ends by writing the findings file
+
+Under the runner Phase 3 starts in a fresh session that reads this file and not
+your searches, so close the phase by **rewriting** `findings.md` from your working
+notes into conclusions, then take the Phase 2 checkpoint. The file holds, in this
+order, and nothing else:
+
+- `## Frame` — the approved frame (or, when its card was batched into Phase 3,
+  the frame as it will appear there, marked `pending Q0`).
+- `## Settled` — one line per finding: `FACT path:line — …` or `INFERENCE — …`,
+  each with its anchor. Merge duplicates; drop dead ends and the searches that
+  led nowhere.
+- `## Unknown` — each `UNKNOWN`, with who or what answers it.
+- `## Spike` — each `SPIKE:` result, or `none`.
+- `## Pins` — the `adr: none` lines from the pin scan.
+- `## Constraints` — the ADRs that bind the plan, the product-model contradictions
+  (CONFIRM rows for Phase 3), and the overlap result.
+- `## Diagrams` — the `Diagrams affected:` and `Diagrams new:` lines with their
+  `none — <why>`.
+
+The checkpoint is `Phase 2 — plan: investigate` with the path of the file and
+`NEXT: Phase 3`. A checkpoint taken earlier in the phase says `NEXT: Phase 2 …`
+and does not end the session.

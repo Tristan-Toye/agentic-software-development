@@ -46,13 +46,17 @@ phase; each phase's instructions are in
 `${PLUGIN_ROOT}/references/plan/phase-<N>.md`, and each heading below names
 its file. Read a phase file whole at the start of its phase — never a later
 phase's file ahead of time; a resumed run reads the file of the phase it
-resumes in.
+resumes in. Under the runner every phase is a session of its own: a fresh
+session starts from the `RESUME PACK` in its hand-off and reads only that and
+its phase file, never the whole dossier (`references/plan/phase-0.md`, "Resuming").
 
 **Checkpoint each phase.** Call `phase_checkpoint` at the end of every
 phase below, named `Phase <n> — plan: <title>`, and in Phase 2 after every few
 settled findings: the summary names the findings file, what is settled, what
-is open, and a `NEXT:` line. Under the runner each restart starts from these
-checkpoints; a plan with none redoes its whole investigation (one recorded
+is open, and a `NEXT:` line naming the next phase (`NEXT: Phase 3 — …`; a Phase 2
+checkpoint taken mid-phase names Phase 2). Under the runner a phase's checkpoint
+ends its session and the next phase starts fresh from these summaries and the
+pack, so write each one for a reader who has seen nothing else; a plan with none redoes its whole investigation (one recorded
 plan restarted seven times with no checkpoint and was still at intake).
 
 **Learned rules arrive with the checkpoint.** The result of a `plan:` checkpoint

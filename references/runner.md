@@ -589,7 +589,8 @@ settings keep that down. All three are built in `claude_cmd()` or the stage loop
 | `ASD_RUNNER_LEAN_GIT` | on | `0` keeps Claude Code's built-in git instructions. On: `CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1` in the child's environment (also drops the git status snapshot). |
 | `ASD_RUNNER_LEAN_MEMORY` | on | `0` keeps auto-memory. On: `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`. |
 | `ASD_RUNNER_LEAN_CONTEXT7` | on | `0` keeps the context7 plugin. On: `context7@claude-plugins-official` is false in `enabledPlugins`. |
-| `ASD_RUNNER_SPLIT_AT` | 135000 | context at a `phase_checkpoint` above which the stage ends and the next one starts fresh. `0` = off. |
+| `ASD_RUNNER_SPLIT_AT` | 135000 | context at a `phase_checkpoint` above which the stage ends and the next one starts fresh. `0` = off (all splits). |
+| `ASD_RUNNER_PLAN_SESSIONS` | 1 | `/plan` only: every phase checkpoint ends the session, whatever the context. `0` = off. |
 | `ASD_RUNNER_COMPACT_WINDOW` | 250000 | `--autocompact N`: the auto-compact window. `0` = pass none. |
 
 **A smaller fixed prefix.** Measured with one real haiku call (it resolves to claude-sonnet-5-5) per argv, built by
@@ -648,6 +649,13 @@ for that checkpoint's tool result, kills the session and ends the stage as if th
 that starts with the usual hand-off (`RUNNER HAND-OFF`, with this checkpoint's summary and its `NEXT:` line). Notes:
 
 - It only happens at a checkpoint, never mid-work; a stage with no checkpoint is compacted by the CLI as before.
+- **`/plan` splits at every phase.** For command `plan` a checkpoint that closes its phase (its `NEXT:` line names another
+  phase, or none) ends the session whatever the context, except the last phase's (8: its report follows), and a
+  checkpoint inside Phase 2 (`NEXT: Phase 2 ...`). `ASD_RUNNER_PLAN_SESSIONS=0` turns this off; `ASD_RUNNER_SPLIT_AT=0`
+  turns every split off. The next session's hand-off is the resume pack of `scripts/plan_resume_pack.py` (the last
+  checkpoint summaries, the phase doc's path, the dossier sections that phase needs, the findings paths, the owner's
+  answers since), not the plain checkpoint list; a stage that ended without a phase checkpoint gets the plain hand-off.
+  `/work-on` is unchanged. The held-while-background-work rule below applies to both.
 - A split stage counts as a stage for `--max-stages`.
 - It is held (logged, tried again at the next checkpoint) while a background command or workflow is in flight, because
   those die with the process. It cannot happen while the run waits on the owner: no checkpoint is taken then, and a

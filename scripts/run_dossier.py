@@ -91,6 +91,7 @@ import stack_checkout  # noqa: E402
 import stack_env  # noqa: E402
 import driver_modes  # noqa: E402
 import planning_runs  # noqa: E402
+import plan_resume_pack  # noqa: E402
 ASK_OWNER = os.path.join(HERE, "ask_owner.py")
 PLUGIN = "agentic-software-development"
 
@@ -833,6 +834,7 @@ LEAN_PLUGIN_CONTEXT7 = "context7@claude-plugins-official"
 COMPACT_WINDOW_DEFAULT = 250000
 DESC_CAP = 460   # the longest agent, command or skill description the selftest allows (measured prefix cost, runner.md)
 SPLIT_AT_DEFAULT = 135000
+PLAN_LAST_PHASE = 8   # /plan's last phase: its checkpoint is followed by the final report, never a new session
 # Models whose context window is 200k: a larger auto-compact window is meaningless there (the CLI caps it at the
 # window), so none is passed. claude-opus-5-5 and claude-sonnet-5-5 report a 1M window (modelUsage.contextWindow).
 SMALL_WINDOW = re.compile(r"haiku-[34]|claude-3|opus-4|sonnet-4|\[200k\]", re.I)
@@ -1779,9 +1781,39 @@ class Runner:
             return f"/{PLUGIN}:plan the description in {self.seed} (read that file first: it is the whole brief, a free-form description, not a dossier)"
         return f"/{PLUGIN}:{self.command} {self.dossier}" + (f" {self.items}" if self.items and self.command in ITEM_COMMANDS else "")
 
+    def plan_sessions(self) -> bool:
+        """A /plan run gives each phase a fresh session (ASD_RUNNER_PLAN_SESSIONS=0 turns it off; /work-on is unchanged)."""
+        return self.command == "plan" and (os.environ.get("ASD_RUNNER_PLAN_SESSIONS") or "1").strip() != "0"
+
+    def plan_phase_split(self, cp: dict) -> bool:
+        """The checkpoint closes a /plan phase (its NEXT line points at another phase), and a later phase is still to run:
+        the session ends here whatever its context. A checkpoint inside Phase 2 and the last phase's own do not."""
+        ph = plan_resume_pack.phase_of(cp.get("name", ""))
+        return self.plan_sessions() and ph is not None and ph < PLAN_LAST_PHASE and plan_resume_pack.is_phase_end(cp)
+
+    def plan_handoff(self) -> str | None:
+        """The fresh /plan session's start: the resume pack (last checkpoints, the phase doc's path, the dossier sections
+        that phase needs, the findings paths, the owner's answers since), instead of the phase docs and the whole dossier."""
+        if plan_resume_pack.phase_of(self.checkpoints[-1].get("name", "")) is None:
+            return None   # a stage that ended without a phase checkpoint: the plain hand-off sends it to the dossier
+        try:
+            since = datetime.datetime.fromtimestamp(os.path.getmtime(self.cp_path), datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        except OSError:
+            since = ""
+        try:
+            pack = plan_resume_pack.build_pack(self.root, self.dossier, self.checkpoints, run=self.key, since=since)
+        except Exception as e:  # the pack is an optimisation: the plain hand-off still works
+            self.log(f"resume pack failed ({e}); using the plain hand-off")
+            return None
+        return f"RUNNER HAND-OFF. Task: run {self.command_line()} in {self.root}.\n" + pack
+
     def handoff(self) -> str | None:
         if not self.checkpoints:
             return None
+        if self.plan_sessions():
+            pack = self.plan_handoff()
+            if pack:
+                return pack
         rows = [f"RUNNER HAND-OFF. Task: run {self.command_line()} in {self.root}.",
                 "Earlier stages, in order:"]
         for i, cp in enumerate(self.checkpoints, 1):
@@ -2461,7 +2493,7 @@ class Runner:
             self.checkpoints.append({"name": str(inp.get("phase", "")), "summary": str(inp.get("summary", ""))})
             write_json(self.cp_path, self.checkpoints)
             at = int(env_num("ASD_RUNNER_SPLIT_AT", SPLIT_AT_DEFAULT, int))
-            if at > 0 and self.ctx >= at and not self.split:
+            if at > 0 and not self.split and (self.ctx >= at or self.plan_phase_split(self.checkpoints[-1])):
                 self.split = {"tid": tid, "mid": msg.get("id") or "", "name": self.checkpoints[-1]["name"], "ctx": self.ctx, "ready": False}
 
     def track_event(self, ev: dict) -> None:
@@ -6652,6 +6684,41 @@ def selftest() -> int:
               p.wait(timeout=60) == 4 and "split at checkpoint Phase 3: context 150k" in texts("W-263")
               and [c["name"] for c in read_json(os.path.join(rdir, "repo.W-263.checkpoints.json"), [])] == ["Phase 3"])
         env.pop("ASD_RUNNER_SPLIT_AT")
+
+        # a /plan run: each phase gets a fresh session, whatever the context; the hand-off is the resume pack
+        scenario([
+            {"turns": [[{"checkpoint": ["Phase 1 — plan: frame", "frame approved\nNEXT: Phase 2 — investigate"], "ctx": 40000}, {"final": "RUNNER: STAGE-DONE Phase 1"}]]},
+            {"turns": [[{"checkpoint": ["Phase 2 — plan: investigate", "findings written\nNEXT: Phase 3 — register"], "ctx": 70000}, {"final": "RUNNER: STAGE-DONE Phase 2"}]]},
+            {"turns": [[{"checkpoint": ["Phase 8 — plan: final", "ready\nNEXT: report"], "ctx": 90000}, {"final": "RUNNER: DONE"}]]},
+        ])
+        p = start("W-264", "--command", "plan")
+        p.wait(timeout=60)
+        t264 = texts("W-264")
+        check("plan sessions: a phase checkpoint at 40k ends the session (log names the context)", "split at checkpoint Phase 1 — plan: frame: context 40k" in t264)
+        rp = Runner(root, "W-266", "plan", None, "auto", 1)
+        check("plan sessions: a checkpoint that stays in Phase 2 does not split, the one that leaves it does, the last phase's never",
+              "split at checkpoint Phase 2 — plan: investigate: context 70k" in t264
+              and not rp.plan_phase_split({"name": "Phase 2 — plan: findings", "summary": "four settled\nNEXT: Phase 2 — more"})
+              and rp.plan_phase_split({"name": "Phase 2 — plan: investigate", "summary": "done\nNEXT: Phase 3"})
+              and not rp.plan_phase_split({"name": "Phase 8 — plan: final", "summary": "ready"})
+              and not Runner(root, "W-267", "work-on", None, "auto", 1).plan_phase_split({"name": "Phase 1", "summary": "x"}))
+        m2 = msgs(2)
+        check("plan sessions: the next session starts with the resume pack for the phase the NEXT line names",
+              m2[0] == f"/{PLUGIN}:plan W-264" and m2[1].startswith("RUNNER HAND-OFF") and "RESUME PACK for /plan phase 2" in m2[1]
+              and "phase-2.md" in m2[1] and "1. Phase 1 — plan: frame: frame approved" in m2[1])
+        check("plan sessions: the last phase's checkpoint does not split (its report follows)",
+              not any(t.startswith("split at checkpoint Phase 8") for t in t264) and open(os.path.join(fdir, "count")).read() == "3")
+        scenario([{"turns": [[{"checkpoint": ["Phase 1 — plan: frame", "frame approved\nNEXT: Phase 2"], "ctx": 40000, "go_on": True}, {"final": "RUNNER: STAGE-DONE Phase 1"}]]},
+                  {"turns": [[{"final": "RUNNER: DONE"}]]}])
+        env["ASD_RUNNER_PLAN_SESSIONS"] = "0"
+        p = start("W-265", "--command", "plan")
+        p.wait(timeout=60)
+        check("plan sessions: ASD_RUNNER_PLAN_SESSIONS=0 turns it off (the stage ends by its own STAGE-DONE, the plain hand-off)",
+              not any(t.startswith("split at") for t in texts("W-265")) and "stage 1 end: Phase 1" in texts("W-265")
+              and "RESUME PACK" not in msgs(2)[1])
+        env.pop("ASD_RUNNER_PLAN_SESSIONS")
+        check("plan sessions: /work-on is unchanged (a phase checkpoint at low context does not split)",
+              not any(t.startswith("split at checkpoint Phase 4") for t in t260))
 
         # ---- the stall watchdog ----
         env["ASD_STALL_MIN"] = "0.03"
