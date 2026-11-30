@@ -52,10 +52,11 @@ The reviewer returns typed findings (`references/reviewer-lenses/plan.md`):
   and every register row that says "fix in plan" but is missing from the
   contract or the packages. Fix it in the fix pass (sorted as above).
 - **OWNER-QUESTION** — at most 3; only what the owner alone can decide. Add
-  each to `final-card.md`.
+  each to `final-card.md` as its own `### OWNER-QUESTION <subject>` block
+  (the heading, then the question with its options and recommendation).
 - **PROMOTE** — a DECIDE row that is really a one-way door the owner would
-  notice. Change it to CONFIRM; it goes on the final card (the CONFIRM card is
-  past). The CONFIRM cap still holds.
+  notice. Change it to CONFIRM; it goes on the final card as its own `### PROMOTE <row id>` block
+  (the CONFIRM card is past). The CONFIRM cap still holds.
 - **P5** — a mechanical issue (criterion against contract, a missing contract
   block, front matter, the ADR list, an unreachable criterion). Batch it to
   the scribe and re-run the Phase 5 check; never send it to the owner.
@@ -122,7 +123,7 @@ and your rulings; the recorded case voided two rounds. An instruction not to
 read a section of a file the agent can open is not blindness.
 
 **A BLOCKING finding still open after the fix pass goes on the final card** as
-a question with options (the fixes you see, and their consequences); the plan
+its own `### BLOCKING <subject>` block: a question with options (the fixes you see, and their consequences); the plan
 waits for that answer. Never mark a plan ready by exhaustion. In committed
 mode the dossier stays `planned` and uncommitted in the plan worktree until
 the answer — name its path; `/plan W-NNN` resumes there.
@@ -132,7 +133,7 @@ reading exists and the impact is low (no behaviour the dossier promises, no
 public contract another dossier depends on), take it and log
 `PROVISIONAL-RULING: <what>, <why>, <how to reverse>` in `## Build log`; the
 dossier lists it for the owner's review. A design or product disagreement goes
-on the final card: present both positions, then record the ruling.
+on the final card as its own `### <subject>` block: present both positions, then record the ruling.
 
 Post a note when the review is done (`ask_owner.py note`): the verdict, the
 owner load, and what goes on the final card.
