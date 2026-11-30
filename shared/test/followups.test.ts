@@ -63,6 +63,8 @@ check("view: not started, queued, planning, failed (retries left), alarm after t
   && st((k) => k === "r.W-9.plan-D-1" ? { state: "failed" } : null, { "W-9.plan-D-1": { tries: 3 } })["W-9 D-1"] === "alarm"
   && st(none, { "seed-fu-w-9-f-1": { tries: 3, alarm: "x" } })["W-9 F-1"] === "alarm"
   && st((k) => k === "r.seed-fu-w-9-f-1" ? { state: "done" } : null)["W-9 F-1"] === "unlinked", JSON.stringify(st(none)))
+check("back-link: the triage's FOLLOW-UP-STALE line closes the item",
+  parseFollowUps("- FOLLOW-UP-DOSSIER: W-1 F-1 — a; seed: b\n- FOLLOW-UP-STALE: W-1 F-1 — the parent W-1 is abandoned")[0].dossier === "stale")
 
 // back-link through the new dossier's own FOLLOW-UP-SOURCE line closes the item
 const r1: any = { ...run(), repo: "r" }

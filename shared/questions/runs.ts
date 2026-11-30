@@ -120,9 +120,12 @@ export function parseFollowUps(log: string, legacy = true): FollowUp[] {
   const marker = new RegExp(`^FOLLOW-UP-DOSSIER:\\s*(${ID_RE}(?:\\s+[A-Za-z0-9._-]+)?)\\s+—\\s+(.+?);\\s*seed:\\s*(.+)$`)
   const close = new RegExp(`^FOLLOW-UP-(PLANNED|COVERED):\\s*(.+?)\\s*→\\s*(${ID_RE})`)
   const closed = new Map<string, { id: string; how: "planned" | "covered" }>()
+  const stale = /^FOLLOW-UP-STALE:\s*(.+?)\s+—\s+/   // the triage's close for an item that no longer applies (no dossier to name)
   const at = (re: RegExp, from: number, n: number) => lines.slice(from, from + n).some((x) => re.test(x))
   let ord = 0, scope = 0, idea_ = 0, ruled = 0
   lines.forEach((l, i) => {
+    const st = l.match(stale)
+    if (st) { closed.set(followUpNorm(st[1]), { id: "stale", how: "covered" }); return }
     const c = l.match(close)
     if (c) { closed.set(followUpNorm(c[2]), { id: c[3], how: c[1] === "PLANNED" ? "planned" : "covered" }); return }
     const m = l.match(marker)

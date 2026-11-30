@@ -80,6 +80,10 @@ a legacy free-text form (read-only), and a failed or stopped run until `ASD_FOLL
 passed. At most `FOLLOWUP_PER_TICK` (2) starts per tick and repository; a run is started at most `FOLLOWUP_TRIES` (3) times,
 that is two retries, then `<repo>.follow-ups.json` records an alarm the dashboard shows. `/plan` closes an item with
 `FOLLOW-UP-PLANNED: <key> → <ID>` (or `FOLLOW-UP-COVERED: <key> → <ID>`) in the parent dossier.
+Before any such start `followup_triage.py` decides, with no run: an existing dossier covers the item (`FOLLOW-UP-COVERED` is logged
+in the parent's worktree build log), the parent is gone (`FOLLOW-UP-STALE: <key> — <reason>`), the parent is still being re-planned
+(wait, nothing logged), or `plan` (starts as above; an item is never merged into another). Undecided items get one haiku call on the
+dossier index; `ASD_FOLLOWUP_TRIAGE=0` turns the triage off. The verdict is kept in `<repo>.follow-ups.json`.
 
 # The rules it never bends
 
@@ -149,6 +153,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -159,6 +164,7 @@ import merge_dossier  # noqa: E402
 from merge_dossier import now, read_json, repo_name, runs_dir  # noqa: E402
 import land_stub  # noqa: E402
 import planning_runs  # noqa: E402
+import followup_triage  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LIVE = ("running", "testing", "waiting", "queued", "paused", "parked")   # parked: a /work-on waiting for its blockers; run_dossier unparks it
@@ -311,6 +317,21 @@ def followup_brief(f: dict) -> str:
             f"dossier's own build log and `FOLLOW-UP-PLANNED: {f.get('key')} → <new ID>` in the build log of {f.get('parent')}.\n")
 
 
+def triage_followup(repo: str, root: str, facts: dict, f: dict, rec: dict):
+    """The cheap check before a follow-up /plan run (followup_triage.py): covered, stale, wait or plan. None when it was already
+    triaged to `plan` (the verdict is kept, a retry never asks again) or the switch ASD_FOLLOWUP_TRIAGE=0 is set."""
+    if os.environ.get("ASD_FOLLOWUP_TRIAGE") == "0" or rec.get("triage") == "plan":
+        return None
+    parent = str(f.get("parent") or "")
+    pstate = next((str(r.get("status") or "") for r in facts.get("runs") or [] if r.get("id") == parent), "")
+    try:
+        return followup_triage.triage(root, parent, str(f.get("key") or ""), str(f.get("seed") or f.get("summary") or ""), pstate,
+                                      parent in planning_ids(repo))
+    except Exception as e:   # noqa: BLE001 - triage only saves a run, it never blocks one
+        print(f"auto_work: {repo}: follow-up triage failed ({str(e)[:100]}): planning as before")
+        return None
+
+
 def followup_step(repo: str, root: str, facts: dict) -> list[str]:
     """Start /plan for every owner-ruled follow-up with no dossier and no plan run that is live, queued, finished or waiting to
     be retried; at most FOLLOWUP_PER_TICK per call, a run at most FOLLOWUP_TRIES times, then an alarm in the state file.
@@ -333,6 +354,8 @@ def followup_step(repo: str, root: str, facts: dict) -> list[str]:
         if rstate in LIVE or rstate == "done":
             continue   # live or queued: it is on it; done and still unlinked: a second run would duplicate the dossier, the dashboard alarms
         rec = recs.get(pk) or {}
+        if rec.get("triage") in ("covered", "stale"):
+            continue   # triage settled it: no plan run
         tries = int(rec.get("tries", 1 if rs else 0))
         if tries >= FOLLOWUP_TRIES:
             if not rec.get("alarm"):
@@ -345,6 +368,18 @@ def followup_step(repo: str, root: str, facts: dict) -> list[str]:
             continue   # started or failed recently: the runner has not shown its state yet, or the retry waits
         if len(out) >= FOLLOWUP_PER_TICK:
             break
+        v = triage_followup(repo, root, facts, f, rec)
+        if v is not None and v.kind != "plan":
+            if v.kind == "wait":
+                continue   # the parent is being re-planned: decide again on a later tick, nothing started, nothing logged
+            err = followup_triage.log_to_parent(root, str(f.get("parent") or ""), followup_triage.log_line(str(f.get("key") or ""), v))
+            recs[pk] = {**rec, "tries": tries, "triage": v.kind, "covered_by": v.id, "reason": v.reason, "by": v.by, "logged": not err, "note": err[:160],
+                        "parent": f.get("parent"), "key": f.get("key"), "ts": now()}
+            changed = True
+            print(f"auto_work: {repo}: follow-up {f.get('parent')} {f.get('key')}: triage {v.kind} {v.id or v.reason}, no plan run" + (f" ({err})" if err else ""))
+            continue
+        if v is not None and rec.get("triage") != "plan":
+            rec = recs[pk] = {**rec, "triage": "plan", "by": v.by}   # one triage per item: a retry never asks the model again
         if f.get("kind") == "deferred":
             ok, msg = start_runner(root, str(f.get("src") or f.get("parent")), "plan", str(f.get("item") or ""))
         else:
@@ -2279,6 +2314,27 @@ def followup_selftest(check) -> None:
             facts["followUps"] = [x for x in facts["followUps"] if x["key"] != "W-9 D-5"] + [fu("W-9 G-1")]
             n = len(calls()); tick_repo(repo, facts)
             check("follow-ups: a closed item is not started; a new item is", [c.split()[1] for c in calls()[n:]] == ["seed-fu-w-9-g-1"], calls()[n:])
+            # triage: a covered item starts no plan and is logged; with a model that says plan, it starts as before
+            dd_ = os.path.join(root, ".discovery", "dossiers"); os.makedirs(dd_, exist_ok=True)
+            for id_, st_, ex_ in (("W-9", "ready", "worktree: wt9\n"), ("W-40", "ready", "")):
+                open(os.path.join(dd_, f"{id_}-x.md"), "w").write(f"---\nid: {id_}\ntitle: {'Quota gauge' if id_ == 'W-40' else 'Parent'}\nstatus: {st_}\n{ex_}---\n\n## Problem\nthe quota_gauge in src/quota/gauge.py with a quota_window of QuotaGauge\n\n## Build log\n- start\n")
+            wt_ = os.path.join(os.path.dirname(root), "wt9", ".discovery", "dossiers"); os.makedirs(wt_, exist_ok=True)
+            shutil.copy(os.path.join(dd_, "W-9-x.md"), os.path.join(wt_, "W-9-x.md"))
+            facts["followUps"] = [fu("W-9 T-1", seed="Show the quota_gauge from src/quota/gauge.py with a quota_window of QuotaGauge", summary="gauge"), fu("W-9 T-2", seed="Something wholly different about retries", summary="r")]
+            os.environ["ASD_FOLLOWUP_TRIAGE_MODEL"] = "0"
+            n = len(calls()); tick_repo(repo, facts)
+            rec1 = (read_json(followup_state_path(repo), {}) or {})["items"]["seed-fu-w-9-t-1"]
+            check("follow-ups: triage covered: no plan run, FOLLOW-UP-COVERED logged in the parent's worktree, never the main checkout",
+                  [c.split()[1] for c in calls()[n:]] == ["seed-fu-w-9-t-2"] and rec1.get("triage") == "covered" and rec1.get("covered_by") == "W-40"
+                  and "FOLLOW-UP-COVERED: W-9 T-1 → W-40" in open(os.path.join(wt_, "W-9-x.md")).read()
+                  and "FOLLOW-UP-COVERED" not in open(os.path.join(dd_, "W-9-x.md")).read(), (calls()[n:], rec1))
+            n = len(calls()); tick_repo(repo, facts)
+            check("follow-ups: a triaged item is not looked at again", all("seed-fu-w-9-t-1" not in c for c in calls()[n:]), calls()[n:])
+            facts["followUps"] = [fu("W-9 T-3", seed="Show the quota_gauge from src/quota/gauge.py with a quota_window of QuotaGauge", summary="g")]
+            os.environ["ASD_FOLLOWUP_TRIAGE"] = "0"
+            n = len(calls()); tick_repo(repo, facts)
+            check("follow-ups: ASD_FOLLOWUP_TRIAGE=0 starts the plan run as before", [c.split()[1] for c in calls()[n:]] == ["seed-fu-w-9-t-3"], calls()[n:])
+            os.environ.pop("ASD_FOLLOWUP_TRIAGE"); os.environ.pop("ASD_FOLLOWUP_TRIAGE_MODEL")
             set_switch(repo, False); set_eager(repo, False)
             facts["followUps"].append(fu("W-9 H-1"))
             n = len(calls()); tick_repo(repo, facts)
