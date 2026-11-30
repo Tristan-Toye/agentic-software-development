@@ -418,7 +418,7 @@ the recorded checkpoints.
   `auto_work.py --tick` (`followup_step`): a marker as
   `seed-fu-<parent>-<key>` (`--command plan --seed`, the brief in
   `<repo>.<key>.followup.md`), a D-item as `<repo>.<ID>.plan-D-n`. Marker
-  items that triage sent to `plan` and are pending for the same repository (from
+  and deferred items that triage sent to `plan` and are pending for the same repository (from
   any parents) are **grouped**: with 2 or more, one sonnet call decides the
   groups (default: group; split only when an item is really too big to combine
   or incompatible), and each group is ONE seed run `seed-fu-group-<hash>` (a
@@ -428,7 +428,7 @@ the recorded checkpoints.
   reason}`, each member's `items[planKey].group` = the run key), a failed group
   run is retried as the same group, and the dashboard reads the group's run for
   each member. `ASD_FOLLOWUP_GROUP=0` turns grouping off; a failed model call or
-  an unusable answer means one run per item. A deferred item is never grouped. It goes
+  an unusable answer means one run per item. A deferred item (a D-item routed to its own dossier) joins the same pool as the markers, so deferred items and markers can share one group run; a grouped deferred item is closed as its own `plan-D-n` run closes it (`DEFERRED-SOURCE: <src> D-n` in the new dossier's build log, `DEFERRED-DOSSIER: D-n → <new ID>` in the source's), a lone one still runs as `<repo>.<ID>.plan-D-n`. It goes
   through the slot cap and queue like any run, and is skipped while a run of
   that key is live, queued or finished, or its last start is under
   `ASD_FOLLOWUP_RETRY_AFTER` (900 s) old. At most 2 per tick

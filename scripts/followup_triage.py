@@ -204,7 +204,9 @@ GROUP_MAX = 8   # items in one grouped plan run, whatever the model says: a long
 
 
 def group_prompt(items: list[dict]) -> str:
-    rows = "\n".join(f"{i}. {f.get('key')} (parent {f.get('parent')}): {str(f.get('seed') or f.get('summary') or '')[:600]}" for i, f in enumerate(items, 1))
+    def text(f: dict) -> str:   # a deferred item's seed is only the command `/plan <src> D-n`: its title says what it is
+        return str((f.get('summary') if f.get('kind') == 'deferred' else f.get('seed')) or f.get('summary') or '')[:600]
+    rows = "\n".join(f"{i}. {f.get('key')} ({'deferred item, ' if f.get('kind') == 'deferred' else ''}parent {f.get('parent')}): {text(f)}" for i, f in enumerate(items, 1))
     return ("Several follow-up items of one repository each ask for a new planned change (a dossier). Planning each in its own run "
             "is expensive, so GROUP them: items that touch the same area, or that one planner can describe in one coherent dossier, "
             "go together; items from different parents may be grouped. Group whenever it makes sense, which is almost always. "
@@ -421,6 +423,8 @@ def selftest() -> int:
         globals()["run_claude"] = lambda prompt, model: (_ for _ in ()).throw(OSError("no claude"))
         check("group: a failed call is None (one run per item)", group_items(its) is None)
         check("group: fewer than two items is never asked", group_items(its[:1]) is None)
+        gp = group_prompt([{"key": "W-1 D-3", "kind": "deferred", "parent": "W-1", "summary": "dup parser", "seed": "/plan W-1 D-3"}, {"key": "W-1 F-1", "kind": "marker", "parent": "W-1", "summary": "s", "seed": "real seed"}])
+        check("group: a deferred item is listed by its title (its seed is only a command), a marker by its seed", "dup parser" in gp and "/plan W-1 D-3" not in gp and "real seed" in gp and "deferred item" in gp)
     finally:
         globals()["run_claude"] = real
     print("selftest: " + ("FAILED " + str(len(bad)) if bad else "ok"))
