@@ -174,13 +174,13 @@ export function followUpItems(r: { id: string; updated: string; deferred?: Defer
 }
 /**
  * Where each follow-up's /plan stands: the runner state of its plan run (`<repo>.<planKey>`) and the start count the auto work
- * tick keeps in `<repo>.follow-ups.json` (`items[planKey] = {tries, alarm, note}`). A follow-up whose run failed three times, or
+ * tick keeps in `<repo>.follow-ups.json` (`items[planKey] = {tries, alarm, note, group}`; a `group` is the run key of the one grouped /plan run that holds several items, read instead of the item's own key). A follow-up whose run failed three times, or
  * whose run finished without a back-link, is an alarm; a legacy one is shown as is.
  */
-export function followUpViews(items: ReturnType<typeof followUpItems>, repo: string, runnerOf: (key: string) => { state: string } | null, tries: Record<string, { tries?: number; alarm?: string; note?: string }>, maxTries = 3): FollowUpView[] {
+export function followUpViews(items: ReturnType<typeof followUpItems>, repo: string, runnerOf: (key: string) => { state: string } | null, tries: Record<string, { tries?: number; alarm?: string; note?: string; group?: string }>, maxTries = 3): FollowUpView[] {
   return items.map((f) => {
     if (f.legacy || !f.planKey) return { ...f, state: "legacy" as const, tries: 0, note: "recorded as free text: plan it by hand, or log FOLLOW-UP-COVERED / the structured marker" }
-    const st = runnerOf(`${repo}.${f.planKey}`)?.state ?? "", t = tries[f.planKey] ?? {}
+    const t = tries[f.planKey] ?? {}, st = runnerOf(`${repo}.${t.group || f.planKey}`)?.state ?? ""
     const n = Number(t.tries ?? (st ? 1 : 0))
     const live = ["running", "testing", "waiting", "paused", "parked"].includes(st)
     const state: FollowUpState = live ? "planning" : st === "queued" ? "queued" : st === "done" ? "unlinked" : t.alarm || n >= maxTries ? "alarm" : st ? "failed" : "unplanned"

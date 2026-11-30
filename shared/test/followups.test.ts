@@ -63,6 +63,10 @@ check("view: not started, queued, planning, failed (retries left), alarm after t
   && st((k) => k === "r.W-9.plan-D-1" ? { state: "failed" } : null, { "W-9.plan-D-1": { tries: 3 } })["W-9 D-1"] === "alarm"
   && st(none, { "seed-fu-w-9-f-1": { tries: 3, alarm: "x" } })["W-9 F-1"] === "alarm"
   && st((k) => k === "r.seed-fu-w-9-f-1" ? { state: "done" } : null)["W-9 F-1"] === "unlinked", JSON.stringify(st(none)))
+check("view: items of one grouped plan run all follow that run\'s state (the group key), not their own key",
+  st((k) => k === "r.seed-fu-group-1" ? { state: "running" } : null, { "seed-fu-w-9-f-1": { tries: 1, group: "seed-fu-group-1" }, "W-9.plan-D-1": { tries: 1, group: "seed-fu-group-1" } })["W-9 F-1"] === "planning"
+  && st((k) => k === "r.seed-fu-group-1" ? { state: "done" } : null, { "seed-fu-w-9-f-1": { tries: 1, group: "seed-fu-group-1" } })["W-9 F-1"] === "unlinked"
+  && st((k) => k === "r.seed-fu-w-9-f-1" ? { state: "running" } : null, { "seed-fu-w-9-f-1": { tries: 1, group: "seed-fu-group-1" } })["W-9 F-1"] === "unplanned")
 check("back-link: the triage's FOLLOW-UP-STALE line closes the item",
   parseFollowUps("- FOLLOW-UP-DOSSIER: W-1 F-1 — a; seed: b\n- FOLLOW-UP-STALE: W-1 F-1 — the parent W-1 is abandoned")[0].dossier === "stale")
 

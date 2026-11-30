@@ -160,14 +160,9 @@ def index_text(index: list[dict], parent: str) -> str:
     return "\n".join(rows[-DOSSIER_CAP:])
 
 
-def ask_model(index: list[dict], parent: str, key: str, seed: str) -> Verdict:
-    """One haiku call on the account routing. Any failure or unreadable answer is `plan`."""
-    if os.environ.get("ASD_FOLLOWUP_TRIAGE_MODEL") == "0":
-        return Verdict("plan", reason="model triage off", by="default")
-    prompt = ("You triage one follow-up item before an expensive planning run. Below: the dossier index of the repository, "
-              "then the item. Answer with exactly one line: `covered-by W-<n>` when one dossier clearly already covers the whole "
-              "item, `stale` when the item can no longer apply, otherwise `plan`. When unsure answer `plan`.\n\n"
-              f"DOSSIERS\n{index_text(index, parent)}\n\nITEM {key} (parent {parent})\n{seed[:1200]}\n")
+def run_claude(prompt: str, model: str) -> str:
+    """One `claude -p` call on the account routing (the account the runner would pick); the answer text. Raises OSError or
+    subprocess.TimeoutExpired when the call cannot be made: each caller has its own safe default."""
     env = dict(os.environ, ASD_RUN_UPDATES="0")
     env.pop("ASD_RUN_KEY", None)
     try:
@@ -177,12 +172,23 @@ def ask_model(index: list[dict], parent: str, key: str, seed: str) -> Verdict:
             env["CLAUDE_CONFIG_DIR"] = acc["dir"]
     except Exception:   # noqa: BLE001 - routing is best effort, the default account is used
         pass
-    cmd = shlex.split(os.environ.get("ASD_CLAUDE_BIN") or "claude") + ["-p", "--model", "haiku", prompt]
+    cmd = shlex.split(os.environ.get("ASD_CLAUDE_BIN") or "claude") + ["-p", "--model", model, prompt]
+    p = subprocess.run(cmd, cwd=os.path.expanduser("~"), env=env, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+    return p.stdout or ""
+
+
+def ask_model(index: list[dict], parent: str, key: str, seed: str) -> Verdict:
+    """One haiku call on the account routing. Any failure or unreadable answer is `plan`."""
+    if os.environ.get("ASD_FOLLOWUP_TRIAGE_MODEL") == "0":
+        return Verdict("plan", reason="model triage off", by="default")
+    prompt = ("You triage one follow-up item before an expensive planning run. Below: the dossier index of the repository, "
+              "then the item. Answer with exactly one line: `covered-by W-<n>` when one dossier clearly already covers the whole "
+              "item, `stale` when the item can no longer apply, otherwise `plan`. When unsure answer `plan`.\n\n"
+              f"DOSSIERS\n{index_text(index, parent)}\n\nITEM {key} (parent {parent})\n{seed[:1200]}\n")
     try:
-        p = subprocess.run(cmd, cwd=os.path.expanduser("~"), env=env, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+        ans = run_claude(prompt, "haiku").strip().lower()
     except (OSError, subprocess.TimeoutExpired):
         return Verdict("plan", reason="model unavailable", by="default")
-    ans = (p.stdout or "").strip().lower()
     m = re.search(r"covered-by\s+(w-\d+)", ans)
     if m:
         for d in index:
@@ -192,6 +198,69 @@ def ask_model(index: list[dict], parent: str, key: str, seed: str) -> Verdict:
     if re.match(r"\W*stale\b", ans):
         return Verdict("stale", reason="the triage model judged the item no longer applies", by="model")
     return Verdict("plan", reason="", by="model" if ans else "default")
+
+
+GROUP_MAX = 8   # items in one grouped plan run, whatever the model says: a longer group is cut into runs of this size
+
+
+def group_prompt(items: list[dict]) -> str:
+    rows = "\n".join(f"{i}. {f.get('key')} (parent {f.get('parent')}): {str(f.get('seed') or f.get('summary') or '')[:600]}" for i, f in enumerate(items, 1))
+    return ("Several follow-up items of one repository each ask for a new planned change (a dossier). Planning each in its own run "
+            "is expensive, so GROUP them: items that touch the same area, or that one planner can describe in one coherent dossier, "
+            "go together; items from different parents may be grouped. Group whenever it makes sense, which is almost always. "
+            "Keep an item alone (or split a group) only when it is really too big to combine with others, or is incompatible with "
+            "them (a different area, a different kind of change, contradicting goals). Every item is in exactly one group.\n\n"
+            f"ITEMS\n{rows}\n\n"
+            'Answer with only one JSON object: {"groups": [{"items": [1, 2], "reason": "one line why these go together"}, '
+            '{"items": [3], "reason": "one line why this stays alone"}]}\n')
+
+
+def parse_groups(ans: str, n: int) -> list[tuple[list[int], str]] | None:
+    """The model's answer as [(item numbers 1..n, reason)] covering every item once; items it left out or repeated become
+    their own group, a group longer than GROUP_MAX is cut. None when the answer holds no usable JSON."""
+    m = re.search(r"\{.*\}", ans or "", re.S)
+    if not m:
+        return None
+    try:
+        raw = json.loads(m.group(0)).get("groups")
+    except (ValueError, AttributeError):
+        return None
+    if not isinstance(raw, list):
+        return None
+    seen: set[int] = set()
+    out: list[tuple[list[int], str]] = []
+    for g in raw:
+        nums = [x for x in (g.get("items") if isinstance(g, dict) else None) or [] if isinstance(x, int) and 1 <= x <= n and x not in seen]
+        seen.update(nums)
+        if nums:
+            out.append((nums, str(g.get("reason") or "")[:200]))
+    if not out:
+        return None
+    out += [([i], "left out by the model: planned alone") for i in range(1, n + 1) if i not in seen]
+    cut: list[tuple[list[int], str]] = []
+    for nums, why in out:
+        for i in range(0, len(nums), GROUP_MAX):
+            cut.append((nums[i:i + GROUP_MAX], why))
+    return sorted(cut, key=lambda g: min(g[0]))
+
+
+def group_items(items: list[dict]) -> list[tuple[list[dict], str]] | None:
+    """Group the follow-up items that triage sent to `plan` (2 or more, one repository, the same step), one model call.
+    Returns [(items of one group, reason)] in input order, or None when the call or its answer failed: the caller then plans
+    one run per item.
+
+    Model: sonnet, not haiku. Triage asks haiku a cheap closed question (covered / stale / plan) per item; grouping is one call
+    per tick that compares several seeds for overlap and size, and a wrong merge costs a whole oversized or incoherent dossier,
+    far more than the call, so the stronger model is worth it here."""
+    if len(items) < 2:
+        return None
+    try:
+        parsed = parse_groups(run_claude(group_prompt(items), "sonnet"), len(items))
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if parsed is None:
+        return None
+    return [([items[i - 1] for i in nums], why) for nums, why in parsed]
 
 
 def triage(root: str, parent: str, key: str, seed: str, parent_state: str = "", planning: bool = False, model: bool = True) -> Verdict:
@@ -336,6 +405,24 @@ def selftest() -> int:
               err == "" and "FOLLOW-UP-COVERED: W-8 F-1 → W-2" in open(os.path.join(wt, ".discovery", "dossiers", "W-8-x.md")).read()
               and open(os.path.join(dd, "W-8-x.md")).read() == before, err)
         check("log: no worktree, nothing written", "no worktree" in log_to_parent(root, "W-1", "x"))
+    # grouping: the model's answer is validated, never trusted
+    its = [{"key": f"W-1 F-{i}", "parent": "W-1", "seed": f"s{i}"} for i in range(1, 5)]
+    g = parse_groups('x {"groups": [{"items": [1, 3], "reason": "same area"}, {"items": [3, 2, 9], "reason": "dup and bad number"}]} y', 4)
+    check("group: duplicates and bad numbers are dropped, missing items become their own group, order is input order",
+          g == [([1, 3], "same area"), ([2], "dup and bad number"), ([4], "left out by the model: planned alone")], g)
+    check("group: an answer with no JSON, no groups or a wrong shape is None",
+          parse_groups("sorry", 3) is None and parse_groups('{"groups": []}', 3) is None and parse_groups('{"groups": 5}', 3) is None)
+    check("group: a group longer than GROUP_MAX is cut", [len(x[0]) for x in parse_groups(json.dumps({"groups": [{"items": list(range(1, GROUP_MAX + 3)), "reason": "r"}]}), GROUP_MAX + 2)] == [GROUP_MAX, 2])
+    real = run_claude
+    try:
+        globals()["run_claude"] = lambda prompt, model: '{"groups": [{"items": [1, 2, 3, 4], "reason": "all one area"}]}' if model == "sonnet" else ""
+        gi = group_items(its)
+        check("group: one sonnet call, the items come back grouped with the reason", gi is not None and len(gi) == 1 and len(gi[0][0]) == 4 and gi[0][1] == "all one area", gi)
+        globals()["run_claude"] = lambda prompt, model: (_ for _ in ()).throw(OSError("no claude"))
+        check("group: a failed call is None (one run per item)", group_items(its) is None)
+        check("group: fewer than two items is never asked", group_items(its[:1]) is None)
+    finally:
+        globals()["run_claude"] = real
     print("selftest: " + ("FAILED " + str(len(bad)) if bad else "ok"))
     return 1 if bad else 0
 
