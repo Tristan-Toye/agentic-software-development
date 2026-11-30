@@ -254,7 +254,10 @@ def main() -> int:
     if a.selftest:
         return selftest()
     if a.survey:
-        roots = {os.path.basename(p): p for p in glob.glob(os.path.expanduser("~/Documents/personal/repos/*")) if os.path.isdir(os.path.join(p, ".discovery", "dossiers"))}
+        try:   # the repositories the dashboard serves: never an assumed directory
+            roots = json.load(open(os.path.expanduser("~/.agentic/active-repos.json"))).get("repos") or {}
+        except (OSError, ValueError):
+            roots = {}
         for r in survey(a.runs, roots):
             print(json.dumps(r))
         return 0
