@@ -70,8 +70,8 @@ export type Deferred = { items: DeferredItem[]; pr: string; report: boolean; bra
  * The structured record `.discovery/deferred/<ID>.yaml` (JSON in a YAML file, written by `scripts/build_records.py`):
  * `{items: [{id, evidence, fix, boundary, blast_radius, state, title?, kind?, loc?, note?}], sources: []}`. Null when absent or
  * unreadable, which sends the caller back to the build-log parse.
- * The record sits beside the dossier (a worktree's `.discovery/`) or in the main checkout `main`, where `/fix-deferred`
- * writes it; the dossier itself is often read from another worktree or from a branch (a `git:` path), so both places
+ * The record sits beside the dossier (a worktree's `.discovery/`) or in the main checkout `main` (where an older `/fix-deferred` wrote it; it now writes the record in its
+ * worktree and commits it on the fix branch); the dossier itself is often read from another worktree or from a branch (a `git:` path), so both places
  * are tried and the newer copy wins.
  */
 export function readDeferredRecord(dossierFile: string, id: string, main = ""): DeferredItem[] | null {

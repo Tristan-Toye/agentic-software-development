@@ -40,8 +40,10 @@ dashboard's Fix deferred issues tab groups the run by these numbers.
 
 ## The commands
 
-`<R>` is the repository's main checkout (the working directory), `<WT>` the
-worktree `fix_deferred_prep.py` prints, `<ID>` the dossier ID, `<DOSSIER>` the
+`<R>` is the repository's main checkout (the working directory; a run never
+edits it), `<WT>` the worktree `fix_deferred_prep.py` prints (the deferred
+record is written there, copied in from `<R>` when absent, and goes out with
+the branch), `<ID>` the dossier ID, `<DOSSIER>` the
 dossier file it names (`.discovery/dossiers/<ID>-*.md` in `<WT>`), `<S>` is
 `${PLUGIN_ROOT}/scripts`.
 
@@ -52,10 +54,10 @@ dossier file it names (`.discovery/dossiers/<ID>-*.md` in `<WT>`), `<S>` is
 | Wait for the answer, only when nothing else can proceed | `python3 <S>/ask_owner.py wait <question id> --build-log <DOSSIER>` |
 | Log a line to the dossier's `## Build log` | `python3 <S>/dossier_edit.py log <DOSSIER> '- DEFERRED-RULING: D-n — <ruling>' '- …'` |
 | Read the record | `python3 <S>/build_records.py deferred show <ID> --root <R>` |
-| Set an item's state (only when no script above does it) | `python3 <S>/build_records.py deferred set <ID> D-n --state fixing\|fixed\|dossier\|wontfix [--note <sha>] --root <R> --log <DOSSIER>` |
+| Set an item's state (only when no script above does it) | `python3 <S>/build_records.py deferred set <ID> D-n --state fixing\|fixed\|dossier\|wontfix [--note <sha>] --root <WT> --log <DOSSIER>` |
 | Check a change-request document | `python3 <S>/check_crs.py <CRS file>` (drop a demoted one: `--drop CR-2 --out <file>`) |
 | Merge the fix packages (Step 4) | `python3 <S>/merge_packages.py --dossier <ID> --worktree <WT> --wave-args <WT>/.agent-staging/payloads/fix-wave.json` |
-| Record a review finding this run fixes (Step 5) | `python3 <S>/build_records.py deferred add <ID> --root <R> --log <DOSSIER> --title '<claim>' --kind <kind> --loc <path:line> --evidence '<text>' --fix '<text>'` |
+| Record a review finding this run fixes (Step 5) | `python3 <S>/build_records.py deferred add <ID> --root <WT> --log <DOSSIER> --title '<claim>' --kind <kind> --loc <path:line> --evidence '<text>' --fix '<text>'` |
 | Run the proving tests and the touched packages, once | `python3 <S>/run_tests.py --log <WT>/.agent-staging/fix-tests.log --cwd <WT> [--vm <name> --workdir <WT> --env-script <file>] -- <one command naming every proving test and package>`; a run over 10 minutes: add `--detach`, then `python3 <S>/run_tests.py --wait <WT>/.agent-staging/fix-tests.log` |
 | Run the round check | `python3 <S>/run_gates.py <gates file> --root <WT> --round --affected-since <fork sha> [--round-tests a,b] [--env-script <file>] [--build-log <DOSSIER>]` (never the full list: the PR's CI is the full verification; gates file: the dossier's `GATES:` line, else `.discovery/analysis/gates-<ID>.txt`) |
 | Revert a fix that did not hold | `python3 <S>/safe_revert.py --repo <WT> <path> [<path> …]` (uncommitted), or `git -C <WT> revert --no-edit <sha>` (committed) |
@@ -119,7 +121,7 @@ Before any of that, the script settles what is not the owner's to rule on:
   lines; `anchors the same file, <path:line>` elsewhere in it, its nearest
   line: another caller of the same defect is common). Read that commit or
   that dossier's problem section first. Already fixed on development:
-  `build_records.py deferred set <ID> D-n --state fixed --note "fixed on development by <PR or sha>"`,
+  `build_records.py deferred set <ID> D-n --state fixed --note "fixed on development by <PR or sha>" --root <WT>`,
   log `DEFERRED-DROPPED: D-n — fixed on development by <PR or sha>`. Carried
   by that dossier: `deferred set <ID> D-n --state dossier --note "covered by W-m"`,
   log `DEFERRED-TRIAGE: D-n → dossier — covered by W-m`. Neither: treat it
@@ -287,11 +289,11 @@ the round:
    request body account for it, and mark it `fixing` at once:
 
    ```bash
-   python3 ${PLUGIN_ROOT}/scripts/build_records.py deferred add <ID> --root <R> --log <DOSSIER> \
+   python3 ${PLUGIN_ROOT}/scripts/build_records.py deferred add <ID> --root <WT> --log <DOSSIER> \
      --title '<the CR claim>' --kind <style|architecture> --loc '<path:line>' \
      --evidence '<the CR evidence>' --fix '<its Required line>' \
      --boundary '<contract boundary>' --blast-radius '<blast radius>' --source 'fix-deferred review'
-   python3 ${PLUGIN_ROOT}/scripts/build_records.py deferred set <ID> D-n --state fixing --root <R> --log <DOSSIER>
+   python3 ${PLUGIN_ROOT}/scripts/build_records.py deferred set <ID> D-n --state fixing --root <WT> --log <DOSSIER>
    ```
 
 2. Triage it the way Step 2 triages an item: a direct fix (the usual case for
