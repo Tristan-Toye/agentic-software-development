@@ -347,6 +347,25 @@ commit sha when you have it. It does what this step always required:
   dossier <m>`;
 - the worktree is removed once the pull request URL is in hand.
 
+**A run that fixed nothing in code** (every selected item is only `wontfix`,
+routed to `dossier`, or found already fixed) opens no fix PR, and its record
+change sits in a commit on `fix/<ID>-deferred`, whose PR may be merged: nobody
+would push it. Call the script with `--record-only` instead (no `--test`, no
+`--suite`, no `--gates`; `--fixed D-n=<where it is already fixed>`):
+
+```bash
+python3 ${PLUGIN_ROOT}/scripts/fix_deferred_pr.py --root <R> --dossier <ID> --record-only \
+  [--fixed D-1='fixed on development in <sha>'] [--to-dossier D-2] [--dropped D-5]
+```
+
+It cuts `docs/<ID>-deferred-record` fresh from the base of Step 3 (never a
+branch whose PR is merged), commits only the `.discovery/` record and build log
+lines, pushes, opens a small PR against that base and removes both worktrees.
+The branch starts with `docs/` because some repositories accept only such
+heads. Without `--record-only` the script refuses a run with no fixed item.
+Run `wait_ci.py --pr <N>` on it as below; a run that did open a code PR never
+uses it, the record rides in that PR.
+
 Under `stub` and `ci` mode, wait for the PR's CI with `wait_ci.py --pr <N>`
 after it (the number is in the printed URL): green ends the step; a red job
 is read through its digest and goes back through Step 4 once. A red job that is the

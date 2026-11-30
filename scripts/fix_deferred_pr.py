@@ -13,6 +13,7 @@ fix_deferred_prep.py saved (`R/.discovery/deferred/<ID>.fix.json`) and the input
         [--to-dossier D-3,D-4]             # items ruled their own dossier (/plan runs them)
         [--dropped D-5]                    # items ruled wontfix
         [--suite 'stub mode: 14 passed; CI green'] [--gates 'gates: 6 passed']
+        [--record-only]                    # nothing fixed in code: land the record through its own docs/ PR
         [--dry-run]
     fix_deferred_pr.py --selftest
 
@@ -32,6 +33,16 @@ In order:
    the build log, committed and pushed.
 6. `remove_worktree.py --root R <worktree> --save`.
 
+`--record-only` is for a run that fixed nothing in code: every selected item is only `wontfix`,
+routed to `dossier`, or found already fixed (`--fixed D-n=<note>`, the note names where). There is
+no code PR to carry the record, and the old `fix/<ID>-deferred` branch may belong to a merged PR,
+so nothing would ever push its commit. The script instead cuts `docs/<ID>-deferred-record` (a
+`-2`, `-3` suffix when taken) fresh from `origin/<base>` in a worktree of its own, copies in the
+record, sets each item, adds the run's `DEFERRED-*` build log lines plus `DEFERRED-FIX: record
+only`, commits only `.discovery/`, pushes, opens `gh pr create --base <base> --head <that branch>`
+and removes both worktrees. A run that fixed anything in code never uses it. Without the flag, a
+run with no `--fixed` item is refused.
+
 `--dry-run` prints the title, the body and every command, and changes nothing (nothing is
 pushed, set or removed). Exit codes: 0 done; 1 a step failed (it names the step; a re-run
 repeats only what is idempotent: push, link, edit); 2 unusable input. No third-party imports.
@@ -43,6 +54,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -92,6 +104,89 @@ def sh(cmd: list[str], cwd: str, step: str) -> str:
     return out
 
 
+def free_branch(root: str, base_name: str) -> str:
+    name, n = base_name, 1
+    while (prep.git(root, "rev-parse", "--verify", "-q", f"refs/heads/{name}")[0] == 0
+           or prep.git(root, "ls-remote", "--heads", "origin", name)[1].strip()):
+        n += 1
+        name = f"{base_name}-{n}"
+    return name
+
+
+def record_only(args, st: dict, byid: dict, say) -> int:
+    """No code fix: the record change lands through a small docs/<ID>-deferred-record PR cut from the base."""
+    root, did, wt, base = os.path.abspath(args.root), args.dossier, st["worktree"], st["base"]
+    fixed, to_dossier, dropped = pairs(args.fixed), ids(args.to_dossier), ids(args.dropped)
+    if not (fixed or to_dossier or dropped):
+        say("fix_deferred_pr: REFUSED — no item to report: nothing fixed, nothing routed")
+        return 2
+    title = f"docs({did}): deferred record " + ", ".join(sorted([*fixed, *to_dossier, *dropped], key=lambda x: int(x[2:])))
+    rows = [(k, byid[k].get("kind") or "-", byid[k].get("title") or prep.one_line(byid[k].get("evidence"), 80), r)
+            for k, r in [*((k, f"already fixed ({v or 'no code change'})") for k, v in fixed.items()),
+                         *((k, f"→ dossier (/plan {did} {k})") for k in to_dossier),
+                         *((k, "dropped (won't fix)") for k in dropped)]]
+    body = "\n".join([f"The deferred record of {did}: no code changed, so no fix PR; this one lands the record only.\n",
+                      "| Item | Kind | Title | Result |", "|---|---|---|---|",
+                      *[f"| {a} | {b} | {c.replace('|', '/')} | {d} |" for a, b, c, d in rows], ""])
+    branch = free_branch(root, f"docs/{did}-deferred-record")
+    rwt = os.path.join(os.path.dirname(os.path.realpath(root)), f"{os.path.basename(os.path.realpath(root))}-{did}-deferred-record")
+    if args.dry_run:
+        say("DRY-RUN: nothing is pushed, opened or removed")
+        say(f"TITLE: {title}\nBODY:\n{body}")
+        say(f"branch: {branch} from origin/{base} in {rwt}")
+        say(f"pr: gh pr create --base {base} --head {branch}")
+        say(f"remove: remove_worktree.py --root {root} {wt} {rwt} --save")
+        return 0
+    step = "check"
+    try:
+        if os.path.exists(rwt):
+            raise Failed(f"check: {rwt} exists: a record PR run left it; remove it first")
+        step = "worktree"
+        sh(["git", "-C", root, "fetch", "-q", "origin", base], root, step)
+        sh(["git", "-C", root, "worktree", "add", "-q", "-b", branch, rwt, f"origin/{base}"], root, step)
+        step = "records"
+        src = prep.read_record_path(root, wt if os.path.isdir(wt) else None, did)
+        dst = build_records.record_path(os.path.join(rwt, ".discovery"), "deferred", did)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.copyfile(src, dst)
+        log = []
+        for k, note in fixed.items():
+            build_records.deferred_set(dst, k, "fixed", note or "already fixed")
+            log.append(f"- DEFERRED-FIXED: {k} {note or 'already fixed'}")
+        for k in to_dossier:
+            build_records.deferred_set(dst, k, "dossier", None)
+        for k in dropped:
+            build_records.deferred_set(dst, k, "wontfix", None)
+        old = prep.find_dossier(wt, did) if os.path.isdir(wt) else None
+        new = prep.find_dossier(rwt, did)
+        if not new:
+            raise Failed(f"records: origin/{base} holds no dossier {did}-*.md to log in")
+        lines = []
+        if old:
+            lines = [l.rstrip() for l in open(old, encoding="utf-8").read().splitlines() if l.startswith("- DEFERRED-")]
+        log.append(f"- DEFERRED-FIX: record only, no code change — fixed {len(fixed)}, to dossier {len(to_dossier)}, dropped {len(dropped)}")
+        say(dossier_edit.log_or_say(new, lines + log))
+        okc, why = prep.commit_log(rwt, did, "deferred record", args.sign)
+        if not okc:
+            raise Failed(f"records: the commit was refused (hooks are never bypassed) — {why}; the files stay in {rwt}")
+        if prep.git(rwt, "rev-list", "--count", f"origin/{base}..HEAD")[1].strip() in ("", "0"):
+            raise Failed(f"records: the record already matches origin/{base}; nothing to land")
+        step = "push"
+        sh(["git", "-C", rwt, "push", "-q", "-u", "origin", branch], rwt, step)
+        step = "pr"
+        out = sh(["gh", "pr", "create", "--base", base, "--head", branch, "--title", title, "--body", body], rwt, step)
+        say(f"PR: {out.strip().splitlines()[-1] if out.strip() else '(no url printed)'}")
+        step = "remove"
+        sh([sys.executable, os.path.join(HERE, "remove_worktree.py"), "--root", root, rwt, "--save"], root, step)
+        if os.path.isdir(wt):
+            sh([sys.executable, os.path.join(HERE, "remove_worktree.py"), "--root", root, wt, "--save"], root, step)
+        say(f"DONE: record only on {branch}; fixed {len(fixed)}, to dossier {len(to_dossier)}, dropped {len(dropped)}; worktrees removed")
+    except (Failed, build_records.Refused) as err:
+        say(f"fix_deferred_pr: FAILED at {step} — {err}")
+        return 1
+    return 0
+
+
 def execute(args, say=print) -> int:
     root = os.path.abspath(args.root)
     did = args.dossier
@@ -109,11 +204,17 @@ def execute(args, say=print) -> int:
     if unknown:
         say(f"fix_deferred_pr: REFUSED — {', '.join(unknown)} is not in the record")
         return 2
+    if getattr(args, "record_only", False):
+        return record_only(args, st, byid, say)
     head = prep.git(wt, "rev-parse", "--short=10", "HEAD")[1] if os.path.isdir(wt) else "HEAD"
     fixed = pairs(args.fixed) or {i: "" for i in st.get("direct", []) if i not in to_dossier + dropped}
     fixed = {k: (v or head) for k, v in fixed.items()}
     if not fixed and not to_dossier and not dropped:
         say("fix_deferred_pr: REFUSED — no item to report: nothing fixed, nothing routed")
+        return 2
+    if not fixed:
+        say("fix_deferred_pr: REFUSED — nothing was fixed in code: rerun with --record-only, so the record lands "
+            "through its own docs/ PR instead of a commit on a branch that may be merged")
         return 2
     tests = dict(t.split("=", 1) for t in (args.test or []) if "=" in t)
     rows = []
@@ -288,6 +389,40 @@ def selftest() -> int:
         buf = io.StringIO()
         execute(ns2, say=lambda s: buf.write(s + "\n"))
         check("an open dossier PR links the stack with --base", "gh stack link --open --base stub 7 fix/W-9-deferred" in buf.getvalue(), buf.getvalue())
+        # record-only: the old fix branch is stale (its PR merged); the record lands on a fresh docs/ branch from the base
+        with open(prep.state_path(main, "W-9"), "w") as fh:
+            json.dump(dict(st, kind="merged", direct=[]), fh)
+        wt2, _, _ = prep.ensure_branch(main, "W-9", "stub")
+        build_records.deferred_set(prep.wt_record(main, wt2, "W-9"), "D-2", "wontfix", "out of scope")
+        dos2 = os.path.join(wt2, ".discovery", "dossiers", "W-9-x.md")
+        dossier_edit.log_or_say(dos2, ["- DEFERRED-TRIAGE: D-2 → wontfix — out of scope"])
+        prep.commit_log(wt2, "W-9", "deferred triage log")
+        ns3 = argparse.Namespace(root=main, dossier="W-9", fixed="D-1=already on stub", test=[], to_dossier="D-2", dropped="D-3",
+                                 suite="", gates="", dry_run=False, sign=False, record_only=True)
+        open(calls, "w").close()
+        os.environ["PATH"] = bindir + os.pathsep + old
+        try:
+            buf = io.StringIO()
+            rc = execute(ns3, say=lambda s: buf.write(s + "\n"))
+            plain = argparse.Namespace(**dict(vars(ns3), record_only=False, fixed=None, dry_run=True))
+            buf2 = io.StringIO()
+            rc2 = execute(plain, say=lambda s: buf2.write(s + "\n"))
+        finally:
+            os.environ["PATH"] = old
+        gh = open(calls).read()
+        ref = "origin/docs/W-9-deferred-record"
+        rrec = {i["id"]: i for i in json.loads(prep.git(main, "show", f"{ref}:.discovery/deferred/W-9.yaml")[1])["items"]}
+        files = prep.git(main, "diff", "--name-only", "origin/stub", ref)[1].split()
+        check("record-only opens a docs/ PR against the base, with only .discovery changes",
+              rc == 0 and "pr create --base stub --head docs/W-9-deferred-record" in gh
+              and files and all(f.startswith(".discovery/") for f in files) and "fix.json" not in " ".join(files), buf.getvalue() + gh + str(files))
+        check("record-only sets every item's state on the new branch and logs it",
+              rrec["D-1"]["state"] == "fixed" and rrec["D-2"]["state"] == "dossier" and rrec["D-3"]["state"] == "wontfix"
+              and "DEFERRED-FIX: record only" in prep.git(main, "show", f"{ref}:.discovery/dossiers/W-9-x.md")[1], str(rrec))
+        check("record-only removes both worktrees and never pushes the old fix branch again",
+              not os.path.exists(wt2) and not os.path.exists(os.path.join(tmp, "repo-W-9-deferred-record"))
+              and "--head fix/" not in gh and "docs/" in prep.git(main, "ls-remote", "--heads", "origin", "docs/W-9-deferred-record")[1])
+        check("without --record-only a run with no fixed item is refused", rc2 == 2 and "--record-only" in buf2.getvalue(), buf2.getvalue())
     print("selftest:", "ok" if ok else "FAILED")
     return 0 if ok else 1
 
@@ -304,6 +439,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--suite", default="")
     ap.add_argument("--gates", default="")
     ap.add_argument("--sign", action="store_true", help="sign the log commit (also on when commit.gpgsign is true)")
+    ap.add_argument("--record-only", action="store_true", help="nothing fixed in code: land the record through a docs/<ID>-deferred-record PR")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args(argv)
     if args.selftest:
