@@ -84,11 +84,12 @@ Before any such start `followup_triage.py` decides, with no run: an existing dos
 in the parent's worktree build log), the parent is gone (`FOLLOW-UP-STALE: <key> — <reason>`), the parent is still being re-planned
 (wait, nothing logged), or `plan` (starts as above; an item is never merged into another). Undecided items get one haiku call on the
 dossier index; `ASD_FOLLOWUP_TRIAGE=0` turns the triage off. The verdict is kept in `<repo>.follow-ups.json`.
-Then the marker items with verdict `plan` are grouped (2 or more: one sonnet call, `followup_triage.group_items`; default is to
+Then the items (markers and deferred ones alike) with verdict `plan` are grouped (2 or more: one sonnet call, `followup_triage.group_items`; default is to
 group, split only for size or incompatibility): each group is ONE `seed-fu-group-<hash>` /plan run listing every key, which logs
 `FOLLOW-UP-PLANNED` for each; a group counts as one of the tick's starts. The groups are kept in `<repo>.follow-ups.json`
 (`groups`, and `items[planKey].group`); a failed group is retried as the same group. `ASD_FOLLOWUP_GROUP=0` turns grouping off,
-a failed model call means one run per item; a deferred item is never grouped.
+a failed model call means one run per item. A grouped deferred item is closed as its own run closes it
+(`DEFERRED-SOURCE` in the new dossier, `DEFERRED-DOSSIER` in the source).
 
 # The rules it never bends
 
@@ -324,15 +325,32 @@ def followup_brief(f: dict) -> str:
 
 
 def followup_group_brief(fs: list[dict], reason: str) -> str:
-    """The description of one grouped follow-up /plan run: every key with its summary, seed and parent, then what to do with each."""
-    rows = "\n".join(f"- {f.get('key')} (parent {f.get('parent')}): {f.get('summary') or ''}\n  seed: {f.get('seed') or f.get('summary') or ''}" for f in fs)
+    """The description of one grouped follow-up /plan run: every key with its summary, seed and parent, then what to do with each.
+    A marker is closed by FOLLOW-UP-SOURCE / FOLLOW-UP-PLANNED, a deferred item (kind `deferred`) the way its own `/plan <src> D-n`
+    run closes it: DEFERRED-SOURCE in the new dossier, DEFERRED-DOSSIER in the source dossier."""
+    def row(f: dict) -> str:
+        if f.get("kind") == "deferred":
+            src, item = f.get("src") or f.get("parent"), f.get("item") or ""
+            return (f"- {f.get('key')} (deferred item {item} of {src}, `/plan {src} {item}`): {f.get('summary') or ''}\n"
+                    f"  seed: read {item}'s ledger line in {src} (its `path:line`, risk and proposed fix are the problem and approach)")
+        return f"- {f.get('key')} (parent {f.get('parent')}): {f.get('summary') or ''}\n  seed: {f.get('seed') or f.get('summary') or ''}"
+
+    def close(f: dict) -> str:
+        if f.get("kind") == "deferred":
+            src, item = f.get("src") or f.get("parent"), f.get("item") or ""
+            return (f"  - `DEFERRED-SOURCE: {src} {item}` in the new dossier's own build log\n"
+                    f"  - `DEFERRED-DOSSIER: {item} → <new ID>` in the build log of {src} (when its copy is yours to edit)")
+        return (f"  - `FOLLOW-UP-PLANNED: {f.get('key')} → <new ID>` in the build log of {f.get('parent')}\n"
+                f"  - `FOLLOW-UP-SOURCE: {f.get('parent')} {f.get('key')}` in the new dossier's own build log")
+
+    rows = "\n".join(row(f) for f in fs)
     keys = ", ".join(str(f.get("key")) for f in fs)
-    planned = "\n".join(f"  - `FOLLOW-UP-PLANNED: {f.get('key')} → <new ID>` in the build log of {f.get('parent')}\n"
-                        f"  - `FOLLOW-UP-SOURCE: {f.get('parent')} {f.get('key')}` in the new dossier's own build log" for f in fs)
+    planned = "\n".join(f"- {f.get('key')}:\n{close(f)}" for f in fs)
     return (f"{len(fs)} follow-up items, grouped into ONE dossier ({reason or 'they fit together'}):\n{rows}\n\n"
             f"The owner ruled each of them its own dossier; they are batched so that one planning run covers them. First look for a "
-            f"dossier that already covers an item (dossiers on development, open plan branches): for each one that is covered log "
-            f"`FOLLOW-UP-COVERED: <key> → <ID>` in its parent's build log and leave it out of the plan. Plan all the other items "
+            f"dossier that already covers an item (dossiers on development, open plan branches): for each marker that is covered log "
+            f"`FOLLOW-UP-COVERED: <key> → <ID>` in its parent's build log, for each deferred item that is covered log "
+            f"`DEFERRED-DOSSIER: <D-n> → <ID>` in its source's build log, and leave it out of the plan. Plan all the other items "
             f"together as ONE dossier (one problem section covering every key, work packages per item where they differ). Once the "
             f"new dossier has its ID, log for EVERY planned key ({keys}, minus the covered ones):\n{planned}\n"
             f"Every key must end with a link to a real dossier; an item you could not fit in is a question to the owner, never skipped.\n")
@@ -361,13 +379,13 @@ def followup_step(repo: str, root: str, facts: dict) -> list[str]:
     """Start /plan for every owner-ruled follow-up with no dossier and no plan run that is live, queued, finished or waiting to
     be retried; at most FOLLOWUP_PER_TICK starts per call, a run at most FOLLOWUP_TRIES times, then an alarm in the state file.
     Marker items that triage sent to `plan` are batched: one model call groups them (followup_triage.group_items) and each
-    group is ONE seed run that closes every key in it; a deferred item, a single item, `ASD_FOLLOWUP_GROUP=0` and a failed
-    grouping call each start as one run per item. The caller checks the switch. Returns the plan keys started."""
+    group is ONE seed run that closes every key in it (a deferred item joins the pool like a marker); a single item,
+    `ASD_FOLLOWUP_GROUP=0` and a failed grouping call each start as one run per item. The caller checks the switch. Returns the plan keys started."""
     path = followup_state_path(repo)
     state = read_json(path, {}) or {}
     recs = state.setdefault("items", {})
     out: list[str] = []
-    pool: list[tuple[dict, str, dict, int]] = []      # (item, plan key, record, tries): ready for a plan run, a marker
+    pool: list[tuple[dict, str, dict, int]] = []      # (item, plan key, record, tries): ready for a plan run, a marker or a deferred item
     retry: dict[str, list[tuple[dict, str, dict, int]]] = {}   # group key -> its failed members, restarted as the same group
     seen: set[str] = set()
     changed = False
@@ -404,11 +422,11 @@ def followup_step(repo: str, root: str, facts: dict) -> list[str]:
         if gk:
             retry.setdefault(gk, []).append((f, pk, rec, tries))   # its group failed: the same group goes again below
             continue
-        if f.get("kind") == "deferred" or not grouping:
+        if not grouping:
             if len(out) >= FOLLOWUP_PER_TICK:
                 break
         elif full() and not pool:
-            continue   # the tick's starts are used; a marker only joins the pool when the pool exists or a start is left
+            continue   # the tick's starts are used; an item only joins the pool when the pool exists or a start is left
         v = triage_followup(repo, root, facts, f, rec)
         if v is not None and v.kind != "plan":
             if v.kind == "wait":
@@ -422,7 +440,7 @@ def followup_step(repo: str, root: str, facts: dict) -> list[str]:
         if v is not None and rec.get("triage") != "plan":
             rec = recs[pk] = {**rec, "triage": "plan", "by": v.by}   # one triage per item: a retry never asks the model again
             changed = True
-        if f.get("kind") != "deferred" and grouping:
+        if grouping:
             pool.append((f, pk, rec, tries))
             continue
         changed |= start_followup(repo, root, recs, f, pk, tries, out)
@@ -2494,6 +2512,32 @@ def followup_selftest(check) -> None:
             facts["followUps"] = [fu("W-9 R-1")]
             n = len(calls()); tick_repo(repo, facts)
             check("follow-ups: a lone item is planned alone, no model call", [c.split()[1] for c in calls()[n:]] == ["seed-fu-w-9-r-1"] and asked == [], (calls()[n:], asked))
+            # a deferred item joins the pool: grouped with a marker and with another deferred item, closed as its own run would
+            os.remove(followup_state_path(repo)); asked.clear()
+            followup_triage.run_claude = fake('{"groups": [{"items": [1, 2, 3], "reason": "one area"}]}')
+            facts["followUps"] = [fu("W-9 U-1", seed="alpha"), fu("W-9 D-5", "deferred", planKey="W-9.plan-D-5", src="W-9", item="D-5", seed="/plan W-9 D-5"),
+                                  fu("W-7 D-2", "deferred", parent="W-7", planKey="W-6.plan-D-2", src="W-6", item="D-2", seed="/plan W-6 D-2")]
+            n = len(calls()); tick_repo(repo, facts)
+            got = calls()[n:]
+            st_ = read_json(followup_state_path(repo), {}) or {}
+            gk = next(iter(st_.get("groups") or {}), "")
+            check("follow-ups: a deferred item and a marker land in ONE group run (no plan-D-n run of its own), one sonnet call",
+                  len(got) == 1 and got[0].startswith(f"runner {gk} --root {root} --command plan --seed ") and gk.startswith("seed-fu-group-") and asked == ["sonnet"], (got, asked))
+            brief = open(os.path.join(runs, f"{repo}.{gk}.followup.md")).read()
+            check("follow-ups: the group brief closes a deferred member as its own run does (DEFERRED-SOURCE in the new dossier, DEFERRED-DOSSIER in the source), a marker as before",
+                  all(x in brief for x in ("DEFERRED-SOURCE: W-9 D-5", "DEFERRED-DOSSIER: D-5 → <new ID>` in the build log of W-9", "DEFERRED-SOURCE: W-6 D-2",
+                                           "DEFERRED-DOSSIER: D-2 → <new ID>` in the build log of W-6", "FOLLOW-UP-PLANNED: W-9 U-1 →", "FOLLOW-UP-SOURCE: W-9 W-9 U-1"))
+                  and "FOLLOW-UP-PLANNED: W-9 D-5" not in brief, brief)
+            items_ = st_["items"]
+            check("follow-ups: every member, deferred ones too, points at the group's run in follow-ups.json",
+                  all(items_[k].get("group") == gk for k in ("seed-fu-w-9-u-1", "W-9.plan-D-5", "W-6.plan-D-2")) and st_["groups"][gk]["keys"] == ["W-9 U-1", "W-9 D-5", "W-7 D-2"], st_)
+            n = len(calls()); tick_repo(repo, facts)
+            check("follow-ups: the mixed group is not started twice", calls()[n:] == [], calls()[n:])
+            os.remove(followup_state_path(repo)); asked.clear()
+            facts["followUps"] = [fu("W-9 D-5", "deferred", planKey="W-9.plan-D-5", src="W-9", item="D-5")]
+            n = len(calls()); tick_repo(repo, facts)
+            check("follow-ups: a lone deferred item still runs as its own `/plan W-9 D-5` run, no model call",
+                  len(calls()[n:]) == 1 and calls()[n:][0].endswith("--command plan --items D-5") and asked == [], (calls()[n:], asked))
             os.environ["ASD_FOLLOWUP_GROUP"] = "0"; os.remove(followup_state_path(repo))
             facts["followUps"] = [fu("W-9 S-1"), fu("W-9 S-2")]
             n = len(calls()); tick_repo(repo, facts)

@@ -48,7 +48,9 @@ points at:
   `seed-fu-group-<hash>`) is ONE dossier: log `FOLLOW-UP-SOURCE` and
   `FOLLOW-UP-PLANNED` for every key it lists, each in its own parent (the
   parents may differ), and `FOLLOW-UP-COVERED` for a key an existing dossier
-  already covers.
+  already covers. A grouped run may also list deferred items (`<source ID> D-n`): for each, log
+  `DEFERRED-SOURCE: <source ID> D-n` in the new dossier's own `## Build log` and
+  `DEFERRED-DOSSIER: D-n → <new ID>` in the source's, as for a lone D-item above.
 - **A dossier ID** (`W-014`) → a `planned` dossier that needs this command
   again: `/work-on` returned it with a `RETURNED-TO-PLAN:` line, or an
   earlier `/plan` run stopped at its review budget. Read the last lines of
