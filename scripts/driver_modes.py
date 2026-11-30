@@ -23,10 +23,9 @@ stay in the file, so `show` still tells the story. A claimed run keeps its modes
 for its whole life, even after the quota is full; only an explicit `off` takes
 them away. No quota means every run carries the modes, as before.
 
-One driver is script-only and costs no tokens (FREE: vr_promote_preview). It is exempt from the quota: a run
+A driver that is script-only and costs no tokens can be listed in FREE (none today). It is exempt from the quota: a run
 that finds the quota full, and a run that is not /work-on, still gets it exported with the mode in the file,
-and it never claims a place. `show` marks it "(no quota)". `on` makes vr_promote_preview also write the Sequence preview tabs of the
-Phase 3 review (vr_promote.py --shadow-all); that is the owner's call, no PR switches it, and `all on` leaves it at shadow.
+and it never claims a place. `show` marks it "(no quota)".
 
 Switching a driver on is graduation: the PR that does it rewrites the phase doc as the plain procedure, removes
 the mode branch from the code and moves the name from NAMES to GRADUATED. A graduated name is always on and part
@@ -48,7 +47,7 @@ Usage:
     driver_modes.py --selftest
 
 NAME is one of pre_fanout_check, strength_gate_prep,
-test_round, vr_promote_preview; MODE is off, shadow or on. The file is written atomically.
+test_round; MODE is off, shadow or on. The file is written atomically.
 Exit 0 done, 2 bad arguments or an unreadable file.
 
 No third-party imports.
@@ -68,14 +67,14 @@ import sys
 import tempfile
 import time
 
-NAMES = ("pre_fanout_check", "strength_gate_prep", "test_round", "vr_promote_preview")
-FREE = ("vr_promote_preview",)   # script-only, no tokens: exempt from the run quota
+NAMES = ("pre_fanout_check", "strength_gate_prep", "test_round")
+FREE: tuple = ()   # script-only drivers, no tokens: exempt from the run quota. None now.
 # Drivers that were switched on and are now just the procedure. name -> graduation date. Never a mode, never exported.
 GRADUATED = {"flow_coverage_gate": "2026-11-20", "finalize_pr": "2026-11-23",
-             "merge_packages": "2026-11-23"}
+             "merge_packages": "2026-11-23", "vr_promote_preview": "2026-11-30"}
 GRADUATED_SCAN = ("references", "primary-agents", "sub-agents", "skills", "claude", "opencode")   # dirs the agents read
 NO_ON: dict = {}   # drivers with no `on` mode yet: name -> why (`set` refuses on, `all on` leaves them at shadow). None now.
-ALL_ON_SKIP = ("vr_promote_preview",)   # `all on` leaves these at shadow: only an explicit `set name=on` (the owner's call) turns them on
+ALL_ON_SKIP: tuple = ()   # `all on` leaves these at shadow: only an explicit `set name=on` (the owner's call) turns them on. None now.
 MODES = ("off", "shadow", "on")
 QUOTA_KEY = "_quota"   # in the drivers file next to the driver names: {"limit": N, "claimed": [{"run", "at"}]}
 QUOTA_COMMAND = "work-on"
@@ -433,18 +432,17 @@ def _run_selftest() -> list[str]:
             with open(os.path.join(leak, "references", "x.md"), "w") as fh:
                 fh.write("ok\nWhen ASD_DRIVER_FLOW_COVERAGE_GATE is shadow\n")
             check("the leak scan finds a graduated name or variable", graduated_leaks(leak) == ["references/x.md:2"])
-            check("vr_promote_preview=on is accepted (it writes the Sequence preview tabs)", main(["--file", f, "set", "vr_promote_preview=on"]) == 0
-                  and load(f)[0]["vr_promote_preview"] == "on" and main(["--file", f, "set", "vr_promote_preview=shadow"]) == 0)
-            check("all on keeps vr_promote_preview at shadow (only set turns it on)", main(["--file", f, "all", "on"]) == 0 and load(f)[0]["vr_promote_preview"] == "shadow"
-                  and load(f)[0]["test_round"] == "on")
+            check("all on turns every driver on", main(["--file", f, "all", "on"]) == 0 and load(f)[0] == {n: "on" for n in NAMES})
             # the mechanism for a driver with no on mode (none today): refused by set, held at shadow by all
-            NO_ON["vr_promote_preview"] = "test"
+            NO_ON["test_round"] = "test"
             try:
-                check("a NO_ON driver: set on is refused and all on keeps it at shadow", main(["--file", f, "set", "vr_promote_preview=on"]) == 2
-                      and main(["--file", f, "all", "on"]) == 0 and load(f)[0]["vr_promote_preview"] == "shadow" and load(f)[0]["test_round"] == "on")
+                check("a NO_ON driver: set on is refused and all on keeps it at shadow", main(["--file", f, "set", "test_round=on"]) == 2
+                      and main(["--file", f, "all", "on"]) == 0 and load(f)[0]["test_round"] == "shadow" and load(f)[0]["pre_fanout_check"] == "on")
             finally:
                 NO_ON.clear()
-            check("the free drivers are known names", set(FREE) <= set(NAMES) and name_of(env_name("vr_promote_preview")) == "vr_promote_preview")
+            check("the free drivers are known names", set(FREE) <= set(NAMES) and name_of(env_name("test_round")) == "test_round")
+            check("vr_promote_preview is graduated: set says so and writes nothing", main(["--file", f, "set", "vr_promote_preview=on"]) == 0
+                  and "vr_promote_preview" not in open(f).read())
             # ---- the run quota
             q = os.path.join(tmp, "quota", "drivers.json")
             check("no quota: claim is always true and records nothing", claim("r0", q) is True and not os.path.exists(q))

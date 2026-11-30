@@ -81,10 +81,6 @@ When your prompt is `PAYLOAD_FILE: <path>` (with `PAYLOAD_SHA256`), read that fi
 - `DIAGRAMS_NEW` — the stems of the dossier's `Diagrams new:` line, one
   `<stem> — <what>` per line, verbatim from `APPROACH`; `none` when it has no
   such line. `check_payload.py --kind diagram-author` compares it with the dossier.
-- `STEP_ROUTING` — optional. `all` when the orchestrator saw the driver
-  `vr_promote_preview` in `shadow` (or `on`): every added or changed L1 step
-  then carries `to` and `call_kind`, not only those of a `Diagrams new:` flow
-  (see L1 below). Absent or `off`: the rule below is unchanged.
 - `DECISION` — optional, `yes` or `no`: the branch rule's answer
   (`validate_pipeline.py --dossier <ID> --branch-rule`: the dossier's acceptance
   criteria name a condition, an error end or a retry). `yes`: write
@@ -167,12 +163,11 @@ Shapes the schema requires, which the fixtures also show:
   `note` of the evidence entry that holds the function name in backticks
   (`"note": "`run_calls`"`): the promotion re-finds the line by that name once
   the bodies exist. `validate` rejects a `new_stem` flow whose steps lack `to`
-  or `call_kind`. No `Diagrams new:` flow and no `STEP_ROUTING: all`, no extra
-  fields. With `STEP_ROUTING: all`, every step with status `added` or `changed`
-  in every L1 flow carries `to` and `call_kind` the same way (fields only: no
-  `new_stem` on a flow the dossier did not name, no new diagram, no
-  `arch/` draft); the driver's shadow run builds a draft from each such flow
-  and needs both on every step.
+  or `call_kind`. Every step with status `added` or `changed` in every L1 flow
+  carries `to` and `call_kind` the same way, whether or not the flow has a
+  `new_stem` (fields only: no `new_stem` on a flow the dossier did not name,
+  no new diagram, no `arch/` draft); the sequence previews are built from each
+  such flow and need both on every step.
 - Sequence diagram (a `seq` view, `arch/<stem>.json`, or the flow of a
   `new_stem`): the budget is **at most 6 lanes and 10 messages**, a lane label
   of at most 24 characters and a message label of at most 32. Name the lane
@@ -216,8 +211,8 @@ Shapes the schema requires, which the fixtures also show:
    the `fn:` node it names, or, when there is none, the `source` line of the
    function in `REPO`. Give each step a `lane` (its crate or module), an
    `order`, and a one-line `detail.before` and `detail.after`. For a
-   `Diagrams new:` flow, and every added or changed step when `STEP_ROUTING` is
-   `all`, also `to` and `call_kind` (above).
+   `Diagrams new:` flow, and every added or changed step of every flow, also
+   `to` and `call_kind` (above).
 4. **L0.** One feature per owner-visible capability the dossier's `PROBLEM`
    and `APPROACH` name, each cited by the L2 node or L1 step that implements
    it.
@@ -238,13 +233,13 @@ Shapes the schema requires, which the fixtures also show:
    section) and run, for each:
 
    ```bash
-   python3 SCRIPTS_DIR/vr_graph.py validate OUT_DIR/l1.json --root REPO
+   python3 SCRIPTS_DIR/vr_graph.py validate OUT_DIR/l1.json --root REPO --step-routing all
    ```
 
-   When `STEP_ROUTING` is `all`, add `--step-routing all` to the `l1.json` run:
-   it then rejects (`step_missing_to`, `step_missing_call_kind`) any added or
-   changed step of any flow that lacks `to` or `call_kind`, which is exactly
-   what the driver's shadow build needs. Fix those steps before you return.
+   `--step-routing all` rejects
+   (`step_missing_to`, `step_missing_call_kind`) any added or changed step of
+   any flow that lacks `to` or `call_kind`, which is exactly what the sequence
+   previews need. Fix those steps before you return.
 
    ```bash
    python3 SCRIPTS_DIR/vr_graph.py validate OUT_DIR/arch/<stem>.json --root REPO

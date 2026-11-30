@@ -2,7 +2,6 @@
 """Promote an owner-reviewed NEW architecture diagram (the dossier's `Diagrams new:` stems) to docs/architecture.
 
     vr_promote.py --dossier-id ID --stem STEM --repo PATH [--preview | --check-approval]
-    vr_promote.py --shadow-all --dossier-id ID --repo PATH
     vr_promote.py --write-previews --dossier-id ID --repo PATH
     vr_promote.py --selftest
 
@@ -39,22 +38,15 @@ runs vr_graph validate and `vr_mermaid.py sync docs/architecture`. `--preview` (
 approves) only writes `.discovery/visual-review/<ID>/arch/<stem>.json`: no re-anchoring (anchors still
 point at stubs), no review check, nothing under docs/.
 
-`--shadow-all` (driver `vr_promote_preview`, ASD_DRIVER_VR_PROMOTE_PREVIEW; off: exit 3, shadow: runs and records evidence, on: the
-same and also writes the previews) builds a seq draft for every L1 flow with an added or changed step, not only the stems a dossier
-lists. For each such flow it builds the draft as `--preview` does (a flow with no `new_stem` gets the stem `seq-auto-<flow id>`) and
-validates it the same way, with one difference: a step with no `to` / `call_kind` is no failure, its routing is inferred from the
-order of the steps (to = the lane of the next step, the last one a self-message, call_kind `call`; the draft's meta says
-`auto_draft` and `routing_inferred`). Only a flow with an unknown step id, no step left or an invalid graph fails. In shadow it writes
-nothing under the dossier's visual-review directory: the drafts and one `vr_promote_preview-<ts>.json` (per flow: steps, built ok or the
-errors, lanes, steps missing `to` / `call_kind`, steps inferred) go into `<git common dir>/asd-drivers/driver-shadow/<ID>/`. In `on` the
-drafts of the flows with no `new_stem` (at most 6) also replace `.discovery/visual-review/<ID>/seq-preview/*.json`: the dashboard draws
-them as "Sequence (auto draft)" tabs next to Decisions. They are previews: never promoted into docs/architecture, no verdicts, no part
-of the approval, and a flow with a `new_stem` already has its Architecture impact tab. l1.json and review.json are only read. Exit 0
-when every flow built, 1 when any flow failed to build (the evidence says which), 2 when l1.json is missing or unusable.
-
-`--write-previews` (stage 3, no driver) writes the same `seq-preview/<stem>.json` drafts as `--shadow-all` in `on`, whatever the driver says: the
-sequence part of the review always exists. Only L1 flows with an added or changed step and no `new_stem` qualify (at most 6); with none, nothing is
-written and the author draws a sequence by hand (an arch draft of view seq): the sequence part is mandatory and has no `none` statement. Exit 0 when every flow built, 1 when one failed, 2 when l1.json is unusable.
+`--write-previews` (stage 3) builds a seq draft for every L1 flow with an added or changed step and writes it as
+`.discovery/visual-review/<ID>/seq-preview/<stem>.json`: the dashboard draws them as "Sequence (auto draft)" tabs. For each such flow it builds
+the draft as `--preview` does (a flow with no `new_stem` gets the stem `seq-auto-<flow id>`) and validates it the same way, with one difference:
+a step with no `to` / `call_kind` is no failure, its routing is inferred from the order of the steps (to = the lane of the next step, the last
+one a self-message, call_kind `call`; the draft's meta says `auto_draft` and `routing_inferred`). Only a flow with an unknown step id, no step
+left or an invalid graph fails. They are previews: never promoted into docs/architecture, no verdicts, no part of the approval, and a flow
+with a `new_stem` already has its Architecture impact tab. Only L1 flows with an added or changed step and no `new_stem` qualify (at most 6);
+with none, nothing is written and the author draws a sequence by hand (an arch draft of view seq): the sequence part is mandatory and has no
+`none` statement. l1.json and review.json are only read. Exit 0 when every flow built, 1 when one failed, 2 when l1.json is unusable.
 
 A draft of an EXISTING architecture diagram (the "affected" part of stage 3: `meta.updates_existing: true`, the file copied from
 docs/architecture with the change drawn, elements `added` / `changed` / `removed`) goes through the same arch/<stem>.json path. `--preview` stamps
@@ -62,8 +54,7 @@ docs/architecture with the change drawn, elements `added` / `changed` / `removed
 current hash like any arch draft, refuses with `DIVERGED` (exit 1) when docs/architecture/<stem>.json changed since, re-anchors every source anchor, drops
 the `removed` elements and writes the result over the committed file (statuses back to `context`), then runs `vr_mermaid.py sync`.
 
-Exit: 0 done, 1 a stale anchor, an unresolved `change` verdict or a validation failure, 2 usage / input error,
-3 (`--shadow-all` only) the driver is off.
+Exit: 0 done, 1 a stale anchor, an unresolved `change` verdict or a validation failure, 2 usage / input error.
 """
 from __future__ import annotations
 
@@ -572,7 +563,6 @@ def _run_draft(dossier_id: str, stem: str, repo: str, vr: str, l1: dict | None, 
     return 0
 
 
-SHADOW_DRIVER = "vr_promote_preview"
 
 
 def _slug(text: str) -> str:
@@ -659,7 +649,7 @@ def build_seq_drafts(l1: dict, removed: set, skip_new_stem: bool) -> tuple:
 
 
 def write_seq_previews(dossier_id: str, repo: str) -> int:
-    """Stage 3, whatever the driver says: write `.discovery/visual-review/<ID>/seq-preview/<stem>.json` (at most PREVIEW_MAX) for the
+    """Stage 3: write `.discovery/visual-review/<ID>/seq-preview/<stem>.json` (at most PREVIEW_MAX) for the
     L1 flows that add or change a step and have no `Diagrams new:` stem. The sequence part of the review always exists: with no
     qualifying flow nothing is written and the author draws a sequence by hand (an arch draft of view seq): the sequence part is mandatory and has no `none` statement. Reads l1.json / review.json only; exit 0
     when every flow built, 1 when a flow failed to build, 2 when l1.json is missing or unusable."""
@@ -693,69 +683,6 @@ def write_seq_previews(dossier_id: str, repo: str) -> int:
     print("seq-preview: %d written (%s); %d flow(s) without an added or changed step or with their own stem; %d failed"
           % (len(written), ", ".join(written) or "none", skipped, len(failed)))
     return 1 if failed else 0
-
-
-def shadow_all(dossier_id: str, repo: str, mode: str | None = None) -> int:
-    """Driver `vr_promote_preview`, shadow only: build a seq draft for every L1 flow with an added or changed step and
-    record the outcome in the git common dir. Reads l1.json / review.json, writes nothing under the dossier."""
-    import datetime
-    import driver_common
-    mode = driver_common.read_mode(SHADOW_DRIVER, mode)
-    if mode == "off":
-        print("%s is off (the default): nothing to do. Set it to shadow to run this." % driver_common.env_name(SHADOW_DRIVER))
-        return 3
-    vr = os.path.join(repo, ".discovery", "visual-review", dossier_id)
-    l1p = os.path.join(vr, "l1.json")
-    try:
-        l1 = _load(l1p)
-        if not isinstance(l1.get("flows", []), list) or not isinstance(l1.get("nodes", []), list):
-            raise PromoteError("l1.json has no flows / nodes lists")
-    except (OSError, ValueError, PromoteError, AttributeError) as exc:
-        print("ERROR cannot use %s: %s" % (l1p, exc))
-        return 2
-    rpath = os.path.join(vr, "review.json")
-    try:
-        review = _load(rpath) if os.path.isfile(rpath) else None
-    except (OSError, ValueError, PromoteError):
-        review = None
-    try:
-        removed, _ = approve(l1, review, [])
-    except (KeyError, TypeError, AttributeError):
-        removed = set()
-    records, drafts, skipped = build_seq_drafts(l1, removed, skip_new_stem=(mode == "on"))
-    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-    base = os.path.join(driver_common.evidence_root(repo), "driver-shadow", dossier_id)
-    ok = sum(1 for r in records if r["built_ok"])
-    failed = [r for r in records if not r["built_ok"]]
-    findings = ["flow %s: %s" % (r["flow"], "; ".join(r["errors"])[:300]) for r in failed]
-    summary = "%d flows with an added or changed step: %d built ok, %d failed" % (len(records), ok, len(failed))
-    evidence = {"driver": SHADOW_DRIVER, "mode": mode, "dossier": dossier_id, "verdict": "findings" if failed else "clean",
-                "exit": 1 if failed else 0, "summary": summary, "stopped_at": None, "steps": [], "findings": findings,
-                "facts": {"flows": records, "built_ok": ok, "failed": len(failed), "flows_without_change": skipped,
-                          "drafts_dir": "%s-%s-drafts" % (SHADOW_DRIVER, stamp)},
-                "time": datetime.datetime.now(datetime.timezone.utc).isoformat()}
-    if mode == "on":
-        # on: the drafts are also the Sequence tabs of the Phase 3 review (previews: never promoted, no verdicts, no approval gate)
-        try:
-            evidence["facts"]["previews"] = write_previews(vr, drafts)
-        except OSError as exc:
-            print("%s: previews not written: %s" % (SHADOW_DRIVER, exc))
-    try:
-        os.makedirs(base, exist_ok=True)
-        if drafts:
-            ddir = os.path.join(base, evidence["facts"]["drafts_dir"])
-            os.makedirs(ddir, exist_ok=True)
-            for stem, g in drafts.items():
-                with open(os.path.join(ddir, stem + ".json"), "w") as fh:
-                    json.dump(g, fh, indent=2, ensure_ascii=False)
-                    fh.write("\n")
-        path = os.path.join(base, "%s-%s.json" % (SHADOW_DRIVER, stamp))
-        with open(path, "w") as fh:
-            json.dump(evidence, fh, indent=1, sort_keys=True)
-        print("%s: %s; evidence %s" % (SHADOW_DRIVER, summary, path))
-    except OSError as exc:
-        print("%s: %s; evidence not written: %s" % (SHADOW_DRIVER, summary, exc))
-    return 0
 
 
 def run(dossier_id: str, stem: str, repo: str, preview: bool = False, check_only: bool = False) -> int:
@@ -1228,7 +1155,7 @@ def _selftest() -> int:
     check("missing-kind", _raises(lambda: promote_graph(bad, "seq-new", set())))
     check("arrow:reply", promote_graph(l1, "seq-new", set())["nodes"][1]["seq"]["arrow"] == "-->>")
 
-    # ---- --shadow-all (driver vr_promote_preview): evidence in the git common dir, nothing under the dossier ----
+    # ---- the seq draft builder (shadow_flow / build_seq_drafts) and the seq-preview writer ----
     import glob
     ds, l1s = scenario({})
     vrs = os.path.join(ds, ".discovery", "visual-review", "W-9")
@@ -1252,29 +1179,23 @@ def _selftest() -> int:
                       for r, _, fs in os.walk(path) for f in fs)
 
     before = tree(vrs)
-    buf = io.StringIO()
-    with contextlib.redirect_stdout(buf):
-        rc_off = shadow_all("W-9", ds, "off")
-        rc_sh = shadow_all("W-9", ds, "shadow")
-        rc_none = shadow_all("W-404", ds, "shadow")
-    check("shadow-all:off-exit-3", rc_off == 3)
-    check("shadow-all:exit-0", rc_sh == 0, buf.getvalue())
-    check("shadow-all:no-l1-exit-2", rc_none == 2)
-    check("shadow-all:dossier-untouched", tree(vrs) == before and not os.path.exists(os.path.join(vrs, "arch")))
-    evf = sorted(glob.glob(os.path.join(ds, ".git", "asd-drivers", "driver-shadow", "W-9", "vr_promote_preview-*.json")))
-    ev = json.load(open(evf[-1])) if evf else {}
-    recs = {r["flow"]: r for r in ev.get("facts", {}).get("flows", [])}
-    check("shadow-all:evidence-flows", set(recs) == {l1s["flows"][0]["id"], "f-extra", "f-bad", "f-broken"}, sorted(recs))
-    check("shadow-all:context-flow-skipped", "f-ctx" not in recs and ev.get("facts", {}).get("flows_without_change") == 1)
-    check("shadow-all:new_stem-flow-built", recs.get(l1s["flows"][0]["id"], {}).get("built_ok") is True and recs[l1s["flows"][0]["id"]]["stem"] == "seq-new")
-    check("shadow-all:no-new_stem-gets-shadow-stem", recs.get("f-extra", {}).get("stem") == "seq-auto-f-extra" and recs["f-extra"]["built_ok"] is True
+    records, drafts_b, skipped_b = build_seq_drafts(l1s, set(), skip_new_stem=False)
+    recs = {r["flow"]: r for r in records}
+    ev = {"facts": {"flows": records, "built_ok": sum(1 for r in records if r["built_ok"]), "failed": sum(1 for r in records if not r["built_ok"]),
+                    "flows_without_change": skipped_b},
+          "findings": ["flow %s: %s" % (r["flow"], "; ".join(r["errors"])[:300]) for r in records if not r["built_ok"]]}
+    check("drafts:evidence-flows", set(recs) == {l1s["flows"][0]["id"], "f-extra", "f-bad", "f-broken"}, sorted(recs))
+    check("drafts:context-flow-skipped", "f-ctx" not in recs and ev.get("facts", {}).get("flows_without_change") == 1)
+    check("drafts:new_stem-flow-built", recs.get(l1s["flows"][0]["id"], {}).get("built_ok") is True and recs[l1s["flows"][0]["id"]]["stem"] == "seq-new")
+    check("drafts:no-new_stem-gets-auto-stem", recs.get("f-extra", {}).get("stem") == "seq-auto-f-extra" and recs["f-extra"]["built_ok"] is True
           and recs["f-extra"]["lanes"] >= 1)
     # a routeless step is no failure: it builds with the routing inferred, and the record says how many steps
-    check("shadow-all:routeless-step-builds", recs.get("f-bad", {}).get("built_ok") is True and recs["f-bad"]["missing_to"] == 1
+    check("drafts:routeless-step-builds", recs.get("f-bad", {}).get("built_ok") is True and recs["f-bad"]["missing_to"] == 1
           and recs["f-bad"]["missing_call_kind"] == 1 and recs["f-bad"]["routing_inferred"] == 1 and not recs["f-bad"]["errors"], str(recs.get("f-bad")))
-    check("shadow-all:broken-flow-fails", recs.get("f-broken", {}).get("built_ok") is False and "unknown step" in " ".join(recs["f-broken"]["errors"]), str(recs.get("f-broken")))
-    check("shadow-all:built-count", ev.get("facts", {}).get("built_ok") == 3 and ev["facts"]["failed"] == 1, str(ev.get("facts")))
-    check("shadow-all:findings", len(ev.get("findings", [])) == 1 and ev["findings"][0].startswith("flow f-broken") and ev.get("exit") == 1)
+    check("drafts:broken-flow-fails", recs.get("f-broken", {}).get("built_ok") is False and "unknown step" in " ".join(recs["f-broken"]["errors"]), str(recs.get("f-broken")))
+    check("drafts:built-count", ev.get("facts", {}).get("built_ok") == 3 and ev["facts"]["failed"] == 1, str(ev.get("facts")))
+    check("drafts:findings", len(ev.get("findings", [])) == 1 and ev["findings"][0].startswith("flow f-broken"))
+    check("drafts:building-writes-nothing", tree(vrs) == before and not os.path.exists(os.path.join(vrs, "arch")))
     # a flow with no new_stem builds with or without the routing the author writes under STEP_ROUTING: all
     ns_flow = {"id": "f-routed", "label": "routed", "status": "changed", "after": [n["id"] for n in l1s["nodes"][:2]],
                "evidence": copy.deepcopy(l1s["flows"][0]["evidence"])}
@@ -1304,37 +1225,25 @@ def _selftest() -> int:
     # a promotion (`--preview`, the default run) stays strict: no inferring there
     check("promotion:stays-strict", _raises(lambda: promote_graph(dict(ev_l1, flows=[dict(ev_flow, new_stem="seq-x")]), "seq-x", set())))
     check("promotion:no-auto-draft-marks", "auto_draft" not in promote_graph(l1, "seq-new", set())["meta"])
-    drafts = glob.glob(os.path.join(ds, ".git", "asd-drivers", "driver-shadow", "W-9", "*-drafts", "*.json"))
-    check("shadow-all:drafts-in-common-dir", sorted(os.path.basename(x) for x in drafts) == ["seq-auto-f-bad.json", "seq-auto-f-extra.json", "seq-new.json"], str(drafts))
-    check("shadow-all:no-driver-evidence-leak", not os.path.exists(os.path.join(ds, ".git", "asd-drivers", "driver-evidence")))
-    # on: the same builds, also written as the dossier's previews (never the stem a `Diagrams new:` flow has, never arch/)
-    with contextlib.redirect_stdout(io.StringIO()):
-        rc_on = shadow_all("W-9", ds, "on")
     pdir = os.path.join(vrs, PREVIEW_DIR)
+    with contextlib.redirect_stdout(io.StringIO()):
+        rc_on = write_seq_previews("W-9", ds)
     got = sorted(os.listdir(pdir)) if os.path.isdir(pdir) else []
-    check("shadow-all:on-writes-previews", rc_on == 0 and got == ["seq-auto-f-bad.json", "seq-auto-f-extra.json"] and not os.path.exists(os.path.join(vrs, "arch")), str(got))
+    check("previews:writes-seq-previews", rc_on == 1 and got == ["seq-auto-f-bad.json", "seq-auto-f-extra.json"] and not os.path.exists(os.path.join(vrs, "arch")), str(got))
     pj = json.load(open(os.path.join(pdir, "seq-auto-f-bad.json"))) if got else {}
-    check("shadow-all:on-preview-valid-and-marked", pj.get("view") == "seq" and vr_graph.validate(pj, root=None) == [] and "auto_draft" in pj.get("meta", {}), str(pj.get("meta")))
-    ev_on = json.load(open(sorted(glob.glob(os.path.join(ds, ".git", "asd-drivers", "driver-shadow", "W-9", "vr_promote_preview-*.json")))[-1]))
-    check("shadow-all:on-evidence", ev_on.get("mode") == "on" and ev_on["facts"].get("previews") == ["seq-auto-f-bad", "seq-auto-f-extra"], ev_on.get("mode"))
+    check("previews:valid-and-marked", pj.get("view") == "seq" and vr_graph.validate(pj, root=None) == [] and "auto_draft" in pj.get("meta", {}), str(pj.get("meta")))
     open(os.path.join(pdir, "stale.json"), "w").write("{}")
     with contextlib.redirect_stdout(io.StringIO()):
-        shadow_all("W-9", ds, "on")
-    check("shadow-all:on-replaces-stale-previews", sorted(os.listdir(pdir)) == ["seq-auto-f-bad.json", "seq-auto-f-extra.json"])
-    with contextlib.redirect_stdout(io.StringIO()):
-        shadow_all("W-9", ds, "shadow")
-    check("shadow-all:shadow-leaves-previews", sorted(os.listdir(pdir)) == ["seq-auto-f-bad.json", "seq-auto-f-extra.json"])
+        write_seq_previews("W-9", ds)
+    check("previews:replaces-stale-previews", sorted(os.listdir(pdir)) == ["seq-auto-f-bad.json", "seq-auto-f-extra.json"])
     check("previews:cap", len(write_previews(ds, {"seq-auto-%d" % i: pj for i in range(PREVIEW_MAX + 3)})) == PREVIEW_MAX)
     check("previews:none-removes-dir", write_previews(ds, {}) == [] and not os.path.exists(os.path.join(ds, PREVIEW_DIR)))
-    rc_cli = subprocess.run([sys.executable, os.path.abspath(__file__), "--shadow-all", "--dossier-id", "W-9", "--repo", ds],
-                            capture_output=True, text=True, env=dict(os.environ, ASD_DRIVER_VR_PROMOTE_PREVIEW="")).returncode
-    check("shadow-all:cli-off-exit-3", rc_cli == 3)
-    # stage 3: the previews are written with the driver OFF (the sequence part of the review always exists)
+    # the sequence part of the review always exists
     shutil.rmtree(os.path.join(vrs, PREVIEW_DIR), ignore_errors=True)
     p_off = subprocess.run([sys.executable, os.path.abspath(__file__), "--write-previews", "--dossier-id", "W-9", "--repo", ds],
-                           capture_output=True, text=True, env=dict(os.environ, ASD_DRIVER_VR_PROMOTE_PREVIEW="off"))
+                           capture_output=True, text=True)
     got_off = sorted(os.listdir(pdir)) if os.path.isdir(pdir) else []
-    check("write-previews:driver-off-writes", got_off == ["seq-auto-f-bad.json", "seq-auto-f-extra.json"], p_off.stdout + p_off.stderr + str(got_off))
+    check("write-previews:cli-writes", got_off == ["seq-auto-f-bad.json", "seq-auto-f-extra.json"], p_off.stdout + p_off.stderr + str(got_off))
     check("write-previews:failed-flow-exit-1", p_off.returncode == 1 and "f-broken" in p_off.stdout, p_off.stdout)
     check("write-previews:no-new_stem-flow-no-arch", not os.path.exists(os.path.join(vrs, "arch")) and "seq-new.json" not in got_off)
     with contextlib.redirect_stdout(io.StringIO()):
@@ -1367,11 +1276,8 @@ def main(argv=None) -> int:
     ap.add_argument("--stem")
     ap.add_argument("--repo", default=".")
     ap.add_argument("--preview", action="store_true")
-    ap.add_argument("--shadow-all", action="store_true",
-                    help="driver vr_promote_preview: build a seq draft for every L1 flow with an added or changed step; "
-                         "evidence goes to the git common dir, nothing is written under the dossier")
     ap.add_argument("--write-previews", action="store_true",
-                    help="stage 3: write seq-preview/*.json for the L1 flows that add or change a step (no driver involved; needs --dossier-id --repo)")
+                    help="stage 3: write seq-preview/*.json for the L1 flows that add or change a step (needs --dossier-id --repo)")
     ap.add_argument("--check-approval", action="store_true",
                     help="only the approval rule (no writes, no re-anchoring): exit 1 and name the unapproved steps")
     a = ap.parse_args(argv)
@@ -1381,10 +1287,6 @@ def main(argv=None) -> int:
         if not a.dossier_id:
             ap.error("--write-previews needs --dossier-id")
         return write_seq_previews(a.dossier_id, os.path.abspath(a.repo))
-    if a.shadow_all:
-        if not a.dossier_id:
-            ap.error("--shadow-all needs --dossier-id")
-        return shadow_all(a.dossier_id, os.path.abspath(a.repo))
     if not (a.dossier_id and a.stem):
         ap.error("--dossier-id and --stem are required")
     return run(a.dossier_id, a.stem, os.path.abspath(a.repo), a.preview, a.check_approval)

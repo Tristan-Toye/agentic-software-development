@@ -857,7 +857,7 @@ export function archStems(dir: string): string[] {
     return readdirSync(folder).filter((f) => f.endsWith(".json") && ARCH_STEM.test(f.slice(0, -5)) && lstatSync(join(folder, f)).isFile()).map((f) => f.slice(0, -5)).sort()
   } catch { return [] }
 }
-// ---- the auto-drafted sequence previews: <dir>/seq-preview/<stem>.json, written by `vr_promote.py --shadow-all` when the driver vr_promote_preview is on ----
+// ---- the auto-drafted sequence previews: <dir>/seq-preview/<stem>.json, written by `vr_promote.py --write-previews` ----
 export const PREVIEW_DIR = "seq-preview"
 /** The view name of a sequence preview: `seqpreview:<stem>`. It takes verdicts and is part of the approval (the sequence part is mandatory); it is never promoted into docs/architecture. */
 export const PREVIEW_PREFIX = "seqpreview:"
