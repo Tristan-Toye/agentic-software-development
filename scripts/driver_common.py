@@ -183,6 +183,32 @@ def derive_test_paths(wt: str) -> list[str]:
     return out
 
 
+OWNER_PATH = re.compile(r"\(owner:\s*([^;)]*?)\s*;\s*env:")
+
+
+def derive_test_paths_from_dossier(root: str, dossier: str | None, wt: str) -> list[str]:
+    """Fallback when no test-author payload is staged any more (the orchestrator removes `.agent-staging/` after
+    the waves): the acceptance criteria's `(owner: PATH; env: E)` paths that exist inside `wt`, relative to it,
+    in first-seen order. Empty when the dossier has no file or names no existing owner."""
+    if not dossier:
+        return []
+    try:
+        path = resolve_dossier(root, dossier, required=False, also=(wt,))
+    except Surprise:
+        return []
+    if not path:
+        return []
+    base = os.path.realpath(wt)
+    out: list[str] = []
+    for m in OWNER_PATH.finditer(open(path, encoding="utf-8", errors="replace").read()):
+        full = os.path.realpath(os.path.join(wt, m.group(1).strip().strip("`")))
+        if full != base and full.startswith(base + os.sep) and os.path.exists(full):
+            rel = os.path.relpath(full, base)
+            if rel not in out:
+                out.append(rel)
+    return out
+
+
 ID_IN_TEXT = re.compile(r"(?<![A-Za-z0-9])([A-Za-z]{1,6}-\d{1,6})(?![0-9])")
 
 

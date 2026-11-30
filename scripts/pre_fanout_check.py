@@ -51,6 +51,7 @@ import merge_packages as mp  # noqa: E402
 
 OWNER_RE = re.compile(r"\(owner:\s*([^;)]*?)\s*;\s*env:\s*([^)]*?)\s*\)")
 FROZEN_RE = re.compile(r"(\d+)\s+([A-Za-z][\w ./-]{0,40}?)\s*\(((?:grep|git|wc|find|rg|ls)\b[^)]*)\)")
+GATES_TIMEOUT = int(os.environ.get("ASD_PRE_FANOUT_GATES_TIMEOUT", "600"))
 UNSAFE = re.compile(r"[;&`$<>]|\brm\b|\bsudo\b|\|\s*(sh|bash)\b")
 
 
@@ -149,6 +150,27 @@ def step_frozen(d: dc.Driver, text: str, wt: str) -> None:
            f"{len(ran)} count(s) re-derived, {len(wrong)} differ; {len(off)} not comparable")
 
 
+TEXT_KINDS = ("lint", "format", "check", "unknown")
+
+
+def gate_names(gates: str, wt: str) -> tuple[list[str], dict[str, int]]:
+    """(names of the gates that read source text, {kind: count} of the gates left out) from `run_gates.py --list`."""
+    rc, out = dc.script("run_gates.py", gates, "--root", wt, "--list", cwd=wt, timeout=120)
+    if rc != 0:
+        raise dc.Surprise(f"run_gates.py --list exited {rc}: {' | '.join(dc.cap(out, 3))}")
+    names: list[str] = []
+    skipped: dict[str, int] = {}
+    for ln in out.splitlines():
+        m = re.match(r"^([A-Za-z0-9_.-]+):\s.*\[kind: ([a-z]+)\]\s*$", ln)
+        if not m:
+            continue
+        if m.group(2) in TEXT_KINDS:
+            names.append(m.group(1))
+        else:
+            skipped[m.group(2)] = skipped.get(m.group(2), 0) + 1
+    return names, skipped
+
+
 def step_slices(d: dc.Driver, args) -> None:
     if not args.slices:
         d.step("slices", "skipped", "no --slices FILE given")
@@ -223,7 +245,22 @@ def run(d: dc.Driver, args) -> int:
         if not os.path.isfile(gates):
             d.step("gates", "skipped", f"gates file not found: {gates} (nothing to run)")
         else:
-            rc, out = dc.script("run_gates.py", gates, "--root", wt, cwd=wt)
+            # the contract is stubs: compile and test gates cannot pass over them (and a whole CI list outlived the
+            # cap in W-037/W-042/W-044/W-204). Run what reads source text: kinds lint, format, check and unknown (policy
+            # and spelling scripts carry no kind). A run that outlives the cap is a finding, not a surprise.
+            names, skipped = gate_names(gates, wt)
+            if not names:
+                rc, out = 0, ""
+                d.facts["gates_skipped_kinds"] = skipped
+            else:
+                try:
+                    rc, out = dc.script("run_gates.py", gates, "--root", wt, "--only", ",".join(names), cwd=wt, timeout=GATES_TIMEOUT)
+                except dc.Surprise as err:
+                    if "timed out" not in str(err):
+                        raise
+                    rc, out = 1, f"run_gates.py timed out after {GATES_TIMEOUT}s: run the gates by hand"
+                d.facts["gates_run"] = len(names)
+                d.facts["gates_skipped_kinds"] = skipped
             if rc == 0:
                 d.step("gates", "ok", "text gates green over the materialised contract")
             elif rc == 1:
@@ -293,6 +330,24 @@ def selftest() -> int:
         dc.fixture_git(main, "worktree", "add", "-q", "-b", "feat/W-1-wt3", wt3)
         rc, out = dc.run_self("pre_fanout_check.py", "--dossier", "W-1", "--root", main, "--worktree", wt3, "--gates", ".discovery/analysis/gates-W-1.txt", env=env, cwd=tmp)
         c("a relative gates file resolves against --root, not the worktree", "No such file" not in out and "exited 2" not in out and rc != 2)
+        # a gates run that outlives its cap (W-037/W-042/W-044/W-204 ran a whole CI list) is a finding, never exit 2; a compile gate is not run
+        dc.fixture_write(main, ".discovery/analysis/gates-slow.txt", "slow-check: sleep 20 [kind: check]\nbuild: sleep 20 [kind: compile]\npolicy: sleep 20\n")
+        rc, out = dc.run_self("pre_fanout_check.py", "--dossier", "W-1", "--root", main, "--worktree", wt3, "--gates", ".discovery/analysis/gates-slow.txt",
+                              env={**env, "ASD_PRE_FANOUT_GATES_TIMEOUT": "2"}, cwd=tmp)
+        evs = sorted(os.listdir(ev))
+        gdata = json.load(open(os.path.join(ev, evs[-1])))
+        c("a timed-out gates run is a finding, not a surprise", rc == 1 and any("timed out" in f for f in gdata["findings"]) and gdata["exit"] == 1)
+        dc.fixture_write(main, ".discovery/analysis/gates-compile.txt", "build: sleep 20 [kind: compile]\nfmt: true [kind: format]\n")
+        rc, out = dc.run_self("pre_fanout_check.py", "--dossier", "W-1", "--root", main, "--worktree", wt3, "--gates", ".discovery/analysis/gates-compile.txt",
+                              env={**env, "ASD_PRE_FANOUT_GATES_TIMEOUT": "5"}, cwd=tmp)
+        gdata = json.load(open(os.path.join(ev, sorted(os.listdir(ev))[-1])))
+        c("compile gates are not run over the stub contract", not any("timed out" in f for f in gdata["findings"]) and gdata["exit"] != 2)
+        dc.fixture_write(main, ".discovery/analysis/gates-mixed.txt", "policy: false\nbuild: true [kind: compile]\nunit: false [kind: test]\n")
+        rc, out = dc.run_self("pre_fanout_check.py", "--dossier", "W-1", "--root", main, "--worktree", wt3, "--gates", ".discovery/analysis/gates-mixed.txt", env=env, cwd=tmp)
+        gdata = json.load(open(os.path.join(ev, sorted(os.listdir(ev))[-1])))
+        c("a kindless policy gate still runs and fails; compile and test gates are left out",
+          gdata["facts"].get("gates_run") == 1 and gdata["facts"].get("gates_skipped_kinds") == {"compile": 1, "test": 1}
+          and any(f.startswith("gates:") for f in gdata["findings"]))
         rc, out = dc.run_self("pre_fanout_check.py", "--dossier", "W-1", "--root", main, "--worktree", wt3, "--gates", ".discovery/analysis/gates-none.txt", env=env, cwd=tmp)
         c("an absent gates file is skipped, not a surprise", rc != 2 and "gates file not found" in out)
         # the dossier's anchors resolve in the worktree, not the main checkout (which may sit on another branch)
