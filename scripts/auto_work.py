@@ -80,6 +80,15 @@ a legacy free-text form (read-only), and a failed or stopped run until `ASD_FOLL
 passed. At most `FOLLOWUP_PER_TICK` (2) starts per tick and repository; a run is started at most `FOLLOWUP_TRIES` (3) times,
 that is two retries, then `<repo>.follow-ups.json` records an alarm the dashboard shows. `/plan` closes an item with
 `FOLLOW-UP-PLANNED: <key> → <ID>` (or `FOLLOW-UP-COVERED: <key> → <ID>`) in the parent dossier.
+Before any such start `followup_triage.py` decides, with no run: an existing dossier covers the item (`FOLLOW-UP-COVERED` is logged
+in the parent's worktree build log), the parent is gone (`FOLLOW-UP-STALE: <key> — <reason>`), the parent is still being re-planned
+(wait, nothing logged), or `plan` (starts as above; an item is never merged into another). Undecided items get one haiku call on the
+dossier index; `ASD_FOLLOWUP_TRIAGE=0` turns the triage off. The verdict is kept in `<repo>.follow-ups.json`.
+Then the marker items with verdict `plan` are grouped (2 or more: one sonnet call, `followup_triage.group_items`; default is to
+group, split only for size or incompatibility): each group is ONE `seed-fu-group-<hash>` /plan run listing every key, which logs
+`FOLLOW-UP-PLANNED` for each; a group counts as one of the tick's starts. The groups are kept in `<repo>.follow-ups.json`
+(`groups`, and `items[planKey].group`); a failed group is retried as the same group. `ASD_FOLLOWUP_GROUP=0` turns grouping off,
+a failed model call means one run per item; a deferred item is never grouped.
 
 # The rules it never bends
 
@@ -146,9 +155,11 @@ import datetime
 import fcntl
 import glob
 import io
+import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -159,6 +170,7 @@ import merge_dossier  # noqa: E402
 from merge_dossier import now, read_json, repo_name, runs_dir  # noqa: E402
 import land_stub  # noqa: E402
 import planning_runs  # noqa: E402
+import followup_triage  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LIVE = ("running", "testing", "waiting", "queued", "paused", "parked")   # parked: a /work-on waiting for its blockers; run_dossier unparks it
@@ -311,16 +323,59 @@ def followup_brief(f: dict) -> str:
             f"dossier's own build log and `FOLLOW-UP-PLANNED: {f.get('key')} → <new ID>` in the build log of {f.get('parent')}.\n")
 
 
+def followup_group_brief(fs: list[dict], reason: str) -> str:
+    """The description of one grouped follow-up /plan run: every key with its summary, seed and parent, then what to do with each."""
+    rows = "\n".join(f"- {f.get('key')} (parent {f.get('parent')}): {f.get('summary') or ''}\n  seed: {f.get('seed') or f.get('summary') or ''}" for f in fs)
+    keys = ", ".join(str(f.get("key")) for f in fs)
+    planned = "\n".join(f"  - `FOLLOW-UP-PLANNED: {f.get('key')} → <new ID>` in the build log of {f.get('parent')}\n"
+                        f"  - `FOLLOW-UP-SOURCE: {f.get('parent')} {f.get('key')}` in the new dossier's own build log" for f in fs)
+    return (f"{len(fs)} follow-up items, grouped into ONE dossier ({reason or 'they fit together'}):\n{rows}\n\n"
+            f"The owner ruled each of them its own dossier; they are batched so that one planning run covers them. First look for a "
+            f"dossier that already covers an item (dossiers on development, open plan branches): for each one that is covered log "
+            f"`FOLLOW-UP-COVERED: <key> → <ID>` in its parent's build log and leave it out of the plan. Plan all the other items "
+            f"together as ONE dossier (one problem section covering every key, work packages per item where they differ). Once the "
+            f"new dossier has its ID, log for EVERY planned key ({keys}, minus the covered ones):\n{planned}\n"
+            f"Every key must end with a link to a real dossier; an item you could not fit in is a question to the owner, never skipped.\n")
+
+
+def triage_followup(repo: str, root: str, facts: dict, f: dict, rec: dict):
+    """The cheap check before a follow-up /plan run (followup_triage.py): covered, stale, wait or plan. None when it was already
+    triaged to `plan` (the verdict is kept, a retry never asks again) or the switch ASD_FOLLOWUP_TRIAGE=0 is set."""
+    if os.environ.get("ASD_FOLLOWUP_TRIAGE") == "0" or rec.get("triage") == "plan":
+        return None
+    parent = str(f.get("parent") or "")
+    pstate = next((str(r.get("status") or "") for r in facts.get("runs") or [] if r.get("id") == parent), "")
+    try:
+        return followup_triage.triage(root, parent, str(f.get("key") or ""), str(f.get("seed") or f.get("summary") or ""), pstate,
+                                      parent in planning_ids(repo))
+    except Exception as e:   # noqa: BLE001 - triage only saves a run, it never blocks one
+        print(f"auto_work: {repo}: follow-up triage failed ({str(e)[:100]}): planning as before")
+        return None
+
+
+def followup_group_on() -> bool:
+    return os.environ.get("ASD_FOLLOWUP_GROUP") != "0"
+
+
 def followup_step(repo: str, root: str, facts: dict) -> list[str]:
     """Start /plan for every owner-ruled follow-up with no dossier and no plan run that is live, queued, finished or waiting to
-    be retried; at most FOLLOWUP_PER_TICK per call, a run at most FOLLOWUP_TRIES times, then an alarm in the state file.
-    The caller checks the switch. Returns the plan keys started."""
+    be retried; at most FOLLOWUP_PER_TICK starts per call, a run at most FOLLOWUP_TRIES times, then an alarm in the state file.
+    Marker items that triage sent to `plan` are batched: one model call groups them (followup_triage.group_items) and each
+    group is ONE seed run that closes every key in it; a deferred item, a single item, `ASD_FOLLOWUP_GROUP=0` and a failed
+    grouping call each start as one run per item. The caller checks the switch. Returns the plan keys started."""
     path = followup_state_path(repo)
     state = read_json(path, {}) or {}
     recs = state.setdefault("items", {})
     out: list[str] = []
+    pool: list[tuple[dict, str, dict, int]] = []      # (item, plan key, record, tries): ready for a plan run, a marker
+    retry: dict[str, list[tuple[dict, str, dict, int]]] = {}   # group key -> its failed members, restarted as the same group
     seen: set[str] = set()
     changed = False
+    grouping = followup_group_on()
+
+    def full() -> bool:
+        return len(out) + (1 if pool or retry else 0) >= FOLLOWUP_PER_TICK
+
     for f in facts.get("followUps") or []:
         pk = str(f.get("planKey") or "")
         if not pk or pk in seen or f.get("kind") not in ("marker", "deferred") or f.get("dossier") or f.get("legacy"):
@@ -328,11 +383,14 @@ def followup_step(repo: str, root: str, facts: dict) -> list[str]:
         seen.add(pk)
         if str(f.get("updated") or "")[:10] < followup_since():
             continue   # older than the owner rule: shown by the dashboard, never started here
-        rs = read_json(os.path.join(runs_dir(), f"{repo}.{pk}.runner.json"), None)
+        rec = recs.get(pk) or {}
+        gk = str(rec.get("group") or "")   # a grouped item follows its group's run, not a run of its own key
+        rs = read_json(os.path.join(runs_dir(), f"{repo}.{gk or pk}.runner.json"), None)
         rstate = str((rs or {}).get("state") or "")
         if rstate in LIVE or rstate == "done":
             continue   # live or queued: it is on it; done and still unlinked: a second run would duplicate the dossier, the dashboard alarms
-        rec = recs.get(pk) or {}
+        if rec.get("triage") in ("covered", "stale"):
+            continue   # triage settled it: no plan run
         tries = int(rec.get("tries", 1 if rs else 0))
         if tries >= FOLLOWUP_TRIES:
             if not rec.get("alarm"):
@@ -343,23 +401,112 @@ def followup_step(repo: str, root: str, facts: dict) -> list[str]:
         lastts = rec.get("last") or str((rs or {}).get("ts") or (rs or {}).get("started") or "")
         if lastts and secs_since(lastts) < followup_retry_after():
             continue   # started or failed recently: the runner has not shown its state yet, or the retry waits
-        if len(out) >= FOLLOWUP_PER_TICK:
-            break
-        if f.get("kind") == "deferred":
-            ok, msg = start_runner(root, str(f.get("src") or f.get("parent")), "plan", str(f.get("item") or ""))
-        else:
-            seed = os.path.join(runs_dir(), f"{repo}.{pk}.followup.md")
-            os.makedirs(runs_dir(), exist_ok=True)
-            with open(seed, "w", encoding="utf-8") as fh:
-                fh.write(followup_brief(f))
-            ok, msg = run_runner([sys.executable, runner_bin(), pk, "--root", root, "--command", "plan", "--seed", seed])
-        recs[pk] = {"tries": tries + 1, "last": now(), "note": "" if ok else msg[:160], "parent": f.get("parent"), "key": f.get("key"), "ts": now()}
-        changed = True
-        print(f"auto_work: {repo}: follow-up {f.get('parent')} {f.get('key')}: " + (f"plan started ({pk})" if ok else "not started: " + msg))
-        out.append(pk)
+        if gk:
+            retry.setdefault(gk, []).append((f, pk, rec, tries))   # its group failed: the same group goes again below
+            continue
+        if f.get("kind") == "deferred" or not grouping:
+            if len(out) >= FOLLOWUP_PER_TICK:
+                break
+        elif full() and not pool:
+            continue   # the tick's starts are used; a marker only joins the pool when the pool exists or a start is left
+        v = triage_followup(repo, root, facts, f, rec)
+        if v is not None and v.kind != "plan":
+            if v.kind == "wait":
+                continue   # the parent is being re-planned: decide again on a later tick, nothing started, nothing logged
+            err = followup_triage.log_to_parent(root, str(f.get("parent") or ""), followup_triage.log_line(str(f.get("key") or ""), v))
+            recs[pk] = {**rec, "tries": tries, "triage": v.kind, "covered_by": v.id, "reason": v.reason, "by": v.by, "logged": not err, "note": err[:160],
+                        "parent": f.get("parent"), "key": f.get("key"), "ts": now()}
+            changed = True
+            print(f"auto_work: {repo}: follow-up {f.get('parent')} {f.get('key')}: triage {v.kind} {v.id or v.reason}, no plan run" + (f" ({err})" if err else ""))
+            continue
+        if v is not None and rec.get("triage") != "plan":
+            rec = recs[pk] = {**rec, "triage": "plan", "by": v.by}   # one triage per item: a retry never asks the model again
+            changed = True
+        if f.get("kind") != "deferred" and grouping:
+            pool.append((f, pk, rec, tries))
+            continue
+        changed |= start_followup(repo, root, recs, f, pk, tries, out)
+    if grouping and (pool or retry):
+        changed |= start_followup_groups(repo, root, state, pool, retry, out)
     if changed:
         write_atomic(path, state)
     return out
+
+
+def start_followup(repo: str, root: str, recs: dict, f: dict, pk: str, tries: int, out: list[str]) -> bool:
+    """One plan run for one follow-up item (the pre-grouping path). Records the start; True (the record changed)."""
+    if f.get("kind") == "deferred":
+        ok, msg = start_runner(root, str(f.get("src") or f.get("parent")), "plan", str(f.get("item") or ""))
+    else:
+        seed = os.path.join(runs_dir(), f"{repo}.{pk}.followup.md")
+        os.makedirs(runs_dir(), exist_ok=True)
+        with open(seed, "w", encoding="utf-8") as fh:
+            fh.write(followup_brief(f))
+        ok, msg = run_runner([sys.executable, runner_bin(), pk, "--root", root, "--command", "plan", "--seed", seed])
+    recs[pk] = {**{k: v for k, v in (recs.get(pk) or {}).items() if k in ("triage", "by")},
+                "tries": tries + 1, "last": now(), "note": "" if ok else msg[:160], "parent": f.get("parent"), "key": f.get("key"), "ts": now()}
+    print(f"auto_work: {repo}: follow-up {f.get('parent')} {f.get('key')}: " + (f"plan started ({pk})" if ok else "not started: " + msg))
+    out.append(pk)
+    return True
+
+
+def group_run_key(members: list[tuple[dict, str, dict, int]]) -> str:
+    """Deterministic key of a group: the same members always give the same run, so a group never starts twice."""
+    pks = sorted(pk for _f, pk, _r, _t in members)
+    return "seed-fu-group-" + hashlib.sha1("|".join(pks).encode()).hexdigest()[:8]
+
+
+def start_group_run(repo: str, root: str, state: dict, members: list[tuple[dict, str, dict, int]], reason: str, out: list[str]) -> None:
+    """ONE plan seed run for several follow-up items; every member's record points at the group's run key."""
+    recs = state["items"]
+    gk = group_run_key(members)
+    fs = [f for f, _pk, _r, _t in members]
+    seed = os.path.join(runs_dir(), f"{repo}.{gk}.followup.md")
+    os.makedirs(runs_dir(), exist_ok=True)
+    with open(seed, "w", encoding="utf-8") as fh:
+        fh.write(followup_group_brief(fs, reason))
+    ok, msg = run_runner([sys.executable, runner_bin(), gk, "--root", root, "--command", "plan", "--seed", seed])
+    for f, pk, rec, tries in members:
+        recs[pk] = {**{k: v for k, v in rec.items() if k in ("triage", "by")}, "tries": tries + 1, "last": now(), "note": "" if ok else msg[:160],
+                    "parent": f.get("parent"), "key": f.get("key"), "group": gk, "ts": now()}
+    state.setdefault("groups", {})[gk] = {"keys": [str(f.get("key")) for f in fs], "plan_keys": [pk for _f, pk, _r, _t in members], "reason": reason, "ts": now()}
+    print(f"auto_work: {repo}: follow-ups {', '.join(str(f.get('key')) for f in fs)}: " + (f"one grouped plan run started ({gk}): {reason}" if ok else "grouped run not started: " + msg))
+    out.append(gk)
+
+
+def start_followup_groups(repo: str, root: str, state: dict, pool: list, retry: dict, out: list[str]) -> bool:
+    """Batch the items triage sent to `plan`: failed groups first (the same members again), then the model's grouping of the
+    pool. The model call failing, or an answer with no usable group, means one run per item. At most FOLLOWUP_PER_TICK starts."""
+    recs = state["items"]
+    for gk, members in retry.items():
+        if len(out) >= FOLLOWUP_PER_TICK:
+            return True
+        if len(members) > 1 and group_run_key(members) == gk:
+            start_group_run(repo, root, state, members, str((state.get("groups", {}).get(gk) or {}).get("reason") or ""), out)
+        else:   # a member left (closed meanwhile) or the group was a single: the rest plans as plain items
+            for f, pk, rec, tries in members:
+                if len(out) < FOLLOWUP_PER_TICK:
+                    recs[pk] = {k: v for k, v in rec.items() if k != "group"}
+                    start_followup(repo, root, recs, f, pk, tries, out)
+    groups = None
+    if len(pool) >= 2:
+        try:
+            groups = followup_triage.group_items([f for f, _pk, _r, _t in pool])
+        except Exception as e:   # noqa: BLE001 - grouping only saves runs, it never blocks one
+            print(f"auto_work: {repo}: follow-up grouping failed ({str(e)[:100]}): one run per item")
+        if groups is None:
+            print(f"auto_work: {repo}: follow-up grouping unavailable: one run per item")
+    by_id = {id(f): m for m in pool for f in (m[0],)}
+    for items, reason in groups or [([m[0]], "") for m in pool]:
+        if len(out) >= FOLLOWUP_PER_TICK:
+            break
+        members = [by_id[id(f)] for f in items]
+        if len(members) == 1:
+            f, pk, _rec, tries = members[0]
+            start_followup(repo, root, recs, f, pk, tries, out)
+        else:
+            start_group_run(repo, root, state, members, reason, out)
+    return True
 
 
 def secs_since(iso: str) -> float:
@@ -2232,7 +2379,7 @@ def kanban_selftest(check) -> None:
 
 def followup_selftest(check) -> None:
     """The follow-up dossier launch: unlinked items only, no double start, the retry cap, the switch, legacy forms left alone."""
-    keys = ("ASD_RUNS_DIR", "ASD_STUB_AUTOMERGE_FILE", "ASD_RUNNER_BIN", "ASD_MERGE_BIN", "ASD_DELIVERY_FLOWS", "ASD_FOLLOWUP_RETRY_AFTER", "ASD_FOLLOWUP_SINCE")
+    keys = ("ASD_RUNS_DIR", "ASD_STUB_AUTOMERGE_FILE", "ASD_RUNNER_BIN", "ASD_MERGE_BIN", "ASD_DELIVERY_FLOWS", "ASD_FOLLOWUP_RETRY_AFTER", "ASD_FOLLOWUP_SINCE", "ASD_FOLLOWUP_GROUP")
     saved = {k: os.environ.get(k) for k in keys}
     with tempfile.TemporaryDirectory() as tmp:
         runs, root, log_ = os.path.join(tmp, "runs"), os.path.join(tmp, "fu-repo"), os.path.join(tmp, "calls.txt")
@@ -2241,7 +2388,9 @@ def followup_selftest(check) -> None:
         open(os.path.join(tmp, "runner.py"), "w").write("import sys\nopen(%r,'a').write('runner '+' '.join(sys.argv[1:])+'\\n')\nprint('started')\n" % log_)
         open(os.path.join(tmp, "merge.py"), "w").write("print('')\n")
         os.environ.update(ASD_RUNS_DIR=runs, ASD_STUB_AUTOMERGE_FILE=os.path.join(tmp, "settings.json"), ASD_RUNNER_BIN=os.path.join(tmp, "runner.py"),
-                          ASD_MERGE_BIN=os.path.join(tmp, "merge.py"), ASD_DELIVERY_FLOWS=os.path.join(tmp, "flows.json"), ASD_FOLLOWUP_RETRY_AFTER="100000", ASD_FOLLOWUP_SINCE="2026-11-27")
+                          ASD_MERGE_BIN=os.path.join(tmp, "merge.py"), ASD_DELIVERY_FLOWS=os.path.join(tmp, "flows.json"), ASD_FOLLOWUP_RETRY_AFTER="100000", ASD_FOLLOWUP_SINCE="2026-11-27",
+                          ASD_FOLLOWUP_GROUP="0")   # the one-run-per-item path first; grouping is checked at the end
+        real_claude = followup_triage.run_claude
         try:
             calls = lambda: [l for l in (open(log_).read().splitlines() if os.path.exists(log_) else []) if l.startswith("runner")]
             fu = lambda key, kind="marker", **kw: {"parent": "W-9", "key": key, "kind": kind, "summary": "sum " + key, "seed": "seed " + key, "planKey": "seed-fu-" + key.lower().replace(" ", "-"),
@@ -2279,11 +2428,83 @@ def followup_selftest(check) -> None:
             facts["followUps"] = [x for x in facts["followUps"] if x["key"] != "W-9 D-5"] + [fu("W-9 G-1")]
             n = len(calls()); tick_repo(repo, facts)
             check("follow-ups: a closed item is not started; a new item is", [c.split()[1] for c in calls()[n:]] == ["seed-fu-w-9-g-1"], calls()[n:])
+            # triage: a covered item starts no plan and is logged; with a model that says plan, it starts as before
+            dd_ = os.path.join(root, ".discovery", "dossiers"); os.makedirs(dd_, exist_ok=True)
+            for id_, st_, ex_ in (("W-9", "ready", "worktree: wt9\n"), ("W-40", "ready", "")):
+                open(os.path.join(dd_, f"{id_}-x.md"), "w").write(f"---\nid: {id_}\ntitle: {'Quota gauge' if id_ == 'W-40' else 'Parent'}\nstatus: {st_}\n{ex_}---\n\n## Problem\nthe quota_gauge in src/quota/gauge.py with a quota_window of QuotaGauge\n\n## Build log\n- start\n")
+            wt_ = os.path.join(os.path.dirname(root), "wt9", ".discovery", "dossiers"); os.makedirs(wt_, exist_ok=True)
+            shutil.copy(os.path.join(dd_, "W-9-x.md"), os.path.join(wt_, "W-9-x.md"))
+            facts["followUps"] = [fu("W-9 T-1", seed="Show the quota_gauge from src/quota/gauge.py with a quota_window of QuotaGauge", summary="gauge"), fu("W-9 T-2", seed="Something wholly different about retries", summary="r")]
+            os.environ["ASD_FOLLOWUP_TRIAGE_MODEL"] = "0"
+            n = len(calls()); tick_repo(repo, facts)
+            rec1 = (read_json(followup_state_path(repo), {}) or {})["items"]["seed-fu-w-9-t-1"]
+            check("follow-ups: triage covered: no plan run, FOLLOW-UP-COVERED logged in the parent's worktree, never the main checkout",
+                  [c.split()[1] for c in calls()[n:]] == ["seed-fu-w-9-t-2"] and rec1.get("triage") == "covered" and rec1.get("covered_by") == "W-40"
+                  and "FOLLOW-UP-COVERED: W-9 T-1 → W-40" in open(os.path.join(wt_, "W-9-x.md")).read()
+                  and "FOLLOW-UP-COVERED" not in open(os.path.join(dd_, "W-9-x.md")).read(), (calls()[n:], rec1))
+            n = len(calls()); tick_repo(repo, facts)
+            check("follow-ups: a triaged item is not looked at again", all("seed-fu-w-9-t-1" not in c for c in calls()[n:]), calls()[n:])
+            facts["followUps"] = [fu("W-9 T-3", seed="Show the quota_gauge from src/quota/gauge.py with a quota_window of QuotaGauge", summary="g")]
+            os.environ["ASD_FOLLOWUP_TRIAGE"] = "0"
+            n = len(calls()); tick_repo(repo, facts)
+            check("follow-ups: ASD_FOLLOWUP_TRIAGE=0 starts the plan run as before", [c.split()[1] for c in calls()[n:]] == ["seed-fu-w-9-t-3"], calls()[n:])
+            os.environ.pop("ASD_FOLLOWUP_TRIAGE"); os.environ.pop("ASD_FOLLOWUP_TRIAGE_MODEL")
+            # grouping: ONE run for the items the model groups, a record per key, a fallback of one run per item
+            os.environ.pop("ASD_FOLLOWUP_GROUP"); os.environ["ASD_FOLLOWUP_TRIAGE"] = "0"; os.environ["ASD_FOLLOWUP_RETRY_AFTER"] = "100000"
+            asked: list = []
+            def fake(answer):
+                def run(prompt, model):
+                    asked.append(model)
+                    if isinstance(answer, Exception):
+                        raise answer
+                    return answer
+                return run
+            facts["followUps"] = [fu("W-9 P-1", seed="alpha"), fu("W-8 P-2", seed="beta", parent="W-8"), fu("W-9 P-3", seed="huge"), fu("W-9 P-4", seed="delta")]
+            followup_triage.run_claude = fake('{"groups": [{"items": [1, 2], "reason": "same area"}, {"items": [3], "reason": "too big"}, {"items": [4], "reason": "own"}]}')
+            n = len(calls()); tick_repo(repo, facts)
+            got = calls()[n:]
+            st_ = read_json(followup_state_path(repo), {}) or {}
+            gk = next(iter(st_.get("groups") or {}), "")
+            check("follow-ups: grouped items start as ONE seed run (a group counts as one start, per-tick cap holds), one sonnet call",
+                  len(got) == 2 and got[0].startswith(f"runner {gk} --root {root} --command plan --seed ") and gk.startswith("seed-fu-group-")
+                  and got[1].startswith("runner seed-fu-w-9-p-3 ") and asked == ["sonnet"], (got, asked))
+            brief = open(os.path.join(runs, f"{repo}.{gk}.followup.md")).read()
+            check("follow-ups: the group brief lists every key with parent and seed, and asks for FOLLOW-UP-PLANNED and -SOURCE per key",
+                  all(x in brief for x in ("W-9 P-1", "W-8 P-2", "seed: alpha", "seed: beta", "FOLLOW-UP-PLANNED: W-9 P-1 →", "FOLLOW-UP-PLANNED: W-8 P-2 →",
+                                           "FOLLOW-UP-SOURCE: W-8 W-8 P-2", "same area")) and "P-3" not in brief, brief)
+            items_ = st_["items"]
+            check("follow-ups: the grouping is stored in follow-ups.json, each member points at the group's run, the single has none",
+                  items_["seed-fu-w-9-p-1"].get("group") == gk and items_["seed-fu-w-8-p-2"].get("group") == gk and "group" not in items_["seed-fu-w-9-p-3"]
+                  and st_["groups"][gk]["keys"] == ["W-9 P-1", "W-8 P-2"] and st_["groups"][gk]["reason"] == "same area", st_)
+            n = len(calls()); tick_repo(repo, facts)
+            check("follow-ups: the group is not started twice; the item left for the next tick starts alone", [c.split()[1] for c in calls()[n:]] == ["seed-fu-w-9-p-4"], calls()[n:])
+            json.dump({"command": "plan", "state": "failed", "pid": 1, "started": "2026-11-28T00:00:00Z"}, open(os.path.join(runs, f"{repo}.{gk}.runner.json"), "w"))
+            os.environ["ASD_FOLLOWUP_RETRY_AFTER"] = "0"
+            n = len(calls()); tick_repo(repo, facts)
+            check("follow-ups: a failed group run is retried as the same group (one run, same key, tries counted per member)",
+                  calls()[n:][0].split()[1] == gk and [c.split()[1] for c in calls()[n:]].count(gk) == 1
+                  and (read_json(followup_state_path(repo), {}) or {})["items"]["seed-fu-w-8-p-2"]["tries"] == 2, calls()[n:])
+            os.environ["ASD_FOLLOWUP_RETRY_AFTER"] = "100000"
+            for fb, why in ((fake(OSError("no claude")), "the model call fails"), (fake("no json here"), "the answer is unusable")):
+                os.remove(followup_state_path(repo)); followup_triage.run_claude = fb
+                facts["followUps"] = [fu("W-9 Q-1"), fu("W-9 Q-2")]
+                n = len(calls()); tick_repo(repo, facts)
+                check(f"follow-ups: when {why}, one run per item (the old behaviour)", [c.split()[1] for c in calls()[n:]] == ["seed-fu-w-9-q-1", "seed-fu-w-9-q-2"], calls()[n:])
+            os.remove(followup_state_path(repo)); asked.clear(); followup_triage.run_claude = fake('{"groups": [{"items": [1, 2], "reason": "x"}]}')
+            facts["followUps"] = [fu("W-9 R-1")]
+            n = len(calls()); tick_repo(repo, facts)
+            check("follow-ups: a lone item is planned alone, no model call", [c.split()[1] for c in calls()[n:]] == ["seed-fu-w-9-r-1"] and asked == [], (calls()[n:], asked))
+            os.environ["ASD_FOLLOWUP_GROUP"] = "0"; os.remove(followup_state_path(repo))
+            facts["followUps"] = [fu("W-9 S-1"), fu("W-9 S-2")]
+            n = len(calls()); tick_repo(repo, facts)
+            check("follow-ups: ASD_FOLLOWUP_GROUP=0 never groups and never asks the model", [c.split()[1] for c in calls()[n:]] == ["seed-fu-w-9-s-1", "seed-fu-w-9-s-2"] and asked == [], (calls()[n:], asked))
+            os.environ.pop("ASD_FOLLOWUP_TRIAGE")
             set_switch(repo, False); set_eager(repo, False)
             facts["followUps"].append(fu("W-9 H-1"))
             n = len(calls()); tick_repo(repo, facts)
             check("follow-ups: switched off again, nothing starts", len(calls()) == n, calls()[n:])
         finally:
+            followup_triage.run_claude = real_claude
             for k, v in saved.items():
                 if v is None:
                     os.environ.pop(k, None)

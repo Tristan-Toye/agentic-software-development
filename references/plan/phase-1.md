@@ -40,7 +40,11 @@ points at:
   new dossier's own `## Build log` (the dashboard and the runner link the item
   from there) and `FOLLOW-UP-PLANNED: <key> → <new ID>` in the parent's when its
   copy is yours to edit (no live run on it). The same link closes the item
-  whichever side is logged.
+  whichever side is logged. A seed that lists several keys (a grouped run
+  `seed-fu-group-<hash>`) is ONE dossier: log `FOLLOW-UP-SOURCE` and
+  `FOLLOW-UP-PLANNED` for every key it lists, each in its own parent (the
+  parents may differ), and `FOLLOW-UP-COVERED` for a key an existing dossier
+  already covers.
 - **A dossier ID** (`W-014`) → a `planned` dossier that needs this command
   again: `/work-on` returned it with a `RETURNED-TO-PLAN:` line, or an
   earlier `/plan` run stopped at its review budget. Read the last lines of
