@@ -114,20 +114,57 @@ def dossier_log(dossiers_dir: str, dossier: str) -> tuple[list[str], str]:
     return best
 
 
-def load_runs(evidence: str, dossier: str) -> tuple[dict[str, list[dict]], list[str]]:
-    """{driver: [evidence dict, oldest first]} for one dossier's shadow directory, plus notes on unreadable files."""
+def run_time(data: dict, path: str):
+    """When one evidence file was written: its `time` field, else the timestamp in its name (`<driver>-YYYYMMDDTHHMMSS...Z.json`), else None."""
+    import datetime as dt
+    try:
+        t = dt.datetime.fromisoformat(str(data.get("time")))
+        return t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)
+    except (TypeError, ValueError):
+        pass
+    m = re.search(r"-(\d{8}T\d{6})\d*Z\.json$", path)
+    if m:
+        return dt.datetime.strptime(m.group(1), "%Y%m%dT%H%M%S").replace(tzinfo=dt.timezone.utc)
+    return None
+
+
+def parse_since(value: str, root: str):
+    """--since: an ISO date or datetime (no zone = UTC), else a git revision in `root` (its commit time)."""
+    import datetime as dt
+    try:
+        t = dt.datetime.fromisoformat(value)
+        return t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)
+    except ValueError:
+        pass
+    import subprocess
+    for where in (root, os.path.dirname(os.path.abspath(__file__))):   # the target repo, then the plugin's own (driver fixes live there)
+        proc = subprocess.run(["/usr/bin/git", "-C", where, "log", "-1", "--format=%cI", value], capture_output=True, text=True)
+        if proc.returncode == 0 and proc.stdout.strip():
+            return dt.datetime.fromisoformat(proc.stdout.strip().splitlines()[-1])
+    raise SystemExit(f"driver_shadow_report.py: --since {value!r} is neither a date nor a revision in {root} or the plugin")
+
+
+def load_runs(evidence: str, dossier: str, since=None) -> tuple[dict[str, list[dict]], list[str], int]:
+    """({driver: [evidence dict, oldest first]} for one dossier's shadow directory, notes on unreadable files,
+    the number of files dropped for being older than `since`). A file with no readable time is kept."""
     runs: dict[str, list[dict]] = {}
     notes: list[str] = []
+    dropped = 0
     for f in sorted(glob.glob(os.path.join(evidence, "driver-shadow", dossier, "*.json"))):
         try:
             with open(f, encoding="utf-8") as fh:
                 data = json.load(fh)
             name = str(data.get("driver") or os.path.basename(f).rsplit("-", 1)[0])
             data["_file"] = f
+            if since is not None:
+                t = run_time(data, f)
+                if t is not None and t < since:
+                    dropped += 1
+                    continue
             runs.setdefault(name, []).append(data)
         except (OSError, ValueError) as err:
             notes.append(f"{f}: unreadable ({err})")
-    return runs, notes
+    return runs, notes, dropped
 
 
 def agreement(driver: str, runs: list[dict], log: list[str], have_log: bool) -> tuple[str, str]:
@@ -158,14 +195,16 @@ def agreement(driver: str, runs: list[dict], log: list[str], have_log: bool) -> 
     return human
 
 
-def report(evidence: str, dossiers_dir: str, ids: list[str], only: list[str]) -> dict:
+def report(evidence: str, dossiers_dir: str, ids: list[str], only: list[str], since=None) -> dict:
     if not ids:
         ids = sorted(os.path.basename(p) for p in glob.glob(os.path.join(evidence, "driver-shadow", "*")) if os.path.isdir(p))
     per: dict[str, dict] = {n: {"dossiers": []} for n in DRIVERS if not only or n in only}
     notes: list[str] = []
+    dropped = 0
     for d in ids:
-        runs_by, n = load_runs(evidence, d)
+        runs_by, n, k = load_runs(evidence, d, since)
         notes += n
+        dropped += k
         log, src = dossier_log(dossiers_dir, d)
         for name, runs in runs_by.items():
             if name not in per:
@@ -213,7 +252,9 @@ def report(evidence: str, dossiers_dir: str, ids: list[str], only: list[str]) ->
             p["reason"] += "; surprise exit (2) in " + ", ".join(surprises)
         if disagree and len(ds) < MIN_DOSSIERS:
             p["reason"] += "; disagreement in " + ", ".join(disagree)
-    return {"drivers": per, "dossiers": ids, "notes": notes}
+    if since is not None:
+        notes.append(f"--since {since.isoformat()}: {dropped} evidence file(s) older than that were ignored")
+    return {"drivers": per, "dossiers": ids, "notes": notes, "dropped": dropped}
 
 
 def render(rep: dict) -> str:
@@ -246,6 +287,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--driver", action="append", default=[], choices=DRIVERS, help="only this driver (repeatable)")
     ap.add_argument("--evidence", help="the asd-drivers directory (default: <git common dir>/asd-drivers)")
     ap.add_argument("--dossiers", help="the dossiers directory (default: <root>/.discovery/dossiers)")
+    ap.add_argument("--since", help="ignore evidence older than this: an ISO date or datetime (UTC when no zone) or a git revision in --root (its commit time); default all evidence")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--selftest", action="store_true")
     a = ap.parse_args(argv)
@@ -262,7 +304,7 @@ def main(argv: list[str] | None = None) -> int:
     dossiers = a.dossiers or os.path.join(root, ".discovery", "dossiers")
     if not os.path.isdir(os.path.join(evidence, "driver-shadow")) and not a.ids:
         print(f"driver_shadow_report.py: no shadow evidence under {evidence}")
-    rep = report(evidence, dossiers, a.ids, a.driver)
+    rep = report(evidence, dossiers, a.ids, a.driver, parse_since(a.since, root) if a.since else None)
     print(json.dumps(rep, indent=1) if a.json else render(rep))
     return 0
 
@@ -322,6 +364,16 @@ def selftest() -> int:
               report(evd, dd, ["W-2"], [])["drivers"]["test_round"]["dossiers"][0]["agreement"] == "agree")
         check("pre_fanout_check: two dossiers -> NOT-YET with the count", v["pre_fanout_check"] == "NOT-YET" and "2 of 3" in rep["drivers"]["pre_fanout_check"]["reason"])
         check("pre_fanout_check: never a mechanical agreement", all(d["agreement"] == "needs human read" for d in rep["drivers"]["pre_fanout_check"]["dossiers"]))
+        # --since drops older evidence and says how many; the default keeps all of it
+        import datetime as _dt
+        base_rep = report(evd, dd, [], [])
+        cut = _dt.datetime(2026, 11, 13, tzinfo=_dt.timezone.utc)
+        sin = report(evd, dd, [], [], cut)
+        check("--since: older evidence is dropped and counted", sin["dropped"] > 0 and any("ignored" in n for n in sin["notes"]) and base_rep["dropped"] == 0)
+        check("--since: a surprise older than the cut no longer blocks its driver",
+              sum(x["runs"] for p in sin["drivers"].values() for x in p["dossiers"]) < sum(x["runs"] for p in base_rep["drivers"].values() for x in p["dossiers"]))
+        check("--since: a date parses as UTC", parse_since("2026-11-13", tmp) == cut)
+        check("--since: a revision resolves to its commit time", parse_since("HEAD", tmp) is not None)
         check("a corrupt evidence file is a note, not a count", any("unreadable" in n for n in rep["notes"]))
         # only the SUITE: line counts: build-log entries that merely contain scope / drift / failed words are not it
         ev(evd, "W-5", "test_round", 1, 1, ["z"], {"suite": {"failed": 3, "passed": 5}})
