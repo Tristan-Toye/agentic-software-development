@@ -553,6 +553,10 @@ check("timeline: a step line and a counted suite result are on the timeline; a b
   const P = (number: number, headRefName: string) => ({ number, headRefName, mergedAt: "2026-11-05T09:00:00Z", base: "stub/2026-11-03" })
   const ds = [{ id: "W-128", pr: "427" }, { id: "W-130" }, { id: "W-141" }]
   check("merges: a PR is its dossier's by pr: number or by the id in its head branch; a plan head is none", dossierOfPr(P(427, "x"), ds) === "W-128" && dossierOfPr(P(429, "fix/W-128-deferred"), ds) === "W-128" && dossierOfPr(P(1, "feat/w-130-thing"), ds) === "W-130" && dossierOfPr(P(2, "plan/W-130"), ds) === undefined)
+  check("merges: a /stub fix round is the stub run's, never a dossier's after-merge (it still works in that worktree)",
+    dossierOfPr(P(703, "fix/W-128-stub2026-11-18-6"), ds) === undefined && dossierOfPr(P(704, "fix/W-128-stub2026-11-18-2-12"), ds) === undefined
+    && dossierOfPr(P(705, "fix/W-128-stub-cleanup"), ds) === "W-128"
+    && nextMerges({}, [P(703, "fix/W-128-stub2026-11-18-6")], ds, () => false, "t").start.length === 0)
   const first = nextMerges(null, [P(427, "feat/w-128-a")], ds, () => false, "t0")
   check("merges: the first look only records a baseline", first.start.length === 0 && first.seen["427"].state === "baseline")
   const second = nextMerges(first.seen, [P(427, "feat/w-128-a"), P(429, "fix/W-128-deferred"), P(431, "fix/W-141-deferred"), P(432, "feat/w-141-b")], ds, (id) => id === "W-141", "t1")
