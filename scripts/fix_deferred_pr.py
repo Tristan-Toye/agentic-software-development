@@ -27,8 +27,8 @@ In order:
 4. `gh pr edit` sets the title `fix(<ID>): deferred issues D-...` and the body: one row per item
    (D-ID, kind, title, `fixed (<sha>)` or `-> dossier (/plan <ID> D-n)`), each fixed item's
    proving test, the gates and suite summary.
-5. `build_records.py deferred set` for every item (`fixed` with the sha, `dossier`, `wontfix`),
-   `DEFERRED-FIXED: D-n <sha>` and `DEFERRED-FIX: PR <url> — fixed <n>, to dossier <m>` lines in
+5. `build_records.py deferred set` for every item (`fixed` with the sha, `dossier`, `wontfix`) on the
+   record in the worktree (never the main checkout's), `DEFERRED-FIXED: D-n <sha>` and `DEFERRED-FIX: PR <url> — fixed <n>, to dossier <m>` lines in
    the build log, committed and pushed.
 6. `remove_worktree.py --root R <worktree> --save`.
 
@@ -102,7 +102,7 @@ def execute(args, say=print) -> int:
         say(f"fix_deferred_pr: REFUSED — no {prep.state_path(root, did)}: run fix_deferred_prep.py first")
         return 2
     wt, branch = st["worktree"], st["branch"]
-    path = build_records.record_path(os.path.join(root, ".discovery"), "deferred", did)
+    path = prep.read_record_path(root, wt, did)
     byid = {i["id"]: i for i in build_records.load(path, {"items": [], "sources": []})["items"]}
     to_dossier, dropped = ids(args.to_dossier), ids(args.dropped)
     unknown = [x for x in to_dossier + dropped + list(pairs(args.fixed)) if x not in byid]
@@ -159,13 +159,14 @@ def execute(args, say=print) -> int:
         step = "records"
         wt_dossier = prep.find_dossier(wt, did) or st["dossier"]
         log = []
+        wpath = prep.wt_record(root, wt, did)   # the main checkout is never edited: the record changes in the worktree
         for k, sha in fixed.items():
-            build_records.deferred_set(path, k, "fixed", sha)
+            build_records.deferred_set(wpath, k, "fixed", sha)
             log += [f"- DEFERRED-FIXED: {k} {sha}"]
         for k in to_dossier:
-            build_records.deferred_set(path, k, "dossier", None)
+            build_records.deferred_set(wpath, k, "dossier", None)
         for k in dropped:
-            build_records.deferred_set(path, k, "wontfix", None)
+            build_records.deferred_set(wpath, k, "wontfix", None)
         log.append(f"- DEFERRED-FIX: PR {url} — fixed {len(fixed)}, to dossier {len(to_dossier)}")
         say(dossier_edit.log_or_say(wt_dossier, log))
         okc, why = prep.commit_log(wt, did, "deferred fix log", args.sign)
@@ -236,6 +237,7 @@ def selftest() -> int:
               "direct": ["D-1"], "asked": {}}
         with open(prep.state_path(main, "W-9"), "w") as fh:
             json.dump(st, fh)
+        rec_before = open(rec, "rb").read()
         ns = argparse.Namespace(root=main, dossier="W-9", fixed=None, test=["D-1=tests/a.py::t"], to_dossier="D-2",
                                 dropped="D-3", suite="suite: ok", gates="gates: ok", dry_run=True, sign=False)
         buf = io.StringIO()
@@ -264,11 +266,17 @@ def selftest() -> int:
             os.environ["PATH"] = old
         text = buf.getvalue()
         gh = open(calls).read()
-        recd = {i["id"]: i for i in json.load(open(rec))["items"]}
+        pushed = json.loads(prep.git(main, "show", "origin/fix/W-9-deferred:.discovery/deferred/W-9.yaml")[1] or "{}")
+        recd = {i["id"]: i for i in pushed.get("items", [])}
         check("a real run pushes, creates the PR, sets the body, closes the records and removes the worktree",
               rc == 0 and "pr create --base stub --head fix/W-9-deferred" in gh and "pr edit https://github.com/o/r/pull/12" in gh
               and recd["D-1"]["state"] == "fixed" and recd["D-2"]["state"] == "dossier" and recd["D-3"]["state"] == "wontfix"
               and not os.path.exists(wt) and prep.git(main, "ls-remote", "--heads", "origin", "fix/W-9-deferred")[1] != "", text + gh)
+        check("the main checkout's record is byte-identical to before; the new states live on the pushed branch",
+              open(rec, "rb").read() == rec_before and json.load(open(rec))["items"][0]["state"] == "fixing"
+              and recd.get("D-1", {}).get("state") == "fixed", str(recd))
+        check("the record commit carries no <ID>.fix.json run state",
+              "fix.json" not in prep.git(main, "ls-tree", "-r", "--name-only", "origin/fix/W-9-deferred")[1])
         check("the pushed branch carries the build log lines",
               "DEFERRED-FIX: PR https://github.com/o/r/pull/12 — fixed 1, to dossier 1" in
               prep.git(main, "show", "origin/fix/W-9-deferred:.discovery/dossiers/W-9-x.md")[1])

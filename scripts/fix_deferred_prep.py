@@ -35,7 +35,9 @@ What it does, in order (every step is safe to run again):
      the orchestrator reads that before it fixes or asks (fix-deferred.md Step 3).
 5. Logs `DEFERRED-FIX: branch ...` (new branches only) and `DEFERRED-TRIAGE: D-n -> direct ...`
    through dossier_edit's log path (a line already there is not added again), sets each direct
-   item `fixing` in the record, and commits that log in the worktree so the wave starts clean.
+   item `fixing` in the record, and commits that log in the worktree so the wave starts clean. The
+   record is written in the worktree (copied in from R when absent), never in R: the main checkout
+   is not edited by runs; the record goes out in the same log commit (not the `<ID>.fix.json` state).
    `.discovery/` is usually gitignored, so a worktree without the dossier gets its build copy and the
    gates file copied in by the same call (nothing is overwritten).
 6. Writes the change-request document `<worktree>/.agent-staging/fix-deferred/crs-<ID>.md`
@@ -72,6 +74,7 @@ import glob
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -480,8 +483,11 @@ def commit_log(wt: str, did: str, what: str, sign: bool = False) -> tuple[bool, 
     markdown file on a finished build, not a tree mid-migration (the only case Phase 2 lets a bypass for),
     and the dossier's `hooks:` policy is about implementer commits. A refusal is returned, never worked
     around: the lines stay uncommitted in the worktree and the caller reports it."""
-    rc, out = git(wt, "status", "--porcelain", "--", ".discovery/dossiers")
-    paths = [l.split(None, 1)[1].strip() for l in out.splitlines() if len(l.split(None, 1)) == 2]
+    # the log lines (.discovery/dossiers) and the deferred records (.discovery/deferred/<ID>.yaml, which these runs
+    # write in the worktree, never in the main checkout); the <ID>.fix.json run state is never committed
+    rc, out = git(wt, "status", "--porcelain", "--untracked-files=all", "--", ".discovery/dossiers",
+                  ".discovery/deferred", ":(exclude).discovery/deferred/*.fix.json")
+    paths = [l.split(None, 1)[1].strip().strip('"') for l in out.splitlines() if len(l.split(None, 1)) == 2]
     if not paths:
         return True, "nothing to commit"
     jira = ""
@@ -530,6 +536,26 @@ def default_report(root: str, did: str) -> str:
 
 def state_path(root: str, did: str) -> str:
     return os.path.join(root, ".discovery", "deferred", f"{did}.fix.json")
+
+
+def wt_record(root: str, wt: str, did: str) -> str:
+    """The deferred record's path inside the run's worktree `wt`. The main checkout (`root`) must never be edited by
+    a run, so every write goes here; when the worktree has no copy yet, root's is copied in first (same relative path)."""
+    dst = build_records.record_path(os.path.join(wt, ".discovery"), "deferred", did)
+    src = build_records.record_path(os.path.join(root, ".discovery"), "deferred", did)
+    if not os.path.exists(dst) and os.path.exists(src):
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.copyfile(src, dst)
+    return dst
+
+
+def read_record_path(root: str, wt: str | None, did: str) -> str:
+    """Where to read the record for triage: the worktree's copy, else the main checkout's."""
+    if wt:
+        w = build_records.record_path(os.path.join(wt, ".discovery"), "deferred", did)
+        if os.path.exists(w):
+            return w
+    return build_records.record_path(os.path.join(root, ".discovery"), "deferred", did)
 
 
 def prepare(args) -> int:
@@ -600,18 +626,20 @@ def prepare(args) -> int:
     lines += [f"- DEFERRED-TRIAGE: {it['id']} → direct — {one_line(it.get('fix'), 140)}" for it in direct]
     lines += [f"- DEFERRED-TRIAGE: {k} → wontfix — {v}" for k, v in dropped.items()]
     lines += [f"- DEFERRED-TRIAGE: {k} → dossier — covered: {v}" for k, v in covered.items()]
-    if lines:
-        print(dossier_edit.log_or_say(wt_dossier, lines))
-        okc, msg = commit_log(wt, did, "deferred triage log", args.sign)
-        if not okc:
-            log_failed = msg
+    # the record is written in the worktree (the main checkout stays untouched) and goes out with the log commit
+    wpath = wt_record(root, wt, did)
     for it in direct:
         if it.get("state") != "fixing":
-            build_records.deferred_set(path, it["id"], "fixing", None)
+            build_records.deferred_set(wpath, it["id"], "fixing", None)
     for k, v in dropped.items():
-        build_records.deferred_set(path, k, "wontfix", v)
+        build_records.deferred_set(wpath, k, "wontfix", v)
     for k, v in covered.items():
-        build_records.deferred_set(path, k, "dossier", f"covered by {v}")
+        build_records.deferred_set(wpath, k, "dossier", f"covered by {v}")
+    if lines:
+        print(dossier_edit.log_or_say(wt_dossier, lines))
+    okc, msg = commit_log(wt, did, "deferred triage log", args.sign)
+    if not okc and msg != "nothing to commit":
+        log_failed = msg
 
     out = [f"REPORT: {report_path if report else 'none — the record fields decide'}",
            f"WORKTREE: {wt}",
@@ -751,11 +779,13 @@ def selftest() -> int:
                                 report=os.path.join(tmp, "absent.deferred.md"), sign=False, assign=None)
         import io
         import contextlib
+        rec_before = open(rec, "rb").read()
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             rc = prepare(ns)
         text = buf.getvalue()
         wt = worktree_path(main, "W-9")
+        wrec = build_records.record_path(os.path.join(wt, ".discovery"), "deferred", "W-9")
         check("prep creates the branch and worktree, base from the merged PR",
               os.path.isdir(wt) and sh(wt, "branch", "--show-current") == "fix/W-9-deferred" and "(new)" in text and "base stub" in text, text)
         check("prep names the direct and ask items", "DIRECT: D-1" in text and "ASK: D-2 —" in text and "ASK: D-3 —" in text
@@ -769,7 +799,12 @@ def selftest() -> int:
         check("triage and branch lines are in the worktree's dossier log",
               "DEFERRED-TRIAGE: D-1 → direct — honour 429" in log and "DEFERRED-FIX: branch fix/W-9-deferred on stub @" in log, log)
         check("the log commit leaves the tree clean", sh(wt, "status", "--porcelain", "--untracked-files=no") == "")
-        check("the record has D-1 fixing", json.load(open(rec))["items"][0]["state"] == "fixing")
+        check("the record has D-1 fixing, in the worktree", json.load(open(wrec))["items"][0]["state"] == "fixing")
+        check("the main checkout's record is byte-identical to before (runs never edit the main checkout)",
+              open(rec, "rb").read() == rec_before and json.load(open(rec))["items"][0]["state"] != "fixing")
+        check("commit_log picked up the record: it is in the branch's commit, not left dirty",
+              ".discovery/deferred/W-9.yaml" in sh(wt, "log", "--name-only", "--format=", "-3")
+              and "fix.json" not in sh(wt, "log", "--name-only", "--format=", "-3"))
         head = sh(wt, "rev-parse", "HEAD")
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
@@ -810,7 +845,7 @@ def selftest() -> int:
               f"REPORT: {report}" in out2 and "ASK: D-1 — external contract" in out2 and "DIRECT: D-2" in out2
               and "ASK: D-3 — effort L" in out2, out2)
         before = open(report).read()
-        check("the report is read-only", before == open(report).read() and os.path.getmtime(report) <= os.path.getmtime(rec) + 5)
+        check("the report is read-only", before == open(report).read() and os.path.getmtime(report) <= os.path.getmtime(wrec) + 5)
         # a hook that refuses is never bypassed: the log commit reports it and leaves the lines uncommitted
         hook = os.path.join(main, ".git", "hooks", "pre-commit")
         with open(hook, "w") as fh:
@@ -970,7 +1005,10 @@ def selftest() -> int:
         with contextlib.redirect_stdout(buf):
             prepare(ns)
         text = buf.getvalue()
-        state = {i["id"]: (i["state"], i.get("note", "")) for i in json.load(open(rec))["items"]}
+        wrec = build_records.record_path(os.path.join(worktree_path(main, "W-9"), ".discovery"), "deferred", "W-9")
+        state = {i["id"]: (i["state"], i.get("note", "")) for i in json.load(open(wrec))["items"]}
+        check("prep: the main checkout's record is untouched by the wontfix/dossier writes",
+              all(i["state"] == "open" for i in json.load(open(rec))["items"]))
         check("prep: out of scope is DROPPED (wontfix), a cited item COVERED (dossier), never asked",
               "DROPPED: D-1 — out of scope" in text and "COVERED: D-3 — W-20" in text
               and state["D-1"][0] == "wontfix" and state["D-3"] == ("dossier", "covered by W-20 (ready) cites W-9 D-3")
