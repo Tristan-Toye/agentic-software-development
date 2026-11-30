@@ -206,11 +206,17 @@ def run(d: dc.Driver, args) -> int:
         args.test_path = dc.derive_test_paths(wt)
         if args.test_path:
             d.facts["derived_test_paths"] = list(args.test_path)
-    if not args.test_path:
-        raise dc.Surprise("at least one --test-path is required, and none could be derived from the TEST_PATHS of "
-                          f"{os.path.join(wt, '.agent-staging', 'payloads')}")
     if not args.dossier or args.dossier == "none":
         raise dc.Surprise("--dossier is required (none given, and none derivable from the staged payloads or the branch name)")
+    if not args.test_path:
+        # the staged payloads are gone once the waves are over: fall back on the criteria owners the dossier names
+        args.test_path = dc.derive_test_paths_from_dossier(args.root, args.dossier, wt)
+        if args.test_path:
+            d.facts["derived_test_paths"] = list(args.test_path)
+            d.facts["test_paths_from"] = "the dossier's criteria owners (no staged payload)"
+    if not args.test_path:
+        raise dc.Surprise("at least one --test-path is required, and none could be derived from the TEST_PATHS of "
+                          f"{os.path.join(wt, '.agent-staging', 'payloads')} or the owners of the dossier's criteria")
     files = test_files(wt, args.test_path)
     if not files:
         raise dc.Surprise("none of the --test-path entries exists in the worktree")
@@ -289,6 +295,17 @@ def selftest() -> int:
         c("payloads that name two dossiers derive none", dc.derive_dossier(main, wt) is None)
         rc, out = dc.run_self("strength_gate_prep.py", "--root", main, env=env, cwd=wt)
         c("an underivable --dossier stays a clear surprise", rc == 2 and "--dossier is required" in out)
+        # staging removed after the waves: the dossier's criteria owners stand in for the payloads' TEST_PATHS
+        import shutil
+        shutil.rmtree(os.path.join(wt, ".agent-staging"))
+        dc.fixture_write(main, ".discovery/dossiers/W-1-slug.md",
+                         "---\nid: W-1\n---\n1. It works (owner: tests/t.rs; env: local)\n2. Gone (owner: tests/nope.rs; env: local)\n")
+        c("derive_test_paths_from_dossier: existing owners only", dc.derive_test_paths_from_dossier(main, "W-1", wt) == ["tests/t.rs"])
+        rc, out = dc.run_self("strength_gate_prep.py", "--root", main, "--dossier", "W-1", "--report", rep, "--test-cmd", f"sh -c \"{log_cmd}\"", env=env, cwd=wt)
+        c("no payload and no --test-path: the criteria owners are the test paths, the run proceeds", rc == 1 and "vacuous_one" in out)
+        dc.fixture_write(main, ".discovery/dossiers/W-1-slug.md", "---\nid: W-1\n---\nno owners here\n")
+        rc, out = dc.run_self("strength_gate_prep.py", "--root", main, "--dossier", "W-1", env=env, cwd=wt)
+        c("no payload and no owner stays a clear surprise", rc == 2 and "at least one --test-path is required" in out)
     return c.report()
 
 
