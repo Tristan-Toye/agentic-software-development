@@ -32,7 +32,12 @@ the dossier's `## Decisions` register: seven mandatory rows (R-PINS R-BOUNDS
 R-STAGES R-NAMES R-WRITERS R-TRUST R-FAILS), subsections for R-STAGES,
 R-WRITERS and R-TRUST unless n/a, at most 6 CONFIRM rows, a trigger on every
 CONFIRM, who/when on a DECIDE that defers, a FIX token that landed in
-`## Contract` or `## Work packages`, row-ID shape and uniqueness; with
+`## Contract` or `## Work packages`, row-ID shape and uniqueness; every
+CONFIRM has a line in `### Premises` (a `path:line` anchor and `live` or
+`latent`, or `new` when nothing exists yet); when docs/product/model.md says
+`launch: pre-launch`, no CONFIRM rests on a compatibility or migration
+trigger. With --card it lints the staged register.md before the CONFIRM card
+(no contract yet, so the FIX-token check is skipped); with
 --ready every CONFIRM needs a Ruling. Prints `DEFECT <id>: <why>` lines and
 exits 1, or `register: ok (<n> rows, <c> CONFIRM)`.
 
@@ -77,6 +82,13 @@ NEEDS_SUB = ["R-STAGES", "R-WRITERS", "R-TRUST"]
 KINDS = ["CONFIRM", "DECIDE", "FIX", "FYI"]
 EMPTY = {"", "-", "\u2014", "\u2013", "n/a"}
 DEFER_RE = re.compile(r"\b(defer|deferred|later|for now|tbd|follow-up)\b", re.I)
+# A one-way trigger that only holds once the product is live: stored data or callers that a change would break.
+COMPAT_RE = re.compile(r"\b(migrat\w*|backwards?[- ]compat\w*|compatib\w*|breaking change|"
+                       r"(existing|stored|saved|old) (rows?|data|records?|keys?|ids?|templates?|configs?|resources?|readers?|clients?|history))\b", re.I)
+ANCHOR_RE = re.compile(r"[\w./\-]+\.\w+:\d+")
+PREMISE_STATE_RE = re.compile(r"\b(live|latent|new)\b", re.I)
+PREMISE_SHAPE = "`- <ID>: FACT path:line \u2014 <what the code does today>; live|latent|new`"
+LAUNCH_STAGES = ("pre-launch", "live")
 
 
 class Fail(Exception):
@@ -253,8 +265,40 @@ def is_kanban(text):
     return re.search(r"^delivery:\s*kanban\b", head, re.M) is not None
 
 
-def lint_register(text, ready):
+def launch_stage(root):
+    """The `launch:` header line of docs/product/model.md (`pre-launch` or `live`); '' when the file or the line is absent.
+
+    The header is every line before the first `#` heading. One line, so the day the product launches is a one-line change."""
+    try:
+        text = read(os.path.join(root, "docs", "product", "model.md"))
+    except OSError:
+        return ""
+    for ln in text.split("\n"):
+        if ln.startswith("#"):
+            break
+        m = re.match(r"^launch:\s*(\S+)", ln.strip())
+        if m:
+            return m.group(1).lower()
+    return ""
+
+
+def premises(subs):
+    """`### Premises` -> {row ID: the text after `- <ID>:`}."""
+    out = {}
+    for ln in subs.get("Premises", []):
+        m = re.match(r"^\s*[-*]\s*`?((?:R-[A-Z]+|DR-\d+))`?\s*:\s*(.*)$", ln)
+        if m:
+            out.setdefault(m.group(1), m.group(2).strip())
+    return out
+
+
+def lint_register(text, ready, launch="", card=False):
+    """`launch` is launch_stage() of the repository; `card` lints a register that has no contract yet (before the CONFIRM card)."""
     defects = []
+    if card and section(text, "Decisions") is None:
+        text = "## Decisions\n\n" + text
+    if launch and launch not in LAUNCH_STAGES:
+        defects.append(("register", f"docs/product/model.md says `launch: {launch}`; it must be one of {', '.join(LAUNCH_STAGES)}"))
     if is_kanban(text) and section(text, "Decisions") is None:
         return [], 0, 0
     try:
@@ -286,13 +330,28 @@ def lint_register(text, ready):
     if len(confirms) > 6:
         defects.append(("register", f"{len(confirms)} CONFIRM rows, at most 6 allowed"))
     contract = "\n".join((section(text, "Contract") or []) + (section(text, "Work packages") or []))
+    prem = premises(subs)
     for r in rows:
         rid = r["id"].strip("` ")
         if r["kind"] == "CONFIRM" and empty(r["trigger"]):
             defects.append((rid, "CONFIRM row has no `Trigger or where`"))
+        if r["kind"] == "CONFIRM" and launch == "pre-launch" and COMPAT_RE.search(r["trigger"]):
+            defects.append((rid, "pre-launch (docs/product/model.md `launch: pre-launch`): a compatibility or migration trigger is not one-way. "
+                                 "Make the row DECIDE with the simpler shape, or name a trigger that holds before launch "
+                                 "(owner-visible behaviour, cost, security, another dossier)"))
+        if r["kind"] == "CONFIRM":
+            line = prem.get(rid)
+            if line is None:
+                defects.append((rid, f"CONFIRM row has no premise line in `### Premises` ({PREMISE_SHAPE})"))
+            else:
+                st = PREMISE_STATE_RE.search(line)
+                if not st:
+                    defects.append((rid, "premise does not say `live`, `latent` or `new`"))
+                elif st.group(1).lower() != "new" and not ANCHOR_RE.search(line):
+                    defects.append((rid, "premise is `live` or `latent` but names no `path:line` anchor you opened"))
         if r["kind"] == "DECIDE" and DEFER_RE.search(r["choice"] + " " + r["why"]) and empty(r["trigger"]):
             defects.append((rid, "DECIDE row defers but `Trigger or where` names no who and when"))
-        if r["kind"] == "FIX":
+        if r["kind"] == "FIX" and not card:
             toks = ticks(r["trigger"])
             if not toks:
                 defects.append((rid, "FIX row names no backticked token in `Trigger or where`"))
@@ -305,7 +364,7 @@ def lint_register(text, ready):
 
 def cmd_register(a):
     text = read(resolve(a.root, a.dossier))
-    defects, n, c = lint_register(text, a.ready)
+    defects, n, c = lint_register(text, a.ready, launch_stage(a.root), a.card)
     if defects:
         for d, why in defects:
             print(f"DEFECT {d}: {why}")
@@ -1084,14 +1143,51 @@ def selftest():
         mk(root, "W-016", slug="a", extra=["| DR-1 | FIX | fixed | w | `flush` in the contract | |"])
         rc, out = run(root, "register", "--dossier", "W-016")
         check("register: FIX token found in contract", rc == 0)
-        mk(root, "W-017", slug="a", extra=["| DR-1 | CONFIRM | c | w | `t` | |"])
+        PREM = "\n### Premises\n\n- DR-1: FACT src/flush.rs:2 \u2014 flush is a no-op today; live\n"
+        mk(root, "W-017", slug="a", extra=["| DR-1 | CONFIRM | c | w | `t` | |"], subs=PREM)
         rc, out = run(root, "register", "--dossier", "W-017")
         check("register: CONFIRM counted without --ready", rc == 0 and "1 CONFIRM" in out)
         rc, out = run(root, "register", "--dossier", "W-017", "--ready")
         check("register: --ready without ruling", rc == 1 and "DEFECT DR-1: CONFIRM row has no Ruling" in out)
-        mk(root, "W-018", slug="a", extra=["| DR-1 | CONFIRM | c | w | `t` | yes |"])
+        mk(root, "W-018", slug="a", extra=["| DR-1 | CONFIRM | c | w | `t` | yes |"], subs=PREM)
         rc, out = run(root, "register", "--dossier", "W-018", "--ready")
         check("register: --ready with ruling", rc == 0)
+        # premises and the launch stage
+        mk(root, "W-030", slug="a", extra=["| DR-1 | CONFIRM | c | w | `t` | |"])
+        rc, out = run(root, "register", "--dossier", "W-030")
+        check("register: CONFIRM without a premise line", rc == 1 and "DEFECT DR-1: CONFIRM row has no premise line" in out)
+        mk(root, "W-031", slug="a", extra=["| DR-1 | CONFIRM | c | w | `t` | |"], subs="\n### Premises\n\n- DR-1: the code keys on the id; live\n")
+        rc, out = run(root, "register", "--dossier", "W-031")
+        check("register: live premise without an anchor", rc == 1 and "names no `path:line` anchor" in out)
+        mk(root, "W-032", slug="a", extra=["| DR-1 | CONFIRM | c | w | `t` | |"], subs="\n### Premises\n\n- DR-1: FACT src/flush.rs:2 \u2014 flush is a no-op\n")
+        rc, out = run(root, "register", "--dossier", "W-032")
+        check("register: premise without live/latent/new", rc == 1 and "does not say `live`, `latent` or `new`" in out)
+        mk(root, "W-033", slug="a", extra=["| DR-1 | CONFIRM | c | w | `t` | |"], subs="\n### Premises\n\n- `DR-1`: nothing stores this yet; new\n")
+        rc, out = run(root, "register", "--dossier", "W-033")
+        check("register: a `new` premise needs no anchor", rc == 0)
+        mk(root, "W-034", slug="a", extra=["| DR-1 | CONFIRM | c | w | once rows are stored, a change is a migration | |"], subs=PREM)
+        rc, out = run(root, "register", "--dossier", "W-034")
+        check("register: no launch line, a migration trigger stands", rc == 0)
+        os.makedirs(os.path.join(root, "docs", "product"), exist_ok=True)
+        model = os.path.join(root, "docs", "product", "model.md")
+        open(model, "w").write("status: confirmed\nlaunch: pre-launch\n\n# Product model\n\nlaunch: live\n")
+        rc, out = run(root, "register", "--dossier", "W-034")
+        check("register: pre-launch refuses a migration trigger", rc == 1 and "DEFECT DR-1: pre-launch" in out)
+        rc, out = run(root, "register", "--dossier", "W-017")
+        check("register: pre-launch keeps a CONFIRM with another trigger", rc == 0)
+        open(model, "w").write("status: confirmed\nlaunch: live\n\n# Product model\n")
+        rc, out = run(root, "register", "--dossier", "W-034")
+        check("register: live, the migration trigger stands again", rc == 0)
+        open(model, "w").write("status: confirmed\nlaunch: soon\n")
+        rc, out = run(root, "register", "--dossier", "W-034")
+        check("register: an unknown launch stage is a defect", rc == 1 and "`launch: soon`" in out)
+        os.remove(model)
+        staged = os.path.join(root, "register.md")
+        open(staged, "w").write("| ID | Kind | Choice | Why | Trigger or where | Ruling |\n|---|---|---|---|---|---|\n" + "\n".join(default_rows().values())
+                                + "\n| DR-1 | FIX | fixed | w | `NotInAnyContractYet` | |\n| DR-2 | CONFIRM | c | w | `t` | |\n")
+        rc, out = run(root, "register", "--dossier", staged, "--card")
+        check("register --card: a staged register with no heading; FIX token not checked, premise still is",
+              rc == 1 and "NotInAnyContractYet" not in out and "DEFECT DR-2: CONFIRM row has no premise line" in out)
         mk(root, "W-019", slug="a", extra=["| DR-1 | FYI | c | w | - | |", "| DR-1 | FYI | c | w | - | |", "| X-9 | FYI | c | w | - | |"])
         rc, out = run(root, "register", "--dossier", "W-019")
         check("register: duplicate and malformed IDs", rc == 1 and "DEFECT DR-1: duplicate" in out and "DEFECT X-9" in out)
@@ -1201,6 +1297,8 @@ def main(argv=None):
     s = add("register")
     s.add_argument("--dossier", required=True)
     s.add_argument("--ready", action="store_true")
+    s.add_argument("--card", action="store_true",
+                   help="before the CONFIRM card: --dossier is the staged register.md, which has no contract yet (the FIX-token check is skipped)")
     s = add("second-reader")
     s.add_argument("--dossier", required=True)
     s = add("overlap")
