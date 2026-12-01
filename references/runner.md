@@ -45,6 +45,14 @@ the recorded checkpoints.
       message: `OWNER ANSWER <id>: …` or `OWNER FOLLOWUP <id>: …`. On a
       follow-up the agent answers with `ask_owner.py reply` and ends the turn
       with `RUNNER: WAITING <id>` again.
+      **A follow-up is delivered at once and takes no run slot**: the owner is
+      reading the card, and a reply that waits behind the queue arrives after
+      they have left it. The run stays `waiting` (`replying: <id>` in
+      `runner.json` while the turn runs) and the message says the turn is for
+      the reply only. An **answer** goes through the slot queue as before,
+      ahead of the runs that were not answered. A reply-only turn that ends
+      with another `RUNNER:` line than `WAITING` went on working: the runner
+      takes a slot for it then, and logs it.
     - `RUNNER: WAITING ci:<pr>[,ci:<pr>...]` — the CI breakpoint: the runner
       runs `wait_ci.py --pr <pr> --timeout <ASD_CI_TIMEOUT, 5400>` itself
       (with `--log <dossier>` when the run has a dossier file), so no tokens are

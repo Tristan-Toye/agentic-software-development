@@ -236,7 +236,26 @@ first two lines on a phone and can answer from them.
 - A one-line question is already the layout when the question comes first
   (within 240 characters) and the line stays under 700.
 
-`ask_owner.py ask` checks this in a run the runner started and refuses a
+### Product context: in the pop-up, not in the question
+
+The owner has not read the code and does not remember every feature by its
+name. What a thing in the question **is** (the feature, the resource, the user
+it serves) does not go into the question text: give it as
+`--context "TERM|what it is and what it does for the user"`, one per product
+thing the card names, at most 12, one or two sentences each. The dashboard
+shows a **Context** button on the card that opens them in a box; the question
+stays the decision. Use the product model's term and meaning when it has one.
+A `plan-confirm` card from a run is refused without at least one `--context`:
+give one for every product thing its parts name.
+
+On the dashboard the first message is laid out for reading: the decision as
+the heading, the recommendation set apart under it, and on a batched card each
+part (`Q1 (DR-1): …` and the lines under it, up to the next part) as a block of
+its own with its number and register row. So start each part on its own line
+with `Qn (<row>):`, and put its choices on that line or under it as
+`a) … b) …`.
+
+`ask_owner.py ask` checks the layout in a run the runner started and refuses a
 card that does not follow it (exit 2, `REFUSED:` with what is wrong and the
 layout); reword it and ask again. A `run-failure` card is a report the
 runner writes and is exempt; `ASD_ASK_LINT=0` turns the check off together
@@ -253,7 +272,11 @@ with the approval lint.
    Under opencode run it in the foreground with `--timeout 3000` and repeat
    on `TIMEOUT`.
 4. On `FOLLOWUP`, answer with `reply` (facts, not a new recommendation unless
-   asked), then wait again.
+   asked), then wait again. Under the runner a follow-up wakes the run **at
+   once, without a run slot**: the owner is reading the card and waits for the
+   reply. That turn is for the reply only (no other work, no sub-agent, no
+   background command) and ends with `RUNNER: WAITING` on the same ids. The
+   run takes a slot again, through the queue, when the owner picks an option.
 5. On `ANSWER`, record `OWNER-RULING (<date>): <id> — <ruling>` in the build
    log, then continue. When the ruling is "its own dossier" (a follow-up),
    also log `FOLLOW-UP-DOSSIER: <key> — <one-line summary>; seed: <the description>`

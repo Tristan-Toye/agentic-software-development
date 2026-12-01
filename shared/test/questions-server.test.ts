@@ -925,7 +925,18 @@ try {
   const body = (t: string) => new Function("h", "document", mdSrc + "; return qBody")(fakeH, { createTextNode: (x: string) => x })(t)
   const qb = body("Plan it as framed?\n**Recommendation:** A — in scope.\n- one\n**Details**\n- scope\n- unknowns").map(flat).join("")
   check("question card: the first line is the heading and everything after a Details line is folded",
-    qb === "<div>Plan it as framed?</div><p><strong>Recommendation:</strong> A — in scope.</p><ul><li>one</li></ul><details><summary>Details</summary><div><ul><li>scope</li><li>unknowns</li></ul></div></details>", qb)
+    qb === "<div>Plan it as framed?</div><div><span>Recommendation</span>A — in scope.</div><ul><li>one</li></ul><details><summary>Details</summary><div><ul><li>scope</li><li>unknowns</li></ul></div></details>", qb)
+  const qp = body("Confirm these 2 one-way choices as recommended?\n**Recommendation:** A — both follow the model.\nQ0 (FRAME): Plan it as framed? a) go (recommended) b) change\n- **Scope:** in x\nQ1 (DR-1): the key is the issue id. a) keep (recommended) b) a uuid\n**Details**\nmore").map(flat).join("")
+  check("question card: each part of a batched card is a block with its number and row, its lines and choices inside",
+    qp === "<div>Confirm these 2 one-way choices as recommended?</div><div><span>Recommendation</span>A — both follow the model.</div>"
+      + "<div><div><span>Q0</span><span>FRAME</span></div><div><p>Plan it as framed?</p><ul><li>a) go (recommended)</li><li>b) change</li></ul><ul><li><strong>Scope:</strong> in x</li></ul></div></div>"
+      + "<div><div><span>Q1</span><span>DR-1</span></div><div><p>the key is the issue id.</p><ul><li>a) keep (recommended)</li><li>b) a uuid</li></ul></div></div>"
+      + "<details><summary>Details</summary><div><p>more</p></div></details>", qp)
+  const ctx = (q: any) => new Function("h", "document", mdSrc + "; return qContext")(fakeH, { createTextNode: (x: string) => x })(q)
+  const cx = ctx({ id: "r.W-1.Q3", context: [{ term: "Export stream", text: "The feed a publisher reads." }, { term: "Edition", text: "One day's issue." }] })
+  check("question card: the product context is a box opened from the card, one entry per term; none without context",
+    flat(cx) === "<details><summary>Context · 2</summary><div><div>Product context</div><div><div>Export stream</div><div><p>The feed a publisher reads.</p></div></div><div><div>Edition</div><div><p>One day's issue.</p></div></div></div></details>"
+      && ctx({ id: "x", context: [] }) === null && ctx({ id: "x" }) === null && html.includes("qContext(q), q.qkind"), flat(cx))
   const sd = questionBlocks({ id: "r.W-1.Q2", repo: "r", dossier: "W-1", text: "Go?\n**Recommendation:** A — x y z\n**Details**\nsecret-length evidence", options: [], lines: [] } as any, 7317)[0].text.text
   check("slack: the folded Details stay on the dashboard", sd.includes("_Details: on the dashboard._") && !sd.includes("secret-length evidence"), sd)
   const sq = questionBlocks({ id: "r.W-1.Q1", repo: "r", dossier: "W-1", text: "**Frame.** a <b>\n# Q2\n---\nz", options: [], lines: [] } as any, 7317)[0].text.text
