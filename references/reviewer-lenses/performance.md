@@ -32,3 +32,5 @@ A CR that reads `this could be optimised` with no scale and no measurement is
 not material. A micro-optimisation on a path that runs one time per request is
 not material. Readability lost for an unmeasured gain is a regression, and the
 `style` lens will file against you next round.
+
+**Measured facts.** `CONTEXT_MAP`'s Facts lines tagged `performance` list the linter's perf and complexity findings on the changed lines. Each still needs the input scale that makes it matter.

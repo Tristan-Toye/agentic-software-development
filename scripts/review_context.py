@@ -21,7 +21,8 @@ them is, each entry small enough to scan and precise enough to open with one too
     mutants           the build log's mutation lines: a surviving or skipped mutant is a line
                       whose behaviour no test pins
     review packet     contract-diff and coupling-delta, when the visual-review graph exists
-    facts             the summary line of every `rf_*.py` producer present beside this script
+    facts             per `rf_*.py` producer present beside this script: its summary line, the lens
+                      it is for, and its first locations
 
 It is written once, under `<root>/.agent-staging/review-context/<ID>.md`, and every lens of
 every round gets the same path (`CONTEXT_MAP`). A second call with the same scope reuses
@@ -254,24 +255,49 @@ def packet(root: str, ident: str, base: str, head: str, out_dir: str) -> tuple[l
     return rows, written
 
 
-def facts(root: str, base: str, head: str) -> tuple[list[str], int]:
-    """The summary line (the last line of stdout) of every rf_*.py producer installed."""
-    scripts = sorted(glob.glob(os.path.join(SCRIPTS_DIR, "rf_*.py")))
-    if not scripts:
+# (script, extra arguments, the lens the fact is for, takes a range)
+PRODUCERS = (
+    ("rf_contract_drift.py", [], "correctness, architecture", False),
+    ("rf_coverage.py", [], "correctness", True),
+    ("rf_lint.py", ["--group", "correctness"], "correctness", True),
+    ("rf_lint.py", ["--group", "perf"], "performance", True),
+    ("rf_lint.py", ["--group", "complexity"], "performance, style", True),
+    ("rf_lint.py", ["--group", "style"], "style", True),
+    ("rf_observables.py", [], "style", True),
+    ("rf_duplicates.py", [], "architecture", True),
+)
+FACT_ROWS = 12
+
+
+def facts(root: str, base: str, head: str, dossier: str | None = None) -> tuple[list[str], int]:
+    """Per rf_*.py producer installed: its summary line, tagged with the lens it is for,
+    then its first FACT_ROWS locations. A producer that cannot run says so; none blocks."""
+    if not glob.glob(os.path.join(SCRIPTS_DIR, "rf_*.py")):
         return ["none: no rf_*.py producer is installed"], 0
-    rows = []
-    for script in scripts:
-        name = os.path.basename(script)
-        if name == "rf_contract_drift.py":
-            continue  # needs the dossier, not a range: compose_payloads.py runs it for its lens
+    rows: list[str] = []
+    count = 0
+    for name, extra, lens, ranged in PRODUCERS:
+        script = os.path.join(SCRIPTS_DIR, name)
+        if not os.path.isfile(script):
+            continue
+        if not ranged and not dossier:
+            continue
+        where = ["--base", base, "--head", head] if ranged else ["--dossier", dossier or ""]
+        label = name[3:-3] + ("".join(" " + e for e in extra[1:]) if extra else "")
         try:
-            done = subprocess.run([sys.executable, script, "--root", root, "--base", base, "--head", head, "--max", "0"],
+            done = subprocess.run([sys.executable, script, "--root", root, *where, "--max", str(FACT_ROWS), *extra],
                                   capture_output=True, text=True, timeout=300)
-            tail = [l for l in done.stdout.splitlines() if l.strip()]
-            rows.append(tail[-1][:300] if tail else "%s: no output (exit %d)" % (name, done.returncode))
         except subprocess.TimeoutExpired:
-            rows.append("%s: timed out after 300 s" % name)
-    return rows, len(rows)
+            rows.append("[%s] %s: timed out after 300 s" % (lens, label))
+            continue
+        lines = [l for l in done.stdout.splitlines() if l.strip()]
+        if not lines:
+            rows.append("[%s] %s: no output (exit %d) %s" % (lens, label, done.returncode, done.stderr.strip()[:160]))
+            continue
+        count += 1
+        rows.append("[%s] %s%s" % (lens, "(group %s) " % extra[1] if extra else "", lines[-1][:400]))
+        rows.extend("  " + l[:300] for l in lines[:-1])
+    return rows, count
 
 
 # ------------------------------------------------------------------------------------ assembly
@@ -296,7 +322,7 @@ def build(root: str, dossier: str, base: str, head: str, scope_file: str | None,
     l_rows, l_n = ledger(root, paths)
     u_rows, u_n = mutants(read(dossier))
     p_rows, p_n = packet(root, ident, base, head, out_dir)
-    f_rows, f_n = facts(root, base, head)
+    f_rows, f_n = facts(root, base, head, dossier)
 
     def block(title: str, how: str, rows: list[str]) -> str:
         return "## %s\n\n%s\n\n%s\n" % (title, how, "\n".join("- " + r if not r.startswith(("* ", "  ")) else r for r in rows))
@@ -322,12 +348,13 @@ def build(root: str, dossier: str, base: str, head: str, scope_file: str | None,
         block("Mutants", "From the Phase 6 mutation check. A surviving or skipped mutant is behaviour no test pins.", u_rows),
         block("Review packet", "Mechanical facts from the change's graph: public signature changes and new dependencies. "
               "Read the JSON file with a line limit.", p_rows),
-        block("Facts", "One summary line per mechanical check; the detail is in your payload's `SIGNALS` when it concerns your lens.", f_rows),
+        block("Facts", "What the build measured on this change, tagged with the lens each is for: read the ones tagged with your lens. Each is a place to look, never a finding. A line that says no data or skipped means that check did not run, not that the code is clean.", f_rows),
     ])
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(text)
     summary = ("CONTEXT-MAP: %s — %d scope files; diagrams %d, product-model %d, rules %d (%d starred), ledger %d, "
-               "mutants %d, packet %d, facts %d" % (os.path.relpath(path, root), len(paths), d_n, m_n, r_n, r_star, l_n, u_n, p_n, f_n))
+               "mutants %d, packet %d, facts %d%s" % (os.path.relpath(path, root), len(paths), d_n, m_n, r_n, r_star, l_n, u_n, p_n, f_n,
+                                                      "; coverage: no data found" if any("no coverage data" in r for r in f_rows) else ""))
     return path, summary
 
 
