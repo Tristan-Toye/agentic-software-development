@@ -84,7 +84,8 @@ def read(path: str) -> str:
 
 
 def git(root: str, *args: str) -> str:
-    done = subprocess.run(["git", "-C", root, *args], capture_output=True, text=True)
+    done = subprocess.run(["git", "-C", root, *args], capture_output=True, text=True,
+                          encoding="utf-8", errors="replace")
     if done.returncode != 0:
         raise ValueError("git %s: %s" % (" ".join(args), done.stderr.strip()[:200]))
     return done.stdout

@@ -278,7 +278,8 @@ def categorise(paths: list[str], globs: dict[str, list[str]], exempt: list[str])
 
 
 def git(root: str, *args: str) -> str:
-    proc = subprocess.run(["git", "-C", root, *args], capture_output=True, text=True)
+    proc = subprocess.run(["git", "-C", root, *args], capture_output=True, text=True,
+                          encoding="utf-8", errors="replace")
     if proc.returncode != 0:
         raise ValueError(proc.stderr.strip() or f"git {' '.join(args)} failed")
     return proc.stdout
