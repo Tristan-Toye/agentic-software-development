@@ -1203,6 +1203,42 @@ def check_contract_fix_lessons(where: str, fm: dict, contract: str, repo_root: P
         )
 
 
+SYNC_LOG_RE = re.compile(r"^\W*(SYNC|CENSUS-SYNC|SUITE):(?P<rest>.*)$", re.M)
+LIB_EVIDENCE_RE = re.compile(r"\blib=(\S+)")
+LIB_EVIDENCE_OK_RE = re.compile(r"^[^\s:@]+:\d+(?:-\d+)?@[^\s,;)]+$")
+
+
+def check_census_after_sync(where: str, rep: Report, log: str = "") -> None:
+    """A `SYNC: merged ...` line (a mid-build base sync that brought files in) followed by a `SUITE:` line
+    with no `CENSUS-SYNC:` between them is a WARNING (#647): the merged-in files were never searched for
+    the Phase 3 census pins. `SYNC: target unmoved` brought nothing in and needs none."""
+    pending = False
+    for m in SYNC_LOG_RE.finditer(log):
+        kind, rest = m.group(1), m.group("rest")
+        if kind == "SYNC":
+            pending = "unmoved" not in rest.lower()
+        elif kind == "CENSUS-SYNC":
+            pending = False
+        elif pending:
+            rep.warn(
+                where,
+                "a `SYNC: merged` line is followed by a `SUITE:` line with no `CENSUS-SYNC:` between them; "
+                "re-run the Phase 3 census over the merged-in files and log "
+                "`CENSUS-SYNC: <files> — <literal searched> — <hits and owner | none>`",
+            )
+            pending = False
+
+
+def check_arbitration_lib(where: str, rep: Report, log: str = "") -> None:
+    """A row-3 `ARBITRATION:` line that carries `lib=` carries it as `<path>:<line>@<version>` (#643):
+    the library's source at the pinned version, read before the contract sentence was rewritten."""
+    for m in ROW3_RE.finditer(log):
+        line = log[m.start():].split("\n", 1)[0]
+        for lib in LIB_EVIDENCE_RE.findall(line):
+            if not LIB_EVIDENCE_OK_RE.match(lib):
+                rep.warn(where, f"row-3 ARBITRATION `lib={lib}` is not `<path>:<line>@<version>` (the library at the pinned version)")
+
+
 SETTLED_SITE_RE = re.compile(
     r"^\W*(?:AMBIGUITY-SETTLED|PROVISIONAL-RULING)\b[^\n]*?\bsite=([^\s:]+)::(\S+?)(?=[\s,;)]|$)", re.M)
 
@@ -1637,6 +1673,8 @@ def validate_dossier(path: Path, repo_root: Path, anchor_root: Path | None = Non
     check_contract_fix_lessons(where, fm, sec.get("## Contract", ""), repo_root, str(status), rep,
                                sec.get("## Build log", ""))
     check_settled_sites(where, fm, repo_root, str(status), rep, sec.get("## Build log", ""))
+    check_census_after_sync(where, rep, sec.get("## Build log", ""))
+    check_arbitration_lib(where, rep, sec.get("## Build log", ""))
 
     if status == "ready" and not fm.get("baseline_commit"):
         rep.defect(
@@ -3138,7 +3176,7 @@ def selftest() -> int:
 
         finalize_ok = selftest_finalize()
         flow2_ok = selftest_flow2()
-        pre_fanout_ok = selftest_pre_fanout()
+        pre_fanout_ok = selftest_pre_fanout() and selftest_census_gates()
         pre_fanout_local_ok = selftest_pre_fanout_local()
         visual_ok = selftest_visual_review()
         c3_ok = selftest_c3_gate()
@@ -3541,6 +3579,11 @@ CENSUS_RE = re.compile(r"^\s*[-*]?\s*CENSUS:\s*(none|\S.*)$", re.MULTILINE)
 SHAPE_CHANGE_RE = re.compile(r"^\s*[-*]?\s*SHAPE-CHANGE:\s*(\S.*)$", re.MULTILINE)
 CENSUS_LITERAL_RE = re.compile(r"^\s*[-*]?\s*CENSUS-LITERAL:\s*(none\s+[—–-]+\s*\S.*|\S.*\b\d+\s+hits?\b.*)$",
                                re.MULTILINE | re.IGNORECASE)
+# `DEFAULT-FLIP: <behaviour>` at the start of a `## Decisions` row's Choice marks a contract that turns an
+# always-on behaviour into one a config must turn on (absent = off). Its census searches the outputs the
+# behaviour emits, not only the config constructors: `CENSUS-EMITTED: <searched> — <hits and owner | none — ...>` (#676).
+DEFAULT_FLIP_RE = re.compile(r"\bDEFAULT-FLIP:\s*(\S[^|\n]*)")
+CENSUS_EMITTED_RE = re.compile(r"^\s*[-*]?\s*CENSUS-EMITTED:\s*(none\s+[—–-]+\s*\S.*|\S.*)$", re.MULTILINE)
 # `CHECKLIST-IDS: <script> parsed <N>/<N> lines` or `CHECKLIST-IDS: none — no
 # coverage script`: the draft PROMISE_CHECKLIST ran through the repo's own
 # promise-coverage script, in its own id grammar, before the fan-out.
@@ -3979,6 +4022,19 @@ def check_pre_fanout(
     elif shape:
         print(f"ok      {path.name}: CENSUS-LITERAL recorded for the by-rule shape change")
 
+    flip = DEFAULT_FLIP_RE.search(sections(text).get("## Decisions", ""))
+    if flip and not CENSUS_EMITTED_RE.search(body[1]):
+        print(
+            f"DEFECT  {path.name}: ## Decisions holds a default flip (DEFAULT-FLIP: {flip.group(1)[:80]}) but the "
+            "build log has no CENSUS-EMITTED: line. Search the tree for the codes or messages the behaviour "
+            "emits and for every expected-defaults dump, then record one of:\n"
+            "          CENSUS-EMITTED: <codes, messages, defaults dumps searched> — <hits and owner>\n"
+            "          CENSUS-EMITTED: none — <what was searched, zero hits>"
+        )
+        rc = 1
+    elif flip:
+        print(f"ok      {path.name}: CENSUS-EMITTED recorded for the default flip")
+
     rc |= check_receipts(path, text, root, worktree)
     rc |= check_definitions(path, text, body[1], root, worktree)
     rc |= check_prose_promises(path, text)
@@ -4345,6 +4401,33 @@ def selftest_visual_review() -> bool:
     return ok
 
 
+def selftest_census_gates() -> bool:
+    """#647 / #643: the post-sync census warning and the row-3 library evidence shape."""
+    sync = "- SYNC: merged production@abc1234 mid-run, 0 conflicts\n"
+    suite = "- SUITE: ci run https://x/1 on def5678 — 3 failed\n"
+    census = "- CENSUS-SYNC: tests/a.py, scripts/b.sh — TF_VAR_ — none\n"
+    def warns(log: str) -> list[str]:
+        r = Report()
+        check_census_after_sync("w", r, log)
+        return r.warnings
+    def lib(line: str) -> list[str]:
+        r = Report()
+        check_arbitration_lib("w", r, line)
+        return r.warnings
+    cases = [
+        ("SYNC then SUITE with no CENSUS-SYNC warns", len(warns(sync + suite)) == 1),
+        ("SYNC, CENSUS-SYNC, SUITE is silent", not warns(sync + census + suite)),
+        ("an unmoved SYNC needs no census", not warns("- SYNC: target unmoved at abc1234\n" + suite)),
+        ("a SUITE with no SYNC is silent", not warns(suite)),
+        ("a row-3 lib=path:line@version is silent", not lib("- ARBITRATION: lifetime red, row 3 site=a.py::f lib=node_modules/oidc/src/t.js:88@5.1.0\n")),
+        ("a row-3 lib= with no version warns", len(lib("- ARBITRATION: lifetime red, row 3 site=a.py::f lib=README\n")) == 1),
+        ("a row-3 line with no lib= is silent", not lib("- ARBITRATION: flush red, row 3 site=a.py::f\n")),
+    ]
+    for name, passed in cases:
+        print(f"{'PASS' if passed else 'FAIL'}  {name}")
+    return all(p for _, p in cases)
+
+
 def selftest_pre_fanout() -> bool:
     """The pre-fan-out check refuses each missing line and passes a full log."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -4383,6 +4466,20 @@ def selftest_pre_fanout() -> bool:
             encoding="utf-8",
         )
         ok &= check_pre_fanout(root / "none.md") == 0
+
+        # A `DEFAULT-FLIP:` decision needs a CENSUS-EMITTED line (#676).
+        flip_decisions = (
+            "## Decisions\n\n| ID | Kind | Choice | Why | Trigger or where | Ruling |\n|---|---|---|---|---|---|\n"
+            "| D-01 | CONFIRM | DEFAULT-FLIP: continuity repair is opt-in | absent = off | one-way | — |\n\n"
+        )
+        (root / "flip-no.md").write_text(RECEIPTS_FM + flip_decisions + full, encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()) as fbuf:
+            flip_rc = check_pre_fanout(root / "flip-no.md")
+        ok &= flip_rc == 1 and "no CENSUS-EMITTED: line" in fbuf.getvalue()
+        (root / "flip-yes.md").write_text(
+            RECEIPTS_FM + flip_decisions + full + "- CENSUS-EMITTED: codes CONT-*, compiled-defaults dumps — 4 hits, owners P2\n",
+            encoding="utf-8")
+        ok &= check_pre_fanout(root / "flip-yes.md") == 0
 
         # A CHECKLIST-IDS line that parsed zero promise lines is refused, not
         # recorded — it means the checklist ids do not match the script's

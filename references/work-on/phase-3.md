@@ -114,7 +114,7 @@ before you spawn; `validate_pipeline.py --pre-fanout` requires the line and
 refuses a `parsed 0/` result — that means the ids don't match the grammar,
 so re-derive them in it, never fall back to a Phase 5 manual diff.
 
-Detail: `ref_section` with `phase-3-conditional` and the heading "Grep for census pins the contract shifts, and log CENSUS". (when the contract adds a migration, a table or a counted file, moves code or a file, changes a string identifier's shape, or tightens a value (a validated member, a required constructor parameter, a defaults entry: census its producers); otherwise log `CENSUS: none — <what was grepped>`, which `--pre-fanout` requires every run.)
+Detail: `ref_section` with `phase-3-conditional` and the heading "Grep for census pins the contract shifts, and log CENSUS". (when the contract adds a migration, a table or a counted file, moves code or a file, changes a string identifier's shape, or tightens a value (a validated member, a required constructor parameter, a defaults entry: census its producers), or flips an always-on behaviour to opt-in (census the codes it emits and the expected-defaults dumps, log `CENSUS-EMITTED:`); otherwise log `CENSUS: none — <what was grepped>`, which `--pre-fanout` requires every run.)
 
 **After the contract commit, regenerate what the repository derives from it.**
 `python3 ${PLUGIN_ROOT}/scripts/stub_preflight.py --root <X> --base <baseline_commit> --dossier <dossier> --log <dossier> --skip build --repair`

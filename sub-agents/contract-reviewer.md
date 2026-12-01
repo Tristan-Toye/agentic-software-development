@@ -115,7 +115,8 @@ When your prompt is `PAYLOAD_FILE: <path>` (with `PAYLOAD_SHA256`), read that fi
    A stub that extends a base class not listed in `BASE_TEMPLATES` is itself
    a `DEFECT:` (the edge promises cannot be checked), unless its
    documentation says the base adds no behaviour of its own.
-7. Check the marker. A documentation comment that starts with `(inferred)` is
+7. Check library delegation. For a member that wraps a third-party call, check that its documentation states what the library does with each documented edge value (a numeric string, an empty input, an out-of-range value), with the library's `path:line` at the pinned version. A promise about such an input that names no library behaviour is an `AMBIGUITY:` naming the member and the value; never read the library yourself and settle it.
+8. Check the marker. A documentation comment that starts with `(inferred)` is
    a guess about the code, not a promise. A member whose only documentation
    comment is inferred is a `DEFECT:` naming the member. Do not derive a
    checklist line from that comment.

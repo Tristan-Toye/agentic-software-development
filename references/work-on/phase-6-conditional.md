@@ -212,6 +212,8 @@ Lesson: a method with a return type states what the value MEANS, not just that
 one exists.
 ```
 
+When the site is a member that delegates to a third-party library (an OIDC client, a parser, an SDK), re-read the library at the lockfile's version (its source, not its README) before you rewrite the sentence, and put the evidence on the line as `lib=<path>:<line>@<version>`. A repeat of the same site without it goes to the owner. `validate_pipeline.py` warns on a `lib=` that is not `<path>:<line>@<version>`.
+
 Name the member on the row-3 line as `site=<path>::<member>`, the same key the
 reviewer's `SETTLE-MAP:` and your `AMBIGUITY-SETTLED site=` lines use.
 Match them by hand: a row 3 whose site was settled earlier is "ruled

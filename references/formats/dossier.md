@@ -104,6 +104,7 @@ it:
   `R-BOUNDS`, `R-STAGES`, `R-NAMES`, `R-WRITERS`, `R-TRUST`, `R-FAILS`. At most
   six rows are `CONFIRM`. `plan_flow.py register` checks the shape; with
   `--ready` it also requires a ruling on every `CONFIRM`.
+- A row whose choice turns an always-on behaviour into one a config must turn on (absent = off) carries the marker `DEFAULT-FLIP:` at the start of its `Choice`. `validate_pipeline.py --pre-fanout` then requires a `CENSUS-EMITTED:` line in the build log.
 - Every `CONFIRM` row has one line in a `### Premises` subsection:
   `- <ID>: FACT path:line — <what the code does today>; live|latent|new`
   (`/plan` Phase 3, "Premises: check before you ask"). The anchor was opened
@@ -433,9 +434,11 @@ fields (the contract commit SHA the review read, or `skipped — <reason>`; a SH
 that is no longer the current contract commit is refused as stale), and the
 log lines `PAYLOAD-LINT:`, `SUITE-RUNNER:`, `CENSUS:` (a pin the
 contract shifts, with its owner, or `CENSUS: none — <what was grepped>`), and
-`CHECKLIST-IDS:` (the repo's promise-coverage script's parse count against the
+`CENSUS-EMITTED:` (the emitted-output search a `DEFAULT-FLIP:` decision requires: `CENSUS-EMITTED: <codes, messages, defaults dumps> — <hits and owner | none>`), `CHECKLIST-IDS:` (the repo's promise-coverage script's parse count against the
 draft `PROMISE_CHECKLIST`, or `CHECKLIST-IDS: none — no coverage script`; a
 `parsed 0/` line is refused).
+
+Phase 6 adds `CENSUS-SYNC: <files> — <literal> — <hits and owner | none>` after a mid-build sync that merged a moved base, and a row-3 `ARBITRATION:` line on a member that delegates to a library carries `lib=<path>:<line>@<version>`.
 
 **Structured build records.** Facts a gate or a tool reads live in files next
 to the dossier, written by `scripts/build_records.py` and
