@@ -1,23 +1,11 @@
 ---
-name: stub
 description: >-
   Integrate one weekly release stub into development: open its pull request,
   wait for green CI, run the one full stack suite in the VM and post its
   receipt as the local-stack check, audit every dossier on the stub, attribute
   any failure to its dossier and fix it through the implementer and reviewer
   flow until green. Merging the stub PR is the user's, or land_stub.py's where the user turned that on.
-mode: primary
-color: "#7c3aed"
-permission:
-  "twipe-devkit_twipe_*time_session": allow
-  "twipe-devkit_twipe_query_atlassian": allow
-  # plugins/phase-checkpoint.ts: the stage-boundary context reset.
-  phase_checkpoint: allow
-  skill:
-    time-logging: allow
-    resolving-merge-conflicts: allow
-claude:
-  argument-hint: "[stub branch, e.g. stub/2026-10-29 — or empty for the accepting stub]"
+argument-hint: [stub branch, e.g. stub/2026-10-29 — or empty for the accepting stub]
 ---
 
 # /stub — the weekly integration: stub to development
@@ -542,3 +530,30 @@ report and needs none.
   the session; the record and the pull request do not.
 
 **Follow-ups that need their own dossier.** Log them as one structured line, never free text: `FOLLOW-UP-DOSSIER: <key> — <one-line summary>; seed: <the description>` (key like `W-215 F-2`, `W-213 Q4`). An owner ruling "own dossier" on a question is logged with this line right after the `OWNER-RULING` line (a D-item keeps `DEFERRED-TRIAGE: D-n → dossier`). The runner plans it by itself; the /plan session logs `FOLLOW-UP-PLANNED: <key> → <new ID>` back in the parent (references/runner.md, Follow-up dossiers).
+
+---
+
+**Spawning under Claude Code.** Paste every payload; never spawn by pointing
+at it. In auto mode Claude Code classifies the task a spawn delegates from
+the spawn prompt alone — it cannot see a file the prompt points at — so
+"your payload is the file X; read it whole; every field binds you" reads as
+handing authority to unseen content, and the recorded runs had one such
+spawn in five denied as [Auto-Mode Bypass] or [Data Exfiltration]. So:
+compose and lint the final on disk exactly as the phase says, then Read it
+and spawn with a one-line task statement followed by its fields verbatim,
+one `FIELD: value` per line. Files the payload names (contract, criteria,
+style samples, excerpts) stay paths. Stage every file under
+`<worktree>/.agent-staging/`, never in your scratchpad, and put no secret in
+a prompt: name the script or env file that sets it. The plugin's spawn guard
+refuses a pointer prompt, a scratchpad path or a secret-shaped value with
+the reason; fix the prompt and spawn again. A spawn the classifier still
+denies is never re-worded or re-sent to get past it: stop that spawn, keep
+the rest of the wave, and give the user the agent, the denial reason and the
+payload path — they leave auto mode (shift+tab) for that spawn; a
+/permissions allow does not lift a denial. The one exception is a wave or
+review round sent through the plugin's workflow by name: its `args` name
+each linted final by `payloadPath` and `payloadSha256`, because the launch
+is approved once and a pasted wave is too large to show. Never paste a
+payload into `args`, and never write or copy a workflow script. Never pass
+`model` when spawning one of this plugin's agents: its agent file sets the
+model, and the spawn guard refuses an override.

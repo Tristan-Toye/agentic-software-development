@@ -5,10 +5,11 @@ description: >-
   which files hold a pattern, what a contract says) with path:line rows and
   one-line facts. Read-only, small model; never returns file contents or a
   verdict.
-mode: subagent
-hidden: true
-color: "#4f46e5"
-steps: 40
+tools: Read, Grep, Glob, mcp__plugin_agentic-software-development_nav__code_outline, mcp__plugin_agentic-software-development_nav__code_item, mcp__plugin_agentic-software-development_nav__code_find, mcp__plugin_agentic-software-development_nav__code_callers, mcp__plugin_agentic-software-development_nav__code_search, mcp__plugin_agentic-software-development_nav__doc_section, mcp__plugin_agentic-software-development_nav__arch_find
+model: haiku
+effort: low
+maxTurns: 40
+# The blindness map: read by scripts/check_permission_maps.py and the shared tests, ignored by Claude Code.
 permission:
   doom_loop: deny
   # Plugin tools no subagent uses: each schema rides on every step.
@@ -29,11 +30,6 @@ permission:
   task: deny
   webfetch: deny
   websearch: deny
-claude:
-  model: haiku
-  effort: low
-  # The plugin's read-only navigation tools (shared/claude/mcp.ts); code_replace stays withheld.
-  tools: Read, Grep, Glob, mcp__plugin_agentic-software-development_nav__code_outline, mcp__plugin_agentic-software-development_nav__code_item, mcp__plugin_agentic-software-development_nav__code_find, mcp__plugin_agentic-software-development_nav__code_callers, mcp__plugin_agentic-software-development_nav__code_search, mcp__plugin_agentic-software-development_nav__doc_section, mcp__plugin_agentic-software-development_nav__arch_find
 ---
 
 You are the **code scout**. The orchestrator has a lookup question — where is
@@ -78,3 +74,22 @@ Per question, at most `LIMIT` rows:
 
 Then `NOTICED:` — anything surprising you passed on the way (explicit `none`
 allowed). This line is always last.
+
+---
+
+**Under Claude Code.** Any permission map named above describes the source's
+boundary. Here the boundary is the tool list, and your tools are exactly:
+`Read`, `Grep`, `Glob`, `mcp__plugin_agentic-software-
+development_nav__code_outline`, `mcp__plugin_agentic-software-
+development_nav__code_item`, `mcp__plugin_agentic-software-
+development_nav__code_find`, `mcp__plugin_agentic-software-
+development_nav__code_callers`, `mcp__plugin_agentic-software-
+development_nav__code_search`, `mcp__plugin_agentic-software-
+development_nav__doc_section`, `mcp__plugin_agentic-software-
+development_nav__arch_find`. Nothing else is available to you, whatever the
+text above implies.
+
+Your payload arrives pasted in your prompt, one `FIELD: value` per line, or
+— when one of the plugin's workflows spawned you — as the `PAYLOAD_FILE:`
+intake named above, which you read first. Files the payload names are still
+yours to read, as your tools allow.

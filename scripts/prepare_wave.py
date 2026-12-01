@@ -129,7 +129,7 @@ def lint_row(row: dict[str, str], args: argparse.Namespace) -> tuple[bool, list[
     ok = rc == 0
 
     if row["kind"] in TEST_AUTHORS and (row.get("test-paths") or row.get("read-paths")):
-        agent_dir = "claude/agents"
+        agent_dir = "sub-agents"
         gate = [sys.executable, os.path.join(scripts, "check_permission_maps.py"),
                 "--agent", os.path.join(args.plugin_root, agent_dir, row["kind"] + ".md"),
                 "--host", args.host, "--root", args.root,

@@ -1,13 +1,16 @@
 ---
+# Runs wider than the permission map, on purpose:
+#   Bash — this file's permission map allows only git diff, log, show, status and ocr delegate preview. Claude Code cannot scope Bash, so the scout gets the whole tool; add a project Bash deny rule to compensate.
 name: blast-radius-scout
 description: >-
   Produces the review scope as a location list: the files and functions the
   change touched plus their direct callers (one hop). Names places only; never
   pastes a diff or suggests what to look for.
-mode: subagent
-hidden: true
-color: "#2563eb"
-steps: 40
+tools: Read, Grep, Glob, Bash, mcp__plugin_agentic-software-development_nav__code_outline, mcp__plugin_agentic-software-development_nav__code_find, mcp__plugin_agentic-software-development_nav__code_callers
+model: haiku
+effort: low
+maxTurns: 40
+# The blindness map: read by scripts/check_permission_maps.py and the shared tests, ignored by Claude Code.
 permission:
   doom_loop: deny
   # Plugin tools no subagent uses: each schema rides on every step.
@@ -34,14 +37,6 @@ permission:
   task: deny
   webfetch: deny
   websearch: deny
-claude:
-  model: haiku
-  effort: low
-  # The nav tools it needs: code_outline names the function a changed line sits in, code_find resolves an ambiguous name,
-  # code_callers lists the direct callers (shared/claude/mcp.ts).
-  tools: Read, Grep, Glob, Bash, mcp__plugin_agentic-software-development_nav__code_outline, mcp__plugin_agentic-software-development_nav__code_find, mcp__plugin_agentic-software-development_nav__code_callers
-  widen:
-    bash: this file's permission map allows only git diff, log, show, status and ocr delegate preview. Claude Code cannot scope Bash, so the scout gets the whole tool; add a project Bash deny rule to compensate.
 ---
 
 You are the **blast radius scout**. A change has landed on a branch, and
@@ -136,3 +131,23 @@ The location list, then:
   to tell "nothing was dropped" from "something was dropped silently".
 - `NOTICED:` — anything the payload did not mention (explicit `none`
   allowed). This line is always last.
+
+---
+
+**Under Claude Code.** Any permission map named above describes the source's
+boundary. Here the boundary is the tool list, and your tools are exactly:
+`Read`, `Grep`, `Glob`, `Bash`, `mcp__plugin_agentic-software-
+development_nav__code_outline`, `mcp__plugin_agentic-software-
+development_nav__code_find`, `mcp__plugin_agentic-software-
+development_nav__code_callers`. Nothing else is available to you, whatever
+the text above implies.
+
+Wider than the permission map, on purpose:
+- `bash` — this file's permission map allows only git diff, log, show,
+  status and ocr delegate preview. Claude Code cannot scope Bash, so the
+  scout gets the whole tool; add a project Bash deny rule to compensate.
+
+Your payload arrives pasted in your prompt, one `FIELD: value` per line, or
+— when one of the plugin's workflows spawned you — as the `PAYLOAD_FILE:`
+intake named above, which you read first. Files the payload names are still
+yours to read, as your tools allow.

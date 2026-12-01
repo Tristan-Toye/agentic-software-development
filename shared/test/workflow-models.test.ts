@@ -8,9 +8,8 @@ const root = join(import.meta.dir, "..", "..")
 const want: Record<string, { model: string; effort: string }> = {}
 for (const f of readdirSync(join(root, "sub-agents")).filter((n) => n.endsWith(".md"))) {
   const fm = readFileSync(join(root, "sub-agents", f), "utf8").split("\n---")[0]
-  const block = fm.match(/^claude:\n((?: {2}.*\n?)+)/m)?.[1] ?? ""
-  const model = block.match(/^ {2}model:\s*(\S+)/m)?.[1]
-  const effort = block.match(/^ {2}effort:\s*(\S+)/m)?.[1]
+  const model = fm.match(/^model:\s*(\S+)/m)?.[1]
+  const effort = fm.match(/^effort:\s*(\S+)/m)?.[1]
   if (model) want[`agentic-software-development:${f.slice(0, -3)}`] = { model, effort: effort ?? "" }
 }
 let failed = 0

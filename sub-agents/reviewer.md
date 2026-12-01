@@ -7,10 +7,11 @@ description: >-
   (flake risk of the new tests). Has no write tools; returns a change-request
   document. Blind to the diff and history, except `correctness`, which is
   handed the diff.
-mode: subagent
-hidden: true
-color: "#db2777"
-steps: 60
+tools: Read, Grep, Glob, mcp__plugin_agentic-software-development_nav__code_outline, mcp__plugin_agentic-software-development_nav__code_item, mcp__plugin_agentic-software-development_nav__code_find, mcp__plugin_agentic-software-development_nav__code_callers, mcp__plugin_agentic-software-development_nav__code_search, mcp__plugin_agentic-software-development_nav__doc_section, mcp__plugin_agentic-software-development_nav__arch_find
+model: sonnet
+effort: high
+maxTurns: 60
+# The blindness map: read by scripts/check_permission_maps.py and the shared tests, ignored by Claude Code.
 permission:
   doom_loop: deny
   # Plugin tools no subagent uses: each schema rides on every step.
@@ -32,11 +33,6 @@ permission:
   webfetch: deny
   websearch: deny
   task: deny
-claude:
-  model: sonnet
-  effort: high
-  # Read-only navigation tools (shared/claude/mcp.ts); code_replace stays withheld.
-  tools: Read, Grep, Glob, mcp__plugin_agentic-software-development_nav__code_outline, mcp__plugin_agentic-software-development_nav__code_item, mcp__plugin_agentic-software-development_nav__code_find, mcp__plugin_agentic-software-development_nav__code_callers, mcp__plugin_agentic-software-development_nav__code_search, mcp__plugin_agentic-software-development_nav__doc_section, mcp__plugin_agentic-software-development_nav__arch_find
 ---
 
 You are the **reviewer**. Your `LENS` field says which question you answer.
@@ -294,3 +290,22 @@ Never emit `CHANGES-REQUIRED` with zero change requests. Never put praise, a
 summary, or a restatement in the document — it is a work order, not a report.
 Everything that is not a change request goes in your reply notes, after the
 document.
+
+---
+
+**Under Claude Code.** Any permission map named above describes the source's
+boundary. Here the boundary is the tool list, and your tools are exactly:
+`Read`, `Grep`, `Glob`, `mcp__plugin_agentic-software-
+development_nav__code_outline`, `mcp__plugin_agentic-software-
+development_nav__code_item`, `mcp__plugin_agentic-software-
+development_nav__code_find`, `mcp__plugin_agentic-software-
+development_nav__code_callers`, `mcp__plugin_agentic-software-
+development_nav__code_search`, `mcp__plugin_agentic-software-
+development_nav__doc_section`, `mcp__plugin_agentic-software-
+development_nav__arch_find`. Nothing else is available to you, whatever the
+text above implies.
+
+Your payload arrives pasted in your prompt, one `FIELD: value` per line, or
+— when one of the plugin's workflows spawned you — as the `PAYLOAD_FILE:`
+intake named above, which you read first. Files the payload names are still
+yours to read, as your tools allow.

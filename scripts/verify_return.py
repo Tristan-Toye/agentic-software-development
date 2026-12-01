@@ -115,7 +115,7 @@ It prints `UNVERIFIED: <kind> claims a test run but has no Bash; re-run it
 yourself` when the report claims a shell
 run (`N passed`, `ran pytest` / `cargo test` / `go test` / `npm test`, `exit
 code N`, `git diff shows`) and the kind's tool list has no Bash. The list is the
-`tools:` line of `claude/agents/<kind>.md` (host `claude`, the default). Fenced
+`tools:` line of `sub-agents/<kind>.md` (host `claude`, the default). Fenced
 blocks and `>` quotes are skipped, so quoted output is not a claim. A phantom
 verification is a fabricated verdict, not a wrong one: it flags the return, and
 the orchestrator re-runs that class of check itself and never logs the claim as
@@ -179,7 +179,7 @@ ph = _load("payload_hash")  # the one CONTRACT_HASH recipe, shared with compose_
 MAX_LINES = 20
 STUB_RE = re.compile(r"\b(?:unimplemented|todo)!\s*\(")
 MAX_RS_FILES = 200
-AGENTS_DIR = os.path.join(os.path.dirname(SCRIPTS_DIR), "claude", "agents")
+AGENTS_DIR = os.path.join(os.path.dirname(SCRIPTS_DIR), "sub-agents")
 # Conservative: each pattern is a run's own phrasing, matched outside fences and quotes.
 SHELL_CLAIMS = (
     ("a test run", re.compile(r"\b\d+\s+(?:tests?\s+)?passed\b", re.IGNORECASE)),

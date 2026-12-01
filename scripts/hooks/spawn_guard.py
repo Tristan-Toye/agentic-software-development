@@ -53,7 +53,7 @@ outside the plugin's workflows/ — that spawns this plugin's agents with a
 payload built in: call the plugin's workflow by name instead.
 
 It also denies a spawn of one of this plugin's agents that passes a `model`
-other than the one its agent file names (`claude/agents/<name>.md`): the file
+other than the one its agent file names (`sub-agents/<name>.md`): the file
 sets the model, so a spawn omits `model`. The recorded runs spawned the Haiku
 code-scout and stub-materialiser on Sonnet that way.
 
@@ -230,7 +230,7 @@ def workflow_problems(tool_input: dict) -> list[str]:
     return []
 
 
-AGENTS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "claude", "agents")
+AGENTS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "sub-agents")
 MODEL_LINE = re.compile(r"^model:\s*(\S+)\s*$", re.M)
 
 

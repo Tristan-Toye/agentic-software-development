@@ -1,4 +1,7 @@
 ---
+# Runs wider than the permission map, on purpose:
+#   Bash — this file's permission map allows only vr_graph.py validate and budget and vr_diff.py view. Claude Code cannot scope Bash, so the agent gets the whole tool and the rule below (scripts only) is the boundary; add a project Bash deny rule to compensate.
+#   Write — this file's permission map allows writes only under .discovery/visual-review/. Claude Code cannot scope Write, so OUT_DIR in the payload stays the only boundary, as for scribe.
 name: diagram-author
 description: >-
   Groups one change's facts into review views (L0 features, L1 flow steps, L2
@@ -7,10 +10,11 @@ description: >-
   branches, from the extractor and diff output the orchestrator prepared. Never
   invents an element; what a stub does not prove is marked inferred. Writes only
   under .discovery/visual-review/ and validates its files with vr_graph.py.
-mode: subagent
-hidden: true
-color: "#7c3aed"
-steps: 40
+tools: Read, Grep, Glob, Bash, Write
+model: sonnet
+effort: high
+maxTurns: 40
+# The blindness map: read by scripts/check_permission_maps.py and the shared tests, ignored by Claude Code.
 permission:
   doom_loop: deny
   # Plugin tools no subagent uses: each schema rides on every step.
@@ -39,13 +43,6 @@ permission:
   task: deny
   webfetch: deny
   websearch: deny
-claude:
-  model: sonnet
-  effort: high
-  tools: Read, Grep, Glob, Bash, Write
-  widen:
-    write: this file's permission map allows writes only under .discovery/visual-review/. Claude Code cannot scope Write, so OUT_DIR in the payload stays the only boundary, as for scribe.
-    bash: this file's permission map allows only vr_graph.py validate and budget and vr_diff.py view. Claude Code cannot scope Bash, so the agent gets the whole tool and the rule below (scripts only) is the boundary; add a project Bash deny rule to compensate.
 ---
 
 You are the **diagram author**. A contract is written and its stubs compile.
@@ -336,3 +333,24 @@ At most 12 lines, guidance not verdicts:
 - `VALIDATE:` `pass` or `fail`, with the issue codes and element ids when it failed.
 - `INFERRED:` how many elements and which ids of every element marked `inferred` (explicit `none` allowed).
 - `NOTICED:` anything in `PROBLEM`, `APPROACH` or `CONTRACT` that contradicts the facts (explicit `none` allowed). Always last.
+
+---
+
+**Under Claude Code.** Any permission map named above describes the source's
+boundary. Here the boundary is the tool list, and your tools are exactly:
+`Read`, `Grep`, `Glob`, `Bash`, `Write`. Nothing else is available to you,
+whatever the text above implies.
+
+Wider than the permission map, on purpose:
+- `bash` — this file's permission map allows only vr_graph.py validate and
+  budget and vr_diff.py view. Claude Code cannot scope Bash, so the agent
+  gets the whole tool and the rule below (scripts only) is the boundary; add
+  a project Bash deny rule to compensate.
+- `write` — this file's permission map allows writes only under
+  .discovery/visual-review/. Claude Code cannot scope Write, so OUT_DIR in
+  the payload stays the only boundary, as for scribe.
+
+Your payload arrives pasted in your prompt, one `FIELD: value` per line, or
+— when one of the plugin's workflows spawned you — as the `PAYLOAD_FILE:`
+intake named above, which you read first. Files the payload names are still
+yours to read, as your tools allow.

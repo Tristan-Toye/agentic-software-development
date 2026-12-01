@@ -3643,7 +3643,7 @@ def _command_names() -> set[str]:
     base = Path(__file__).resolve().parent.parent
     return {
         f.stem
-        for d in ("commands", "claude/commands")
+        for d in ("commands", "primary-agents")
         for f in (base / d).glob("*.md")
     }
 

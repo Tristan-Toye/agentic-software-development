@@ -2,7 +2,7 @@
 
 Its world is its tool set. The author has `Write`, `Edit` and a `Read` the plugin's PreToolUse
 hook confines to `.agent-staging/` and the test families (the hook confines its
-`Edit` to the same boundary) — no `Glob`, no `Grep` (`claude/agents/unit-test-author.md`, `shared/blind-read.ts`): a path
+`Edit` to the same boundary) — no `Glob`, no `Grep` (`sub-agents/unit-test-author.md`, `shared/blind-read.ts`): a path
 field outside that boundary is a dead letter, and the skeleton
 pastes `CONTRACT`, `STYLE_SAMPLE` and `SUPPORT`. The recorded wave shipped four payloads
 with all three as paths; two blind authors built from `PROMISE_CHECKLIST`

@@ -73,7 +73,7 @@ FREE: tuple = ()   # script-only drivers, no tokens: exempt from the run quota. 
 GRADUATED = {"flow_coverage_gate": "2026-11-20", "finalize_pr": "2026-11-23",
              "merge_packages": "2026-11-23", "vr_promote_preview": "2026-11-30",
              "test_round": "2026-12-01"}
-GRADUATED_SCAN = ("references", "primary-agents", "sub-agents", "skills", "claude")   # dirs the agents read
+GRADUATED_SCAN = ("references", "primary-agents", "sub-agents", "skills")   # dirs the agents read
 NO_ON: dict = {}   # drivers with no `on` mode yet: name -> why (`set` refuses on, `all on` leaves them at shadow). None now.
 ALL_ON_SKIP: tuple = ()   # `all on` leaves these at shadow: only an explicit `set name=on` (the owner's call) turns them on. None now.
 MODES = ("off", "shadow", "on")

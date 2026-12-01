@@ -58,6 +58,7 @@ No third-party imports: this runs wherever python3 does.
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import sys
 import tempfile
@@ -408,8 +409,53 @@ def check_reads(rel: str, text: str, rep: Report) -> None:
     rep.defect(rel, "no `<!-- Reads: ... -->` line in the first 12 lines (the dossier sections the phase reads, or `none`)")
 
 
+def check_manifest(repo: Path, rep: Report) -> None:
+    """The manifest registers the hand-edited cards, so it must match them.
+
+    Claude Code rejects a directory under `agents` (explicit files only), so the
+    list is maintained by hand: one entry per `sub-agents/*.md`, no entry without
+    a file. No `version` (Claude Code then versions by commit SHA). Every card
+    has the keys Claude Code reads; a command card carries a description.
+    """
+    manifest = repo / ".claude-plugin" / "plugin.json"
+    if not manifest.exists():
+        return
+    where = ".claude-plugin/plugin.json"
+    try:
+        data = json.loads(manifest.read_text())
+    except ValueError as exc:
+        rep.defect(where, f"not valid JSON: {exc}")
+        return
+    if "version" in data:
+        rep.defect(where, "sets `version`: leave it out, Claude Code versions by commit SHA")
+    listed = {a.removeprefix("./") for a in data.get("agents", [])}
+    on_disk = {p.relative_to(repo).as_posix() for p in (repo / "sub-agents").glob("*.md")}
+    for missing in sorted(on_disk - listed):
+        rep.defect(where, f"`agents` does not list {missing}")
+    for stale in sorted(listed - on_disk):
+        rep.defect(where, f"`agents` lists {stale}, which does not exist")
+    for entry in data.get("commands", []):
+        if not (repo / entry).is_dir():
+            rep.defect(where, f"`commands` entry {entry} is not a directory")
+    for rel in sorted(on_disk):
+        head = (repo / rel).read_text().split("\n---\n", 1)[0]
+        for key in ("name", "description", "tools", "model", "permission"):
+            if not re.search(rf"^{key}:", head, re.MULTILINE):
+                rep.defect(rel, f"front matter has no `{key}:`")
+        if re.search(r"^name:\s*(\S+)", head, re.MULTILINE) and (
+            re.search(r"^name:\s*(\S+)", head, re.MULTILINE).group(1) != Path(rel).stem
+        ):
+            rep.defect(rel, "`name:` is not the file's name")
+    for entry in data.get("commands", []):
+        for card in sorted((repo / entry).glob("*.md")):
+            head = card.read_text().split("\n---\n", 1)[0]
+            if not re.search(r"^description:", head, re.MULTILINE):
+                rep.defect(card.relative_to(repo).as_posix(), "front matter has no `description:`")
+
+
 def check_repo(repo: Path) -> Report:
     rep = Report()
+    check_manifest(repo, rep)
     for path in docs(repo):
         rel = path.relative_to(repo).as_posix()
         try:
@@ -545,6 +591,27 @@ def selftest() -> int:
               len(reads) == 1 and "phase-7.md" in reads[0] and "'Buildlog'" in reads[0])
         for name in ("phase-7.md", "phase-0.md", "phase-6-conditional.md"):
             (wo / name).unlink()
+
+        # The manifest registers the hand-edited cards.
+        (repo / "sub-agents").mkdir()
+        (repo / ".claude-plugin").mkdir()
+        card = "---\nname: a\ndescription: d\ntools: Read\nmodel: haiku\npermission:\n  bash: deny\n---\nbody\n"
+        (repo / "sub-agents" / "a.md").write_text(card)
+        (repo / ".claude-plugin" / "plugin.json").write_text(
+            '{"commands": ["./commands/", "./primary-agents/"], "agents": ["./sub-agents/a.md"]}'
+        )
+        check("manifest: a matching list is clean", not any("plugin.json" in d or "sub-agents" in d for d in check_repo(repo).defects))
+        (repo / "sub-agents" / "b.md").write_text(card.replace("name: a", "name: b"))
+        check("manifest: an unlisted card is caught", any("does not list sub-agents/b.md" in d for d in check_repo(repo).defects))
+        (repo / "sub-agents" / "b.md").write_text(card.replace("name: a", "name: z").replace("tools: Read\n", ""))
+        flagged = "\n".join(check_repo(repo).defects)
+        check("manifest: a card without tools and with a foreign name is caught", "no `tools:`" in flagged and "not the file's name" in flagged)
+        (repo / "sub-agents" / "b.md").unlink()
+        (repo / ".claude-plugin" / "plugin.json").write_text('{"version": "1", "agents": ["./sub-agents/a.md", "./sub-agents/gone.md"]}')
+        flagged = "\n".join(check_repo(repo).defects)
+        check("manifest: a version and a stale entry are caught", "sets `version`" in flagged and "gone.md, which does not exist" in flagged)
+        (repo / ".claude-plugin" / "plugin.json").unlink()
+        (repo / "sub-agents" / "a.md").unlink()
 
         # Script commands: the script must exist and accept every flag the line shows.
         (repo / "scripts" / "foo.py").write_text('ap.add_argument("--known")\nap.add_argument("--build-log")\n')
