@@ -1,7 +1,8 @@
 // What a Claude Code phase_checkpoint does besides recording: append its `log` lines to the
 // dossier's ## Build log and post its `note` to the owner. Both go through the scripts that
 // already own those writes, so there is one lock and one format:
-//   `dossier_edit.py log <dossier> <line>...`  (flock, skips a line already present)
+//   `dossier_edit.py log <dossier> <line>...`  (flock, skips a line already present), then
+//   `dossier_edit.py commit <dossier>` (LRN-0137: a tracked dossier is committed on the run's branch)
 //   `ask_owner.py note --root R --dossier ID --stage S --text T`  (the dashboard's and Slack's source)
 // opencode does not call this: the fields are Claude-only (shared/tools.ts `hosts`).
 // It also overwrites the run's resume block (`resume_pack.py --write-block`), the document the
@@ -44,6 +45,12 @@ export function applyCheckpointWrites(w: CheckpointWrites, phase: string, summar
   if (lines.length) {
     const r = py("dossier_edit.py", ["log", dossier, ...lines], projectDir)
     out.push(r.ok ? `build log: ${r.out.replace(/^dossier_edit:\s*/, "")}` : `build log NOT written: ${r.out}`)
+    // LRN-0137: a tracked dossier's phase edits are committed on the run's own branch as the phase
+    // closes; on the shared checkout's branch the commit is refused and the line says what to do.
+    if (r.ok) {
+      const c = py("dossier_edit.py", ["commit", dossier], projectDir)
+      out.push(c.ok ? `dossier commit: ${c.out.replace(/^dossier_edit:\s*/, "")}` : `dossier NOT committed: ${c.out.replace(/^dossier_edit:\s*/, "")}`)
+    }
   }
   if (note) {
     const { id, root } = dossierIdentity(dossier, projectDir)

@@ -225,7 +225,8 @@ This is the step everything else depends on.
    <dossier id>`: the id is local, and a contract commit that carries it in
    its message or its text is refused with the file named, before any
    fan-out branch forks from it (removing it later rewrites every commit on
-   top).
+   top). Add `--contract` for the contract commit: it refuses a gates file whose only compile gate is
+   one package (`cargo check -p X`, one csproj), because every fork's base must compile the whole workspace (LRN-0032).
 
    Detail: `ref_section` with `phase-2-conditional` and the heading "Read the repository's commit hooks before the contract commit, and decide the hook policy". (every run records `hooks=none` or `hooks=<hook> — <policy>` before the fan-out (`--pre-fanout` refuses without it) and `contract_commit=$(git rev-parse HEAD)` right after the contract commit; read it when the repository has commit hooks.)
 

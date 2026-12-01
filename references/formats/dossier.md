@@ -164,7 +164,7 @@ them needs to see the others.
 
 `validate_pipeline.py` checks two rows mechanically for a dossier that is not yet `done`: a member that can fail or
 takes a key, id or path states its failure or absent case (`[contract-failure-doc]`, a warning), and every file the
-contract names in a header comment is owned by a work package (`[contract-covers-paths]`, a defect).
+contract names in a header comment is owned by a work package (`[contract-covers-paths]`, a defect); a changed file's existing sibling test (`x_test.rs`, `test_x.py`, `x.test.ts`) is owned by a package too (`[package-guard]`, a defect).
 
 Every failure this pipeline can suffer that has no diagnosable cause starts with
 a promise a test could not observe. Run each documented member past these before
