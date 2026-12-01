@@ -602,6 +602,7 @@ settings keep that down. All three are built in `claude_cmd()` or the stage loop
 | `ASD_RUNNER_LEAN_CONTEXT7` | on | `0` keeps the context7 plugin. On: `context7@claude-plugins-official` is false in `enabledPlugins`. |
 | `ASD_RUNNER_SPLIT_AT` | 135000 | context at a `phase_checkpoint` above which the stage ends and the next one starts fresh. `0` = off (all splits). |
 | `ASD_RUNNER_PLAN_SESSIONS` | 1 | `/plan` only: every phase checkpoint ends the session, whatever the context. `0` = off. |
+| `ASD_RUNNER_FD_SESSIONS` | 1 | `/fix-deferred` only: a checkpoint from Step 3 on whose `NEXT:` line names a later step ends the session, whatever the context. `0` = off. |
 | `ASD_RUNNER_COMPACT_WINDOW` | 250000 | `--autocompact N`: the auto-compact window. `0` = pass none. |
 
 **A smaller fixed prefix.** Measured with one real haiku call (it resolves to claude-sonnet-5-5) per argv, built by
@@ -667,6 +668,13 @@ that starts with the usual hand-off (`RUNNER HAND-OFF`, with this checkpoint's s
   checkpoint summaries, the phase doc's path, the dossier sections that phase needs, the findings paths, the owner's
   answers since), not the plain checkpoint list; a stage that ended without a phase checkpoint gets the plain hand-off.
   `/work-on` is unchanged. The held-while-background-work rule below applies to both.
+- **`/fix-deferred` splits at every step from Step 3 on.** Steps 1 to 3 are one session (the prep call); then a
+  checkpoint of Step 3, 4, 5 or 6 whose `NEXT:` line names a later step (`NEXT: Step 5 — review`) ends the session
+  whatever the context. A checkpoint inside a step does not: its `NEXT:` line names the same step or none
+  (`NEXT: Skill phase4-wave ...`, `NEXT: wait for CI ...`). Step 7's own does not either, because its report follows.
+  The next session gets the plain hand-off (every checkpoint summary and the last `NEXT:` line) plus a note: this
+  session is fresh, its state is in the checkpoints, `.discovery/deferred/<ID>.fix.json` and the stacked worktree, and
+  it reads only the command's section for its step. `ASD_RUNNER_FD_SESSIONS=0` turns this off.
 - A split stage counts as a stage for `--max-stages`.
 - It is held (logged, tried again at the next checkpoint) while a background command or workflow is in flight, because
   those die with the process. It cannot happen while the run waits on the owner: no checkpoint is taken then, and a
