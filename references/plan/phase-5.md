@@ -62,12 +62,12 @@ It makes `../<repo>-<ID>-contract` and prints its path.
 
 Place the contract there as stubs, by the route `/work-on` Phase 2 uses
 (`references/work-on/phase-2.md`, "Write the contract into real files" and the
-`STUB-GATE` routes): `materialise_stubs.py` for a signature-only contract,
-`stub-materialiser` (payload in `references/payloads/stub-materialiser.md`,
-linted by `check_payload.py`) for anything else past four members, your own
-typing below the gate. Compile it with the repository's build check. Compare
-every signature and documentation-comment block mechanically against
-`## Contract`: a byte of drift is a defect. A `GAP:` from the materialiser is a
+`STUB-GATE` routes): `materialise_stubs.py` for a signature-only contract or
+one that edits existing members, `stub-materialiser` (payload in
+`references/payloads/stub-materialiser.md`, linted by `check_payload.py`) for
+its `GAP:` members, your own typing for non-code or four members or fewer.
+Close with `materialise_stubs.py --verify` (signature and documentation diff,
+definitions, build check): a byte of drift is a defect. A `GAP:` from the materialiser is a
 contract defect: fix the contract and materialise again.
 
 Read the repository's commit hooks first (`/work-on` Phase 2, step 4): the
@@ -87,7 +87,8 @@ It runs `gate_commit.py` (`--forbid-id W-NNN`), writes `branch` and
 log, then prints them:
 
 ```
-STUB-GATE: <transform | stub-materialiser | self> — <N> members, <why>
+STUB-GATE: <transform | transform-edits | stub-materialiser | non-code | self> — <N> members, <why>
+STUB-GATE: reused — stubs from /plan at <sha>, verified
 CONTRACT-BRANCH: <branch> @ <sha>, forked from <fork point>
 ```
 

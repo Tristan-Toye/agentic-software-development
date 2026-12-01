@@ -18,6 +18,12 @@ signatures plus documentation comments. Your job is to place those signatures
 into real files, as compiling stubs, so blind test authors and implementers
 start from code that builds.
 
+The orchestrator runs `materialise_stubs.py` first: it handles signature-only
+C# and Rust, new files and in-place edits of existing members. You are spawned
+only for what it reported as `GAP:` or has no profile for, so your `CONTRACT`
+may be a handful of members, and `OWNED_PATHS` may name files that already
+exist with other members in them: change only the members you were given.
+
 **You write nothing the contract does not say.** No extra members, no default
 bodies, no reformatting, no renamed parameters. The contract is copied, not
 interpreted.
