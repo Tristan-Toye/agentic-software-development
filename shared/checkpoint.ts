@@ -5,8 +5,8 @@
 export const TOOL = "phase_checkpoint"
 export const MAX_SUMMARY_CHARS = 6000
 
-// phase: what just finished; messageID and marker locate the cut on opencode (a Claude
-// Code checkpoint is found in the transcript instead, so they stay empty there).
+// phase: what just finished; messageID and marker stay empty (a Claude Code checkpoint is
+// found in the transcript).
 export type Checkpoint = { phase: string; summary: string; messageID: string; marker: string; at: string }
 
 const PHASE_RE = /^Phase (\d+)/
@@ -17,10 +17,9 @@ export function phaseNumber(phase: string): number | undefined {
   return match ? Number(match[1]) : undefined
 }
 
-// Reminder after every NUDGE_EVERY tool calls without a checkpoint; 0 = off. The first
-// variable that is set wins (the opencode one predates the shared module).
+// Reminder after every NUDGE_EVERY tool calls without a checkpoint; 0 = off.
 export function nudgeEvery(env: Record<string, string | undefined> = process.env): number {
-  const n = Number(env.PHASE_CHECKPOINT_NUDGE_CALLS ?? env.OPENCODE_PHASE_CHECKPOINT_NUDGE_CALLS ?? 80)
+  const n = Number(env.PHASE_CHECKPOINT_NUDGE_CALLS ?? 80)
   return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 80
 }
 

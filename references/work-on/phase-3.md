@@ -19,7 +19,7 @@ The SHA is the contract commit the reviewer's stubs came from. If the contract
 changes afterwards the SHA is stale, and `scripts/validate_pipeline.py
 --dossier <ID> --pre-fanout` refuses until the review runs again and the new
 SHA is recorded. It also refuses without the `hooks:` field (Phase 2), the
-`PAYLOAD-LINT:` line and the `ADMISSION:` line (Phase 4), and
+`PAYLOAD-LINT:` line (Phase 4), and
 the `CENSUS:` and `CHECKLIST-IDS:` lines (Phase 3). A
 skip stays possible; a *silent* skip does not.
 

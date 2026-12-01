@@ -58,9 +58,9 @@ allowed). This line is always last.
 
 ---
 
-**Under Claude Code.** Any permission map named above is the opencode form
-of your boundary. Here the boundary is the tool list, and your tools are
-exactly: `Read`, `Grep`, `Glob`, `mcp__plugin_agentic-software-
+**Under Claude Code.** Any permission map named above describes the source's
+boundary. Here the boundary is the tool list, and your tools are exactly:
+`Read`, `Grep`, `Glob`, `mcp__plugin_agentic-software-
 development_nav__code_outline`, `mcp__plugin_agentic-software-
 development_nav__code_item`, `mcp__plugin_agentic-software-
 development_nav__code_find`, `mcp__plugin_agentic-software-

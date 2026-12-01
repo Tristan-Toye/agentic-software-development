@@ -1,26 +1,24 @@
 #!/usr/bin/env python3
-"""Derive the Claude Code plugin surface from the opencode source files.
+"""Derive the Claude Code plugin surface from the agent and command sources.
 
-Two harnesses want the same agents and the same commands, and they disagree
-about exactly two front matter keys:
+The sources carry front matter that Claude Code does not read, and Claude Code
+needs two keys the sources cannot hold directly:
 
-    model        opencode wants "provider/model"; Claude Code wants a Claude
+    model        the source names a provider model; Claude Code wants a Claude
                  model name or alias, and resolves an unknown value by falling
                  back to the inherited model.
-    tool policy  opencode scopes tools with a `permission:` map, per path and
+    tool policy  the source scopes tools with a `permission:` map, per path and
                  per command. Claude Code has `tools:` — whole tools, no
                  scoping. It ignores `permission:` entirely.
 
-So one file cannot serve both, and opencode's own schema types `tools` as an
-object, which a Claude-style `tools: Read, Write` string would violate. The
-answer is one source and one derived artifact, never two maintained copies:
+The answer is one source and one derived artifact, never two maintained copies:
 
     sub-agents/*.md      ->  claude/agents/*.md
     primary-agents/*.md  ->  claude/commands/*.md
 
-The source keeps its opencode front matter untouched and adds one `claude:`
-block that states what Claude Code needs. The body is copied byte-identical.
-`commands/*.md` are already harness-neutral and are not generated.
+The source keeps its front matter untouched and adds one `claude:` block that
+states what Claude Code needs. The body is copied byte-identical.
+`commands/*.md` are not generated.
 
 Drift is not documented, it is checked: `--check` regenerates into memory and
 fails when a committed file does not match. Run it beside the other validators.
@@ -33,10 +31,10 @@ Exit codes: 0 clean, 1 stale or refused, 2 unusable input.
 
 The blindness guard
 -------------------
-Blindness in this pipeline is structural. Under opencode a `permission:` entry
-that is a map with `"*": deny` IS the boundary — unit-test-author cannot open
-an implementation because the tool call is refused. Claude Code cannot express
-that: it grants or withholds the whole tool. So the guard is mechanical:
+Blindness in this pipeline is structural. A `permission:` entry that is a map
+with `"*": deny` IS the boundary — unit-test-author cannot open an
+implementation because the tool is withheld. Claude Code grants or withholds
+the whole tool. So the guard is mechanical:
 
     permission K is the scalar "deny"        -> K's tools MUST be absent
     permission K is a map with "*": deny     -> K's tools MUST be absent
@@ -44,8 +42,8 @@ that: it grants or withholds the whole tool. So the guard is mechanical:
 
 A source that needs a tool the guard withholds must say so out loud, with a
 reason, under `claude.widen:`. The reason is copied into the generated file, so
-every place Claude Code runs wider than opencode is written down where the
-agent definition lives. Nothing is widened silently.
+every place the tool list runs wider than the permission map is written down
+where the agent definition lives. Nothing is widened silently.
 
 No third-party imports: this runs wherever python3 does.
 """
@@ -61,10 +59,10 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 
-# One table: opencode permission key -> the Claude Code tools it governs.
-# `list` is absent on purpose: opencode's directory listing has no Claude Code
-# counterpart, and Claude's Glob is opencode's `glob`, not its `list`. A source
-# that denies `list` says nothing about Glob.
+# One table: permission key -> the Claude Code tools it governs.
+# `list` is absent on purpose: it has no Claude Code counterpart, and Claude's
+# Glob is the `glob` key, not `list`. A source that denies `list` says nothing
+# about Glob.
 PERMISSION_TOOLS: dict[str, tuple[str, ...]] = {
     "read": ("Read",),
     "edit": ("Edit",),
@@ -192,7 +190,7 @@ def forbidden_tools(permission: object) -> dict[str, str]:
 
 
 def lost_narrowings(permission: object) -> dict[str, str]:
-    """Tools Claude Code grants whole where opencode grants them narrowed."""
+    """Tools Claude Code grants whole where the permission map grants them narrowed."""
     out: dict[str, str] = {}
     if not isinstance(permission, dict):
         return out
@@ -229,7 +227,7 @@ def tool_list(block: dict[str, object], where: str) -> list[str]:
 
 def max_turns(block: dict[str, object], fm: FrontMatter, where: str) -> int | None:
     """Claude Code's `maxTurns` for the agent: `claude.maxTurns` when set, else
-    the opencode `steps` limit, so one number caps a runaway agent on both hosts.
+    the source's `steps` limit, so one number caps a runaway agent.
     At the cap Claude Code stops the subagent and marks its output partial."""
     raw = block.get("maxTurns", fm.data.get("steps"))
     if raw in (None, ""):
@@ -270,7 +268,7 @@ def render_agent(path: Path) -> str:
         f"# Source: {where}",
     ]
     if widened:
-        header.append("# Runs wider than the opencode permission map, on purpose:")
+        header.append("# Runs wider than the permission map, on purpose:")
         header.extend(widened)
     for tool, note in sorted(lost_narrowings(fm.data.get("permission")).items()):
         if tool in tools:
@@ -289,9 +287,9 @@ def render_agent(path: Path) -> str:
 
 
 def _footer(tools: list[str], widen: object) -> str:
-    """The last word on tools, because the body prose describes opencode.
+    """The last word on tools, because the body prose may describe a permission map.
 
-    An agent body written for opencode names its permission map — and for a
+    An agent body names its permission map — and for a
     blind agent that description is wrong here, because Claude Code enforces
     the same boundary with a tool list instead. This footer is generated from
     the tool list itself, so it cannot drift from what the agent actually has.
@@ -299,14 +297,14 @@ def _footer(tools: list[str], widen: object) -> str:
     granted = ", ".join(f"`{t}`" for t in tools)
     lines = ["", "---", ""]
     lines += textwrap.wrap(
-        "**Under Claude Code.** Any permission map named above is the opencode "
-        "form of your boundary. Here the boundary is the tool list, and your "
+        "**Under Claude Code.** Any permission map named above describes the "
+        "source's boundary. Here the boundary is the tool list, and your "
         f"tools are exactly: {granted}. Nothing else is available to you, "
         "whatever the text above implies.",
         width=76,
     )
     if isinstance(widen, dict) and widen:
-        lines += ["", "Wider than opencode, on purpose:"]
+        lines += ["", "Wider than the permission map, on purpose:"]
         for key, reason in sorted(widen.items()):
             lines += textwrap.wrap(
                 f"`{key}` — {reason}", width=76, initial_indent="- ", subsequent_indent="  "
@@ -323,9 +321,8 @@ def _footer(tools: list[str], widen: object) -> str:
 
 
 # The spawn rule under Claude Code, appended to every command that spawns.
-# The phase references say "under opencode, spawn by the file"; this is the
-# Claude Code half, and it lives here because only Claude Code has the auto
-# mode classifier it answers to. scripts/hooks/spawn_guard.py enforces it.
+# It lives here because the auto mode classifier it answers to is Claude
+# Code's. scripts/hooks/spawn_guard.py enforces it.
 _SPAWN_RULE = (
     "**Spawning under Claude Code.** Paste every payload; never spawn by "
     "pointing at it. In auto mode Claude Code classifies the task a spawn "
@@ -360,13 +357,6 @@ _SPAWN_RULE = (
 # body stays lean: it is sent whole in every stage session of a run.
 _NO_SPAWN_FOOTER = {"work-on"}
 
-# Text between these two lines of a source is for opencode only and is left
-# out of the Claude Code build.
-_OPENCODE_ONLY = re.compile(
-    r"^<!-- opencode-only -->\n.*?^<!-- /opencode-only -->\n\n?", re.S | re.M
-)
-
-
 def _command_footer(body: str, name: str = "") -> str:
     if "spawn" not in body or name in _NO_SPAWN_FOOTER:
         return ""
@@ -392,7 +382,7 @@ def render_command(path: Path) -> str:
     if isinstance(block, dict) and block.get("argument-hint"):
         out.append(f"argument-hint: {block['argument-hint']}")
     out.append("---")
-    body = _OPENCODE_ONLY.sub("", fm.body)
+    body = fm.body
     return "\n".join(out) + "\n" + body + _command_footer(body, path.stem)
 
 
@@ -481,7 +471,7 @@ _BLIND = """---
 name: blind
 description: >-
   A blind agent.
-model: zai/flash
+model: prov/flash
 permission:
   read:
     "*": deny
@@ -534,8 +524,8 @@ def selftest() -> int:
         text = render_agent(tmp)
         check("banner present", "do not edit" in text)
         check("tools emitted", "\ntools: Write\n" in text)
-        check("claude model wins", "\nmodel: haiku\n" in text and "zai/flash" not in text)
-        check("opencode keys dropped", "permission:" not in text.split("\n---\n")[0])
+        check("claude model wins", "\nmodel: haiku\n" in text and "prov/flash" not in text)
+        check("source permission key dropped", "permission:" not in text.split("\n---\n")[0])
         check("body preserved", "\nBody stays.\n" in text)
         footer = " ".join(text.split("\n---\n")[-1].split())
         check("footer states tools", "your tools are exactly: `Write`." in footer)
@@ -553,7 +543,7 @@ def selftest() -> int:
         check("widening recorded", text.count("staging only") == 2)
 
         check("no steps, no maxTurns", "maxTurns" not in render_agent_text(tmp, _BLIND))
-        stepped = _BLIND.replace("model: zai/flash\n", "model: zai/flash\nsteps: 80\n")
+        stepped = _BLIND.replace("model: prov/flash\n", "model: prov/flash\nsteps: 80\n")
         check("steps become maxTurns", "\nmaxTurns: 80\n" in render_agent_text(tmp, stepped))
         override = stepped.replace("  tools: Write\n", "  tools: Write\n  maxTurns: 40\n")
         check("claude.maxTurns wins", "\nmaxTurns: 40\n" in render_agent_text(tmp, override))

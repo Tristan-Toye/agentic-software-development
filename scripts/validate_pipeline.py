@@ -3518,13 +3518,6 @@ PAYLOAD_LINT_RE = re.compile(
     r"^\s*[-*]?\s*PAYLOAD-LINT:\s*(\d+)\s+payloads?\b.*?(\d+)\s+defects?\b",
     re.MULTILINE,
 )
-# `ADMISSION: granted <N> slots — <provider>/<model>, cap <C>, ceiling <K>` or
-# `ADMISSION: skipped — <reason>`: the wave took its slots from the machine-wide
-# ledger (scripts/spawn_admission.py) before the spawn message, so a wave is
-# split or deferred before it spawns instead of dying half-way.
-ADMISSION_RE = re.compile(
-    r"^\s*[-*]?\s*ADMISSION:\s*(granted|skipped)\b(?P<rest>.*)$", re.MULTILINE
-)
 # `SUITE-RUNNER: ci — <workflow>, <trigger>`, `SUITE-RUNNER: local — <reason>` or
 # `SUITE-RUNNER: stub — <policy>; target <stub branch>`:
 # which runner produces the orchestrator's suite verdicts (work-on.md Phase 2).
@@ -3793,16 +3786,6 @@ PRE_FANOUT_LINES = (
         ("PAYLOAD-LINT: <N> payloads, <N> defects fixed — <agent ids>",),
     ),
     (
-        "ADMISSION",
-        ADMISSION_RE,
-        "The wave acquires its slots from the machine-wide admission ledger "
-        "before the spawn message; a refusal splits it, a deferral waits.",
-        (
-            "ADMISSION: granted <N> slots — <provider>/<model>, cap <C>, ceiling <K>",
-            "ADMISSION: skipped — <reason>",
-        ),
-    ),
-    (
         "SUITE-RUNNER",
         SUITE_RUNNER_RE,
         "The suite runner is decided by required coverage at the contract "
@@ -3936,16 +3919,12 @@ def check_pre_fanout(
     """Check the obligations that must hold before /work-on Phase 4 fans out.
 
     Two facts in front matter (``hooks:`` and ``contract_review:``, see
-    ``check_receipts``) and six lines in ``## Build log``, each recording a
+    ``check_receipts``) and five lines in ``## Build log``, each recording a
     decision the orchestrator otherwise makes silently — or forgets, which
     reads the same:
 
     * ``PAYLOAD-LINT: <N> payloads, <N> defects ...`` — every payload went
       through ``check_payload.py`` as a file.
-    * ``ADMISSION: granted ... <provider>/<model> ... | skipped — <reason>`` —
-      the wave took its slots from the admission ledger. A ``granted`` line is
-      refused while that ledger holds an unexpired reset deadline for the
-      provider and model it names.
     * ``SUITE-RUNNER: ci — ... | local — <reason> | stub — <policy>; target
       <stub branch>`` — which runner produces the
       suite verdicts from Phase 6 on, decided once at the contract commit.
@@ -4000,32 +3979,6 @@ def check_pre_fanout(
     elif shape:
         print(f"ok      {path.name}: CENSUS-LITERAL recorded for the by-rule shape change")
 
-    granted = ADMISSION_RE.search(body[1])
-    key = (
-        re.search(r"([\w.-]+)/([\w.-]+)", granted.group("rest"))
-        if granted and granted.group(1) == "granted"
-        else None
-    )
-    if key:
-        try:
-            sys.path.insert(0, str(Path(__file__).resolve().parent))
-            import spawn_admission
-
-            pending = spawn_admission.pending_deferral(key.group(1), key.group(2))
-        except ImportError:
-            pending = None
-            print(
-                "note    spawn_admission.py is not beside this script; the ledger was not consulted"
-            )
-        if pending:
-            deadline, text = pending
-            print(
-                f"DEFECT  {path.name}: ADMISSION granted for {key.group(1)}/{key.group(2)}, "
-                f"but the admission ledger holds a reset at {spawn_admission._fmt(deadline)} "
-                f"— {text[:80]!r}. Wait it out; never spawn into a closed window."
-            )
-            rc = 1
-
     rc |= check_receipts(path, text, root, worktree)
     rc |= check_definitions(path, text, body[1], root, worktree)
     rc |= check_prose_promises(path, text)
@@ -4065,7 +4018,6 @@ def selftest_pre_fanout_local() -> bool:
         full = (
             "## Build log\n"
             "- PAYLOAD-LINT: 5 payloads, 1 defect fixed — P1 P2 UT-A UT-B IT\n"
-            "- ADMISSION: granted 5 slots — selftest-provider/selftest-model, cap 8, ceiling 5\n"
             "- SUITE-RUNNER: local — no CI in this repository\n"
             "- GATES: none — no CI workflow builds anything\n"
             "- CENSUS: none — grepped for table censuses and migration counts\n"
@@ -4400,7 +4352,6 @@ def selftest_pre_fanout() -> bool:
         full = (
             "## Build log\n"
             "- PAYLOAD-LINT: 5 payloads, 1 defect fixed — P1 P2 UT-A UT-B IT\n"
-            "- ADMISSION: granted 5 slots — selftest-provider/selftest-model, cap 8, ceiling 5\n"
             "- SUITE-RUNNER: ci — .github/workflows/ci.yml, on push; push and draft PR: yes\n"
             "- GATES: .discovery/analysis/gates-W-1.txt — 3 gates; axes: default, fault-inject\n"
             "- CENSUS: none — grepped for PROTECTED_TABLES, EXPECTED_TABLES, migration counts\n"
@@ -4417,7 +4368,6 @@ def selftest_pre_fanout() -> bool:
         ok &= check_pre_fanout(root / "full.md") == 0
         for token in (
             "PAYLOAD-LINT",
-            "ADMISSION",
             "SUITE-RUNNER",
             "GATES",
             "CENSUS",
@@ -4429,7 +4379,7 @@ def selftest_pre_fanout() -> bool:
             (root / f"no-{token}.md").write_text(RECEIPTS_FM + partial + "\n", encoding="utf-8")
             ok &= check_pre_fanout(root / f"no-{token}.md") == 1
         (root / "none.md").write_text(
-            RECEIPTS_FM + "## Build log\n- PAYLOAD-LINT: 2 payloads, 0 defects — P1 UT\n- ADMISSION: skipped — one spawn\n- SUITE-RUNNER: local — no CI in this repository\n- GATES: none — no CI workflow builds anything\n- CENSUS: none — grepped for table censuses and migration counts\n- CHECKLIST-IDS: none — no coverage script\n",
+            RECEIPTS_FM + "## Build log\n- PAYLOAD-LINT: 2 payloads, 0 defects — P1 UT\n- SUITE-RUNNER: local — no CI in this repository\n- GATES: none — no CI workflow builds anything\n- CENSUS: none — grepped for table censuses and migration counts\n- CHECKLIST-IDS: none — no coverage script\n",
             encoding="utf-8",
         )
         ok &= check_pre_fanout(root / "none.md") == 0
@@ -4546,38 +4496,8 @@ def selftest_pre_fanout() -> bool:
         (root / "gates-bad.md").write_text(RECEIPTS_FM + bad, encoding="utf-8")
         ok &= check_pre_fanout(root / "gates-bad.md", root) == 1
 
-        # A granted line is refused while the admission ledger defers that key.
-        saved = os.environ.get("ASD_ADMISSION_DIR")
-        os.environ["ASD_ADMISSION_DIR"] = str(root / "admission")
-        try:
-            sys.path.insert(0, str(Path(__file__).resolve().parent))
-            import spawn_admission
-
-            with contextlib.redirect_stdout(io.StringIO()):
-                spawn_admission.main(
-                    [
-                        "record-error",
-                        "--provider",
-                        "selftest-provider",
-                        "--model",
-                        "selftest-model",
-                        "Limit Exhausted. Your limit will reset in 30 minutes",
-                    ]
-                )
-            with contextlib.redirect_stdout(io.StringIO()) as buf:
-                deferred = check_pre_fanout(root / "full.md")
-            ok &= deferred == 1 and "admission ledger holds a reset" in buf.getvalue()
-        except ImportError:
-            print(
-                "SKIP  spawn_admission.py not importable; the ledger refusal was not run"
-            )
-        finally:
-            if saved is None:
-                os.environ.pop("ASD_ADMISSION_DIR", None)
-            else:
-                os.environ["ASD_ADMISSION_DIR"] = saved
         print(
-            f"\n{'PASS' if ok else 'FAIL'} — pre-fan-out lines each refused when missing, accepted when present, and a granted admission refused under a live deferral"
+            f"\n{'PASS' if ok else 'FAIL'} — pre-fan-out lines each refused when missing, accepted when present"
         )
         return bool(ok)
 

@@ -7,10 +7,8 @@
 ### Rules that hold in this phase
 
 - **Blindness is structural, and informational where a tool set cannot
-  reach.** The unit author's `read` and `edit` maps deny everything outside
-  `.agent-staging/` and the test families under opencode, and under Claude
-  Code it has `Write`, `Edit` and a `Read` the plugin's hook confines (Read
-  and Edit) to the same boundary, its payload pasted or staged as a `PAYLOAD_FILE`; the
+  reach.** The unit author has `Write`, `Edit` and a `Read` the plugin's hook
+  confines (Read and Edit) to `.agent-staging/` and the test families, its payload pasted or staged as a `PAYLOAD_FILE`; the
   integration author sees stubs
   and has no `Bash`; the implementer's worktree has no tests. Never hand an
   agent something its blindness depends on not having, never rely on an
@@ -27,11 +25,6 @@
   disjoint but the index stays shared, so each gets its own worktree and
   branch. (Phase 4)
 
-- **No wave spawns without admission.** Its slots come from the machine-wide
-  ledger before the spawn message; a refusal splits or serialises the wave,
-  a deferral waits out the recorded reset, and the whole wave is never sent
-  into a closed window. Agents never learn the mechanism. (Phase 4)
-
 Detail: `ref_section` with `phase-4-conditional` and the heading "Under Claude Code — two workflows, and resume over re-spawn". (read it before the first spawn under Claude Code.)
 
 Detail: `ref_section` with `phase-4-conditional` and the heading "Spawning under Claude Code". (paste every payload, never `model`; read it before the first spawn.)
@@ -40,7 +33,7 @@ Detail: `ref_section` with `phase-4-conditional` and the heading "Spawning under
 
 `ref_section` with `phase-4-incidents` and the heading:
 
-- An admission refusal, a 429 or an empty return that looks like rate pressure: "Under rate pressure, narrow the wave — never re-send the same batch".
+- A 429 or an empty return that looks like rate pressure: "Under rate pressure, narrow the wave — never re-send the same batch".
 - A second empty return from the same agent: "After the second empty return, change something before you spawn again".
 - A correction going back to an agent that may still be resumable: "Under Claude Code, resume instead of re-spawn".
 - An agent that died or returned with work in its worktree that is not committed: "Uncommitted agent work has no second copy".
@@ -52,7 +45,6 @@ Detail: `ref_section` with `phase-4-conditional` and the heading "Spawning under
 - A package whose blind write is large (a big test file or a long implementation body): "Cap what one blind write carries".
 - A concept that spans more than one package: "Name the shared idiom when a concept spans packages".
 - Three or more unit authors in the wave: "With three or more unit authors, canary the smallest surface first".
-- Spawning under opencode (never under Claude Code): "Under opencode, spawn by the file, never by retyping it".
 
 Detail: `ref_section` with `phase-4-conditional` and the headings "Worktrees: one per concurrent implementer, and none for the test authors" and "Then let the repository prepare each new worktree" (before creating the implementers' worktrees.)
 
@@ -74,10 +66,10 @@ announces the eighth, and the gap surfaces phases later as a criterion no
 test covers. A difference is a spawn defect logged in `## Build log`, never
 something the next message explains away.
 
-### One call admits the wave
+### One call lints the wave
 
-**One call admits the wave.** The lint, the boundary gates and the admission
-below are three checks per payload, and each run as its own step pays your
+**One call lints the wave.** The lint and the boundary gates
+below are two checks per payload, and each run as its own step pays your
 whole context again — the recorded runs spent 223 steps on them. Write the
 wave manifest beside the payloads (one line per spawn: `kind=`, `payload=`,
 and for a test author `test-paths=`, `read-paths=`, `expected-lines=`,
@@ -85,40 +77,20 @@ and for a test author `test-paths=`, `read-paths=`, `expected-lines=`,
 and run
 
 ```bash
-python3 "${PLUGIN_ROOT}/scripts/prepare_wave.py" <manifest> --host <opencode|claude> \
-  --root <X> --provider <provider> --model <model> --holder <ID>-wave<k> \
-  --log <live dossier>
+python3 "${PLUGIN_ROOT}/scripts/prepare_wave.py" <manifest> --host claude \
+  --root <X> --log <live dossier>
 ```
 
 It runs `check_payload.py` over every payload and `check_permission_maps.py`
 for every test author, unchanged, prints only the defects and warnings,
-acquires the slots only when every spawn passes, and appends the
-`PAYLOAD-LINT:` and `ADMISSION:` lines. The slot wait lives in the script: a
-refusal for lack of slots (or a deferral that resets within 15 minutes) blocks
-the call quietly until the slots free, `--wait-slot SECONDS` sets the bound
-(`0` returns at once), so never retry the call yourself to wait. Fewer free slots
-than spawns is no wait: the call admits as many as are free (`ADMISSION: granted
-<k> of <N> slots`), prints one `ADMITTED {...}` line naming each admitted payload
-with its slot and the payloads still queued, and only zero free slots blocks.
-Spawn the admitted payloads now; the rest follow as returns free slots (the
-workflow runs `prepare_wave.py --admit-next` for you, one command; under opencode
-run it yourself after each return). Payloads of one wave may start at different
-times; waves stay in order. A failure prints one FIX LIST
+and appends the `PAYLOAD-LINT:` line. A failure prints one FIX LIST
 with every defect of every payload and its exact cure (the `--seal` step last):
 fix the whole list, then run it once more. No lint rule is relaxed by any of it.
 
 **Count the returns.** `verify_wave.py --manifest WAVE.txt` compares the distinct sections it got
 with the manifest's spawn count and prints `SPAWN-DEFECT` (exit 1) when an agent never returned (LRN-0101).
 
-**Admit before you hand-write.** Right after composing, run the same command
-with `--admit-only` (the manifest only gives the spawn count; nothing is
-linted): it takes the slots and waits for them while you have not yet written a
-word, records the grant, and the normal call after the judgement fields are
-filled lints and reuses that grant. Do this for any wave with a judgement field
-to write.
 The paragraphs below stay the rules; the script is how you run them.
-
-Detail: `ref_section` with `phase-4-conditional` and the heading "Admission before the spawn message". (`prepare_wave.py` runs it; read it on a refusal or a deferral.)
 
 ### Compose each payload with the script, then write only the judgement
 
@@ -130,7 +102,7 @@ expensive output of the run. Run
 
 ```bash
 python3 "${PLUGIN_ROOT}/scripts/compose_payloads.py" --kind <agent> \
-  --dossier <live dossier> --root <X> --host <opencode|claude> \
+  --dossier <live dossier> --root <X> --host claude \
   --out <X>/.agent-staging/payloads/<id>.md --package <P> \
   --contract-paths '<f1,f2>' --test-command '<verified command>' \
   --hooks '<HOOKS>' --manifest <X>/.agent-staging/payloads/wave<k>.txt
@@ -200,12 +172,9 @@ Detail: `ref_section` with `phase-4-conditional` and the heading "Under Claude C
 **Check every return with one call.** When an agent returns, run
 `python3 ${PLUGIN_ROOT}/scripts/verify_return.py --root <its worktree> --branch
 <branch> --base <fork sha> --owned <OWNED_PATHS> [--contract-hash …
---contract-files …] --release <ID>-wave<k> --slot <n> --provider … --model … --log <live
+--contract-files …] --log <live
 dossier> --agent <id>`: state, commits, paths touched beyond ownership, stubs
-left, the contract hash and the release of that agent's own slot (`<n>` is the
-slot `ADMITTED` gave it; a dead or empty agent frees its slot the same way, and a
-re-spawn is re-admitted with `prepare_wave.py --admit-only` on a one-line
-manifest), with the mechanical half of the
+left and the contract hash, with the mechanical half of the
 `RETURNED` line written to the build log. You add the ruling, not the facts.
 Add `--report <file holding the agent's return> --kind <agent kind>` (and
 `--mode fix` for an implementer in `MODE: fix`: its return must carry valid

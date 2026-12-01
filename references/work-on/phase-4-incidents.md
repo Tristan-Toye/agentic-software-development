@@ -15,17 +15,8 @@ same death: the limit is a property of the batch, not of any one payload.
 Degrade instead, in this order, and log which step you are on:
 
 1. **Wait out the stated reset** when the limit names one — a wave sent
-   into a closed window is a wave that dies whole. `spawn_admission.py
-   record-error "<the error, verbatim>"` puts the deadline in the ledger, so
-   every session on the machine waits with you.
-   When the user says the limit has reset before the deadline, clear it with
-   `spawn_admission.py clear --reason "<what the user said>"` — the owner's
-   verb, which stamps the entry rather than deleting it and refuses one
-   recorded under 120 s ago unless `--force`; never edit the ledger by hand.
+   into a closed window is a wave that dies whole.
 2. **Halve the wave.** Two batches that land beat one batch that dies.
-   A shortage of free slots alone needs no halving: `prepare_wave.py` admits what
-   is free and queues the rest (Phase 4's partial admission), so this step is for
-   a wave a provider limit already killed, not for a busy machine.
 3. **Serialise the kind that is cheapest to lose.** A killed reviewer wastes
    only its generation; a killed implementer or test author may have left a
    partial file, so every retry under pressure pays the tree-diff below
@@ -40,8 +31,7 @@ Degrade instead, in this order, and log which step you are on:
   of `PROMISE_CHECKLIST` (Phase 3, assertion-form tags included), its owned
   test paths inside `X` (every path it should produce, per the Phase 3
   split — it cannot add one), the framework, the style sample
-  (`STYLE_PATHS` under opencode — existing tests inside its read map, which
-  it opens itself; `STYLE_SAMPLE`, pasted, under Claude Code), the naming
+  (`STYLE_SAMPLE`, pasted), the naming
   convention, the citation shape and the repo conventions (`CITATION`,
   `CONVENTIONS` — `references/payloads/unit-test-author.md`, with the four shell lines for a
   shell suite), the fixtures, every non-contract surface it names
@@ -215,28 +205,21 @@ commit that holds the file.
   the ruling in `## Build log` either way. Never let an implementer change a
   signature quietly.
 
-**Re-spawning `unit-test-author` onto a path it already wrote — the
-mechanic is the host's.** Under opencode the test families are inside the
-author's read **and** edit maps, so a fresh instance opens the existing
-`TEST_PATHS` file itself and folds the corrected payload into it with
-`Edit` — no delete step, no pasted base material. One exception: a family
-the read map denies while the edit map admits it — `deploy/scripts/` is the
-recorded case — cannot be opened; stage the file's current content under
-`.agent-staging/` yourself and have the fresh instance rewrite the whole
-file with `Write`. **Under Claude Code every re-spawn onto an existing path
-is read-then-edit** — corrective rounds, coverage gaps, review CRs, census
-rows and hash mismatches alike. The author has `Write`, `Edit` and a
-hook-confined `Read` (the hook confines `Edit` too), and Claude Code's `Write`
-refuses to overwrite a file the agent has not read: the author reads the file,
-then changes it with scoped `Edit`s, never one whole `Write` over it (#392). (When it had `Write` alone, that refusal cost the
-recorded repo two rounds; the confined `Read` is what removed the
+**Re-spawning `unit-test-author` onto a path it already wrote.** Every
+re-spawn onto an existing path is read-then-edit — corrective rounds,
+coverage gaps, review CRs, census rows and hash mismatches alike. The author
+has `Write`, `Edit` and a hook-confined `Read` (the hook confines `Edit` too),
+and Claude Code's `Write` refuses to overwrite a file the agent has not read:
+the author reads the file, then changes it with scoped `Edit`s, never one
+whole `Write` over it (#392). (When it had `Write` alone, that refusal cost
+the recorded repo two rounds; the confined `Read` is what removed the
 delete-first step.) A file outside the test families is the staged-copy
 exception above. Resume the same session where you hold its ID — it reuses
 the finished reasoning — or re-spawn with the complete payload and the
-changed tests named. Two limits on either host. First, the payload names the
+changed tests named. Two limits. First, the payload names the
 complete intent, never a diff against what the earlier instance wrote: a
 fresh instance knows the file only as it reads it on disk, or not at all.
-Second, under opencode delete first only for a clean slate — the wholesale
+Second, delete first only for a clean slate — the wholesale
 cases in the vacuous-test table (Phase 5) — and the delete is
 `safe_revert.py --delete`, so a stalled re-spawn leaves a copy instead of
 nothing. Never widen the map or the tool list to work around a problem:
@@ -244,7 +227,9 @@ implementation paths, the dossier and the pipeline documents stay outside
 it, because the blindness is the permission map or the tool list, not an
 instruction not to look.
 
-Under Claude Code every payload field is still pasted, whatever the
+One exception: a family the read map denies while the edit map admits it — `deploy/scripts/` is the recorded case — cannot be opened; stage the file's current content under `.agent-staging/` yourself and have the fresh instance rewrite the whole file with `Write`.
+
+Every payload field is still pasted, whatever the
 confined `Read` could reach: the paste is what the per-spawn classifier
 judges, and the only path a workflow spawn reads besides its test families
 is its own `PAYLOAD_FILE`.

@@ -100,7 +100,7 @@ Always pass `mode: "contract"`: the hook refuses any other mode, `code_find`,
 `code_replace` and every other nav tool, because they print a body. If a
 `SEAM_FACTS` field is present (rules like `<function> refuses|requires <X>
 (path:line)`, and at most one `EXAMPLE_TEST: <path>` to copy the setup from),
-set the flow up so each rule holds. Under opencode neither tool exists.
+set the flow up so each rule holds.
 
 ## Method
 
@@ -180,20 +180,20 @@ untestable at the integration level with the reason. Then `NOTICED:` — one lin
 
 ---
 
-**Under Claude Code.** Any permission map named above is the opencode form
-of your boundary. Here the boundary is the tool list, and your tools are
-exactly: `Read`, `Grep`, `Glob`, `Write`, `Edit`, `mcp__plugin_agentic-
-software-development_nav__code_outline`, `mcp__plugin_agentic-software-
+**Under Claude Code.** Any permission map named above describes the source's
+boundary. Here the boundary is the tool list, and your tools are exactly:
+`Read`, `Grep`, `Glob`, `Write`, `Edit`, `mcp__plugin_agentic-software-
+development_nav__code_outline`, `mcp__plugin_agentic-software-
 development_nav__code_item`. Nothing else is available to you, whatever the
 text above implies.
 
-Wider than opencode, on purpose:
-- `nav` — Claude Code only. opencode cannot scope a tool by argument, so
-  `code_*` stays denied there. Here the plugin's PreToolUse hook
-  (shared/blind-read.ts `navBodyGuard`) refuses every `code_item` call whose
-  mode is not `contract` (docs + signature, bodies elided), and every nav
-  tool other than `code_outline` and `code_item`: you look up an existing
-  function's contract, never a body.
+Wider than the permission map, on purpose:
+- `nav` — Claude Code only. a permission map cannot scope a tool by
+  argument, so `code_*` stays denied there. Here the plugin's PreToolUse
+  hook (shared/blind-read.ts `navBodyGuard`) refuses every `code_item` call
+  whose mode is not `contract` (docs + signature, bodies elided), and every
+  nav tool other than `code_outline` and `code_item`: you look up an
+  existing function's contract, never a body.
 
 Your payload arrives pasted in your prompt, one `FIELD: value` per line, or
 — when one of the plugin's workflows spawned you — as the `PAYLOAD_FILE:`

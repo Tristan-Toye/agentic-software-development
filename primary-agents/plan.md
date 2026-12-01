@@ -9,16 +9,7 @@ description: >-
   only command that writes `status: ready`.
 mode: primary
 color: "#7c3aed"
-model: zai-coding-plan/glm-5.3
-options:
-  thinking:
-    type: enabled
-    clear_thinking: false
-  reasoning_effort: max
-  temperature: 1
-  top_p: 0.95
 permission:
-  # Tempo only: the rest of the Twipe DevKit is the default agent's (opencode.jsonc).
   "twipe-devkit_twipe_*time_session": allow
   "twipe-devkit_twipe_query_atlassian": allow
   skill:

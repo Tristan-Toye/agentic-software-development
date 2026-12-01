@@ -432,7 +432,7 @@ reports a green full run:
    a failure may be the test's, the contract's or the code's, and the
    contract decides.
 3. **Fix.** Spawn `implementer`, `MODE: fix`, in a worktree forked from
-   the stub head — payload from `compose_payloads.py`, lint and admission
+   the stub head — payload from `compose_payloads.py`, lint
    from `prepare_wave.py`, its return checked by `verify_return.py --mode fix`
    (a fix return with no valid `SWEEP:` line is refused: the implementer
    searched for the other sites of the pattern or it goes back; each

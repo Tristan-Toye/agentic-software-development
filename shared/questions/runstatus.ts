@@ -51,17 +51,7 @@ export function agentCounts(updates: Update[]): { running: number; done: number;
   return { running: open.size, done, flagged }
 }
 
-/** True when the newest admission line says the wave waits for agent slots and no agent has started since. */
 const WAITING_FOR = { stub: "⏳ queued · waiting for the stub", ci: "⏳ waiting on CI", login: "⏳ waiting for an account sign-in" } as const
-
-export function waitingForSlots(updates: Update[]): boolean {
-  for (const u of updates) {
-    if (u.event === "spawn") return false
-    if (u.auto && /^log: ADMISSION-WAIT\b/.test(u.text)) return true
-    if (u.auto && /^log: ADMISSION:\s*granted\b/.test(u.text)) return false
-  }
-  return false
-}
 
 const STATE: Record<string, string> = {
   running: "🟢 in progress", testing: "🧪 testing · slot released", waiting: "🟡 waiting for you", paused: "⏸ paused · usage limit",
@@ -85,7 +75,6 @@ export function runStatusText(r: StatusRun, now: number): string {
   if (live) {
     const a = agentCounts(r.updates)
     if (a.running || a.done) lines.push(`Agents this stage: ${[a.running ? `${a.running} running` : "", a.done ? `${a.done} finished` : ""].filter(Boolean).join(", ")}${a.flagged ? ` (${a.flagged} with a gap or contract change)` : ""}`)
-    if (waitingForSlots(r.updates)) lines.push("⏳ Waiting for free agent slots (another build holds them)")
     const last = r.updates[0]
     if (last) {
       const quiet = (now - Date.parse(last.ts)) / 60000

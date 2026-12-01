@@ -4,8 +4,8 @@
 # /work-on Phase 4 — conditional parts
 
 Parts of the Phase 4 fan-out read by section: the cases that apply only to some builds (a large package, a
-concept shared by several packages, three or more unit authors, opencode) and the detail of the steps
-every wave runs (worktrees, spawning and the workflow, admission, payload rules, return checks, test-author
+concept shared by several packages, three or more unit authors) and the detail of the steps
+every wave runs (worktrees, spawning and the workflow, payload rules, return checks, test-author
 gates). `phase-4.md` points at each by name.
 
 ### Cap what one blind write carries
@@ -68,17 +68,6 @@ contract before the rest fan out — the same contract defect priced once
 instead of per author. Two authors cost more to sequence than the gap costs
 to fix; six do not.
 
-### Under opencode, spawn by the file, never by retyping it
-
-**Under opencode, spawn by the file, never by retyping it.** Every agent that
-can read its payload gets a prompt of two lines — `PAYLOAD_FILE: <absolute path
-of the final>` and `PAYLOAD_SHA256: <the hash prepare_wave.py recorded in
-.agent-staging/wave-<holder>.hashes>` — and opens the file itself as its first
-step. That is every opencode agent here: `unit-test-author`'s read map admits
-`.agent-staging/`. Retyping a linted payload costs its whole length again as
-output and keeps it in your context for the rest of the phase; the recorded
-fan-outs retyped 1.77 M characters.
-
 ### Under Claude Code — two workflows, and resume over re-spawn
 
 **Under Claude Code — two workflows, and resume over re-spawn.** The plugin
@@ -94,18 +83,22 @@ call the `Workflow` tool, and only for these two, at the points `phase-4.md`,
 `phase-5.md`, `phase-6.md`, `phase-7.md` and `phase-8.md` name; call it for nothing else.** A workflow keeps the agents'
 full reports out of your context and hands back one compact result, so the run
 takes fewer steps and every later step re-reads less. You still compose and lint
-every payload and admit every wave exactly as before; the workflow replaces
+every payload exactly as before; the workflow replaces
 only the spawn message and the per-return checks. Its `args` name each linted
 final by `payloadPath` and `payloadSha256` — the agents read the files — so
 the launch stays small enough to approve. Never paste a payload into `args`,
 never write or copy a workflow script, and if a launch is refused or cannot be
-approved, stop and report it: never re-route the agents around it. Its args and results are in
+approved, stop and report it: never re-route the agents around it. A workflow
+spawn is the one place an agent opens its payload itself (`PAYLOAD_FILE:` plus
+`PAYLOAD_SHA256:`). `unit-test-author`'s read map admits `.agent-staging/`.
+Retyping a linted payload costs its whole length again as output and keeps it
+in your context for the rest of the phase; the recorded fan-outs retyped 1.77 M
+characters. Its args and results are in
 the phase files. When a correction or fix goes back to a single agent that is still
 resumable, send it with `SendMessage` to its agent ID instead of spawning anew
 (`phase-4.md`, "Under Claude Code, resume instead of re-spawn"), and write every
 agent ID into the build log line of the spawn and of the return, because those
-lines are what compaction leaves you. Under opencode this paragraph does not
-apply: spawn and verify as the phase files say.
+lines are what compaction leaves you.
 
 ### Spawning under Claude Code
 
@@ -139,60 +132,13 @@ promise you extract from a prompt:
 
 | Agent | Cannot see | Enforced by |
 |---|---|---|
-| `unit-test-author` | the implementation, the dossier, every pipeline document, anything outside `.agent-staging/` and the test families | under opencode its permission map: `read` and `edit` deny every path outside the staging area and the test families; under Claude Code `Write`, `Edit` and a `Read` the plugin's PreToolUse hook confines (both Read and Edit) to the same staging area and test families — either way the tool call is refused, not merely discouraged |
+| `unit-test-author` | the implementation, the dossier, every pipeline document, anything outside `.agent-staging/` and the test families | `Write`, `Edit` and a `Read` the plugin's PreToolUse hook confines (both Read and Edit) to the same staging area and test families — the tool call is refused, not merely discouraged |
 | `integration-test-author` | any implementation body | the bodies are stubs on `X`; it has no Bash and cannot reach another branch |
 | `implementer` | the tests | its worktree forks from `X` at this commit, and no test exists there |
 
-### Admission before the spawn message
+### Host build slots
 
-**Admission before the spawn message — mandatory.** The wave table carries
-a slot count beside the agent count (one slot per spawn). Acquire them from
-the machine-wide ledger, which every session, checkout and plugin instance on
-this machine shares:
-
-```bash
-python3 "${PLUGIN_ROOT}/scripts/spawn_admission.py" acquire \
-  --provider <provider> --model <model> --n <N> --holder <ID>-wave<k>
-```
-
-Exit 0 grants the slots and prints the cap in force and the ceiling the
-ledger has learned; log `ADMISSION: granted <N> slots — <provider>/<model>,
-cap <C>, ceiling <K>` and spawn. `prepare_wave.py` calls it with `--partial`:
-when fewer than N slots are free it holds `min(N, free)` and names the rest as
-queued (`ADMISSION: granted <k> of <N> slots`), refusing only at zero free or in
-a deferral; the queued payloads are admitted one command at a time, as returns
-free slots, by `prepare_wave.py --admit-next` (same holder, same wave in the
-ledger; it never admits into a recorded reset window and never past the cap). Exit 1 is a refusal or a deferral, and the
-ladder below governs what it degrades into: a **deferral** names a recorded
-reset deadline — wait it out (step 1), and never spawn into a closed window
-from any checkout; a **refusal** names the free slots — split the wave to fit
-them (step 2), or serialise the cheapest kind (step 3). Never send the whole
-wave past a refusal. Each agent's slot is freed when its return is verified:
-`verify_return.py --release <ID>-wave<k> --slot <n>` runs `release --holder
-<ID>-wave<k> --slots <n>`, so the slot of a finished agent never idles behind
-the slowest one. Only that slot of the holder is freed, a slot the holder does
-not hold refuses, and the wave stays open until its last slot goes: that last
-release, with no error recorded since the wave was admitted, raises the learned
-ceiling, which is the cap the next run starts from. A final `release --holder
-<ID>-wave<k> --if-held` is the idempotent safety net (a no-op when nothing is
-held); it is not the release. When a
-provider limit kills an agent, `record-error "<the error, verbatim>"` before
-anything else, so every other session on the machine defers too. The two recorded failures: an 8-spawn
-wave with 4 corpses at their first API call while three sibling sessions
-drew on the same account, and a quota error that named its reset in prose
-nothing acted on. `ADMISSION: skipped — <reason>` is allowed for a wave of
-one; `validate_pipeline.py --pre-fanout` refuses without either line, and
-refuses a `granted` line while the ledger holds an unexpired deadline for
-that provider and model. A local cap cannot see other machines on the
-account — the provider's error stays the account-global signal, and
-`ASD_ADMISSION_DIR` can point every machine at one synced directory. Agents
-never learn any of this: an agent told about admission control waits on the
-wrong thing. `prepare_wave.py` does the waiting: with the provider, model and
-holder it blocks (default 15 minutes, `--wait-slot`) while the ledger refuses
-only for lack of slots or defers to a reset inside that bound; a refusal asking
-more than the cap, or a deferral past the bound, returns 1 at once for the
-ladder below. The host build slots a gate or test command takes
-(`build_slots.py`) are the same idea one level down: a queued `run_tests.py` call
+The host build slots a gate or test command takes (`build_slots.py`) keep builds from piling up on one machine: a queued `run_tests.py` call
 blocks inside the script, and a focused `cargo check -p`, or one `dotnet build
 X.csproj`, rides a separate light lane (`ASD_BUILD_LIGHT_SLOTS`, default 2) so it never
 waits behind a full build.
@@ -226,7 +172,7 @@ implementers were handed worktrees that did not exist and built their own
 topology to make the payload true. Then write each payload to a file under
 `.agent-staging/payloads/` in `X` — the bytes you will paste — and run
 `python3 ${PLUGIN_ROOT}/scripts/check_payload.py <file> --kind <agent>
---host <claude|opencode>` (plus `--live-dossier <live copy>` for the
+--host claude` (plus `--live-dossier <live copy>` for the
 integration author) over each: it refuses a misnamed or missing field (a
 misnamed field is ignored, never rejected, so the agent writes wherever it
 likes), an absolute path that does not exist, an unexpanded `${PLUGIN_ROOT}`
@@ -245,7 +191,7 @@ PAYLOAD-LINT: <N> payloads, <N> defects fixed — <agent ids>
 ```
 
 `validate_pipeline.py --pre-fanout` refuses without it, as for the
-`contract_review` and `hooks` front matter fields and `ADMISSION:`. A payload that was never a
+`contract_review` and `hooks` front matter fields. A payload that was never a
 file was never linted.
 
 **When payloads are assembled from templates, the template is the source and
@@ -281,8 +227,7 @@ through the plugin's own workflow: its args carry `payloadPath` +
 `verify_return.py` checks it after the return, so a fix implementer whose
 payload dwarfs the prompt — one recorded contract plus lens documents reached
 76 KB — is spawned by file through `phase4-wave` with a single item, never
-pasted (`phase-7.md`, "Spawn one implementer in MODE: fix"). The next
-paragraph is the opencode form.
+pasted (`phase-7.md`, "Spawn one implementer in MODE: fix").
 
 ### Blind-author payloads: existing types and the contract ref
 
@@ -326,7 +271,7 @@ the workflow already turns an `UNREAD:` one into verdict `unread`.
 ### Under Claude Code, send the wave through the workflow, once
 
 **Under Claude Code, send the wave through the workflow, once.** Everything
-above runs as written — compose, lint, `prepare_wave.py`, admission, the
+above runs as written — compose, lint, `prepare_wave.py`, the
 wave table — and then, instead of one `Agent` call per spawn followed by one
 `verify_return.py` call per return, call the `Workflow` tool once with
 `name: "agentic-software-development:phase4-wave"` and `args`, an array with
@@ -335,7 +280,7 @@ one object per spawn:
 ```
 { "agentType": "agentic-software-development:implementer", "label": "P1",
   "payloadPath": "<the linted final, absolute, under <its worktree>/.agent-staging/>",
-  "payloadSha256": "<its hash, from .agent-staging/wave-<holder>.hashes>",
+  "payloadSha256": "<its hash, from .agent-staging/wave.hashes>",
   "root": "<its worktree>", "branch": "<its branch>", "base": "<fork sha>",
   "owned": "<OWNED_PATHS or TEST_PATHS, comma list>", "kind": "implementer",
   "contractHash": "<CONTRACT_HASH>", "contractFiles": "<comma list>",
@@ -352,23 +297,11 @@ whose world the hash stamps. When several authors share one worktree (`root`),
 pass nothing extra: the workflow hands each item its siblings' `owned` paths as
 `--shared-tree`, so an author is never flagged for a sibling's files.
 `reportDir` defaults to `<root>/.agent-staging/reports`. Verification is
-mechanical: an item with no `slot` waits for the whole wave, then one cheap
+mechanical: the whole wave returns first, then one cheap
 spawn pipes all the returns to `scripts/verify_wave.py`, which writes each report
 file and runs `verify_return.py` for each in one call (a return it cannot settle
 falls back to a per-item wrapper; implementers sharing one worktree are still
-verified one after another). An item that carries a `slot` is verified alone, the
-moment it returns, with `--release <holder> --slot <n>` in its argv, so its slot
-is free at once. Admission comes in `args` as the object form `{ pluginRoot,
-admission: { provider, model, holder, root }, items }`: `holder` is the wave's,
-`root` the orchestrator's tree X, `slot` each admitted item's number from
-`prepare_wave.py`'s `ADMITTED` line, and `queued: true` marks a payload it listed
-as queued. The workflow spawns the admitted ones, and each time a return frees a
-slot it runs `prepare_wave.py --admit-next` in one cheap wrapper and spawns the
-payloads that admits; a refusal (a recorded reset window, or no free slot within
-the wait) spawns nothing and leaves the payload queued, and one still queued at
-the end returns flagged `not-admitted` (never spawned): admit it again and
-call the workflow for it. A queued implementer never shares its tree with
-another implementer (those chains run serially; admit them whole). A workflow
+verified one after another). Every payload is spawned at once (the one bound is the sixteen-agent limit, below). A workflow
 spawn is the one place the payload travels as a file, not pasted: each agent
 gets the two-line `PAYLOAD_FILE` / `PAYLOAD_SHA256` intake its file names and
 reads the final itself. The paste rule is about the per-spawn classifier, and
@@ -384,7 +317,7 @@ refused or cannot be approved, stop and tell the user what the prompt said —
 never route the wave around it (a spawn-by-spawn retry of a refused launch is
 denied as a bypass). Send at most nine spawns per call
 (the runtime's size guideline; its hard limit is sixteen concurrent agents):
-split a larger wave into parts, each admitted and called on its own. The
+split a larger wave into parts, each called on its own. The
 workflow is asynchronous: the call returns a run ID at once, and the compact
 result arrives as the run's completion. Log the launch first —
 `WORKFLOW: phase4-wave wave<k> run <runId> — <labels>` — and each spawn's wave-
@@ -399,8 +332,7 @@ table row stays as before. The result is one object per spawn, in args order:
 
 Each agent is followed by a cheap verifier (`haiku`, low effort) that runs
 `verify_return.py --print-line` with the agent's report written to
-`report_path` for `--report`. The workflow frees each agent's own slot through
-that verification (`--release <holder> --slot <n>`) and never writes the build
+`report_path` for `--report`. The workflow never writes the build
 log (concurrent appends): you log from the array. Then:
 
 1. Count the results against the wave table. A `died` verdict is a spawn that
@@ -411,38 +343,31 @@ log (concurrent appends): you log from the array. Then:
    call, with the agent's ID in it where you hold one (`P1 (agent a1b2c3)
    RETURNED: …`); an agent a workflow spawned has no ID in the compact result,
    so its line carries `(workflow run <runId>)` instead.
-3. Safety net, nothing more: `spawn_admission.py release --holder
-   <ID>-wave<k> --if-held` (every verified agent already freed its slot; this is
-   a no-op when nothing is held).
-4. Rule from the compact result. Read a full report (`report_path`) only for an
+3. Rule from the compact result. Read a full report (`report_path`) only for an
    item whose verdict is not `clean`, and only the part you need: a `GAP:` or
    `CONTRACT-CHANGE:` line is already in the excerpt, so handle it from there.
    Collect every `GAP:` of the wave before you fix the contract, as above.
-5. Under rate pressure the workflow runs a wave smaller, not the same wave
-   again: the ladder above applies to the next call's `args`.
+4. Under rate pressure the workflow runs a wave smaller, not the same wave
+   again: "Under rate pressure, narrow the wave" in `phase-4-incidents.md` applies to the next call's `args`.
 
 The workflow never touches the contract, the tree, `X`'s branch or a ruling.
-Under opencode there is no workflow: spawn by the file and verify each return
-with `verify_return.py` as written above.
 
 ### Validate TEST_PATHS against the host's boundary before every test-author spawn
 
 **Validate `TEST_PATHS` against the host's boundary before every
 `unit-test-author` spawn.** Run `python3 scripts/check_permission_maps.py
---agent <the agent file the host loads> --host <opencode|claude> --root <X>
+--agent <the agent file the host loads> --host claude --root <X>
 --test-paths <comma-separated> [--read-paths <STYLE_PATHS>]` — the plugin
 checkout supplies the script and the agent file
-(`sub-agents/unit-test-author.md` under opencode,
-`claude/agents/unit-test-author.md` under Claude Code); `X` supplies the
-paths. It reads the frontmatter tool list first: under Claude Code a
+(`claude/agents/unit-test-author.md`); `X` supplies the
+paths. It reads the frontmatter tool list first: a
 `--read-paths` entry outside the hook's read scope (`.agent-staging/` and the
 test families) is refused. Exit 1 names the offending
-path and, under opencode, the families the map admits; fix the split, stage
-or paste the content, never the map or the tool list. Two failures this
-prevents, both silent: a path the read map admits but the edit map refuses
-makes the author read the existing file, refuse to write it, and return
-empty, once per retry; and a read path validated against the opencode map
-for a Claude Code spawn — the recorded check printed `OK … 2 read path(s)
+path; fix the split, stage or paste the content, never the map or the tool
+list. Two failures this prevents, both silent: a path the read map admits but
+the edit map refuses makes the author read the existing file, refuse to
+write it, and return empty, once per retry; and a read path validated against
+the permission map for a spawn whose tool list withholds Read — the recorded check printed `OK … 2 read path(s)
 admitted` for an author that could open neither — passes as evidence and is
 a dead letter at run time, found only because a canary spawn disclosed it.
 
@@ -466,10 +391,8 @@ mismatch means its world went stale mid-flight, and the re-spawn is
 surface, because a stale test file that happens to pass is the most expensive
 coincidence there is, and judging it needs exactly the judgement the hash
 removes. Its `GAP:` analysis still feeds the contract fix. Unconditional means
-the re-spawn happens by the host's mechanic (below) — in place under
-opencode, where the author edits its own earlier output onto the current
-contract; read-then-rewrite under Claude Code — never a bare delete with
-nothing said. The recorded opencode hash re-spawn deleted
+the re-spawn happens by the mechanic below (read-then-rewrite) — never a
+bare delete with nothing said. A recorded hash re-spawn deleted
 both test files and paid two regenerations for a one-sentence pin.
 
 ### Worktrees: one per concurrent implementer, and none for the test authors

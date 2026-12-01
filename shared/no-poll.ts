@@ -3,7 +3,7 @@ import { simpleCommands } from "./read-guard"
 // The no-polling rule of the building sub-agents (implementer, stub-materialiser): a build, lint or own-package
 // test run is one foreground call, and a long run is waited on with the blocking `--wait` of run_tests.py /
 // run_gates.py, never by polling. Polling turns a long wait into many turns, each paying a full context read.
-// Rules only; the Claude Code hook is shared/claude/no-poll.ts, the opencode one is in context-guard.ts.
+// Rules only; the Claude Code hook is shared/claude/no-poll.ts.
 // Which agents it applies to: `no_poll_agents` in shared/context-guard.yaml.
 
 export const PLUGIN_PREFIX = "agentic-software-development:"

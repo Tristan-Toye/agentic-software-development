@@ -25,7 +25,7 @@ export const dataDir = () =>
 // The pipeline repo / plugin root: CLAUDE_PLUGIN_ROOT, else two levels above shared/claude/.
 export const pipelineRoot = () => process.env.CLAUDE_PLUGIN_ROOT ?? resolve(dirname(realpathSync(import.meta.path)), "..", "..")
 
-// The single config, shared with opencode; CLAUDE_CONTEXT_GUARD_CONFIG points at another file.
+// The single config; CLAUDE_CONTEXT_GUARD_CONFIG points at another file.
 export const configPath = () =>
   process.env.CLAUDE_CONTEXT_GUARD_CONFIG ?? join(dirname(realpathSync(import.meta.path)), "..", "context-guard.yaml")
 

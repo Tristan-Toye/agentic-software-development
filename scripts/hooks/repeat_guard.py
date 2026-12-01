@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """Claude Code PreToolUse hook: refuse a tool call that repeats itself in a row.
 
-The recorded opencode runs had one agent make the same call 277 times in a
-row, each time paying its whole context again, and the host's own repeat
-guard never stopped it. Claude Code has no built-in guard against this, so
-this hook is the mechanism: when the same tool is called with the same input
+A recorded run had one agent make the same call 277 times in a row, each
+time paying its whole context again. Claude Code has no built-in guard
+against this, so this hook is the mechanism: when the same tool is called with the same input
 more than LIMIT times in a row in one session, the next identical call is
 denied with a reason the model reads. Any different call resets the count,
 so a re-run after an edit is never refused.

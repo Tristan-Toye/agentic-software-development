@@ -8,14 +8,6 @@ description: >-
 mode: subagent
 hidden: true
 color: "#65a30d"
-model: zai-coding-plan/glm-5.3-flash
-options:
-  thinking:
-    type: enabled
-    clear_thinking: false
-  reasoning_effort: high
-  temperature: 0.5
-  top_p: 0.95
 steps: 40
 permission:
   doom_loop: deny
@@ -48,7 +40,7 @@ claude:
   effort: high
   tools: Read, Grep, Glob, Write
   widen:
-    write: opencode allows writes only under docs/adr/, .discovery/ and .agent-staging/. Claude Code cannot scope Write, so TARGET_PATHS in the payload stays the only boundary.
+    write: this file's permission map allows writes only under docs/adr/, .discovery/ and .agent-staging/. Claude Code cannot scope Write, so TARGET_PATHS in the payload stays the only boundary.
 ---
 
 You are the **document drafter**. The build is done, and the artifacts it

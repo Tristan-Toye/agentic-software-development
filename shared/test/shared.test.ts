@@ -1,8 +1,7 @@
 // Run: bun --no-install shared/test/shared.test.ts
-// The shared modules on their own: config, read guard, checkpoint texts, tool definitions,
-// and the symlink proof — an opencode plugin imported through a link in another directory
-// still resolves ../../shared (config and imports) through its real path.
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
+// The shared modules on their own: config, read guard, checkpoint texts, tool definitions
+// and the blind read boundary.
+import { mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DEFAULTS, configLoader, protectRegexes } from "../config"
@@ -102,7 +101,7 @@ const resumed = summaryText([{ phase: "Phase 1", summary: "a\nNEXT: old" }, { ph
 check("checkpoint: the restore ends on the latest NEXT", resumed.includes('## Resume here\n\nNEXT (from "Phase 4 — wave 1"): rule P1-P4') && !resumed.includes("NEXT (from \"Phase 1\")"))
 check("checkpoint: the resume block restates the read and spawn rules", resumed.includes("read with doc_section") && resumed.includes("payload pasted into the prompt"))
 check("checkpoint: no NEXT, no resume block", !summaryText([{ phase: "Phase 1", summary: "a" }]).includes("Resume here"))
-check("checkpoint: nudge env", nudgeEvery({}) === 80 && nudgeEvery({ OPENCODE_PHASE_CHECKPOINT_NUDGE_CALLS: "3" }) === 3 && nudgeEvery({ PHASE_CHECKPOINT_NUDGE_CALLS: "0" }) === 0 && nudgeEvery({ PHASE_CHECKPOINT_NUDGE_CALLS: "x" }) === 80)
+check("checkpoint: nudge env", nudgeEvery({}) === 80 && nudgeEvery({ PHASE_CHECKPOINT_NUDGE_CALLS: "3" }) === 3 && nudgeEvery({ PHASE_CHECKPOINT_NUDGE_CALLS: "0" }) === 0 && nudgeEvery({ PHASE_CHECKPOINT_NUDGE_CALLS: "x" }) === 80)
 check("checkpoint: reminder", reminderText(80).includes("80 tool calls since the last checkpoint"))
 const text = summaryText([{ phase: "Phase 1", summary: " a " }, { phase: "Phase 2", summary: "b" }])
 check("checkpoint: summary in order", text.startsWith("## Completed phases") && text.indexOf("### Phase 1\n\na") < text.indexOf("### Phase 2"))
@@ -110,42 +109,13 @@ check("checkpoint: summary in order", text.startsWith("## Completed phases") && 
 // ---- tools -------------------------------------------------------------------------
 check("tools: ten, named", TOOLS.map((t) => t.name).join() === "code_outline,code_item,code_find,code_callers,code_search,doc_section,ref_section,arch_find,code_replace,phase_checkpoint")
 const pc = TOOLS.find((t) => t.name === "phase_checkpoint")!
-check("tools: host sentence differs, rest shared", describeTool(pc, "claude").includes("does not cut") && describeTool(pc, "opencode").includes("drops every earlier step") && describeTool(pc, "claude").includes("At most 6000 characters"))
-check("tools: others identical on both hosts", TOOLS.filter((t) => !t.hostNote).every((t) => describeTool(t, "claude") === describeTool(t, "opencode")))
+check("tools: checkpoint host sentence and limit", describeTool(pc, "claude").includes("does not cut") && describeTool(pc, "claude").includes("At most 6000 characters"))
 const schema: any = inputSchema(TOOLS.find((t) => t.name === "code_item")!)
 check("tools: schema", schema.type === "object" && schema.required.join() === "path,symbol" && schema.properties.mode.enum.length === 5 && schema.properties.mode.type === "string")
 check("tools: boolean param", (inputSchema(TOOLS.find((t) => t.name === "code_replace")!) as any).properties.with_docs.type === "boolean")
 
-// ---- symlink -----------------------------------------------------------------------
-// A copy of the plugin and shared/ with its own yaml (max_read_bytes: 100), the plugin
-// linked from elsewhere: a 500-byte read is refused only if the plugin found the yaml
-// through its real path and imported ../../shared the same way.
-const fake = join(tmp, "fake-repo")
-mkdirSync(join(fake, "opencode", "plugins"), { recursive: true })
-cpSync(join(repo, "shared"), join(fake, "shared"), { recursive: true, filter: (s) => !s.includes("/test") })
-cpSync(join(repo, "opencode", "plugins", "context-guard.ts"), join(fake, "opencode", "plugins", "context-guard.ts"))
-writeFileSync(join(fake, "shared", "context-guard.yaml"), "max_read_bytes: 100\nguard_agents: [work-on]\n")
-const linkDir = join(tmp, "config", "plugins")
-mkdirSync(linkDir, { recursive: true })
-symlinkSync(join(fake, "opencode", "plugins", "context-guard.ts"), join(linkDir, "context-guard.ts"))
-const mid = join(tmp, "mid.txt")
-writeFileSync(mid, "x".repeat(500))
-const probe = `
-const { ContextGuardPlugin } = await import(${JSON.stringify(join(linkDir, "context-guard.ts"))})
-const h = await ContextGuardPlugin({})
-await h["chat.params"]({ sessionID: "s", agent: "work-on" })
-try { await h["tool.execute.before"]({ tool: "read", sessionID: "s", callID: "c" }, { args: { filePath: ${JSON.stringify(mid)} } }); console.log("allowed") }
-catch (e) { console.log("refused " + e.message) }
-`
-const env = { ...process.env, XDG_DATA_HOME: tmp }
-delete (env as any).OPENCODE_CONTEXT_GUARD_CONFIG
-const run = Bun.spawnSync(["bun", "--no-install", "-e", probe], { env, stdout: "pipe", stderr: "pipe", cwd: tmp })
-const out = run.stdout.toString().trim()
-check("symlink: plugin loads through the link and reads the yaml next to ../../shared", out.startsWith("refused context-guard:") && out.includes("500 bytes"))
-if (!out.startsWith("refused")) console.error("probe:", out, run.stderr.toString())
-
-// ---- blind read: one boundary on both hosts -------------------------------------------
-// The directories the hook admits equal the unit test author's opencode read map and the
+// ---- blind read: one boundary -------------------------------------------
+// The directories the hook admits equal the unit test author's read map and the
 // payload lint's HOOK_READ_SCOPE.
 {
   const md = readFileSync(join(repo, "sub-agents", "unit-test-author.md"), "utf8")
@@ -153,7 +123,7 @@ if (!out.startsWith("refused")) console.error("probe:", out, run.stderr.toString
   const mapDirs = new Set(
     [...block.matchAll(/^    "(?:\*\/)?([^"*]+)\/\*": allow$/gm)].map((m) => m[1]),
   )
-  check("blind read: the hook's dirs equal the opencode read map", mapDirs.size > 0 && [...mapDirs].sort().join() === [...BLIND_READ_DIRS].sort().join())
+  check("blind read: the hook's dirs equal the read map", mapDirs.size > 0 && [...mapDirs].sort().join() === [...BLIND_READ_DIRS].sort().join())
   const py = readFileSync(join(repo, "scripts", "check_payload.py"), "utf8")
   const scope = /HOOK_READ_SCOPE = \{\s*"unit-test-author": \(([^)]*)\)/.exec(py)?.[1] ?? ""
   const lintDirs = [...scope.matchAll(/"([^"]+)"/g)].map((m) => m[1])

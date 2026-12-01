@@ -431,7 +431,7 @@ on a line in it that a record below also holds.
 front matter and the log: the `hooks:` and `contract_review:` front matter
 fields (the contract commit SHA the review read, or `skipped — <reason>`; a SHA
 that is no longer the current contract commit is refused as stale), and the
-log lines `PAYLOAD-LINT:`, `ADMISSION:`, `SUITE-RUNNER:`, `CENSUS:` (a pin the
+log lines `PAYLOAD-LINT:`, `SUITE-RUNNER:`, `CENSUS:` (a pin the
 contract shifts, with its owner, or `CENSUS: none — <what was grepped>`), and
 `CHECKLIST-IDS:` (the repo's promise-coverage script's parse count against the
 draft `PROMISE_CHECKLIST`, or `CHECKLIST-IDS: none — no coverage script`; a

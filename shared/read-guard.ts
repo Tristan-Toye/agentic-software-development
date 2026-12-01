@@ -4,8 +4,8 @@ import { protectRegexes, type Config } from "./config"
 
 // The read guard as a pure function: the refusal message for a read or a bash call that
 // would put a whole dossier or a large file into an orchestrator's context, or undefined
-// to allow. Both hosts normalise their tool input into a ReadGuardCall and act on the
-// message (opencode throws, Claude Code denies in a PreToolUse hook).
+// to allow. The hook normalises its tool input into a ReadGuardCall and denies in a
+// PreToolUse hook with the message.
 
 export type ReadGuardCall =
   | { kind: "read"; path: string; offset?: number; limit?: number }
@@ -180,7 +180,7 @@ function readsWhole(agent: string | undefined, file: string, cwd: string): boole
 }
 
 // `cwd` resolves relative paths; `pipelineRoot` is the pipeline repo the refusal's script
-// paths point into; `agent` is the guarded agent's name where the host knows it (opencode).
+// paths point into; `agent` is the guarded agent's name where the host knows it.
 export function readGuard(call: ReadGuardCall, cwd: string, cfg: Config, pipelineRoot: string, agent?: string): string | undefined {
   if (call.kind === "read") {
     const file = call.path

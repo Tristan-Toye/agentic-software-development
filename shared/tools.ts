@@ -4,23 +4,22 @@ import { dirname, isAbsolute, join, resolve } from "node:path"
 import { archFind } from "./arch"
 import { MAX_SUMMARY_CHARS, TOOL as CHECKPOINT } from "./checkpoint"
 
-// Host-neutral definitions of the tools. opencode's plugins build `tool({...})` from
-// them with tool.schema; the Claude Code MCP server (shared/claude/mcp.ts) builds JSON
-// Schema from the same list. Description, parameters and (for the code_* tools) execute
-// live here once. phase_checkpoint has no execute: what it does differs per host.
+// Definitions of the tools. The Claude Code MCP server (shared/claude/mcp.ts) builds JSON
+// Schema from this list. Description, parameters and (for the code_* tools) execute
+// live here once. phase_checkpoint has no execute: the MCP server handles it.
 //
 // The code_* tools wrap scripts/code_nav.py, which parses Rust (tokenizer-exact brace
 // matching), C# (masked-source brace scanner), Python (ast) and Markdown (headings, fences respected) and returns one item
 // or one section, bounded in size. They hold no state and persist nothing.
 
-export type Host = "opencode" | "claude"
+export type Host = "claude"
 
 export type Param = {
   name: string
   // "array" is a list of strings; "string|boolean" takes either (a Claude-only checkpoint field).
   type: "string" | "number" | "boolean" | "array" | "string|boolean"
   optional?: boolean
-  // The hosts that offer this parameter; absent = both. Keeps a Claude-only field out of opencode's schema.
+  // The hosts that offer this parameter; absent = all.
   hosts?: Host[]
   description: string
   // Only for a string parameter with a closed set of values.
@@ -32,7 +31,7 @@ export type ToolContext = { directory: string }
 export type ToolDef = {
   name: string
   description: string
-  // One sentence per host, appended to the description, where the host behaviour differs.
+  // One sentence per host, appended to the description.
   hostNote?: Partial<Record<Host, string>>
   params: Param[]
   execute?: (args: Record<string, any>, ctx: ToolContext) => string | Promise<string>
@@ -260,9 +259,6 @@ export const TOOLS: ToolDef[] = [
       "from. Also call it, mid-stage, when you are told the context is near compaction: name the stage you are " +
       "in (\"Phase 4 — wave 2, before compaction\").",
     hostNote: {
-      opencode:
-        "It drops every earlier step of this run from your context from the next request on, keeping the original " +
-        "task and the summaries of completed phases and stages.",
       claude:
         "It records the checkpoint and does not cut: Claude Code compacts on its own, and after each compaction the " +
         "original task and the summaries of every checkpoint are restored into your context. With `dossier` it also " +

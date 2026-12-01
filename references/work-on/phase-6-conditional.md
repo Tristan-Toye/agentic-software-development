@@ -214,7 +214,7 @@ one exists.
 
 Name the member on the row-3 line as `site=<path>::<member>`, the same key the
 reviewer's `SETTLE-MAP:` and your `AMBIGUITY-SETTLED site=` lines use.
-`budget_report.py` joins them: a row 3 whose site was settled earlier is "ruled
+Match them by hand: a row 3 whose site was settled earlier is "ruled
 wrong" (the reviewer flagged it and the reading chosen failed), one whose site
 never was is a "reviewer miss". Report row 3 and row 1a as the contract-quality
 health signal; row 1h goes to the test-author payload backlog.

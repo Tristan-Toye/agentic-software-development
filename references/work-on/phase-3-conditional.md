@@ -75,7 +75,7 @@ general-purpose one:** `unit-test-author` (Python, Rust, C#, TS test files) or
 package's rows in its payload (`references/payloads/unit-test-author.md`, "A
 census round"), `TEST_PATHS` the existing files and no `CORRECTION`. Both have
 `Edit` under Claude Code, so the change is a scoped in-place edit under the same
-read and edit confinement; `prepare_wave.py` admits the payload, and
+read and edit confinement; `prepare_wave.py` lints the payload, and
 `verify_return.py --census-paths <TEST_PATHS>` checks the return stayed on the
 census paths and was not a whole-file rewrite. The same package form serves a
 Phase 6 correction on a long test file.
@@ -190,7 +190,7 @@ compared against this one.
    line), and `DECISION: yes|no`, the branch rule's answer
    (`python3 ${PLUGIN_ROOT}/scripts/validate_pipeline.py --root <repo> --dossier <ID> --branch-rule`: yes when the
    dossier's `## Acceptance criteria` name a condition, an error end or a retry; the lint compares it). Lint it first:
-   `python3 ${PLUGIN_ROOT}/scripts/check_payload.py <file> --kind diagram-author --host <claude|opencode> --live-dossier <live dossier>`
+   `python3 ${PLUGIN_ROOT}/scripts/check_payload.py <file> --kind diagram-author --host claude --live-dossier <live dossier>`
    (it refuses a missing field, a `DIAGRAMS_NEW` that differs from the dossier's `Diagrams new:` stems or
    names a stem not starting `seq-`, `c1-` or `c4-`, an `OUT_DIR` outside `REPO`, and a path that does not
    exist); a repair re-spawn adds `ERRORS` and is linted the same way. It writes `l0.json`,

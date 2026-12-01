@@ -7,14 +7,6 @@ description: >-
 mode: subagent
 hidden: true
 color: "#2563eb"
-model: zai-coding-plan/glm-5.3-flash
-options:
-  thinking:
-    type: enabled
-    clear_thinking: false
-  reasoning_effort: low
-  temperature: 1
-  top_p: 0.95
 steps: 40
 permission:
   doom_loop: deny
@@ -49,7 +41,7 @@ claude:
   # code_callers lists the direct callers (shared/claude/mcp.ts).
   tools: Read, Grep, Glob, Bash, mcp__plugin_agentic-software-development_nav__code_outline, mcp__plugin_agentic-software-development_nav__code_find, mcp__plugin_agentic-software-development_nav__code_callers
   widen:
-    bash: opencode allows only git diff, log, show, status and ocr delegate preview. Claude Code cannot scope Bash, so the scout gets the whole tool; add a project Bash deny rule to compensate.
+    bash: this file's permission map allows only git diff, log, show, status and ocr delegate preview. Claude Code cannot scope Bash, so the scout gets the whole tool; add a project Bash deny rule to compensate.
 ---
 
 You are the **blast radius scout**. A change has landed on a branch, and

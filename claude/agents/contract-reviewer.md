@@ -122,7 +122,7 @@ When your prompt is `PAYLOAD_FILE: <path>` (with `PAYLOAD_SHA256`), read that fi
 5. `SETTLE-MAP:` — mandatory, even when there is none (`SETTLE-MAP: none`):
    every `SITE:` of your `AMBIGUITY:` lines once, comma-separated, in the
    order reported. The orchestrator logs `AMBIGUITY-SETTLED site=<key>` for
-   each, and `budget_report.py` joins a later row-3 arbitration to it.
+   each, so a later row-3 arbitration can be matched to it.
 6. `NOTICED:` — anything in the stubs the payload did not mention (explicit
    `none` allowed). This line is always last, after `SETTLE-MAP:`.
 
@@ -139,9 +139,9 @@ When your prompt is `PAYLOAD_FILE: <path>` (with `PAYLOAD_SHA256`), read that fi
 
 ---
 
-**Under Claude Code.** Any permission map named above is the opencode form
-of your boundary. Here the boundary is the tool list, and your tools are
-exactly: `Read`, `Glob`, `mcp__plugin_agentic-software-
+**Under Claude Code.** Any permission map named above describes the source's
+boundary. Here the boundary is the tool list, and your tools are exactly:
+`Read`, `Glob`, `mcp__plugin_agentic-software-
 development_nav__code_outline`, `mcp__plugin_agentic-software-
 development_nav__code_item`. Nothing else is available to you, whatever the
 text above implies.

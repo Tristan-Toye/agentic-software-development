@@ -77,10 +77,10 @@ When your prompt is `PAYLOAD_FILE: <path>` (with `PAYLOAD_SHA256`), read that fi
 
 ---
 
-**Under Claude Code.** Any permission map named above is the opencode form
-of your boundary. Here the boundary is the tool list, and your tools are
-exactly: `Read`, `Grep`, `Glob`, `Bash`, `Write`. Nothing else is available
-to you, whatever the text above implies.
+**Under Claude Code.** Any permission map named above describes the source's
+boundary. Here the boundary is the tool list, and your tools are exactly:
+`Read`, `Grep`, `Glob`, `Bash`, `Write`. Nothing else is available to you,
+whatever the text above implies.
 
 Your payload arrives pasted in your prompt, one `FIELD: value` per line, or
 — when one of the plugin's workflows spawned you — as the `PAYLOAD_FILE:`

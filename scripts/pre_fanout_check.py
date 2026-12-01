@@ -12,7 +12,7 @@ because they read independent facts):
     validate      validate_pipeline.py --dossier ID (disjoint owned paths, no
                   bodies in the contract, criteria carry owner and env)
     receipts      validate_pipeline.py --dossier ID --pre-fanout (hooks:,
-                  contract_review:, PAYLOAD-LINT:, ADMISSION:, SUITE-RUNNER:,
+                  contract_review:, PAYLOAD-LINT:, SUITE-RUNNER:,
                   GATES:, CENSUS:, CHECKLIST-IDS:)
     criteria      every acceptance criterion's `(owner: PATH; env: E)` names a
                   path some work package owns; the criterion -> owner map is

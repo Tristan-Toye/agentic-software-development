@@ -207,7 +207,7 @@ field (`RULE:` for `RULES:`) is still refused.
 
     check_payload.py PAYLOAD_FILE --kind implementer [--worktree DIR]
                      [--allow-path PATH ...] [--allow-token TOKEN ...]
-                     [--host claude|opencode]
+                     [--host claude]
                      [--live-dossier FILE]
     check_payload.py --selftest
 
@@ -220,8 +220,7 @@ the VM or container, not here, and is not checked for existence.
 skipped; the path, variable and credential checks still run. `--host` names
 the harness the spawn runs under: `claude` reads the agent's tool list from
 `claude/agents/<kind>.md` and refuses every path a Read-less agent is handed;
-`opencode` leaves path admission to `check_permission_maps.py`, whose maps
-are the boundary there. A test-author payload linted with no `--host` warns.
+A test-author payload linted with no `--host` warns.
 
 Exit codes: 0 clean; 1 at least one defect; 2 the inputs could not be read.
 
@@ -250,8 +249,8 @@ FIELDS: dict[str, dict[str, set[str]]] = {
             "MAX_SINGLE_EDIT", "CITATION", "CONVENTIONS",
             "NAMING", "VOCABULARY", "FIXTURES", "CONTRACT_HASH",
         },
-        # STYLE_PATHS names files the opencode map admits; STYLE_SAMPLE pastes
-        # one for a Read-less host. One of the two is required (GROUPS below).
+        # STYLE_PATHS names files the agent may read; STYLE_SAMPLE pastes
+        # one for a Read-less agent. One of the two is required (GROUPS below).
         # SUPPORT is the pasted form of SUPPORT_PATHS.
         "optional": {
             "SHARED_IDIOM", "SEAM_FACTS", "STYLE_PATHS", "STYLE_SAMPLE", "SUPPORT_PATHS",
@@ -1185,9 +1184,7 @@ def field_line_numbers(lines: list[str], name: str) -> set[int]:
 
 def agent_tools(kind: str, host: str) -> list[str] | None:
     """The target agent's tool list under a host, read from the file that
-    loads there. `claude` reads `claude/agents/<kind>.md`'s top-level
-    `tools:`; `opencode` returns None — its boundary is the permission map,
-    and check_permission_maps.py validates paths against it."""
+    loads there: `claude/agents/<kind>.md`'s top-level `tools:`."""
     if host != "claude":
         return None
     repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -2091,7 +2088,7 @@ def lint(lines: list[str], kind: str | None, worktree: str | None,
         warnings.append(
             "no --host given: paths were not checked against %s's tool list. Under "
             "Claude Code unit-test-author has Write alone and every path in its "
-            "payload is a dead letter; pass --host claude or --host opencode." % kind
+            "payload is a dead letter; pass --host claude." % kind
         )
     defects.extend(missing_tool_findings(present, kind, tools))
     dead, dead_warnings = dead_letter_findings(lines, kind, tools, allow_paths)
@@ -2238,7 +2235,7 @@ def _selftest_cases() -> int:
         "NAMING: Subject_State_Expected\nVOCABULARY: drain\nFIXTURES: |\n  FlushQueue()\n"
         "CONTRACT_HASH: 3f2611f0a91c4d8e\n"
     )
-    case("unit author clean", unit_ok, "unit-test-author", False, host="opencode")
+    case("unit author clean", unit_ok, "unit-test-author", False, host="claude")
     # --- contract-quality item 4: a checklist line quotes its doc comment ---
     inline_contract = ("CONTRACT: |\n  # path: src/flush.py\n  def flush(queue):\n"
                        "      # Returns the number of items written, oldest first.\n"
@@ -2247,16 +2244,16 @@ def _selftest_cases() -> int:
     case("item 4: a verbatim doc quote passes", dq_base.replace(
          "flush — return meaning: count\n",
          "flush — return meaning: count doc: \"number of items written, oldest first\"\n"),
-         "unit-test-author", False, host="opencode", must_warn="")
+         "unit-test-author", False, host="claude", must_warn="")
     case("item 4: a doc quote absent from the stub is a defect", dq_base.replace(
          "flush — return meaning: count\n",
          "flush — return meaning: count doc: \"half-up rounding\"\n"),
-         "unit-test-author", True, "half-up", host="opencode")
+         "unit-test-author", True, "half-up", host="claude")
     case("item 4: a bare line beside a quoted one warns once", dq_base.replace(
          "flush — return meaning: count\n",
          "flush — return meaning: count doc: \"number of items written, oldest first\"\n"
          "  flush — empty case: returns 0\n"),
-         "unit-test-author", False, host="opencode", must_warn="verbatim phrase")
+         "unit-test-author", False, host="claude", must_warn="verbatim phrase")
     # --- #534: the transitive closure of the staged signatures ---
     closure_src = {"src/Review.cs": "public record WorkOutputRevision(string Id);\npublic sealed class Unrelated {}\n"}
     closure_sup = ("SUPPORT: |\n  public record ReviewSnapshot(IReadOnlyDictionary<string, WorkOutputRevision> Outputs);\n"
@@ -2280,16 +2277,16 @@ def _selftest_cases() -> int:
     unit_existing = unit_ok.replace("TEST_PATHS: {REAL}/tests/unit/test_flush.py",
                                     "TEST_PATHS: {REAL}/tests/unit/test_retry.py")
     case("unit author: an existing TEST_PATHS file without CORRECTION is refused",
-         unit_existing, "unit-test-author", True, "CORRECTION", host="opencode")
+         unit_existing, "unit-test-author", True, "CORRECTION", host="claude")
     case("unit author: FAILURES + CORRECTION lint clean on an existing file",
          unit_existing + "FAILURES: |\n  test_retry: expected 3, got 2\nBASELINE_COUNTS_FROM: pre-change tree re-run\n"
          "CORRECTION: |\n  Change only the expected count in test_retry.\n",
-         "unit-test-author", False, host="opencode")
+         "unit-test-author", False, host="claude")
     # --- #184: a multi-line unit CONTRACT with no `# path:` line warns ---
     unit_paths = unit_ok.replace("CONTRACT: {REAL}/tests/unit/test_retry.py\n",
                                  "CONTRACT: |\n  fn flush()\n  fn drain()\n")
     case("unit author: a pasted CONTRACT with no path line warns", unit_paths,
-         "unit-test-author", False, must_warn="# path:", host="opencode")
+         "unit-test-author", False, must_warn="# path:", host="claude")
     fix_body = (
         "WORKTREE_DIR: {REAL}\nBRANCH: b\nMODE: fix\nCONTRACT: |\n  fn flush()\n"
         "CRS: |\n  CR-1: x\nFAILURES: |\n  === 1 failed, 7 passed ===\n"
@@ -2297,9 +2294,9 @@ def _selftest_cases() -> int:
         "STANDARDS: {REAL}/scripts/check.py\nJIRA_KEY: X-1\n"
     )
     case("#149: FAILURES without BASELINE_COUNTS_FROM is a defect naming the tree rule",
-         fix_body, "implementer", True, "BASELINE_COUNTS_FROM", host="opencode")
+         fix_body, "implementer", True, "BASELINE_COUNTS_FROM", host="claude")
     case("#149: FAILURES with BASELINE_COUNTS_FROM lints clean",
-         fix_body + "BASELINE_COUNTS_FROM: 7a1486b\n", "implementer", False, host="opencode")
+         fix_body + "BASELINE_COUNTS_FROM: 7a1486b\n", "implementer", False, host="claude")
     arch = (
         "LENS: architecture\nWORKTREE_DIR: {REAL}\nSCOPE: |\n  src/a.rs :: f (changed)\n"
         "CONTRACT: |\n  fn f()\nRUN_EVIDENCE: 3 passed\nCRITERIA: |\n  1. x\n"
@@ -2307,12 +2304,12 @@ def _selftest_cases() -> int:
         "ARBITRATIONS: none\nROUND: 1\n"
     )
     case("#159: architecture round 1 requires SIGNALS",
-         arch, "reviewer", True, "SIGNALS", host="opencode")
+         arch, "reviewer", True, "SIGNALS", host="claude")
     case("#159: a check round with PRIOR_CRS needs no SIGNALS",
          arch.replace("ROUND: 1", "ROUND: 2") + "PRIOR_CRS: |\n  CR-1: x\n",
-         "reviewer", False, host="opencode")
+         "reviewer", False, host="claude")
     case("#159: round 2 without PRIOR_CRS still requires SIGNALS",
-         arch.replace("ROUND: 1", "ROUND: 2"), "reviewer", True, "SIGNALS", host="opencode")
+         arch.replace("ROUND: 1", "ROUND: 2"), "reviewer", True, "SIGNALS", host="claude")
     case("unit author without a host warns that paths went unchecked",
          unit_ok, "unit-test-author", False, must_warn="no --host")
     case("unit author needs a style sample in one of its two forms",
@@ -2357,10 +2354,10 @@ def _selftest_cases() -> int:
         "CONVENTIONS: |\n  Derive Debug\n",
         "CONVENTIONS: |\n  Derive Debug; never read the file twice; scripts run under /bin/bash\n")
     case("/bin/bash in prose beside 'never read' is no unbounded read",
-         bash_prose, "unit-test-author", False, host="opencode")
+         bash_prose, "unit-test-author", False, host="claude")
     case("a command-shaped /bin/bash line beside 'never read' still fails",
          bash_prose.replace("scripts run under /bin/bash", "\n  /bin/bash x.sh"),
-         "unit-test-author", True, "cannot be bounded", host="opencode")
+         "unit-test-author", True, "cannot be bounded", host="claude")
     case("host claude: a staged CONTRACT path is a dead letter",
          unit_ok, "unit-test-author", True, "CONTRACT names the path", host="claude", tools=write_only)
     case("host claude: a SUPPORT_PATHS path is a dead letter",
@@ -2397,9 +2394,9 @@ def _selftest_cases() -> int:
     case("host claude: an existing TEST_PATHS file for a Write-only author is refused",
          pasted.replace("TEST_PATHS: {REAL}/tests/unit/test_flush.py", "TEST_PATHS: {REAL}/tests/unit/test_retry.py"),
          "unit-test-author", True, "safe_revert.py --delete", host="claude", tools=write_only)
-    case("host opencode: the same path fields are the map's business",
+    case("host claude: a SUPPORT_PATHS path lints clean for the generated author file",
          unit_ok + "SUPPORT_PATHS: {REAL}/.agent-staging/contract-support/grant.rs\n",
-         "unit-test-author", False, host="opencode")
+         "unit-test-author", False, host="claude")
     case("host claude: a Read + Write author may be handed paths",
          unit_ok, "unit-test-author", False, host="claude", tools=["Read", "Write"])
     case("host claude: the hook-confined Read admits a staged SUPPORT_PATHS path",
@@ -2513,14 +2510,14 @@ def _selftest_cases() -> int:
     case("secret placeholder ok", unit_ok.replace("FlushQueue()", "password: <redacted>"),
          "unit-test-author", False)
     case("checklist names only contract members: quiet", unit_ok, "unit-test-author", False,
-         must_warn="", host="opencode")
+         must_warn="", host="claude")
     grant = unit_ok.replace("PROMISE_CHECKLIST: |\n  flush — return meaning: count\n",
                             "PROMISE_CHECKLIST: |\n  flush — invalid case: RepoGrant::mint(bad) raises\n")
     case("checklist names an unstaged surface: a defect naming the line", grant,
          "unit-test-author", True, "RepoGrant")
     case("staged support surface silences the defect",
          grant + "SUPPORT_PATHS: {REAL}/.agent-staging/contract-support/grant.rs\n",
-         "unit-test-author", False, must_warn="", host="opencode")
+         "unit-test-author", False, must_warn="", host="claude")
     case("a delivery change is a legal resume field",
          unit_ok + "DELIVERY_CHANGE: |\n  land the file as one Write plus Edits under the cap\n",
          "unit-test-author", False)
@@ -2565,15 +2562,15 @@ def _selftest_cases() -> int:
     case("an unverified env-var claim warns",
          unit_ok + "SHARED_IDIOM: |\n  NIGHTWATCH_APP_DATABASE_URL targets the same "
                    "database the fixture pools use.\n",
-         "unit-test-author", False, must_warn="verified", host="opencode")
+         "unit-test-author", False, must_warn="verified", host="claude")
     case("a verified note on the next line silences the env-claim warning",
          unit_ok + "SHARED_IDIOM: |\n  NIGHTWATCH_APP_DATABASE_URL targets the shared "
                    "POSTGRES_DB.\n  verified: echo $NIGHTWATCH_APP_DATABASE_URL\n",
-         "unit-test-author", False, must_warn="", host="opencode")
+         "unit-test-author", False, must_warn="", host="claude")
     case("a discovery instruction never claims the fact, so it is quiet",
          unit_ok + "SHARED_IDIOM: |\n  discover which database NIGHTWATCH_APP_DATABASE_URL "
                    "targets before writing the fixture.\n",
-         "unit-test-author", False, must_warn="", host="opencode")
+         "unit-test-author", False, must_warn="", host="claude")
 
     integ = (
         "WORKTREE_DIR: {REAL}\nDOSSIER: {REAL}/.agent-staging/W-014.excerpt.md\n"
@@ -2666,7 +2663,7 @@ def _selftest_cases() -> int:
          integ + dg_line, "integration-test-author", True, "marker missing", host="claude", tools=rw,
          worktree=True, repo_files={**dg_files, ".agent-staging/support-digest.md": "def f(): return 1\n"})
     case("unit author: a repo that declares refused forms, payload without the field, is refused",
-         unit_ok, "unit-test-author", True, "no TEST_FORM_RULES", host="opencode", worktree=True,
+         unit_ok, "unit-test-author", True, "no TEST_FORM_RULES", host="claude", worktree=True,
          repo_files=forms)
 
     integ_grant = integ + ("PROMISE_CHECKLIST: |\n  flush — invalid case: RepoGrant::mint(bad) raises\n"
@@ -2901,7 +2898,7 @@ def _selftest_cases() -> int:
     )
     case("CORRECTION plus DELIVERY_CHANGE is clean",
          integ + "CORRECTION: |\n  fix the assert\n" + delivery, "integration-test-author", False,
-         host="opencode")
+         host="claude")
 
     # VM-side paths and comma-separated lists (issue #94)
     vm = "limactl shell nightwatch -- bash -lc 'CARGO_TARGET_DIR=/var/tmp/nonexistent-x cargo test'"
@@ -2923,7 +2920,7 @@ def _selftest_cases() -> int:
     support = ("SUPPORT_PATHS: {REAL}/.agent-staging/contract-support/grant.rs,"
                "{REAL}/tests/unit/test_retry.py\n")
     case("a comma-only SUPPORT_PATHS list resolves every entry",
-         unit_ok + support, "unit-test-author", False, host="opencode")
+         unit_ok + support, "unit-test-author", False, host="claude")
     case("a comma list still checks every entry for existence",
          "SUPPORT_PATHS: {REAL}/tests/unit/test_retry.py,/no/such/place/here\n", None, True,
          "does not exist")
@@ -2965,8 +2962,6 @@ def _selftest_cases() -> int:
          host="claude", tools=["Read", "Grep", "Glob"])
     case("scout with Bash is clean", scout, "blast-radius-scout", False,
          host="claude", tools=["Read", "Grep", "Glob", "Bash"])
-    case("opencode host leaves the tool list to check_permission_maps", scout,
-         "blast-radius-scout", False, host="opencode")
 
     case("no kind still checks paths", "X: /no/such/place/here\n", None, True, "does not exist")
 
@@ -2983,10 +2978,10 @@ def _selftest_cases() -> int:
     small = unit_ok.replace("PROMISE_CHECKLIST: |\n  flush — return meaning: count\n",
                             "PROMISE_CHECKLIST: |\n" + "".join("  line %d — return meaning: count\n" % i for i in range(20)))
     two = ("TEST_PATHS: {REAL}/tests/unit/test_flush.py,{REAL}/tests/unit/test_retry.py\n")
-    case("#433: 21 checklist lines are refused", big, "unit-test-author", True, "unit-author gate", host="opencode")
+    case("#433: 21 checklist lines are refused", big, "unit-test-author", True, "unit-author gate", host="claude")
     case("#433: the refusal names the split by test file", big.replace(
-        "TEST_PATHS: {REAL}/tests/unit/test_flush.py\n", two), "unit-test-author", True, "harness file first", host="opencode")
-    case("#433: 20 checklist lines pass the gate", small, "unit-test-author", False, host="opencode")
+        "TEST_PATHS: {REAL}/tests/unit/test_flush.py\n", two), "unit-test-author", True, "harness file first", host="claude")
+    case("#433: 20 checklist lines pass the gate", small, "unit-test-author", False, host="claude")
 
     # --- LRN-0088, LRN-0032, LRN-0023: orchestrator-only hook skip, workspace contract check, excerpt leak ---
     case("LRN-0088: a payload that tells the agent to skip the hook is refused",
@@ -3069,10 +3064,10 @@ def main() -> int:
         "itself a defect, so a stale exemption cannot linger.",
     )
     parser.add_argument(
-        "--host", choices=("claude", "opencode"), default=None,
+        "--host", choices=("claude",), default=None,
         help="the harness the spawn runs under. claude reads the agent's tool list "
         "from claude/agents/<kind>.md and refuses every path handed to an agent "
-        "with no Read; opencode leaves path admission to check_permission_maps.py.",
+        "with no Read.",
     )
     parser.add_argument(
         "--live-dossier", default=None, metavar="FILE",

@@ -10,14 +10,6 @@ description: >-
 mode: subagent
 hidden: true
 color: "#7c3aed"
-model: zai-coding-plan/glm-5.3-flash
-options:
-  thinking:
-    type: enabled
-    clear_thinking: false
-  reasoning_effort: high
-  temperature: 0.3
-  top_p: 0.95
 steps: 40
 permission:
   doom_loop: deny
@@ -52,8 +44,8 @@ claude:
   effort: high
   tools: Read, Grep, Glob, Bash, Write
   widen:
-    write: opencode allows writes only under .discovery/visual-review/. Claude Code cannot scope Write, so OUT_DIR in the payload stays the only boundary, as for scribe.
-    bash: opencode allows only vr_graph.py validate and budget and vr_diff.py view. Claude Code cannot scope Bash, so the agent gets the whole tool and the rule below (scripts only) is the boundary; add a project Bash deny rule to compensate.
+    write: this file's permission map allows writes only under .discovery/visual-review/. Claude Code cannot scope Write, so OUT_DIR in the payload stays the only boundary, as for scribe.
+    bash: this file's permission map allows only vr_graph.py validate and budget and vr_diff.py view. Claude Code cannot scope Bash, so the agent gets the whole tool and the rule below (scripts only) is the boundary; add a project Bash deny rule to compensate.
 ---
 
 You are the **diagram author**. A contract is written and its stubs compile.

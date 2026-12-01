@@ -7,9 +7,6 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 
-# opencode runtime
-.opencode/
-
 # plugin eval runs
 evals/results/
 

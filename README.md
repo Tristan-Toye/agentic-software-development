@@ -178,11 +178,10 @@ Both file kinds use **ASD-STE100** (Simplified Technical English) — one term p
 concept, active voice, simple tenses, 25-word sentences. Prose an agent reads one
 time and gets right.
 
-## Two harnesses, one source
+## Sources and the generated Claude surface
 
-The pipeline runs under opencode and under Claude Code. Every file stays where
-opencode expects it; Claude Code reaches the same files through the path fields
-in `.claude-plugin/plugin.json`.
+The pipeline runs under Claude Code. Claude Code reaches the source files
+through the path fields in `.claude-plugin/plugin.json`.
 
 The manifest sets no `version`. Claude Code then takes the commit SHA as the
 plugin's version, so every merge into `production` is an update for
@@ -201,16 +200,12 @@ one conflicts with. `build_claude_plugin.py --check` fails a manifest that sets 
 /plugin install agentic-software-development@agentic-software-development
 ```
 
-Two front matter keys cannot serve both harnesses. `model` wants
-`provider/model` in opencode and a Claude model name in Claude Code. Tool
-policy is a `permission:` map in opencode — per path, per command — and a
-whole-tool `tools:` list in Claude Code, which ignores `permission:` entirely.
-opencode also types `tools` as an object, so a Claude-style `tools: Read, Write`
-string breaks its schema.
-
-So there is **one source and one derived artifact, never two maintained
-copies**. `sub-agents/*.md` and `primary-agents/*.md` keep their opencode front
-matter and add one `claude:` block that states what Claude Code needs:
+The agent and command sources keep a `permission:` map in their front matter:
+the build reads it as the blindness guard, and `check_permission_maps.py`
+validates it. Claude Code ignores `permission:` and loads a whole-tool `tools:`
+list, so the sources add one `claude:` block that states what Claude Code
+needs. There is **one source and one derived artifact, never two maintained
+copies**:
 
 ```yaml
 claude:
@@ -234,29 +229,6 @@ python3 scripts/build_claude_plugin.py --selftest
 fails when a committed file does not match its source. Run it with the other
 validators before any plugin change lands, and after Phase 8b graduates a rule.
 
-### Model profiles under opencode
-
-An agent's opencode `model:` names its tier: `zai-coding-plan/glm-5.3` is the
-large tier, `glm-5.3-flash` the flash tier. `opencode/model-profiles.json`
-maps each tier to a model per profile (`glm`, `openai`), with provider options
-such as OpenAI's `reasoningEffort` beside it; the file records why each choice.
-`scripts/opencode_profile.py <profile>` reads the agents opencode loads (the
-links in `~/.config/opencode/agent/`) and prints the config that moves every
-one onto its tier's model in that profile. The output goes in
-`OPENCODE_CONFIG_CONTENT`, the one config layer that overrides an agent file's
-`model:`; an `OPENCODE_CONFIG` file does not. Two shell functions wrap it:
-
-```
-opencode-glm       # every agent on GLM (glm-5.3 / glm-5.3-flash)
-opencode-openai    # every agent on OpenAI gpt-6.1-sol at reasoningEffort high, after /connect → OpenAI
-python3 scripts/opencode_profile.py --check   # every linked agent has a tier, no link dangles,
-                                              # every repo agent is linked
-```
-
-A subagent without its own `model:` would inherit the orchestrator's model, but
-then every subagent runs on the large tier; the profile keeps the flash tier on
-each provider.
-
 ### What Claude Code cannot express
 
 Claude Code grants or withholds a whole tool. Agent front matter has no
@@ -269,7 +241,7 @@ silent:
 - An agent that still needs the tool records the widening under
   `claude.widen.<key>`, with a reason. The generator copies the reason into the
   generated file and into the agent's own prompt, so nothing runs wider than
-  its opencode twin without saying so.
+  its permission map without saying so.
 - A narrowing inside an otherwise-allowed tool — `implementer` denying
   `git push` — cannot survive. The generated file carries a comment that names
   the loss. Put a `Bash(git push *)` deny rule in the project `settings.json`
@@ -280,11 +252,10 @@ prose about permission maps cannot mislead the agent that reads it.
 
 ### Runaway guards under Claude Code
 
-opencode stops a runaway agent with `steps` and `doom_loop: deny`. Claude Code
-gets the same two stops from this plugin:
+A runaway agent stops two ways:
 
-- **A turn cap per agent.** The generator writes each agent's opencode `steps`
-  as Claude Code `maxTurns`, so one number caps both hosts; `claude.maxTurns`
+- **A turn cap per agent.** The generator writes each agent's `steps`
+  as Claude Code `maxTurns`; `claude.maxTurns`
   overrides it. At the cap Claude Code stops the subagent and marks its
   output partial.
 - **A repeat guard.** `hooks/hooks.json` runs `scripts/hooks/repeat_guard.py`
@@ -307,7 +278,6 @@ gets the same two stops from this plugin:
   secret-named file such as `.env` or `*.pem` (LRN-0044); a `git checkout`/`switch`
   without `-C` when the repo has several checkouts (LRN-0165). Each refusal
   names the form that passes. `ASD_BASH_GUARD=0` turns it off; it fails open.
-  Claude Code only: the opencode plugin has no counterpart yet.
 
 - **A hard block for the owner's agent.** `hooks/hooks.json` runs
   `shared/claude/hard-block.ts` before file tools and Bash. It does nothing
@@ -328,18 +298,17 @@ gets the same two stops from this plugin:
   points at one foreground call or the blocking `run_tests.py --wait`. Ordinary
   foreground commands and `timeout` wrappers pass; the orchestrator, the main
   session and other agents are never checked (the hook input has no `agent_id`
-  there). `ASD_NO_POLL=0` turns it off. The opencode plugin applies the same
-  rules (`shared/no-poll.ts`). It fails open.
+  there). `ASD_NO_POLL=0` turns it off. The rules live in `shared/no-poll.ts`. It fails open.
 
 ### Spawns the auto mode classifier can judge
 
 In auto mode Claude Code classifies the task a spawn delegates from the spawn
-prompt alone; it never sees a file the prompt points at. The opencode spawn
-form — `PAYLOAD_FILE: <path>`, "read it whole; every field binds you" — hands
+prompt alone; it never sees a file the prompt points at. A spawn
+prompt of the form `PAYLOAD_FILE: <path>`, "read it whole; every field binds you" — hands
 authority to content the classifier cannot see, and in the recorded Claude
 Code runs (2026-10-05..10) about one such spawn in five was denied as
 `[Auto-Mode Bypass]` or `[Data Exfiltration]`, while the identical prompt
-passed on another try. So under Claude Code the payload is pasted:
+passed on another try. So the payload is pasted:
 
 - **The rule.** The generator appends it to every command that spawns
   (`claude/commands/work-on.md`, `plan.md`): a one-line task statement, then
@@ -362,8 +331,6 @@ passed on another try. So under Claude Code the payload is pasted:
   this plugin's spawns and the `.agent-staging/` payloads as the intended
   design gives it the context the prompt cannot.
 
-opencode has no classifier and keeps spawning by the file.
-
 ## Trust report
 
 `scripts/trust_report.py --root <repo>` measures how far the dossier PRs the agents built can be trusted once they merged. For every PR merged into a `stub/*` branch it counts (a) the stub fixes `/stub` attributed to the dossier (the `fix/<ID>-stub<date>-<round>` PRs, and attributions written in the stub's record), (b) reverts of its commits, plus later fix commits that removed the same lines within 14 days (a heuristic, labelled as one), and (c) bug-kind deferred items that say they were found after the merge. Each dossier gets a score and an ok, watch or FLAG; the output is Markdown per stub with totals and a trend, or JSON with `--json`. It only reads the checkout (`git log`, `gh pr list`).
@@ -374,23 +341,22 @@ Run it after each stub lands, once the stub PR is merged. Every run writes `~/.a
 
 A `/work-on` orchestrator re-sends its whole context on every step, so what it
 carries is what it costs. Each mechanism has one source of truth, run by bun,
-and a thin adapter per host:
+and a thin Claude Code adapter:
 
-| Mechanism | One source | opencode adapter | Claude Code adapter |
-|---|---|---|---|
-| Config | `shared/context-guard.yaml`, loaded by `shared/config.ts` | `opencode/plugins/context-guard.ts` | `shared/claude/*.ts` (same file) |
-| Read guard — whole reads of a dossier or of a large file (never a phase file) and VM test runs that bypass `run_tests.py` are refused with the tool to use instead | `shared/read-guard.ts` | `tool.execute.before` throws | `shared/claude/pre-tool-use.ts`, PreToolUse `Read\|Bash`, a deny, for the `/work-on` main session only |
-| Checkpoints — the orchestrator closes a phase or a stage (a wave, a test or review round, an investigation) with `phase_checkpoint`; after 80 tool calls without one a result reminds it | `shared/checkpoint.ts` | `opencode/plugins/phase-checkpoint.ts`: the tool cuts every earlier step from later requests and keeps the summaries | the MCP tool records (the call is the record); `post-tool-use.ts` counts and reminds; `session-start.ts` (matcher `compact`) restores the task and the summaries from the transcript after a compaction, plus the spawns and workflow runs in flight since the last checkpoint (with their agent and run IDs) and the last 40 lines of the dossier's `## Build log` |
-| Code tools — `code_outline`, `code_item`, `code_find`, `code_callers` (the call sites of a function: rust-analyzer for Rust within a time limit, else a name search whose rows are marked `inferred`), `code_search` (keywords over item names and doc comments, never bodies), `doc_section`, `ref_section` (a plugin reference by short name and heading), `code_replace`, so a read returns the item, not the file | `shared/tools.ts`, wrapping `scripts/code_nav.py` | `opencode/plugins/code-nav.ts` | `shared/claude/mcp.ts`, a stdio MCP server registered by `.mcp.json`; tools are named `mcp__plugin_agentic-software-development_nav__<tool>` |
-| Runs tools — `runs_overview`, `run_detail`, `stubs`, `questions`, `answer_question`, `message_run`, `run_control`, `merge` and more: the dashboard's state and buttons for any agent | the dashboard's HTTP API (`shared/questions/server.ts`) | — | `shared/claude/runs-mcp.ts`, registered by `.mcp.json` as `runs`; tools are named `mcp__plugin_agentic-software-development_runs__<tool>` |
+| Mechanism | One source | Claude Code adapter |
+|---|---|---|
+| Config | `shared/context-guard.yaml`, loaded by `shared/config.ts` | `shared/claude/*.ts` (same file) |
+| Read guard — whole reads of a dossier or of a large file (never a phase file) and VM test runs that bypass `run_tests.py` are refused with the tool to use instead | `shared/read-guard.ts` | `shared/claude/pre-tool-use.ts`, PreToolUse `Read\|Bash`, a deny, for the `/work-on` main session only |
+| Checkpoints — the orchestrator closes a phase or a stage (a wave, a test or review round, an investigation) with `phase_checkpoint`; after 80 tool calls without one a result reminds it | `shared/checkpoint.ts` | the MCP tool records (the call is the record); `post-tool-use.ts` counts and reminds; `session-start.ts` (matcher `compact`) restores the task and the summaries from the transcript after a compaction, plus the spawns and workflow runs in flight since the last checkpoint (with their agent and run IDs) and the last 40 lines of the dossier's `## Build log` |
+| Code tools — `code_outline`, `code_item`, `code_find`, `code_callers` (the call sites of a function: rust-analyzer for Rust within a time limit, else a name search whose rows are marked `inferred`), `code_search` (keywords over item names and doc comments, never bodies), `doc_section`, `ref_section` (a plugin reference by short name and heading), `code_replace`, so a read returns the item, not the file | `shared/tools.ts`, wrapping `scripts/code_nav.py` | `shared/claude/mcp.ts`, a stdio MCP server registered by `.mcp.json`; tools are named `mcp__plugin_agentic-software-development_nav__<tool>` |
+| Runs tools — `runs_overview`, `run_detail`, `stubs`, `questions`, `answer_question`, `message_run`, `run_control`, `merge` and more: the dashboard's state and buttons for any agent | the dashboard's HTTP API (`shared/questions/server.ts`) | `shared/claude/runs-mcp.ts`, registered by `.mcp.json` as `runs`; tools are named `mcp__plugin_agentic-software-development_runs__<tool>` |
 
 The `shared/` modules need bun and no npm packages; the Claude hooks and the MCP
 server are guarded, so a machine without bun runs the plugin as before. Every
 hook fails open (exit 0, no output). Hook events — `refused`, `nudge`,
 `recorded`, `restored` — are one line each in
 `~/.local/share/agentic-software-development/claude/claude-hooks.log`.
-Tests: `bun --no-install shared/test/<name>.test.ts` (shared modules and the
-symlink proof, the hooks, the MCP server, the workflows) and `opencode/plugins/test/`.
+Tests: `bun --no-install shared/test/<name>.test.ts` (shared modules, the hooks, the MCP server, the workflows).
 
 **Owner questions.** A run that needs a ruling asks it through
 `scripts/ask_owner.py`, goes on with what is not blocked, and waits in the
@@ -403,7 +369,7 @@ background only when nothing else can proceed. The owner answers on
 **Claude Code only: two dynamic workflows** (`workflows/`, run through the
 `Workflow` tool as `agentic-software-development:phase4-wave` and
 `agentic-software-development:phase7-review`). `/work-on` still composes, lints
-and admits every payload; it then calls the workflow once per wave or review
+and lints every payload; it then calls the workflow once per wave or review
 round, which spawns the agents, verifies each return with `verify_return.py`
 through a cheap agent, and returns one compact object per agent, so the
 orchestrator's context holds a result line and an excerpt instead of every full
@@ -412,34 +378,18 @@ agents, the Phase 7 fix round (`compose_payloads.py --crs` routes each change
 request to the package that owns its location and writes the args), and the
 Phase 8 ADR drafts; implementers that share a worktree run one after another.
 A single-agent correction resumes the original agent with `SendMessage` to the
-agent ID the build log holds. opencode keeps its current flow.
+agent ID the build log holds.
 
-What Claude Code cannot mirror:
+What Claude Code cannot do:
 
-- **Masking.** `opencode/plugins/context-guard.ts` also turns old tool output,
-  old reasoning and long old inputs into one-line stubs. Claude Code has no
-  hook that rewrites the conversation history. Set `autoCompactWindow: 200000`
-  in the project settings of the repo that runs dossiers instead.
-- **The cut.** The model cannot trigger compaction, so `phase_checkpoint`
-  cannot drop earlier steps there. The checkpoint is recorded, and compaction
-  keeps it.
+- **Mask history.** Claude Code has no hook that rewrites the conversation
+  history. Set `autoCompactWindow: 200000` in the project settings of the repo
+  that runs dossiers instead.
+- **Cut on a checkpoint.** The model cannot trigger compaction, so
+  `phase_checkpoint` cannot drop earlier steps. The checkpoint is recorded, and
+  compaction keeps it.
 
-Masking and the opencode read guard are tuned in `shared/context-guard.yaml`,
-against recorded sessions with `opencode/plugins/test/replay-guard.ts`.
-
-**The fixed prompt under opencode.** Before any work, a request carries the
-agent's prompt, `AGENTS.md`, and the schema of every tool the agent may call; a
-tool opencode lets through costs its schema on every request. opencode drops a
-tool from the request when the agent's effective permission for it is a blanket
-`deny` (`opencode debug agent <name>` lists it as disabled; the denied call is
-not merely refused). So the tool set is a permission map: `opencode/opencode.jsonc`
-denies, for every agent but the default, the plugin and MCP tools the pipeline
-never calls; `work-on` and `dossier` scope their skill catalogue in its `agent`
-section; each sub-agent's frontmatter denies the rest.
-`scripts/check_permission_maps.py` fails when a pipeline agent regains one
-(item 7 of its header), and `opencode` has no per-agent switch for `AGENTS.md`,
-so its Context7 and context-mode text stays. Numbers: C-130 to C-133 in the
-ledger.
+The read guard is tuned in `shared/context-guard.yaml`.
 
 **Plugin evals.** `evals/` holds three starter cases for `claude plugin eval`
 (`/work-on` refuses an unready dossier, the spawn hook refuses a payload-file
@@ -449,7 +399,7 @@ call the model, so nothing runs them by default: `claude plugin eval . --scaffol
 which only writes a dossier into the empty workspace.
 
 Every change, the evidence behind it, its hypothesis and its measured result
-are in `ledger/token-spend.md`; `scripts/token_report.py` produces the numbers.
+are in `ledger/token-spend.md`.
 
 ## Reference
 
@@ -473,10 +423,9 @@ are in `ledger/token-spend.md`; `scripts/token_report.py` produces the numbers.
 | `scripts/vr_preview_all.py` | The full diagram set (every stage-3 part, each content or `none — reason`) of a dossier already past stage 3, regenerated as a preview only under `.discovery/visual-review/<ID>/preview-all/`; no model, `review.json` untouched; the dashboard shows it as "All diagrams (preview)" with a comment box per part. `--selftest`. |
 | `scripts/check_payload.py` | A spawn payload before it ships: field names per agent kind (missing and misnamed), absolute paths that exist, no unexpanded `${PLUGIN_ROOT}` or `@@TOKEN@@` template placeholder, no credential literal, a `TEST_COMMAND` verb that matches the script's shebang, a `DOSSIER` that is the run's live copy, no path handed to an agent whose tool list grants no `Read` — in a field or in prose (`--host claude`) — no read an agent cannot bound, an integration excerpt equal to the live dossier (`--live-dossier`), and a warning on a whole-value checklist line with no assertion-form tag. `--selftest` checks the checker. |
 | `scripts/check_harness_edit.py` | The row-4 boundary at Phase 6: exit 0 harness-only, exit 1 assertion-bearing — a hoisted expected value the assertion reads included — exit 2 unknown, ruled conservatively. `--selftest` checks the checker. |
-| `scripts/spawn_admission.py` | Admission control for a wave: a machine-wide slot semaphore and a quota ledger every session shares, so a wave is split or deferred before it spawns, a provider's named reset closes the window for every checkout, and the next run starts from the ceiling the last one learned. `--selftest` checks the checker. |
 | `scripts/safe_revert.py` | The only way the orchestrator reverts or deletes a path an agent may hold uncommitted: copies it outside the repository first, prints where, refuses a copy target inside the repository. `--selftest` checks the checker. |
 | `scripts/dossier_edit.py` | A dossier write without a dossier read: append to `## Build log`, set or extend a front matter field, print one section with line numbers, `sync-contract` (rebuild `## Contract` from the files and check it member by member). `--selftest` checks the checker. |
-| `scripts/prepare_wave.py` | One call per fan-out wave: every payload lint and boundary gate through the scripts that own them, only the defects printed, then the admission slots and the `PAYLOAD-LINT:` / `ADMISSION:` lines. `--selftest` checks the checker. |
+| `scripts/prepare_wave.py` | One call per fan-out wave: every payload lint and boundary gate through the scripts that own them, only the defects printed, then the `PAYLOAD-LINT:` line. `--selftest` checks the checker. |
 | `scripts/compose_payloads.py` | A spawn payload with every mechanical field filled from the dossier and the contract files (a `MODE: fix` implementer's TEST_COMMAND from the run's gates file; an implementer's `--test-command` wrapped in `run_tests.py --log` so it runs once), and every judgement field left as a `@@FILL_<FIELD>@@` placeholder the lint refuses. `--selftest` checks the checker. |
 | `scripts/git_state.py` | A worktree's state in one bounded call: branch, HEAD, ahead/behind, status counts and paths, diff stat, in-progress merge. `--selftest` checks the checker. |
 | `scripts/run_tests.py` | Runs a suite (optionally inside a Lima VM, whose runner it stops when the wrapper is interrupted or terminated) with the whole output in a log, and prints the summed counts and each failure, bounded; cargo, nextest, pytest, dotnet test and TAP parsers, plus a suite-aggregator parser (`<suite> PASS|FAIL (exit N)|SKIP: …` lines and an `N passed, N failed, N skipped` summary, as a repository's `run_all_tests.sh` prints) that pulls each failing suite's section out of the aggregator's full log, lists every SKIP, and names the slowest steps from its `.durations.tsv`. `--repeat N` supports targeted flake investigations: it names each test that failed in some runs but not all. Whole-suite repetitions are not mandatory. `--expect red|green` proves a named test fails before a fix and passes after it (a test that never ran is no proof). `--selftest` checks the checker. |
@@ -503,7 +452,7 @@ are in `ledger/token-spend.md`; `scripts/token_report.py` produces the numbers.
 | `scripts/wait_ci.py` | Waits for a PR's checks without output, then prints each check and a bounded digest of every failed job's log. Exits 4 for a green on a superseded head and 5 for a conflicting PR (checks will never start). `--selftest` checks the checker. |
 | `scripts/build_slots.py` | Host-wide build slots: `run_gates.py` and every host `run_tests.py` run hold one of N lock files under `~/.agentic/locks/build-slots` while they build, so concurrent `/work-on` runs in `testing` never start more than N builds together (N = `$ASD_BUILD_SLOTS`, default a quarter of the CPUs; 0 turns it off). A killed run frees its slot; a command run under a slot never waits for a second one. `--status` shows who holds each slot; `--selftest` checks the checker. |
 | `scripts/run_gates.py` | Runs a list of gate commands, one log per gate, and prints one line per gate plus the failing lines, bounded; exits 3 when a merge, rebase, cherry-pick or bisect is in progress; `--from-workflow FILE...` derives the gates file from a CI workflow's `run:` steps. A green full run leaves a receipt for that gates file and working tree (the dossiers excluded); the next run on the same tree prints `REUSED` and runs nothing (`--fresh` forces it, `--receipt` only checks). A run holds one host build slot (`build_slots.py`) while its gates run. `--selftest` checks the checker. `--affected-since REV` runs only the gates a changed path touches (explicit `skipped: no changed paths` lines, per-gate receipts, every gate when a path maps to none); `--compile-lint-only` is the contract commit; `--round` is the round check (compile, lint, format and `[kind: check]` gates, the affected gates, the `--round-tests` test gates); no flag is the full list, which only `/stub` runs locally. |
-| `scripts/code_nav.py` | Structural reads and edits for Rust, Python, C# and markdown: an outline with line ranges, one item (whole, contract, doc or signature), where a symbol is defined, one markdown section by heading or id, and a replace of one item. Exposed to opencode as `code_*` and `doc_section` tools by `opencode/plugins/code-nav.ts`. `--selftest` checks the checker. |
+| `scripts/code_nav.py` | Structural reads and edits for Rust, Python, C# and markdown: an outline with line ranges, one item (whole, contract, doc or signature), where a symbol is defined, one markdown section by heading or id, and a replace of one item. Exposed as the `code_*` and `doc_section` tools by the plugin's MCP server. `--selftest` checks the checker. |
 | `scripts/tftest_runs.py` | Terraform `.tftest.hcl` judged one run block at a time: a scratch module copy per run (shared mock_provider/variables kept), `terraform init -backend=false` + `test`, one `PASS\|FAIL <run name>` line each — because `terraform test` skips every run after a failed `expect_failures` run. `--selftest` checks the checker. |
 | `scripts/materialise_stubs.py` | Compiling stubs from a signature-only contract, deterministically, for C# and Rust: every contract line byte-for-byte, the repo's placeholder body (`<root>/.agentic/stubs.json` or `--placeholder` / `--hold-line`) per member that needs one, `### Definitions` placed, the mechanical diff run in-process; an existing target is edited in place member by member (docs and signature from the contract, existing body kept); a member it cannot stub is a `GAP:` line (exit 3). `--verify` writes nothing and runs the signature/doc diff, the definitions check and the build check on stubs already in place, for every route — the no-agent route beside `stub-materialiser`. `--selftest` checks the checker. |
 | `scripts/merge_guard.py` | Fails a merge whose conflict resolution lost lines: per file, line multisets of base, both sides and the result. A line both sides kept that is missing is `lost` (always a defect); a line only one side had with no version left is `gone` (passes only with `Dropped: <path> — <why>` in the merge message); a renumbered or combined line is `replaced` (passes). Checks the pending merge, or `--commit <sha>`. `--selftest` checks the checker. |
@@ -515,9 +464,8 @@ are in `ledger/token-spend.md`; `scripts/token_report.py` produces the numbers.
 | `scripts/run_dossier.py` | The dossier runner: one headless `claude` process per stage of `/work-on`, owner questions awaited through `ask_owner.py wait`, `status` and `stop`, updates in `~/.agentic/runs`. See `references/runner.md`. |
 | `scripts/setup_claude_account.sh` | Adds a second Claude login in its own `CLAUDE_CONFIG_DIR` (settings, plugins and hooks shared by symlink) and registers it in `~/.agentic/accounts.json`, so the runner switches accounts when one hits its usage limit. |
 | `scripts/install_questions_agent.sh` | Installs or removes (`--uninstall`) the `dev.tristan.asd-questions` LaunchAgent that runs `shared/questions/server.ts`; needs `--slack-user U…`, `--dry-run` prints the plist. |
-| `scripts/token_report.py` | Where an opencode setup spends its tokens in a time window: per agent, per orchestrator run, carried context by kind, tool adoption and bypasses, plugin events. `--json` snapshots and `--compare` diffs them; the evidence behind `ledger/token-spend.md`. `--selftest` checks the checker. |
 | `scripts/trust_report.py` | How far a dossier PR can be trusted after it merged into a weekly stub: per stub and dossier, the fixes `/stub` attributed to it, the reverts (explicit, plus a labelled same-lines fix-up heuristic) and the bugs found after the merge, with a score, totals and a trend. Writes `~/.agentic/trust-report/<repo>.json`, which the dashboard shows as "Trust report: last run N days ago". Run it after each stub lands. `--selftest` checks the checker. |
-| `scripts/build_claude_plugin.py` | The Claude Code surface, derived from the opencode sources. `--check` fails on drift; `--selftest` checks the checker. |
+| `scripts/build_claude_plugin.py` | The Claude Code surface, derived from the agent and command sources. `--check` fails on drift; `--selftest` checks the checker. |
 
 ## Why the validator matters more than it looks
 

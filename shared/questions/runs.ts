@@ -357,7 +357,7 @@ export function buildLog(text: string): string {
   const i = text.indexOf("## Build log")
   return i < 0 ? "" : text.slice(i)
 }
-/** Same measure as scripts/budget_report.py: newline count of the text from `## Build log`; -1 if absent. */
+/** Newline count of the text from `## Build log`; -1 if absent. */
 export function logLength(text: string): number {
   const i = text.indexOf("## Build log")
   return i < 0 ? -1 : text.slice(i).split("\n").length - 1
