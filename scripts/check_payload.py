@@ -293,7 +293,7 @@ FIELDS: dict[str, dict[str, set[str]]] = {
     },
     "contract-reviewer": {
         "required": {"WORKTREE_DIR", "CONTRACT_PATHS", "CRITERIA", "CHECKLIST_RULES"},
-        "optional": {"BASE_TEMPLATES"},
+        "optional": {"BASE_TEMPLATES", "CRITERIA_NOT_FOR_STUBS"},
     },
     "stub-materialiser": {
         "required": {"WORKTREE_DIR", "CONTRACT", "OWNED_PATHS", "STUB_STYLE", "BUILD_CHECK"},
@@ -2223,6 +2223,8 @@ def _selftest_cases() -> int:
     case("contract reviewer clean", cr_ok, "contract-reviewer", False)
     case("contract reviewer: BASE_TEMPLATES is a known field", cr_ok + "BASE_TEMPLATES: src/base.py:40-88\n", "contract-reviewer", False)
     case("#403: the PAYLOAD-END sentinel is not an unknown field", cr_ok + "PAYLOAD-END: CR1 1a2b3c4d\n", "contract-reviewer", False)
+    case("contract reviewer: CRITERIA_NOT_FOR_STUBS is a known field",
+         cr_ok + "CRITERIA_NOT_FOR_STUBS: |\n  2 — owner tests/integration/test_x.py, env vm\n", "contract-reviewer", False)
     case("contract reviewer: an unknown field is still refused", cr_ok + "PLAN: the dossier\n", "contract-reviewer", True)
     # --- #198: a unit-author round on an existing test file needs CORRECTION ---
     unit_existing = unit_ok.replace("TEST_PATHS: {REAL}/tests/unit/test_flush.py",

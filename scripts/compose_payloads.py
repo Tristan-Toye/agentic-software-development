@@ -2421,7 +2421,7 @@ def route_main(args: argparse.Namespace) -> int:
             items.append({"agentType": "agentic-software-development:implementer", "label": "FIX-" + code,
                           "payloadPath": ns.out, "payloadSha256": sha, "root": pkg_root,
                           "branch": pkg_branch, "base": base, "owned": owned,
-                          "kind": "implementer", "pluginRoot": os.path.abspath(args.plugin_root)})
+                          "kind": "implementer", "mode": "fix", "pluginRoot": os.path.abspath(args.plugin_root)})
             lines.append("%s %d CR -> %s sha %s%s" % (code, len(routed[pkg]), ns.out, sha[:12],
                                                      " (+owns %s)" % ", ".join(added[pkg]) if added.get(pkg) else ""))
         with open(args.out, "w", encoding="utf-8") as fh:

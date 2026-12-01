@@ -158,6 +158,14 @@ noise. Two hard limits the section cannot excuse: another package's owned
 paths, and the contract files. A path the commit hook rewrote under an
 `EXPECTED_HOOK_OUTPUTS` glob is listed as `hook output (<step>)`.
 
+**`MODE: fix` also returns `SWEEP:` lines**: one per pattern fixed,
+`SWEEP: <pattern> — <search run> — <N> sites: <M> fixed, <K> not applicable`
+(or `SWEEP: none — <why this fix has no second site>`), and one
+`SWEEP-OPEN: <path>:<line> — <why it is not this package's>` line per site
+outside `OWNED_PATHS`. `verify_return.py --mode fix` refuses a return without a
+valid `SWEEP:` line and echoes the `SWEEP-OPEN:` lines; the orchestrator routes
+each one.
+
 **A script that embeds a program must parse that program.** When an owned
 path is a shell script that writes a program to a file in a heredoc and
 executes it, the file is two languages in one path, and every shell-level

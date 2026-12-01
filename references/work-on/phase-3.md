@@ -196,7 +196,9 @@ either is invisible to you for the same reason. `contract-reviewer` never
 sees the dossier, the plan, or your checklist — its payload is the
 materialised contract files (`CONTRACT_PATHS`), the acceptance criteria
 verbatim, and the observability-checklist rules (`CHECKLIST_RULES`), and it
-derives its **own** `PROMISE_CHECKLIST` from the stubs alone. **When a stub
+derives its **own** `PROMISE_CHECKLIST` from the stubs alone. `CRITERIA` holds only the
+criteria a stub must carry; one owned by an integration test or the stack goes
+in `CRITERIA_NOT_FOR_STUBS` (id and owner), which the reviewer never reports as a defect. **When a stub
 extends a base class that is not in the contract, stage that base's template
 method in `BASE_TEMPLATES`** (`path:start-end`, the template method and what
 it runs before the hook): the reviewer checks every edge promise on the
