@@ -164,7 +164,7 @@ them needs to see the others.
 
 `validate_pipeline.py` checks two rows mechanically for a dossier that is not yet `done`: a member that can fail or
 takes a key, id or path states its failure or absent case (`[contract-failure-doc]`, a warning), and every file the
-contract names in a header comment is owned by a work package (`[contract-covers-paths]`, a defect).
+contract names in a header comment is owned by a work package (`[contract-covers-paths]`, a defect); a changed file's existing sibling test (`x_test.rs`, `test_x.py`, `x.test.ts`) is owned by a package too (`[package-guard]`, a defect).
 
 Every failure this pipeline can suffer that has no diagnosable cause starts with
 a promise a test could not observe. Run each documented member past these before
@@ -188,6 +188,11 @@ the fan-out:
 | When two refusals can both apply, is the **precedence ladder** stated? | `"rejects an empty name and an unknown kind"` with both true in one call — which error comes back first? |
 | When the result passes through a **pre-existing seam** that reorders, dedupes, refuses or clamps, does the doc state the post-seam form and **name the seam**? | `"returns the ids"` where the store's `save` sorts and dedupes — the blind author asserts insertion order |
 | Does a **composed member** name the precondition its callee enforces, and what happens when the callee refuses? | `register` calls `Registry.add`, which refuses a duplicate name, and the docstring says nothing about the duplicate case |
+| Does a clause that **names a set, fixes a string comparison or skips a check** give one input it accepts and one it refuses? | `"matches the allowed kinds"` — which scope, which comparison; a skip clause names the input it lets through and the one it still refuses |
+| Does a message a test matches state the **token** it must hold? | a pinned sentence breaks on every prose improvement; an unpinned message is invented by the blind author and checked by nobody — `threads == 1` says which refusal fired and survives any rewording |
+| Does a sentence that **derives rows or counts from source text** state the line-anchored pattern it means? | `"the count of const NAME: Duration items"` — which indent, do digits belong in a name, does a comment count |
+| Does a contract that states an end state for an object **wider than the thing that creates it** (a cluster-wide role, a shared queue) say the attributes hold at creation only? | a guarded create runs once per cluster, every later run swallows the duplicate and its attributes; check what correctness needs at the point of use |
+| Does every documentation link resolve **with the stub scaffolding gone and again after the implementer's own imports**? | a bare link fails at the contract commit, an explicit path becomes a redundant-link lint once the body imports the type: decide per link by whether the finished file imports the type, and run the docs gate at both commits |
 
 A promise that survives this list is one a blind test author can turn into an
 assertion. A promise that does not is a row-3 arbitration waiting to happen
@@ -380,7 +385,31 @@ review checks for this.
 A criterion this machine cannot observe carries `UNVERIFIABLE-LOCALLY` plus
 the agreed substitute in the same line — the command that observes it
 elsewhere, or the deploy-check it defers to. The validator rejects the marker
-without a substitute.
+without a substitute; search the repository's own runtime (deploy files, VM,
+compose stack) before using it, and name what you searched.
+
+A criterion that cannot be observed is unobservable, not merely flaky. Before
+you keep one, check it for these:
+
+- **Contention:** it names the mechanism (two tasks on a multi-thread
+  runtime, not futures joined on one), a margin (the window the winner holds
+  the resource against the time the loser needs to reach it, measured) and a
+  sample large enough to see the flake rate (a 1-in-20 flake passes twelve
+  runs about half the time). A race against a process names the poll cadence
+  and the run's whole duration, or the race is replaced by a deterministic
+  hook.
+- **Counts over a run** name the window (the first call, one scenario), never
+  the whole run, unless the run reaches the subject exactly once and nothing
+  else emits the observable: a number equal before and after the change never
+  goes red.
+- **Numeric windows** state the arithmetic: the estimator the contract
+  defines, the counter the fixture reports, and the unit if they differ.
+- **Chunked input or output** includes a length that is not a whole multiple
+  of the chunk size.
+- **The oracle is not the subject's own report** (a self-reported counter, an
+  attempt header, a status endpoint), however well the contract documents it:
+  assert on a channel the subject does not author. Where that is the only
+  channel, say so and add a bound a dead or constant value fails.
 
 ### `## Build log`
 

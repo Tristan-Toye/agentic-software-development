@@ -19,7 +19,8 @@ became an owner question that an answer could never unlock. The runner allows th
 1. `ASD_STUB_BRANCH` is set and reads `stub/<slug>`. Without it this is not a /stub session: refused.
 2. The pull request's base is exactly that stub.
 3. Its head branch is one of the run's own: `fix/<ID>-stub<slug>-<round>` (Step 8),
-   `chore/map-refresh-<slug>` or `chore/map-refresh-<slug>-integrate` (Step 4, map_refresh_pr.py), or
+   `chore/map-refresh-<slug>` or `chore/map-refresh-<slug>-integrate` (Step 4, map_refresh_pr.py),
+   `chore/preflight-<slug>-<n>` (Step 3a, a stub_preflight.py repair), or
    `chore/stub-<slug>-sync-dev` (Step 1), each optionally with a `-<n>` retry suffix.
 4. It is open, not a draft, not `CONFLICTING`, has no `CHANGES_REQUESTED` review, and its checks on the head are all
    in SUCCESS, SKIPPED or NEUTRAL (at least one check).
@@ -56,6 +57,7 @@ def own_head(head: str, slug: str) -> bool:
     """True when `head` is a branch the /stub run for stub/<slug> opens itself."""
     s = re.escape(slug)
     pats = (rf"fix/[A-Za-z]+-\d+-stub{s}-\d+", rf"chore/map-refresh-{s}(?:-integrate)?(?:-\d+)?",
+            rf"chore/preflight-{s}-\d+",
             rf"chore/stub-{s}-sync-dev(?:-\d+)?")
     return any(re.fullmatch(p, head or "") for p in pats)
 
@@ -161,7 +163,8 @@ def selftest() -> int:
 
         rc, out, calls = run()
         check("a green own fix PR merges", rc == 0 and out.startswith("MERGED #7") and "--match-head-commit abc123" in calls, out)
-        for head in ("chore/map-refresh-2026-11-18", "chore/map-refresh-2026-11-18-integrate", "chore/stub-2026-11-18-sync-dev"):
+        for head in ("chore/map-refresh-2026-11-18", "chore/map-refresh-2026-11-18-integrate", "chore/stub-2026-11-18-sync-dev",
+                     "chore/preflight-2026-11-18-1"):
             rc, out, _ = run(headRefName=head)
             check(f"own branch {head} merges", rc == 0, out)
         for name, over, want in [

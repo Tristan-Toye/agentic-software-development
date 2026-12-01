@@ -9,7 +9,15 @@ workflow spends one wrapper spawn per wave, not one per agent.
 # Usage
 
     verify_wave.py < SPEC          # SPEC on stdin, a heredoc with a quoted delimiter
+    verify_wave.py --manifest WAVE.txt < SPEC    also count the sections against the wave manifest
     verify_wave.py --selftest
+
+`--manifest` (LRN-0101) is the spawn count made mechanical. The wave manifest (the
+`prepare_wave.py` input) names every spawn the wave planned; a provider limit can cut a multi-spawn
+message between spawns and nothing announces the missing one. When the number of distinct
+section labels differs from the manifest's spawn count, it prints `SPAWN-DEFECT {...}` (counts,
+the labels that arrived, the manifest payloads) and exits 1; log it in `## Build log`. A spawn
+that returned nothing still counts: give it a section with `"nobody": true`.
 
 SPEC is a sequence of sections:
 
@@ -121,6 +129,9 @@ def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     if args == ["--selftest"]:
         return selftest()
+    manifest = None
+    if len(args) == 2 and args[0] == "--manifest":
+        manifest, args = args[1], []
     if args:
         print(__doc__.split("\n")[0], file=sys.stderr)
         return 2
@@ -134,7 +145,30 @@ def main(argv: list[str] | None = None) -> int:
         print(line)
         if not ok:
             rc = 1
+    if manifest is not None:
+        defect = spawn_defect(manifest, [str(m.get("label", "?")) for m, _ in sections])
+        if defect:
+            print(defect)
+            rc = 1
     return rc
+
+
+def spawn_defect(manifest: str, labels: list[str]) -> str:
+    """The SPAWN-DEFECT line when the returns do not match the manifest's spawn count (LRN-0101), else ''."""
+    sys.path.insert(0, HERE)
+    try:
+        from prepare_wave import parse_manifest
+        with open(manifest, encoding="utf-8") as fh:
+            rows = parse_manifest(fh.read())
+    except (OSError, ValueError, ImportError) as err:
+        return "SPAWN-DEFECT " + json.dumps({"error": "cannot read the manifest: " + str(err)[:120]})
+    got = sorted(set(labels))
+    if len(got) == len(rows):
+        return ""
+    return "SPAWN-DEFECT " + json.dumps({
+        "manifest": len(rows), "returned": len(got), "labels": got,
+        "payloads": [os.path.basename(r.get("payload", "")) for r in rows],
+        "fix": "a spawn of the wave never ran: spawn it, or log the gap in ## Build log (LRN-0101)"})
 
 
 def selftest() -> int:
@@ -184,6 +218,19 @@ def selftest() -> int:
         check("verifier error is flagged", results.get("bad", ("", {}))[1].get("flags") == ["verify-error"])
         check("exit 1 when a verifier did not run", proc.returncode == 1)
         check("parse: unterminated section is bad", parse(HEAD + '{"label": "z"}\nabc')[0][0].get("bad") is not None)
+        # LRN-0101: the manifest's spawn count against the returned sections.
+        man = os.path.join(tmp, "wave.txt")
+        with open(man, "w") as fh:
+            fh.write("kind=unit-test-author payload=/r/UT-A.md\nkind=integration-test-author payload=/r/IT-1.md\n")
+        one = HEAD + json.dumps({"label": "UT-A"}) + "\nx\n" + END + "\n"
+        two = one + HEAD + json.dumps({"label": "IT-1", "nobody": True}) + "\n" + END + "\n"
+        short = subprocess.run([sys.executable, os.path.abspath(__file__), "--manifest", man], input=one,
+                               capture_output=True, text=True)
+        full = subprocess.run([sys.executable, os.path.abspath(__file__), "--manifest", man], input=two,
+                              capture_output=True, text=True)
+        check("a wave short of its manifest is a SPAWN-DEFECT with exit 1",
+              short.returncode == 1 and "SPAWN-DEFECT" in short.stdout and '"manifest": 2' in short.stdout)
+        check("a complete wave (a silent return counts) passes", full.returncode == 0 and "SPAWN-DEFECT" not in full.stdout)
     print(f"selftest: {len(failures)} failure(s)")
     return 1 if failures else 0
 

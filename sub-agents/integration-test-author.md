@@ -163,6 +163,10 @@ set the flow up so each rule holds. Under opencode neither tool exists.
   a result — a side-channel assertion breaks on every refactor and proves
   nothing about the flow.
 - Take expected values from the acceptance criteria, not from a computation.
+- Supply no value the real caller leaves to a default, an inherited value or
+  an environment lookup, unless that value is the point of the case; where
+  the harness must, the test says which default it bypasses and which caller
+  does not, or it becomes a test of a path production never takes.
 - Match `STYLE_SAMPLE`, and reuse the project's existing fixtures and helpers.
 - A documentation comment that starts with `(inferred)` is a guess about the
   code, not a promise. Take no expected value from it. Take it from the

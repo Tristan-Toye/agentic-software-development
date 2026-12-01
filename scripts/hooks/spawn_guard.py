@@ -33,6 +33,9 @@ plugin's agents whose prompt:
 - tells the agent to skip the commit hook with `--no-verify` (LRN-0088: only
   the orchestrator skips it; a line that forbids it passes).
 
+A `SendMessage` that resumes an agent (LRN-0089) is judged by the same rules
+except the pointer one: a resume message carries a correction, not a payload.
+
 A launch of the plugin's workflows (phase4-wave, phase7-review) is the one
 place a pointer is the form: the user approves the launch, its spawns are not
 classified one by one, and a pasted wave made args too large to approve (a
@@ -114,9 +117,11 @@ def carries_payload(prompt: str) -> bool:
     )
 
 
-def problems(prompt: str) -> list[str]:
+def problems(prompt: str, resume: bool = False) -> list[str]:
+    """What is wrong with a spawn prompt; `resume` is a message to a running agent (LRN-0089),
+    which is a payload too but has no pointer form, so the pointer check is skipped."""
     found: list[str] = []
-    if ("PAYLOAD_FILE" in prompt or STAGED_PATH.search(prompt)) and not carries_payload(prompt):
+    if not resume and ("PAYLOAD_FILE" in prompt or STAGED_PATH.search(prompt)) and not carries_payload(prompt):
         found.append(
             "the prompt points at a payload file without carrying the payload. Under Claude "
             "Code the auto mode classifier judges the spawn by its prompt alone and cannot see "
@@ -263,6 +268,11 @@ def decide(event: dict) -> dict | None:
                 "permissionDecisionReason": "spawn guard: no agent runs on Fable. Orchestrators run on Opus, sub-agents on Sonnet or Haiku; drop the model or name one of those."}}
     if event.get("tool_name") == "Workflow":
         found = workflow_problems(tool_input)
+    elif event.get("tool_name") == "SendMessage":
+        # LRN-0089: a resume message is a payload and the payload rules bind it. The checks that need
+        # no skeleton (scratchpad path, secret, template token, --no-verify) run on its text.
+        message = tool_input.get("message")
+        found = ["a resume message " + f for f in problems(message, resume=True)] if isinstance(message, str) else []
     elif event.get("tool_name") in ("Agent", "Task"):
         if not str(tool_input.get("subagent_type", "")).startswith(PLUGIN):
             return None
@@ -319,6 +329,19 @@ def selftest() -> int:
     check("a pasted payload naming staged files passes", spawn(pasted) is None)
     check("a pointer plus one stub field is denied",
           bool(spawn("PAYLOAD_FILE: /r/.agent-staging/p.md\nLENS: style\nPAYLOAD_SHA256: abc")))
+    def resume(message: str) -> dict | None:
+        return decide({"tool_name": "SendMessage", "tool_input": {"to": "a1", "message": message}})
+
+    check("LRN-0089: a resume message that skips the hook is denied",
+          "resume message" in resume("Retry, then git commit --no-verify")["hookSpecificOutput"]["permissionDecisionReason"])
+    check("LRN-0089: a resume message naming a scratchpad path is denied",
+          bool(resume("Read /private/tmp/claude-501/x/notes.md first")))
+    check("LRN-0089: a resume message carrying a secret assignment is denied",
+          bool(resume("export API_KEY=abcd1234efgh then rerun")))
+    check("LRN-0089: a plain resume message passes", resume("The suite failed on case 3; fix it and rerun.") is None)
+    check("LRN-0089: a resume message that forbids the skip passes", resume("Never use --no-verify here.") is None)
+    check("LRN-0089: a resume message naming a staged file is no pointer problem",
+          resume("Continue; the new contract is /r/.agent-staging/contract/a.rs") is None)
     check("a pointer prompt with three stub fields is denied",
           bool(spawn("Payload at /r/.agent-staging/p.md\nLENS: style\nROUND: 1\nWORKTREE_DIR: /r\n")))
     full = "".join("%s: %s\n" % kv for kv in (

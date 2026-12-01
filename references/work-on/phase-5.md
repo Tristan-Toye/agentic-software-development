@@ -15,7 +15,12 @@ are cheap, and both run while the bodies in `X` are still stubs:
 1. **Promise coverage.** The unit author's report maps each test to a line in
    `PROMISE_CHECKLIST`. Diff that map against the checklist you wrote at
    Phase 3 — not a fresh re-read of the contract, so both sides of the diff
-   come from the one derivation. An uncovered line means Phase 3's checklist
+   come from the one derivation, read in your own output: an author's
+   self-report is evidence for the diff, never the diff. Where one line has
+   several owning tests, write each owner's share beside it and check the
+   shares add up (watch conjunctions split across owners, and a sweep where
+   one owner checks a narrow property and another the rest over a hardcoded
+   list); prefer splitting the line. An uncovered line means Phase 3's checklist
    should have caught it and did not: fix the checklist (and the contract, if
    the gap traces back that far), re-spawn the author onto its file with the
    corrected checklist by the host's mechanic (Phase 4: in place under
@@ -57,11 +62,19 @@ are cheap, and both run while the bodies in `X` are still stubs:
       mock_provider and variables blocks), inits and tests each, and prints
       one `PASS|FAIL <run name>` line per run. A test that passes against a stub is vacuous — it asserts
      nothing the implementation controls — and blocks a real failure from
-     being noticed later; route it by the rule below. Fix pure harness noise
+     being noticed later; route it by the rule below. The exception is a build
+     that changes existing code: a test that passes against the stubs but could
+     fail for a reason the implementation controls is a behaviour-preservation
+     guard, kept, and recorded per test with its reason in `## Build log` (a
+     count cannot tell a guard from a vacuous pass). Fix pure harness noise
      (imports, fixtures, collection errors) yourself now, so Phase 6
      arbitrates real disagreements only.
 
-   **Judge each red by its panic site (#523).** A failure counts as red for the
+   **Judge each red by its panic site (#523).** Start from the script's lines:
+   `strength_gate_prep.py` (`red-run`) classes every failed test's failure text as
+   `stub`, `assert`, `setup` or `unknown`, and prints each `setup` test as
+   `RED-RUN-SETUP: <test> — <line>`; read those lines first, the ruling stays
+   with you. A failure counts as red for the
    stub only when its first frame inside the test file is the call into the
    code under test (or an assertion after it). A panic or error raised before
    that call, in a fixture, a builder or a parse of a literal the type's parser
@@ -153,4 +166,4 @@ it, resolve it, and fix `## Work packages` so the next run does not repeat it.
 
 Remove each implementer worktree once its branch has merged.
 
-**Driver (`ASD_DRIVER_STRENGTH_GATE_PREP` is `on` or `shadow`).** When `on`, run `python3 "${PLUGIN_ROOT}/scripts/strength_gate_prep.py" --dossier <ID> --worktree <X> --test-path <TEST_PATHS file> [--test-path <next file> ...] [--report <unit author report>] [--test-cmd '<command that runs the new tests only>']` (one `--test-path` per file in the test authors' payloads' `TEST_PATHS:`, relative to X; omitted, the driver collects them from `<X>/.agent-staging/payloads/*.md`, else from the `(owner: PATH; env: E)` paths of the dossier's criteria that exist in X) as evidence for the strength gate (coverage, weak-pattern flags, per-test stub red-run); the ruling stays yours. In `shadow`, do the strength gate by hand exactly as today, then run that driver once afterwards with the same command (no `--log`) and ignore its output for every decision; it works in a throwaway worktree and saves evidence for the rollout report. A call with missing flags only records a surprise and tells the rollout nothing, so copy the command whole. `off` or unset: ignore this paragraph.
+**Driver (`ASD_DRIVER_STRENGTH_GATE_PREP` is `on` or `shadow`).** When `on`, run `python3 "${PLUGIN_ROOT}/scripts/strength_gate_prep.py" --dossier <ID> --worktree <X> --test-path <TEST_PATHS file> [--test-path <next file> ...] [--report <unit author report>] [--test-cmd '<command that runs the new tests only>'] [--stub-marker '<the repo's own stub text>' ...]` (one `--test-path` per file in the test authors' payloads' `TEST_PATHS:`, relative to X; omitted, the driver collects them from `<X>/.agent-staging/payloads/*.md`, else from the `(owner: PATH; env: E)` paths of the dossier's criteria that exist in X) as evidence for the strength gate (coverage, weak-pattern flags, per-test stub red-run); the ruling stays yours. In `shadow`, do the strength gate by hand exactly as today, then run that driver once afterwards with the same command (no `--log`) and ignore its output for every decision; it works in a throwaway worktree and saves evidence for the rollout report. A call with missing flags only records a surprise and tells the rollout nothing, so copy the command whole. `off` or unset: ignore this paragraph.

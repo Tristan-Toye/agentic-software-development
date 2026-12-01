@@ -102,9 +102,21 @@ row in Phase 3. Log `SPIKE: <question> — <result>` in the findings file.
 6. **Run an experiment when you need one.** For a suspected bug, reproduce it.
    For an empirical unknown, run a timeboxed experiment in a throwaway
    `git worktree`, then remove it. Ask before you run anything that writes
-   outside the repository.
+   outside the repository. A measurement is about a shape: record the shape
+   beside the fact (a clone's `used` is 0 however large its origin) and
+   re-measure before asserting it of another, above all across an operation
+   the design itself performs (clone, snapshot, restore); re-derive a bound
+   for its new subject and state the derivation. A setting inherited by things
+   created later is measured on a child created after it, because "the create
+   succeeded" and "the property reads back" observe only the parent.
 7. **Record what you cannot settle** as `UNKNOWN` with the name of who or what
-   answers it. Never launder an unknown into an inference.
+   answers it. Never launder an unknown into an inference. Before recording a
+   derived value's recipe as lost, name the candidates tried (each hash over
+   the whole file and over the parsed value) and read the build log of the
+   commit that last wrote it; an UNKNOWN that survives is real, one that does
+   not is a premise. Before writing that a check cannot run here, search for
+   the runtime the repository ships (its deploy files, VM, compose stack) and
+   say what you searched.
 
 ### Phase 2 ends by writing the findings file
 

@@ -15,7 +15,17 @@
   and has no `Bash`; the implementer's worktree has no tests. Never hand an
   agent something its blindness depends on not having, never rely on an
   instruction where an absence will do, and never widen a permission map to
-  work around a problem. (Phase 4)
+  work around a problem. What an agent can reach changes as the run merges:
+  once the packages land, paths that held stubs hold bodies, so before
+  re-spawning a blind author ask what its paths hold now, and stage the stub
+  text it was blind against or record its output as implementation-aware.
+  Test authors in one working tree can read each other's files the moment they
+  are written: give each its own worktree or record that they were not
+  independent. Never name a file an agent has no reason to open (a pasted
+  content needs no pointer to its source; a named file is followed). Agents
+  that commit never share a working tree: `OWNED_PATHS` keeps the files
+  disjoint but the index stays shared, so each gets its own worktree and
+  branch. (Phase 4)
 
 - **No wave spawns without admission.** Its slots come from the machine-wide
   ledger before the spawn message; a refusal splits or serialises the wave,
@@ -96,6 +106,9 @@ run it yourself after each return). Payloads of one wave may start at different
 times; waves stay in order. A failure prints one FIX LIST
 with every defect of every payload and its exact cure (the `--seal` step last):
 fix the whole list, then run it once more. No lint rule is relaxed by any of it.
+
+**Count the returns.** `verify_wave.py --manifest WAVE.txt` compares the distinct sections it got
+with the manifest's spawn count and prints `SPAWN-DEFECT` (exit 1) when an agent never returned (LRN-0101).
 
 **Admit before you hand-write.** Right after composing, run the same command
 with `--admit-only` (the manifest only gives the spawn count; nothing is
@@ -194,7 +207,9 @@ slot `ADMITTED` gave it; a dead or empty agent frees its slot the same way, and 
 re-spawn is re-admitted with `prepare_wave.py --admit-only` on a one-line
 manifest), with the mechanical half of the
 `RETURNED` line written to the build log. You add the ruling, not the facts.
-Add `--report <file holding the agent's return> --kind <agent kind>` and it
+Add `--report <file holding the agent's return> --kind <agent kind>` (and
+`--mode fix` for an implementer in `MODE: fix`: its return must carry valid
+`SWEEP:` lines, and its `SWEEP-OPEN:` lines are echoed for you to route) and it
 also checks the report against the kind's tool list: `UNVERIFIED: <kind> claims
 a test run but has no Bash; re-run it yourself` flags the return. A kind
 without Bash cannot have run what it reports — that verdict is fabricated, so

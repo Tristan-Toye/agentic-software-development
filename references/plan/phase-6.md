@@ -15,7 +15,7 @@ python3 ${PLUGIN_ROOT}/scripts/plan_mechanics.py review-payload --root ${RUN_ROO
 ```
 
 It writes `WORKTREE_DIR`, `CONTRACT_PATHS`, `CRITERIA` (the acceptance
-criteria, verbatim), `CHECKLIST_RULES` (the observability checklist from
+criteria the stubs must carry, verbatim), `CRITERIA_NOT_FOR_STUBS` (id and owner of the ones an integration test or the stack owns), `CHECKLIST_RULES` (the observability checklist from
 `references/formats/dossier.md`, verbatim) and the optional `BASE_TEMPLATES` to
 `.agent-staging/plan-W-NNN/contract-reviewer-payload.md`, lints it with
 `check_payload.py` and prints `lint=ok` or the lint failures. The one thing you

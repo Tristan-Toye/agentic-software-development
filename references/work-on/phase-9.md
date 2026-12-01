@@ -54,6 +54,21 @@
    then reports zero unmerged paths. All three were paid for in one recorded
    sync.
 
+   **After the sync, the cheap cross-dossier checks, on the merged tree.**
+   `python3 ${PLUGIN_ROOT}/scripts/stub_preflight.py --root <X> --base origin/<the merge target> --dossier <dossier> --repair`
+   The other dossiers on the target are now in your tree, so this is the
+   first moment these defects can be seen, and the last cheap one: the next
+   is the weekly full run. It renumbers a migration of yours that now
+   collides (never when both touch one object: that prints `REFUSED` and is
+   a ruling), regenerates the generated files the repository lists, and
+   lists every file that still spells a name your change removed
+   (`DROPPED <name>: <path>:<line> (… owner: UNOWNED)`), with the test files
+   that call a shared test helper you changed (`RUN <path>`). Log each
+   `PREFLIGHT:` line. Commit a repair with the sync. A `DROPPED` row with no
+   owner is a consumer nobody updated: fix it through the census package
+   form of Phase 3, or log `CONSUMER-RULED: <name> <path> — not a consumer:
+   <why>`. Run every `RUN` file, focused. A bookkeeping-only sync skips this.
+
    Detail: `ref_section` with `phase-9-conditional` and the heading "Re-derive every derived id and count the sync could have moved". (when the repository derives ids or counts from position or a file census and the sync merged a target that added files.)
 
    Detail: `ref_section` with `phase-9-conditional` and the heading "Architecture diagrams must match the code: the c3 close gate". (for a Rust repository with `docs/architecture/c3-components-*.md`.)
@@ -120,7 +135,14 @@
     unchanged; entering Phase 9 does not require a duplicate run. A
     bookkeeping-only sync does not invalidate the earlier run: record the
     tested commit and final head with that explanation, run validators, and
-    retain the existing suite evidence.
+    retain the existing suite evidence. **Name the configuration each check
+    covered when the tree carries platform gates:** conditional compilation
+    removes code from every tool downstream of the compiler and none of them
+    says so, so a green on a host that never compiled a gated file is no
+    verdict for that axis. Run the check once per gated configuration the host
+    can build, or leave the axis to CI and say so; when a struct gains a field,
+    sweep its literal construction sites by text, because no build on the wrong
+    platform names the misses.
 
     **Produce the review packet** on the head the PR will carry: one command,
     `python3 ${PLUGIN_ROOT}/scripts/review_packet.py all --dossier <ID> --base <BASE> --log`,
@@ -186,8 +208,14 @@
 5. **Record the URL and remove the worktree.** Once the URL is in hand, write it
    to the front matter as `pr: [<url>]` (the canonical form: a list of full PR URLs, `dossier_edit.py set <dossier> pr=<url>` writes it) and set `status: done`. Committed mode: commit that
    final state on `X` and push it — the branch is yours, the PR picks the
-   commit up, and the record would otherwise die with the worktree. Then
-   remove the base worktree, and every fan-out worktree of this run, with
+   commit up, and the record would otherwise die with the worktree. The
+   terminal write (`status`, `pr`, `adrs`, the closing build-log line) goes on
+   the branch that ships, as the last commit before the PR, never only into
+   the main checkout, where a later copy of the branch's file over it reverts
+   it. Before any delete of a worktree's resources (its build directory above
+   all), read `git worktree list` in full: a listing filtered to your own
+   worktree removes exactly the rows that prove the others still exist.
+   Then remove the base worktree, and every fan-out worktree of this run, with
    `python3 ${PLUGIN_ROOT}/scripts/remove_worktree.py --root <main checkout> <path>...
    --branch` — never a bare `git worktree remove --force`, which auto mode
    refuses: the script removes only this repository's `<repo>-…` worktrees,

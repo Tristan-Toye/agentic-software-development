@@ -166,7 +166,12 @@ head needs (one spawn, not two). Rules:
 **On a check round, honour one asymmetry:**
 
 - `style` and `tests` are pure resolved / not-resolved checks. A rename cannot create new
-  structure, so there is nothing new for it to see.
+  structure, so there is nothing new for it to see. The exception is an accepted
+  `style` request that extracts (adds a type, a function or a module rather than
+  renaming one): mark it structural and give its footprint to `architecture` on
+  the next check round, even with no open request of its own. Code written in a
+  fix round is the least reviewed code in a build, and code you write yourself
+  in one has been reviewed by nobody.
 - `architecture` and `performance` may **also** review the structure their own
   accepted request created — a new interface, a new type, a changed algorithm, a
   moved boundary, a new cache — inside that request's footprint only, **one level
