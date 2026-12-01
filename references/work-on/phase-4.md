@@ -15,7 +15,17 @@
   and has no `Bash`; the implementer's worktree has no tests. Never hand an
   agent something its blindness depends on not having, never rely on an
   instruction where an absence will do, and never widen a permission map to
-  work around a problem. (Phase 4)
+  work around a problem. What an agent can reach changes as the run merges:
+  once the packages land, paths that held stubs hold bodies, so before
+  re-spawning a blind author ask what its paths hold now, and stage the stub
+  text it was blind against or record its output as implementation-aware.
+  Test authors in one working tree can read each other's files the moment they
+  are written: give each its own worktree or record that they were not
+  independent. Never name a file an agent has no reason to open (a pasted
+  content needs no pointer to its source; a named file is followed). Agents
+  that commit never share a working tree: `OWNED_PATHS` keeps the files
+  disjoint but the index stays shared, so each gets its own worktree and
+  branch. (Phase 4)
 
 - **No wave spawns without admission.** Its slots come from the machine-wide
   ledger before the spawn message; a refusal splits or serialises the wave,

@@ -98,6 +98,26 @@ that will never see the tests. The contract is the only thing they share.
   contract update.
 - **Delete any promise no test can observe.** `Efficiently drains the queue` is
   not a promise. `Drains at most `batchSize` items per call, oldest first` is.
+- **Every promise is deliverable from its inputs.** For each documented
+  return, named error and side effect, name the input that makes it
+  deliverable and check the signature carries it: a promise whose data the
+  member never received makes the implementer invent a value (a fabricated
+  actor, an empty field), and a non-null column is a reason to change the
+  signature, never to make a value up. Change it now, while it costs nothing.
+  A member that replaces a call path also carries forward every error promise
+  its callers already publish; the old path often kept one by construction.
+- **When B's promise holds only because A left shared state a certain way,
+  B's contract says so and names A as the dependant.** The test: could a
+  reader of B alone delete that step and see nothing wrong?
+- **State a guard as what the code requires, never as what it refuses**
+  ("a tracked path needs a regular file with exactly one directory entry",
+  not "a symlink is removed"), and enumerate the substrate once (file types,
+  path encodings, name character sets) so an unlisted mechanism is refused by
+  default. A refusal names its subject and the reason, so that a test can tell
+  it from an incidental failure. At a trust boundary the trusted side never
+  writes into a directory the untrusted side can write, reads only regular
+  files from it, and derives what it relies on itself rather than from a
+  file's own claims.
 - Read it once more with one question: *if I only had this, could I write the
   test?* You are about to hand it to an agent for whom that is literally true.
 - **The contract is the referee.** During the build, when a test and an
@@ -111,7 +131,12 @@ One row per implementer package, plus one row for the unit tests and one for the
 integration tests. Owned path sets must be **disjoint across every row**. Use
 `Depends on` to sequence anything that cannot be concurrent. Keep a package
 small enough that one spawn can finish it; a package that needs the whole change
-is not a package.
+is not a package. When the packages are derived by searching for the construct
+a change replaces, search for the helpers that wrap it and the modules they
+live in too: a file that reaches the construct through a shared fixture calls
+it zero times and still breaks, owned by nobody. Where a package owns a module
+other files declare, list those declarers and either give them to the same
+package or sequence them.
 
 **A shape change leaves no source call-site packages.** When the contract
 changes a type other code builds or matches on, the type-forced edits at the

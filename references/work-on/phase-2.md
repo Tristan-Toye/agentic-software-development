@@ -160,6 +160,14 @@ This is the step everything else depends on.
 
    Detail: `ref_section` with `phase-2-conditional` and the heading "A stub that extends a base class outside the contract inherits that base's decisions". (when a stub overrides a hook of a template method.)
 
+   **Check what the contract names against the manifests.** The package that
+   will implement it must reach every type it names from its own declared
+   dependencies (a stub body names no dependency, so a green check over stubs
+   proves nothing); for every type whose shape the contract changes, find each
+   package whose tests construct it and check that package's test
+   dependencies too, since a struct without a default is built field by field
+   wherever it is used.
+
    **Re-check the `Depends on` column specifically.** `/plan` wrote it against
    a prose contract, where package B genuinely needed package A's types to
    exist. Once you materialise the contract they DO exist, as stubs that

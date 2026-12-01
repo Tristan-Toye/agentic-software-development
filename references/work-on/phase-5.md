@@ -15,7 +15,12 @@ are cheap, and both run while the bodies in `X` are still stubs:
 1. **Promise coverage.** The unit author's report maps each test to a line in
    `PROMISE_CHECKLIST`. Diff that map against the checklist you wrote at
    Phase 3 — not a fresh re-read of the contract, so both sides of the diff
-   come from the one derivation. An uncovered line means Phase 3's checklist
+   come from the one derivation, read in your own output: an author's
+   self-report is evidence for the diff, never the diff. Where one line has
+   several owning tests, write each owner's share beside it and check the
+   shares add up (watch conjunctions split across owners, and a sweep where
+   one owner checks a narrow property and another the rest over a hardcoded
+   list); prefer splitting the line. An uncovered line means Phase 3's checklist
    should have caught it and did not: fix the checklist (and the contract, if
    the gap traces back that far), re-spawn the author onto its file with the
    corrected checklist by the host's mechanic (Phase 4: in place under
@@ -57,7 +62,11 @@ are cheap, and both run while the bodies in `X` are still stubs:
       mock_provider and variables blocks), inits and tests each, and prints
       one `PASS|FAIL <run name>` line per run. A test that passes against a stub is vacuous — it asserts
      nothing the implementation controls — and blocks a real failure from
-     being noticed later; route it by the rule below. Fix pure harness noise
+     being noticed later; route it by the rule below. The exception is a build
+     that changes existing code: a test that passes against the stubs but could
+     fail for a reason the implementation controls is a behaviour-preservation
+     guard, kept, and recorded per test with its reason in `## Build log` (a
+     count cannot tell a guard from a vacuous pass). Fix pure harness noise
      (imports, fixtures, collection errors) yourself now, so Phase 6
      arbitrates real disagreements only.
 

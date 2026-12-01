@@ -139,7 +139,14 @@ be constructible without invoking the subject.
 1. **Slice it per surface, and make the slices add up.** Each unit author gets
    exactly the lines its surface can observe — but every line lands with
    exactly one author, and the slices reassembled must equal the whole. A line
-   nobody owns is a promise no test will assert.
+   nobody owns is a promise no test will assert. Enumerate every contract
+   surface, integration ones as much as unit ones (a surface handed prose
+   contributes no lines), with the criteria as an input and never the source;
+   a promise that needs a real service still gets a line naming the mechanism
+   that induces it, or an accepted gap with its reason. A line whose rule has
+   no subject on an author's surface is dropped for that author or says so on
+   the line: a blind author cannot tell a promise that does not apply from one
+   it failed to cover.
 2. **Diff it against the acceptance criteria.** Every criterion must trace to
    at least one checklist line *at least as strong as the criterion*. A
    checklist line that cites a criterion while observing less than it passes
@@ -185,6 +192,12 @@ be constructible without invoking the subject.
    mutation check: six survivors from three authors in one recorded build,
    every one on such a line, three delete-first rewrite rounds to fix.
    `check_payload.py` warns on an untagged "exactly" line.
+
+When the change alters a property of the bytes a system stores, sends or
+receives (size, encoding, compressibility, alignment), find every existing
+fixture whose assertion rests on that property before the fan-out and re-derive
+its inputs; where a payload tells an author to copy such a fixture, write the
+re-derived requirement into it, since the author cannot discover it.
 
 Detail: `ref_section` with `phase-3-conditional` and the heading "Tag the lines that hold over a whole domain as properties (Eight diffs, item 8)". (when `PROPERTY_LIBRARY` names a library; with none, tag nothing.)
 

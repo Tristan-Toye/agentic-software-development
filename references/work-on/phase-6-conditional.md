@@ -35,6 +35,23 @@ watch it fail, confirm it prints one result line per case, and derive every
 label it prints from the measurement rather than from the loop variable that
 names a step. Prefer the repository's own verdict scripts to a throwaway
 probe, and paste the negative control into the case file beside the reading.
+A harness that reports a verdict per run reports a run with no result line
+as its own outcome, never as a failure: it refuses the whole verdict, and it
+prints what it read (a false FAIL sends the reader to debug a subject that
+never ran). A run that exits 0 but stopped early is a suspected abort: read
+stderr, because interpreters differ on the exit code of an abort under a
+trap. Any check reporting pass or fail on the repository itself must also be
+shown to pass against the real subject, in its own test suite, since a
+fixture written by the same author encodes one misunderstanding twice. A
+check on a generated artifact (a contract view, an extracted fixture, a
+derived index) asserts the shape of what it claims, not a token naming it,
+and the artifact is regenerated and re-checked when its source moves. A key
+you derive from text or a path (a mutation needle, a target name, a map key
+parsed from output) is proven unique against the real corpus and the
+collisions counted before anything keys on it. An environment or permission
+checklist is derived from the operations the code performs, read off the code,
+never from the ones you remember; the real suite against the real environment
+beats a hand-written probe.
 The recorded failure ruled on labels that were never elapsed times, re-spawned
 both sides twice, and reversed itself two rounds later; a ruling reversed
 because the harness lied counts against the arbitration budget twice.
@@ -96,6 +113,21 @@ like your own defects. **For an intermittent failure one run proves
 nothing**: a flaky test passes at the merge-base most of the time. Run it
 there with the same `--repeat N` that showed it flip here, and rule row 5 only
 when it flips there too.
+
+**A cause in the environment (sibling-run interference, migration drift, a
+stale container) is a hypothesis until the named repair turns the red green:**
+apply it, re-run the red, and close the arbitration as environment only when it
+passes; if it stays red, the next mechanism is investigated, and a minimal
+repro against the live stack is faster than re-reading the test.
+
+**A ruling that changes what a phase does to an input is swept across every
+criterion and checklist line that names the precondition, in the same commit.**
+Grep the criteria and the staged checklist for each phrase naming it and
+rewrite them, stating the precondition as the derived property the code now
+checks, never as a fixture shape (an author told "one unit left" builds the
+case the ruling made impossible and files a red test against faithful code).
+A ruling that grants one construct another's invariant names the pass class
+it carries over.
 
 **Row 6 needs a mechanism, or it is not a ruling.** An intermittent failure is
 a race between two things, and a ruling names both: the interleaving or the
@@ -322,6 +354,13 @@ from the criteria's text rather than measured, and Google's mutation
 service, the largest recorded deployment, chooses what to mutate by changed
 and covered lines, not by usage. So it widens the check, and never narrows
 it.
+
+**A surviving mutant is a finding only after you show it changes behaviour:**
+the mutant and the original must differ on at least one input the contract
+names. An equivalent mutant survives because there is nothing to observe;
+routing it as a test gap sends an author hunting for a checklist line that
+must not exist. Record the equivalence and move on. A real survivor is a
+missing checklist line: ask which line should have existed.
 
 **Every other surface gets a floor of one mutant.** A surface with checklist
 lines that is neither the primary nor the usage surface would otherwise get

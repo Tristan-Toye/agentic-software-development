@@ -215,6 +215,25 @@ visible while you write. Avoid them in your first pass and no fix round follows.
 Two smaller ones: a failure keeps its cause and is logged where it is
 dropped, and a comment or heading must match the code beside it.
 
+Four defects the correctness lens finds again and again:
+
+- A security or safety control that varies by platform (a refusal, a guard, a
+  hook) reaches an enforced outcome on every supported platform, the primary
+  development one above all: use a cross-platform mechanism or fail closed,
+  never fall through to permit, and never document a guarantee the code does
+  not deliver somewhere.
+- A write to a persisted config or state file is read-modify-write that keeps
+  every key you do not own, crash-safe (a temp file in the same directory,
+  then an atomic rename), aimed at the exact path the runtime reads, and loud
+  and preserving on malformed content, never seeded from empty. Use the shared
+  writer when there is one.
+- A cleanup path that cannot propagate a failure (a destructor, a best-effort
+  teardown) must not panic, but it still reports what failed and why, naming
+  the resource, where a reader will see it; it never warns on the normal path.
+- A step added to a config that tolerates unknown keys is not wired until the
+  config's own validator passes and you have seen the step's name in the
+  output of a run.
+
 In `MODE: fix` the payload may carry `CR_EXCERPTS`: the lines now at each
 change request's `Location`, line-numbered. Start there; `CRS` is the
 authority, and the excerpt is only a place to begin.
