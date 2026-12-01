@@ -391,8 +391,11 @@ reports a green full run:
    contract decides.
 3. **Fix.** Spawn `implementer`, `MODE: fix`, in a worktree forked from
    the stub head — payload from `compose_payloads.py`, lint and admission
-   from `prepare_wave.py`, its return checked by `verify_return.py`, its
-   `TEST_COMMAND` the failing test, focused. Branch
+   from `prepare_wave.py`, its return checked by `verify_return.py --mode fix`
+   (a fix return with no valid `SWEEP:` line is refused: the implementer
+   searched for the other sites of the pattern or it goes back; each
+   `SWEEP-OPEN:` site it may not edit is the next round's, same dossier or
+   its owner's), its `TEST_COMMAND` the failing test, focused. Branch
    `fix/<ID>-stub<date>-<round>`, pull request into the stub, the five
    checks through `wait_ci.py`, then **you merge it** with
    `stub_own_merge.py <pr>` — the yes from the
