@@ -89,7 +89,8 @@ ol.tl>li.boundary{margin:20px 0 14px}ol.tl>li.boundary::before{display:none}
 .qctx>summary{list-style:none;cursor:pointer;font-size:12px;padding:1px 8px;border-radius:999px;border:1px solid var(--acc);color:var(--acc);background:var(--accbg);white-space:nowrap}
 .qctx>summary::-webkit-details-marker{display:none}
 .qctx>summary:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
-.qcx{position:absolute;right:0;top:calc(100% + 6px);z-index:30;width:min(440px,calc(100vw - 32px));max-height:min(60vh,520px);overflow:auto;padding:.7em .9em;background:var(--card);border:1px solid var(--bd2);border-radius:10px;box-shadow:var(--lift);text-align:left;font-weight:400}
+.qcx{position:absolute;right:0;top:calc(100% + 6px);z-index:30;width:min(440px,calc(100vw - 32px));max-height:min(60vh,520px);overflow:auto;padding:.7em .9em;background:var(--card);color:var(--fg);border:1px solid var(--bd2);border-radius:10px;box-shadow:var(--lift);text-align:left;font-weight:400}
+@media (max-width:640px){.need .top{position:relative}.qctx{position:static}.qcx{left:0;right:0;width:auto}}
 .qcxh{font-size:11.5px;color:var(--mut);font-weight:600;margin-bottom:.4em}
 .qcxi{padding:.4em 0;border-top:1px solid var(--bd)}.qcxi:first-of-type{border-top:0}
 .qcxt{font-weight:600;font-size:13.5px}.qcxi .md{font-size:13.5px;line-height:1.45}.qcxi .md p{margin:.2em 0}.q.md code{font:.88em ui-monospace,monospace;background:var(--chip);padding:0 .25em;border-radius:4px}.blocks{color:var(--mut);font-size:13px;margin-bottom:6px}
@@ -2221,6 +2222,9 @@ document.addEventListener('click', (e) => {
   const h2 = a.getAttribute('href');
   if (h2 && (h2 === '/' || h2.indexOf('/questions') === 0 || h2.indexOf('/chat') === 0 || h2.indexOf('/repo/') === 0)) { e.preventDefault(); navigate(h2); }
 });
+// An open context box closes on Escape and on a click outside it.
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') document.querySelectorAll('details.qctx[open]').forEach(d => { d.open = false; }); });
+document.addEventListener('click', (e) => { document.querySelectorAll('details.qctx[open]').forEach(d => { if (!d.contains(e.target)) d.open = false; }); });
 document.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && e.target.dataset && e.target.dataset.dm) { e.preventDefault(); sendDm(); return; } if ((e.key === ' ' || e.key === 'Enter') && e.target.classList && e.target.classList.contains('dfc') && e.target.dataset.act === 'dsel') { e.preventDefault(); e.target.click(); } });
 /* The viewed tick, the blocking tick and the comment of a feedback bar: kept in the local draft on change (not on every keystroke). */
 document.addEventListener('change', (e) => {
