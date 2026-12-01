@@ -30,10 +30,13 @@ no tool (nothing executed) leaves no stamp, so installing the tool makes the nex
 - C#: each changed file maps to the nearest `.csproj`; the test projects are the changed project
   itself when it is one, `<Project>.Tests` (also `.Test`, `.UnitTests`), and every test project
   that has a `ProjectReference` to it; integration, E2E, acceptance and functional test projects
-  are left out; at most `--max-test-projects`. With `dotnet-coverage` on PATH each runs under
+  are left out; at most `--max-test-projects`. With `dotnet-coverage` on PATH (not on macOS, where
+  its profiler does not exist and it collects nothing; an empty result is deleted and reported) each runs under
   `dotnet-coverage collect -f cobertura -o coverage/<project>/coverage.cobertura.xml` (no repo
   change needed); else, when the test project references `coverlet.collector`,
-  `dotnet test --collect:"XPlat Code Coverage" --results-directory TestResults/coverage/<project>`.
+  `dotnet test --collect:"XPlat Code Coverage" --results-directory TestResults/coverage/<project>`
+  (not under Microsoft.Testing.Platform, where `global.json` makes `dotnet test` take `--project`
+  and only `dotnet-coverage` applies).
   Both land where `rf_coverage.py` merges them. Neither tool: no file, reason logged.
 - Python: with `pytest` and `pytest_cov` importable in the repo's interpreter (`.venv/bin/python`,
   else the current one): `tests/test_<module>.py`-style files for the changed modules plus the
@@ -278,8 +281,9 @@ def py_tests(root: str, files: list[str]) -> list[str]:
 # ---- the run -----------------------------------------------------------------------------------
 
 class Ctx:
-    def __init__(self, root: str, deadline: float, run: Runner, which: Callable[[str], str | None]) -> None:
-        self.root, self.deadline, self.run, self.which = root, deadline, run, which
+    def __init__(self, root: str, deadline: float, run: Runner, which: Callable[[str], str | None],
+                 platform: str = "linux") -> None:
+        self.root, self.deadline, self.run, self.which, self.platform = root, deadline, run, which, platform
         self.notes: list[str] = []
         self.outputs: list[str] = []
         self.ran: list[str] = []
@@ -324,29 +328,62 @@ def run_rust(ctx: Ctx, pkgs: list[str]) -> None:
     ctx.outputs.append(RUST_OUT)
 
 
+def has_data(path: str) -> bool:
+    try:
+        return 'filename="' in open(path, encoding="utf-8", errors="replace").read()
+    except OSError:
+        return False
+
+
+def with_remove(path: str) -> None:
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def uses_mtp(root: str) -> bool:
+    """True when global.json selects Microsoft.Testing.Platform: `dotnet test` then needs `--project <file>`."""
+    try:
+        return "Microsoft.Testing.Platform" in open(os.path.join(root, "global.json"), encoding="utf-8").read()
+    except OSError:
+        return False
+
+
 def run_dotnet(ctx: Ctx, tests: list[str]) -> None:
     if not ctx.which("dotnet"):
         ctx.notes.append("dotnet: dotnet not installed")
         return
     dc = ctx.which("dotnet-coverage")
+    if dc and ctx.platform == "darwin":
+        ctx.notes.append("dotnet: dotnet-coverage has no macOS profiler (it collects nothing), so it is not used here")
+        dc = None
+    mtp = uses_mtp(ctx.root)
     for t in tests:
         name = stem(t)
         if dc:
             out = f"coverage/{name}/coverage.cobertura.xml"
             os.makedirs(os.path.join(ctx.root, os.path.dirname(out)), exist_ok=True)
-            ctx.go(["dotnet-coverage", "collect", "-f", "cobertura", "-o", out, f"dotnet test {shlex.quote(t)} --nologo"],
+            target = f"--project {shlex.quote(t)}" if mtp else shlex.quote(t)
+            ctx.go(["dotnet-coverage", "collect", "-f", "cobertura", "-o", out, f"dotnet test {target}"],
                    f"dotnet-coverage {name}")
             ctx.outputs.append(out)
+            if not has_data(os.path.join(ctx.root, out)):
+                ctx.notes.append(f"dotnet-coverage {name}: collected no data")
+                with_remove(os.path.join(ctx.root, out))
             continue
         try:
             text = open(os.path.join(ctx.root, t), encoding="utf-8", errors="replace").read()
         except OSError:
             text = ""
+        if mtp:
+            ctx.notes.append(f"dotnet: {name} runs on Microsoft.Testing.Platform, coverlet.collector does not apply and dotnet-coverage is not installed")
+            continue
         if "coverlet.collector" not in text:
             ctx.notes.append(f"dotnet: {name} has no coverlet.collector and dotnet-coverage is not installed")
             continue
         out = f"TestResults/coverage/{name}"
-        ctx.go(["dotnet", "test", t, "--nologo", "--collect:XPlat Code Coverage", "--results-directory", out],
+        ctx.go(["dotnet", "test", t, "--collect:XPlat Code Coverage", "--results-directory", out],
                f"dotnet test {name}")
         ctx.outputs.append(out)
 
@@ -367,9 +404,9 @@ def run_override(ctx: Ctx, template: str, sel: dict) -> None:
             "tests": " ".join(shlex.quote(p) for p in sel["python"]),
             "files": " ".join(shlex.quote(p) for p in sel["files"]), "out": GENERIC_OUT}
     cmd = re.sub(r"\{(\w+)\}", lambda m: subs.get(m.group(1), m.group(0)), template)
-    os.makedirs(os.path.join(ctx.root, "coverage"), exist_ok=True)
     ctx.go(cmd, "repo coverage command")
-    ctx.outputs.append(GENERIC_OUT)
+    # the command may write anywhere rf_coverage.py looks, not only {out}
+    ctx.outputs += [GENERIC_OUT, RUST_OUT, PY_OUT, "lcov.info", "coverage", "TestResults"]
 
 
 def override_template(root: str, flag: str | None) -> str | None:
@@ -402,8 +439,25 @@ def hygiene(root: str, paths: list[str]) -> list[str]:
     return warn
 
 
-def produced(root: str, outputs: list[str]) -> list[str]:
-    """The coverage files the outputs resolve to, as repo-relative paths."""
+def sweep_profraw(root: str) -> int:
+    """Remove the untracked, unignored `*.profraw` files a test with a cleared environment leaves in its cwd."""
+    try:
+        names = rs.git(root, "ls-files", "--others", "--exclude-standard", "-z").split("\0")
+    except ValueError:
+        return 0
+    n = 0
+    for name in names:
+        if name.endswith(".profraw"):
+            try:
+                os.remove(os.path.join(root, name))
+                n += 1
+            except OSError:
+                pass
+    return n
+
+
+def produced(root: str, outputs: list[str], since: float = 0) -> list[str]:
+    """The coverage files the outputs resolve to (written after `since`), as repo-relative paths."""
     found: list[str] = []
     for o in outputs:
         p = os.path.join(root, o)
@@ -412,11 +466,12 @@ def produced(root: str, outputs: list[str]) -> list[str]:
         elif os.path.isdir(p):
             for dp, _, names in os.walk(p):
                 found += [os.path.relpath(os.path.join(dp, n), root) for n in names if n == "coverage.cobertura.xml"]
-    return sorted(found)
+    return sorted(f for f in set(found) if os.path.getmtime(os.path.join(root, f)) >= since)
 
 
 def execute(root: str, base: str, head: str, *, timeout: float = 900, force: bool = False, cmd: str | None = None,
-            cap: int = 4, run: Runner = real_run, which: Callable[[str], str | None] = shutil.which) -> tuple[str, dict]:
+            cap: int = 4, run: Runner = real_run, which: Callable[[str], str | None] = shutil.which,
+            platform: str = sys.platform) -> tuple[str, dict]:
     """(the one summary line, the stamp data). Never raises for a missing tool or a failed run."""
     t0 = time.monotonic()
     sha = rs.git(root, "rev-parse", head).strip()
@@ -428,7 +483,7 @@ def execute(root: str, base: str, head: str, *, timeout: float = 900, force: boo
     files = changed_files(root, base, head)
     sel = {"files": files, "rust": rust_packages(root, files), "dotnet": dotnet_tests(root, files, cap),
            "python": py_tests(root, files)}
-    ctx = Ctx(root, t0 + timeout, run, which)
+    ctx = Ctx(root, t0 + timeout, run, which, platform)
     template = override_template(root, cmd)
     if not files:
         ctx.notes.append("no changed files")
@@ -443,11 +498,14 @@ def execute(root: str, base: str, head: str, *, timeout: float = 900, force: boo
             run_python(ctx, sel["python"])
         if not (sel["rust"] or sel["dotnet"] or sel["python"]):
             ctx.notes.append("no related tests selected from the diff")
+    swept = sweep_profraw(root) if ctx.executed else 0
+    if swept:
+        ctx.notes.append(f"removed {swept} stray .profraw file(s) the tests left in the tree")
     secs = int(time.monotonic() - t0)
-    have = produced(root, ctx.outputs)
+    have = produced(root, ctx.outputs, since=time.time() - (time.monotonic() - t0) - 1)
     outcome = "timeout" if ctx.timed_out else ("ok" if have and not ctx.notes else ("partial" if have else "no-file"))
     data = {"head": sha, "base": base, "selected": {k: v for k, v in sel.items() if v and k != "files"},
-            "outputs": ctx.outputs, "outcome": outcome, "seconds": secs, "ran": ctx.ran, "notes": ctx.notes}
+            "outputs": ctx.outputs, "files": have, "outcome": outcome, "seconds": secs, "ran": ctx.ran, "notes": ctx.notes}
     if ctx.executed:
         write_stamp(root, data)
     bits = [f"{outcome}", f"{secs}s"]
@@ -458,7 +516,7 @@ def execute(root: str, base: str, head: str, *, timeout: float = 900, force: boo
     bits.append("file " + ", ".join(have[:3]) + (f" +{len(have) - 3}" if len(have) > 3 else "") if have else "no coverage file")
     if ctx.notes:
         bits.append("; ".join(ctx.notes))
-    for w in hygiene(root, ctx.outputs):
+    for w in hygiene(root, have):
         bits.append("warning: " + w)
     return "COVERAGE-RUN: " + " | ".join(bits), data
 
@@ -588,18 +646,39 @@ def selftest() -> int:
               sel == ["tests/App.Tests/App.Tests.csproj", "tests/Other.Tests/Other.Tests.csproj"], str(sel))
         check("dotnet cap", len(dotnet_tests(cs, changed_files(cs, "HEAD~1", "HEAD"), 1)) == 1)
         calls.clear()
-        line, _ = execute(cs, "HEAD~1", "HEAD", run=make_run(write={"coverage/App.Tests/coverage.cobertura.xml": "<c/>"}),
+        line, _ = execute(cs, "HEAD~1", "HEAD", platform="linux", run=make_run(write={"coverage/App.Tests/coverage.cobertura.xml": "<c/>"}),
                           which=tool("dotnet", "dotnet-coverage"))
         check("dotnet-coverage preferred", any(isinstance(c, list) and c[0] == "dotnet-coverage" for c in calls)
               and "dotnet-coverage" in line, line)
         os.remove(stamp_path(cs))
         calls.clear()
-        line, _ = execute(cs, "HEAD~1", "HEAD", run=make_run(), which=tool("dotnet"))
+        line, _ = execute(cs, "HEAD~1", "HEAD", platform="darwin", run=make_run(), which=tool("dotnet", "dotnet-coverage"))
+        check("macOS: dotnet-coverage is not used", not any(isinstance(c, list) and c[0] == "dotnet-coverage" for c in calls)
+              and "no macOS profiler" in line, line)
+        os.remove(stamp_path(cs))
+        calls.clear()
+        line, _ = execute(cs, "HEAD~1", "HEAD", platform="linux", run=make_run(), which=tool("dotnet", "dotnet-coverage"))
+        check("an empty cobertura is deleted and reported", "collected no data" in line and not os.path.exists(
+              os.path.join(cs, "coverage/App.Tests/coverage.cobertura.xml")), line)
+        os.remove(stamp_path(cs))
+        calls.clear()
+        line, _ = execute(cs, "HEAD~1", "HEAD", platform="linux", run=make_run(), which=tool("dotnet"))
         check("coverlet fallback only where referenced",
               sum(1 for c in calls if isinstance(c, list) and c[:2] == ["dotnet", "test"]) == 1
               and "Other.Tests has no coverlet.collector" in line, line + str(calls))
         os.remove(stamp_path(cs))
-        line, _ = execute(cs, "HEAD~1", "HEAD", run=make_run(), which=tool())
+        put(cs, "global.json", '{"test":{"runner":"Microsoft.Testing.Platform"}}')
+        calls.clear()
+        execute(cs, "HEAD~1", "HEAD", platform="linux", force=True, run=make_run(), which=tool("dotnet", "dotnet-coverage"))
+        check("MTP: dotnet test takes --project", any(isinstance(c, list) and c[0] == "dotnet-coverage"
+              and "dotnet test --project tests/App.Tests/App.Tests.csproj" in c[-1] for c in calls), str(calls))
+        calls.clear()
+        line, _ = execute(cs, "HEAD~1", "HEAD", platform="linux", force=True, run=make_run(), which=tool("dotnet"))
+        check("MTP without dotnet-coverage: reason, nothing run", "Microsoft.Testing.Platform" in line and not any(
+              isinstance(c, list) and c[:2] == ["dotnet", "test"] for c in calls), line)
+        os.remove(os.path.join(cs, "global.json"))
+        os.remove(stamp_path(cs))
+        line, _ = execute(cs, "HEAD~1", "HEAD", platform="linux", run=make_run(), which=tool())
         check("dotnet missing: reason", "dotnet not installed" in line, line)
 
         # Python
@@ -618,6 +697,12 @@ def selftest() -> int:
         docs = repo(td, "docs", {"a.md": "a"}, {"a.md": "b"})
         line, _ = execute(docs, "HEAD~1", "HEAD", run=make_run(), which=tool("cargo"))
         check("no related tests: reason", "no related tests selected" in line, line)
+
+        # stray profraw files are swept, nothing else
+        put(rust, "crates/a/default_1_0.profraw", "x")
+        put(rust, "crates/a/keep.txt", "x")
+        check("profraw swept, other untracked kept", sweep_profraw(rust) == 1 and os.path.exists(os.path.join(rust, "crates/a/keep.txt")))
+        os.remove(os.path.join(rust, "crates/a/keep.txt"))
 
         # hygiene: a tracked or unignored output is warned about
         put(rust, "target/llvm-cov/lcov.info", "TN:\n")
