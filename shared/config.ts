@@ -1,6 +1,6 @@
 import { readFileSync, statSync } from "node:fs"
 
-// The context-guard settings, shared by the opencode plugin and the Claude Code hooks.
+// The context-guard settings, read by the Claude Code hooks.
 // One YAML (shared/context-guard.yaml) is the single config; this module owns its shape,
 // its defaults and the mtime-cached loading. Needs bun (Bun.YAML).
 

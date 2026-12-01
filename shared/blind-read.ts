@@ -1,10 +1,10 @@
 import { readdirSync, readFileSync } from "node:fs"
 import { dirname, isAbsolute, join, resolve } from "node:path"
 
-// The unit test author's read boundary under Claude Code. opencode scopes its `read`
-// permission map to the staging area and the test families (sub-agents/unit-test-author.md);
-// Claude Code cannot scope a tool in an agent file, so the plugin's PreToolUse hook applies
-// this function to every Read the agent makes. shared/test/shared.test.ts fails when the
+// The unit test author's read boundary. The agent's source file (sub-agents/unit-test-author.md)
+// keeps a `read` permission map for the staging area and the test families; Claude Code cannot
+// scope a tool in an agent file, so the plugin's PreToolUse hook applies this function to every
+// Read the agent makes. shared/test/shared.test.ts fails when the
 // directories here drift from that read map.
 
 export const BLIND_AGENT = "agentic-software-development:unit-test-author"

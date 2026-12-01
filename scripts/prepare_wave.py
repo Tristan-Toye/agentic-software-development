@@ -28,7 +28,7 @@ integration author).
 
 # Usage
 
-    prepare_wave.py MANIFEST --host opencode --root X --plugin-root P
+    prepare_wave.py MANIFEST --host claude --root X --plugin-root P
         [--provider zai --model glm-5.3-flash --holder W-014-wave1]
         [--lint-only | --admit-only] [--wait-slot SECONDS [--slot-poll S=15]]
         [--log LIVE_DOSSIER]
@@ -186,7 +186,7 @@ def lint_row(row: dict[str, str], args: argparse.Namespace) -> tuple[bool, list[
     ok = rc == 0
 
     if row["kind"] in TEST_AUTHORS and (row.get("test-paths") or row.get("read-paths")):
-        agent_dir = "claude/agents" if args.host == "claude" else "sub-agents"
+        agent_dir = "claude/agents"
         gate = [sys.executable, os.path.join(scripts, "check_permission_maps.py"),
                 "--agent", os.path.join(args.plugin_root, agent_dir, row["kind"] + ".md"),
                 "--host", args.host, "--root", args.root,
@@ -476,7 +476,7 @@ def admit_next(args: argparse.Namespace, acquirer=None) -> int:
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("manifest", nargs="?")
-    ap.add_argument("--host", choices=("opencode", "claude"))
+    ap.add_argument("--host", choices=("claude",), default="claude")
     ap.add_argument("--root", help="the base worktree X the payload paths resolve against")
     ap.add_argument("--plugin-root", default=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     ap.add_argument("--provider")
@@ -683,7 +683,7 @@ def selftest() -> int:
         manifest = os.path.join(tmp, "wave.txt")
         with open(manifest, "w", encoding="utf-8") as fh:
             fh.write(f"kind=implementer payload={payload}\n")
-        rc = main([manifest, "--host", "opencode", "--root", tmp])
+        rc = main([manifest, "--host", "claude", "--root", tmp])
         check("a defective payload fails the wave", rc == 1)
         check("a defective payload records no hash", not os.path.exists(hashes_path(tmp, None)))
 
@@ -728,10 +728,10 @@ def selftest() -> int:
         module.acquire = lambda a, n, **kw: (calls.append(n) or (0, ["granted: p/m slots 1 (held 1 of cap 4, learned; ceiling 6)"]))
         try:
             admit = ["--provider", "p", "--model", "m", "--holder", "W-2-wave1"]
-            rc = main([manifest, "--host", "opencode", "--root", tmp, *admit, "--lint-only"])
+            rc = main([manifest, "--host", "claude", "--root", tmp, *admit, "--lint-only"])
             check("--lint-only passes and acquires nothing", rc == 0 and calls == [])
             check("--lint-only still records the hash", os.path.exists(hashes_path(tmp, "W-2-wave1")))
-            rc = main([manifest, "--host", "opencode", "--root", tmp, *admit])
+            rc = main([manifest, "--host", "claude", "--root", tmp, *admit])
             check("without --lint-only the same call acquires", rc == 0 and calls == [1])
         finally:
             module.lint_row, module.acquire = real_lint, real_acquire
@@ -792,13 +792,13 @@ def selftest() -> int:
         try:
             admit2 = ["--provider", "p", "--model", "m", "--holder", "W-3-wave1"]
             with contextlib.redirect_stdout(io.StringIO()):
-                rc = main([manifest, "--host", "opencode", "--root", tmp, *admit2, "--admit-only"])
+                rc = main([manifest, "--host", "claude", "--root", tmp, *admit2, "--admit-only"])
             check("--admit-only acquires without linting", rc == 0 and calls == [1] and os.path.exists(admitted_path(tmp, "W-3-wave1")))
             with contextlib.redirect_stdout(io.StringIO()):
-                rc = main([manifest, "--host", "opencode", "--root", tmp, *admit2])
+                rc = main([manifest, "--host", "claude", "--root", tmp, *admit2])
             check("the next normal call reuses the grant, never acquires again", rc == 0 and calls == [1])
             with contextlib.redirect_stdout(io.StringIO()):
-                rc = main([manifest, "--host", "opencode", "--root", tmp, "--admit-only", *admit2])
+                rc = main([manifest, "--host", "claude", "--root", tmp, "--admit-only", *admit2])
             check("a second --admit-only for the same holder does not acquire", calls == [1])
         finally:
             module.lint_row, module.acquire = real_lint, real_acquire
@@ -831,7 +831,7 @@ def selftest() -> int:
             with open(four, "w", encoding="utf-8") as fh:
                 fh.write("".join(f"kind=implementer payload={q}\n" for q in pls))
             sa("acquire", *pm, "--n", "2", "--holder", "other")
-            base = [four, "--host", "opencode", "--root", tmp, *pm, "--holder", "W-4-wave1", "--wait-slot", "0"]
+            base = [four, "--host", "claude", "--root", tmp, *pm, "--holder", "W-4-wave1", "--wait-slot", "0"]
             rc, text, got = go(base + ["--admit-only"])
             check("partial: 2 of 4 admitted now, the rest queued",
                   rc == 0 and [a["payload"] for a in got.get("admitted", [])] == pls[:2] and got.get("queued") == pls[2:], text)
@@ -858,7 +858,7 @@ def selftest() -> int:
             # a deferral blocks admit-next: never spawn into a recorded reset window
             pd = ["--provider", "pd", "--model", "md"]
             sa("acquire", *pd, "--n", "3", "--holder", "other")
-            rc, text, got = go([four, "--host", "opencode", "--root", tmp, *pd, "--holder", "W-5-wave1", "--wait-slot", "0", "--admit-only"])
+            rc, text, got = go([four, "--host", "claude", "--root", tmp, *pd, "--holder", "W-5-wave1", "--wait-slot", "0", "--admit-only"])
             check("deferral setup: 1 admitted, 3 queued", rc == 0 and len(got.get("admitted", [])) == 1 and len(got.get("queued", [])) == 3, text)
             sa("record-error", *pd, "Limit Exhausted. Your limit will reset in 3 hours")
             sa("release", *pd, "--holder", "other")
@@ -870,14 +870,14 @@ def selftest() -> int:
             six = os.path.join(tmp, "six.manifest")
             with open(six, "w", encoding="utf-8") as fh:
                 fh.write("".join(f"kind=implementer payload={os.path.join(tmp, f'S{i}.md')}\n" for i in range(6)))
-            rc, text, got = go([six, "--host", "opencode", "--root", tmp, *pc, "--holder", "W-6-wave1", "--wait-slot", "0", "--admit-only"])
+            rc, text, got = go([six, "--host", "claude", "--root", tmp, *pc, "--holder", "W-6-wave1", "--wait-slot", "0", "--admit-only"])
             check("six asked above the cap of 4: 4 admitted, 2 queued", rc == 0 and len(got.get("admitted", [])) == 4 and len(got.get("queued", [])) == 2, text)
             # a re-spawn re-admits just that payload
             sa("release", *pc, "--holder", "W-6-wave1", "--slots", str(got["admitted"][0]["slot"]))
             one = os.path.join(tmp, "one.manifest")
             with open(one, "w", encoding="utf-8") as fh:
                 fh.write(f"kind=implementer payload={got['admitted'][0]['payload']}\n")
-            rc, text, got4 = go([one, "--host", "opencode", "--root", tmp, *pc, "--holder", "W-6-wave1", "--wait-slot", "0", "--admit-only"])
+            rc, text, got4 = go([one, "--host", "claude", "--root", tmp, *pc, "--holder", "W-6-wave1", "--wait-slot", "0", "--admit-only"])
             check("a re-spawn is re-admitted into a free slot", rc == 0 and [a["payload"] for a in got4.get("admitted", [])] == [got["admitted"][0]["payload"]], text)
         finally:
             if saved_dir is None:

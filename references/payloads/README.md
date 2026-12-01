@@ -32,7 +32,7 @@ halts on a **missing** field, but a **misnamed** field is simply ignored. A
 misnamed `OWNED_PATHS` is the worst case — the agent writes wherever it likes
 and corrupts a concurrent agent's work. Run
 `python3 ${PLUGIN_ROOT}/scripts/check_payload.py <file> --kind <agent>
---host <claude|opencode>` over every payload before it ships: it refuses a
+--host claude` over every payload before it ships: it refuses a
 misnamed or missing field, an absolute path that does not exist, an
 unexpanded `${PLUGIN_ROOT}` or `@@TOKEN@@` template placeholder, a
 credential literal, any path handed to an agent whose tool list under that
@@ -45,33 +45,23 @@ for it.
 There is no `BAND`, no `TIER`, and no `RETURN_CEILING`. Every agent returns a
 short structured report because its own prompt says so.
 
-**Under Claude Code the spawn prompt IS the payload; the file pointer is the
-opencode form.** Compose and lint the final on disk, then paste it as the
+**The spawn prompt IS the payload.** Compose and lint the final on disk, then paste it as the
 prompt (`compose_payloads.py --emit-prompt <final>` prints the text with its
-`PAYLOAD_SHA256:` line). It is the only form there: auto mode judges a spawn
+`PAYLOAD_SHA256:` line). It is the only form: auto mode judges a spawn
 from its prompt alone, so a prompt that only points at a payload file reads as
 handing authority to unseen content, and the plugin's spawn guard refuses it.
-Under opencode the prompt is `PAYLOAD_FILE:` plus `PAYLOAD_SHA256:` and the
-agent opens the file itself.
 
-**Paste what an agent cannot open; name only what its tools can reach — and
-the tools are the host's.** Under opencode `unit-test-author` reads and
-writes inside a pattern-scoped map — `.agent-staging/` and the test families
-— so a payload path inside that map is live: stage `CONTRACT` as files under
-`.agent-staging/` (hash-stampable as bytes on disk) or paste it, and *name*
-style samples as paths instead of pasting them. **Under Claude Code the same
-agent has `Write` and a `Read` the plugin's hook confines to the same staging
-area, the test families and every test project of the target repository (a
-csproj referencing a test framework, whatever its directory is called)**
-(`shared/blind-read.ts`), so a path outside them is
-a dead letter — in a field or in a sentence. The Claude Code form of its
-skeleton still pastes `CONTRACT` inline, `STYLE_SAMPLE` in place of
-`STYLE_PATHS` and `SUPPORT` in place of `SUPPORT_PATHS`, and its payload
+**Paste what an agent cannot open; name only what its tools can reach.**
+`unit-test-author` has `Write` and a `Read` the plugin's hook confines to the
+staging area, the test families and every test project of the target
+repository (a csproj referencing a test framework, whatever its directory is
+called) (`shared/blind-read.ts`), so a path outside them is
+a dead letter — in a field or in a sentence. Its skeleton pastes `CONTRACT`
+inline, `STYLE_SAMPLE` and `SUPPORT`, and its payload
 reaches it pasted or, from a workflow, as a `PAYLOAD_FILE` under
 `.agent-staging/`.
-`check_payload.py --host claude` refuses a path the agent cannot reach;
-`--host opencode` leaves admission to the maps and
-`check_permission_maps.py`. And the dossier rule is unchanged everywhere: an
+`check_payload.py --host claude` refuses a path the agent cannot reach. And
+the dossier rule is unchanged: an
 agent that reads the contract out of the dossier could read the rest of the
 dossier too — the contract never comes from the dossier.
 
@@ -253,7 +243,7 @@ or no specific field at all.
   The check sees what happened, which is stronger than what was permitted.
 - **`TEST_PATHS` is checked against the host's boundary at spawn time,
   mechanically.** `scripts/check_permission_maps.py --agent ... --host
-  <opencode|claude> --root <X> --test-paths ... [--read-paths ...]` reads
+  claude --root <X> --test-paths ... [--read-paths ...]` reads
   the frontmatter tool list first, then the maps: it refuses the spawn when
   a named path is edit-denied, a read path is read-denied, or a read path
   is named at all for a tool list with no `Read`. A read-allowed family that

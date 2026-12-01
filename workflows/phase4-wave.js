@@ -24,8 +24,8 @@ const AGENT_MODELS = {
 // An agent type outside the table still never inherits the session model.
 const modelFor = (agentType) => AGENT_MODELS[agentType] || { model: 'sonnet', effort: 'high' }
 
-// Claude Code only. The orchestrator composes and lints every payload and admits the wave
-// (compose_payloads.py, check_payload.py, prepare_wave.py) exactly as under opencode, then
+// The orchestrator composes and lints every payload and admits the wave
+// (compose_payloads.py, check_payload.py, prepare_wave.py) as usual, then
 // calls this workflow ONCE per wave. Each agent's full report stays in this script and in
 // the file the verifier wrote; the orchestrator's context gets only the compact array.
 //

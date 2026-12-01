@@ -72,7 +72,6 @@ DOC_GLOBS = (
     "primary-agents/*.md",
     "sub-agents/*.md",
     "skills/**/*.md",
-    "opencode/AGENTS.md",
 )
 DEFAULT_SECTION_FILE = "formats/README.md"
 SCRIPT_CMD_RE = re.compile(

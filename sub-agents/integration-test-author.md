@@ -29,7 +29,7 @@ permission:
   # Pipeline skills are read by path (STANDARDS in the payload); the catalogue buys nothing.
   skill: deny
   # code_item and code_find read implementation bodies: blindness forbids them. (Claude Code gets code_item in contract
-  # mode only, enforced by the hook; opencode cannot scope a tool by argument, so it stays denied here.)
+  # mode only, enforced by the hook; a permission map cannot scope a tool by argument, so it stays denied here.)
   "code_*": deny
   bash: deny
   webfetch: deny
@@ -40,7 +40,7 @@ claude:
   effort: high
   tools: Read, Grep, Glob, Write, Edit, mcp__plugin_agentic-software-development_nav__code_outline, mcp__plugin_agentic-software-development_nav__code_item
   widen:
-    nav: Claude Code only. opencode cannot scope a tool by argument, so `code_*` stays denied there. Here the plugin's PreToolUse hook (shared/blind-read.ts `navBodyGuard`) refuses every `code_item` call whose mode is not `contract` (docs + signature, bodies elided), and every nav tool other than `code_outline` and `code_item`: you look up an existing function's contract, never a body.
+    nav: Claude Code only. a permission map cannot scope a tool by argument, so `code_*` stays denied there. Here the plugin's PreToolUse hook (shared/blind-read.ts `navBodyGuard`) refuses every `code_item` call whose mode is not `contract` (docs + signature, bodies elided), and every nav tool other than `code_outline` and `code_item`: you look up an existing function's contract, never a body.
 ---
 
 You are the **integration test author**. You test the **flow**: the path
@@ -130,7 +130,7 @@ Always pass `mode: "contract"`: the hook refuses any other mode, `code_find`,
 `code_replace` and every other nav tool, because they print a body. If a
 `SEAM_FACTS` field is present (rules like `<function> refuses|requires <X>
 (path:line)`, and at most one `EXAMPLE_TEST: <path>` to copy the setup from),
-set the flow up so each rule holds. Under opencode neither tool exists.
+set the flow up so each rule holds.
 
 ## Method
 

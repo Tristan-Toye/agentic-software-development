@@ -23,7 +23,7 @@ agent's tool list makes impossible.
         [--payload FILE --payload-sha256 H]
         [--release HOLDER --provider P --model M [--slot N]]
         [--file-gates FILE [--file-gate NAMES]] [--log DOSSIER --agent ID] [--print-line --agent ID]
-        [--report FILE --kind KIND [--host claude|opencode] [--mode build|fix]] [--uncommitted]
+        [--report FILE --kind KIND [--host claude] [--mode build|fix]] [--uncommitted]
         [--preexisting FILE] [--orchestrator-paths p1,p2]
     verify_return.py --root DIR --snapshot FILE
     verify_return.py --selftest
@@ -119,8 +119,7 @@ It prints `UNVERIFIED: <kind> claims a test run but has no Bash; re-run it
 yourself` when the report claims a shell
 run (`N passed`, `ran pytest` / `cargo test` / `go test` / `npm test`, `exit
 code N`, `git diff shows`) and the kind's tool list has no Bash. The list is the
-`tools:` line of `claude/agents/<kind>.md` (host `claude`, the default); under
-`opencode` the boundary is a permission map, so nothing is checked. Fenced
+`tools:` line of `claude/agents/<kind>.md` (host `claude`, the default). Fenced
 blocks and `>` quotes are skipped, so quoted output is not a claim. A phantom
 verification is a fabricated verdict, not a wrong one: it flags the return, and
 the orchestrator re-runs that class of check itself and never logs the claim as
@@ -389,8 +388,8 @@ def contract_digest(root: str, files: list[str]) -> str:
 
 def agent_tools(kind: str, host: str, agents_dir: str | None = None) -> list[str] | None:
     """The kind's tool list from `<agents_dir>/<kind>.md`'s `tools:` line under
-    `claude`; None when it cannot be told (opencode's boundary is a permission
-    map, and an unreadable or tool-less file is unknown, not empty)."""
+    `claude`; None when it cannot be told (an unreadable or tool-less file
+    is unknown, not empty)."""
     if host != "claude":
         return None
     try:
@@ -878,7 +877,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--kind", help="with --report: the agent kind, e.g. unit-test-author")
     ap.add_argument("--mode", choices=("build", "fix"), default="build",
                     help="with --report: `fix` for an implementer's MODE: fix return, which must carry a valid SWEEP: line")
-    ap.add_argument("--host", default="claude", choices=("claude", "opencode"), help="with --report: where the tool list comes from")
+    ap.add_argument("--host", default="claude", choices=("claude",), help="with --report: where the tool list comes from")
     ap.add_argument("--file-gates", metavar="FILE",
                     help="a gates file of the repository's file-level static checks (those that read $GATE_PATHS); run over the paths the return wrote, a failure flags it FILE-GATE")
     ap.add_argument("--file-gate", default="", metavar="NAMES", help="with --file-gates: only these gate names (comma list)")
@@ -1138,7 +1137,7 @@ def selftest() -> int:
             put(tmp, "claim.md", "Wrote the tests.\nI ran cargo test, 12 passed.\n")
             put(tmp, "quiet.md", "Wrote the tests.\n> 12 passed (quoted from the brief)\n```\nexit code 0\n```\n")
             check("agent_tools reads the tools: line", agent_tools("writer", "claude", agents) == ["Read", "Grep", "Write"])
-            check("opencode and unknown kinds have no tool list", agent_tools("writer", "opencode", agents) is None and agent_tools("nope", "claude", agents) is None)
+            check("unknown kinds and hosts have no tool list", agent_tools("writer", "other", agents) is None and agent_tools("nope", "claude", agents) is None)
             check("shell_claims finds a test run and skips quotes and fences",
                   shell_claims("ran pytest\nexit code 1") == ["a test run", "an exit code"] and shell_claims("> 12 passed\n```\nexit code 0\n```\n") == [])
             report_args = ["--root", root, "--branch", "feat/p1", "--base", base]

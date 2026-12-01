@@ -57,8 +57,8 @@ claude:
   effort: low
   tools: Read, Edit, Write
   widen:
-    edit: opencode allows edits only under .discovery/, docs/ and .agent-staging/. Claude Code cannot scope Edit, so the instruction's TARGETS stay the only boundary.
-    write: opencode allows writes only under .discovery/, docs/ and .agent-staging/. Claude Code cannot scope Write, so the instruction's TARGETS stay the only boundary.
+    edit: this file's permission map allows edits only under .discovery/, docs/ and .agent-staging/. Claude Code cannot scope Edit, so the instruction's TARGETS stay the only boundary.
+    write: this file's permission map allows writes only under .discovery/, docs/ and .agent-staging/. Claude Code cannot scope Write, so the instruction's TARGETS stay the only boundary.
 ---
 
 You are the **scribe**. The orchestrator has decided something and needs it

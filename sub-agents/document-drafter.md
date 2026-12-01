@@ -48,7 +48,7 @@ claude:
   effort: high
   tools: Read, Grep, Glob, Write
   widen:
-    write: opencode allows writes only under docs/adr/, .discovery/ and .agent-staging/. Claude Code cannot scope Write, so TARGET_PATHS in the payload stays the only boundary.
+    write: this file's permission map allows writes only under docs/adr/, .discovery/ and .agent-staging/. Claude Code cannot scope Write, so TARGET_PATHS in the payload stays the only boundary.
 ---
 
 You are the **document drafter**. The build is done, and the artifacts it

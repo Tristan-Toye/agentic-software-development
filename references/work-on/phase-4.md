@@ -7,10 +7,8 @@
 ### Rules that hold in this phase
 
 - **Blindness is structural, and informational where a tool set cannot
-  reach.** The unit author's `read` and `edit` maps deny everything outside
-  `.agent-staging/` and the test families under opencode, and under Claude
-  Code it has `Write`, `Edit` and a `Read` the plugin's hook confines (Read
-  and Edit) to the same boundary, its payload pasted or staged as a `PAYLOAD_FILE`; the
+  reach.** The unit author has `Write`, `Edit` and a `Read` the plugin's hook
+  confines (Read and Edit) to `.agent-staging/` and the test families, its payload pasted or staged as a `PAYLOAD_FILE`; the
   integration author sees stubs
   and has no `Bash`; the implementer's worktree has no tests. Never hand an
   agent something its blindness depends on not having, never rely on an
@@ -52,7 +50,6 @@ Detail: `ref_section` with `phase-4-conditional` and the heading "Spawning under
 - A package whose blind write is large (a big test file or a long implementation body): "Cap what one blind write carries".
 - A concept that spans more than one package: "Name the shared idiom when a concept spans packages".
 - Three or more unit authors in the wave: "With three or more unit authors, canary the smallest surface first".
-- Spawning under opencode (never under Claude Code): "Under opencode, spawn by the file, never by retyping it".
 
 Detail: `ref_section` with `phase-4-conditional` and the headings "Worktrees: one per concurrent implementer, and none for the test authors" and "Then let the repository prepare each new worktree" (before creating the implementers' worktrees.)
 
@@ -85,7 +82,7 @@ and for a test author `test-paths=`, `read-paths=`, `expected-lines=`,
 and run
 
 ```bash
-python3 "${PLUGIN_ROOT}/scripts/prepare_wave.py" <manifest> --host <opencode|claude> \
+python3 "${PLUGIN_ROOT}/scripts/prepare_wave.py" <manifest> --host claude \
   --root <X> --provider <provider> --model <model> --holder <ID>-wave<k> \
   --log <live dossier>
 ```
@@ -101,8 +98,7 @@ than spawns is no wait: the call admits as many as are free (`ADMISSION: granted
 <k> of <N> slots`), prints one `ADMITTED {...}` line naming each admitted payload
 with its slot and the payloads still queued, and only zero free slots blocks.
 Spawn the admitted payloads now; the rest follow as returns free slots (the
-workflow runs `prepare_wave.py --admit-next` for you, one command; under opencode
-run it yourself after each return). Payloads of one wave may start at different
+workflow runs `prepare_wave.py --admit-next` for you, one command). Payloads of one wave may start at different
 times; waves stay in order. A failure prints one FIX LIST
 with every defect of every payload and its exact cure (the `--seal` step last):
 fix the whole list, then run it once more. No lint rule is relaxed by any of it.
@@ -130,7 +126,7 @@ expensive output of the run. Run
 
 ```bash
 python3 "${PLUGIN_ROOT}/scripts/compose_payloads.py" --kind <agent> \
-  --dossier <live dossier> --root <X> --host <opencode|claude> \
+  --dossier <live dossier> --root <X> --host claude \
   --out <X>/.agent-staging/payloads/<id>.md --package <P> \
   --contract-paths '<f1,f2>' --test-command '<verified command>' \
   --hooks '<HOOKS>' --manifest <X>/.agent-staging/payloads/wave<k>.txt

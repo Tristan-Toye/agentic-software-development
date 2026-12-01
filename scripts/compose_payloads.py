@@ -66,7 +66,7 @@ changes only those rows, in place, with Edit.
 # Usage
 
     compose_payloads.py --kind implementer --dossier LIVE_DOSSIER --root X \\
-        --host opencode --out FILE --package P1 \\
+        --host claude --out FILE --package P1 \\
         --contract-paths src/flush.py [--test-command CMD] [--hooks TEXT] \\
         [--set FIELD=VALUE ...] [--plugin-root DIR] [--manifest FILE] [--force]
         [--failures-from LOG] [--excerpt FILE:A-B ... --excerpt-field FIELD]
@@ -1244,10 +1244,9 @@ def add_referenced_types(ctx: dict, fields: dict[str, Field], contract_text: str
 
 def compose_unit_test_author(ctx: dict) -> list[Field]:
     """CONTRACT/CONTRACT_HASH: mechanical, pasted bytes + hash — always
-    pasted regardless of host (README: "the pasted fields ... carry what the
-    path was meant to carry"; pasting is valid under opencode too, and is
-    the only valid form under Claude Code, so it is the one universal
-    choice). MAX_SINGLE_EDIT/CITATION/NAMING: mechanical fixed process
+    pasted (README: "the pasted fields ... carry what the
+    path was meant to carry"; pasting is the only valid form under Claude
+    Code). MAX_SINGLE_EDIT/CITATION/NAMING: mechanical fixed process
     conventions from the skeleton (overridable with --set when a repo's own
     convention differs). PROMISE_CHECKLIST/TEST_PATHS/TEST_FRAMEWORK/
     CONVENTIONS/VOCABULARY/FIXTURES/STYLE_PATHS or STYLE_SAMPLE: judgement —
@@ -1288,13 +1287,8 @@ def compose_unit_test_author(ctx: dict) -> list[Field]:
             "FIXTURES", "how to build every value the checklist's assertions "
             "construct or call"), block=True),
     }
-    if host == "opencode":
-        fields["STYLE_PATHS"] = Field("STYLE_PATHS", placeholder(
-            "STYLE_PATHS", "an existing test file from this repo, inside this "
-            "author's read map, to match"))
-    else:
-        fields["STYLE_SAMPLE"] = Field("STYLE_SAMPLE", placeholder(
-            "STYLE_SAMPLE", "one existing test from this repo, pasted verbatim"), block=True)
+    fields["STYLE_SAMPLE"] = Field("STYLE_SAMPLE", placeholder(
+        "STYLE_SAMPLE", "one existing test from this repo, pasted verbatim"), block=True)
 
     apply_overrides(fields, sets, blocks={
         "CONTRACT", "PROMISE_CHECKLIST", "CONVENTIONS", "FIXTURES", "STYLE_SAMPLE",
@@ -2482,7 +2476,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--kind", choices=sorted(COMPOSERS))
     parser.add_argument("--dossier", help="the run's live dossier")
     parser.add_argument("--root", help="X — the base worktree the payload's paths resolve against")
-    parser.add_argument("--host", choices=("opencode", "claude"))
+    parser.add_argument("--host", choices=("claude",), default="claude")
     parser.add_argument("--out", help="where to write the composed payload")
     parser.add_argument("--package", help="the ## Work packages row (implementer)")
     parser.add_argument("--contract-paths", default="",
@@ -2862,7 +2856,7 @@ def selftest() -> int:
 
         # --- implementer, MODE=build, --package P1 ---
         rc, impl_path, out = run_compose("P1.md", [
-            "implementer", "--host", "opencode", "--package", "P1",
+            "implementer", "--host", "claude", "--package", "P1",
             "--contract-paths", "src/flush.py",
             "--test-command", "pytest -q", "--hooks", "none",
         ])
@@ -2878,7 +2872,7 @@ def selftest() -> int:
                      "--kind implementer --package NOPE --out %s/B3.md\n" % (batch_dir, batch_dir, batch_dir))
         out_io, err_io = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out_io), contextlib.redirect_stderr(err_io):
-            rc_b = main(["--batch", batch_file, "--dossier", dossier_path, "--root", root, "--host", "opencode",
+            rc_b = main(["--batch", batch_file, "--dossier", dossier_path, "--root", root, "--host", "claude",
                          "--plugin-root", plugin_root, "--contract-paths", "src/flush.py",
                          "--test-command", "pytest -q", "--hooks", "none", "--force"])
         check("--batch composes every line, in one process", os.path.exists(os.path.join(batch_dir, "B1.md"))
@@ -2890,7 +2884,7 @@ def selftest() -> int:
         check("implementer WORKTREE_DIR is the P1 worktree",
               ("WORKTREE_DIR: %s-P1" % root) in impl_text)
         rc_w, wt_path, out_w = run_compose("P1w.md", [
-            "implementer", "--host", "opencode", "--package", "P1",
+            "implementer", "--host", "claude", "--package", "P1",
             "--contract-paths", "src/flush.py", "--test-command", "pytest -q", "--hooks", "none",
             "--set", "WORKTREE_DIR=%s-P1" % root,
         ])
@@ -2911,33 +2905,25 @@ def selftest() -> int:
         check("implementer has no @@FILL left (every field was given)",
               "@@FILL_" not in impl_text)
         rc2, out2 = _run([sys.executable, os.path.join(SCRIPTS_DIR, "check_payload.py"),
-                          impl_path, "--kind", "implementer", "--host", "opencode",
+                          impl_path, "--kind", "implementer", "--host", "claude",
                           "--worktree", root])
         check("implementer payload lints clean", rc2 == 0, out2)
 
-        # --- unit-test-author, opencode ---
-        rc, ut_op_path, out = run_compose("UT1-opencode.md", [
-            "unit-test-author", "--host", "opencode", "--contract-paths", "src/flush.py",
-        ])
-        check("unit-test-author (opencode) compose exit 0", rc == 0, out)
-        ut_op_text = read_text(ut_op_path) if rc == 0 else ""
-        check("unit-test-author (opencode) uses STYLE_PATHS", "STYLE_PATHS:" in ut_op_text)
-        check("unit-test-author (opencode) has judgement fields as @@FILL",
-              "@@FILL_PROMISE_CHECKLIST@@" in ut_op_text and "@@FILL_TEST_PATHS@@" in ut_op_text)
-        check("unit-test-author (opencode) MAX_SINGLE_EDIT is the fixed constant",
-              "MAX_SINGLE_EDIT: 350 lines" in ut_op_text)
-
-        # --- unit-test-author, claude ---
+        # --- unit-test-author ---
         rc, ut_cl_path, out = run_compose("UT1-claude.md", [
             "unit-test-author", "--host", "claude", "--contract-paths", "src/flush.py",
         ])
-        check("unit-test-author (claude) compose exit 0", rc == 0, out)
+        check("unit-test-author compose exit 0", rc == 0, out)
         ut_cl_text = read_text(ut_cl_path) if rc == 0 else ""
-        check("unit-test-author (claude) uses STYLE_SAMPLE, not STYLE_PATHS",
+        check("unit-test-author uses STYLE_SAMPLE, not STYLE_PATHS",
               "STYLE_SAMPLE:" in ut_cl_text and "STYLE_PATHS:" not in ut_cl_text)
+        check("unit-test-author has judgement fields as @@FILL",
+              "@@FILL_PROMISE_CHECKLIST@@" in ut_cl_text and "@@FILL_TEST_PATHS@@" in ut_cl_text)
+        check("unit-test-author MAX_SINGLE_EDIT is the fixed constant",
+              "MAX_SINGLE_EDIT: 350 lines" in ut_cl_text)
 
         new_test_path = os.path.join(root, "tests", "unit", "test_flush_new.py")
-        for label, path, host in (("opencode", ut_op_path, "opencode"), ("claude", ut_cl_path, "claude")):
+        for label, path, host in (("claude", ut_cl_path, "claude"),):
             filled = _fill_placeholders(read_text(path), style_path, new_test_path)
             filled_path = path + ".filled.md"
             with open(filled_path, "w", encoding="utf-8") as fh:
@@ -3073,7 +3059,7 @@ def selftest() -> int:
         check("integration-test-author DOSSIER names the generated excerpt",
               ("DOSSIER: %s" % excerpt_path) in it_text)
         import io, contextlib
-        base_impl = ["implementer", "--host", "opencode", "--package", "P1", "--contract-paths", "src/flush.py", "--hooks", "none"]
+        base_impl = ["implementer", "--host", "claude", "--package", "P1", "--contract-paths", "src/flush.py", "--hooks", "none"]
         check("integration-test-author payload carries CITATION with the Jira key (#185, #197)",
               "CITATION: |" in it_text and "cite the Jira key `PROJ-142`" in it_text)
         id_dossier = os.path.join(root, "W-014-idleak.md")
@@ -3228,11 +3214,11 @@ def selftest() -> int:
 
         # --- refusals ---
         rc, out = main(["--kind", "implementer", "--dossier", dossier_path, "--root", root,
-                        "--host", "opencode", "--out", os.path.join(root, "bad.md"),
+                        "--host", "claude", "--out", os.path.join(root, "bad.md"),
                         "--package", "P9", "--contract-paths", "src/flush.py"]), ""
         check("implementer refuses an unknown --package", rc == 1)
         rc, out = main(["--kind", "implementer", "--dossier", dossier_path, "--root", root,
-                        "--host", "opencode", "--out", os.path.join(root, "bad2.md"),
+                        "--host", "claude", "--out", os.path.join(root, "bad2.md"),
                         "--package", "P1", "--contract-paths", "src/absent.py"]), ""
         check("implementer refuses a missing contract file", rc == 1)
         rc, out = main(["--kind", "reviewer", "--dossier", dossier_path, "--root", root,
@@ -3243,18 +3229,18 @@ def selftest() -> int:
         with open(os.path.join(root, "handwritten.md"), "w", encoding="utf-8") as fh:
             fh.write("WORKTREE_DIR: /x\n")
         rc, out = main(["--kind", "implementer", "--dossier", dossier_path, "--root", root,
-                        "--host", "opencode", "--out", os.path.join(root, "handwritten.md"),
+                        "--host", "claude", "--out", os.path.join(root, "handwritten.md"),
                         "--package", "P1", "--contract-paths", "src/flush.py",
                         "--test-command", "pytest -q", "--hooks", "none"]), ""
         check("refuses to overwrite a file this script did not generate", rc == 1)
         rc = main(["--kind", "implementer", "--dossier", dossier_path, "--root", root,
-                  "--host", "opencode", "--out", os.path.join(root, "handwritten.md"),
+                  "--host", "claude", "--out", os.path.join(root, "handwritten.md"),
                   "--package", "P1", "--contract-paths", "src/flush.py",
                   "--test-command", "pytest -q", "--hooks", "none", "--force"])
         check("--force allows the overwrite", rc == 0)
 
         # --- multi-line values: always a block, never a column-0 stray line ---
-        base_impl = ["implementer", "--host", "opencode", "--package", "P1", "--contract-paths", "src/flush.py", "--hooks", "none"]
+        base_impl = ["implementer", "--host", "claude", "--package", "P1", "--contract-paths", "src/flush.py", "--hooks", "none"]
         rc, ml_path, out = run_compose("ML.md", base_impl + ["--test-command", "pytest -q\n  -x"])
         ml_text = read_text(ml_path) if rc == 0 else ""
         check("a multi-line TEST_COMMAND is written as a block",
@@ -3264,7 +3250,7 @@ def selftest() -> int:
         check("no composed line sits at column 0 unless it opens a field",
               not [l for l in ml_text.splitlines()[1:] if l and not l.startswith(" ") and not re.match(r"^[A-Z][A-Z0-9_-]*:", l)])
         rc2, out2 = _run([sys.executable, os.path.join(SCRIPTS_DIR, "check_payload.py"), ml_path,
-                          "--kind", "implementer", "--host", "opencode", "--worktree", root])
+                          "--kind", "implementer", "--host", "claude", "--worktree", root])
         check("the multi-line TEST_COMMAND payload lints clean", rc2 == 0, out2)
 
         # --- CRITERIA: once, whether composed or --set; a field outside the order is kept ---
@@ -3273,7 +3259,7 @@ def selftest() -> int:
         check("--set CRITERIA (multi-line, build mode) appears once, as a block",
               cr_text.count("CRITERIA:") == 1 and "CRITERIA: |\n  1. first\n  2. second\n" in cr_text, out)
         check("composed CRITERIA appears exactly once", read_text(impl_path).count("CRITERIA:") == 1)
-        rc, fx_path, out = run_compose("FX.md", ["implementer", "--host", "opencode", "--hooks", "none",
+        rc, fx_path, out = run_compose("FX.md", ["implementer", "--host", "claude", "--hooks", "none",
                                                  "--test-command", "pytest -q", "--set", "MODE=fix", "--set", "CRS=CR-1: x",
                                                  "--set", "CRITERIA=one", "--set", "SUPPORT=s"])
         fx_text = read_text(fx_path) if rc == 0 else ""
@@ -3287,7 +3273,7 @@ def selftest() -> int:
               and "BRANCH: " in fx_text, fx_text[:300])
         shutil.rmtree(gwt, ignore_errors=True)
         # --- #129: MODE fix TEST_COMMAND from the gates file ---
-        fix_args = ["implementer", "--host", "opencode", "--hooks", "none", "--set", "MODE=fix", "--set", "CRS=CR-1: x"]
+        fix_args = ["implementer", "--host", "claude", "--hooks", "none", "--set", "MODE=fix", "--set", "CRS=CR-1: x"]
         rc, g0, out = run_compose("G0.md", fix_args)
         check("fix mode without a gates file keeps the TEST_COMMAND placeholder",
               rc == 1 or "@@FILL_TEST_COMMAND@@" in read_text(g0) if os.path.exists(g0) else True)
@@ -3316,7 +3302,7 @@ def selftest() -> int:
         dup_path = os.path.join(root, "dup.md")
         with open(dup_path, "w", encoding="utf-8") as fh:
             fh.write(dup)
-        rc = main(["--kind", "implementer", "--dossier", dup_path, "--root", root, "--host", "opencode",
+        rc = main(["--kind", "implementer", "--dossier", dup_path, "--root", root, "--host", "claude",
                    "--out", os.path.join(root, "dupout.md"), "--package", "P1", "--contract-paths", "src/flush.py"])
         check("a dossier with two Acceptance criteria headings is refused", rc == 1)
 
@@ -3342,18 +3328,18 @@ def selftest() -> int:
         flog = os.path.join(root, "red.log")
         with open(flog, "w", encoding="utf-8") as fh:
             fh.write("FAILED tests/test_x.py::test_y - assert 1 == 2\n" + "noise\n" * 500 + "=== 1 failed, 7 passed in 0.5s ===\n")
-        rc, ff_path, out = run_compose("FF.md", ["implementer", "--host", "opencode", "--hooks", "none",
+        rc, ff_path, out = run_compose("FF.md", ["implementer", "--host", "claude", "--hooks", "none",
                                                  "--test-command", "pytest -q", "--set", "MODE=fix", "--failures-from", flog])
         ff_text = read_text(ff_path) if rc == 0 else ""
         check("--failures-from writes the digest into FAILURES", "FAILURES: |\n  passed 7  failed 1" in ff_text and "FAIL tests/test_x.py::test_y" in ff_text, out)
         check("--failures-from does not paste the raw log", "noise" not in ff_text and "CRS:" not in ff_text)
         rc, _p, _o = run_compose("FFbuild.md", base_impl + ["--test-command", "pytest -q", "--failures-from", flog])
         check("--failures-from refuses a build-mode implementer", rc == 1)
-        rc, _p, _o = run_compose("FFut.md", ["unit-test-author", "--host", "opencode", "--contract-paths", "src/flush.py", "--failures-from", flog])
+        rc, _p, _o = run_compose("FFut.md", ["unit-test-author", "--host", "claude", "--contract-paths", "src/flush.py", "--failures-from", flog])
         check("--failures-from refuses a kind with no FAILURES", rc == 1)
 
         # --- #210: CI workspace paths in FAILURES become repo-relative ---
-        rc, ci_path, out = run_compose("FFci.md", ["implementer", "--host", "opencode", "--hooks", "none",
+        rc, ci_path, out = run_compose("FFci.md", ["implementer", "--host", "claude", "--hooks", "none",
                                                    "--test-command", "pytest -q", "--set", "MODE=fix",
                                                    "--set", "FAILURES=at Run() in /home/runner/work/repo/repo/src/flush.py:line 3"])
         ci_text = read_text(ci_path) if rc == 0 else ""
@@ -3365,7 +3351,7 @@ def selftest() -> int:
 
         # --- #170: relative TEST_PATHS/SUPPORT_PATHS leave absolute, payload and manifest alike ---
         rc, tp_path, out = run_compose("TP.md", [
-            "unit-test-author", "--host", "opencode", "--contract-paths", "src/flush.py",
+            "unit-test-author", "--host", "claude", "--contract-paths", "src/flush.py",
             "--set", "TEST_PATHS=tests/unit/test_new.py",
             "--set", "SUPPORT_PATHS=src/flush.py",
         ])
@@ -3376,7 +3362,7 @@ def selftest() -> int:
               ("SUPPORT_PATHS: %s" % os.path.join(root, "src/flush.py")) in tp_text)
         man_tp = os.path.join(root, "wave-tp.txt")
         rc, _p, out = run_compose("TP2.md", [
-            "unit-test-author", "--host", "opencode", "--contract-paths", "src/flush.py",
+            "unit-test-author", "--host", "claude", "--contract-paths", "src/flush.py",
             "--set", "TEST_PATHS=tests/unit/test_new.py", "--manifest", man_tp,
         ])
         check("the manifest test-paths line is absolute and admits unchanged",
@@ -3400,7 +3386,7 @@ def selftest() -> int:
             return rc, out_path, out_io.getvalue() + err_io.getvalue()
 
         rc, ce_impl, out = run_extra("CE1.md", [
-            "implementer", "--host", "opencode", "--package", "P1",
+            "implementer", "--host", "claude", "--package", "P1",
             "--contract-paths", "src/flush.py", "--test-command", "pytest -q",
             "--hooks", "none", "--contract-extra", "Terraform table",
         ])
@@ -3408,36 +3394,36 @@ def selftest() -> int:
         check("--contract-extra carries the subsection verbatim to the implementer",
               rc == 0 and "### Terraform table" in ce_text and "podcast_plans" in ce_text, out)
         rc, ce_ut, out = run_extra("CE2.md", [
-            "unit-test-author", "--host", "opencode", "--contract-paths", "src/flush.py",
+            "unit-test-author", "--host", "claude", "--contract-paths", "src/flush.py",
             "--contract-extra", "Terraform table",
         ])
         rc, ce_it, out = run_extra("CE3.md", [
-            "integration-test-author", "--host", "opencode", "--contract-paths", "src/flush.py",
+            "integration-test-author", "--host", "claude", "--contract-paths", "src/flush.py",
             "--contract-extra", "Terraform table",
         ])
         check("CONTRACT_HASH stays identical across authors over the combined contract",
               rc == 0 and (re.search(r"^CONTRACT_HASH: (\S+)$", read_text(ce_ut), re.M).group(1)
                            == re.search(r"^CONTRACT_HASH: (\S+)$", read_text(ce_it), re.M).group(1)), out)
         rc, ce_dz, out = run_extra("CE4.md", [
-            "integration-test-author", "--host", "opencode", "--contract-extra", "Terraform table",
+            "integration-test-author", "--host", "claude", "--contract-extra", "Terraform table",
         ])
         dz = read_text(ce_dz) if rc == 0 else ""
         check("#209: a test author takes CONTRACT from the dossier alone (no --contract-paths)",
               rc == 0 and "### Terraform table" in dz and "podcast_plans" in dz and re.search(r"^CONTRACT_HASH: [0-9a-f]{64}$", dz, re.M) is not None, out)
         rc, _p, out = run_extra("CE5.md", [
-            "implementer", "--host", "opencode", "--package", "P1", "--test-command", "pytest -q",
+            "implementer", "--host", "claude", "--package", "P1", "--test-command", "pytest -q",
             "--hooks", "none", "--contract-extra", "Terraform table",
         ])
         check("#209: an implementer in build mode still needs --contract-paths",
               rc == 1 and "--contract-paths was not given" in out, out)
         rc, _p, out = run_extra("CEbad.md", [
-            "unit-test-author", "--host", "opencode", "--contract-paths", "src/flush.py",
+            "unit-test-author", "--host", "claude", "--contract-paths", "src/flush.py",
             "--contract-extra", "No such subsection",
         ])
         check("--contract-extra refuses a subsection the contract does not have",
               rc == 1 and "`### No such subsection`" in out, out)
         rc, _p, out = run_extra("CEfix.md", [
-            "implementer", "--host", "opencode", "--hooks", "none", "--test-command", "pytest -q",
+            "implementer", "--host", "claude", "--hooks", "none", "--test-command", "pytest -q",
             "--set", "MODE=fix", "--set", "CRS=CR-1: x", "--contract-extra", "Terraform table",
         ])
         check("--contract-extra is refused where the whole ## Contract is already pasted",
@@ -3445,7 +3431,7 @@ def selftest() -> int:
 
         # --- #149: FAILURES carries counts -> BASELINE_COUNTS_FROM is forced ---
         rc, bl_path, out = run_compose("BL.md", [
-            "implementer", "--host", "opencode", "--hooks", "none",
+            "implementer", "--host", "claude", "--hooks", "none",
             "--test-command", "pytest -q", "--set", "MODE=fix",
             "--set", "FAILURES==== 1 failed, 7 passed ===",
         ])
@@ -3484,7 +3470,7 @@ def selftest() -> int:
               == pwh.contract_hash(contract_bytes(["src/huge.py"], root)))
 
         # --- --refresh-contract: contract text and hash updated in place, nothing else ---
-        before_ut = read_text(ut_op_path)
+        before_ut = read_text(ut_cl_path)
         old_hash = re.search(r"^CONTRACT_HASH: (\S+)$", before_ut, re.M).group(1)
         old_contract = contract_bytes(["src/flush.py"], root)
         with open(os.path.join(root, "src", "flush.py"), "a", encoding="utf-8") as fh:
@@ -3492,8 +3478,8 @@ def selftest() -> int:
         new_contract = contract_bytes(["src/flush.py"], root)
         out_io = io.StringIO()
         with contextlib.redirect_stdout(out_io):
-            rc = main(["--refresh-contract", ut_op_path, impl_path, "--root", root, "--contract-paths", "src/flush.py"])
-        after_ut, after_impl = read_text(ut_op_path), read_text(impl_path)
+            rc = main(["--refresh-contract", ut_cl_path, impl_path, "--root", root, "--contract-paths", "src/flush.py"])
+        after_ut, after_impl = read_text(ut_cl_path), read_text(impl_path)
         check("--refresh-contract exits 0 and reports old -> new hash",
               rc == 0 and ("CONTRACT_HASH %s -> %s" % (old_hash[:8], contract_hash(new_contract)[:8])) in out_io.getvalue(), out_io.getvalue())
         check("--refresh-contract rewrote CONTRACT and CONTRACT_HASH", "def reset(self)" in after_ut and ("CONTRACT_HASH: %s\n" % contract_hash(new_contract)) in after_ut)
@@ -3503,13 +3489,13 @@ def selftest() -> int:
         check("--refresh-contract changes only the CONTRACT block and the hash line", after_ut == expected)
         out_io = io.StringIO()
         with contextlib.redirect_stdout(out_io):
-            main(["--refresh-contract", ut_op_path, "--root", root, "--contract-paths", "src/flush.py"])
+            main(["--refresh-contract", ut_cl_path, "--root", root, "--contract-paths", "src/flush.py"])
         check("a second --refresh-contract reports already current and changes nothing",
-              "already current" in out_io.getvalue() and read_text(ut_op_path) == after_ut)
+              "already current" in out_io.getvalue() and read_text(ut_cl_path) == after_ut)
         with contextlib.redirect_stdout(io.StringIO()):
             rc = main(["--refresh-contract", rev_path, "--root", root, "--contract-paths", "src/flush.py"])
         check("--refresh-contract on a payload with no CONTRACT block exits 1", rc == 1)
-        rc = main(["--refresh-contract", ut_op_path, "--root", root, "--contract-paths", "src/gone.py"])
+        rc = main(["--refresh-contract", ut_cl_path, "--root", root, "--contract-paths", "src/gone.py"])
         check("--refresh-contract with a missing contract file is refused", rc == 1)
 
         # --- #171: after the merge (dossier status review), a test author's CONTRACT
@@ -3524,9 +3510,9 @@ def selftest() -> int:
         before_impl = read_text(impl_path)
         out_io = io.StringIO()
         with contextlib.redirect_stdout(out_io):
-            rc = main(["--refresh-contract", ut_op_path, impl_path, "--root", root,
+            rc = main(["--refresh-contract", ut_cl_path, impl_path, "--root", root,
                        "--contract-paths", "src/flush.py", "--dossier", review_dossier])
-        after_ut, after_impl2 = read_text(ut_op_path), read_text(impl_path)
+        after_ut, after_impl2 = read_text(ut_cl_path), read_text(impl_path)
         merged_section = section_body(read_text(review_dossier), "## Contract")
         check("a test author after the merge refreshes from the dossier's ## Contract",
               rc == 0 and contract_hash(parsed_field(after_ut, "CONTRACT")) == contract_hash(merged_section)
@@ -3538,7 +3524,7 @@ def selftest() -> int:
         empty_review = os.path.join(root, "W-014-empty-review.md")
         with open(empty_review, "w", encoding="utf-8") as fh:
             fh.write(DOSSIER_FIXTURE.replace("status: ready", "status: review").replace("see src/flush.py\n", ""))
-        rc = main(["--refresh-contract", ut_op_path, "--root", root,
+        rc = main(["--refresh-contract", ut_cl_path, "--root", root,
                    "--contract-paths", "src/flush.py", "--dossier", empty_review])
         check("a review dossier with an empty ## Contract refuses the refresh", rc == 1)
 
@@ -3620,7 +3606,7 @@ def selftest() -> int:
         rc2, out2 = _run([sys.executable, os.path.join(SCRIPTS_DIR, "check_payload.py"),
                           r2_path, "--kind", "reviewer", "--host", "claude", "--worktree", root])
         check("the check-round payload lints clean with no SIGNALS", rc2 == 0, out2)
-        rc, fxc_path, out = run_with(dossier2_path, "FXC.md", ["implementer", "--host", "opencode", "--hooks", "none", "--test-command", "pytest -q",
+        rc, fxc_path, out = run_with(dossier2_path, "FXC.md", ["implementer", "--host", "claude", "--hooks", "none", "--test-command", "pytest -q",
                                                                 "--set", "MODE=fix", "--set", "CRS=CR-1: x"])
         check("an implementer in MODE fix takes CONTRACT from the dossier too",
               rc == 0 and parsed_field(read_text(fxc_path), "CONTRACT") == want, out)
@@ -3642,7 +3628,7 @@ def selftest() -> int:
                                              "| P3 docs | docs/arch.md | — |\n| P4 calls | src/call.py | — |"))
         os.makedirs(root + "-P3", exist_ok=True)
         os.makedirs(root + "-P4", exist_ok=True)
-        impl_args = ["implementer", "--host", "opencode", "--hooks", "none", "--test-command", "pytest -q"]
+        impl_args = ["implementer", "--host", "claude", "--hooks", "none", "--test-command", "pytest -q"]
         rc, docs_path, out = run_with(stub_dossier, "P3.md", impl_args + ["--package", "P3", "--contract-paths", "src/flush.py"])
         check("a documentation package gets no stub-location block",
               rc == 0 and "stub locations" not in read_text(docs_path) and "docs/arch.md" in read_text(docs_path), out)
@@ -3682,14 +3668,14 @@ def selftest() -> int:
               rc == 1 and "byte for byte" in out and not os.path.exists(broken_path), out)
 
         # --- #106: --hook-outputs becomes an EXPECTED_HOOK_OUTPUTS sub-list of HOOKS ---
-        rc, ho_path, out = run_compose("HO.md", ["implementer", "--host", "opencode", "--package", "P1", "--contract-paths", "src/flush.py",
+        rc, ho_path, out = run_compose("HO.md", ["implementer", "--host", "claude", "--package", "P1", "--contract-paths", "src/flush.py",
                                                   "--test-command", "pytest -q", "--hooks", "the pre-commit hook re-points doc anchors",
                                                   "--hook-outputs", "anchor-fixer:docs/architecture/*.md", "--hook-outputs", "fmt: **/*.snap"])
         ho_text = read_text(ho_path) if rc == 0 else ""
         check("--hook-outputs appends one `step: glob` line each under HOOKS",
               "HOOKS: |\n  the pre-commit hook re-points doc anchors\n  EXPECTED_HOOK_OUTPUTS:\n    anchor-fixer: docs/architecture/*.md\n    fmt: **/*.snap\n" in ho_text, out)
         rc2, out2 = _run([sys.executable, os.path.join(SCRIPTS_DIR, "check_payload.py"), ho_path,
-                          "--kind", "implementer", "--host", "opencode", "--worktree", root])
+                          "--kind", "implementer", "--host", "claude", "--worktree", root])
         check("a payload with EXPECTED_HOOK_OUTPUTS lints clean", rc2 == 0, out2)
         for label, spec in (("no glob", "anchor-fixer"), ("an empty step", ":docs/*.md"), ("an absolute glob", "f:/docs/*.md"), ("a parent glob", "f:../x/*.md")):
             rc, _p, _o = run_compose("HOb.md", base_impl[:-2] + ["--hooks", "none", "--test-command", "pytest -q", "--hook-outputs", spec])
@@ -3711,12 +3697,12 @@ def selftest() -> int:
               rc == 0 and prompt.startswith(ep_text) and prompt.endswith("PAYLOAD_SHA256: %s\n" % pwh.raw_sha256(ep_text)), prompt[-120:])
         check("the spawn guard allows the --emit-prompt output", guard.problems(prompt) == [], str(guard.problems(prompt)))
         check("the spawn guard allows it under a one-line task statement", guard.problems("Fill the bodies.\n" + prompt) == [])
-        check("--emit-prompt refuses a payload with an @@FILL left", main(["--emit-prompt", ut_op_path]) == 1)
+        check("--emit-prompt refuses a payload with an @@FILL left", main(["--emit-prompt", ut_cl_path]) == 1)
 
         # --- manifest ---
         manifest_path = os.path.join(root, "wave.txt")
         rc = main(["--kind", "implementer", "--dossier", dossier_path, "--root", root,
-                  "--host", "opencode", "--out", impl_path,
+                  "--host", "claude", "--out", impl_path,
                   "--package", "P1", "--contract-paths", "src/flush.py",
                   "--test-command", "pytest -q", "--hooks", "none",
                   "--force", "--manifest", manifest_path])
@@ -3741,7 +3727,7 @@ def selftest() -> int:
         with open(crs_doc, "w", encoding="utf-8") as fh:
             fh.write(crs_head + sec1 + sec2 + sec3 + sec4)
         wave_json = os.path.join(root, ".agent-staging", "fixwave", "wave.json")
-        route_base = ["--kind", "implementer", "--dossier", dossier_path, "--root", root, "--host", "opencode",
+        route_base = ["--kind", "implementer", "--dossier", dossier_path, "--root", root, "--host", "claude",
                       "--plugin-root", plugin_root, "--hooks", "none", "--test-command", "pytest -q",
                       "--base", "abc1234", "--crs", crs_doc, "--out", wave_json]
         out_io, err_io = io.StringIO(), io.StringIO()
@@ -3830,7 +3816,7 @@ def selftest() -> int:
         with open(grp_doc, "w", encoding="utf-8") as fh:
             fh.write(crs_head + sec_t + cr_section(6, "src/reload.py:5") + sec4.replace("CR-4", "CR-7").replace("lib/consts.py:4, ", "src/flush.py:2, "))
         grp_json = os.path.join(root, ".agent-staging", "fixgrp", "wave.json")
-        grp_argv = ["--kind", "implementer", "--dossier", dossier_path, "--root", root, "--host", "opencode",
+        grp_argv = ["--kind", "implementer", "--dossier", dossier_path, "--root", root, "--host", "claude",
                     "--plugin-root", plugin_root, "--hooks", "none", "--base", "abc1234",
                     "--test-command", "pytest -q {tests}", "--crs", grp_doc, "--out", grp_json]
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
@@ -3902,23 +3888,23 @@ def selftest() -> int:
         nojira = os.path.join(root, "W-014-nojira.md")
         with open(nojira, "w", encoding="utf-8") as fh:
             fh.write(read_text(dossier_path).replace("jira: PROJ-142", "jira: null"))
-        rc, nj_path, out = run_with(nojira, "NJ.md", ["implementer", "--host", "opencode", "--hooks", "none",
+        rc, nj_path, out = run_with(nojira, "NJ.md", ["implementer", "--host", "claude", "--hooks", "none",
                                                       "--test-command", "pytest -q", "--package", "P1", "--contract-paths", "src/flush.py"])
         nj_text = read_text(nj_path) if rc == 0 else ""
         check("#431: a dossier with no Jira key gets JIRA_KEY none and a COMMIT_SUBJECT rule",
               "JIRA_KEY: none\n" in nj_text and "COMMIT_SUBJECT:" in nj_text and "feat: <what>" in nj_text, out)
-        rc, jk_path, out = run_with(dossier_path, "JK.md", ["implementer", "--host", "opencode", "--hooks", "none",
+        rc, jk_path, out = run_with(dossier_path, "JK.md", ["implementer", "--host", "claude", "--hooks", "none",
                                                             "--test-command", "pytest -q", "--package", "P1", "--contract-paths", "src/flush.py"])
         check("#431: a dossier with a Jira key carries no COMMIT_SUBJECT", rc == 0 and "COMMIT_SUBJECT" not in read_text(jk_path), out)
 
         # --- #458: the run's --path-prepend / --env-script reach the commit step as COMMIT_ENV ---
-        rc, ce_path, out = run_with(dossier_path, "CE.md", ["implementer", "--host", "opencode", "--hooks", "the hook runs cargo fmt",
+        rc, ce_path, out = run_with(dossier_path, "CE.md", ["implementer", "--host", "claude", "--hooks", "the hook runs cargo fmt",
                                                             "--test-command", "pytest -q", "--package", "P1", "--contract-paths", "src/flush.py",
                                                             "--path-prepend", "$HOME/.cargo/bin", "--env-script", "/w/env.sh"])
         ce_text = read_text(ce_path) if rc == 0 else ""
         check("#458: COMMIT_ENV carries the PATH export and the env script",
               'COMMIT_ENV: |\n  export PATH="$HOME/.cargo/bin:$PATH"\n  . "/w/env.sh"\n' in ce_text, ce_text[-500:])
-        rc, ne_path, out = run_with(dossier_path, "NE.md", ["implementer", "--host", "opencode", "--hooks", "none",
+        rc, ne_path, out = run_with(dossier_path, "NE.md", ["implementer", "--host", "claude", "--hooks", "none",
                                                             "--test-command", "pytest -q", "--package", "P1", "--contract-paths", "src/flush.py"])
         check("#458: no --path-prepend, no COMMIT_ENV", rc == 0 and "COMMIT_ENV" not in read_text(ne_path), out)
 

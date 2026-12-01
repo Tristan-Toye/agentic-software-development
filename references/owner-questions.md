@@ -247,11 +247,9 @@ with the approval lint.
 1. Ask as soon as the question is known, in the card layout above, with every
    option's consequence and your recommendation, then go on with whatever does not depend on it.
 2. Record `QUESTION: <id> — <question>` in the dossier's build log.
-3. When nothing else can proceed, wait. Under Claude Code run
+3. When nothing else can proceed, wait. Run
    `ask_owner.py wait <id>` as a background command and end the turn: the
    harness wakes you when it exits, and no request is made while you wait.
-   Under opencode run it in the foreground with `--timeout 3000` and repeat
-   on `TIMEOUT`.
 4. On `FOLLOWUP`, answer with `reply` (facts, not a new recommendation unless
    asked), then wait again.
 5. On `ANSWER`, record `OWNER-RULING (<date>): <id> — <ruling>` in the build

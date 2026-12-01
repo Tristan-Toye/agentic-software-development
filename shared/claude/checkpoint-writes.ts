@@ -4,7 +4,6 @@
 //   `dossier_edit.py log <dossier> <line>...`  (flock, skips a line already present), then
 //   `dossier_edit.py commit <dossier>` (LRN-0137: a tracked dossier is committed on the run's branch)
 //   `ask_owner.py note --root R --dossier ID --stage S --text T`  (the dashboard's and Slack's source)
-// opencode does not call this: the fields are Claude-only (shared/tools.ts `hosts`).
 // It also overwrites the run's resume block (`resume_pack.py --write-block`), the document the
 // runner's next session starts from: `<main checkout>/.discovery/resume/<run key>.md`.
 import { existsSync, readFileSync, realpathSync } from "node:fs"

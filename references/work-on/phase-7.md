@@ -65,9 +65,8 @@ Spawn the round's lenses — the four code lenses (`style`, `architecture`,
 no short-circuit, and no restart: they review the same green state and return
 their change requests together. Each payload's `CONTRACT` is the dossier's
 `## Contract` (`compose_payloads.py` reads it; never `--contract-paths`, whose
-files hold the merged code now). Under Claude Code each spawn prompt is the
-payload itself, pasted (`compose_payloads.py --emit-prompt <final>`); the
-`PAYLOAD_FILE` pointer is the opencode form (`references/work-on/phase-4.md`).
+files hold the merged code now). Each spawn prompt is the
+payload itself, pasted (`compose_payloads.py --emit-prompt <final>`).
 A field built from several documents (`ARBITRATIONS`, `PRIOR_CRS`) is either one
 `--excerpt FILE:A-B ... --excerpt-field FIELD` (FILE under `<X>`, relative or
 absolute; one outside `<X>` is refused) or a `--set 'FIELD=# FILE:A-B' ...`

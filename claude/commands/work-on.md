@@ -33,28 +33,23 @@ phase; each phase's instructions are in
 its file. Read a phase file whole at the start of its phase — never a later
 phase's file ahead of time; a resumed run reads the file of the phase it
 resumes in. A phase ends when its outcome is in `## Build log`. **Then call
-`phase_checkpoint`** with the phase name, starting `Phase <n>` (`Phase 4 — fan-out`, `Phase 4 — wave 2`) so the dashboard files every update under its phase, and a summary. Under opencode it is
-the plugin's tool of that name; under Claude Code it is the plugin's MCP tool
-`mcp__plugin_agentic-software-development_nav__phase_checkpoint`. Under
-opencode, from the next request on, every earlier step of the run is out of
-your context: the `/work-on` request, the summaries of all completed phases,
-and the dossier are what remains. Under Claude Code the call records and does
-not cut — the host compacts on its own and no tool can trigger it — but the
+`phase_checkpoint`** with the phase name, starting `Phase <n>` (`Phase 4 — fan-out`, `Phase 4 — wave 2`) so the dashboard files every update under its phase, and a summary. It is the plugin's MCP tool
+`mcp__plugin_agentic-software-development_nav__phase_checkpoint`. The call
+records and does not cut — the host compacts on its own and no tool can trigger it — but the
 record is what compaction keeps: after each compaction a hook restores the
 `/work-on` request and the summaries of every checkpoint into your context.
-So on both hosts write the summary as the hand-off to the rest of the run —
+So write the summary as the hand-off to the rest of the run —
 the live dossier's path, `X` and its branch, the SHAs that matter, the rulings
 and open items, the budgets spent, the next phase — and never as a diary; the
 detail is already in `## Build log`. End it with a `NEXT:` line — the exact
 next action with the paths, branches and IDs it needs; the tool refuses a
 summary without one — because a restore starts from that line instead of
-re-deriving where the run stands. Under Claude Code the call also writes for
+re-deriving where the run stands. The call also writes for
 you: pass `dossier` (the live dossier's path) and the phase's judgement lines
 as `log` (each line as you would give `dossier_edit.py log`, the same kind
 prefix, no dash) and its owner note as `note` (the text, or `true` to post the
 summary), and the tool appends the lines and posts the note in that one call —
-never a separate turn for either. Under opencode those fields do not exist: use
-`dossier_edit.py log` and `ask_owner.py note` as below. Under Claude Code a hook also tells you when
+never a separate turn for either. A hook also tells you when
 the context nears compaction: finish the step you are on, log it, and
 checkpoint then, `Phase <N> — <stage>, before compaction`, even mid-stage. Call it at a phase end, and at every
 stage boundary inside a phase, named `Phase <N> — <stage>` with the phase's own
@@ -88,7 +83,7 @@ The list comes once per phase: a later checkpoint whose list would be the same
 says "Learned rules: unchanged since the previous checkpoint" (the earlier list
 still applies; after a compaction the restore brings it back).
 
-On both hosts a guard also refuses a whole read of a
+A guard also refuses a whole read of a
 dossier or of a file over 20 KB (never of a phase file) and a VM test run that bypasses
 `run_tests.py`; the refusal names the tool to use instead. Take it, and never
 work around a refusal.
@@ -116,7 +111,7 @@ Open the log only when that summary ends in a `(+K more … truncated` marker or
 says `see log`, and then only the bounded slice you need
 (`grep -n … | cut -c1-400 | head -40`), never the whole log. Never re-run a
 suite or gate to read its output another way, and never `tail`/`cat` a log
-the summary already covered. A tool result over opencode's `tool_output` limit arrives as a
+the summary already covered. A tool result over the host's output limit arrives as a
 preview plus the path of the full text: grep or read that path in slices.
 When a ctx tool fails, do the same work with Bash or Read in the next step —
 never re-send the ctx call; in the recorded runs it was the tool that failed

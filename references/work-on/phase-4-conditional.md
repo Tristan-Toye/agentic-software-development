@@ -4,7 +4,7 @@
 # /work-on Phase 4 — conditional parts
 
 Parts of the Phase 4 fan-out read by section: the cases that apply only to some builds (a large package, a
-concept shared by several packages, three or more unit authors, opencode) and the detail of the steps
+concept shared by several packages, three or more unit authors) and the detail of the steps
 every wave runs (worktrees, spawning and the workflow, admission, payload rules, return checks, test-author
 gates). `phase-4.md` points at each by name.
 
@@ -68,17 +68,6 @@ contract before the rest fan out — the same contract defect priced once
 instead of per author. Two authors cost more to sequence than the gap costs
 to fix; six do not.
 
-### Under opencode, spawn by the file, never by retyping it
-
-**Under opencode, spawn by the file, never by retyping it.** Every agent that
-can read its payload gets a prompt of two lines — `PAYLOAD_FILE: <absolute path
-of the final>` and `PAYLOAD_SHA256: <the hash prepare_wave.py recorded in
-.agent-staging/wave-<holder>.hashes>` — and opens the file itself as its first
-step. That is every opencode agent here: `unit-test-author`'s read map admits
-`.agent-staging/`. Retyping a linted payload costs its whole length again as
-output and keeps it in your context for the rest of the phase; the recorded
-fan-outs retyped 1.77 M characters.
-
 ### Under Claude Code — two workflows, and resume over re-spawn
 
 **Under Claude Code — two workflows, and resume over re-spawn.** The plugin
@@ -104,8 +93,7 @@ the phase files. When a correction or fix goes back to a single agent that is st
 resumable, send it with `SendMessage` to its agent ID instead of spawning anew
 (`phase-4.md`, "Under Claude Code, resume instead of re-spawn"), and write every
 agent ID into the build log line of the spawn and of the return, because those
-lines are what compaction leaves you. Under opencode this paragraph does not
-apply: spawn and verify as the phase files say.
+lines are what compaction leaves you.
 
 ### Spawning under Claude Code
 
@@ -139,7 +127,7 @@ promise you extract from a prompt:
 
 | Agent | Cannot see | Enforced by |
 |---|---|---|
-| `unit-test-author` | the implementation, the dossier, every pipeline document, anything outside `.agent-staging/` and the test families | under opencode its permission map: `read` and `edit` deny every path outside the staging area and the test families; under Claude Code `Write`, `Edit` and a `Read` the plugin's PreToolUse hook confines (both Read and Edit) to the same staging area and test families — either way the tool call is refused, not merely discouraged |
+| `unit-test-author` | the implementation, the dossier, every pipeline document, anything outside `.agent-staging/` and the test families | `Write`, `Edit` and a `Read` the plugin's PreToolUse hook confines (both Read and Edit) to the same staging area and test families — the tool call is refused, not merely discouraged |
 | `integration-test-author` | any implementation body | the bodies are stubs on `X`; it has no Bash and cannot reach another branch |
 | `implementer` | the tests | its worktree forks from `X` at this commit, and no test exists there |
 
@@ -226,7 +214,7 @@ implementers were handed worktrees that did not exist and built their own
 topology to make the payload true. Then write each payload to a file under
 `.agent-staging/payloads/` in `X` — the bytes you will paste — and run
 `python3 ${PLUGIN_ROOT}/scripts/check_payload.py <file> --kind <agent>
---host <claude|opencode>` (plus `--live-dossier <live copy>` for the
+--host claude` (plus `--live-dossier <live copy>` for the
 integration author) over each: it refuses a misnamed or missing field (a
 misnamed field is ignored, never rejected, so the agent writes wherever it
 likes), an absolute path that does not exist, an unexpanded `${PLUGIN_ROOT}`
@@ -281,8 +269,7 @@ through the plugin's own workflow: its args carry `payloadPath` +
 `verify_return.py` checks it after the return, so a fix implementer whose
 payload dwarfs the prompt — one recorded contract plus lens documents reached
 76 KB — is spawned by file through `phase4-wave` with a single item, never
-pasted (`phase-7.md`, "Spawn one implementer in MODE: fix"). The next
-paragraph is the opencode form.
+pasted (`phase-7.md`, "Spawn one implementer in MODE: fix").
 
 ### Blind-author payloads: existing types and the contract ref
 
@@ -422,27 +409,23 @@ log (concurrent appends): you log from the array. Then:
    again: the ladder above applies to the next call's `args`.
 
 The workflow never touches the contract, the tree, `X`'s branch or a ruling.
-Under opencode there is no workflow: spawn by the file and verify each return
-with `verify_return.py` as written above.
 
 ### Validate TEST_PATHS against the host's boundary before every test-author spawn
 
 **Validate `TEST_PATHS` against the host's boundary before every
 `unit-test-author` spawn.** Run `python3 scripts/check_permission_maps.py
---agent <the agent file the host loads> --host <opencode|claude> --root <X>
+--agent <the agent file the host loads> --host claude --root <X>
 --test-paths <comma-separated> [--read-paths <STYLE_PATHS>]` — the plugin
 checkout supplies the script and the agent file
-(`sub-agents/unit-test-author.md` under opencode,
-`claude/agents/unit-test-author.md` under Claude Code); `X` supplies the
-paths. It reads the frontmatter tool list first: under Claude Code a
+(`claude/agents/unit-test-author.md`); `X` supplies the
+paths. It reads the frontmatter tool list first: a
 `--read-paths` entry outside the hook's read scope (`.agent-staging/` and the
 test families) is refused. Exit 1 names the offending
-path and, under opencode, the families the map admits; fix the split, stage
-or paste the content, never the map or the tool list. Two failures this
-prevents, both silent: a path the read map admits but the edit map refuses
-makes the author read the existing file, refuse to write it, and return
-empty, once per retry; and a read path validated against the opencode map
-for a Claude Code spawn — the recorded check printed `OK … 2 read path(s)
+path; fix the split, stage or paste the content, never the map or the tool
+list. Two failures this prevents, both silent: a path the read map admits but
+the edit map refuses makes the author read the existing file, refuse to
+write it, and return empty, once per retry; and a read path validated against
+the permission map for a spawn whose tool list withholds Read — the recorded check printed `OK … 2 read path(s)
 admitted` for an author that could open neither — passes as evidence and is
 a dead letter at run time, found only because a canary spawn disclosed it.
 
@@ -466,10 +449,8 @@ mismatch means its world went stale mid-flight, and the re-spawn is
 surface, because a stale test file that happens to pass is the most expensive
 coincidence there is, and judging it needs exactly the judgement the hash
 removes. Its `GAP:` analysis still feeds the contract fix. Unconditional means
-the re-spawn happens by the host's mechanic (below) — in place under
-opencode, where the author edits its own earlier output onto the current
-contract; read-then-rewrite under Claude Code — never a bare delete with
-nothing said. The recorded opencode hash re-spawn deleted
+the re-spawn happens by the mechanic below (read-then-rewrite) — never a
+bare delete with nothing said. A recorded hash re-spawn deleted
 both test files and paid two regenerations for a one-sentence pin.
 
 ### Worktrees: one per concurrent implementer, and none for the test authors

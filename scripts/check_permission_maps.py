@@ -20,8 +20,8 @@ Three questions this script answers mechanically:
      internal/, cmd/, and the deploy/scripts bootstrap that a broad `*/scripts/*`
      read pattern used to admit) must stay denied. A widening pattern fails
      the plugin's own checks before it ships.
-  5. The host — an agent file states two tool policies: opencode's
-     `permission:` maps, and the Claude Code tool list (`claude.tools` in a
+  5. The host — an agent file states two tool policies: the source's
+     `permission:` maps (the build's blindness guard), and the Claude Code tool list (`claude.tools` in a
      source under sub-agents/, a top-level `tools:` in a generated file under
      claude/agents/). The frontmatter tool list is what loads under Claude
      Code, and it is read FIRST: a read path validated against a body map
@@ -36,37 +36,23 @@ Three questions this script answers mechanically:
      with safe_revert.py --delete); and the two policies disagreeing about a
      tool — a blindness boundary the tool list grants anyway, or a flat grant
      the tool list withholds — is a defect in the agent file itself, reported
-     by the scan. `--host claude|opencode|both` picks the policy to validate;
-     omitted, it is inferred from what the file declares (a source with a
-     `claude:` block validates on both, and a refusal names its host).
+     by the scan. `--host claude` (the default) validates the tool list.
   6. Capability — the tool a payload field depends on (a drafter's `Write` for
      `TARGET_PATHS`, a scout's `Bash`; REQUIRED_TOOLS in check_payload.py) must
      be in the Claude tool list of both `claude/agents/<kind>.md` and the
      source's `claude.tools`, and not scalar-denied or deny-only in the
-     opencode map. An agent spawned without it returns its deliverable
+     permission map. An agent spawned without it returns its deliverable
      verbatim and the orchestrator lands bytes nobody self-checked.
-
-  7. Tool diet — every tool the model can call has its schema sent on every
-     request, and opencode drops a tool's schema only when the agent's
-     effective permission for it is a blanket deny. A pipeline agent (every
-     sub-agent, plus /work-on and /plan in opencode.jsonc's `agent` section)
-     must keep the denies in TOOL_DIET: the plugin and MCP tools the pipeline
-     never calls (envsitter, Context7, the worktree pair, context-mode's admin
-     and fetch tools), the skill catalogue, and for sub-agents also the
-     question, todo and web tools. The effective map is opencode.jsonc's global
-     `permission`, then the agent's frontmatter, then `agent.<name>.permission`.
-     A deny that is dropped fails here, before a restart finds it as 12k more
-     tokens on every step.
 
 Usage:
     check_permission_maps.py
         scan every sub-agents/*.md for shape, symmetry, negative controls,
         and frontmatter/map disagreement
     check_permission_maps.py --agent sub-agents/unit-test-author.md \\
-        --host opencode --root /abs/path/target-worktree \\
+        --host claude --root /abs/path/target-worktree \\
         --test-paths tests/unit/test_flush.py,tests/util/helpers.py \\
         --read-paths tests/unit/test_retry.py --expected-lines 620
-        validate a spawn before it happens, against the opencode maps
+        validate a spawn before it happens, against the agent's tool list
     check_permission_maps.py --agent claude/agents/unit-test-author.md \\
         --host claude --root /abs/path/target-worktree \\
         --test-paths tests/unit/test_flush.py
@@ -140,174 +126,6 @@ def parse_permission(text: str) -> dict[str, object]:
         if entry and open_map is not None:
             open_map[entry.group(1)] = entry.group(2)
     return maps
-
-
-CTX_UNUSED = (
-    "ctx_index",
-    "ctx_fetch_and_index",
-    "ctx_stats",
-    "ctx_doctor",
-    "ctx_upgrade",
-    "ctx_purge",
-    "ctx_insight",
-)
-# What no pipeline agent calls (measured in the opencode store, 2026-10-01..14):
-# a blanket deny drops the schema from the request.
-PIPELINE_DENIES = (
-    "envsitter_*",
-    "EnterWorktree",
-    "ExitWorktree",
-    "twipe-devkit_*",
-    *CTX_UNUSED,
-)
-# A sub-agent also asks no user, keeps no todo list, searches no web, loads no skill.
-SUBAGENT_DENIES = ("question", "todowrite", "webfetch", "websearch", "skill")
-ORCHESTRATOR_DENIES = {"work-on": ("webfetch", "websearch", "todowrite")}
-# Orchestrators keep the skill tool, but its catalogue must be scoped: "*": deny first.
-SCOPED_SKILL = ("work-on", "dossier")
-
-
-def strip_jsonc(text: str) -> str:
-    """Drop // and /* */ comments and trailing commas, leaving strings alone."""
-    out: list[str] = []
-    i, n, in_str = 0, len(text), False
-    while i < n:
-        c = text[i]
-        if in_str:
-            out.append(c)
-            if c == "\\":
-                out.append(text[i + 1])
-                i += 1
-            elif c == '"':
-                in_str = False
-        elif c == '"':
-            in_str = True
-            out.append(c)
-        elif text.startswith("//", i):
-            while i < n and text[i] != "\n":
-                i += 1
-            continue
-        elif text.startswith("/*", i):
-            i = text.index("*/", i) + 2
-            continue
-        else:
-            out.append(c)
-        i += 1
-    return re.sub(r",(\s*[}\]])", r"\1", "".join(out))
-
-
-def load_config_text_ok() -> bool:
-    import json
-
-    sample = '{"u": "https://x.y/z", // c\n "a": [1,], /* b */ "b": 2}'
-    return json.loads(strip_jsonc(sample)) == {"u": "https://x.y/z", "a": [1], "b": 2}
-
-
-def load_config(path: Path) -> dict:
-    import json
-
-    return json.loads(strip_jsonc(path.read_text()))
-
-
-def frontmatter_permission(text: str) -> dict[str, object]:
-    """Every top-level `permission:` key of a frontmatter, quoted or not:
-    a scalar verdict, or the dict of its pattern map."""
-    m = re.search(r"^permission:\n((?:  .*\n|\n)+)", text, re.MULTILINE)
-    out: dict[str, object] = {}
-    if not m:
-        return out
-    open_map: dict[str, str] | None = None
-    for line in m.group(1).split("\n"):
-        if not line.strip() or line.lstrip().startswith("#"):
-            continue
-        top = re.match(r'^  ("?)([^\s":]+)\1:\s*(.*?)\s*$', line)
-        if top and not line.startswith("   "):
-            key, val = top.group(2), top.group(3)
-            if val in ("allow", "deny", "ask"):
-                out[key], open_map = val, None
-            elif not val:
-                open_map = {}
-                out[key] = open_map
-            continue
-        entry = re.match(r'^    "?(.*?)"?:\s*"?(allow|deny|ask)"?\s*$', line)
-        if entry and open_map is not None:
-            open_map[entry.group(1)] = entry.group(2)
-    return out
-
-
-def effective(maps: list[Mapping[str, object]], key: str) -> object:
-    """The last layer that names `key`, matching a layer's wildcard key too."""
-    found: object = None
-    for layer in maps:
-        for k, v in layer.items():
-            if k == key or (k.endswith("*") and key.startswith(k[:-1]) and k != "*"):
-                found = v
-    return found
-
-
-def is_blanket_deny(verdict: object) -> bool:
-    return verdict == "deny" or (
-        isinstance(verdict, dict) and next(iter(verdict.items()), (None, None)) == ("*", "deny")
-    )
-
-
-def tool_diet_findings(
-    name: str,
-    layers: list[Mapping[str, object]],
-    subagent: bool,
-    agent_name: str,
-) -> list[str]:
-    """Denies a pipeline agent must keep, given its layered permission maps."""
-    wanted = list(PIPELINE_DENIES)
-    if subagent:
-        wanted += SUBAGENT_DENIES
-    wanted += ORCHESTRATOR_DENIES.get(agent_name, ())
-    found: list[str] = []
-    for key in wanted:
-        verdict = effective(layers, key)
-        if key == "twipe-devkit_*":
-            # The Tempo subset may be re-allowed; the blanket must stay denied globally.
-            verdict = layers[0].get(key) if layers else None
-        if not is_blanket_deny(verdict):
-            found.append(
-                f"{name}: `{key}` is not denied ({verdict!r}) — its schema rides on every request"
-            )
-    if agent_name in SCOPED_SKILL:
-        skill = effective(layers, "skill")
-        if not (isinstance(skill, dict) and skill.get("*") == "deny" and list(skill)[0] == "*"):
-            found.append(
-                f'{name}: `skill` must be a map whose first rule is "*": deny — '
-                "the whole catalogue rides on every request otherwise"
-            )
-    return found
-
-
-def diet_scan(root: Path) -> list[str]:
-    cfg_path = root / "opencode" / "opencode.jsonc"
-    if not cfg_path.exists():
-        return []
-    cfg = load_config(cfg_path)
-    global_layer = dict(cfg.get("permission", {}))
-    agents_cfg = cfg.get("agent", {})
-    findings: list[str] = []
-    sources = [(p, True) for p in sorted((root / "sub-agents").glob("*.md"))]
-    sources += [(root / "primary-agents" / "work-on.md", False)]
-    sources += [(root / "primary-agents" / "plan.md", False)]
-    for path, subagent in sources:
-        if not path.exists():
-            continue
-        text = path.read_text()
-        nm = re.search(r"^name:\s*(\S+)", text, re.MULTILINE)
-        agent_name = nm.group(1) if nm else path.stem
-        layers = [
-            global_layer,
-            frontmatter_permission(text),
-            dict(agents_cfg.get(agent_name, {}).get("permission", {})),
-        ]
-        findings += tool_diet_findings(
-            f"{path.parent.name}/{path.name}", layers, subagent, agent_name
-        )
-    return findings
 
 
 def compile_pattern(pattern: str) -> re.Pattern[str]:
@@ -415,7 +233,7 @@ def negative_control_findings(agent: str, maps: Mapping[str, object]) -> list[st
     return out
 
 
-# opencode permission key -> the Claude Code tool it governs. Mirrors the
+# permission key -> the Claude Code tool it governs. Mirrors the
 # table in build_claude_plugin.py; `list` has no Claude counterpart.
 CLAUDE_TOOL_OF: dict[str, str] = {
     "read": "Read",
@@ -481,13 +299,8 @@ def parse_tools(text: str) -> tuple[list[str] | None, int, set[str]]:
 
 
 def hosts_declared(maps: Mapping[str, object], tools: list[str] | None) -> list[str]:
-    """Which hosts' policies an agent file states, in validation order."""
-    hosts: list[str] = []
-    if tools is not None:
-        hosts.append("claude")
-    if maps:
-        hosts.append("opencode")
-    return hosts
+    """Which hosts' policies an agent file states: claude when it has a tool list."""
+    return ["claude"] if tools is not None else []
 
 
 def disagreement_findings(
@@ -501,7 +314,7 @@ def disagreement_findings(
 
     A blindness boundary in a map — a scalar deny, or an allow-list closed by
     `"*": deny` — that the tool list grants anyway is a boundary that holds
-    on one host only. A flat opencode grant — scalar allow, or a map whose
+    in the map only. A flat grant — scalar allow, or a map whose
     default is allow — that the tool list withholds is a capability lost
     silently under Claude Code. `claude.widen.<key>` exempts a key on
     purpose, with its reason, exactly as build_claude_plugin.py reads it.
@@ -531,7 +344,7 @@ def disagreement_findings(
             out.append(
                 f"{agent}: the {key} policy is a flat allow, but frontmatter tools "
                 f"(line {tools_line}) withholds {tool} — a capability lost silently "
-                "under Claude Code; grant it, or deny it on both hosts"
+                "under Claude Code; grant it, or deny it in the map too"
             )
     return out
 
@@ -552,7 +365,7 @@ def dead_letter_notes(
             out.append(
                 f"{agent}: the {key} map admits {len(allow_families(policy))} "
                 f"families, but frontmatter tools (line {tools_line}: "
-                f"{', '.join(tools)}) grants no {tool} — the map is opencode-only; "
+                f"{', '.join(tools)}) grants no {tool} — the map cannot scope a tool there; "
                 f"under Claude Code every path it admits is a dead letter, so the "
                 "payload pastes the content instead"
             )
@@ -594,16 +407,16 @@ def spawn_validation(
     declared = hosts_declared(maps, tools)
     if not declared:
         print(
-            f"UNUSABLE  {agent_file} declares neither a permission map nor a "
-            "tools list — nothing to validate a spawn against"
+            f"UNUSABLE  {agent_file} declares no tools list — "
+            "nothing to validate a spawn against"
         )
         return 2
-    hosts = declared if host in (None, "both") else [host]
+    hosts = declared if host is None else [host]
     for wanted in hosts:
         if wanted not in declared:
             print(
                 f"UNUSABLE  --host {wanted} asked, but {agent_file} declares no "
-                f"{'tool list' if wanted == 'claude' else 'permission map'} for it"
+                "tool list for it"
             )
             return 2
     if expected_lines is not None and expected_lines > MAX_SINGLE_EDIT_LINES:
@@ -696,50 +509,6 @@ def spawn_validation(
                 f"(line {tools_line}) are {granted}"
             )
 
-    # The opencode host: the path maps are the boundary.
-    if "opencode" in hosts:
-        scoped = "edit" in maps
-        if not scoped and any(tool in maps for tool in PATH_TOOLS):
-            print(f"UNUSABLE  {agent_file} declares path maps but no edit map")
-            return 2
-        if not scoped:
-            # No path map (integration-test-author): admission is not gated,
-            # only the size and split gates above apply.
-            notes.append(
-                f"host opencode: {agent_file.name} has no path map, so only the "
-                "size and split gates applied"
-            )
-        else:
-            for raw in test_paths:
-                rel = resolve(root, raw) or raw
-                if not is_allowed(maps.get("edit"), rel):
-                    families = ", ".join(allow_families(maps.get("edit"))) or "none"
-                    findings.append(
-                        f"host opencode: TEST_PATH '{rel}' is outside the edit map "
-                        f"(admitted: {families})"
-                    )
-                elif not is_allowed(maps.get("read"), rel):
-                    if (root / rel).exists():
-                        print(
-                            f"WARNING  host opencode: TEST_PATH '{rel}' exists but is "
-                            "read-denied: stage its current content under "
-                            ".agent-staging/ and have the author rewrite the whole file",
-                            file=sys.stderr,
-                        )
-                    else:
-                        notes.append(
-                            f"host opencode: TEST_PATH '{rel}' is read-denied but does "
-                            "not exist yet"
-                        )
-            for raw in read_paths:
-                rel = resolve(root, raw) or raw
-                if not is_allowed(maps.get("read"), rel):
-                    families = ", ".join(allow_families(maps.get("read"))) or "none"
-                    findings.append(
-                        f"host opencode: read path '{rel}' is outside the read map "
-                        f"(admitted: {families})"
-                    )
-
     for note in notes:
         print(f"NOTE      {note}")
     for f in findings:
@@ -765,7 +534,7 @@ def capability_findings(
     tools_line: int,
 ) -> list[str]:
     """The tools a payload of this agent kind depends on, against both
-    policies the file states: the Claude tool list, and the opencode map
+    policies the file states: the Claude tool list, and the permission map
     (a scalar deny, or a map whose parsed verdicts are all deny)."""
     out: list[str] = []
     for tool, field in REQUIRED_TOOLS.get(kind, ()):
@@ -778,7 +547,7 @@ def capability_findings(
         key = tool.lower()
         if key in maps and not is_allowed_anywhere(maps[key]):
             out.append(
-                f"{agent}: the opencode {key} policy admits nothing, but a {kind} "
+                f"{agent}: the {key} permission map admits nothing, but a {kind} "
                 f"payload's {field} depends on {tool}; allow it"
             )
     return out
@@ -815,7 +584,6 @@ def scan(sub_agents: Path) -> int:
         findings += disagreement_findings(name, maps, tools, tools_line, widened)
         for note in dead_letter_notes(name, maps, tools, tools_line):
             print(f"NOTE      {note}")
-    findings += diet_scan(sub_agents.parent)
     for generated in sorted((sub_agents.parent / "claude" / "agents").glob("*.md")):
         try:
             tools, tools_line, _ = parse_tools(generated.read_text())
@@ -1064,10 +832,8 @@ def selftest() -> int:
             True,
             rc == 1 and "grants no Read" in out and "line 13" in out and "test_retry.py" in out,
         )
-        rc, out = spawn(source, "opencode", new, style)
-        check("host opencode: the same read path is admitted by the map", True, rc == 0)
         rc, out = spawn(source, None, new, style)
-        check("host inferred: a source with both policies refuses on claude", True, rc == 1 and "host claude" in out)
+        check("host inferred: a source with a tool list refuses on claude", True, rc == 1 and "host claude" in out)
         rc, out = spawn(generated, None, new, style)
         check("host inferred: a generated file validates as claude", True, rc == 1 and "line 3" in out)
         rc, out = spawn(source, "claude", new, [])
@@ -1078,10 +844,6 @@ def selftest() -> int:
             True,
             rc == 0 and "safe_revert.py --delete" in out,
         )
-        rc, out = spawn(source, "opencode", style, [])
-        check("host opencode: an existing TEST_PATH inside both maps is quiet", True, rc == 0 and "safe_revert" not in out)
-        rc, _ = spawn(generated, "opencode", new, [])
-        check("host asked that the file does not declare is unusable", True, rc == 2)
         confined = troot / "unit-test-author.md"
         confined.write_text("---\nname: unit-test-author\ntools: Read, Write\nmodel: haiku\n---\nbody\n")
         rc, out = spawn(confined, "claude", new, style)
@@ -1148,12 +910,12 @@ def selftest() -> int:
         bool(capability_findings("s", "blast-radius-scout", {}, ["Read", "Grep"], 4)),
     )
     check(
-        "capability: scout with a scalar-denied opencode bash is refused",
+        "capability: scout with a scalar-denied bash is refused",
         True,
         bool(capability_findings("s", "blast-radius-scout", {"bash": "deny"}, ["Bash"], 4)),
     )
     check(
-        "capability: scout with an allow-listed opencode bash is clean",
+        "capability: scout with an allow-listed bash is clean",
         False,
         bool(capability_findings(
             "s", "blast-radius-scout", {"bash": {"git diff*": "allow", "*": "deny"}}, ["Bash"], 4
@@ -1165,51 +927,9 @@ def selftest() -> int:
         bool(capability_findings("r", "reviewer", {}, ["Read"], 4)),
     )
     check(
-        "capability: an opencode-only file (no tool list) is not refused on tools",
+        "capability: a file with only a permission map (no tool list) is not refused on tools",
         False,
         bool(capability_findings("d", "document-drafter", drafter_maps, None, 0)),
-    )
-
-    # Tool diet: a pipeline agent keeps the denies that drop heavy schemas
-    cfg = load_config(repo / "opencode" / "opencode.jsonc")
-    glob_layer = dict(cfg["permission"])
-    impl_text = (repo / "sub-agents" / "implementer.md").read_text()
-    impl_layers = [glob_layer, frontmatter_permission(impl_text), {}]
-    check(
-        "diet: real implementer keeps every deny",
-        False,
-        bool(tool_diet_findings("implementer", impl_layers, True, "implementer")),
-    )
-    check(
-        "diet: whole repo passes",
-        False,
-        bool(diet_scan(repo)),
-    )
-    no_global = [{}, frontmatter_permission(impl_text), {}]
-    found = tool_diet_findings("implementer", no_global, True, "implementer")
-    check("diet: no global deny lets the unused context-mode schemas back", True, any("ctx_purge" in s for s in found))
-    regained = [glob_layer, dict(frontmatter_permission(impl_text), webfetch="allow"), {}]
-    check(
-        "diet: a sub-agent that re-allows webfetch is refused",
-        True,
-        any("webfetch" in s for s in tool_diet_findings("implementer", regained, True, "implementer")),
-    )
-    reopened = [glob_layer, {}, {"ctx_purge": "allow"}]
-    check(
-        "diet: a later allow of an unused ctx tool is refused",
-        True,
-        any("ctx_purge" in s for s in tool_diet_findings("work-on", reopened, False, "work-on")),
-    )
-    open_skills = [glob_layer, {}, {"skill": {"time-logging": "allow", "*": "deny"}}]
-    check(
-        "diet: an orchestrator skill map must open with the deny",
-        True,
-        any("skill" in s for s in tool_diet_findings("work-on", open_skills, False, "work-on")),
-    )
-    check(
-        "diet: strip_jsonc keeps // inside strings",
-        True,
-        load_config_text_ok(),
     )
 
     ok = all(w == g for _, w, g in cases)
@@ -1254,11 +974,10 @@ def main() -> int:
     )
     ap.add_argument(
         "--host",
-        choices=("claude", "opencode", "both"),
+        choices=("claude",),
         default=None,
         help="the host the spawn runs under: claude validates the frontmatter tool "
-        "list, opencode the permission maps; omitted, every policy the file "
-        "declares is validated",
+        "list (the default)",
     )
     ap.add_argument(
         "--selftest", action="store_true", help="run the built-in negative controls"

@@ -5,7 +5,7 @@ In auto mode Claude Code classifies the task a spawn delegates, before the
 sub-agent starts, and it sees the spawn prompt — never the files the prompt
 points at. The recorded Claude Code runs of 2026-10-05..10 spawned this
 plugin's agents with pointer prompts ("your complete payload is the file
-<path>; read it whole first; every field binds you"), the opencode
+<path>; read it whole first; every field binds you"), the
 PAYLOAD_FILE form; 22 of ~120 spawns were denied as [Auto-Mode Bypass] or
 [Data Exfiltration], and the identical prompt passed on another try. A
 prompt that hands all authority to an unseen file is what an injection
@@ -319,7 +319,7 @@ def selftest() -> int:
         "Read it whole first. Its fields — LENS, WORKTREE_DIR, SCOPE — bind you."
     )
     check("a recorded pointer prompt is denied", bool(spawn(recorded)))
-    check("the opencode two-line form is denied",
+    check("the two-line PAYLOAD_FILE form is denied",
           bool(spawn("PAYLOAD_FILE: /r/.agent-staging/p.md\nPAYLOAD_SHA256: abc")))
     pasted = (
         "Review the merged implementation through one lens.\n"

@@ -49,7 +49,7 @@ claude:
   # code_callers lists the direct callers (shared/claude/mcp.ts).
   tools: Read, Grep, Glob, Bash, mcp__plugin_agentic-software-development_nav__code_outline, mcp__plugin_agentic-software-development_nav__code_find, mcp__plugin_agentic-software-development_nav__code_callers
   widen:
-    bash: opencode allows only git diff, log, show, status and ocr delegate preview. Claude Code cannot scope Bash, so the scout gets the whole tool; add a project Bash deny rule to compensate.
+    bash: this file's permission map allows only git diff, log, show, status and ocr delegate preview. Claude Code cannot scope Bash, so the scout gets the whole tool; add a project Bash deny rule to compensate.
 ---
 
 You are the **blast radius scout**. A change has landed on a branch, and

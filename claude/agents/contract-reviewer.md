@@ -139,9 +139,9 @@ When your prompt is `PAYLOAD_FILE: <path>` (with `PAYLOAD_SHA256`), read that fi
 
 ---
 
-**Under Claude Code.** Any permission map named above is the opencode form
-of your boundary. Here the boundary is the tool list, and your tools are
-exactly: `Read`, `Glob`, `mcp__plugin_agentic-software-
+**Under Claude Code.** Any permission map named above describes the source's
+boundary. Here the boundary is the tool list, and your tools are exactly:
+`Read`, `Glob`, `mcp__plugin_agentic-software-
 development_nav__code_outline`, `mcp__plugin_agentic-software-
 development_nav__code_item`. Nothing else is available to you, whatever the
 text above implies.

@@ -1,27 +1,22 @@
 ## unit-test-author
 
-Its world is its tool set, and the tool set is the host's. **Under opencode**
-`read` and `edit` are denied everywhere except `.agent-staging/` and the
-test families, and `bash`/`glob`/`grep`/web are denied outright: name a path
-inside that map and the author opens it itself — stage the contract as
-files, name the style samples, never paste what a pointed-at path can
-carry; name a path outside the map and the tool call is refused. **Under
-Claude Code** the author has `Write`, `Edit` and a `Read` the plugin's PreToolUse
+Its world is its tool set. The author has `Write`, `Edit` and a `Read` the plugin's PreToolUse
 hook confines to `.agent-staging/` and the test families (the hook confines its
 `Edit` to the same boundary) — no `Glob`, no `Grep` (`claude/agents/unit-test-author.md`, `shared/blind-read.ts`): a path
-field outside that boundary is a dead letter, and the Claude Code skeleton
-pastes `CONTRACT`, `STYLE_SAMPLE` and `SUPPORT` regardless. The recorded wave shipped four payloads
+field outside that boundary is a dead letter, and the skeleton
+pastes `CONTRACT`, `STYLE_SAMPLE` and `SUPPORT`. The recorded wave shipped four payloads
 with all three as paths; two blind authors built from `PROMISE_CHECKLIST`
-alone and guessed the rest — 20 compile errors. So the skeleton has two
-forms, and `check_payload.py --host` refuses the wrong one for the host.
+alone and guessed the rest — 20 compile errors. `check_payload.py --host claude` refuses a path the author cannot reach.
 
-**The opencode form** — paths inside the map are live:
+**The skeleton** — everything pasted, `TEST_PATHS` the paths the author writes:
 
 ```
-CONTRACT: /abs/path/repo-W-014/.agent-staging/flush-queue.contract.md
-          # staged verbatim by the orchestrator inside the base worktree —
-          # or pasted inline; either way this is the only contract text the
-          # author ever sees, and the same bytes CONTRACT_HASH stamps
+CONTRACT: |
+  <the contract text, pasted verbatim from the files on X — the same bytes
+   CONTRACT_HASH stamps. Never a staged path: the author cannot open it.
+   Each file opens with `# path: <repo-relative path>` and, for Python under
+   a package, `# import: from <dotted.module> import <names>` —
+   compose_payloads.py writes both, so the author imports the module right>
 PROMISE_CHECKLIST: |
   flush — return meaning: number of items written → equals 3 [whole-value]
   flush — order: oldest first → store received exactly [A, B, C] [whole-value]
@@ -34,7 +29,8 @@ PROMISE_CHECKLIST: |
 TEST_PATHS: /abs/path/repo-W-014/tests/unit/test_flush_queue.py
 TEST_FRAMEWORK: pytest; plain `assert`; run with `pytest tests/unit -q`
 MAX_SINGLE_EDIT: 350 lines — the cap for one Write or Edit; a larger
-                deliverable is named as a split at spawn, never improvised
+                deliverable is split into more TEST_PATHS at spawn, never
+                improvised
 CITATION: |
    // promise: flush/return-meaning
    One comment per test, the line above the test, in exactly this shape —
@@ -44,15 +40,14 @@ CONVENTIONS: |
    Derive Debug on every constructed type. The spelling checker accepts
    "coalesce", "backfill". Checklist ids are <member>/<category>, lowercase,
    hyphen-free.
-STYLE_PATHS: /abs/path/repo-W-014/tests/unit/test_retry.py
-             # existing tests the author reads and matches — named, not
-             # pasted; they sit inside the author's read map
-SUPPORT_PATHS: /abs/path/repo-W-014/.agent-staging/contract-support/repo_grant.rs
-             # the signature surface of every NON-contract type a checklist
-             # line's assertion constructs or calls — a repo grant, an id
-             # type, a port helper — staged by the orchestrator at fan-out
-             # (work-on.md Phase 3, diff 5). Omit when the checklist names
-             # contract members only; check_payload.py warns otherwise.
+STYLE_SAMPLE: |
+  <one existing test from this repository, verbatim>
+SUPPORT: |
+  <the signature surface of every NON-contract type a checklist line's
+   assertion constructs or calls — a repo grant, an id type, a port
+   helper — pasted verbatim from the file staged at fan-out
+   (work-on.md Phase 3, diff 5). Omit when the checklist names contract
+   members only; check_payload.py warns otherwise.>
 NAMING: Subject_StateUnderTest_ExpectedBehavior — Subject is the public member
         under test, e.g. Flush_EmptyQueue_ReturnsZero
 VOCABULARY: "drain", "coalesce", "batch" — the project's terms for these ideas
@@ -112,60 +107,6 @@ captures that state before and after in one process, through the same capture
 form (the same command, and the same `$(...)` or none, since a `$(...)` strips
 trailing newlines), and asserts the two are equal. It never compares against a
 literal or an empty value: CI runners start with state a local shell lacks.
-
-**The Claude Code form** — `Write` only, everything pasted, `TEST_PATHS` the
-one path in the payload:
-
-```
-CONTRACT: |
-  <the contract text, pasted verbatim from the files on X — the same bytes
-   CONTRACT_HASH stamps. Never a staged path: the author cannot open it.
-   Each file opens with `# path: <repo-relative path>` and, for Python under
-   a package, `# import: from <dotted.module> import <names>` —
-   compose_payloads.py writes both, so the author imports the module right>
-PROMISE_CHECKLIST: |
-  <as in the opencode form, assertion-form tags included>
-TEST_PATHS: /abs/path/repo-W-014/tests/unit/test_flush_queue.py
-           # the one path here. A file already at it is deleted with
-           # safe_revert.py --delete BEFORE the lint and the spawn: Write is
-           # whole-file and refuses a file the author has not read, and it
-           # has no Read (work-on.md Phase 4)
-TEST_FRAMEWORK: pytest; plain `assert`; run with `pytest tests/unit -q`
-MAX_SINGLE_EDIT: 350 lines — one whole Write per file; a larger deliverable
-                is split into more TEST_PATHS at spawn, never into staged
-                sections the author cannot Edit together
-CITATION: |
-   <as in the opencode form>
-CONVENTIONS: |
-   <as in the opencode form — plus the four shell lines below when the
-    file is a shell suite>
-STYLE_SAMPLE: |
-  <one existing test from this repository, verbatim — what STYLE_PATHS
-   names under opencode>
-SUPPORT: |
-  <the signature surface of every NON-contract type a checklist line's
-   assertion constructs or calls, pasted verbatim from the staged file —
-   what SUPPORT_PATHS names under opencode. Omit when the checklist names
-   contract members only; check_payload.py warns otherwise.>
-NAMING: Subject_StateUnderTest_ExpectedBehavior
-VOCABULARY: "drain", "coalesce", "batch"
-FIXTURES: |
-  <as in the opencode form, `PARSED-FORMS` line included. No sentence here, or anywhere in the payload,
-   tells the author to read or open anything — it cannot.>
-SHARED_IDIOM: |
-  <same rule as the opencode form>
-FAILURES: |
-  <a corrective round only: the failing run's output, verbatim>
-BASELINE_COUNTS_FROM: <with FAILURES: the sha the counts were taken at, or
-  `pre-change tree re-run`>
-CORRECTION: |
-  <a corrective round only; required when TEST_PATHS names a file that
-   exists. 1. the first edit, exact and ordered; 2. the next. Read the whole
-   file, then Write it back with exactly these changes, nothing else — never
-   a partial Edit, never a new test. CONVENTIONS and the rest stay as they
-   were.>
-CONTRACT_HASH: 3f2611f0a91c4d8e
-```
 
 A pasted payload grows — a support block of ~1,000 lines is recorded — and
 the temptation is to condense while transcribing. Never: the final under
@@ -239,22 +180,16 @@ refuses the payload and `prepare_wave.py` surfaces the refusal, naming the split
 
 `TEST_PATHS` is validated before the spawn, never after an empty return.
 `scripts/check_permission_maps.py --agent <the file the host loads> --host
-<opencode|claude> --root <X> --test-paths ... [--read-paths ...]` reads the
-frontmatter tool list first: under opencode it refuses a spawn whose paths
-fall outside the author's maps, naming the path and the admitted families;
-under Claude Code it refuses a `--read-paths` entry outside the hook's
+claude --root <X> --test-paths ... [--read-paths ...]` reads the
+frontmatter tool list first: it refuses a `--read-paths` entry outside the hook's
 read scope (`.agent-staging/` and the test families). The fix is the split,
 the staging or the paste, never the map or the tool list.
 
-Under opencode, a suite in a family the read map denies — `deploy/scripts/`,
-the recorded case — is still writable: the edit map carries the family, the
-read map does not. Stage the file's current content under `.agent-staging/`
-yourself and have the author rewrite the whole file with `Write`. It never
-opens the original; the staged copy is its only view of what exists. Under
-Claude Code a `TEST_PATHS` file in a test family that already exists is read
+A `TEST_PATHS` file in a test family that already exists is read
 first and changed with scoped `Edit`s (`Write` refuses a file the author has not
 read, and a whole-file `Write` over it is what `Edit` replaced, #392);
-one outside the test families is the staged-copy case above.
+one outside the test families is the staged-copy case: stage its current
+content under `.agent-staging/` and have the author rewrite the whole file.
 
 Absolute `TEST_PATHS` inside the base worktree. The orchestrator commits its
 output — it has no `Bash`. `.agent-staging/` lives in the base worktree too:
@@ -280,16 +215,16 @@ staged contract can never leak into a commit.
   — more files, or one file in staged sections — instead of hoping the stream
   holds. Pass `--expected-lines N` to the pre-spawn check and it warns when
   the expected deliverable exceeds the cap.
-- **`SUPPORT_PATHS` / `SUPPORT` carries what the checklist names and the
+- **`SUPPORT` carries what the checklist names and the
   contract does not.** Every non-contract type a `PROMISE_CHECKLIST` line's
   assertion must construct or call — repo grants, id types, port helpers, a
   credential constructor — has its signature surface staged under
-  `.agent-staging/contract-support/` in `X` before the fan-out and named
-  here (opencode), or pasted verbatim under `SUPPORT` (Claude Code). A
+  `.agent-staging/contract-support/` in `X` before the fan-out and pasted
+  verbatim under `SUPPORT`. A
   docstring that names `RepoGrant::mint` gives a blind author the name and
   nothing else; the recorded run paid three `GAP:` round trips before the
   surface was staged. `check_payload.py` refuses a checklist line whose type
-  is in neither `CONTRACT` nor `SUPPORT_PATHS` / `SUPPORT` (nor
+  is in neither `CONTRACT` nor `SUPPORT` (nor
   `STYLE_SAMPLE`, `FIXTURES`, `SHARED_IDIOM`) as a defect, naming which line
   names it — reading a `SUPPORT_PATHS` file whole, resolved against
   `--worktree` when it is not absolute. The same rule applies to

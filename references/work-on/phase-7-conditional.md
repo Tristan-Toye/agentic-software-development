@@ -33,7 +33,7 @@ like a verdict — "this looks solid so far" — and is not one: a lens that
 stopped before three of its five locations has reviewed neither. Resume it
 from its transcript; never record a partial return as `PASS`. **A lens that
 ran out of steps says so**: every reply ends with an `UNREACHED:` line
-(`sub-agents/reviewer.md`, Output). Under opencode read it yourself — a `PASS`
+(`sub-agents/reviewer.md`, Output). A `PASS`
 whose line is not `UNREACHED: none`, or a reply with no such line, is
 `incomplete`, and the unreached locations go to that lens again before its
 `PASS` is logged. Log the line either way: `- r1 <lens>: UNREACHED none |
@@ -75,10 +75,7 @@ whose line is not `UNREACHED: none`, or a reply with no such line, is
 
   - **Every CR on a unit-test file goes back to `unit-test-author`** — the
     cosmetic ones and the assertion-touching ones alike. Re-spawn it with the
-    CR folded into its payload, by the host's mechanic (Phase 4): under
-    opencode the file sits inside the author's read map, so it reads the
-    current content itself and edits in place with `Edit`, nothing pasted
-    and nothing deleted; under Claude Code it reads the file (its `Read` reaches the
+    CR folded into its payload, by the Phase 4 mechanic: it reads the file (its `Read` reaches the
     test families) and rewrites it whole, with the CR's tests named. Pass the finding and
     the constraints, and nothing about the implementation. A one-line CR
     costs a one-line edit; verify it regardless with
@@ -224,8 +221,7 @@ Write the `## Build log` ledger from `crs` — one line per change request,
 `ledger_id` and `claim` and `location` as the line below says — and, on a check
 round, from `answers`. **Demotion is the script's**: a CR whose `missing` is
 non-empty is `demoted (<missing>)`, one with an empty `missing` is `accepted`, and
-you never read the document to decide either (under opencode, run
-`check_crs.py <document>` on each reply: it prints the same verdict per section).
+you never read the document to decide either.
 Read a CR's section of `document_path` only to check a CR whose evidence you
 cannot judge from its claim. The document is read whole once more,
 when you compose the fix implementer's payload, which carries it byte for byte
@@ -244,8 +240,7 @@ reviewer's text...]`. So a lens whose document names unreached locations never c
 back `PASS` with `unreached: []`; re-run that lens narrowed to those locations
 (`SCOPE` = the `unreached` list), and log the line as above. A check round calls the
 workflow with only the lenses that have an open CR, each payload carrying its
-`PRIOR_CRS`. Under opencode there is no workflow:
-spawn the lenses in one message as written.
+`PRIOR_CRS`.
 
 1. `reviewer` `LENS: style` — readability, extraction, naming, documentation
    that matches the contract.
@@ -308,8 +303,7 @@ and changes only how reliably it observes it.
 ### Spawn the implementer in MODE: fix with the merged change requests
 
 Spawn the `implementer` in `MODE: fix` with the merged change requests.
-Under opencode that is **one** implementer, its payload composed and linted
-as above. Under Claude Code the fix round is mechanical, never composed by
+The fix round is mechanical, never composed by
 hand: `check_crs.py <document> --drop <ids> --out <fix doc>` per lens, then
 `compose_payloads.py --kind implementer --dossier <live> --root <X> --host claude
 --crs <fix doc>[,<fix doc>...] --out <X>/.agent-staging/payloads/fix-wave.json

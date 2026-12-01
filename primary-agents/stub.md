@@ -17,7 +17,6 @@ options:
   temperature: 1
   top_p: 0.95
 permission:
-  # Tempo only: the rest of the Twipe DevKit is the default agent's (opencode.jsonc).
   "twipe-devkit_twipe_*time_session": allow
   "twipe-devkit_twipe_query_atlassian": allow
   # plugins/phase-checkpoint.ts: the stage-boundary context reset.
