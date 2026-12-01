@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Visual review: validate a change graph and count it against the view budgets.
 
-The schema is `references/visual-review/graph.schema.json` (version 1.1.0).
+The schema is `references/visual-review/graph.schema.json` (version 1.2.0).
 This file reads that schema with a small JSON-Schema subset interpreter (no
 third-party package), then adds the checks a schema cannot say: dangling edge
 ends, duplicate ids, evidence that points at nothing, and the view budgets.
@@ -453,7 +453,7 @@ def _path_count(graph: dict) -> int:
 
 
 def _decision_issues(graph: dict, issues: list, l1_steps: set | None = None, flow_rules: bool = True) -> None:
-    """Semantic rules of view `decision` (graph.schema.json 1.1.0). Edges to groups are ignored: this view has no groups."""
+    """Semantic rules of view `decision` (graph.schema.json 1.2.0). Edges to groups are ignored: this view has no groups."""
     nodes, out = _flow_graph(graph)
     index = {n["id"]: i for i, n in enumerate(graph.get("nodes") or []) if isinstance(n, dict) and "id" in n}
     shape_ok = True
@@ -1037,6 +1037,13 @@ def _selftest() -> int:
     check("budget:l0", budget(load(os.path.join(FIXTURES, "w145-l0.json")))["used"] == 7)
     full = dict(l2, view="full", nodes=l2["nodes"] * 3)
     check("budget:full-unbudgeted", not budget(full)["over"])
+    # Views data, process, state (schema 1.2.0) and mermaid types erDiagram, stateDiagram: valid and unbudgeted like full.
+    for v, t in (("data", "erDiagram"), ("process", "flowchart"), ("state", "stateDiagram")):
+        nv = dict(l2, view=v, nodes=l2["nodes"] * 3, meta=dict(l2["meta"], mermaid={"type": t, "header": "x"}))
+        check("view:%s-valid-unbudgeted" % v, not budget(nv)["over"] and not [i for i in validate(nv) if i["code"] in ("schema_error",)],
+              str([i for i in validate(nv) if i["code"] == "schema_error"][:2]))
+    check("view:bad-still-rejected", any(i["code"] == "schema_error" for i in validate(dict(l2, view="nope"))))
+    check("mermaid-type:bad-still-rejected", any(i["code"] == "schema_error" for i in validate(dict(l2, meta=dict(l2["meta"], mermaid={"type": "gantt"})))))
     # View "map": the folded first screen (top-level groups) and the widest group are budgeted; features are not counted at the top.
     nd = lambda i, gr: {"id": "n%d" % i, "label": "n", "kind": "feature", "status": "context", "group": gr}
     mp = {"view": "map", "groups": [{"id": "g%d" % i} for i in range(4)], "nodes": [nd(i, "g%d" % (i % 4)) for i in range(40)], "edges": []}
