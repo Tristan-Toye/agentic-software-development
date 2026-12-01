@@ -285,6 +285,8 @@ FIELDS: dict[str, dict[str, set[str]]] = {
         "optional": {
             "LENS_DOC", "DOSSIER", "SCOPE", "CONTRACT", "RUN_EVIDENCE", "CRITERIA",
             "CONTEXT_DOCS", "ARBITRATIONS", "PRIOR_CRS", "RULES", "SIGNALS",
+            # the code lenses' context map, and the correctness lens's diff file
+            "CONTEXT_MAP", "DIFF",
             # LENS: plan, the /plan Phase 7 product-coherence review
             "PRODUCT_MODEL", "ADR_INDEX", "RELATED_DOSSIERS", "READER",
         },
@@ -516,6 +518,10 @@ CONDITIONAL: dict[tuple[str, str, str], tuple[set[str], list[set[str]]]] = {
     ("reviewer", "LENS", "performance"): (
         {"SCOPE", "CONTRACT", "RUN_EVIDENCE", "CRITERIA", "CONTEXT_DOCS", "ARBITRATIONS",
          "RULES"}, []),
+    # The one lens that sees the change: the diff and the dossier are its subject matter.
+    ("reviewer", "LENS", "correctness"): (
+        {"SCOPE", "CONTRACT", "RUN_EVIDENCE", "CRITERIA", "CONTEXT_DOCS", "ARBITRATIONS",
+         "RULES", "DOSSIER", "DIFF", "CONTEXT_MAP"}, []),
     ("reviewer", "LENS", "tests"): (
         {"SCOPE", "CONTRACT", "RUN_EVIDENCE", "CRITERIA", "CONTEXT_DOCS", "ARBITRATIONS",
          "RULES"}, []),
@@ -2706,6 +2712,12 @@ def _selftest_cases() -> int:
         "CONTEXT_DOCS: {REAL}/tests/unit/test_retry.py\nARBITRATIONS: none\nROUND: 1\n"
     )
     case("reviewer style clean", style, "reviewer", False)
+    correctness = style.replace("LENS: style", "LENS: correctness")
+    case("the correctness lens needs its diff, the dossier and the context map",
+         correctness, "reviewer", True, "DIFF is missing")
+    case("reviewer correctness clean",
+         correctness + "DOSSIER: {REAL}/tests/unit/test_retry.py\nDIFF: {REAL}/tests/unit/test_retry.py\n"
+         "CONTEXT_MAP: {REAL}/tests/unit/test_retry.py\n", "reviewer", False)
     case("reviewer style needs rules",
          style.replace("RULES: |\n  #### Resource Management\n  Prefer `with` over manual close.\n", ""),
          "reviewer", True, "RULES is missing")

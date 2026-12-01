@@ -1,0 +1,473 @@
+#!/usr/bin/env python3
+"""The context map: one page of pointers every Phase 7 lens gets, computed once per sweep.
+
+A code reviewer that is handed the repository's documents reads them and has no steps left
+for the code; one that is handed nothing never opens them at all (the recorded code-lens
+runs made no documentation read and no navigation call). Published review benchmarks say
+the same from the other side: context dumped flat into the prompt lowers the hit rate,
+context the reviewer can fetch by name raises it. So this script hands over neither
+documents nor nothing. For the files a change touched it lists WHERE the knowledge about
+them is, each entry small enough to scan and precise enough to open with one tool call:
+
+    diagrams          the architecture diagrams that anchor an element in a scope file
+                      (open with `arch_find`, query = the path, diagram = the stem)
+    product model     the sections of docs/product/model.md that name a scope path or its
+                      directory (open with `doc_section`)
+    learned rules     the repository's learned rules tagged for Phase 7 or for every phase,
+                      as id and title; the ones that name a scope path are starred
+                      (open with `doc_section` and the id)
+    review ledger     change requests earlier reviews filed on these paths that were demoted
+                      or overruled, so nobody files them again (review_ledger.py, when present)
+    mutants           the build log's mutation lines: a surviving or skipped mutant is a line
+                      whose behaviour no test pins
+    review packet     contract-diff and coupling-delta, when the visual-review graph exists
+    facts             per `rf_*.py` producer present beside this script: its summary line, the lens
+                      it is for, and its first locations
+
+It is written once, under `<root>/.agent-staging/review-context/<ID>.md`, and every lens of
+every round gets the same path (`CONTEXT_MAP`). A second call with the same scope reuses
+the file; it is rebuilt only when the list of scope files changed (a fix added a file) or
+with `--force`.
+
+# Usage
+
+    review_context.py --root DIR --dossier PATH --base SHA [--head HEAD]
+                      [--scope-file FILE] [--out FILE] [--force] [--log]
+    review_context.py --selftest
+
+`--scope-file` is the SCOPE location list (`path :: member (changed)` or `path:line (caller)`
+lines); its paths are added to the files `git diff --name-only base..head` names, so the
+direct callers are covered too. `--log` appends the summary line to the dossier's
+`## Build log`. Prints the summary line only:
+
+    CONTEXT-MAP: <file> — 12 scope files; diagrams 3, product-model 4, rules 42 (5 starred), ledger 2, mutants 1, packet 2, facts 0
+    CONTEXT-MAP: <file> — reused (scope unchanged)
+
+Every section that has nothing says why (`none: no docs/architecture directory`), so a
+missing source is visible and never reads as "nothing to know". Exit codes: 0 written or
+reused, 2 unusable arguments.
+"""
+
+from __future__ import annotations
+
+import argparse
+import glob
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, SCRIPTS_DIR)
+
+OUT_REL = os.path.join(".agent-staging", "review-context")
+MODEL_REL = os.path.join("docs", "product", "model.md")
+RULES_REL = os.path.join("docs", "learned-rules.md")
+ARCH_REL = os.path.join("docs", "architecture")
+SOURCE_EXT = (".rs", ".py", ".cs", ".ts", ".tsx", ".js", ".go", ".sql", ".sh")
+# The pipeline's own records: part of the commit range, never part of what a lens reviews.
+PIPELINE_DIRS = (".discovery/", ".agent-staging/", ".agentic/")
+MAX_PER_SECTION = 40
+HEADING = re.compile(r"^(#{1,6})\s+(.*\S)\s*$")
+RULE_HEADING = re.compile(r"^###\s+(LRN-\d+):\s*(.*\S)\s*$")
+PHASES_TAG = re.compile(r"<!--\s*phases:\s*([^>]*?)\s*-->")
+SCOPE_LINE = re.compile(r"^\s*[-*]?\s*`?([\w./\-]+\.[A-Za-z0-9]+)`?\s*(?:::|:\d|\s|\()")
+MUTANT_LINE = re.compile(r"^- (?:MUTATION|SURVIVED)\b|\bSURVIVED\b|\bmutants? (?:survived|skipped)\b", re.I)
+
+
+def read(path: str) -> str:
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        return fh.read()
+
+
+def git(root: str, *args: str) -> str:
+    done = subprocess.run(["git", "-C", root, *args], capture_output=True, text=True,
+                          encoding="utf-8", errors="replace")
+    if done.returncode != 0:
+        raise ValueError("git %s: %s" % (" ".join(args), done.stderr.strip()[:200]))
+    return done.stdout
+
+
+def dossier_id(path: str) -> str:
+    """`W-117-some-title.md` -> `W-117`; a name with no such prefix is used whole."""
+    name = os.path.splitext(os.path.basename(path))[0]
+    match = re.match(r"^([A-Za-z]+-\d+)", name)
+    return match.group(1) if match else name
+
+
+def scope_paths(root: str, base: str, head: str, scope_file: str | None) -> list[str]:
+    """The files the change touched plus every path the SCOPE list names, sorted, existing only."""
+    paths = {p for p in git(root, "diff", "--name-only", "%s..%s" % (base, head)).splitlines() if p}
+    if scope_file:
+        for line in read(scope_file).splitlines():
+            match = SCOPE_LINE.match(line)
+            if match:
+                paths.add(match.group(1))
+    return sorted(p for p in paths if not p.startswith(PIPELINE_DIRS) and os.path.isfile(os.path.join(root, p)))
+
+
+def scope_key(paths: list[str]) -> str:
+    return hashlib.sha256("\n".join(paths).encode()).hexdigest()[:16]
+
+
+def needles(paths: list[str]) -> dict[str, str]:
+    """What a document must contain to count as naming a scope file: the path itself, or its
+    directory when that is at least two components deep (`crates/harness/src/`), each mapped
+    to the scope path it stands for. A one-component directory (`src/`) names everything."""
+    out: dict[str, str] = {}
+    for path in paths:
+        if not path.endswith(SOURCE_EXT):
+            continue
+        out.setdefault(path, path)
+        directory = os.path.dirname(path)
+        if directory.count("/") >= 1:
+            out.setdefault(directory + "/", path)
+    return out
+
+
+def hits(text: str, wanted: dict[str, str]) -> list[str]:
+    """The scope paths `text` names, by full path or by directory."""
+    return sorted({wanted[n] for n in wanted if n in text})
+
+
+def more(rows: list[str], cap: int = MAX_PER_SECTION) -> list[str]:
+    return rows if len(rows) <= cap else rows[:cap] + ["... %d more" % (len(rows) - cap)]
+
+
+# ------------------------------------------------------------------------------------ sections
+
+
+def diagrams(root: str, wanted: dict[str, str]) -> tuple[list[str], int]:
+    directory = os.path.join(root, ARCH_REL)
+    if not os.path.isdir(directory):
+        return ["none: no %s directory" % ARCH_REL], 0
+    stems: dict[str, set[str]] = {}
+    for path in sorted(glob.glob(os.path.join(directory, "*.json")) + glob.glob(os.path.join(directory, "*.md"))):
+        found = hits(read(path), wanted)
+        if found:
+            stems.setdefault(os.path.splitext(os.path.basename(path))[0], set()).update(found)
+    if not stems:
+        return ["none: no diagram anchors a scope file"], 0
+    rows = ["%s — %s" % (stem, ", ".join(sorted(found)[:4]) + (" (+%d)" % (len(found) - 4) if len(found) > 4 else ""))
+            for stem, found in sorted(stems.items(), key=lambda kv: (-len(kv[1]), kv[0]))]
+    return more(rows), len(stems)
+
+
+def md_sections(text: str, levels: tuple[int, ...], own: bool = False) -> list[tuple[str, int, int, str]]:
+    """(heading text, first line, last line, body) of every heading of the given levels; a
+    section runs to the next heading of the same or a higher level, or with `own` to the
+    next heading of any level (its own text, without its sub-sections)."""
+    lines = text.splitlines()
+    heads = [(i, len(m.group(1)), m.group(2)) for i, line in enumerate(lines) for m in [HEADING.match(line)] if m]
+    out = []
+    for k, (i, level, title) in enumerate(heads):
+        if level not in levels:
+            continue
+        end = next((j for j, lv, _ in heads[k + 1:] if own or lv <= level), len(lines))
+        out.append((title, i + 1, end, "\n".join(lines[i:end])))
+    return out
+
+
+def product_model(root: str, wanted: dict[str, str], ident: str) -> tuple[list[str], int]:
+    path = os.path.join(root, MODEL_REL)
+    if not os.path.isfile(path):
+        return ["none: no %s" % MODEL_REL], 0
+    rows = []
+    for title, first, last, body in md_sections(read(path), (2, 3), own=True):
+        found = hits(body, wanted)
+        named = re.search(r"\b%s\b" % re.escape(ident), body) is not None
+        if found or named:
+            why = ", ".join(found[:3]) + (" (+%d)" % (len(found) - 3) if len(found) > 3 else "")
+            rows.append((len(found) + (5 if named else 0),
+                         "%s:%d-%d  %s — %s" % (MODEL_REL, first, last, title[:80], why or "names %s" % ident)))
+    if not rows:
+        return ["none: no section of %s names a scope file (read its `## Product rules` when the change is user-visible)" % MODEL_REL], 0
+    rows.sort(key=lambda r: -r[0])
+    return more([r[1] for r in rows], 12), len(rows)
+
+
+def learned_rules(root: str, wanted: dict[str, str]) -> tuple[list[str], int, int]:
+    path = os.path.join(root, RULES_REL)
+    if not os.path.isfile(path):
+        return ["none: no %s" % RULES_REL], 0, 0
+    starred, plain = [], []
+    for title, _, _, body in md_sections(read(path), (3,)):
+        head = RULE_HEADING.match("### " + title)
+        tag = PHASES_TAG.search(body)
+        if not head or not tag:
+            continue
+        phases = {p.strip() for p in tag.group(1).split(",")}
+        if not phases & {"7", "all"}:
+            continue
+        if re.search(r"\b(superseded|retired)\b", body.splitlines()[min(2, len(body.splitlines()) - 1)], re.I):
+            continue
+        row = "%s  %s" % (head.group(1), head.group(2)[:90])
+        (starred if hits(body, wanted) else plain).append(row)
+    if not starred and not plain:
+        return ["none: no rule in %s is tagged for Phase 7 or for every phase" % RULES_REL], 0, 0
+    return ["* " + r for r in starred] + ["  " + r for r in plain], len(starred) + len(plain), len(starred)
+
+
+def ledger(root: str, paths: list[str]) -> tuple[list[str], int]:
+    script = os.path.join(SCRIPTS_DIR, "review_ledger.py")
+    if not os.path.isfile(script):
+        return ["none: review_ledger.py is not installed"], 0
+    source = [p for p in paths if p.endswith(SOURCE_EXT)]
+    if not source:
+        return ["none: no source file in scope"], 0
+    done = subprocess.run([sys.executable, script, "for-paths", "--root", root, "--paths", *source],
+                          capture_output=True, text=True, timeout=120)
+    lines = [l for l in done.stdout.splitlines() if l.strip()]
+    if done.returncode != 0 or not lines:
+        return ["none: review_ledger.py for-paths failed (%s)" % (done.stderr.strip()[:120] or "exit %d" % done.returncode)], 0
+    count = re.search(r"REVIEW-LEDGER: (\d+) entries", lines[-1])
+    return more(lines), int(count.group(1)) if count else 0
+
+
+def mutants(dossier_text: str) -> tuple[list[str], int]:
+    start = re.search(r"^## Build log\s*$", dossier_text, re.MULTILINE)
+    if not start:
+        return ["none: the dossier has no build log"], 0
+    rows = [line[2:][:300] for line in dossier_text[start.end():].splitlines()
+            if line.startswith("- ") and MUTANT_LINE.search(line)]
+    if not rows:
+        return ["none: the build log has no mutation line (the Phase 6 mutation check did not run or logged nothing)"], 0
+    return more(rows, 12), len(rows)
+
+
+def packet(root: str, ident: str, base: str, head: str, out_dir: str) -> tuple[list[str], int]:
+    try:
+        import review_packet
+    except ImportError:
+        return ["none: review_packet.py is not installed"], 0
+    target = os.path.join(out_dir, ident + ".packet")
+    results = review_packet.run(root, ident, ["contract-diff", "coupling-delta"], base, head, target)
+    rows, written = [], 0
+    for name, data in results.items():
+        line = review_packet.receipt(name, data).replace("REVIEW-PACKET: ", "")
+        if "skipped" in data:
+            rows.append(line)
+        else:
+            written += 1
+            rows.append("%s — %s" % (os.path.join(target, name + ".json"), line))
+    return rows, written
+
+
+# (script, extra arguments, the lens the fact is for, takes a range)
+PRODUCERS = (
+    ("rf_contract_drift.py", [], "correctness, architecture", False),
+    ("rf_coverage.py", [], "correctness", True),
+    ("rf_lint.py", ["--group", "correctness"], "correctness", True),
+    ("rf_lint.py", ["--group", "perf"], "performance", True),
+    ("rf_lint.py", ["--group", "complexity"], "performance, style", True),
+    ("rf_lint.py", ["--group", "style"], "style", True),
+    ("rf_observables.py", [], "style", True),
+    ("rf_duplicates.py", [], "architecture", True),
+)
+FACT_ROWS = 12
+
+
+def facts(root: str, base: str, head: str, dossier: str | None = None) -> tuple[list[str], int]:
+    """Per rf_*.py producer installed: its summary line, tagged with the lens it is for,
+    then its first FACT_ROWS locations. A producer that cannot run says so; none blocks."""
+    if not glob.glob(os.path.join(SCRIPTS_DIR, "rf_*.py")):
+        return ["none: no rf_*.py producer is installed"], 0
+    rows: list[str] = []
+    count = 0
+    for name, extra, lens, ranged in PRODUCERS:
+        script = os.path.join(SCRIPTS_DIR, name)
+        if not os.path.isfile(script):
+            continue
+        if not ranged and not dossier:
+            continue
+        where = ["--base", base, "--head", head] if ranged else ["--dossier", dossier or ""]
+        label = name[3:-3] + ("".join(" " + e for e in extra[1:]) if extra else "")
+        try:
+            done = subprocess.run([sys.executable, script, "--root", root, *where, "--max", str(FACT_ROWS), *extra],
+                                  capture_output=True, text=True, timeout=300)
+        except subprocess.TimeoutExpired:
+            rows.append("[%s] %s: timed out after 300 s" % (lens, label))
+            continue
+        lines = [l for l in done.stdout.splitlines() if l.strip()]
+        if not lines:
+            rows.append("[%s] %s: no output (exit %d) %s" % (lens, label, done.returncode, done.stderr.strip()[:160]))
+            continue
+        count += 1
+        rows.append("[%s] %s%s" % (lens, "(group %s) " % extra[1] if extra else "", lines[-1][:400]))
+        rows.extend("  " + l[:300] for l in lines[:-1])
+    return rows, count
+
+
+# ------------------------------------------------------------------------------------ assembly
+
+
+def build(root: str, dossier: str, base: str, head: str, scope_file: str | None, out: str | None,
+          force: bool = False) -> tuple[str, str]:
+    """Write (or reuse) the map; returns (path, summary line)."""
+    root = os.path.abspath(root)
+    ident = dossier_id(dossier)
+    path = out or os.path.join(root, OUT_REL, ident + ".md")
+    out_dir = os.path.dirname(os.path.abspath(path))  # the packet files sit beside the map
+    paths = scope_paths(root, base, head, scope_file)
+    key = scope_key(paths)
+    if not force and os.path.isfile(path) and ("<!-- scope: %s -->" % key) in read(path)[:400]:
+        return path, "CONTEXT-MAP: %s — reused (scope unchanged)" % os.path.relpath(path, root)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    wanted = needles(paths)
+    d_rows, d_n = diagrams(root, wanted)
+    m_rows, m_n = product_model(root, wanted, ident)
+    r_rows, r_n, r_star = learned_rules(root, wanted)
+    l_rows, l_n = ledger(root, paths)
+    u_rows, u_n = mutants(read(dossier))
+    p_rows, p_n = packet(root, ident, base, head, out_dir)
+    f_rows, f_n = facts(root, base, head, dossier)
+
+    def block(title: str, how: str, rows: list[str]) -> str:
+        return "## %s\n\n%s\n\n%s\n" % (title, how, "\n".join("- " + r if not r.startswith(("* ", "  ")) else r for r in rows))
+
+    text = "\n".join([
+        "# Context map — %s" % ident,
+        "<!-- scope: %s -->" % key,
+        "",
+        "Pointers, not documents: where the knowledge about this change's files is. Open an entry when a",
+        "finding depends on it; cite what you opened. Nothing here is a finding, and a location outside",
+        "`SCOPE` stays out of scope.",
+        "",
+        block("Scope files (%d)" % len(paths), "The files the change touched, plus the callers `SCOPE` names.", more(paths)),
+        block("Architecture diagrams", "Open with `arch_find` (query: the path or a symbol; diagram: the stem). "
+              "A diagram shows the boundary and the call order a change must keep.", d_rows),
+        block("Product model", "Open with `doc_section` on the path and the heading. The product's concepts, "
+              "scenarios and rules: what a user or an operator is promised.", m_rows),
+        block("Learned rules", "Open with `doc_section` on `%s` and the id. Rules this repository learned the hard way, "
+              "tagged for review; `*` marks a rule that names a scope file. Cite a rule the way you cite a standard." % RULES_REL,
+              r_rows),
+        block("Review ledger", "Change requests earlier reviews filed on these paths that were demoted or overruled. "
+              "Do not file one again unless the code changed in a way that answers the ruling; say so when you do.", l_rows),
+        block("Mutants", "From the Phase 6 mutation check. A surviving or skipped mutant is behaviour no test pins.", u_rows),
+        block("Review packet", "Mechanical facts from the change's graph: public signature changes and new dependencies. "
+              "Read the JSON file with a line limit.", p_rows),
+        block("Facts", "What the build measured on this change, tagged with the lens each is for: read the ones tagged with your lens. Each is a place to look, never a finding. A line that says no data or skipped means that check did not run, not that the code is clean.", f_rows),
+    ])
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    summary = ("CONTEXT-MAP: %s — %d scope files; diagrams %d, product-model %d, rules %d (%d starred), ledger %d, "
+               "mutants %d, packet %d, facts %d%s" % (os.path.relpath(path, root), len(paths), d_n, m_n, r_n, r_star, l_n, u_n, p_n, f_n,
+                                                      "; coverage: no data found" if any("no coverage data" in r for r in f_rows) else ""))
+    return path, summary
+
+
+def append_log(dossier: str, line: str) -> None:
+    text = read(dossier)
+    if "## Build log" not in text:
+        raise ValueError("%s has no `## Build log` section" % dossier)
+    with open(dossier, "w", encoding="utf-8") as fh:
+        fh.write(text.rstrip("\n") + "\n- " + line + "\n")
+
+
+# ------------------------------------------------------------------------------------ selftest
+
+
+def selftest() -> int:
+    failures = 0
+
+    def check(name: str, ok: bool, detail: str = "") -> None:
+        nonlocal failures
+        print("%s  %s%s" % ("PASS" if ok else "FAIL", name, "" if ok else "  — " + detail[:300]))
+        failures += 0 if ok else 1
+
+    with tempfile.TemporaryDirectory() as td:
+        def w(rel: str, text: str) -> None:
+            full = os.path.join(td, rel)
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            with open(full, "w", encoding="utf-8") as fh:
+                fh.write(text)
+
+        def g(*args: str) -> str:
+            return git(td, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", *args)
+
+        g("init", "-q")
+        w("crates/core/src/retry.rs", "pub fn retry() {}\n")
+        w("crates/core/src/other.rs", "pub fn other() {}\n")
+        w("docs/architecture/seq-retry.json", json.dumps({"nodes": [{"id": "n1", "evidence": ["crates/core/src/retry.rs:1"]}]}))
+        w("docs/architecture/c1-context.json", json.dumps({"nodes": [{"id": "n1", "evidence": ["web/app.ts:1"]}]}))
+        w("docs/product/model.md", "# Product model\n\n## Concepts\n\n### Retries (paths under crates/core/src/)\n\nA retry is bounded.\n\n"
+          "### Billing\n\nNothing about the code.\n\n## Product rules\n\nNo rule.\n")
+        w("docs/learned-rules.md", "# Rules\n\n### LRN-0001: Bound every retry\n<!-- phases: 4, 7 -->\n**must have** — see crates/core/src/retry.rs\n\n"
+          "### LRN-0002: Name the worktree\n<!-- phases: 4 -->\n**must have** — x\n\n"
+          "### LRN-0003: Never log a secret\n<!-- phases: all -->\n**must have** — everywhere\n")
+        w(".discovery/dossiers/W-001-retry.md", "---\nid: W-001\n---\n## Problem\n\nx\n\n## Build log\n\n- SUITE: green\n"
+          "- MUTATION: 4 killed, M3 SURVIVED at crates/core/src/retry.rs:1\n")
+        g("add", "-A")
+        g("commit", "-q", "-m", "base")
+        base = g("rev-parse", "HEAD").strip()
+        w("crates/core/src/retry.rs", "pub fn retry() { loop {} }\n")
+        g("add", "-A")
+        g("commit", "-q", "-m", "change")
+        dossier = os.path.join(td, ".discovery/dossiers/W-001-retry.md")
+
+        path, summary = build(td, dossier, base, "HEAD", None, None)
+        text = read(path)
+        check("the map is written under .agent-staging/review-context", path.endswith(os.path.join(OUT_REL, "W-001.md")), path)
+        check("the summary counts each section", "1 scope files; diagrams 1, product-model 1, rules 2 (1 starred)" in summary
+              and "mutants 1" in summary, summary)
+        check("only the diagram that anchors a scope file is listed", "seq-retry — crates/core/src/retry.rs" in text and "c1-context" not in text, text)
+        check("a product-model section is matched by directory", "Retries (paths under crates/core/src/)" in text and "Billing" not in text, text)
+        check("phase-7 and all-phase rules are listed, the scope one starred",
+              "* LRN-0001  Bound every retry" in text and "  LRN-0003  Never log a secret" in text and "LRN-0002" not in text, text)
+        check("the mutation line is carried without the rest of the build log", "M3 SURVIVED" in text and "SUITE: green" not in text, text)
+        check("a missing source says why", "review_ledger.py is not installed" in text or "REVIEW-LEDGER" in text, text)
+        check("the packet section reports a skip, never a crash", "contract-diff.json skipped" in text or "contract-diff.json " in text, text)
+
+        _, again = build(td, dossier, base, "HEAD", None, None)
+        check("an unchanged scope reuses the file", again.endswith("reused (scope unchanged)"), again)
+        scope = os.path.join(td, "scope.txt")
+        with open(scope, "w", encoding="utf-8") as fh:
+            fh.write("crates/core/src/retry.rs :: retry (changed)\n- crates/core/src/other.rs:1 (caller)\nnot/there.rs :: f (caller)\n")
+        _, wider = build(td, dossier, base, "HEAD", scope, None)
+        check("a wider scope rebuilds, and a path that does not exist is dropped", "2 scope files" in wider, wider)
+        check("needles skip a one-component directory", "src/" not in needles(["src/a.rs"]) and "a/b/" in needles(["a/b/c.rs"]))
+        append_log(dossier, summary)
+        check("--log appends the summary to the build log", read(dossier).rstrip().endswith(summary))
+
+        os.remove(os.path.join(td, "docs/learned-rules.md"))
+        _, bare = build(td, dossier, base, "HEAD", None, None, force=True)
+        check("a repository with no learned rules still gets a map", "rules 0 (0 starred)" in bare
+              and "none: no docs/learned-rules.md" in read(path), bare)
+    print("selftest: %s" % ("PASS" if not failures else "%d FAILED" % failures))
+    return 1 if failures else 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Write the Phase 7 context map for one dossier.")
+    ap.add_argument("--root", default=".")
+    ap.add_argument("--dossier")
+    ap.add_argument("--base")
+    ap.add_argument("--head", default="HEAD")
+    ap.add_argument("--scope-file")
+    ap.add_argument("--out")
+    ap.add_argument("--force", action="store_true")
+    ap.add_argument("--log", action="store_true")
+    ap.add_argument("--selftest", action="store_true")
+    args = ap.parse_args(argv)
+    if args.selftest:
+        return selftest()
+    if not args.dossier or not args.base:
+        ap.print_usage(sys.stderr)
+        print("review_context.py: --dossier and --base are required", file=sys.stderr)
+        return 2
+    try:
+        _, summary = build(args.root, args.dossier, args.base, args.head, args.scope_file, args.out, args.force)
+        if args.log and not summary.endswith("reused (scope unchanged)"):
+            append_log(args.dossier, summary)
+    except (OSError, ValueError) as err:
+        print("review_context.py: %s" % err, file=sys.stderr)
+        return 2
+    print(summary)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

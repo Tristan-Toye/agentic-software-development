@@ -349,7 +349,7 @@ const fakeReview = (prompt: string, opts: Opts) => {
   check("review: a pasted prompt refused", (await run(review, [{ ...lens("style"), prompt: "LENS: style" }], () => null)).result[0].verdict === "died")
   check("review: an object wrapping the array names the bare-array shape", await (async () => { const r = await run(review, { lenses: [lens("style")] }, () => null); return r.result[0].verdict === "died" && r.result[0].notes.includes("bare JSON array") && r.result[0].notes.includes("{lenses: [...]}") && r.calls.length === 0 })())
   check("review: bad args refused", (await run(review, [{ lens: "style" }], () => null)).result[0].verdict === "died")
-  check("review: five lenses refused", (await run(review, ["style", "architecture", "performance", "tests", "style"].map(lens), () => null)).result[0].verdict === "died")
+  check("review: six lenses refused", (await run(review, ["style", "architecture", "performance", "correctness", "tests", "style"].map(lens), () => null)).result[0].verdict === "died")
 }
 
 console.log(fails.length ? "FAIL " + fails.join(" | ") : "PASS (all cases)")

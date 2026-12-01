@@ -79,7 +79,7 @@ CONTRACT: |
    code by now, so they are not the source; `compose_payloads.py` reads the
    section and refuses `--contract-paths` in this mode>
 CRS: |
-  <the merged change-request documents from the three lenses, verbatim,
+  <the merged change-request documents from the lenses, verbatim,
    plus any user arbitration that overrides one of them>
 CR_EXCERPTS: |
   <optional; `compose_payloads.py --crs` fills it: the lines now at each CR's
