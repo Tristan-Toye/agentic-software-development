@@ -7,7 +7,13 @@ a reader finds; you judge whether the step from the old state to the new one is
 right. Your payload therefore carries two fields theirs does not use this way:
 
 - `DIFF` — path to the change as a unified diff (baseline to the reviewed
-  head). Read it whole, first. It is the only history you read: `git log`,
+  head), source files first, then tests. It opens with an index: each file,
+  its added and removed lines, and the line range of its hunks. Read the index
+  first. A change of up to about 1500 lines you read whole; a larger one you
+  read file by file from the index, every source file in `SCOPE` before any
+  test, the largest and the most-called first, and you list in `UNREACHED`
+  the source files whose hunks you did not read. It is the only history you
+  read: `git log`,
   `git blame`, the `## Build log` and earlier rounds stay closed to you, as for
   every lens.
 - `DOSSIER` — path to the dossier without its build log: the problem, the

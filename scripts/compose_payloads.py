@@ -1530,6 +1530,40 @@ def compose_integration_test_author(ctx: dict) -> list[Field]:
     return ordered(fields, order)
 
 
+REVIEW_DIFF_SKIP = re.compile(
+    r"(^|/)(Cargo\.lock|package-lock\.json|bun\.lockb?|yarn\.lock|poetry\.lock|uv\.lock|packages\.lock\.json)$"
+    r"|\.(snap|svg|png|jpg|jpeg|gif|pdf|min\.js|map)$|(^|/)(\.discovery|\.agent-staging|\.agentic)/")
+REVIEW_DIFF_TEST = re.compile(r"(^|/)(tests?|__tests__|[^/]*Tests?)/|(^|/)test_[^/]*$|_tests?\.[a-z]+$|\.(test|spec)\.[a-z]+$")
+
+
+def review_diff(root: str, base: str) -> str:
+    """The change the correctness lens reads, as one file it can read in parts: source
+    files first, then tests; lock files, snapshots, images and the pipeline's own records
+    left out. It opens with an index (path, added and removed lines, the line range of that
+    file's hunks in this file), because a large change cannot be read in one Read."""
+    def git(*argv: str) -> str:
+        done = subprocess.run(["git", "-C", root, *argv], capture_output=True, text=True)
+        if done.returncode != 0:
+            raise ValueError("git %s: %s" % (" ".join(argv[:2]), done.stderr.strip()[:200]))
+        return done.stdout
+    stat = [l.split("\t") for l in git("diff", "--numstat", "--no-renames", "%s..HEAD" % base).splitlines() if l.count("\t") == 2]
+    kept = [(path, added, removed) for added, removed, path in stat if added != "-" and not REVIEW_DIFF_SKIP.search(path)]
+    kept.sort(key=lambda row: (bool(REVIEW_DIFF_TEST.search(row[0])), row[0]))
+    left_out = len(stat) - len(kept)
+    parts = [git("diff", "--no-color", "--no-renames", "%s..HEAD" % base, "--", path) for path, _a, _r in kept]
+    head = 4 + len(kept)
+    index, at = [], head + 1
+    for (path, added, removed), part in zip(kept, parts):
+        size = part.count("\n")
+        index.append("# %s  +%s -%s  lines %d-%d%s" % (path, added, removed, at, at + size - 1,
+                                                      "  (test)" if REVIEW_DIFF_TEST.search(path) else ""))
+        at += size
+    lines = ["# Change %s..HEAD: %d files, source first, then tests. %d left out (lock files, snapshots, "
+             "images, pipeline records)." % (base, len(kept), left_out),
+             "# Read a file's hunks with Read offset/limit from the line range below.", "#", *index, "#"]
+    return "\n".join(lines) + "\n" + "".join(parts)
+
+
 def compose_reviewer(ctx: dict) -> list[Field]:
     """LENS: pure judgement at the CLI level — there is no safe default, so
     it must arrive via --set LENS=... or the payload cannot be composed at
@@ -1617,14 +1651,12 @@ def compose_reviewer(ctx: dict) -> list[Field]:
             # can be large, and the other lenses' payloads must not carry it by accident.
             if args.review_base:
                 diff_path = os.path.join(staging, "%s.review.diff" % dossier_id)
-                done = subprocess.run(
-                    ["git", "-C", root, "diff", "--no-color", "%s..HEAD" % args.review_base, "--",
-                     ".", ":(exclude).discovery", ":(exclude).agent-staging"],
-                    capture_output=True, text=True)
-                if done.returncode != 0:
-                    raise Refusal("git diff %s..HEAD: %s" % (args.review_base, done.stderr.strip()[:200]))
+                try:
+                    text = review_diff(root, args.review_base)
+                except ValueError as err:
+                    raise Refusal(str(err))
                 with open(diff_path, "w", encoding="utf-8") as fh:
-                    fh.write(done.stdout)
+                    fh.write(text)
                 fields["DIFF"] = Field("DIFF", diff_path)
             else:
                 fields["DIFF"] = Field("DIFF", placeholder(
@@ -3561,6 +3593,8 @@ def selftest() -> int:
         rc, rvc_path, out = run_with(dossier2_path, "RVc2.md", ["reviewer", "--host", "claude", "--set", "LENS=correctness",
                                                                 "--review-base", "HEAD"])
         rvc_text = read_text(rvc_path) if rc == 0 else ""
+        check("the diff opens with an index of the files it holds",
+              rc == 0 and read_text(parsed_field(rvc_text, "DIFF").strip()).startswith("# Change HEAD..HEAD: 0 files"), out)
         check("--review-base writes the diff file and the context map",
               rc == 0 and os.path.isfile(parsed_field(rvc_text, "DIFF").strip())
               and "# Context map" in read_text(parsed_field(rvc_text, "CONTEXT_MAP").strip()), out)
