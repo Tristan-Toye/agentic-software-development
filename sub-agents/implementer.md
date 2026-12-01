@@ -1,5 +1,4 @@
 ---
-# Narrowing lost — Claude Code cannot scope Bash: `permission.bash` denies git push, git push *, git push --*
 name: implementer
 description: >-
   Fills in bodies against a contract already written. Give it ONE work package
@@ -24,6 +23,8 @@ permission:
   websearch: deny
   # Pipeline skills are read by path (STANDARDS in the payload); the catalogue buys nothing.
   skill: deny
+  # Enforced at call time by the PreToolUse hook shared/claude/bash-rules.ts, which reads this map: the longest
+  # matching pattern wins, a deny wins a tie; a push is the orchestrator's step.
   bash:
     "*": "allow"
     "git push": "deny"
@@ -272,6 +273,8 @@ development_nav__code_find`, `mcp__plugin_agentic-software-
 development_nav__code_callers`, `mcp__plugin_agentic-software-
 development_nav__doc_section`. Nothing else is available to you, whatever
 the text above implies.
+Bash is narrowed by the `bash:` map in this card's front matter: a hook refuses the
+commands it denies, and says which rule did.
 
 Your payload arrives pasted in your prompt, one `FIELD: value` per line, or
 — when one of the plugin's workflows spawned you — as the `PAYLOAD_FILE:`

@@ -23,6 +23,7 @@ export type Config = {
   nav_grep_context: number
   no_poll_agents: string[]
   no_poll_sleep_max: number
+  bash_rules_agents: string[]
 }
 
 export const DEFAULTS: Config = {
@@ -44,6 +45,7 @@ export const DEFAULTS: Config = {
   nav_grep_context: 5,
   no_poll_agents: ["implementer", "stub-materialiser"],
   no_poll_sleep_max: 5,
+  bash_rules_agents: ["implementer", "stub-materialiser"],
 }
 
 const num = (v: unknown, fallback: number, min = 0) => {
@@ -101,6 +103,7 @@ export function configLoader(path: string): () => Config {
           nav_grep_context: num(raw.nav_grep_context, DEFAULTS.nav_grep_context, 1),
           no_poll_agents: strings(raw.no_poll_agents, DEFAULTS.no_poll_agents),
           no_poll_sleep_max: num(raw.no_poll_sleep_max, DEFAULTS.no_poll_sleep_max),
+          bash_rules_agents: strings(raw.bash_rules_agents, DEFAULTS.bash_rules_agents),
         }
         mtimeSeen = mtime
       }

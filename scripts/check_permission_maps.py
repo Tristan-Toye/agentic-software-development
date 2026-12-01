@@ -84,6 +84,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import io
+import json
 import re
 import sys
 import tempfile
@@ -121,7 +122,7 @@ def parse_permission(text: str) -> dict[str, object]:
             open_map = {}
             maps[opener.group(1)] = open_map
             continue
-        entry = re.match(r'^\s*"(.*)":\s*(allow|deny)\s*$', body)
+        entry = re.match(r'^\s*"(.*)":\s*"?(allow|deny)"?\s*$', body)
         if entry and open_map is not None:
             open_map[entry.group(1)] = entry.group(2)
     return maps
@@ -595,9 +596,99 @@ def is_allowed_anywhere(policy: object) -> bool:
     return policy != "deny"
 
 
+HOOK_SCRIPT = "shared/claude/bash-rules.ts"
+BASH_ENTRY = re.compile(r'^ {4}"(?:[^"\\]|\\.)+"\s*:\s*"?(?:allow|deny)"?\s*(?:#.*)?$')
+
+
+def bash_block(text: str) -> list[str] | None:
+    """The lines under `bash:` in the card's permission map; None when it has no `bash:` key.
+
+    A scalar (`bash: deny`) comes back as [] ; the lines of a map come back raw.
+    """
+    m = re.search(r"^permission:\n((?:  .*\n?|\n)+)", text, re.MULTILINE)
+    if not m:
+        return None
+    lines = m.group(1).split("\n")
+    for i, line in enumerate(lines):
+        if re.match(r"^  bash:", line):
+            if line.strip() != "bash:":
+                return []
+            block: list[str] = []
+            for nxt in lines[i + 1 :]:
+                if nxt.strip() == "" or nxt.lstrip().startswith("#"):
+                    continue
+                if not nxt.startswith("   "):
+                    break
+                block.append(nxt)
+            return block
+    return None
+
+
+def bash_hook_findings(
+    agent: str,
+    text: str,
+    maps: Mapping[str, object],
+    tools: list[str] | None,
+    widened: set[str],
+    hooks_json: str | None,
+    scope: list[str],
+) -> list[str]:
+    """A card whose `bash:` map denies something must be enforced by the Bash-rules hook.
+
+    Claude Code cannot scope Bash in an agent file; shared/claude/bash-rules.ts applies the card's own map at call
+    time. So for a card that grants Bash and denies some command: the map's lines must parse the way the hook
+    parses them (a pattern in quotes, a verdict allow or deny), the hook must be registered on Bash in
+    hooks/hooks.json, and the agent must be in `bash_rules_agents` of shared/context-guard.yaml. A card that
+    records its Bash as wider than the map on purpose (`# Runs wider ...`) is exempt, as it is from the
+    disagreement check.
+    """
+    policy = maps.get("bash")
+    has_deny = policy == "deny" or (isinstance(policy, dict) and "deny" in policy.values())
+    block = bash_block(text)
+    if block is None or (tools is not None and "Bash" not in tools) or "bash" in widened:
+        return []
+    bad = [ln.strip() for ln in block if not BASH_ENTRY.match(ln)]
+    out = [
+        f"{agent}: the bash: map has a line the hook cannot read: `{ln[:80]}` "
+        "(a pattern in double quotes, then allow or deny)"
+        for ln in bad
+    ]
+    if not (has_deny or bad):
+        return out
+    registered = False
+    try:
+        for entry in json.loads(hooks_json or "{}").get("hooks", {}).get("PreToolUse", []):
+            matcher = entry.get("matcher", "")
+            if re.fullmatch(".*" if matcher == "*" else matcher, "Bash") and any(
+                HOOK_SCRIPT in h.get("command", "") for h in entry.get("hooks", [])
+            ):
+                registered = True
+    except (ValueError, AttributeError, re.error):
+        pass
+    if not registered:
+        out.append(f"{agent}: the bash: map denies a command but hooks/hooks.json registers no PreToolUse hook running {HOOK_SCRIPT} on Bash — nothing enforces it")
+    if agent.removesuffix(".md").split("/")[-1] not in scope:
+        out.append(f"{agent}: the bash: map denies a command but the agent is not in bash_rules_agents of shared/context-guard.yaml — the hook skips it; list it, or record Bash as wider than the map")
+    return out
+
+
+def bash_rules_scope(guard_yaml: str) -> list[str]:
+    m = re.search(r"^bash_rules_agents:\s*\[([^\]]*)\]", guard_yaml, re.MULTILINE)
+    return [a.strip().strip("'\"") for a in m.group(1).split(",") if a.strip()] if m else []
+
+
 def scan(sub_agents: Path) -> int:
     findings: list[str] = []
     checked = 0
+    root = sub_agents.parent
+    try:
+        hooks_json = (root / "hooks" / "hooks.json").read_text()
+    except OSError:
+        hooks_json = None
+    try:
+        scope = bash_rules_scope((root / "shared" / "context-guard.yaml").read_text())
+    except OSError:
+        scope = []
     for agent in sorted(sub_agents.glob("*.md")):
         try:
             text = agent.read_text()
@@ -616,6 +707,7 @@ def scan(sub_agents: Path) -> int:
         findings += negative_control_findings(name, maps)
         findings += disagreement_findings(name, maps, tools, tools_line, widened)
         findings += footer_findings(name, text, tools, widened)
+        findings += bash_hook_findings(name, text, maps, tools, widened, hooks_json, scope)
         for note in dead_letter_notes(name, maps, tools, tools_line):
             print(f"NOTE      {note}")
     for f in findings:
@@ -848,7 +940,7 @@ def selftest() -> int:
         check("tools: the card's top-level tools parsed", True, tools == ["Write"] and line == 3)
         tools, line, widened = parse_tools(
             "---\n# Runs wider than the permission map, on purpose:\n#   Read — staging only\n"
-            "# Narrowing lost — Claude Code cannot scope Bash: x\nname: w\ntools: Read\n---\n"
+            "# a header comment the widening parser must skip\nname: w\ntools: Read\n---\n"
         )
         check("tools: a widening record is parsed with its tool key", True, widened == {"read"} and tools == ["Read"] and line == 6)
         rc, out = spawn(source, "claude", new, style)
@@ -924,6 +1016,40 @@ def selftest() -> int:
     check("footer: a footer naming a tool the list lacks is refused", True, bool(footer_findings("c", card, ["Write"], set())))
     check("footer: a card with no footer is refused", True, bool(footer_findings("c", "---\nname: c\n---\nBody\n", ["Write"], set())))
     check("footer: a widening record the footer does not state is refused", True, bool(footer_findings("c", card, ["Write", "Edit"], {"edit"})))
+
+    # Bash hook coverage: a card whose bash: map denies a command is enforced by shared/claude/bash-rules.ts
+    hooks_ok = json.dumps({"hooks": {"PreToolUse": [
+        {"matcher": "*", "hooks": [{"command": "python3 x.py"}]},
+        {"matcher": "Bash", "hooks": [{"command": 'bun "${CLAUDE_PLUGIN_ROOT}/shared/claude/bash-rules.ts"'}]},
+    ]}})
+    hooks_missing = json.dumps({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"command": "bun no-poll.ts"}]}]}})
+    hooks_wrong_tool = json.dumps({"hooks": {"PreToolUse": [{"matcher": "Read", "hooks": [{"command": "bun shared/claude/bash-rules.ts"}]}]}})
+    bash_card = '---\nname: c\ntools: Read, Bash\npermission:\n  bash:\n    "*": "allow"\n    "git push": "deny"\n---\n'
+
+    def bash_cov(text: str, hooks: str | None, scope: list[str], widened: set[str] | None = None) -> list[str]:
+        tools, _line, _w = parse_tools(text)
+        return bash_hook_findings("c", text, parse_permission(text), tools, widened or set(), hooks, scope)
+
+    check("bash hook: a covered card (registered, in scope, parses) is clean", False, bool(bash_cov(bash_card, hooks_ok, ["c"])))
+    check("bash hook: no registration is refused", True, bool(bash_cov(bash_card, hooks_missing, ["c"])))
+    check("bash hook: a registration on another tool is refused", True, bool(bash_cov(bash_card, hooks_wrong_tool, ["c"])))
+    check("bash hook: no hooks.json is refused", True, bool(bash_cov(bash_card, None, ["c"])))
+    check("bash hook: an agent outside bash_rules_agents is refused", True, bool(bash_cov(bash_card, hooks_ok, ["other"])))
+    check("bash hook: a pattern without quotes does not parse", True, bool(bash_cov(bash_card.replace('"git push"', "git push"), hooks_ok, ["c"])))
+    check("bash hook: a verdict that is neither allow nor deny does not parse", True, bool(bash_cov(bash_card.replace('"deny"', '"nope"'), hooks_ok, ["c"])))
+    check("bash hook: a Bash recorded as wider on purpose is exempt", False, bool(bash_cov(bash_card, None, [], {"bash"})))
+    check("bash hook: a card without the Bash tool is exempt", False, bool(bash_cov(bash_card.replace("Read, Bash", "Read"), None, [])))
+    check("bash hook: a map with no deny needs no hook", False, bool(bash_cov(bash_card.replace('    "git push": "deny"\n', ""), None, [])))
+    check("bash hook: a scalar bash deny on a Bash card needs the hook", True, bool(bash_cov("---\nname: c\ntools: Bash\npermission:\n  bash: deny\n---\n", None, [])))
+    check("bash hook: bash_rules_agents is read from the yaml", True, bash_rules_scope("a: 1\nbash_rules_agents: [x, 'y']\n") == ["x", "y"])
+    for name in ("implementer.md", "stub-materialiser.md"):
+        real = (repo / "sub-agents" / name).read_text()
+        rmaps = parse_permission(real)
+        rtools, _line, rwide = parse_tools(real)
+        rhooks = (repo / "hooks" / "hooks.json").read_text()
+        rscope = bash_rules_scope((repo / "shared" / "context-guard.yaml").read_text())
+        check(f"bash hook: real {name} is covered", False, bool(bash_hook_findings(name, real, rmaps, rtools, rwide, rhooks, rscope)))
+        check(f"bash hook: real {name} bash map has a deny", True, "deny" in (rmaps.get("bash") or {}).values())
 
     # Capability: the tool a payload field depends on
     drafter_maps = {"write": {"docs/adr/*": "allow", "*": "deny"}, "bash": "deny"}
