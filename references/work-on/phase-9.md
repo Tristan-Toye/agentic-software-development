@@ -55,7 +55,7 @@
    sync.
 
    **After the sync, the cheap cross-dossier checks, on the merged tree.**
-   `python3 ${PLUGIN_ROOT}/scripts/stub_preflight.py --root <X> --base origin/<the merge target> --dossier <dossier> --repair`
+   `python3 ${PLUGIN_ROOT}/scripts/stub_preflight.py --root <X> --base origin/<the merge target> --dossier <dossier> --log <dossier> --repair`
    The other dossiers on the target are now in your tree, so this is the
    first moment these defects can be seen, and the last cheap one: the next
    is the weekly full run. It renumbers a migration of yours that now
@@ -63,8 +63,8 @@
    a ruling), regenerates the generated files the repository lists, and
    lists every file that still spells a name your change removed
    (`DROPPED <name>: <path>:<line> (… owner: UNOWNED)`), with the test files
-   that call a shared test helper you changed (`RUN <path>`). Log each
-   `PREFLIGHT:` line. Commit a repair with the sync. A `DROPPED` row with no
+   that call a shared test helper you changed (`RUN <path>`). `--log` writes each
+   `PREFLIGHT:` line to the build log. Commit a repair with the sync. A `DROPPED` row with no
    owner is a consumer nobody updated: fix it through the census package
    form of Phase 3, or log `CONSUMER-RULED: <name> <path> — not a consumer:
    <why>`. Run every `RUN` file, focused. A bookkeeping-only sync skips this.
