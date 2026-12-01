@@ -161,6 +161,15 @@ new, and composes that item's payload for one more wave of Step 4.
 
 Go on with the direct items while the questions are open; under the runner,
 end the turn with `RUNNER: WAITING <ids>` only when nothing else can proceed.
+
+**Under the runner, Steps 1 to 3 are one stage and Step 4 starts the next.**
+After the `Step 3` checkpoint (naming the direct items, the open question ids
+and any `UNROUTED:` ruling still owed), end the turn with
+`RUNNER: STAGE-DONE Step 3`. Step 4 then starts in a new session that needs only
+the checkpoints and the files the prep wrote, not the triage output. In the
+recorded runs no stage ended here, so Step 4 began with the triage still in
+context: a median 62K tokens in PE against 34K for a new session, and every
+Step 4 session that reached the split point had started that way.
 The output also gives `UNROUTED: <id> <path> — <why>` when a change request has
 no single owning package: rule on those lines only, then re-run
 `fix_deferred_prep.py` with `--assign D-n=<package>` (the row in the table; the
@@ -202,6 +211,17 @@ file is read:
    implementer's `TOUCHED_BEYOND` path is ruled on by you: never another
    package's owned paths. Never run anything that edits a package worktree
    beside the wave.
+
+   **Rule from the workflow's compact result, never from the files behind it.**
+   Never read `fix-wave.json` or a payload back: the prep wrote and linted them,
+   and the workflow takes the array as it is. Never `cat` an agent's report
+   (`.agent-staging/reports/FIX-*.txt`): the compact result carries the verdict,
+   the `RETURNED:` line and an excerpt with every `GAP:` and `CONTRACT-CHANGE:`
+   line. Open a report (`report_path`) only for an item whose verdict is not
+   `clean`, and then only the part you need (`sed -n` around the line, never the
+   whole file). The same holds for `run_tests.py` and `run_gates.py`: read their
+   digest, and open the log only where it says `truncated`. In the recorded runs
+   these read-backs were about a fifth of everything Step 4 read into context.
 4. **Merge the packages** from `<WT>`, one call:
 
    ```bash
