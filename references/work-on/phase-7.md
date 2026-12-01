@@ -39,6 +39,15 @@ history. `correctness` is the one lens that sees the change: its payload names
 the diff as a file (`DIFF`, written by `--review-base`), and it files defects
 only, each proven red before anyone fixes it.
 
+**Produce the coverage file, once per review, before the first round.** Run `python3
+${PLUGIN_ROOT}/scripts/review_coverage_run.py --root X --base <baseline> --log <live dossier>`:
+it runs only the tests related to the diff (cargo llvm-cov, dotnet-coverage or coverlet,
+pytest-cov; the repo's own command in `.coverage-command` replaces them) and leaves the file
+`rf_coverage.py` reads for the `CONTEXT_MAP` facts. Its stamp makes a second call a no-op, so
+later rounds neither run it nor wait for it. It never fails the round: a missing tool, a red
+test run or the 900 s limit is a `COVERAGE-RUN:` line in `## Build log` and the fact says
+`no data`.
+
 **Mark the signals, once per sweep.** Run `python3 ${PLUGIN_ROOT}/scripts/review_signals.py
 --root X --base <baseline> --log <live dossier>`, which appends its three summary lines
 (`FAILURE-SIGNALS:`, `LOG-SIGNALS:`, `SECURITY-TRIGGERS:`) to `## Build log` as they print. Compose the architecture payload

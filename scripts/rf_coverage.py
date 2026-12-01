@@ -24,8 +24,9 @@ every `coverage.cobertura.xml` under a `TestResults/` or `coverage/` directory (
 depth 6; all of them are merged, as dotnet writes one per test project). Paths in a coverage file
 resolve against `--root` and against the Cobertura `<source>` elements.
 
-A coverage file older than the head commit's committer time is `stale`: it is reported and used
-only with `--allow-stale`.
+A coverage file older than the head commit's committer time is `stale`, and so is one that
+`review_coverage_run.py` stamped for another head than `--head` ("produced for <sha>"): it is
+reported and used only with `--allow-stale`.
 
 Prints one line per range, at most `--max` of them (the rest are counted on a `... <n> more`
 line, never dropped silently), then the summary, ALWAYS printed and always logged with `--log`:
@@ -34,7 +35,7 @@ line, never dropped silently), then the summary, ALWAYS printed and always logge
     path  not in coverage data
     COVERAGE-GAPS: <n> changed lines not executed in <k> files (of <m> changed executable lines; from <file>)
     COVERAGE-GAPS: no coverage data — searched <the list actually searched>
-    COVERAGE-GAPS: stale coverage data — <file> is older than <head sha>
+    COVERAGE-GAPS: stale coverage data — <file> is older than <head sha> | was produced for <sha>, not <head sha>
 
 `--field` prints the same as one `COVERAGE_GAPS: |` payload block; `--out FILE.json` writes the
 ranges and the summary as JSON. Scanned: source files the build added or changed outside tests,
@@ -62,6 +63,7 @@ import xml.etree.ElementTree as ET
 from collections import defaultdict
 
 import code_nav
+import review_coverage_run as rcr
 import review_signals as rs
 
 ENV_VAR = "ASD_COVERAGE_FILE"
@@ -193,6 +195,21 @@ def head_info(root: str, head: str) -> tuple[int, str]:
     return committed, sha
 
 
+def foreign_head(root: str, head: str, files: list[str]) -> str:
+    """The head SHA review_coverage_run.py stamped when it produced one of `files` for another head, else ''."""
+    stamp = rcr.read_stamp(root)
+    if not stamp or not stamp.get("head"):
+        return ""
+    mine = {os.path.realpath(os.path.join(root, f)) for f in rcr.produced(root, stamp.get("outputs", []))}
+    if not any(os.path.realpath(f) in mine for f in files):
+        return ""
+    try:
+        full = rs.git(root, "rev-parse", head).strip()
+    except ValueError:
+        return ""
+    return "" if stamp["head"] == full else str(stamp["head"])
+
+
 def report(root: str, base: str, head: str, cap: int, coverage: list[str] | None = None,
            allow_stale: bool = False) -> tuple[list[str], str, list[dict]]:
     """(listing lines, the summary line, ranges as dicts)."""
@@ -204,9 +221,12 @@ def report(root: str, base: str, head: str, cap: int, coverage: list[str] | None
     if not files:
         return [], "COVERAGE-GAPS: no coverage data — searched " + ", ".join(searched), []
     stale = [f for f in files if os.path.getmtime(f) < committed]
+    other = foreign_head(root, head, files)
+    stale += [f for f in files if other and f not in stale]
     usable = files if allow_stale else [f for f in files if f not in stale]
     if not usable:
-        return [], f"COVERAGE-GAPS: stale coverage data — {display(stale[0], root)} is older than {sha}", []
+        why = f"was produced for {other[:10]}, not {sha}" if other else f"is older than {sha}"
+        return [], f"COVERAGE-GAPS: stale coverage data — {display(stale[0], root)} {why}", []
     cov = load_coverage(usable, root)
     by_base: dict[str, list[str]] = defaultdict(list)
     for k in cov:
@@ -239,7 +259,7 @@ def report(root: str, base: str, head: str, cap: int, coverage: list[str] | None
     summary = (f"COVERAGE-GAPS: {n} changed lines not executed in {k} files "
                f"(of {executable} changed executable lines; from {src})")
     if stale and allow_stale:
-        summary += f" (stale: older than {sha})"
+        summary += f" (stale: produced for {other[:10]}, not {sha})" if other else f" (stale: older than {sha})"
     for p in absent:
         gaps.append({"path": p, "start": None, "end": None, "lines": 0, "note": "not in coverage data"})
     return shown, summary, gaps
@@ -321,6 +341,16 @@ def selftest() -> int:
         check("stale data is reported", summary.startswith("COVERAGE-GAPS: stale coverage data — lcov.info is older than "), summary)
         _, summary, _ = report(repo, "HEAD~1", "HEAD", 30, allow_stale=True)
         check("--allow-stale uses it", "4 changed lines not executed" in summary, summary)
+
+        # a stamp for another head
+        os.utime(lcov, (future, future))
+        rcr.write_stamp(repo, {"head": "a" * 40, "outputs": ["lcov.info"]})
+        _, summary, _ = report(repo, "HEAD~1", "HEAD", 30)
+        check("a file stamped for another head is stale", "was produced for aaaaaaaaaa, not " in summary, summary)
+        rcr.write_stamp(repo, {"head": rs.git(repo, "rev-parse", "HEAD").strip(), "outputs": ["lcov.info"]})
+        _, summary, _ = report(repo, "HEAD~1", "HEAD", 30)
+        check("a file stamped for this head is used", "4 changed lines not executed" in summary, summary)
+        os.remove(rcr.stamp_path(repo))
 
         # cobertura, resolved through <source>
         os.remove(lcov)
