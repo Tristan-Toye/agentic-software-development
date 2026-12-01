@@ -35,7 +35,9 @@ marked `changed` or `caller`, one hop deep, and reports `EXCLUDED:` — then
 validate it against your own `git diff --stat <baseline>..HEAD` and narrow it
 before it becomes `SCOPE`. Log the gate decision either way. Pass `SCOPE`
 as a **location list, never the diff**, so the reviewers stay blind to the
-history.
+history. `correctness` is the one lens that sees the change: its payload names
+the diff as a file (`DIFF`, written by `--review-base`), and it files defects
+only, each proven red before anyone fixes it.
 
 **Mark the signals, once per sweep.** Run `python3 ${PLUGIN_ROOT}/scripts/review_signals.py
 --root X --base <baseline> --log <live dossier>`, which appends its three summary lines
@@ -43,7 +45,18 @@ history.
 with `--review-base <baseline>`: `SIGNALS` is then filled by the same script, as
 current-state locations, and you never retype it. A check round carries no `SIGNALS`.
 
-Spawn the round's lenses — the three code lenses, plus `tests` when it is due
+**Build the context map, once per sweep.** `compose_payloads.py --review-base
+<baseline>` runs `review_context.py` for the first lens and reuses its file for
+the others and for later rounds while the scope files are unchanged: one file
+of pointers (diagrams, product-model sections, learned rules, earlier review
+rulings, surviving mutants, measured facts) that every code lens gets as
+`CONTEXT_MAP`. Log its summary line once: `python3
+${PLUGIN_ROOT}/scripts/review_context.py --root X --dossier <live dossier>
+--base <baseline> --log`. A part it could not compute says `skipped` with the
+reason; that never blocks the round.
+
+Spawn the round's lenses — the four code lenses (`style`, `architecture`,
+`performance`, `correctness`), plus `tests` when it is due
 (below) — in **one message** so they run concurrently. There is no chain,
 no short-circuit, and no restart: they review the same green state and return
 their change requests together. Each payload's `CONTRACT` is the dossier's
@@ -60,7 +73,7 @@ runs the same under bash and zsh.
 
 Detail: `ref_section` with `phase-7-conditional` and the heading "Under Claude Code, send the round through the workflow, once". (every review round under Claude Code.)
 
-Detail: `ref_section` with `phase-7-conditional` and the heading "Resolve RULES once, narrow it three ways, and the evidence bars". (before the first lens spawns.)
+Detail: `ref_section` with `phase-7-conditional` and the heading "Resolve RULES once, narrow it four ways, and the evidence bars". (before the first lens spawns.)
 
 ### Triggered parts — read the section only when its trigger fires
 
@@ -76,7 +89,7 @@ Detail: `ref_section` with `phase-7-conditional` and the heading "Resolve RULES 
 
 **Apply the change requests:**
 
-- Collect all three replies. Record each reply as a
+- Collect every lens's reply. Record each reply as a
   **one-line-per-CR ledger**, appended to `## Build log` through the round's checkpoint `log` — one line per change request, in this form:
 
   ```
@@ -130,18 +143,18 @@ Detail: `ref_section` with `phase-7-conditional` and the heading "The style lens
 
 | Round | Spawns | Who | Answers |
 |---|---|---|---|
-| **1 — sweep** | **3–4**, concurrent | the three code lenses, plus `tests` when due | Fresh subject matter, full `SCOPE`, **one pass**. |
+| **1 — sweep** | **4–5**, concurrent | the four code lenses, plus `tests` when due | Fresh subject matter, full `SCOPE`, **one pass**. |
 | proof | 0–k | `unit-test-author`, one per `DEFECT` | a failing test, `--expect red`, before the fix |
 | fix | 1 | `implementer MODE: fix` | the merged open CRs, proven defects, any arbitration |
 | — | 0 | you | the runner's verdict on the fixed head; red means the fix was not behaviour-preserving |
-| **2 — check** | **0–4**, concurrent | **only lenses with an open CR** | own CRs: resolved / not resolved |
+| **2 — check** | **0–5**, concurrent | **only lenses with an open CR** | own CRs: resolved / not resolved |
 | fix | 1 | `implementer MODE: fix` | what is still open |
-| **3 — check** | **0–4**, concurrent | only lenses still open | same |
+| **3 — check** | **0–5**, concurrent | only lenses still open | same |
 | stop | — | — | escalate with the round history |
 
 **A lens with every CR resolved and no structural follow-up is done, and you
-never re-spawn it.** A clean run costs 3 spawns (4 with `tests`
-due); one lens filing, fixed and confirmed costs 5; the worst case is 11, or 14
+never re-spawn it.** A clean run costs 4 spawns (5 with `tests`
+due); one lens filing, fixed and confirmed costs 6; the worst case is 14, or 17
 with `tests` open every round. Re-spawning a satisfied lens buys
 nothing — it has no question left to answer, and its one pass is already spent.
 

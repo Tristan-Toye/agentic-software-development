@@ -28,6 +28,7 @@ writeFileSync(
     "",
   ].join("\n"),
 )
+writeFileSync(join(dir, "src", "go.rs"), "fn go(c: &mut Counter) {\n    c.bump();\n}\n")
 writeFileSync(join(dir, "notes.md"), "# Notes\n\n## LRN-0001: first\n\nbody one\n\n```\n## fake\n```\n\n## LRN-0002: second\n\nbody two\n")
 writeFileSync(join(dir, "x.txt"), "plain")
 
@@ -50,6 +51,13 @@ check("unknown extension: exit 2", String(await t.code_outline.execute({ path: "
 const found = String(await t.code_find.execute({ symbol: "Counter", kind: "struct" }, ctx))
 check("find (root defaults to directory)", found.includes("lib.rs:1  struct  Counter  — A counter."))
 check("find with root", String(await t.code_find.execute({ symbol: "bump", root: "src" }, ctx)).includes("Counter::bump"))
+
+const callers = String(await t.code_callers.execute({ symbol: "Counter::bump", root: "src" }, ctx))
+check("callers: row with the enclosing item, inferred without a Cargo.toml", callers.includes("go.rs:2  go  [inferred]  — c.bump();"))
+check("callers: none found carries the exit code", String(await t.code_callers.execute({ symbol: "nobody_calls_me" }, ctx)).includes("code_nav failed (exit 1)"))
+const searched = String(await t.code_search.execute({ keywords: "adds one", kind: "fn" }, ctx))
+check("search: doc match, kind filter", searched.includes("fn  Counter::bump  — Adds one;"))
+check("search: a word only in a body is not found", String(await t.code_search.execute({ keywords: "self.n" }, ctx)).includes("code_nav failed (exit 1)"))
 
 const sec = String(await t.doc_section.execute({ path: "notes.md", heading: "LRN-0001" }, ctx))
 check("section by id", sec.includes("body one") && sec.includes("## fake") && !sec.includes("body two"))

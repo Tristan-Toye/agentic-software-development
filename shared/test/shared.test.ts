@@ -44,6 +44,27 @@ check("guard: dossier with limit", g({ kind: "read", path: "/r/.discovery/dossie
 check("guard: big file", g({ kind: "read", path: big })?.includes("code_outline") === true)
 check("guard: relative path via cwd", g({ kind: "read", path: "big.rs" }) !== undefined)
 check("guard: small file", g({ kind: "read", path: small }) === undefined)
+// The reviewer is a guarded agent, but reads its staged inputs and non-source files whole.
+const rg = (path: string, agent: string | undefined = "reviewer") => readGuard({ kind: "read", path }, tmp, DEFAULTS, "/pipe", agent)
+const bigText = (name: string, ext: string, dir = tmp) => {
+  mkdirSync(dir, { recursive: true })
+  const f = join(dir, name + ext)
+  writeFileSync(f, "line of text\n".repeat(3000))
+  return f
+}
+const stage = join(tmp, "work", ".agent-staging", "reviewer")
+check("guard agents: work-on, stub and reviewer by default", DEFAULTS.guard_agents.join() === "work-on,stub,reviewer")
+check("guard agents: the shipped yaml says the same", configLoader(join(repo, "shared", "context-guard.yaml"))().guard_agents.join() === DEFAULTS.guard_agents.join())
+check("reviewer: a big payload under .agent-staging read whole", rg(bigText("payload", ".md", stage)) === undefined)
+check("reviewer: lens, diff, context map and dossier copy under .agent-staging", [".md", ".diff", ".json", ".txt"].every((e) => rg(bigText("f", e, stage)) === undefined))
+check("reviewer: a source file under .agent-staging read whole", rg(bigText("copy", ".rs", stage)) === undefined)
+check("reviewer: a big markdown doc outside staging read whole", rg(bigText("doc", ".md")) === undefined)
+check("reviewer: a relative staging path resolves against the cwd", readGuard({ kind: "read", path: "work/.agent-staging/reviewer/payload.md" }, tmp, DEFAULTS, "/pipe", "reviewer") === undefined)
+check("reviewer: a big source file outside staging still refused", rg(big)?.includes("code_outline") === true)
+check("reviewer: a read with a window is allowed as ever", readGuard({ kind: "read", path: big, limit: 50 }, tmp, DEFAULTS, "/pipe", "reviewer") === undefined)
+check("reviewer: a staging-looking name outside a .agent-staging directory is not exempt", rg(bigText("x", ".rs", join(tmp, "not-agent-staging")))?.includes("code_outline") === true)
+check("exemption is the reviewer's alone: work-on is refused the same markdown", rg(bigText("doc2", ".md"), "work-on")?.includes("doc_section") === true)
+check("exemption is the reviewer's alone: no agent known, the staging read is refused", rg(bigText("p2", ".md", stage), "")?.includes("doc_section") === true)
 check("guard: protected phase file", g({ kind: "read", path: "/r/references/work-on/phase-2.md" }) === undefined)
 check("guard: cargo via limactl", g({ kind: "bash", command: "limactl shell vm -- cargo test" })?.includes("/pipe/scripts/run_tests.py") === true)
 check("guard: limactl in an argument", g({ kind: "bash", command: 'x.py --f "limactl shell vm cargo test"' }) === undefined)
@@ -87,7 +108,7 @@ const text = summaryText([{ phase: "Phase 1", summary: " a " }, { phase: "Phase 
 check("checkpoint: summary in order", text.startsWith("## Completed phases") && text.indexOf("### Phase 1\n\na") < text.indexOf("### Phase 2"))
 
 // ---- tools -------------------------------------------------------------------------
-check("tools: eight, named", TOOLS.map((t) => t.name).join() === "code_outline,code_item,code_find,doc_section,ref_section,arch_find,code_replace,phase_checkpoint")
+check("tools: ten, named", TOOLS.map((t) => t.name).join() === "code_outline,code_item,code_find,code_callers,code_search,doc_section,ref_section,arch_find,code_replace,phase_checkpoint")
 const pc = TOOLS.find((t) => t.name === "phase_checkpoint")!
 check("tools: host sentence differs, rest shared", describeTool(pc, "claude").includes("does not cut") && describeTool(pc, "opencode").includes("drops every earlier step") && describeTool(pc, "claude").includes("At most 6000 characters"))
 check("tools: others identical on both hosts", TOOLS.filter((t) => !t.hostNote).every((t) => describeTool(t, "claude") === describeTool(t, "opencode")))

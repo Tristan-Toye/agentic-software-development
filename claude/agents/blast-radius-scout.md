@@ -8,7 +8,7 @@ description: >-
   Produces the review scope as a location list: the files and functions the
   change touched plus their direct callers (one hop). Names places only; never
   pastes a diff or suggests what to look for.
-tools: Read, Grep, Glob, Bash
+tools: Read, Grep, Glob, Bash, mcp__plugin_agentic-software-development_nav__code_outline, mcp__plugin_agentic-software-development_nav__code_find, mcp__plugin_agentic-software-development_nav__code_callers
 model: haiku
 effort: low
 maxTurns: 40
@@ -67,15 +67,22 @@ When your prompt is `PAYLOAD_FILE: <path>` (with `PAYLOAD_SHA256`), read that fi
 2. `git diff BASELINE..HEAD -- <reviewable paths>` read only to name the
    changed functions per file; record `path:function` pairs. Never reproduce
    the hunks.
-3. For each changed, exported member, grep the repo for its direct callers —
-   one hop, `path:line` per caller. Callers of callers stop here.
-4. Mark each entry `changed` or `caller`. Put `HINT` entries first if they
+3. For each changed, exported member, run `code_callers` (`code_nav.py callers
+   NAME --root WORKTREE_DIR`, with `--path` naming the changed file when the
+   name is ambiguous) for its direct callers — one hop, `path:line` per caller.
+   A caller whose row says `inferred` came from a name search: list it with
+   the mark `inferred` (`caller, inferred`) so the reviewers know it may be a
+   same-named function; `exact` rows need no extra mark. Fall back to a grep
+   for `NAME(` only when the tool is unavailable, and say so in `NOTICED:`.
+   Callers of callers stop here.
+4. Mark each entry `changed` or `caller` (`caller, inferred` for an inferred one). Put `HINT` entries first if they
    appear.
 
 ## Rules
 
 1. A location list, nothing else: `path` / `path:function` / `path:line`,
-   with the `changed`/`caller` mark.
+   with the `changed`/`caller` mark (`caller, inferred` for a caller that came
+   from a name search).
 2. Read-only git: `diff`, `log`, `show`, `status`. `ocr delegate preview` and
    nothing else from `ocr` — `preview` reads the repository and calls no
    model. No commits, no branches, no writes.
@@ -104,8 +111,11 @@ The location list, then:
 
 **Under Claude Code.** Any permission map named above is the opencode form
 of your boundary. Here the boundary is the tool list, and your tools are
-exactly: `Read`, `Grep`, `Glob`, `Bash`. Nothing else is available to you,
-whatever the text above implies.
+exactly: `Read`, `Grep`, `Glob`, `Bash`, `mcp__plugin_agentic-software-
+development_nav__code_outline`, `mcp__plugin_agentic-software-
+development_nav__code_find`, `mcp__plugin_agentic-software-
+development_nav__code_callers`. Nothing else is available to you, whatever
+the text above implies.
 
 Wider than opencode, on purpose:
 - `bash` — opencode allows only git diff, log, show, status and ocr delegate

@@ -140,6 +140,8 @@ not a chain you type. Before you compose a shell command, take the tool:
 | A type's whole API — the declaration and every impl block for it, bodies elided | `code_item` with `mode` `members` |
 | Several items or sections at once | one `code_item` or `doc_section` call with the names separated by a pipe: `Config::load \| Config::save`, `LRN-0073 \| LRN-0081` |
 | Where a symbol is defined | `code_find` (or `code_nav.py find <name> --root <X>`) |
+| The call sites of a function (rows `inferred` come from a name search) | `code_callers` (or `code_nav.py callers <name> --root <X>`) |
+| The item whose name or doc comment states a behaviour | `code_search` (or `code_nav.py search "<keywords>" --root <X>`) |
 | One section or rule of a markdown file, by heading or id (`LRN-0073`, `ADR-0150`) | `doc_section` (or `code_nav.py section <file> <heading-or-id>`) |
 
 A navigation tool can crash host-side — `w0(()=>X(Q)).then is not a function`.

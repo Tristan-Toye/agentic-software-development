@@ -165,13 +165,28 @@ function navRedirect(command: string, cwd: string, cfg: Config, pipelineRoot: st
   return undefined
 }
 
+// Agents that read their staged inputs whole: the reviewer gets its payload, lens file, dossier copy, diff file and
+// context map as files under .agent-staging/, has no Bash tool (so no dossier_edit.py section) and reads the markdown
+// documents it is asked to review. For these agents a whole Read of a file under .agent-staging/ or of a non-source
+// file (markdown, yaml, json, text, diff) is never refused for size; a large source file still is (code_outline /
+// code_item are its tools).
+export const WHOLE_READ_AGENTS: ReadonlySet<string> = new Set(["reviewer"])
+const STAGING_RE = /(?:^|\/)\.agent-staging\//
+
+function readsWhole(agent: string | undefined, file: string, cwd: string): boolean {
+  if (!agent || !WHOLE_READ_AGENTS.has(agent)) return false
+  const abs = isAbsolute(file) ? resolve(file) : resolve(cwd, file)
+  return STAGING_RE.test(abs) || !SOURCE_EXT.has(extname(abs).toLowerCase())
+}
+
 // `cwd` resolves relative paths; `pipelineRoot` is the pipeline repo the refusal's script
-// paths point into.
-export function readGuard(call: ReadGuardCall, cwd: string, cfg: Config, pipelineRoot: string): string | undefined {
+// paths point into; `agent` is the guarded agent's name where the host knows it (opencode).
+export function readGuard(call: ReadGuardCall, cwd: string, cfg: Config, pipelineRoot: string, agent?: string): string | undefined {
   if (call.kind === "read") {
     const file = call.path
     if (!file || call.limit !== undefined) return undefined
     if (protectRegexes(cfg).some((re) => re.test(file))) return undefined
+    if (readsWhole(agent, file, cwd)) return undefined
     if (DOSSIER_RE.test(file))
       return `read a dossier by section: python3 ${pipelineRoot}/scripts/dossier_edit.py section <dossier> '<heading>' — or read with offset/limit`
     const size = sizeOf(file, cwd)

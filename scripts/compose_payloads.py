@@ -899,7 +899,7 @@ def compose_implementer(ctx: dict) -> list[Field]:
             owned_paths = [p.strip() for p in row[1].split(",") if p.strip()]
         if "CRS" not in sets and "FAILURES" not in sets:
             fields["CRS"] = Field("CRS", placeholder(
-                "CRS", "the merged change-request documents from the three lenses, "
+                "CRS", "the merged change-request documents from the lenses, "
                 "verbatim, plus any user arbitration that overrides one"), block=True)
     fields["MODE"] = Field("MODE", mode)
 
@@ -1530,6 +1530,40 @@ def compose_integration_test_author(ctx: dict) -> list[Field]:
     return ordered(fields, order)
 
 
+REVIEW_DIFF_SKIP = re.compile(
+    r"(^|/)(Cargo\.lock|package-lock\.json|bun\.lockb?|yarn\.lock|poetry\.lock|uv\.lock|packages\.lock\.json)$"
+    r"|\.(snap|svg|png|jpg|jpeg|gif|pdf|min\.js|map)$|(^|/)(\.discovery|\.agent-staging|\.agentic)/")
+REVIEW_DIFF_TEST = re.compile(r"(^|/)(tests?|__tests__|[^/]*Tests?)/|(^|/)test_[^/]*$|_tests?\.[a-z]+$|\.(test|spec)\.[a-z]+$")
+
+
+def review_diff(root: str, base: str) -> str:
+    """The change the correctness lens reads, as one file it can read in parts: source
+    files first, then tests; lock files, snapshots, images and the pipeline's own records
+    left out. It opens with an index (path, added and removed lines, the line range of that
+    file's hunks in this file), because a large change cannot be read in one Read."""
+    def git(*argv: str) -> str:
+        done = subprocess.run(["git", "-C", root, *argv], capture_output=True, text=True)
+        if done.returncode != 0:
+            raise ValueError("git %s: %s" % (" ".join(argv[:2]), done.stderr.strip()[:200]))
+        return done.stdout
+    stat = [l.split("\t") for l in git("diff", "--numstat", "--no-renames", "%s..HEAD" % base).splitlines() if l.count("\t") == 2]
+    kept = [(path, added, removed) for added, removed, path in stat if added != "-" and not REVIEW_DIFF_SKIP.search(path)]
+    kept.sort(key=lambda row: (bool(REVIEW_DIFF_TEST.search(row[0])), row[0]))
+    left_out = len(stat) - len(kept)
+    parts = [git("diff", "--no-color", "--no-renames", "%s..HEAD" % base, "--", path) for path, _a, _r in kept]
+    head = 4 + len(kept)
+    index, at = [], head + 1
+    for (path, added, removed), part in zip(kept, parts):
+        size = part.count("\n")
+        index.append("# %s  +%s -%s  lines %d-%d%s" % (path, added, removed, at, at + size - 1,
+                                                      "  (test)" if REVIEW_DIFF_TEST.search(path) else ""))
+        at += size
+    lines = ["# Change %s..HEAD: %d files, source first, then tests. %d left out (lock files, snapshots, "
+             "images, pipeline records)." % (base, len(kept), left_out),
+             "# Read a file's hunks with Read offset/limit from the line range below.", "#", *index, "#"]
+    return "\n".join(lines) + "\n" + "".join(parts)
+
+
 def compose_reviewer(ctx: dict) -> list[Field]:
     """LENS: pure judgement at the CLI level — there is no safe default, so
     it must arrive via --set LENS=... or the payload cannot be composed at
@@ -1549,8 +1583,8 @@ def compose_reviewer(ctx: dict) -> list[Field]:
     only the orchestrator makes; @@FILL unless --set."""
     root, dossier_text, args, sets = ctx["root"], ctx["dossier_text"], ctx["args"], ctx["sets"]
     lens = sets.get("LENS")
-    if lens not in ("plan", "style", "architecture", "performance", "tests"):
-        raise Refusal("reviewer needs --set LENS=plan|style|architecture|performance|tests")
+    if lens not in ("plan", "style", "architecture", "performance", "correctness", "tests"):
+        raise Refusal("reviewer needs --set LENS=plan|style|architecture|performance|correctness|tests")
 
     fields: dict[str, Field] = {
         "LENS": Field("LENS", lens),
@@ -1589,6 +1623,44 @@ def compose_reviewer(ctx: dict) -> list[Field]:
             "RULES", "this lens's own slice of the resolved OCR checklist, or `none`"), block=True)
         fields["CONTEXT_DOCS"] = Field("CONTEXT_DOCS", placeholder(
             "CONTEXT_DOCS", "the ADR(s) relevant to this lens, if any"))
+        # What the change is for: the dossier without its build log, as a path. Every code
+        # lens gets it (the problem and the non-goals bound a change request); the
+        # correctness lens reads it whole.
+        staging = os.path.join(root, ".agent-staging")
+        os.makedirs(staging, exist_ok=True)
+        dossier_id = ctx["fm"].get("id", "dossier")
+        copy_path = os.path.join(staging, "%s.review-copy.md" % dossier_id)
+        with open(copy_path, "w", encoding="utf-8") as fh:
+            fh.write(dossier_minus_build_log(dossier_text))
+        fields["DOSSIER"] = Field("DOSSIER", copy_path)
+        # Mechanical with --review-base: the context map (pointers to the diagrams, product
+        # model sections, learned rules and earlier rulings on the scope files), written once
+        # per sweep and reused by every lens and round while the scope files stay the same.
+        if args.review_base:
+            try:
+                map_path, _summary = _load("review_context").build(
+                    root, os.path.abspath(args.dossier), args.review_base, "HEAD", None, None)
+            except (OSError, ValueError) as err:
+                raise Refusal("review_context: %s" % err)
+            fields["CONTEXT_MAP"] = Field("CONTEXT_MAP", map_path)
+        else:
+            fields["CONTEXT_MAP"] = Field("CONTEXT_MAP", placeholder(
+                "CONTEXT_MAP", "the file review_context.py wrote for this sweep, or pass --review-base"))
+        if lens == "correctness":
+            # The one lens that sees the change. The diff is a file, never payload text: it
+            # can be large, and the other lenses' payloads must not carry it by accident.
+            if args.review_base:
+                diff_path = os.path.join(staging, "%s.review.diff" % dossier_id)
+                try:
+                    text = review_diff(root, args.review_base)
+                except ValueError as err:
+                    raise Refusal(str(err))
+                with open(diff_path, "w", encoding="utf-8") as fh:
+                    fh.write(text)
+                fields["DIFF"] = Field("DIFF", diff_path)
+            else:
+                fields["DIFF"] = Field("DIFF", placeholder(
+                    "DIFF", "a file holding `git diff <baseline>..HEAD`, or pass --review-base"))
         if lens == "architecture":
             # #159: a check round (ROUND > 1 with PRIOR_CRS) carries no SIGNALS —
             # round 1 established them; later rounds review change requests
@@ -1619,8 +1691,8 @@ def compose_reviewer(ctx: dict) -> list[Field]:
         "DOSSIER", "CRITERIA", "SCOPE", "CONTRACT", "RUN_EVIDENCE", "RULES",
         "ARBITRATIONS", "PRIOR_CRS", "SIGNALS",
     })
-    order = ["LENS", "LENS_DOC", "DOSSIER", "WORKTREE_DIR", "SCOPE", "CONTRACT", "RUN_EVIDENCE",
-             "CRITERIA", "STANDARDS", "RULES", "SIGNALS", "CONTEXT_DOCS", "ARBITRATIONS",
+    order = ["LENS", "LENS_DOC", "DOSSIER", "DIFF", "WORKTREE_DIR", "SCOPE", "CONTRACT", "RUN_EVIDENCE",
+             "CRITERIA", "STANDARDS", "RULES", "SIGNALS", "CONTEXT_MAP", "CONTEXT_DOCS", "ARBITRATIONS",
              "PRIOR_CRS", "ROUND"]
     return ordered(fields, order)
 
@@ -2435,7 +2507,8 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--refresh-contract", nargs="+", metavar="PAYLOAD",
                         help="re-read --contract-paths and rewrite CONTRACT + CONTRACT_HASH in these payloads, in place")
     parser.add_argument("--review-base", metavar="SHA",
-                        help="reviewer LENS=architecture: fill SIGNALS from review_signals.py over SHA..HEAD")
+                        help="reviewer code lenses: write the context map (CONTEXT_MAP) for SHA..HEAD; LENS=architecture: fill SIGNALS "
+                             "from review_signals.py; LENS=correctness: write the diff file (DIFF)")
     parser.add_argument("--failures-from", metavar="LOG", help="fill FAILURES from run_tests.py's digest of LOG")
     parser.add_argument("--excerpt", action="append", default=[], metavar="FILE:A-B",
                         help="paste lines A-B of FILE (bounded) into --excerpt-field; repeatable")
@@ -2771,7 +2844,7 @@ def selftest() -> int:
                   "w", encoding="utf-8") as fh:
             fh.write("# engineering standards fixture\n")
         os.makedirs(os.path.join(plugin_root, "references", "reviewer-lenses"), exist_ok=True)
-        for lens_name in ("plan", "style", "architecture", "performance", "tests"):
+        for lens_name in ("plan", "style", "architecture", "performance", "correctness", "tests"):
             with open(os.path.join(plugin_root, "references", "reviewer-lenses", lens_name + ".md"),
                       "w", encoding="utf-8") as fh:
                 fh.write("## LENS: %s\n" % lens_name)
@@ -3510,8 +3583,29 @@ def selftest() -> int:
         rva_text = read_text(rva_path) if rc == 0 else ""
         check("--review-base fills SIGNALS mechanically",
               rc == 0 and "FAILURE-SIGNALS: none" in parsed_field(rva_text, "SIGNALS") and "@@FILL" not in parsed_field(rva_text, "SIGNALS"), out)
+        rc, rvc_path, out = run_with(dossier2_path, "RVc.md", ["reviewer", "--host", "claude", "--set", "LENS=correctness"])
+        rvc_text = read_text(rvc_path) if rc == 0 else ""
+        copy = parsed_field(rvc_text, "DOSSIER").strip()
+        check("the correctness lens gets the dossier without its build log, as a path, and asks for DIFF and CONTEXT_MAP",
+              rc == 0 and copy.endswith(".review-copy.md") and "## Build log" not in read_text(copy)
+              and "## Problem" in read_text(copy) and "@@FILL" in parsed_field(rvc_text, "DIFF")
+              and "@@FILL" in parsed_field(rvc_text, "CONTEXT_MAP"), out)
+        rc, rvc_path, out = run_with(dossier2_path, "RVc2.md", ["reviewer", "--host", "claude", "--set", "LENS=correctness",
+                                                                "--review-base", "HEAD"])
+        rvc_text = read_text(rvc_path) if rc == 0 else ""
+        check("the diff opens with an index of the files it holds",
+              rc == 0 and read_text(parsed_field(rvc_text, "DIFF").strip()).startswith("# Change HEAD..HEAD: 0 files"), out)
+        check("--review-base writes the diff file and the context map",
+              rc == 0 and os.path.isfile(parsed_field(rvc_text, "DIFF").strip())
+              and "# Context map" in read_text(parsed_field(rvc_text, "CONTEXT_MAP").strip()), out)
+        rc, rvs_path, out = run_with(dossier2_path, "RVs2.md", ["reviewer", "--host", "claude", "--set", "LENS=style",
+                                                                "--review-base", "HEAD"])
+        rvs_text = read_text(rvs_path) if rc == 0 else ""
+        check("a blind lens gets the same context map and the dossier copy, and never a DIFF",
+              rc == 0 and parsed_field(rvs_text, "CONTEXT_MAP") == parsed_field(rvc_text, "CONTEXT_MAP")
+              and parsed_field(rvs_text, "DOSSIER").strip().endswith(".review-copy.md") and "DIFF" not in rvs_text, out)
         rc, _p, out = run_with(dossier2_path, "RVx.md", ["reviewer", "--host", "claude", "--set", "LENS=flaky"])
-        check("an unknown lens is refused", rc == 1 and "LENS=plan|style|architecture|performance|tests" in out, out)
+        check("an unknown lens is refused", rc == 1 and "LENS=plan|style|architecture|performance|correctness|tests" in out, out)
         rc, r2_path, out = run_with(dossier2_path, "RVr2.md", ["reviewer", "--host", "claude", "--set", "LENS=architecture",
                                                                "--set", "ROUND=2", "--set", "PRIOR_CRS=CR-1: split the cache",
                                                                "--review-base", "HEAD"])

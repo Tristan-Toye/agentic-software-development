@@ -1,6 +1,6 @@
 export const meta = {
   name: 'phase7-review',
-  description: 'One /work-on Phase 7 review round: the code lenses (style, architecture, performance, and tests when due) run concurrently through the reviewer agent and return their change requests in a compact structured form, with each full document kept in a file.',
+  description: 'One /work-on Phase 7 review round: the code lenses (style, architecture, performance, correctness, and tests when due) run concurrently through the reviewer agent and return their change requests in a compact structured form, with each full document kept in a file.',
   phases: [{ title: 'Review' }, { title: 'Keep' }],
 }
 
@@ -25,12 +25,12 @@ const AGENT_MODELS = {
 const modelFor = (agentType) => AGENT_MODELS[agentType] || { model: 'sonnet', effort: 'high' }
 
 // Claude Code only. The orchestrator composes and lints each reviewer payload as today and
-// calls this workflow once per round (round 1: three or four lenses; a check round: only the lenses
+// calls this workflow once per round (round 1: four or five lenses; a check round: only the lenses
 // with an open CR). It writes the CR ledger from the compact result; the full document is
 // read only when it composes the fix implementer's payload, which carries it byte for byte.
 //
 // args: [{ lens, label, payloadPath, payloadSha256, round, reportDir, agentType? }]
-//   lens        'style' | 'architecture' | 'performance' | 'tests'
+//   lens        'style' | 'architecture' | 'performance' | 'correctness' | 'tests'
 //   label       e.g. 'r1 style'
 //   payloadPath   the linted reviewer final, absolute, under <X>/.agent-staging/
 //   payloadSha256 its hash; the reviewer reads the file itself, so args stay small and the
@@ -48,7 +48,7 @@ const modelFor = (agentType) => AGENT_MODELS[agentType] || { model: 'sonnet', ef
 // A lens that died has reviewed nothing: verdict 'died', never 'PASS'. A lens that answered
 // PASS but lists SCOPE locations it did not reach is 'incomplete', never 'PASS'.
 
-const MAX_LENSES = 4
+const MAX_LENSES = 5
 
 // The fields each section of a change-request document must state: the same table as
 // scripts/check_crs.py (shared/test/workflows.test.ts keeps the two equal). A CR missing one
@@ -175,7 +175,7 @@ const bad = (why) => [{ label: 'phase7-review', lens: '', round: 0, verdict: 'di
 const wrapped = (a) => { const k = a && typeof a === 'object' && !Array.isArray(a) ? Object.keys(a) : []; return k.length === 1 && Array.isArray(a[k[0]]) ? k[0] : '' }
 const shapeMsg = (shape) => 'args must be a bare JSON array [' + shape + ', ...], not an object such as {' + (wrapped(args) || 'lenses') + ': [...]}'
 if (!Array.isArray(args) || args.length === 0) return bad(shapeMsg('{lens, label, payloadPath, payloadSha256, round, reportDir}') + ', and non-empty')
-if (args.length > MAX_LENSES) return bad('a review round has at most four lenses')
+if (args.length > MAX_LENSES) return bad('a review round has at most five lenses')
 for (const item of args) {
   if (item && item.prompt !== undefined) return bad('item ' + item.label + ' carries a pasted prompt: pass payloadPath and payloadSha256 instead, and never put a payload into args or a script')
   for (const key of ['lens', 'label', 'payloadPath', 'payloadSha256', 'reportDir']) {

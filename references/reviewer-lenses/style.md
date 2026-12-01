@@ -32,3 +32,5 @@ must be behaviour-preserving, and you must name the new method.
    the file's norm, the mixed altitude, the intermediate state a reader must
    hold. "Hard to read" with no observable is taste.
 3. The change, named — the new method name, the guard clause, the predicate.
+
+**Measured facts.** `CONTEXT_MAP`'s Facts lines tagged `style` list the changed functions that are long against their own file, deeply nested, wide or branchy, and the linter's style findings on the changed lines. Start there; a number is the observable reading cost only when you can say what the reader loses.

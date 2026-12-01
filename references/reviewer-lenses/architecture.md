@@ -62,3 +62,5 @@ sees instead.
 Material means a future change or a future test becomes measurably harder, a
 boundary is broken, knowledge is duplicated, or a trust boundary leaks. Taste
 and hypothetical futures are notes.
+
+**Measured facts.** `CONTEXT_MAP` gives the coupling delta and contract diff of this change (Review packet), the contract members that drifted from the dossier's contract, and the blocks this change added that already exist elsewhere (Facts, tagged `architecture`). A duplicate is a finding only with the future change that must now be made twice.
