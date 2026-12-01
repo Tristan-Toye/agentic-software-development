@@ -88,7 +88,12 @@ only the spawn message and the per-return checks. Its `args` name each linted
 final by `payloadPath` and `payloadSha256` — the agents read the files — so
 the launch stays small enough to approve. Never paste a payload into `args`,
 never write or copy a workflow script, and if a launch is refused or cannot be
-approved, stop and report it: never re-route the agents around it. Its args and results are in
+approved, stop and report it: never re-route the agents around it. A workflow
+spawn is the one place an agent opens its payload itself (`PAYLOAD_FILE:` plus
+`PAYLOAD_SHA256:`). `unit-test-author`'s read map admits `.agent-staging/`.
+Retyping a linted payload costs its whole length again as output and keeps it
+in your context for the rest of the phase; the recorded fan-outs retyped 1.77 M
+characters. Its args and results are in
 the phase files. When a correction or fix goes back to a single agent that is still
 resumable, send it with `SendMessage` to its agent ID instead of spawning anew
 (`phase-4.md`, "Under Claude Code, resume instead of re-spawn"), and write every

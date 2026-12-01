@@ -236,6 +236,8 @@ implementation paths, the dossier and the pipeline documents stay outside
 it, because the blindness is the permission map or the tool list, not an
 instruction not to look.
 
+One exception: a family the read map denies while the edit map admits it — `deploy/scripts/` is the recorded case — cannot be opened; stage the file's current content under `.agent-staging/` yourself and have the fresh instance rewrite the whole file with `Write`.
+
 Every payload field is still pasted, whatever the
 confined `Read` could reach: the paste is what the per-spawn classifier
 judges, and the only path a workflow spawn reads besides its test families

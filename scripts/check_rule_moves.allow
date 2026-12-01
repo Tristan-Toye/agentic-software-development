@@ -1,8 +1,4 @@
 # Text deliberately dropped or reworded; one substring per line.
-# opencode-only paragraph, left out of the Claude Code build (<!-- opencode-only -->)
-Old output fades on its own, under opencode
-When you need a masked result again, fetch only the part you need
-Claude Code has no hook that rewrites history
 # the invariants intro, reworded because the lists now sit at the top of each phase file
 The rule is here; the phase that names it carries the why
 A disagreement between this list and a phase is a defect in this list
@@ -81,3 +77,57 @@ Default on the **primary surface** (the surface with the most `PROMISE_CHECKLIST
 One `## Build log` line either way: mutants killed and survived, or skipped and the reason.
 # An equivalent mutant is recorded as a fixed MUTANT-EQUIVALENT line (reworded, not dropped)
 Record it in `## Build log` with the proof — the constraint or invariant that makes the two behaviours identical;
+
+# opencode removal: reworded for one host, substance kept
+`python3 ${PLUGIN_ROOT}/scripts/check_payload.py <file> --kind diagram-author --host <clau
+Parts of the Phase 4 fan-out read by section: the cases that apply only to some builds (a 
+`read` and `edit` deny every path outside the staging area and the test families; under Cl
+Then write each payload to a file under `.agent-staging/payloads/` in `X` — the bytes you 
+**Validate `TEST_PATHS` against the host's boundary before every `unit-test-author` spawn.
+It reads the frontmatter tool list first: under Claude Code a `--read-paths` entry outside
+Two failures this prevents, both silent: a path the read map admits but the edit map refus
+Unconditional means the re-spawn happens by the host's mechanic (below) — in place under o
+The recorded opencode hash re-spawn deleted both test files and paid two regenerations for
+`unit-test-author` × **one per contract surface** — the contract staged as files under `.a
+`STYLE_SAMPLE`, pasted, under Claude Code), the naming convention, the citation shape and 
+**Re-spawning `unit-test-author` onto a path it already wrote — the mechanic is the host's
+**Under Claude Code every re-spawn onto an existing path is read-then-edit** — corrective 
+Two limits on either host.
+Second, under opencode delete first only for a clean slate — the wholesale cases in the va
+Under Claude Code every payload field is still pasted, whatever the confined `Read` could 
+**Blindness is structural, and informational where a tool set cannot reach.** The unit aut
+Spawning under opencode (never under Claude Code):
+```bash python3 "${PLUGIN_ROOT}/scripts/prepare_wave.py" <manifest> --host <opencode|claud
+```bash python3 "${PLUGIN_ROOT}/scripts/compose_payloads.py" --kind <agent> \ --dossier <l
+An uncovered line means Phase 3's checklist should have caught it and did not: fix the che
+Under opencode it reads its own earlier output and edits in place — no delete, nothing pas
+Under Claude Code it reads its earlier output (its `Read` reaches the test families) and r
+| The test asserts something the contract does not promise | **the test** | Re-spawn the t
+Under opencode read it yourself — a `PASS` whose line is not `UNREACHED: none`, or a reply
+Re-spawn it with the CR folded into its payload, by the host's mechanic (Phase 4): under o
+Under Claude Code the fix round is mechanical, never composed by hand:
+Under Claude Code each spawn prompt is the payload itself, pasted (`compose_payloads.py --
+Under opencode it is the plugin's tool of that name; under Claude Code it is the plugin's 
+Under Claude Code the call records and does not cut — the host compacts on its own and no 
+So on both hosts write the summary as the hand-off to the rest of the run — the live dossi
+Under Claude Code the call also writes for you: pass `dossier` (the live dossier's path) a
+Under Claude Code a hook also tells you when the context nears compaction: finish the step
+On both hosts a guard also refuses a whole read of a dossier or of a file over 20 KB (neve
+| `unit-test-author` | the implementation, the dossier, every pipeline document, anything 
+Spawn the admitted payloads now; the rest follow as returns free slots (the workflow runs 
+
+# opencode removal: opencode-only
+Under opencode, spawn by the file, never by retyping it
+**Under opencode, spawn by the file, never by retyping it.** Every agent that can read its
+That is every opencode agent here:
+Under opencode this paragraph does not apply: spawn and verify as the phase files say.
+The next paragraph is the opencode form.
+Under opencode there is no workflow: spawn by the file and verify each return with `verify
+Exit 1 names the offending path and, under opencode, the families the map admits; fix the 
+"Under opencode, spawn by the file, never by retyping it".
+Under opencode there is no workflow: spawn the lenses in one message as written.
+Under opencode that is **one** implementer, its payload composed and linted as above.
+Under opencode, from the next request on, every earlier step of the run is out of your con
+Under opencode those fields do not exist: use `dossier_edit.py log` and `ask_owner.py note
+A tool result over opencode's `tool_output` limit arrives as a preview plus the path of th
+**Demotion is the script's**: a CR whose `missing` is non-empty is `demoted (<missing>)`, 
