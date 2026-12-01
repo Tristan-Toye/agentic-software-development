@@ -1,22 +1,11 @@
 ---
-name: work-on
 description: >-
   Build one ready dossier, contract-first: commit the contract, fan out blind
   concurrent agents (unit tests from the contract, integration tests from the
   dossier, implementers in their own worktrees), merge, run tests and
   arbitrate failures with the contract as referee, one concurrent review pass,
   then ADRs, the PR and worktree removal. Jira and Tempo logging throughout.
-mode: primary
-color: "#2563eb"
-permission:
-  "twipe-devkit_twipe_*time_session": allow
-  "twipe-devkit_twipe_query_atlassian": allow
-  # plugins/phase-checkpoint.ts: the phase-boundary context reset.
-  phase_checkpoint: allow
-  skill:
-    time-logging: allow
-claude:
-  argument-hint: "[dossier ID, e.g. W-014 — or empty to pick the next ready one]"
+argument-hint: [dossier ID, e.g. W-014 — or empty to pick the next ready one]
 ---
 
 # /work-on — contract first, blind and concurrent, then reviewed

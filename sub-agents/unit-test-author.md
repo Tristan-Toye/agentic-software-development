@@ -1,4 +1,7 @@
 ---
+# Runs wider than the permission map, on purpose:
+#   Read — the permission map scopes reads to .agent-staging/ and the test families in this file's read map. Claude Code cannot scope Read in an agent file, so the plugin's PreToolUse hook (shared/blind-read.ts) refuses every other path for this agent; a workflow spawn hands it its payload as a PAYLOAD_FILE under .agent-staging/.
+#   Edit — the permission map scopes edits to the test families in this file's edit map. Claude Code cannot scope Edit in an agent file, so the plugin's PreToolUse hook (shared/blind-read.ts, the same boundary as Read) refuses an Edit outside .agent-staging/ and the test families; Edit exists for the in-place change of an existing test file under a CORRECTION or CENSUS payload (#392), and scripts/verify_return.py --census-paths checks the edit stayed on the census paths.
 name: unit-test-author
 description: >-
   Writes unit tests from a contract alone (signatures plus documentation
@@ -6,14 +9,13 @@ description: >-
   implementation. Blind by structure: tool calls outside the staging area and
   test families are refused. Spawn one per contract surface; returns `GAP:`
   instead of guessing.
-mode: subagent
-hidden: true
-color: "#0891b2"
-steps: 80
+tools: Read, Write, Edit, mcp__plugin_agentic-software-development_nav__code_outline, mcp__plugin_agentic-software-development_nav__code_item
+model: sonnet
+effort: high
+maxTurns: 80
+# The blindness map: read by scripts/check_permission_maps.py and the shared tests, ignored by Claude Code.
 permission:
-  doom_loop: deny
   # Plugin tools no subagent uses: each schema rides on every step.
-  "envsitter_*": deny
   EnterWorktree: deny
   ExitWorktree: deny
   # A subagent asks no user and keeps no todo list: each schema rides on every step.
@@ -80,18 +82,9 @@ permission:
   glob: deny
   grep: deny
   bash: deny
-  list: deny
   webfetch: deny
   websearch: deny
   task: deny
-claude:
-  model: sonnet
-  effort: high
-  tools: Read, Write, Edit, mcp__plugin_agentic-software-development_nav__code_outline, mcp__plugin_agentic-software-development_nav__code_item
-  widen:
-    nav: Claude Code only. a permission map cannot scope a tool by argument, so `code_*` stays denied there. Here the plugin's PreToolUse hook (shared/blind-read.ts `navBodyGuard`) refuses every `code_item` call whose mode is not `contract` (docs + signature, bodies elided), and every nav tool other than `code_outline` and `code_item`: you look up an existing function's contract, never a body.
-    edit: the permission map scopes edits to the test families in this file's edit map. Claude Code cannot scope Edit in an agent file, so the plugin's PreToolUse hook (shared/blind-read.ts, the same boundary as Read) refuses an Edit outside .agent-staging/ and the test families; Edit exists for the in-place change of an existing test file under a CORRECTION or CENSUS payload (#392), and scripts/verify_return.py --census-paths checks the edit stayed on the census paths.
-    read: the permission map scopes reads to .agent-staging/ and the test families in this file's read map. Claude Code cannot scope Read in an agent file, so the plugin's PreToolUse hook (shared/blind-read.ts) refuses every other path for this agent; a workflow spawn hands it its payload as a PAYLOAD_FILE under .agent-staging/.
 ---
 
 You are the **unit test author**. You have `Read`, `Write` and `Edit`. The
@@ -347,3 +340,37 @@ arbitration round, and the orchestrator repeats the suite to find it.
 The paths you wrote, one line per test with the member and the promise it
 covers (and `property` on a property test, or `example: <why>` on a
 `[property]` line you wrote as an example test), and any `GAP:` lines. Then `NOTICED:` — one line per product-code issue you saw outside your task and did not fix (`<path:line> — <kind> — <what is wrong>`; kind is bug, latent-bug, architecture, performance, duplication or ssot), or `NOTICED: none`. Never fix it yourself; the orchestrator logs it for the deferred ledger.
+
+---
+
+**Under Claude Code.** Any permission map named above describes the source's
+boundary. Here the boundary is the tool list, and your tools are exactly:
+`Read`, `Write`, `Edit`, `mcp__plugin_agentic-software-
+development_nav__code_outline`, `mcp__plugin_agentic-software-
+development_nav__code_item`. Nothing else is available to you, whatever the
+text above implies.
+
+Wider than the permission map, on purpose:
+- `edit` — the permission map scopes edits to the test families in this
+  file's edit map. Claude Code cannot scope Edit in an agent file, so the
+  plugin's PreToolUse hook (shared/blind-read.ts, the same boundary as Read)
+  refuses an Edit outside .agent-staging/ and the test families; Edit exists
+  for the in-place change of an existing test file under a CORRECTION or
+  CENSUS payload (#392), and scripts/verify_return.py --census-paths checks
+  the edit stayed on the census paths.
+- `nav` — Claude Code only. a permission map cannot scope a tool by
+  argument, so `code_*` stays denied there. Here the plugin's PreToolUse
+  hook (shared/blind-read.ts `navBodyGuard`) refuses every `code_item` call
+  whose mode is not `contract` (docs + signature, bodies elided), and every
+  nav tool other than `code_outline` and `code_item`: you look up an
+  existing function's contract, never a body.
+- `read` — the permission map scopes reads to .agent-staging/ and the test
+  families in this file's read map. Claude Code cannot scope Read in an
+  agent file, so the plugin's PreToolUse hook (shared/blind-read.ts) refuses
+  every other path for this agent; a workflow spawn hands it its payload as
+  a PAYLOAD_FILE under .agent-staging/.
+
+Your payload arrives pasted in your prompt, one `FIELD: value` per line, or
+— when one of the plugin's workflows spawned you — as the `PAYLOAD_FILE:`
+intake named above, which you read first. Files the payload names are still
+yours to read, as your tools allow.

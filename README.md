@@ -178,20 +178,22 @@ Both file kinds use **ASD-STE100** (Simplified Technical English) — one term p
 concept, active voice, simple tenses, 25-word sentences. Prose an agent reads one
 time and gets right.
 
-## Sources and the generated Claude surface
+## The Claude Code surface
 
-The pipeline runs under Claude Code. Claude Code reaches the source files
-through the path fields in `.claude-plugin/plugin.json`.
+The pipeline runs under Claude Code, the only host. Claude Code loads the agent
+and command files through the path fields in `.claude-plugin/plugin.json`. Those
+files are edited directly; no build step writes them.
 
 The manifest sets no `version`. Claude Code then takes the commit SHA as the
 plugin's version, so every merge into `production` is an update for
 `claude plugin update`, and no pull request edits a version line that the next
-one conflicts with. `build_claude_plugin.py --check` fails a manifest that sets one.
+one conflicts with. `check_docs.py` fails a manifest that sets one, that lists
+no card for a file in `sub-agents/`, or that lists a file that is gone.
 
 | Claude Code loads | From |
 |---|---|
-| commands | `commands/` and the generated `claude/commands/` |
-| agents | the generated `claude/agents/` |
+| commands | `commands/` and `primary-agents/` (`/plan`, `/stub`, `/work-on`) |
+| agents | `sub-agents/` (one file per agent, listed by file in the manifest) |
 | skills | `skills/` |
 | marketplace | `.claude-plugin/marketplace.json` — the repo hosts itself |
 
@@ -200,64 +202,52 @@ one conflicts with. `build_claude_plugin.py --check` fails a manifest that sets 
 /plugin install agentic-software-development@agentic-software-development
 ```
 
-The agent and command sources keep a `permission:` map in their front matter:
-the build reads it as the blindness guard, and `check_permission_maps.py`
-validates it. Claude Code ignores `permission:` and loads a whole-tool `tools:`
-list, so the sources add one `claude:` block that states what Claude Code
-needs. There is **one source and one derived artifact, never two maintained
-copies**:
+An agent card carries the front matter Claude Code reads (`name`,
+`description`, `tools`, `model`, `effort`, `maxTurns`) and one more key,
+`permission:`. Claude Code ignores `permission:`. It is the blindness data:
+`check_permission_maps.py` validates it against the `tools:` list, and the
+shared tests hold the plugin hooks' read boundary to it.
 
 ```yaml
-claude:
-  model: haiku
-  effort: low
-  tools: Write
+tools: Write
+model: haiku
+effort: low
+maxTurns: 40
+permission:
+  read:
+    "*": deny
+    "tests/*": allow
 ```
-
-`scripts/build_claude_plugin.py` writes `claude/agents/` and
-`claude/commands/` from those sources, copies each body byte-identical, and
-regenerates the manifest's `agents` list. **Never edit a file under `claude/`.**
-The next build overwrites it.
-
-```
-python3 scripts/build_claude_plugin.py            # write claude/
-python3 scripts/build_claude_plugin.py --check    # exit 1 when claude/ is stale
-python3 scripts/build_claude_plugin.py --selftest
-```
-
-**Drift is checked, not documented.** `--check` regenerates into memory and
-fails when a committed file does not match its source. Run it with the other
-validators before any plugin change lands, and after Phase 8b graduates a rule.
 
 ### What Claude Code cannot express
 
 Claude Code grants or withholds a whole tool. Agent front matter has no
-per-path and no per-command scope. The generator makes that gap loud instead of
-silent:
+per-path and no per-command scope. The cards make that gap loud instead of
+silent, and `check_permission_maps.py` holds them to it:
 
-- A permission entry that denies `*` is a blindness boundary. The generator
-  **refuses** to grant that tool. `unit-test-author` gets `tools: Write` and
-  nothing else — the same blindness, by a different mechanism.
-- An agent that still needs the tool records the widening under
-  `claude.widen.<key>`, with a reason. The generator copies the reason into the
-  generated file and into the agent's own prompt, so nothing runs wider than
-  its permission map without saying so.
+- A permission entry that denies `*` is a blindness boundary. The check
+  **refuses** a `tools:` list that grants that tool. `unit-test-author` has no
+  tool that reads outside its paths except the hook-confined `Read`.
+- An agent that still needs the tool records the widening in the card's header
+  comment (`#   Read — <reason>`, under "Runs wider than the permission map, on
+  purpose") and states it in its closing paragraph, so nothing runs wider than
+  its permission map without saying so. A widening with no reason is refused.
 - A narrowing inside an otherwise-allowed tool — `implementer` denying
-  `git push` — cannot survive. The generated file carries a comment that names
-  the loss. Put a `Bash(git push *)` deny rule in the project `settings.json`
-  when the repo needs that guarantee back.
+  `git push` — cannot survive. The card carries a comment that names the loss.
+  Put a `Bash(git push *)` deny rule in the project `settings.json` when the
+  repo needs that guarantee back.
 
-Every generated agent ends with a footer that names its real tool list, so body
-prose about permission maps cannot mislead the agent that reads it.
+Every agent ends with a paragraph that names its real tool list, so body prose
+about permission maps cannot mislead the agent that reads it.
+`check_permission_maps.py` fails when that paragraph and the `tools:` line
+disagree.
 
 ### Runaway guards under Claude Code
 
 A runaway agent stops two ways:
 
-- **A turn cap per agent.** The generator writes each agent's `steps`
-  as Claude Code `maxTurns`; `claude.maxTurns`
-  overrides it. At the cap Claude Code stops the subagent and marks its
-  output partial.
+- **A turn cap per agent.** Each agent card sets Claude Code `maxTurns`.
+  At the cap Claude Code stops the subagent and marks its output partial.
 - **A repeat guard.** `hooks/hooks.json` runs `scripts/hooks/repeat_guard.py`
   before every tool call: the 4th identical call in a row in one session is
   denied with a reason the model reads, and any different call resets the
@@ -310,11 +300,11 @@ Code runs (2026-10-05..10) about one such spawn in five was denied as
 `[Auto-Mode Bypass]` or `[Data Exfiltration]`, while the identical prompt
 passed on another try. So the payload is pasted:
 
-- **The rule.** The generator appends it to every command that spawns
-  (`claude/commands/work-on.md`, `plan.md`): a one-line task statement, then
+- **The rule.** It closes every command that spawns
+  (`primary-agents/plan.md`, `stub.md`): a one-line task statement, then
   the linted final's fields verbatim; files the payload names stay paths;
   staged files live under `<worktree>/.agent-staging/`, never a scratchpad;
-  no secret in a prompt. Each generated agent says its payload arrives
+  no secret in a prompt. Each agent says its payload arrives
   pasted. A spawn the classifier still denies goes to the user, never
   re-worded to get past it.
 - **The check.** `hooks/hooks.json` runs `scripts/hooks/spawn_guard.py`
@@ -465,7 +455,6 @@ are in `ledger/token-spend.md`.
 | `scripts/setup_claude_account.sh` | Adds a second Claude login in its own `CLAUDE_CONFIG_DIR` (settings, plugins and hooks shared by symlink) and registers it in `~/.agentic/accounts.json`, so the runner switches accounts when one hits its usage limit. |
 | `scripts/install_questions_agent.sh` | Installs or removes (`--uninstall`) the `dev.tristan.asd-questions` LaunchAgent that runs `shared/questions/server.ts`; needs `--slack-user U…`, `--dry-run` prints the plist. |
 | `scripts/trust_report.py` | How far a dossier PR can be trusted after it merged into a weekly stub: per stub and dossier, the fixes `/stub` attributed to it, the reverts (explicit, plus a labelled same-lines fix-up heuristic) and the bugs found after the merge, with a score, totals and a trend. Writes `~/.agentic/trust-report/<repo>.json`, which the dashboard shows as "Trust report: last run N days ago". Run it after each stub lands. `--selftest` checks the checker. |
-| `scripts/build_claude_plugin.py` | The Claude Code surface, derived from the agent and command sources. `--check` fails on drift; `--selftest` checks the checker. |
 
 ## Why the validator matters more than it looks
 

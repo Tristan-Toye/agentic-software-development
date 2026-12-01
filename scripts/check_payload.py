@@ -61,7 +61,7 @@ Nineteen failure modes this catches, each of which cost a real build:
 
 9. **A path handed to an agent that cannot read — in a field or in prose.**
    `--host claude` reads the target agent's frontmatter tool list from
-   `claude/agents/<kind>.md`. When it grants no `Read`, every absolute path
+   `sub-agents/<kind>.md`. When it grants no `Read`, every absolute path
    in the payload other than `TEST_PATHS` is a dead letter, wherever it sits:
    a `CONTRACT:` staged path, a `STYLE_PATHS:` sample, a `SUPPORT_PATHS:`
    surface, or a sentence in `FIXTURES` saying "read the sibling test file
@@ -219,7 +219,7 @@ the VM or container, not here, and is not checked for existence.
 `--kind` is one of the agent kinds in FIELDS. Omit it and the field checks are
 skipped; the path, variable and credential checks still run. `--host` names
 the harness the spawn runs under: `claude` reads the agent's tool list from
-`claude/agents/<kind>.md` and refuses every path a Read-less agent is handed;
+`sub-agents/<kind>.md` and refuses every path a Read-less agent is handed;
 A test-author payload linted with no `--host` warns.
 
 Exit codes: 0 clean; 1 at least one defect; 2 the inputs could not be read.
@@ -1184,11 +1184,11 @@ def field_line_numbers(lines: list[str], name: str) -> set[int]:
 
 def agent_tools(kind: str, host: str) -> list[str] | None:
     """The target agent's tool list under a host, read from the file that
-    loads there: `claude/agents/<kind>.md`'s top-level `tools:`."""
+    loads there: `sub-agents/<kind>.md`'s top-level `tools:`."""
     if host != "claude":
         return None
     repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    path = os.path.join(repo, "claude", "agents", kind + ".md")
+    path = os.path.join(repo, "sub-agents", kind + ".md")
     try:
         with open(path, encoding="utf-8") as handle:
             text = handle.read()
@@ -3066,7 +3066,7 @@ def main() -> int:
     parser.add_argument(
         "--host", choices=("claude",), default=None,
         help="the harness the spawn runs under. claude reads the agent's tool list "
-        "from claude/agents/<kind>.md and refuses every path handed to an agent "
+        "from sub-agents/<kind>.md and refuses every path handed to an agent "
         "with no Read.",
     )
     parser.add_argument(

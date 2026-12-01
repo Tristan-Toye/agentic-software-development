@@ -51,11 +51,11 @@ function run(args: string[], cwd: string): string {
 const abs = (path: string, ctx: ToolContext) => (isAbsolute(path) ? path : resolve(ctx.directory, path))
 
 // The plugin's own documents, found by short name, so an agent never guesses a path into the plugin cache or reads
-// a 40 KB phase file whole for one rule: references/**, commands/*, claude/commands/*, skills/**/SKILL.md.
+// a 40 KB phase file whole for one rule: references/**, commands/*, primary-agents/*, skills/**/SKILL.md.
 const PLUGIN_ROOT = join(dirname(realpathSync(import.meta.path)), "..")
 export function pluginDocs(): string[] {
   const out: string[] = []
-  for (const pat of ["references/**/*.md", "commands/*.md", "claude/commands/*.md"]) for (const f of new Bun.Glob(pat).scanSync({ cwd: PLUGIN_ROOT })) out.push(f)
+  for (const pat of ["references/**/*.md", "commands/*.md", "primary-agents/*.md"]) for (const f of new Bun.Glob(pat).scanSync({ cwd: PLUGIN_ROOT })) out.push(f)
   return out.sort()
 }
 /** The plugin document a short name means: `phase-4` → references/work-on/phase-4.md, `formats/dossier`, `runner`, `payloads/implementer`, `fix-deferred` (a command). */

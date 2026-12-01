@@ -359,7 +359,7 @@ The workflow never touches the contract, the tree, `X`'s branch or a ruling.
 --agent <the agent file the host loads> --host claude --root <X>
 --test-paths <comma-separated> [--read-paths <STYLE_PATHS>]` — the plugin
 checkout supplies the script and the agent file
-(`claude/agents/unit-test-author.md`); `X` supplies the
+(`sub-agents/unit-test-author.md`); `X` supplies the
 paths. It reads the frontmatter tool list first: a
 `--read-paths` entry outside the hook's read scope (`.agent-staging/` and the
 test families) is refused. Exit 1 names the offending

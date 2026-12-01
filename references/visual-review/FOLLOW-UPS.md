@@ -37,7 +37,7 @@ Work decided but not done yet. Each item says what to do, when, and how to know 
 - **What:** the agent has one wording rule (product words for node labels). Visual-Explainer adds three that a reader notices:
   every edge label is a verb phrase, the graph title states the takeaway rather than the topic, one term per concept.
 - **When:** the next time `sub-agents/diagram-author.md` is edited, or when the first demo shows vague edge or title text.
-- **How:** add the three rules to the Rules list in both agent copies (`sub-agents/` and `claude/agents/`); keep "names and groups,
+- **How:** add the three rules to the Rules list in both agent copies (`sub-agents/` and `sub-agents/`); keep "names and groups,
   nothing else" (a label is not a new edge). Compare titles and edge labels on the W-145 fixtures before and after.
 - **Done when:** both copies carry the rules and the W-145 fixture edges and titles follow them.
 

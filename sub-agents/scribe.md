@@ -1,4 +1,7 @@
 ---
+# Runs wider than the permission map, on purpose:
+#   Edit — this file's permission map allows edits only under .discovery/, docs/ and .agent-staging/. Claude Code cannot scope Edit, so the instruction's TARGETS stay the only boundary.
+#   Write — this file's permission map allows writes only under .discovery/, docs/ and .agent-staging/. Claude Code cannot scope Write, so the instruction's TARGETS stay the only boundary.
 name: scribe
 description: >-
   Applies prose edits to a dossier or repository document from an exact
@@ -6,14 +9,13 @@ description: >-
   or CHECKLIST line, an assembled PR description). Edits only .discovery/,
   docs/ and .agent-staging/; never writes tests, docstrings, contracts or
   code; decides nothing.
-mode: subagent
-hidden: true
-color: "#0d9488"
-steps: 40
+tools: Read, Edit, Write
+model: haiku
+effort: low
+maxTurns: 40
+# The blindness map: read by scripts/check_permission_maps.py and the shared tests, ignored by Claude Code.
 permission:
-  doom_loop: deny
   # Plugin tools no subagent uses: each schema rides on every step.
-  "envsitter_*": deny
   EnterWorktree: deny
   ExitWorktree: deny
   # A subagent asks no user and keeps no todo list: each schema rides on every step.
@@ -44,13 +46,6 @@ permission:
   task: deny
   webfetch: deny
   websearch: deny
-claude:
-  model: haiku
-  effort: low
-  tools: Read, Edit, Write
-  widen:
-    edit: this file's permission map allows edits only under .discovery/, docs/ and .agent-staging/. Claude Code cannot scope Edit, so the instruction's TARGETS stay the only boundary.
-    write: this file's permission map allows writes only under .discovery/, docs/ and .agent-staging/. Claude Code cannot scope Write, so the instruction's TARGETS stay the only boundary.
 ---
 
 You are the **scribe**. The orchestrator has decided something and needs it
@@ -98,3 +93,23 @@ At most 10 lines:
 - One line per edit: `<n> <path> § <section>: done | refused — <reason>`.
 - `NOTICED:` — anything in the targets that contradicts `FACTS` (explicit
   `none` allowed). This line is always last.
+
+---
+
+**Under Claude Code.** Any permission map named above describes the source's
+boundary. Here the boundary is the tool list, and your tools are exactly:
+`Read`, `Edit`, `Write`. Nothing else is available to you, whatever the text
+above implies.
+
+Wider than the permission map, on purpose:
+- `edit` — this file's permission map allows edits only under .discovery/,
+  docs/ and .agent-staging/. Claude Code cannot scope Edit, so the
+  instruction's TARGETS stay the only boundary.
+- `write` — this file's permission map allows writes only under .discovery/,
+  docs/ and .agent-staging/. Claude Code cannot scope Write, so the
+  instruction's TARGETS stay the only boundary.
+
+Your payload arrives pasted in your prompt, one `FIELD: value` per line, or
+— when one of the plugin's workflows spawned you — as the `PAYLOAD_FILE:`
+intake named above, which you read first. Files the payload names are still
+yours to read, as your tools allow.

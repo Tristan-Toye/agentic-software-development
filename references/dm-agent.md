@@ -23,7 +23,7 @@ whole file:
 - `references/owner-questions.md`: the question store, the dashboard (Merge, Integrate, the merge queue), Slack, and
   the runs MCP server's contract.
 - `references/runner.md`: how a run's stages, waits, queueing (`ASD_RUNNER_MAX_LIVE`), accounts and limits work.
-- `claude/commands/stub.md`: the steps of a stub integration; `claude/commands/work-on.md` and
+- `primary-agents/stub.md`: the steps of a stub integration; `primary-agents/work-on.md` and
   `references/work-on/phase-<n>.md`: the phases of a build.
 - `README.md`: the overall pipeline.
 

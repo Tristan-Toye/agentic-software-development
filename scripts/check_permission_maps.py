@@ -20,11 +20,11 @@ Three questions this script answers mechanically:
      internal/, cmd/, and the deploy/scripts bootstrap that a broad `*/scripts/*`
      read pattern used to admit) must stay denied. A widening pattern fails
      the plugin's own checks before it ships.
-  5. The host — an agent file states two tool policies: the source's
-     `permission:` maps (the build's blindness guard), and the Claude Code tool list (`claude.tools` in a
-     source under sub-agents/, a top-level `tools:` in a generated file under
-     claude/agents/). The frontmatter tool list is what loads under Claude
-     Code, and it is read FIRST: a read path validated against a body map
+  5. The host — an agent card states two tool policies: its `permission:`
+     maps (the blindness data: Claude Code ignores the key, the plugin's hooks
+     and these checks read it), and the Claude Code tool list (the top-level
+     `tools:` of the card under sub-agents/; there is no generated copy).
+     The frontmatter tool list is what loads under Claude Code, and it is read FIRST: a read path validated against a body map
      that the tool list contradicts passes the map check and is still a dead
      letter at run time — worse than no check, because it reads as evidence.
      The recorded spawn printed `OK 2 read path(s) admitted` for an agent
@@ -39,8 +39,7 @@ Three questions this script answers mechanically:
      by the scan. `--host claude` (the default) validates the tool list.
   6. Capability — the tool a payload field depends on (a drafter's `Write` for
      `TARGET_PATHS`, a scout's `Bash`; REQUIRED_TOOLS in check_payload.py) must
-     be in the Claude tool list of both `claude/agents/<kind>.md` and the
-     source's `claude.tools`, and not scalar-denied or deny-only in the
+     be in the Claude tool list of `sub-agents/<kind>.md`, and not scalar-denied or deny-only in the
      permission map. An agent spawned without it returns its deliverable
      verbatim and the orchestrator lands bytes nobody self-checked.
 
@@ -53,7 +52,7 @@ Usage:
         --test-paths tests/unit/test_flush.py,tests/util/helpers.py \\
         --read-paths tests/unit/test_retry.py --expected-lines 620
         validate a spawn before it happens, against the agent's tool list
-    check_permission_maps.py --agent claude/agents/unit-test-author.md \\
+    check_permission_maps.py --agent sub-agents/unit-test-author.md \\
         --host claude --root /abs/path/target-worktree \\
         --test-paths tests/unit/test_flush.py
         the same spawn under Claude Code: the tool list is `Write`, so any
@@ -234,7 +233,7 @@ def negative_control_findings(agent: str, maps: Mapping[str, object]) -> list[st
 
 
 # permission key -> the Claude Code tool it governs. Mirrors the
-# table in build_claude_plugin.py; `list` has no Claude counterpart.
+# table of the cards' blindness guard.
 CLAUDE_TOOL_OF: dict[str, str] = {
     "read": "Read",
     "edit": "Edit",
@@ -245,6 +244,7 @@ CLAUDE_TOOL_OF: dict[str, str] = {
     "webfetch": "WebFetch",
     "websearch": "WebSearch",
     "task": "Agent",
+    "todowrite": "TodoWrite",
 }
 
 
@@ -260,42 +260,74 @@ def front_matter_lines(text: str) -> list[tuple[int, str]]:
     return out
 
 
+WIDEN_HEADER = "# Runs wider than the permission map, on purpose:"
+WIDEN_LINE = re.compile(r"^#\s{3}(\w+) — (\S.*)$")
+
+
 def parse_tools(text: str) -> tuple[list[str] | None, int, set[str]]:
     """The Claude Code tool list, the front matter line it sits on, and the
-    permission keys widened on purpose under `claude.widen`.
+    permission keys widened on purpose.
 
-    A generated file (claude/agents/*.md) carries a top-level `tools:` line;
-    a source (sub-agents/*.md) carries it inside its `claude:` block. The
-    tool list is what loads under Claude Code, whatever the body prose says.
-    (None, 0, set()) when the file declares neither.
+    The card's top-level `tools:` line is what loads under Claude Code,
+    whatever the body prose says. A tool the permission map withholds but the
+    list grants is recorded in the card's header comment, one line per tool
+    with its reason, under `# Runs wider than the permission map, on purpose:`
+    (`#   Read — <reason>`); a record without a reason does not count.
+    (None, 0, set()) when the card declares no tool list.
     """
     tools: list[str] | None = None
     line_no = 0
     widened: set[str] = set()
-    in_claude = in_widen = False
+    key_of = {tool: key for key, tool in CLAUDE_TOOL_OF.items()}
+    in_widen = False
     for number, line in front_matter_lines(text):
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
+        if line == WIDEN_HEADER:
+            in_widen = True
             continue
-        indent = len(line) - len(line.lstrip())
-        if indent == 0:
-            in_claude, in_widen = stripped == "claude:", False
-            top = re.match(r"^tools:\s*(.+)$", stripped)
-            if top:
-                tools = [t.strip() for t in top.group(1).split(",") if t.strip()]
-                line_no = number
-            continue
-        if not in_claude:
-            continue
-        if indent == 2:
-            in_widen = stripped == "widen:"
-            nested = re.match(r"^tools:\s*(.+)$", stripped)
-            if nested:
-                tools = [t.strip() for t in nested.group(1).split(",") if t.strip()]
-                line_no = number
-        elif in_widen and indent > 2:
-            widened.add(stripped.split(":", 1)[0].strip().strip("\"'"))
+        if in_widen:
+            record = WIDEN_LINE.match(line)
+            if record:
+                widened.add(key_of.get(record.group(1), record.group(1).lower()))
+                continue
+            in_widen = False
+        top = re.match(r"^tools:\s*(.+)$", line)
+        if top:
+            tools = [t.strip() for t in top.group(1).split(",") if t.strip()]
+            line_no = number
     return tools, line_no, widened
+
+
+def footer_findings(agent: str, text: str, tools: list[str] | None, widened: set[str]) -> list[str]:
+    """The card's closing "Under Claude Code" paragraph names the real tool list.
+
+    It used to be generated from `tools:`; it is hand-edited text now, so this
+    check holds it to the list: the tools it names equal the `tools:` line, and
+    the "Wider than the permission map" bullets state every widened key (a bullet
+    may also explain a grant that has no permission key, such as the nav tools).
+    """
+    if tools is None:
+        return []
+    body = text.split("\n---\n", 1)[1] if "\n---\n" in text else ""
+    flat = " ".join(body.split())
+    named = re.search(r"your tools are exactly: (.+?)\. Nothing else is available", flat)
+    if not named:
+        return [f"{agent}: the body has no 'your tools are exactly: ...' footer"]
+    out: list[str] = []
+    # the footer is wrapped at 76 columns, and a wrap may fall after a hyphen inside a tool name
+    listed = [name.replace(" ", "") for name in re.findall(r"`([^`]+)`", named.group(1))]
+    if listed != tools:
+        out.append(
+            f"{agent}: the footer names tools {', '.join(listed)}, but frontmatter tools "
+            f"grants {', '.join(tools)} — the prose must state the real boundary"
+        )
+    tail = flat.split("Wider than the permission map, on purpose:", 1)
+    bullets = set(re.findall(r"- `(\w+)` —", tail[1])) if len(tail) == 2 else set()
+    if not widened <= bullets:
+        out.append(
+            f"{agent}: the header comment widens {sorted(widened - bullets)} with a reason, "
+            "but the footer does not state it"
+        )
+    return out
 
 
 def hosts_declared(maps: Mapping[str, object], tools: list[str] | None) -> list[str]:
@@ -316,8 +348,9 @@ def disagreement_findings(
     `"*": deny` — that the tool list grants anyway is a boundary that holds
     in the map only. A flat grant — scalar allow, or a map whose
     default is allow — that the tool list withholds is a capability lost
-    silently under Claude Code. `claude.widen.<key>` exempts a key on
-    purpose, with its reason, exactly as build_claude_plugin.py reads it.
+    silently under Claude Code. A `#   <Tool> — <reason>` record under the
+    card's "Runs wider than the permission map" comment exempts a key on
+    purpose, with its reason.
     """
     if tools is None:
         return []
@@ -338,7 +371,7 @@ def disagreement_findings(
                 f"{agent}: frontmatter tools (line {tools_line}) grants {tool}, but "
                 f"the {key} policy is a blindness boundary ('*': deny) — the boundary "
                 f"holds on one host only; withhold {tool}, or record the widening "
-                f"under claude.widen.{key} with its reason"
+                f"in the card's 'Runs wider than the permission map' comment, with its reason"
             )
         elif flat_allow and not granted:
             out.append(
@@ -582,17 +615,9 @@ def scan(sub_agents: Path) -> int:
         findings += symmetry_findings(name, maps)
         findings += negative_control_findings(name, maps)
         findings += disagreement_findings(name, maps, tools, tools_line, widened)
+        findings += footer_findings(name, text, tools, widened)
         for note in dead_letter_notes(name, maps, tools, tools_line):
             print(f"NOTE      {note}")
-    for generated in sorted((sub_agents.parent / "claude" / "agents").glob("*.md")):
-        try:
-            tools, tools_line, _ = parse_tools(generated.read_text())
-        except OSError as exc:
-            print(f"UNUSABLE  cannot read {generated}: {exc}")
-            return 2
-        findings += capability_findings(
-            f"claude/agents/{generated.name}", generated.stem, {}, tools, tools_line
-        )
     for f in findings:
         print(f"REFUSED   {f}")
     verdict = "PASS" if not findings else "FAIL"
@@ -807,13 +832,10 @@ def selftest() -> int:
         (troot / "tests" / "unit" / "test_retry.py").write_text("def test_x(): pass\n")
         source = troot / "unit-source.md"
         source.write_text(
-            "---\nname: u\npermission:\n  read:\n    \"*\": deny\n"
+            "---\nname: u\ntools: Write\nmodel: haiku\npermission:\n  read:\n    \"*\": deny\n"
             "    \".agent-staging/*\": allow\n    \"tests/*\": allow\n"
-            "  edit:\n    \"*\": deny\n    \"tests/*\": allow\n"
-            "claude:\n  model: haiku\n  tools: Write\n---\nbody\n"
+            "  edit:\n    \"*\": deny\n    \"tests/*\": allow\n---\nbody\n"
         )
-        generated = troot / "unit-generated.md"
-        generated.write_text("---\nname: u\ntools: Write\nmodel: haiku\n---\nbody\n")
 
         def spawn(agent: Path, host: str | None, tests: list[str], reads: list[str]) -> tuple[int, str]:
             err, out = io.StringIO(), io.StringIO()
@@ -823,19 +845,20 @@ def selftest() -> int:
 
         new, style = ["tests/unit/test_flush.py"], ["tests/unit/test_retry.py"]
         tools, line, _ = parse_tools(source.read_text())
-        check("tools: source claude.tools parsed", True, tools == ["Write"] and line == 13)
-        tools, line, _ = parse_tools(generated.read_text())
-        check("tools: generated top-level tools parsed", True, tools == ["Write"] and line == 3)
+        check("tools: the card's top-level tools parsed", True, tools == ["Write"] and line == 3)
+        tools, line, widened = parse_tools(
+            "---\n# Runs wider than the permission map, on purpose:\n#   Read — staging only\n"
+            "# Narrowing lost — Claude Code cannot scope Bash: x\nname: w\ntools: Read\n---\n"
+        )
+        check("tools: a widening record is parsed with its tool key", True, widened == {"read"} and tools == ["Read"] and line == 6)
         rc, out = spawn(source, "claude", new, style)
         check(
             "host claude: a read path for a Read-less agent is refused, naming the line",
             True,
-            rc == 1 and "grants no Read" in out and "line 13" in out and "test_retry.py" in out,
+            rc == 1 and "grants no Read" in out and "line 3" in out and "test_retry.py" in out,
         )
         rc, out = spawn(source, None, new, style)
-        check("host inferred: a source with a tool list refuses on claude", True, rc == 1 and "host claude" in out)
-        rc, out = spawn(generated, None, new, style)
-        check("host inferred: a generated file validates as claude", True, rc == 1 and "line 3" in out)
+        check("host inferred: a card with a tool list refuses on claude", True, rc == 1 and "host claude" in out)
         rc, out = spawn(source, "claude", new, [])
         check("host claude: no read paths, new test path — admitted", True, rc == 0)
         rc, out = spawn(source, "claude", style, [])
@@ -872,16 +895,16 @@ def selftest() -> int:
 
     boundary_granted = (
         "---\nname: c\npermission:\n  read:\n    \"*\": deny\n    \"tests/*\": allow\n"
-        "claude:\n  tools: Read, Write\n---\n"
+        "tools: Read, Write\n---\n"
     )
     found = disagreement(boundary_granted)
     check("disagreement: a blindness boundary the tool list grants is a defect", True, bool(found) and "boundary" in found[0])
-    flat_lost = "---\nname: c\npermission:\n  read: allow\nclaude:\n  tools: Write\n---\n"
+    flat_lost = "---\nname: c\npermission:\n  read: allow\ntools: Write\n---\n"
     found = disagreement(flat_lost)
     check("disagreement: a flat allow the tool list withholds is a defect", True, bool(found) and "lost silently" in found[0])
-    widened_ok = boundary_granted.replace("  tools: Read, Write\n", "  tools: Read, Write\n  widen:\n    read: reads its own targets\n")
-    check("disagreement: claude.widen exempts the key", False, bool(disagreement(widened_ok)))
-    consistent = "---\nname: c\npermission:\n  read:\n    \"*\": deny\n    \"tests/*\": allow\n  bash: deny\nclaude:\n  tools: Write\n---\n"
+    widened_ok = boundary_granted.replace("---\nname: c\n", "---\n# Runs wider than the permission map, on purpose:\n#   Read — reads its own targets\nname: c\n")
+    check("disagreement: a widening record exempts the key", False, bool(disagreement(widened_ok)))
+    consistent = "---\nname: c\npermission:\n  read:\n    \"*\": deny\n    \"tests/*\": allow\n  bash: deny\ntools: Write\n---\n"
     check("disagreement: an allow-list withheld on claude is consistent", False, bool(disagreement(consistent)))
     check(
         "disagreement: an allow-list withheld on claude is a dead-letter note",
@@ -891,6 +914,16 @@ def selftest() -> int:
     for name in ("unit-test-author.md", "integration-test-author.md", "document-drafter.md", "implementer.md", "reviewer.md"):
         text = (repo / "sub-agents" / name).read_text()
         check(f"disagreement: real {name} is consistent", False, bool(disagreement(text)))
+        tools, _line, widened = parse_tools(text)
+        check(f"footer: real {name} names its real tool list", False, bool(footer_findings(name, text, tools, widened)))
+    card = (
+        "---\nname: c\ntools: Write, Edit\n---\nBody.\n\n---\n\n**Under Claude Code.** x. Here the "
+        "boundary is the tool list, and your tools are exactly: `Write`, `Edit`. Nothing else is\navailable to you.\n"
+    )
+    check("footer: a footer matching the tool list is clean", False, bool(footer_findings("c", card, ["Write", "Edit"], set())))
+    check("footer: a footer naming a tool the list lacks is refused", True, bool(footer_findings("c", card, ["Write"], set())))
+    check("footer: a card with no footer is refused", True, bool(footer_findings("c", "---\nname: c\n---\nBody\n", ["Write"], set())))
+    check("footer: a widening record the footer does not state is refused", True, bool(footer_findings("c", card, ["Write", "Edit"], {"edit"})))
 
     # Capability: the tool a payload field depends on
     drafter_maps = {"write": {"docs/adr/*": "allow", "*": "deny"}, "bash": "deny"}

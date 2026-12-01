@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """No-lost-rule check for text moved between the /work-on documents.
 
-Splits the /work-on prompt (the generated claude/commands/work-on.md) and
+Splits the /work-on prompt (primary-agents/work-on.md) and
 every references/work-on/*.md file into sentences, once at a base git ref and
 once in the working tree, and compares the two multisets:
 
@@ -28,7 +28,9 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 MIN_LEN = 25  # shorter fragments (headings, pointers) carry no rule
 FILES_GLOB = "references/work-on/*.md"
-COMMAND = "claude/commands/work-on.md"
+COMMAND = "primary-agents/work-on.md"
+# Before the claude/ build step was collapsed, the prompt Claude Code loaded was the generated copy.
+LEGACY_COMMAND = "claude/commands/work-on.md"
 UNIT_START = re.compile(r"^(\s*[-*] |\s*\d+\. |\s*\||#)")
 SENT_SPLIT = re.compile(r"(?<=[.!?:;])\s+(?=[A-Z`*(\[\"“])")
 
@@ -70,7 +72,7 @@ def base_files(ref: str) -> dict[str, str]:
         cwd=REPO, capture_output=True, text=True, check=True,
     ).stdout.split()
     files = {n: git_show(ref, n) for n in names if n.endswith(".md")}
-    files[COMMAND] = git_show(ref, COMMAND)
+    files[COMMAND] = git_show(ref, LEGACY_COMMAND) or git_show(ref, COMMAND)
     return files
 
 
