@@ -273,11 +273,12 @@ stale, a name one dossier dropped that another dossier's test still spells.
 A full run finds each in about an hour, one per run. One script finds them
 in seconds to minutes, on the merged head, before anything expensive starts:
 
-`python3 ${PLUGIN_ROOT}/scripts/stub_preflight.py --root <checkout> --base origin/development`
+`python3 ${PLUGIN_ROOT}/scripts/stub_preflight.py --root <checkout> --base origin/development --record <the record file>`
 
 It prints one `PREFLIGHT: <step> <state> — <detail>` line per step
-(`migrations`, `derived`, `consumers`, `build`) and a last line. Copy every
-`PREFLIGHT:` line to the record.
+(`migrations`, `derived`, `consumers`, `build`) and a last line, and
+`--record` appends each of them to the record with the head it ran on. Pass
+`--record` on every call, the `--repair` one included.
 
 1. **`PREFLIGHT: clean`**: go on to Step 4.
 2. **`migrations` or `derived` has findings**: these are mechanical. On a

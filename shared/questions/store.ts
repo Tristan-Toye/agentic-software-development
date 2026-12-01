@@ -14,6 +14,7 @@ export type Line = {
   [k: string]: unknown
 }
 export type Option = { key: string; label: string; consequence?: string }
+export type Context = { term: string; text: string }
 export type Question = {
   id: string
   state: "open" | "answered"
@@ -24,6 +25,9 @@ export type Question = {
   options: Option[]
   recommendation: string
   blocks: string
+  // The product things the question names, each explained in a line or two (`ask_owner.py ask --context`). The card shows
+  // them in a pop-up the owner opens, so the question text stays the decision; [] when none was given.
+  context: Context[]
   // What the owner is asked to decide, from `ask_owner.py ask --kind`: design, product or uncertainty; "" when not given.
   qkind: string
   // Set by `ask_owner.py ask --topic visual-review`: the one question the dashboard review canvas answers; "" otherwise.
@@ -74,6 +78,9 @@ export function parseQuestion(id: string, content: string): Question | null {
     // The latest reply that names a recommendation moves it (ask_owner.py reply --recommend).
     recommendation: str([...lines].reverse().find((l) => l.kind === "reply" && typeof (l as any).recommend === "string")?.["recommend" as keyof Line] ?? q.recommendation),
     blocks: str(q.blocks),
+    context: (Array.isArray((q as any).context) ? ((q as any).context as any[]) : [])
+      .filter((c) => c && typeof c.term === "string" && typeof c.text === "string" && c.term && c.text)
+      .map((c) => ({ term: String(c.term), text: String(c.text) })),
     qkind: str(q.qkind),
     topic: str(q.topic),
     ts: str(q.ts),

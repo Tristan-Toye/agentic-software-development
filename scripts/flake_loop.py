@@ -42,7 +42,7 @@ throttle is unavailable.
 Prints `<passed>/<total>  <test>` per test (failing ones first), then one line:
 
     FLAKE-LOOP: <t> tests x <n> repeats, <f> flaky (<names>)
-    FLAKE-LOOP: clean — <t> tests x <n> repeats
+    FLAKE-LOOP: clean — <t> tests x <n> repeats; throttle <mode>
     FLAKE-LOOP: skipped — no flake-risk marker
 
 `--log DOSSIER` appends that line to the dossier's `## Build log`.
@@ -267,7 +267,7 @@ def run(args) -> int:
     results = run_loop(units, repeats, make_runner(args, prefix), run_tests.outcomes, seeds, build)
     for n, (p, t) in sorted(results.items(), key=lambda kv: (kv[1][0] == kv[1][1], kv[0])):
         print(f"{p}/{t}  {n}")
-    line = summary_line(results, repeats)
+    line = summary_line(results, repeats) + f"; throttle {mode}"
     return finish(line, args, 1 if any(p < t for p, t in results.values()) else 0)
 
 
@@ -375,7 +375,7 @@ def selftest() -> int:
             rc = run(a)
         with open(dossier) as fh:
             logged = fh.read()
-        check("--log appends the line", rc == 0 and "FLAKE-LOOP: clean — 1 tests x 1 repeats" in logged)
+        check("--log appends the line", rc == 0 and "FLAKE-LOOP: clean — 1 tests x 1 repeats; throttle " in logged)
 
     if failures:
         print("flake_loop selftest FAILED: " + "; ".join(failures))

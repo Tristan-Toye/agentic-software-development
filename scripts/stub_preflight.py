@@ -233,6 +233,37 @@ def run(a) -> tuple[int, str]:
     return code, "\n".join(out)
 
 
+def evidence_lines(root: str, text: str, repair: bool) -> list[str]:
+    """The lines a later reader needs to judge this run: every `PREFLIGHT:` line, each with the
+    head it ran on and whether it ran with --repair (two runs on one head then differ)."""
+    try:
+        head = subprocess.run(["/usr/bin/git", "-C", root, "rev-parse", "--short", "HEAD"],
+                              capture_output=True, text=True).stdout.strip() or "?"
+    except OSError:
+        head = "?"
+    tag = " [head %s%s]" % (head, ", --repair" if repair else "")
+    return [ln + tag for ln in text.splitlines() if ln.startswith("PREFLIGHT:")]
+
+
+def keep_evidence(a, text: str) -> list[str]:
+    """Write the evidence lines where --log / --record ask; never raises (the verdict does not
+    depend on whether the line landed). Returns the status lines to print."""
+    lines = evidence_lines(a.root, text, a.repair)
+    said: list[str] = []
+    if getattr(a, "log", None):
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import dossier_edit
+        said.append(dossier_edit.log_or_say(a.log, lines))
+    if getattr(a, "record", None):
+        try:
+            with open(a.record, "a", encoding="utf-8") as fh:
+                fh.write("".join("- %s\n" % ln for ln in lines))
+            said.append("record: %d line(s) written" % len(lines))
+        except OSError as err:
+            said.append("record: not written — %s" % err)
+    return said
+
+
 def selftest() -> int:
     bad: list[str] = []
 
@@ -287,6 +318,13 @@ def selftest() -> int:
         check("build fails", code == 1 and "BUILD compile: exit 1" in text and "PREFLIGHT: consumers skipped" in text)
     with tempfile.TemporaryDirectory() as tmp:
         check("no config", load_config(tmp) == {})
+    with tempfile.TemporaryDirectory() as tmp2:
+        ev = evidence_lines(tmp2, "ROW x\nPREFLIGHT: migrations ok — 1\nPREFLIGHT: clean", True)
+        check("evidence keeps only PREFLIGHT lines, tagged",
+              len(ev) == 2 and all(e.startswith("PREFLIGHT:") and e.endswith(", --repair]") for e in ev))
+        rec = os.path.join(tmp2, "record.md")
+        said = keep_evidence(argparse.Namespace(root=tmp2, repair=False, log=None, record=rec), "PREFLIGHT: clean")
+        check("record written", said == ["record: 1 line(s) written"] and open(rec).read().startswith("- PREFLIGHT: clean [head "))
     for name in bad:
         print("selftest FAILED: %s" % name)
     print("selftest: %s" % ("FAILED" if bad else "ok"))
@@ -302,6 +340,8 @@ def main() -> int:
     ap.add_argument("--owned", action="append", default=[])
     ap.add_argument("--dossier")
     ap.add_argument("--timeout", type=float, default=1800)
+    ap.add_argument("--log", metavar="DOSSIER", help="append every PREFLIGHT: line to this dossier's Build log")
+    ap.add_argument("--record", metavar="FILE", help="append every PREFLIGHT: line to this plain file (the /stub record)")
     ap.add_argument("--selftest", action="store_true")
     a = ap.parse_args()
     if a.selftest:
@@ -310,6 +350,8 @@ def main() -> int:
         ap.error("--root and --base are required")
     code, text = run(a)
     print(text)
+    for line in keep_evidence(a, text):
+        print(line)
     return code
 
 

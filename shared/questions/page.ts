@@ -78,7 +78,22 @@ ol.tl>li.boundary{margin:20px 0 14px}ol.tl>li.boundary::before{display:none}
 .need{border:1px solid var(--bd);border-left:3px solid var(--warn);border-radius:12px;padding:14px 16px;margin:10px 0;background:var(--card);box-shadow:var(--shadow);scroll-margin-top:70px}
 .need.thr{border-left-color:var(--acc)}.need.hit{outline:2px solid var(--acc)}
 .need .top{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:12px;color:var(--mut)}.grow{flex:1}
-.need .q{font-size:1.02rem;font-weight:600;margin:.4em 0 .2em;overflow-wrap:anywhere}.q.md{font-weight:400;font-size:.95rem;line-height:1.45}.q.md p{margin:.45em 0}.q.md>p:first-child{margin-top:0}.q.md strong{font-weight:600}.q.md ul,.q.md ol{margin:.3em 0 .45em;padding-left:1.3em}.q.md li{margin:.15em 0}.q.md h4{margin:.6em 0 .2em;font-size:.95rem}.q.md hr{border:0;border-top:1px solid var(--bd);margin:.7em 0}.q.md .qh{font-weight:600;font-size:1.02rem;margin-bottom:.35em}.q.md .qdet{margin:.4em 0}.q.md .qdet summary{cursor:pointer;color:var(--mut);font-size:13px}.q.md code{font:.88em ui-monospace,monospace;background:var(--chip);padding:0 .25em;border-radius:4px}.blocks{color:var(--mut);font-size:13px;margin-bottom:6px}
+.need .q{font-size:1.02rem;font-weight:600;margin:.4em 0 .2em;overflow-wrap:anywhere}.q.md{font-weight:400;font-size:.95rem;line-height:1.45}.q.md p{margin:.45em 0}.q.md>p:first-child{margin-top:0}.q.md strong{font-weight:600}.q.md ul,.q.md ol{margin:.3em 0 .45em;padding-left:1.3em}.q.md li{margin:.15em 0}.q.md h4{margin:.6em 0 .2em;font-size:.95rem}.q.md hr{border:0;border-top:1px solid var(--bd);margin:.7em 0}.q.md .qh{font-weight:600;font-size:1.02rem;margin-bottom:.35em}.q.md .qdet{margin:.4em 0}.q.md .qdet summary{cursor:pointer;color:var(--mut);font-size:13px}
+.qrec{margin:.5em 0;padding:.45em .7em;border-left:3px solid var(--acc);background:var(--accbg);border-radius:0 6px 6px 0}
+.qrec .qrl{display:block;font-size:11.5px;color:var(--acc);font-weight:600;margin-bottom:.1em}
+.qpart{margin:.55em 0;padding:.55em .7em;border:1px solid var(--bd);border-radius:8px;background:var(--raised)}
+.qpart .qpn{display:flex;gap:.5em;align-items:baseline;margin-bottom:.25em;font-size:12.5px;color:var(--mut)}
+.qpart .qn{font-weight:700;color:var(--fg);font-size:13px}
+.qpart .qpb>p:first-child{margin-top:0}.qpart .qpb>:last-child{margin-bottom:0}
+.qctx{position:relative;display:inline-block}
+.qctx>summary{list-style:none;cursor:pointer;font-size:12px;padding:1px 8px;border-radius:999px;border:1px solid var(--acc);color:var(--acc);background:var(--accbg);white-space:nowrap}
+.qctx>summary::-webkit-details-marker{display:none}
+.qctx>summary:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.qcx{position:absolute;right:0;top:calc(100% + 6px);z-index:30;width:min(440px,calc(100vw - 32px));max-height:min(60vh,520px);overflow:auto;padding:.7em .9em;background:var(--card);color:var(--fg);border:1px solid var(--bd2);border-radius:10px;box-shadow:var(--lift);text-align:left;font-weight:400}
+@media (max-width:640px){.need .top{position:relative}.qctx{position:static}.qcx{left:0;right:0;width:auto}}
+.qcxh{font-size:11.5px;color:var(--mut);font-weight:600;margin-bottom:.4em}
+.qcxi{padding:.4em 0;border-top:1px solid var(--bd)}.qcxi:first-of-type{border-top:0}
+.qcxt{font-weight:600;font-size:13.5px}.qcxi .md{font-size:13.5px;line-height:1.45}.qcxi .md p{margin:.2em 0}.q.md code{font:.88em ui-monospace,monospace;background:var(--chip);padding:0 .25em;border-radius:4px}.blocks{color:var(--mut);font-size:13px;margin-bottom:6px}
 .opts{display:grid;gap:6px;margin:8px 0}
 .opt{display:flex;gap:10px;align-items:flex-start;text-align:left;width:100%;font:inherit;padding:9px 12px;border:1px solid var(--bd);border-radius:10px;background:var(--card);color:var(--fg);cursor:pointer}
 .opt:hover:not(:disabled){border-color:var(--acc)}.opt:disabled{cursor:default}.opt.rec{border-color:var(--ok);background:var(--okbg)}
@@ -984,13 +999,38 @@ function qBody(text) {
   const di = rest.findIndex(l => /^\s*(\*\*Details\*\*:?|#{1,6}\s+Details|Details:)\s*$/i.test(l));
   const front = di < 0 ? rest : rest.slice(0, di), back = di < 0 ? [] : rest.slice(di + 1);
   const hs = optSplit(head);
-  return [h('div', { class: 'qh' }, mdInline(hs ? hs.pre : head))].concat(hs ? [optList(hs.items)] : [], mdLite(front.join('\n')),
+  return [h('div', { class: 'qh' }, mdInline(hs ? hs.pre : head))].concat(hs ? [optList(hs.items)] : [], qFront(front),
     back.some(l => l.trim()) ? [h('details', { class: 'qdet' }, [h('summary', {}, ['Details']), h('div', {}, mdLite(back.join('\n')))])] : []);
+}
+// The lines between the decision and Details. The recommendation is set apart, and each part of a batched card
+// (Q1 (DR-1): ..., with the lines under it) is a block of its own with its number and its register row.
+function qFront(front) {
+  const out = []; let buf = []; let part = null;
+  const flush = () => {
+    if (part) out.push(h('div', { class: 'qpart' }, [h('div', { class: 'qpn' }, [h('span', { class: 'qn' }, [part.n])].concat(part.row ? [h('span', { class: 'mono' }, [part.row])] : [])), h('div', { class: 'qpb' }, mdLite(buf.join('\n')))]));
+    else if (buf.some(l => l.trim())) mdLite(buf.join('\n')).forEach(k => out.push(k));
+    buf = []; part = null;
+  };
+  for (const l of front) {
+    const rec = /^\s*\*\*Recommendation:?\*\*:?\s*(.*)$/i.exec(l);
+    if (rec && !part) { flush(); out.push(h('div', { class: 'qrec' }, [h('span', { class: 'qrl' }, ['Recommendation'])].concat(mdInline(rec[1])))); continue; }
+    const pm = /^\s*(?:[-*]\s+)?\**(Q\d+)\**\s*(?:\(([^)]{1,40})\))?\**\s*[:.]\s*(.*)$/.exec(l);
+    if (pm) { flush(); part = { n: pm[1], row: pm[2] || '' }; buf = [pm[3]]; continue; }
+    buf.push(l);
+  }
+  flush();
+  return out;
+}
+// The product things a question names, in a box the owner opens from the card (ask_owner.py ask --context).
+function qContext(q) {
+  const cs = q.context || []; if (!cs.length) return null;
+  return h('details', { class: 'qctx', 'data-k': 'qx:' + q.id }, [h('summary', { title: 'What the product terms in this question mean' }, ['Context · ' + cs.length]),
+    h('div', { class: 'qcx' }, [h('div', { class: 'qcxh' }, ['Product context'])].concat(cs.map(c => h('div', { class: 'qcxi' }, [h('div', { class: 'qcxt' }, [c.term]), h('div', { class: 'md' }, mdLite(c.text))]))))]);
 }
 function qCard(q, opts) {
   const open = q.state === 'open'; const repo = qRepo(q);
   const kids = [
-    h('div', { class: 'top' }, [chip(rlabel(repo), 'neutral'), h('a', { class: 'chip', href: hrefItem(repo, q.dossier) }, [q.dossier]), h('span', { class: 'grow' }), q.qkind ? chip(q.qkind, 'neutral') : null, h('span', { class: 'mono' }, [q.id + ' · ']), opts.queue ? when(q.ts, 'waiting ') : when(q.ts)]),
+    h('div', { class: 'top' }, [chip(rlabel(repo), 'neutral'), h('a', { class: 'chip', href: hrefItem(repo, q.dossier) }, [q.dossier]), h('span', { class: 'grow' }), qContext(q), q.qkind ? chip(q.qkind, 'neutral') : null, h('span', { class: 'mono' }, [q.id + ' · ']), opts.queue ? when(q.ts, 'waiting ') : when(q.ts)]),
     /\n/.test(q.text || '') || optSplit(q.text || '') ? h('div', { class: 'q md' }, qBody(q.text)) : h('div', { class: 'q' }, [q.text]),
     // The diagrams live on the dossier page, not in the card: link them, whatever the question text says.
     q.topic === 'visual-review' && opts.strip ? h('div', { class: 'ctl' }, [h('button', { class: 'btn primary', type: 'button', 'data-act': 'pane-go', 'data-pane': 'diagram' }, ['Open the diagrams for ' + q.dossier])]) : q.topic === 'visual-review' ? h('div', { class: 'ctl' }, [h('a', { class: 'btn primary', href: hrefItem(repo, q.dossier), 'data-k': 'vrlink' }, ['Open the diagrams for ' + q.dossier])]) : null,
@@ -2182,6 +2222,9 @@ document.addEventListener('click', (e) => {
   const h2 = a.getAttribute('href');
   if (h2 && (h2 === '/' || h2.indexOf('/questions') === 0 || h2.indexOf('/chat') === 0 || h2.indexOf('/repo/') === 0)) { e.preventDefault(); navigate(h2); }
 });
+// An open context box closes on Escape and on a click outside it.
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') document.querySelectorAll('details.qctx[open]').forEach(d => { d.open = false; }); });
+document.addEventListener('click', (e) => { document.querySelectorAll('details.qctx[open]').forEach(d => { if (!d.contains(e.target)) d.open = false; }); });
 document.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && e.target.dataset && e.target.dataset.dm) { e.preventDefault(); sendDm(); return; } if ((e.key === ' ' || e.key === 'Enter') && e.target.classList && e.target.classList.contains('dfc') && e.target.dataset.act === 'dsel') { e.preventDefault(); e.target.click(); } });
 /* The viewed tick, the blocking tick and the comment of a feedback bar: kept in the local draft on change (not on every keystroke). */
 document.addEventListener('change', (e) => {

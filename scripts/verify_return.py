@@ -526,6 +526,21 @@ SWEEP_COUNTS = re.compile(r"(\d+)\s+sites?:\s*(\d+)\s+fixed,\s*(\d+)\s+not\s+app
 SWEEP_NONE = re.compile(r"^none\s*(?:—|--|-|:)\s*(\S.*)$", re.IGNORECASE)
 
 
+def sweep_summary(report: str) -> str:
+    """One piece for the RETURNED line of a valid fix return: what the sweep found, so the build log
+    alone shows whether fix rounds find other sites (`SWEEP: 2 pattern(s), 7 sites, 5 fixed` or
+    `SWEEP: none`)."""
+    patterns = sites = fixed = 0
+    for line in report.splitlines():
+        match = SWEEP_LINE.match(line)
+        counts = SWEEP_COUNTS.search(match.group(1)) if match else None
+        if counts:
+            patterns += 1
+            sites += int(counts.group(1))
+            fixed += int(counts.group(2))
+    return f"SWEEP: {patterns} pattern(s), {sites} sites, {fixed} fixed" if patterns else "SWEEP: none"
+
+
 def sweep_check(report: str) -> tuple[list[str], list[str]]:
     """(problems, SWEEP-OPEN lines) of a fix-mode implementer report. Each `SWEEP:` line must end in
     `<N> sites: <M> fixed, <K> not applicable` with M + K = N, or be `none — <reason>`; at least one is required."""
@@ -825,6 +840,8 @@ def verify(args: argparse.Namespace) -> tuple[list[str], list[str], list[str]]:
             flags.append("sweep")
         if opened:
             parts.append(f"SWEEP-OPEN: {len(opened)} site(s) outside this package")
+        if not problems:
+            parts.append(sweep_summary(report_text))
 
     if beyond:
         parts.append("TOUCHED_BEYOND: " + ", ".join(beyond[:3]) + (f" (+{len(beyond) - 3})" if len(beyond) > 3 else ""))
@@ -1278,6 +1295,9 @@ def selftest() -> int:
             rc, out = call(["--root", root, "--branch", "feat/empty", "--base", base,
                             "--report", os.path.join(tmp, "sw-open.md"), "--kind", "writer", "--mode", "fix"])
             check("--mode fix: SWEEP-OPEN lines are echoed", "SWEEP-OPEN: tests/a.py:9 — not this package's" in out)
+            check("sweep summary counts the sites", sweep_summary(
+                "SWEEP: a — grep a — 4 sites: 3 fixed, 1 not applicable\nSWEEP: b — grep b — 3 sites: 2 fixed, 1 not applicable\n")
+                == "SWEEP: 2 pattern(s), 7 sites, 5 fixed" and sweep_summary("SWEEP: none — one typo\n") == "SWEEP: none")
             rc, out = call(["--root", root, "--branch", "feat/empty", "--base", base,
                             "--report", os.path.join(tmp, "sw-missing.md"), "--kind", "writer"])
             check("build mode never asks for a SWEEP line", "SWEEP" not in out)
