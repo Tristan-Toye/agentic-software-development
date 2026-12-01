@@ -8,7 +8,7 @@ description: >-
   from a ready dossier, in its own isolated worktree. Never sees the tests,
   never changes a signature (returns `CONTRACT-CHANGE:` and stops); writes
   source bodies and commits, nothing else.
-tools: Read, Grep, Glob, Bash, Edit, Write, mcp__plugin_agentic-software-development_nav__code_outline, mcp__plugin_agentic-software-development_nav__code_item, mcp__plugin_agentic-software-development_nav__code_find, mcp__plugin_agentic-software-development_nav__doc_section
+tools: Read, Grep, Glob, Bash, Edit, Write, mcp__plugin_agentic-software-development_nav__code_outline, mcp__plugin_agentic-software-development_nav__code_item, mcp__plugin_agentic-software-development_nav__code_find, mcp__plugin_agentic-software-development_nav__code_callers, mcp__plugin_agentic-software-development_nav__doc_section
 model: sonnet
 effort: high
 maxTurns: 250
@@ -208,6 +208,15 @@ In `MODE: fix` the payload may carry `CR_EXCERPTS`: the lines now at each
 change request's `Location`, line-numbered. Start there; `CRS` is the
 authority, and the excerpt is only a place to begin.
 
+**In `MODE: fix`, sweep for the other sites of what you fixed.** A fix that
+changes one site of a pattern and leaves the rest costs a round per missed
+site. Before you report, search for every other site of the pattern: for a
+symbol (a function, helper or type) use `code_callers`
+(`python3 ${PLUGIN_ROOT}/scripts/code_nav.py callers <name> --root <X>`); for a
+text pattern (SQL in a string, a shell idiom, a literal) use grep over tests,
+scripts, fixtures and docs. Fix each site you own. A site outside
+`OWNED_PATHS` you may not edit: report it, never touch it.
+
 ## Report
 
 Keep it short and factual:
@@ -226,6 +235,14 @@ Keep it short and factual:
   touched nothing outside them. Required in both build and fix modes; a path
   outside `OWNED_PATHS` missing from this list is a report defect.
 - `NOTICED:` — one line per product-code issue you saw outside your task and did not fix (`<path:line> — <kind> — <what is wrong>`; kind is bug, latent-bug, architecture, performance, duplication or ssot), or `NOTICED: none`. Never fix it yourself; the orchestrator logs it for the deferred ledger.
+- `SWEEP:` — in `MODE: fix`, required, one line per pattern fixed:
+  `SWEEP: <the pattern, in a few words> — <the search you ran> — <N> sites: <M> fixed, <K> not applicable`
+  with M + K = N. A fix with truly no second site (a one-off typo) says
+  `SWEEP: none — <why this fix has no second site>`. A return with no valid
+  `SWEEP:` line is refused.
+- `SWEEP-OPEN:` — in `MODE: fix`, one line per site you may not edit:
+  `SWEEP-OPEN: <path>:<line> — <why it is not this package's>`. The
+  orchestrator routes it.
 
 ---
 
@@ -235,6 +252,7 @@ exactly: `Read`, `Grep`, `Glob`, `Bash`, `Edit`, `Write`,
 `mcp__plugin_agentic-software-development_nav__code_outline`,
 `mcp__plugin_agentic-software-development_nav__code_item`,
 `mcp__plugin_agentic-software-development_nav__code_find`,
+`mcp__plugin_agentic-software-development_nav__code_callers`,
 `mcp__plugin_agentic-software-development_nav__doc_section`. Nothing else is
 available to you, whatever the text above implies.
 

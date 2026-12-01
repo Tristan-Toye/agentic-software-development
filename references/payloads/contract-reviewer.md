@@ -16,7 +16,9 @@ the dossier or the orchestrator's checklist.
 WORKTREE_DIR: /abs/path/repo-W-014
 CONTRACT_PATHS: src/flush.py
 CRITERIA: |
-  <the acceptance criteria, verbatim>
+  <the acceptance criteria a stub must carry, verbatim>
+CRITERIA_NOT_FOR_STUBS: |         # optional: criteria an integration test or the stack owns
+  3 — owner tests/integration/test_flush_flow.py, env vm
 BASE_TEMPLATES: src/pipeline/base.py:40-88   # optional: a base class outside the
                                              # contract a stub extends — its template
                                              # method, what it does before the hook
@@ -24,6 +26,14 @@ CHECKLIST_RULES: |
   <the observability checklist from references/formats/dossier.md, pasted verbatim —
    the six categories, the visibility question, the unmeasurable-words rule>
 ```
+
+`CRITERIA` holds the criteria whose `(owner: ...; env: ...)` names a unit test
+or carries no annotation. A criterion owned by an integration test (an `IT`
+row, or a path with `integration`, `e2e` or `stack`) or whose env is not
+`local`/`ci` goes to `CRITERIA_NOT_FOR_STUBS` as id, owner and env: only the
+real implementation can show it, so the reviewer never reports it as a defect
+(a stub comment that contradicts it is still reported). `plan_mechanics.py
+review-payload` makes the split; a hand-composed payload follows the same rule.
 
 `BASE_TEMPLATES` is required in practice whenever a stub extends a base
 class that is not part of the contract: the base's template method can decide

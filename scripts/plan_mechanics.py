@@ -235,6 +235,47 @@ def checklist_rules():
     return out
 
 
+CRIT_OWNER_RE = re.compile(r"\(owner:\s*([^;)]*?)\s*;\s*env:\s*([^)]*?)\s*\)")
+CRIT_LOCAL_ENVS = ("local", "ci")
+
+
+def integration_paths(text):
+    """The owned paths of the `IT` rows of `## Work packages`."""
+    out = set()
+    for ln in pf.section(text, "Work packages") or []:
+        cells = [c.strip() for c in ln.strip().strip("|").split("|")]
+        if len(cells) >= 2 and re.match(r"IT\b", cells[0]):
+            out.update(p.strip() for p in cells[1].split(",") if p.strip())
+    return out
+
+
+def split_criteria(crit, it_paths):
+    """(criteria lines a stub must carry, [(number, owner, env)] of those it need not).
+
+    A numbered criterion whose `(owner: <test>; env: <E>)` names an integration test (an `IT` row's path, or a
+    path with `integration`, `e2e` or `stack` in it) or an env other than local/ci is observable only with the real
+    implementation. A criterion with no owner annotation stays with the stubs, as before."""
+    items, head = [], []
+    for ln in crit:
+        if re.match(r"^\s*\d+[.)]\s", ln):
+            items.append([ln])
+        elif items:
+            items[-1].append(ln)
+        else:
+            head.append(ln)
+    kept, rest = list(head), []
+    for item in items:
+        m = CRIT_OWNER_RE.search(" ".join(item))
+        owner, env = (m.group(1).strip(), m.group(2).strip()) if m else ("", "")
+        away = bool(m) and (env.lower() not in CRIT_LOCAL_ENVS or owner in it_paths
+                            or re.search(r"integration|e2e|stack", owner, re.I) is not None)
+        if away:
+            rest.append((re.match(r"^\s*(\d+)", item[0]).group(1), owner, env))
+        else:
+            kept += item
+    return kept, rest
+
+
 def cmd_review_payload(a):
     text = pf.read(dossier_path(a))
     crit = pf.section(text, "Acceptance criteria")
@@ -242,10 +283,16 @@ def cmd_review_payload(a):
         raise Fail("the dossier has no acceptance criteria")
     while crit and not crit[-1].strip():
         crit.pop()
+    crit, away = split_criteria(crit, integration_paths(text))
+    if not any(x.strip() for x in crit):
+        crit = ["none: every criterion is owned by an integration test or the stack (see CRITERIA_NOT_FOR_STUBS)"]
     paths = [p for p in a.paths.split(",") if p]
     parts = [f"WORKTREE_DIR: {os.path.abspath(a.worktree)}",
              f"CONTRACT_PATHS: {', '.join(paths)}",
              "CRITERIA: |", indent(crit)]
+    if away:
+        parts += ["CRITERIA_NOT_FOR_STUBS: |",
+                  indent([f"{n} — owner {o}, env {e}" for n, o, e in away])]
     if a.base_templates:
         parts.append(f"BASE_TEMPLATES: {a.base_templates}")
     parts += ["CHECKLIST_RULES: |", indent(checklist_rules())]
@@ -651,6 +698,15 @@ def selftest():
         pay = open(os.path.join(plan, ".agent-staging", "plan-W-001", "contract-reviewer-payload.md")).read()
         check("review-payload content", rc == 0 and "CONTRACT_PATHS: src/flush.py" in pay and "  1. When x, the system shall y." in pay
               and "CHECKLIST_RULES: |" in pay and "Is the empty case stated?" in pay and "lint=ok" in out)
+        crit_in = ["1. a (owner: tests/unit/test_a.py; env: local)", "2. b (owner: tests/it/test_b.py; env: local)",
+                   "   continued", "3. c (owner: tests/unit/test_c.py; env: vm)", "4. d, no annotation",
+                   "5. e (owner: tests/integration/test_e.py; env: ci)"]
+        kept, away = split_criteria(crit_in, {"tests/it/test_b.py"})
+        check("split_criteria keeps unit-owned and unannotated criteria, moves IT-row, stack-env and integration-path ones",
+              [l[:2] for l in kept] == ["1.", "4."] and [n for n, _, _ in away] == ["2", "3", "5"] and ("3", "tests/unit/test_c.py", "vm") in away)
+        check("split_criteria on all-unit criteria changes nothing", split_criteria(crit_in[:1], set()) == (crit_in[:1], []))
+        check("integration_paths reads the IT rows",
+              integration_paths("## Work packages\n| Package | Owned paths | Depends on |\n|---|---|---|\n| P1 x | a.py | — |\n| IT it | t/i.py, t/j.py | — |\n\n## Z\n") == {"t/i.py", "t/j.py"})
         os.environ["FAKE_LINT_RC"] = "1"
         rc, out = call("review-payload", "--root", plan, "--dossier", "W-001", "--worktree", wt, "--paths", "src/flush.py")
         check("review-payload lint failure", rc == 1 and "LINT FAIL" in out)

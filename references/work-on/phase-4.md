@@ -207,7 +207,9 @@ slot `ADMITTED` gave it; a dead or empty agent frees its slot the same way, and 
 re-spawn is re-admitted with `prepare_wave.py --admit-only` on a one-line
 manifest), with the mechanical half of the
 `RETURNED` line written to the build log. You add the ruling, not the facts.
-Add `--report <file holding the agent's return> --kind <agent kind>` and it
+Add `--report <file holding the agent's return> --kind <agent kind>` (and
+`--mode fix` for an implementer in `MODE: fix`: its return must carry valid
+`SWEEP:` lines, and its `SWEEP-OPEN:` lines are echoed for you to route) and it
 also checks the report against the kind's tool list: `UNVERIFIED: <kind> claims
 a test run but has no Bash; re-run it yourself` flags the return. A kind
 without Bash cannot have run what it reports — that verdict is fabricated, so
