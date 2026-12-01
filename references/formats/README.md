@@ -89,6 +89,15 @@ dossier writes aimed at the main checkout's copy:
   that copy; `dossier_edit.py flush-notes --all <worktree>` flushes every
   note into a worktree whose branch will commit them.
 
+**The resume block**, `.discovery/resume/<run key>.md` in the main checkout,
+is the one other file written there. It is git-excluded the same way and never
+committed: every `phase_checkpoint` overwrites it with where the run stands
+(`closed:` the checkpoint's name, its `NEXT:` line, `## State` the summary,
+`## Learned rules` for the next phase, `## Owner answers since`). The runner
+starts the next session from it (`references/runner.md`, "A fresh stage
+instead of a compaction"). It holds position only; the `## Build log` stays
+the history.
+
 Every other write is refused up front by the plugin's PreToolUse hook
 (`shared/claude/main-lock.ts`): Edit/Write of a path git does not ignore,
 and in Bash a mutating git subcommand, `sed -i`/`perl -i`, or a redirect or

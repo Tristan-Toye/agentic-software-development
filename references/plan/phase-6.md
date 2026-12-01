@@ -1,5 +1,6 @@
 <!-- /plan, Phase 6. Read at the start of this phase; the rules that hold
      in every phase stay in primary-agents/plan.md. -->
+<!-- Reads: Contract, Acceptance criteria -->
 
 ## Phase 6 — The contract pre-check
 

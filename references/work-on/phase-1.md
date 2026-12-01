@@ -1,5 +1,6 @@
 <!-- /work-on, Phase 1. Read at the start of this phase; the rules that hold
      in every phase stay in primary-agents/work-on.md. -->
+<!-- Reads: Problem -->
 
 ## Phase 1 — Jira: one ticket, lightly
 

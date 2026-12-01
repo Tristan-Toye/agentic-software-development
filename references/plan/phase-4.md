@@ -1,5 +1,6 @@
 <!-- /plan, Phase 4. Read at the start of this phase; the rules that hold
      in every phase stay in primary-agents/plan.md. -->
+<!-- Reads: none -->
 
 ## Phase 4 — Write the dossier
 

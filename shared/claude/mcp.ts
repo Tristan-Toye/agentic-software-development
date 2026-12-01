@@ -9,7 +9,7 @@
 // is the tool call itself in the session transcript, which the SessionStart(compact) hook
 // reads back after a compaction.
 import { MAX_SUMMARY_CHARS, TOOL, validateCheckpoint } from "../checkpoint"
-import { applyCheckpointWrites } from "./checkpoint-writes"
+import { applyCheckpointWrites, writeResumeBlock } from "./checkpoint-writes"
 import { learnedRulesFor, rulesOnce } from "../ledger"
 import { TOOLS, describeTool, inputSchema, toolByName, type ToolDef } from "../tools"
 
@@ -56,7 +56,8 @@ async function callTool(name: string, args: unknown) {
     const why = validateCheckpoint(a.phase, a.summary)
     if (why) return text(`${TOOL}: refused — ${why}`, true)
     const dir = process.env.CLAUDE_PROJECT_DIR || process.cwd()
-    const wrote = applyCheckpointWrites(a, a.phase, a.summary, dir)
+    const rules = learnedRulesFor(dir, a.phase, a.summary)
+    const wrote = applyCheckpointWrites(a, a.phase, a.summary, dir) + writeResumeBlock(a, a.phase, a.summary, dir, rules)
     const first = !session.explained
     session.explained = true
     return text(
@@ -66,7 +67,7 @@ async function callTool(name: string, args: unknown) {
             "and every earlier one are restored into your context with the original task."
           : "") +
         wrote +
-        rulesOnce(learnedRulesFor(dir, a.phase, a.summary), session),
+        rulesOnce(rules, session),
     )
   }
   const out = await def.execute!(a, { directory: process.env.CLAUDE_PROJECT_DIR || process.cwd() })

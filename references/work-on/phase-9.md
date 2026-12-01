@@ -1,5 +1,6 @@
 <!-- /work-on, Phase 9. Read at the start of this phase; the rules that hold
      in every phase stay in primary-agents/work-on.md. -->
+<!-- Reads: Problem, Approach, Build log -->
 
 ## Phase 9 — PR, then remove the worktree
 

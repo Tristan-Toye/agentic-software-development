@@ -1,5 +1,6 @@
 <!-- /plan, Phase 2. Read at the start of this phase; the rules that hold
      in every phase stay in primary-agents/plan.md. -->
+<!-- Reads: none -->
 
 ## Phase 2 — Investigate: scouts search, you judge
 

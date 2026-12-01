@@ -85,6 +85,15 @@ after 80 tool calls without a checkpoint a tool result reminds you to close
 the stage you are in. Phases 0 and 1 are short: checkpoint them together,
 as "Phase 1", when Phase 1 ends.
 
+**The checkpoint that closes a phase is the hand-off.** Its `NEXT:` line names
+the next phase as `Phase <N>`; a checkpoint inside a phase names its own phase
+or none (`NEXT: launch wave 2`). Under the runner a closing checkpoint from
+Phase 2 on ends the session, and the next phase starts in a new one from the
+run's resume block (`.discovery/resume/<run key>.md`, which the checkpoint
+writes: your summary, whole), its phase file and the dossier sections that
+file's `Reads:` line names. So the closing summary holds what the next phase
+must not rediscover; any other dossier section is read by name when needed.
+
 **Learned rules arrive with the checkpoint.** Name the next phase in the `NEXT:`
 line as `Phase <N>`. The checkpoint's result then ends with "Learned rules for
 Phase <N>": the ids and one-line titles of the rules this repository's

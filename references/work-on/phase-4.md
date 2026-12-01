@@ -1,5 +1,6 @@
 <!-- /work-on, Phase 4. Read at the start of this phase; the rules that hold
      in every phase stay in primary-agents/work-on.md. -->
+<!-- Reads: Contract, Work packages, Acceptance criteria, Build log -->
 
 ## Phase 4 — Fan out: concurrent and blind
 

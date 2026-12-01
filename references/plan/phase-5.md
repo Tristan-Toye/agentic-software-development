@@ -1,5 +1,6 @@
 <!-- /plan, Phase 5. Read at the start of this phase; the rules that hold
      in every phase stay in primary-agents/plan.md. -->
+<!-- Reads: Approach, Decisions, Contract, Work packages -->
 
 ## Phase 5 — The stubs, and the mechanical check
 

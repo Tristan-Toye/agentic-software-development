@@ -28,8 +28,10 @@ the recorded checkpoints.
     environment variable `ASD_RUN_KEY=<repo>.<ID>`.
   - It gets `--append-system-prompt` with the runner-mode rules below.
 - **The first message** is the command: `/agentic-software-development:work-on <ID>`. After it comes the
-  hand-off of every earlier stage: the task, then each checkpoint summary in
-  order, ending with the last `NEXT:` line.
+  hand-off: the task, then for `/plan`, `/work-on` and `/fix-deferred` the resume
+  pack (the run's resume block inline, and what the next phase reads; see
+  "A fresh stage instead of a compaction"), for another command each checkpoint
+  summary in order, ending with the last `NEXT:` line.
 - **Watching the output:** the runner reads the stream-json output.
   - For every `phase_checkpoint` tool call it records `{name, summary}` in
     `<key>.checkpoints.json` and appends a `stage` update.
@@ -601,8 +603,9 @@ settings keep that down. All three are built in `claude_cmd()` or the stage loop
 | `ASD_RUNNER_LEAN_MEMORY` | on | `0` keeps auto-memory. On: `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`. |
 | `ASD_RUNNER_LEAN_CONTEXT7` | on | `0` keeps the context7 plugin. On: `context7@claude-plugins-official` is false in `enabledPlugins`. |
 | `ASD_RUNNER_SPLIT_AT` | 135000 | context at a `phase_checkpoint` above which the stage ends and the next one starts fresh. `0` = off (all splits). |
-| `ASD_RUNNER_PLAN_SESSIONS` | 1 | `/plan` only: every phase checkpoint ends the session, whatever the context. `0` = off. |
-| `ASD_RUNNER_FD_SESSIONS` | 1 | `/fix-deferred` only: a checkpoint from Step 3 on whose `NEXT:` line names a later step ends the session, whatever the context. `0` = off. |
+| `ASD_RUNNER_PLAN_SESSIONS` | 1 | `/plan` only: every checkpoint that closes a phase ends the session, whatever the context. `0` = off (and the plain hand-off). |
+| `ASD_RUNNER_WORKON_SESSIONS` | 1 | `/work-on` only: the same, from the Phase 2 checkpoint on. `0` = off (and the plain hand-off). |
+| `ASD_RUNNER_FD_SESSIONS` | 1 | `/fix-deferred` only: the same per step, from the Step 3 checkpoint on. `0` = off (and the plain hand-off). |
 | `ASD_RUNNER_COMPACT_WINDOW` | 250000 | `--autocompact N`: the auto-compact window. `0` = pass none. |
 
 **A smaller fixed prefix.** Measured with one real haiku call (it resolves to claude-sonnet-5-5) per argv, built by
@@ -661,20 +664,38 @@ for that checkpoint's tool result, kills the session and ends the stage as if th
 that starts with the usual hand-off (`RUNNER HAND-OFF`, with this checkpoint's summary and its `NEXT:` line). Notes:
 
 - It only happens at a checkpoint, never mid-work; a stage with no checkpoint is compacted by the CLI as before.
-- **`/plan` splits at every phase.** For command `plan` a checkpoint that closes its phase (its `NEXT:` line names another
-  phase, or none) ends the session whatever the context, except the last phase's (8: its report follows), and a
-  checkpoint inside Phase 2 (`NEXT: Phase 2 ...`). `ASD_RUNNER_PLAN_SESSIONS=0` turns this off; `ASD_RUNNER_SPLIT_AT=0`
-  turns every split off. The next session's hand-off is the resume pack of `scripts/plan_resume_pack.py` (the last
-  checkpoint summaries, the phase doc's path, the dossier sections that phase needs, the findings paths, the owner's
-  answers since), not the plain checkpoint list; a stage that ended without a phase checkpoint gets the plain hand-off.
-  `/work-on` is unchanged. The held-while-background-work rule below applies to both.
-- **`/fix-deferred` splits at every step from Step 3 on.** Steps 1 to 3 are one session (the prep call); then a
-  checkpoint of Step 3, 4, 5 or 6 whose `NEXT:` line names a later step (`NEXT: Step 5 — review`) ends the session
-  whatever the context. A checkpoint inside a step does not: its `NEXT:` line names the same step or none
-  (`NEXT: Skill phase4-wave ...`, `NEXT: wait for CI ...`). Step 7's own does not either, because its report follows.
-  The next session gets the plain hand-off (every checkpoint summary and the last `NEXT:` line) plus a note: this
-  session is fresh, its state is in the checkpoints, `.discovery/deferred/<ID>.fix.json` and the stacked worktree, and
-  it reads only the command's section for its step. `ASD_RUNNER_FD_SESSIONS=0` turns this off.
+- **`/plan`, `/work-on` and `/fix-deferred` split at every phase (step) end, by one rule** (`scripts/resume_pack.py`,
+  `SPECS` and `is_cut`): a checkpoint whose `NEXT:` line names another phase (step) than its own ends the session
+  whatever the context. A checkpoint inside a phase does not: its `NEXT:` line names the same phase, or none
+  (`NEXT: Phase 2 — more findings`, `NEXT: launch wave 2`, `NEXT: Skill phase4-wave ...`, `NEXT: wait for CI ...`).
+  The context limit above stays as the backstop inside a long phase. Per command:
+
+  | command | counts in | cuts from | never cuts | a `NEXT:` naming none | switch |
+  |---|---|---|---|---|---|
+  | `/plan` | Phase | Phase 0 | Phase 8 (its report follows) | closes the phase | `ASD_RUNNER_PLAN_SESSIONS` |
+  | `/work-on` | Phase | Phase 2 (0 to 2 are one session) | Phase 9 | stays in the phase | `ASD_RUNNER_WORKON_SESSIONS` |
+  | `/fix-deferred` | Step | Step 3 (1 to 3 are the one prep call) | Step 7 | stays in the step | `ASD_RUNNER_FD_SESSIONS` |
+
+  A phase that sends the run back cuts too (`/work-on` Phase 7 with `NEXT: Phase 6 ...`). Each switch at `0` turns its
+  command's cuts off and gives the plain hand-off; `ASD_RUNNER_SPLIT_AT=0` turns every split off.
+- **The hand-off is a document: the resume block.** Every `phase_checkpoint` overwrites
+  `<main checkout>/.discovery/resume/<run key>.md` in the same call (git-excluded, never committed): `closed:` the
+  checkpoint's name, its `NEXT:` line, `## State` (the summary, whole), `## Learned rules` for the next phase,
+  `## Owner answers since`. It holds where the run stands and nothing else; the dossier's `## Build log` stays the
+  history. At a hand-off the runner checks the block is the last checkpoint's; when it is missing or stale (an older
+  plugin in the session, another host) it writes it from its own checkpoint record and logs
+  `resume block missing|stale: written from the runner's checkpoint record`. It then puts the owner's answers given
+  after that checkpoint into the block.
+- **The next session starts from the resume pack**, the second message after the command: the block inline; the path of
+  the phase doc to read (for `/fix-deferred`, the step's section of the command); earlier checkpoints as one line each
+  (`/plan`'s Phase 0 summary whole: it names the mode and the run root); the paths of the run's files (dossier,
+  findings, register, frame, `.discovery/deferred/<ID>.fix.json`); and the dossier sections the phase works from, the
+  log as its newest 40 lines. Those sections are the command's core (`/work-on`: the front matter, `## Problem`,
+  `## Approach`) plus the ones the phase doc's own `<!-- Reads: ... -->` line names; `check_docs.py` refuses a phase
+  doc without that line or with a name that is not a dossier heading. The pack says any other section may be read by
+  name when a decision needs it. A context split inside a phase gets the same pack, for the phase it is in. A stage
+  that ended without a phase checkpoint, and every other command, gets the plain hand-off (every checkpoint summary and
+  the last `NEXT:` line).
 - A split stage counts as a stage for `--max-stages`.
 - It is held (logged, tried again at the next checkpoint) while a background command or workflow is in flight, because
   those die with the process. It cannot happen while the run waits on the owner: no checkpoint is taken then, and a

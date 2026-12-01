@@ -1,5 +1,6 @@
 <!-- /work-on, Phase 0. Read at the start of this phase; the rules that hold
      in every phase stay in primary-agents/work-on.md. -->
+<!-- Reads: none -->
 
 ## Phase 0 — Select the dossier and route the run
 

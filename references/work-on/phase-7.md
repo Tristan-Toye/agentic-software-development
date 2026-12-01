@@ -1,5 +1,6 @@
 <!-- /work-on, Phase 7. Read at the start of this phase; the rules that hold
      in every phase stay in primary-agents/work-on.md. -->
+<!-- Reads: Contract, Build log -->
 
 ## Phase 7 — The review cycle: the code lenses, concurrently
 
