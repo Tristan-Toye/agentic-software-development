@@ -104,6 +104,8 @@ packages that round changed. The push and the final head run nothing extra.
 
 Detail: `ref_section` with `phase-6-conditional` and the heading "First, check whether the target branch has moved, and sync now". (before you arbitrate anything.)
 
+**After a sync that merged a moved base, census the merged-in files before the next suite run.** Run the Phase 3 `CENSUS:` searches again over `git diff --name-only <pre-sync head>..HEAD` and route each hit like Phase 3: an owner per hit, a test file to the test-author correction, a harness script a row-4 fix. Log `CENSUS-SYNC: <files the merge added or changed> — <literal searched> — <hits and owner | none>` before the next `SUITE:` line; `validate_pipeline.py` warns on a `SYNC: merged` line followed by a `SUITE:` line with no `CENSUS-SYNC:` between them.
+
 **Rule on the whole round, then correct once per package.** Collect every
 failing test of the round before you rule on any; rule on each one by the
 table; then group the corrections by owning package (a failing test belongs
@@ -121,7 +123,7 @@ change:
 |---|---|---|
 | The test asserts something the contract does not promise | **the test** | Re-spawn the test author (once per package, carrying every test of the round it must correct) with a corrected payload by the Phase 4 mechanic: it reads the file, then rewrites it whole with one `Write`. Never edit the test yourself — you have read the implementation, so you are exactly the wrong party to fix a test. **A re-spawn of a pre-existing test's author** — its hoisted expected value is assertion-bearing, so you may not edit it — carries `FAILURES:` (the failing output, verbatim) and `CORRECTION:` (the ordered edits: read the whole file, then `Write` it back with exactly those changes, nothing else) instead of folding the fix into `DELIVERY_CHANGE` (`references/payloads/integration-test-author.md`). Compose it again with the script: `.agent-staging/sealed-paths.txt` is rewritten, and the integration author's hook keeps refusing the implementation files the merge filled. |
 | The implementation does not do what the contract promises | **the implementation** | Re-spawn the implementer for that package once in `MODE: fix`, with every failure of the round in that package, working in `X` directly — its own worktree is gone (Phase 5) and the tests are committed, so blindness no longer applies. The failure output travels as `FAILURES:` in the payload (`references/payloads/implementer.md`); `CRS:` carries any review change requests still open for it, or is omitted. **It runs alone in `X`**: never concurrently with a test author editing uncommitted files there — commit the author's work first, or wait for it. The recorded fix implementer saw the test file change under its `TEST_COMMAND`, reverted it with `git checkout --`, and destroyed a whole uncommitted fix round. |
-| The contract is ambiguous enough to justify both readings | **you** | Fix the contract (and `PROMISE_CHECKLIST`, if a unit promise is involved) in the files and the dossier, commit on `X`, re-spawn the affected test author onto its file (Phase 4), and re-spawn **both** sides. |
+| The contract is ambiguous enough to justify both readings | **you** | Before rewriting a sentence on a member that delegates to a third-party library, read the library at the pinned version and cite `lib=<path>:<line>@<version>` on the `ARBITRATION:` line; a rewrite with no library line is not a ruling. Fix the contract (and `PROMISE_CHECKLIST`, if a unit promise is involved) in the files and the dossier, commit on `X`, re-spawn the affected test author onto its file (Phase 4), and re-spawn **both** sides. |
 | The test fails on harness noise — a compile error, a missing fixture, an import | nobody | Fix the harness yourself. It is mechanical. |
 | The failure reproduces on the **target branch at the merge-base**, untouched by this build | nobody — **upstream** | Prove it first (below), then fix it on your branch to keep green, log `UPSTREAM:` with the proof, and say in the PR description that the fix belongs upstream independently of this change. |
 | The failure is **intermittent** — `FLAKY` in a repeat run, or a red that a rerun of the same head turns green | **unknown until the mechanism is found** | Find the race (below), then rule on the mechanism: rows 1–3, or row 5 with a repeated proof. Never "nobody", and never a rerun until green. |
@@ -145,7 +147,7 @@ says. A bare `row 1` is the old label; write 1a or 1h.
 
 Write every arbitration as one `ARBITRATION:` line — the failure, the ruling, and which
 of the six rows applied (`row 1a`, `row 1h`, `row 3`, …; a row-3 line adds `site=<path>::<member>`,
-the key of the member whose doc comment was silent or two-readable) — and hand the round's lines to its checkpoint as `log`
+the key of the member whose doc comment was silent or two-readable; when the member wraps a third-party call, also `lib=<path>:<line>@<version>`, the library's own source at the lockfile's version, read before the rewrite) — and hand the round's lines to its checkpoint as `log`
 (below); if the round runs on past a tool call, put them in the same message as the next call.
 A ruling that decides something a future agent must know (a contract choice, a
 trade-off accepted) is also written as a decision record, the source Phase 8

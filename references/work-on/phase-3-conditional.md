@@ -66,6 +66,7 @@ dumps (Python and shell included) included, and turn every producer into a
 `CENSUS:` row before the fan-out: a test builder, a fake model, a dump of the
 defaults, a test constructing a handler. A run that tightens a member and lists
 no integration fake in `CENSUS` has not searched.
+**A default flip gets a census of its emitted outputs, not only its config constructors (#676).** When the contract turns a behaviour that always ran into one a config must turn on (absent = off), mark the dossier's `## Decisions` row with `DEFAULT-FLIP:` and search the tree for the codes or messages the behaviour emits and for every expected-defaults or expected-compiled-config assertion. A test that asserts such an output while its fixture does not turn the behaviour on gets a `CENSUS:` owner. Log `CENSUS-EMITTED: <codes, messages and defaults dumps searched> — <hits and owner | none>`; `validate_pipeline.py --pre-fanout` refuses a dossier with a `DEFAULT-FLIP:` decision and no `CENSUS-EMITTED:` line.
 Log
 `CENSUS: <path>:<line> — <owner>`, or `CENSUS: none — <what was grepped>`,
 into `## Build log` before you spawn. **A row whose path is an existing test

@@ -125,6 +125,10 @@ that will never see the tests. The contract is the only thing they share.
   documentation comment therefore makes you the wrong party — and costs a
   re-spawn of both sides.
 
+**A member that wraps a third-party call states what the library does with the edge values.** For each such member, read the library at the lockfile's version (its source, not its README) and write its behaviour on each documented edge value into the doc comment, cited as `path:line@version` in the build log. Example: a token-lifetime member whose contract says a numeric string is refused is wrong when the OIDC client parses `"3600"` to a number before the member sees it; state the coercion, or promise only what survives it. The contract-reviewer asks the same question, and Phase 6 row 3 needs the same evidence before a rewrite.
+
+**A default flip needs its census named.** When a contract makes an always-on behaviour opt-in (absent = off), mark its `## Decisions` row `DEFAULT-FLIP:` and list in the work packages the owners of every test asserting the codes or messages it emits and every expected-defaults dump; `/work-on` Phase 3 logs the search as `CENSUS-EMITTED:`.
+
 ### `## Work packages` — assign disjoint paths
 
 One row per implementer package, plus one row for the unit tests and one for the

@@ -40,6 +40,8 @@ class that is not part of the contract: the base's template method can decide
 an edge case (raise on zero outputs, refuse duplicates) before the subclass
 body runs, and a reviewer that sees only the subclass stubs cannot see that.
 
+A member that wraps a third-party call must state, in its documentation comment, what the library does with each documented edge value, cited as `path:line` at the pinned version, with an example (a numeric-string lifetime the OIDC client parses to a number). The reviewer reports a promise about such an input that names no library behaviour as an `AMBIGUITY:`; it does not read the library to settle it.
+
 It returns its own full checklist plus `AMBIGUITY:` and `DEFECT:` lines. The
 orchestrator diffs the two checklists: every disagreement is a contract
 defect caught pre-fan-out. An `AMBIGUITY:` line carries both readings
