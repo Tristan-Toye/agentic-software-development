@@ -1,0 +1,1477 @@
+#!/usr/bin/env python3
+"""Process view: which processes exist at run time, what each links, what each talks to.
+
+Derives, with no model in the loop, `process-view.json` (view `process`, Mermaid type
+`flowchart`) for a Rust workspace: every binary, the workspace crates it links, and the
+external services it connects to. Python standard library only.
+
+Usage:
+    vr_process.py build  [--repo REPO] [--out-dir DIR] [--metadata FILE] [--reach closure|all] [--json]
+    vr_process.py check  [--repo REPO] [--out-dir DIR] [--metadata FILE] [--reach closure|all] [--json]
+    vr_process.py --selftest
+
+`--repo` defaults to the current directory, `--out-dir` to `<repo>/docs/architecture`.
+`build` writes `<out-dir>/process-view.json` and prints a summary. `check` derives afresh,
+compares with the committed file (ignoring `meta.repo`, `meta.commit`, `meta.branch`) and
+exits 1 on drift. Exit codes: 0 ok, 1 drift, 2 usage or unreadable input.
+
+Facts and rules
+  1. Binaries. `cargo metadata --format-version 1` (run in the repo, PATH extended with
+     `$HOME/.cargo/bin`) or `--metadata FILE` (a saved metadata JSON; paths are made relative to
+     its `workspace_root`). Every target of kind `bin` of a workspace member is a `bin` node.
+     test, example and bench targets are skipped.
+  2. Links. The `resolve` graph (when present) gives each package's direct workspace
+     dependencies through normal (non-dev, non-build) edges; without `resolve` (a `--no-deps`
+     file) the packages' `dependencies` entries that carry a workspace `path` are used. When
+     `cargo metadata` cannot run, each member's Cargo.toml `[dependencies]` `path` entries
+     (and `workspace = true` entries that point at a `[workspace.dependencies]` path) are read
+     and every such edge carries `resolution: inferred`. Edges: `links` bin -> its own package's
+     library crate (when it has one) and bin -> each direct workspace dependency of the package;
+     `links` crate -> crate for every direct dependency. The transitive closure is in the
+     summary. Crates that no binary reaches are not drawn; `workspace-hack` is never a node.
+  3. Connections. A signal table keyed by external crate or string (regex per service): postgres
+     `sqlx::` (not `::sqlx::`, the macro-hygiene form)|PgPool|PgPoolOptions`, nats `async_nats::`, http-out `reqwest::`, http-in
+     `axum::serve|axum::Router|tiny_http::Server`, s3 `aws_sdk_s3|object_store`, vault
+     `vaultrs|/v1/secret`, otel `opentelemetry`, clickhouse `clickhouse::`, subprocess
+     `Command::new(`. Extend or replace through `<out-dir>/process-view.config.json`:
+       {"signals": [{"service": "...", "regex": "...", "why": "...", "replace": false}],
+        "exempt":  [{"bin": "<target name>", "why": "..."}]}
+     A signal or an exemption without its text field is an error (exit 2). An exempt bin is
+     listed apart from "not deployed by compose".
+     Reachability (default `--reach closure`): the binary's own source file plus every product
+     file that a `use` or a `crate::path::` / `workspace_crate::path::` reference in an already
+     reached file resolves to, followed to a fixpoint. `mod x;` declarations of a binary root
+     are followed; `pub use` re-exports resolve a path to the module that defines the item but
+     are not themselves references; trait-object injection, macros that expand to paths and
+     `#[path]` modules are not followed. `--reach all` (or a binary file outside the candidate
+     set) falls back to every product file of every linked crate, and those `connects` edges
+     carry `resolution: inferred`. A `connects` edge's evidence is the first matching source
+     line (the binary's own file first, then files by path). Comments are ignored; text inside
+     string literals is matched (the vault signal needs it).
+  4. Deployment. Docker compose files (`docker-compose*.y*ml` anywhere, `compose*.y*ml` under a
+     `deploy` directory) are read with a small indentation reader (no PyYAML): service names,
+     `image`, `command`, `entrypoint`, `build` (context and dockerfile), `depends_on`. A service
+     whose command, entrypoint or Dockerfile (`--bin NAME`, ENTRYPOINT, CMD lines) names a bin
+     target tags that bin node (member `compose: <file>:<service>`). Other services become
+     `service` nodes, merged with the signal services by an alias table (image, then name:
+     pgbouncer, postgres/pgvector, nats, clickhouse, openbao/vault -> vault, otel, litellm).
+     `depends_on` becomes a `connects` edge (resolution static, evidence at the compose line).
+     Bins no compose service runs are listed as "not deployed by compose".
+Candidate files: `git ls-files` plus untracked-not-ignored in a git work tree, else a walk;
+target/, .git/, node_modules/, vendor/ and .discovery/ are skipped. Product facts exclude files
+under tests/, benches/, examples/ and everything from the first `#[cfg(test)]` line of a file (a `#[cfg(test)]` on a one-line `mod x;` or `use ...;` hides only
+that item).
+Output is deterministic: sorted nodes and edges, no timestamps.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from collections import defaultdict
+from pathlib import Path
+
+try:
+    import tomllib
+except ImportError:  # pragma: no cover
+    tomllib = None
+
+VERSION = "1.0.0"
+OUT_NAME = "process-view.json"
+CONFIG_NAME = "process-view.config.json"
+SCHEMA_VERSION = "1.1.0"
+SKIP_DIRS = {"target", ".git", "node_modules", "vendor", ".discovery"}
+TEST_DIRS = {"tests", "benches", "examples"}
+EXCLUDED_CRATES = {"workspace-hack"}
+MAX_LABEL_NODE = 80
+MAX_LABEL_EDGE = 40
+
+DEFAULT_SIGNALS = [
+    ("postgres", r"(?<!:)\bsqlx::|\bPgPool\b|\bPgPoolOptions\b", "sqlx or a Postgres pool type"),
+    ("nats", r"\basync_nats::", "async_nats client"),
+    ("http-out", r"\breqwest::", "reqwest HTTP client"),
+    ("http-in", r"\baxum::serve\b|\baxum::Router\b|\btiny_http::Server\b", "an HTTP server"),
+    ("s3", r"\baws_sdk_s3\b|\bobject_store\b", "S3 object storage client"),
+    ("vault", r"\bvaultrs\b|/v1/secret", "vault or openbao client"),
+    ("otel", r"\bopentelemetry\b", "opentelemetry exporter"),
+    ("clickhouse", r"\bclickhouse::", "clickhouse client"),
+    ("subprocess", r"\bCommand::new\(", "spawns a child process"),
+]
+IMAGE_ALIASES = [
+    ("pgbouncer", "pgbouncer"), ("postgres", "postgres"), ("pgvector", "postgres"),
+    ("nats", "nats"), ("clickhouse", "clickhouse"), ("openbao", "vault"),
+    ("vault", "vault"), ("otel", "otel"), ("litellm", "litellm"),
+]
+
+
+class Usage(Exception):
+    """Usage or unreadable input (exit 2)."""
+
+
+# ------------------------------------------------------------------ small helpers
+
+def ell(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - 1] + "\u2026"
+
+
+def norm_name(s: str) -> str:
+    return s.replace("-", "_")
+
+
+def safe_id(s: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_.:-]", "_", s)
+
+
+def list_files(repo: Path) -> list[str]:
+    """Repo-relative forward-slash paths of the candidate files."""
+    out: list[str] = []
+    if (repo / ".git").exists():
+        try:
+            r = subprocess.run(
+                ["git", "-C", str(repo), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+                capture_output=True, check=True)
+            out = [p for p in r.stdout.decode("utf-8", "replace").split("\0") if p]
+        except (OSError, subprocess.CalledProcessError):
+            out = []
+    if not out:
+        for root, dirs, files in os.walk(repo):
+            dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
+            for f in files:
+                out.append(os.path.relpath(os.path.join(root, f), repo).replace(os.sep, "/"))
+    keep = []
+    for p in sorted(set(out)):
+        if not (repo / p).is_file():
+            continue
+        if SKIP_DIRS & set(p.split("/")[:-1]):
+            continue
+        keep.append(p)
+    return keep
+
+
+def is_test_path(p: str) -> bool:
+    return bool(TEST_DIRS & set(p.split("/")[:-1]))
+
+
+def read_text(repo: Path, rel: str) -> str:
+    try:
+        return (repo / rel).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+_CFG_TEST_RE = re.compile(r"^[ \t]*#\[cfg\(test\)\]", re.M)
+_SINGLE_ITEM_RE = re.compile(
+    r"\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\s*\([^)]*\))?\s+)?(?:mod\s+[A-Za-z_]\w*\s*;|use\s[^;]*;)")
+
+
+def cut_tests(text: str) -> str:
+    """Text before the first `#[cfg(test)]` that opens a block of test code. A `#[cfg(test)]` on a
+    one-line `mod name;` or `use ...;` only hides that item, so it does not end the product part."""
+    for m in _CFG_TEST_RE.finditer(text):
+        if _SINGLE_ITEM_RE.match(text, m.end()):
+            continue
+        return text[: m.start()]
+    return text
+
+
+def scan_rust(text: str) -> tuple[str, str]:
+    """Return (code, code_nostr): comments blanked; additionally string contents blanked.
+    Newlines are kept, so line numbers survive."""
+    n = len(text)
+    a: list[str] = []
+    b: list[str] = []
+    i = 0
+
+    def both(s: str, blank_b: bool = False):
+        a.append(s)
+        b.append("".join(" " if (blank_b and c != "\n") else c for c in s))
+
+    def blank(s: str):
+        z = "".join("\n" if c == "\n" else " " for c in s)
+        a.append(z)
+        b.append(z)
+
+    raw_re = re.compile(r'b?r(#*)"')
+    while i < n:
+        c = text[i]
+        two = text[i:i + 2]
+        if two == "//":
+            j = text.find("\n", i)
+            j = n if j < 0 else j
+            blank(text[i:j]); i = j
+        elif two == "/*":
+            depth, j = 1, i + 2
+            while j < n and depth:
+                if text[j:j + 2] == "/*":
+                    depth += 1; j += 2
+                elif text[j:j + 2] == "*/":
+                    depth -= 1; j += 2
+                else:
+                    j += 1
+            blank(text[i:j]); i = j
+        elif c in "rb" and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")) and raw_re.match(text, i):
+            m = raw_re.match(text, i)
+            close = '"' + m.group(1)
+            j = text.find(close, m.end())
+            j = n if j < 0 else j + len(close)
+            both(text[i:m.end()]); both(text[m.end():j - len(close)] if j - len(close) > m.end() else "", True)
+            both(text[max(j - len(close), m.end()):j]); i = j
+        elif c == '"' or (c == "b" and text[i:i + 2] == 'b"' and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_"))):
+            st = i + (1 if c == "b" else 0)
+            j = st + 1
+            while j < n and text[j] != '"':
+                j += 2 if text[j] == "\\" else 1
+            j = min(j, n - 1)
+            both(text[i:st + 1]); both(text[st + 1:j], True); both(text[j:j + 1]); i = j + 1
+        elif c == "'":
+            m = re.match(r"'(?:\\.[^']*|[^\\'])'", text[i:i + 12])
+            if m:
+                both(m.group(0), True); i += len(m.group(0))
+            else:
+                both(c); i += 1
+        else:
+            both(c); i += 1
+    return "".join(a), "".join(b)
+
+
+# ------------------------------------------------------------------ minimal YAML (compose)
+
+def _balance(s: str) -> int:
+    depth, q = 0, ""
+    for ch in s:
+        if q:
+            if ch == q:
+                q = ""
+        elif ch in "\"'":
+            q = ch
+        elif ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth -= 1
+    return depth
+
+
+def _strip_comment(line: str) -> str:
+    q = ""
+    for i, ch in enumerate(line):
+        if q:
+            if ch == q:
+                q = ""
+        elif ch in "\"'":
+            q = ch
+        elif ch == "#" and (i == 0 or line[i - 1] in " \t"):
+            return line[:i].rstrip()
+    return line.rstrip()
+
+
+def _unquote(s: str) -> str:
+    s = s.strip()
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in "\"'":
+        return s[1:-1]
+    return s
+
+
+def _split_flow(s: str) -> list[str]:
+    s = s.strip()
+    if s.startswith("["):
+        s = s[1:]
+    if s.endswith("]"):
+        s = s[:-1]
+    items, cur, q = [], "", ""
+    for ch in s:
+        if q:
+            cur += ch
+            if ch == q:
+                q = ""
+        elif ch in "\"'":
+            q = ch; cur += ch
+        elif ch == ",":
+            items.append(cur); cur = ""
+        else:
+            cur += ch
+    if cur.strip():
+        items.append(cur)
+    return [_unquote(x) for x in items if x.strip()]
+
+
+def yaml_lines(text: str) -> list[tuple[int, str, int]]:
+    """(indent, text, 1-based line) with comments and blanks dropped, flow lists joined."""
+    raw = text.split("\n")
+    out: list[tuple[int, str, int]] = []
+    i = 0
+    while i < len(raw):
+        line = _strip_comment(raw[i])
+        if not line.strip() or line.strip() in ("---", "..."):
+            i += 1
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        txt = line.strip()
+        start = i + 1
+        depth = _balance(txt)
+        while depth > 0 and i + 1 < len(raw):
+            i += 1
+            nxt = _strip_comment(raw[i]).strip()
+            if nxt:
+                txt += " " + nxt
+                depth = _balance(txt)
+        out.append((indent, txt, start))
+        i += 1
+    return out
+
+
+def _scalar(val: str):
+    val = val.strip()
+    if val.startswith("["):
+        return [(0, x) for x in _split_flow(val)]
+    return _unquote(val)
+
+
+def _parse_block(lines, i, ind):
+    n = len(lines)
+    if i >= n:
+        return None, i
+    if lines[i][1].startswith("["):
+        return [(lines[i][2], x) for x in _split_flow(lines[i][1])], i + 1
+    if lines[i][1] == "-" or lines[i][1].startswith("- "):
+        items = []
+        while i < n and lines[i][0] == ind and (lines[i][1] == "-" or lines[i][1].startswith("- ")):
+            items.append((lines[i][2], _unquote(lines[i][1][1:].strip())))
+            i += 1
+            while i < n and lines[i][0] > ind:
+                i += 1
+        return items, i
+    d = {}
+    key_re = re.compile(r'^("[^"]+"|\'[^\']+\'|[^\s:][^:]*?)\s*:(?:\s+(.*))?$')
+    while i < n and lines[i][0] == ind and not (lines[i][1] == "-" or lines[i][1].startswith("- ")):
+        m = key_re.match(lines[i][1])
+        ln = lines[i][2]
+        i += 1
+        if not m:
+            continue
+        key, val = _unquote(m.group(1)), (m.group(2) or "").strip()
+        if val and val[0] in "|>":
+            while i < n and lines[i][0] > ind:
+                i += 1
+            d[key] = (ln, "")
+        elif val:
+            v = _scalar(val)
+            if isinstance(v, list):
+                v = [(ln, x) for _, x in v]
+            d[key] = (ln, v)
+        elif i < n and (lines[i][0] > ind or (lines[i][0] == ind and (lines[i][1] == "-" or lines[i][1].startswith("- ")))):
+            child, i = _parse_block(lines, i, lines[i][0])
+            d[key] = (ln, child)
+        else:
+            d[key] = (ln, None)
+    while i < n and lines[i][0] > ind:
+        i += 1
+    return d, i
+
+
+def parse_yaml(text: str) -> dict:
+    lines = yaml_lines(text)
+    if not lines:
+        return {}
+    d, _ = _parse_block(lines, 0, lines[0][0])
+    return d if isinstance(d, dict) else {}
+
+
+def _tokens(v) -> list[str]:
+    if v is None:
+        return []
+    if isinstance(v, str):
+        try:
+            import shlex
+            return shlex.split(v)
+        except ValueError:
+            return v.split()
+    if isinstance(v, list):
+        return [x for _, x in v]
+    return []
+
+
+def parse_compose(rel: str, text: str, repo: Path) -> list[dict]:
+    """Services of one compose file: dicts with name, line, image, tokens, dockerfile, depends."""
+    tree = parse_yaml(text)
+    svcs = tree.get("services")
+    out = []
+    if not svcs or not isinstance(svcs[1], dict):
+        return out
+    base = os.path.dirname(rel)
+    for name, (ln, body) in sorted(svcs[1].items()):
+        if not isinstance(body, dict):
+            continue
+        img = body.get("image", (0, ""))[1]
+        toks = _tokens(body.get("command", (0, None))[1]) + _tokens(body.get("entrypoint", (0, None))[1])
+        dockerfile = None
+        b = body.get("build", (0, None))[1]
+        if isinstance(b, dict):
+            ctx = b.get("context", (0, "."))[1] or "."
+            df = b.get("dockerfile", (0, "Dockerfile"))[1] or "Dockerfile"
+            dockerfile = os.path.normpath(os.path.join(base, ctx, df)).replace(os.sep, "/")
+        elif isinstance(b, str):
+            dockerfile = os.path.normpath(os.path.join(base, b, "Dockerfile")).replace(os.sep, "/")
+        dep = body.get("depends_on", (0, None))[1]
+        depends = []
+        if isinstance(dep, dict):
+            depends = [(k, v[0]) for k, v in sorted(dep.items())]
+        elif isinstance(dep, list):
+            depends = [(x, l) for l, x in dep]
+        out.append({"name": name, "file": rel, "line": ln, "image": img if isinstance(img, str) else "",
+                    "tokens": toks, "dockerfile": dockerfile, "depends": depends})
+    return out
+
+
+def dockerfile_tokens(repo: Path, rel: str | None) -> list[str]:
+    if not rel:
+        return []
+    toks: list[str] = []
+    for raw in read_text(repo, rel).split("\n"):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        for m in re.finditer(r"--bin[ =]+([A-Za-z0-9_.-]+)", line):
+            toks.append(m.group(1))
+        if re.match(r"(ENTRYPOINT|CMD)\b", line, re.I):
+            toks += re.findall(r"[A-Za-z0-9_./-]+", line)[1:]
+    return toks
+
+
+# ------------------------------------------------------------------ metadata
+
+class Meta:
+    """Workspace facts: packages, bin targets, direct workspace dependency edges."""
+
+    def __init__(self):
+        self.root = ""            # workspace root (absolute) used to relativize paths
+        self.pkgs = {}            # name -> {dir, manifest, lib (ident|None), lib_src, bins:[(name, src)], deps:[name]}
+        self.resolution = "static"
+        self.source = ""
+
+
+def _rel(path: str, root: str) -> str:
+    try:
+        return os.path.relpath(path, root).replace(os.sep, "/")
+    except ValueError:
+        return path
+
+
+def meta_from_json(data: dict, source: str) -> Meta:
+    m = Meta()
+    m.source = source
+    m.root = data.get("workspace_root") or ""
+    members = set(data.get("workspace_members") or [p["id"] for p in data.get("packages", [])])
+    byid = {p["id"]: p for p in data.get("packages", [])}
+    if not m.root:
+        raise Usage("metadata has no workspace_root")
+    for pid in sorted(members):
+        p = byid.get(pid)
+        if not p:
+            continue
+        mdir = _rel(os.path.dirname(p["manifest_path"]), m.root)
+        lib = next((t for t in p["targets"] if set(t["kind"]) & {"lib", "rlib", "proc-macro", "cdylib", "dylib", "staticlib"}), None)
+        bins = [(t["name"], _rel(t["src_path"], m.root)) for t in p["targets"] if "bin" in t["kind"]]
+        m.pkgs[p["name"]] = {"dir": "" if mdir == "." else mdir, "manifest": _rel(p["manifest_path"], m.root),
+                             "lib": norm_name(lib["name"]) if lib else None,
+                             "lib_src": _rel(lib["src_path"], m.root) if lib else None,
+                             "bins": sorted(bins), "deps": [], "pid": pid}
+    ids = {v["pid"]: k for k, v in m.pkgs.items()}
+    resolve = data.get("resolve")
+    if resolve and resolve.get("nodes"):
+        for node in resolve["nodes"]:
+            name = ids.get(node["id"])
+            if name is None:
+                continue
+            deps = set()
+            for d in node.get("deps", []):
+                tgt = ids.get(d["pkg"])
+                kinds = d.get("dep_kinds") or [{"kind": None}]
+                if tgt and any(k.get("kind") is None for k in kinds):
+                    deps.add(tgt)
+            m.pkgs[name]["deps"] = sorted(deps)
+    else:
+        bydir = {os.path.normpath(os.path.join(m.root, v["dir"])): k for k, v in m.pkgs.items()}
+        for pid in members:
+            p = byid.get(pid)
+            if not p:
+                continue
+            deps = set()
+            for d in p.get("dependencies", []):
+                if d.get("kind") in ("dev", "build") or not d.get("path"):
+                    continue
+                tgt = bydir.get(os.path.normpath(d["path"]))
+                if tgt:
+                    deps.add(tgt)
+            m.pkgs[p["name"]]["deps"] = sorted(deps)
+    return m
+
+
+def meta_from_cargo_toml(repo: Path) -> Meta:
+    """Fallback: read Cargo.toml files. Every edge from this source is `inferred`."""
+    if tomllib is None:
+        raise Usage("no cargo metadata and no tomllib to read Cargo.toml with")
+    root_toml = repo / "Cargo.toml"
+    try:
+        root = tomllib.loads(root_toml.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise Usage(f"cannot read {root_toml}: {e}")
+    ws = root.get("workspace") or {}
+    patterns = ws.get("members") or ([""] if "package" in root else [])
+    dirs: list[str] = []
+    for pat in patterns:
+        if any(ch in pat for ch in "*?["):
+            dirs += sorted(str(p.relative_to(repo)).replace(os.sep, "/") for p in repo.glob(pat) if (p / "Cargo.toml").is_file())
+        else:
+            dirs.append(pat.strip("/"))
+    wsdeps = ws.get("dependencies") or {}
+    m = Meta()
+    m.resolution = "inferred"
+    m.source = "Cargo.toml"
+    m.root = str(repo)
+    parsed = {}
+    for d in dirs:
+        mf = (repo / d / "Cargo.toml") if d else root_toml
+        try:
+            t = tomllib.loads(mf.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if "package" not in t:
+            continue
+        parsed[d] = t
+    for d, t in parsed.items():
+        name = t["package"]["name"]
+        base = d + "/" if d else ""
+        lib_t = t.get("lib") or {}
+        lib_path = lib_t.get("path") or "src/lib.rs"
+        has_lib = (repo / base / lib_path).is_file()
+        bins = []
+        for b in t.get("bin", []) or []:
+            bins.append((b.get("name") or name, base + (b.get("path") or f"src/bin/{b.get('name')}.rs")))
+        seen = {p for _, p in bins}
+        if (repo / base / "src/main.rs").is_file() and base + "src/main.rs" not in seen:
+            bins.append((name, base + "src/main.rs"))
+        bd = repo / base / "src" / "bin"
+        if bd.is_dir():
+            for f in sorted(bd.iterdir()):
+                if f.suffix == ".rs" and base + f"src/bin/{f.name}" not in seen:
+                    bins.append((f.stem, base + f"src/bin/{f.name}"))
+                elif f.is_dir() and (f / "main.rs").is_file() and base + f"src/bin/{f.name}/main.rs" not in seen:
+                    bins.append((f.name, base + f"src/bin/{f.name}/main.rs"))
+        m.pkgs[name] = {"dir": d, "manifest": base + "Cargo.toml",
+                        "lib": norm_name(lib_t.get("name") or name) if has_lib else None,
+                        "lib_src": base + lib_path if has_lib else None,
+                        "bins": sorted(set(bins)), "deps": [], "pid": name}
+    bydir = {os.path.normpath(d): t["package"]["name"] for d, t in parsed.items()}
+    for d, t in parsed.items():
+        name = t["package"]["name"]
+        deps = set()
+        for key, spec in (t.get("dependencies") or {}).items():
+            path = None
+            if isinstance(spec, dict):
+                path = spec.get("path")
+                if spec.get("workspace") and isinstance(wsdeps.get(key), dict):
+                    wp = wsdeps[key].get("path")
+                    path = os.path.relpath(os.path.join(str(repo), wp), os.path.join(str(repo), d)) if wp else None
+                pkgname = spec.get("package") or key
+            else:
+                pkgname = key
+            tgt = None
+            if path:
+                tgt = bydir.get(os.path.normpath(os.path.join(d, path)))
+            if tgt is None and pkgname in m.pkgs and isinstance(spec, dict) and (spec.get("path") or spec.get("workspace")):
+                tgt = pkgname
+            if tgt:
+                deps.add(tgt)
+        m.pkgs[name]["deps"] = sorted(deps)
+    return m
+
+
+def load_meta(repo: Path, metadata_file: str | None) -> Meta:
+    if metadata_file:
+        try:
+            data = json.loads(Path(metadata_file).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            raise Usage(f"cannot read metadata {metadata_file}: {e}")
+        return meta_from_json(data, "metadata file")
+    env = dict(os.environ)
+    env["PATH"] = os.path.expanduser("~/.cargo/bin") + os.pathsep + env.get("PATH", "")
+    try:
+        r = subprocess.run(["cargo", "metadata", "--format-version", "1"], cwd=str(repo), env=env,
+                           capture_output=True, timeout=300)
+        if r.returncode == 0:
+            m = meta_from_json(json.loads(r.stdout), "cargo metadata")
+            m.root = str(Path(m.root))
+            return m
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        pass
+    return meta_from_cargo_toml(repo)
+
+
+# ------------------------------------------------------------------ rust references
+
+IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
+USE_RE = re.compile(r"(?<![A-Za-z0-9_])(pub(?:\s*\([^)]*\))?\s+)?use\s+([^;]+);")
+CHAIN_RE = re.compile(r"(?<![A-Za-z0-9_:])(?:::)?(" + IDENT + r"(?:\s*::\s*" + IDENT + r")+)")
+MOD_RE = re.compile(r"((?:#\[[^\]]*\]\s*)*)(?<![A-Za-z0-9_])(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+(" + IDENT + r")\s*;")
+
+
+def expand_use(tree: str) -> list[tuple[list[str], str]]:
+    """Expand a use tree into (segments, bound name) pairs; a glob is (segments + ['*'], '*')."""
+    s = tree.strip()
+    res: list[tuple[list[str], str]] = []
+    n = len(s)
+
+    def ws(i):
+        while i < n and s[i].isspace():
+            i += 1
+        return i
+
+    def walk(i, prefix):
+        segs: list[str] = []
+        while True:
+            i = ws(i)
+            if i >= n:
+                return i
+            if s.startswith("::", i) and not segs:
+                i += 2
+                continue
+            if s[i] == "{":
+                i += 1
+                while True:
+                    i = ws(i)
+                    if i >= n:
+                        return i
+                    if s[i] == "}":
+                        return i + 1
+                    j = walk(i, prefix + segs)
+                    if j == i:
+                        j += 1
+                    i = ws(j)
+                    if i < n and s[i] == ",":
+                        i += 1
+            if s[i] == "*":
+                res.append((prefix + segs + ["*"], "*"))
+                return i + 1
+            m = re.compile(IDENT).match(s, i)
+            if not m:
+                return i + 1
+            segs.append(m.group(0))
+            i = ws(m.end())
+            if s.startswith("::", i):
+                i += 2
+                continue
+            alias = None
+            m2 = re.compile(r"as\s+(" + IDENT + r"|_)").match(s, i)
+            if m2:
+                alias = m2.group(1)
+                i = m2.end()
+            full = prefix + segs
+            if full[-1] == "self" and len(full) > 1:
+                full = full[:-1]
+            res.append((full, alias or full[-1]))
+            return i
+
+    i = 0
+    while i < n:
+        j = walk(i, [])
+        i = j if j > i else i + 1
+        i = ws(i)
+        if i < n and s[i] == ",":
+            i += 1
+    return res
+
+
+class RustFile:
+    __slots__ = ("rel", "code", "refs_lines", "uses", "chains", "mods", "reexports", "globs")
+
+    def __init__(self, rel: str, code: str, nostr: str, cut: int):
+        self.rel = rel
+        # module declarations are read from the whole file (a `#[cfg(test)] mod` in the middle of a
+        # declaration list must not hide the modules after it); everything else stops at the cut
+        self.mods = [m.group(2) for m in MOD_RE.finditer(nostr)
+                     if not re.search(r"cfg\(\s*test\s*\)", m.group(1))]
+        code, nostr = code[:cut], nostr[:cut]
+        self.code = code
+        self.uses: list[tuple[list[str], str]] = []       # private use: (segs, bound)
+        self.reexports: dict[str, list[str]] = {}
+        self.globs: list[list[str]] = []
+        body = nostr
+        for m in USE_RE.finditer(nostr):
+            pairs = expand_use(m.group(2))
+            if m.group(1):
+                for segs, name in pairs:
+                    if name == "*":
+                        self.globs.append(segs[:-1])
+                    else:
+                        self.reexports[name] = segs
+            else:
+                self.uses += [(s, nm) for s, nm in pairs]
+        body = USE_RE.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), nostr)
+        self.chains = [re.sub(r"\s+", "", m.group(1)).split("::") for m in CHAIN_RE.finditer(body)]
+
+
+class RustIndex:
+    """Module trees per crate root and the reachability closure."""
+
+    def __init__(self, repo: Path, meta: Meta, files: set[str]):
+        self.repo = repo
+        self.meta = meta
+        self.files = files
+        self.cache: dict[str, RustFile] = {}
+        self.trees: dict[str, dict[tuple, str]] = {}      # root file -> {modpath: file}
+        self.ctx: dict[str, tuple[str, tuple]] = {}       # file -> (root, modpath); first writer wins
+        self.lib_roots = {v["lib"]: v["lib_src"] for v in meta.pkgs.values() if v["lib"] and v["lib_src"]}
+        roots = set(self.lib_roots.values())
+        self.bin_roots = {src for v in meta.pkgs.values() for _, src in v["bins"]}
+        for v in meta.pkgs.values():
+            roots |= {src for _, src in v["bins"]}
+        for r in sorted(roots):
+            if r in files:
+                self.build_tree(r)
+
+    def get(self, rel: str) -> RustFile | None:
+        if rel not in self.files:
+            return None
+        f = self.cache.get(rel)
+        if f is None:
+            text = read_text(self.repo, rel)
+            code, nostr = scan_rust(text)
+            f = RustFile(rel, code, nostr, len(cut_tests(text)))
+            self.cache[rel] = f
+        return f
+
+    def build_tree(self, root: str):
+        tree: dict[tuple, str] = {(): root}
+        self.trees[root] = tree
+        queue = [((), root)]
+        while queue:
+            mp, f = queue.pop(0)
+            self.ctx.setdefault(f, (root, mp))
+            rf = self.get(f)
+            if rf is None:
+                continue
+            d = os.path.dirname(f)
+            base = os.path.basename(f)
+            modrs = base in ("mod.rs",) or f == root
+            for name in rf.mods:
+                child_dir = d if modrs else os.path.join(d, base[:-3])
+                for cand in (os.path.join(child_dir, name + ".rs"), os.path.join(child_dir, name, "mod.rs")):
+                    cand = cand.replace(os.sep, "/")
+                    if cand in self.files and (mp + (name,)) not in tree:
+                        tree[mp + (name,)] = cand
+                        queue.append((mp + (name,), cand))
+                        break
+
+    def resolve(self, root: str, mp: tuple, segs: list[str], depth: int = 0) -> set[str]:
+        if not segs or depth > 4:
+            return set()
+        s0 = segs[0]
+        tree = self.trees.get(root, {})
+        if s0 == "crate":
+            troot, base, rest = root, (), segs[1:]
+        elif s0 == "self":
+            troot, base, rest = root, mp, segs[1:]
+        elif s0 == "super":
+            base, rest = mp, segs
+            while rest and rest[0] == "super":
+                base, rest = base[:-1], rest[1:]
+            troot = root
+        elif s0 in self.lib_roots and self.lib_roots[s0] in self.trees:
+            troot, base, rest = self.lib_roots[s0], (), segs[1:]
+        elif (mp + (s0,)) in tree:
+            troot, base, rest = root, mp + (s0,), segs[1:]
+        else:
+            return set()
+        t = self.trees.get(troot, {})
+        cur = base
+        i = 0
+        while i < len(rest) and (cur + (rest[i],)) in t:
+            cur += (rest[i],)
+            i += 1
+        f = t.get(cur)
+        if f is None:
+            return set()
+        remaining = rest[i:]
+        if not remaining:
+            return {f}
+        rf = self.get(f)
+        if rf is not None and remaining[0] in rf.reexports:
+            got = self.resolve(troot, cur, rf.reexports[remaining[0]] + remaining[1:], depth + 1)
+            if got:
+                return got
+        out = {f}
+        if rf is not None and remaining[0] not in rf.reexports:
+            for g in rf.globs:
+                out |= self.resolve(troot, cur, g, depth + 1)
+        return out
+
+    def refs(self, f: str) -> set[str]:
+        """Files a reached file `f` references."""
+        rf = self.get(f)
+        if rf is None or f not in self.ctx:
+            return set()
+        root, mp = self.ctx[f]
+        out: set[str] = set()
+        alias: dict[str, list[str]] = {}
+        for segs, name in rf.uses:
+            if name == "*":
+                continue
+            alias.setdefault(name, segs)
+            out |= self.resolve(root, mp, segs)
+        for segs, name in rf.uses:
+            if name == "*":
+                out |= self.resolve(root, mp, segs[:-1])
+        for segs in rf.chains:
+            if segs[0] in alias and segs[0] not in ("crate", "self", "super"):
+                segs = alias[segs[0]] + segs[1:]
+            out |= self.resolve(root, mp, segs)
+        if f == root and f in self.bin_roots:
+            for name in rf.mods:
+                out |= {self.trees[root][(name,)]} if (name,) in self.trees[root] else set()
+        return out
+
+    def closure(self, start: str) -> list[str]:
+        seen = {start}
+        todo = [start]
+        while todo:
+            f = todo.pop()
+            for g in sorted(self.refs(f)):
+                if g not in seen:
+                    seen.add(g)
+                    todo.append(g)
+        return sorted(seen)
+
+
+# ------------------------------------------------------------------ config
+
+def load_config(out_dir: Path) -> tuple[list[tuple[str, str, str]], dict[str, str]]:
+    signals = list(DEFAULT_SIGNALS)
+    exempt: dict[str, str] = {}
+    p = out_dir / CONFIG_NAME
+    if not p.is_file():
+        return signals, exempt
+    try:
+        cfg = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise Usage(f"cannot read {p}: {e}")
+    for s in cfg.get("signals", []):
+        if not all(isinstance(s.get(k), str) and s.get(k) for k in ("service", "regex", "why")):
+            raise Usage(f"{p}: a signal needs service, regex and why")
+        try:
+            re.compile(s["regex"])
+        except re.error as e:
+            raise Usage(f"{p}: bad regex {s['regex']!r}: {e}")
+        if s.get("replace"):
+            signals = [x for x in signals if x[0] != s["service"]]
+        signals.append((s["service"], s["regex"], s["why"]))
+    for e in cfg.get("exempt", []):
+        if not (isinstance(e.get("bin"), str) and e["bin"] and isinstance(e.get("why"), str) and e["why"].strip()):
+            raise Usage(f"{p}: an exemption needs bin and a non-empty why")
+        exempt[e["bin"]] = e["why"]
+    return signals, exempt
+
+
+# ------------------------------------------------------------------ derivation
+
+def dep_line(manifest: str, dep: str) -> int:
+    sec = ""
+    for i, line in enumerate(manifest.split("\n"), 1):
+        h = re.match(r"\s*\[([^\]]+)\]\s*$", line)
+        if h:
+            sec = h.group(1)
+            m = re.match(r"(?:target\..*\.)?dependencies\.([A-Za-z0-9_-]+)$", sec)
+            if m and m.group(1) == dep:
+                return i
+            continue
+        if re.search(r"(^|\.)dependencies$", sec) and "dev-" not in sec and "build-" not in sec:
+            if re.match(r"\s*" + re.escape(dep) + r"\s*(=|\.)", line):
+                return i
+    return 1
+
+
+def name_line(manifest: str) -> int:
+    in_pkg = False
+    for i, line in enumerate(manifest.split("\n"), 1):
+        if re.match(r"\s*\[package\]", line):
+            in_pkg = True
+        elif re.match(r"\s*\[", line):
+            in_pkg = False
+        elif in_pkg and re.match(r"\s*name\s*=", line):
+            return i
+    return 1
+
+
+def fn_main_line(text: str) -> int:
+    m = re.search(r"^\s*(?:pub\s+)?(?:async\s+)?fn\s+main\b", text, re.M)
+    return text[: m.start()].count("\n") + 1 if m else 1
+
+
+def match_bin(tokens: list[str], bins: dict[str, str]) -> set[str]:
+    """bins: normalized name -> target name."""
+    found = set()
+    for t in tokens:
+        b = norm_name(os.path.basename(t))
+        if b in bins:
+            found.add(bins[b])
+    return found
+
+
+def alias_service(image: str, name: str) -> str | None:
+    for hay in (image.lower(), name.lower()):
+        for needle, canon in IMAGE_ALIASES:
+            if needle in hay:
+                return canon
+    return None
+
+
+def derive(repo: Path, out_dir: Path, metadata_file: str | None, reach: str, commit: str = "") -> dict:
+    meta = load_meta(repo, metadata_file)
+    signals, exempt = load_config(out_dir)
+    sig_re = [(svc, re.compile(rx), why) for svc, rx, why in signals]
+    files_all = list_files(repo)
+    product = {p for p in files_all if p.endswith(".rs") and not is_test_path(p)}
+    idx = RustIndex(repo, meta, product)
+    res = meta.resolution
+
+    pkgs = {k: v for k, v in meta.pkgs.items() if k not in EXCLUDED_CRATES}
+    manifests = {k: read_text(repo, v["manifest"]) for k, v in pkgs.items()}
+
+    # binaries
+    bins = []  # dicts
+    for pk in sorted(pkgs):
+        for bname, src in pkgs[pk]["bins"]:
+            bins.append({"name": bname, "pkg": pk, "src": src,
+                         "id": f"bin:{norm_name(pk)}::bin::{safe_id(bname)}"})
+    bins.sort(key=lambda b: b["id"])
+
+    nodes: dict[str, dict] = {}
+    edges: dict[str, dict] = {}
+
+    def add_edge(src, dst, kind, evidence, label="", resolution="static", extra_ev=None):
+        eid = f"edge:{kind}:{src}:{dst}"
+        e = edges.get(eid)
+        if e is None:
+            e = {"id": eid, "source": src, "target": dst, "kind": kind, "status": "context",
+                 "resolution": resolution, "evidence": []}
+            if label:
+                e["label"] = ell(label, MAX_LABEL_EDGE)
+            edges[eid] = e
+        elif resolution == "inferred" and e["resolution"] == "static":
+            pass
+        for ev in evidence:
+            if ev not in e["evidence"]:
+                e["evidence"].append(ev)
+        return e
+
+    def src_ev(path, line, note=""):
+        ev = {"tier": "source", "path": path, "line": max(1, line)}
+        if note:
+            ev["note"] = note
+        return ev
+
+    # links: crates reachable from some bin
+    crate_ids = {k: f"crate:{safe_id(k)}" for k in pkgs if pkgs[k]["lib"]}
+    reach_crates: set[str] = set()
+    link_edges: list[tuple] = []
+
+    def trans(pk: str) -> set[str]:
+        seen, todo = set(), [pk]
+        while todo:
+            c = todo.pop()
+            for d in pkgs[c]["deps"] if c in pkgs else []:
+                if d in pkgs and d not in seen:
+                    seen.add(d)
+                    todo.append(d)
+        return seen
+
+    direct: dict[str, list[str]] = {}
+    transitive: dict[str, list[str]] = {}
+    for b in bins:
+        pk = b["pkg"]
+        own = [pk] if pkgs[pk]["lib"] else []
+        dd = [d for d in pkgs[pk]["deps"] if d in crate_ids and d != pk]
+        direct[b["id"]] = sorted(set(own + dd))
+        transitive[b["id"]] = sorted(({c for c in own} | {d for d in trans(pk) if d in crate_ids} |
+                                      ({pk} if own else set())) & set(crate_ids))
+        for c in direct[b["id"]]:
+            if c == pk:
+                add_edge(b["id"], crate_ids[c], "links",
+                         [src_ev(pkgs[pk]["manifest"], name_line(manifests[pk]), "own library of the package")],
+                         resolution=res)
+            else:
+                add_edge(b["id"], crate_ids[c], "links",
+                         [src_ev(pkgs[pk]["manifest"], dep_line(manifests[pk], c), "dependency")], resolution=res)
+        reach_crates |= set(transitive[b["id"]])
+    for c in sorted(reach_crates):
+        for d in pkgs[c]["deps"]:
+            if d in crate_ids and d != c:
+                add_edge(crate_ids[c], crate_ids[d], "links",
+                         [src_ev(pkgs[c]["manifest"], dep_line(manifests[c], d), "dependency")], resolution=res)
+
+    # connections
+    svc_first: dict[str, dict] = {}
+    bin_services: dict[str, set[str]] = defaultdict(set)
+    reached_files: dict[str, list[str]] = {}
+    inferred_reach: dict[str, bool] = {}
+    for b in bins:
+        use_all = reach == "all" or b["src"] not in product
+        if use_all:
+            fs = {b["src"]} if b["src"] in product else set()
+            for c in transitive[b["id"]] + ([b["pkg"]] if pkgs[b["pkg"]]["lib"] else []):
+                d = pkgs[c]["dir"]
+                pref = (d + "/" if d else "") + "src/"
+                fs |= {p for p in product if p.startswith(pref)}
+            files = sorted(fs)
+        else:
+            files = idx.closure(b["src"])
+        reached_files[b["id"]] = files
+        inferred_reach[b["id"]] = use_all
+        order = sorted(files, key=lambda p: (p != b["src"], p))
+        for svc, rx, why in sig_re:
+            hit = None
+            nfiles = 0
+            for p in order:
+                rf = idx.get(p)
+                if rf is None:
+                    continue
+                for i, line in enumerate(rf.code.split("\n"), 1):
+                    if rx.search(line):
+                        nfiles += 1
+                        if hit is None:
+                            hit = (p, i)
+                        break
+            if hit:
+                ev = src_ev(hit[0], hit[1], ell(f"{why}; {nfiles} reached file(s) match", 120))
+                add_edge(b["id"], f"service:{svc}", "connects", [ev],
+                         resolution="inferred" if use_all else "static")
+                bin_services[b["id"]].add(svc)
+                svc_first.setdefault(svc, {"ev": ev, "rx": rx.pattern})
+
+    # compose
+    compose_files = [p for p in files_all if re.match(r"(docker-)?compose[^/]*\.ya?ml$", os.path.basename(p))
+                     and (os.path.basename(p).startswith("docker-compose") or "deploy" in p.split("/"))]
+    bin_by_norm = {norm_name(b["name"]): b["name"] for b in bins}
+    bin_ids = {b["name"]: b["id"] for b in bins}
+    compose_bin: dict[str, list[str]] = defaultdict(list)       # bin name -> ["file:service"]
+    svc_members: dict[str, list[str]] = defaultdict(list)
+    svc_ev: dict[str, dict] = {}
+    comp_node: dict[tuple, str] = {}
+    comp_services = []
+    for cf in compose_files:
+        comp_services += parse_compose(cf, read_text(repo, cf), repo)
+    for s in comp_services:
+        toks = s["tokens"] + dockerfile_tokens(repo, s["dockerfile"])
+        hit = match_bin(toks, bin_by_norm)
+        key = (s["file"], s["name"])
+        if hit:
+            for bn in sorted(hit):
+                compose_bin[bn].append(f"{s['file']}:{s['name']}")
+            comp_node[key] = bin_ids[sorted(hit)[0]]
+            s["bins"] = sorted(hit)
+        else:
+            canon = alias_service(s["image"], s["name"]) or safe_id(s["name"])
+            sid = f"service:{canon}"
+            comp_node[key] = sid
+            svc_members[sid].append(f"compose: {s['file']}:{s['name']}")
+            if s["image"]:
+                svc_members[sid].append("image: " + s["image"].split("@")[0])
+            svc_ev.setdefault(sid, src_ev(s["file"], s["line"], "compose service"))
+    for s in comp_services:
+        src = comp_node[(s["file"], s["name"])]
+        for dep, ln in s["depends"]:
+            tgt = comp_node.get((s["file"], dep))
+            if tgt and tgt != src:
+                add_edge(src, tgt, "connects", [src_ev(s["file"], ln, "depends_on")], label="depends_on")
+
+    # nodes
+    groups = [
+        {"id": "group:binaries", "label": "Binaries", "status": "context", "label_source": "extractor",
+         "evidence": [{"tier": "inferred", "note": "bin targets of workspace members"}]},
+        {"id": "group:crates", "label": "Crates", "status": "context", "label_source": "extractor",
+         "evidence": [{"tier": "inferred", "note": "workspace library crates linked by a binary"}]},
+        {"id": "group:services", "label": "Services", "status": "context", "label_source": "extractor",
+         "evidence": [{"tier": "inferred", "note": "external processes a binary connects to or compose runs"}]},
+    ]
+    for b in bins:
+        text = read_text(repo, b["src"])
+        members = [f"package: {b['pkg']}", f"src: {b['src']}"]
+        members += [f"compose: {c}" for c in sorted(compose_bin.get(b["name"], []))]
+        nodes[b["id"]] = {"id": b["id"], "label": ell(b["name"], MAX_LABEL_NODE), "kind": "bin", "status": "context",
+                          "label_source": "extractor", "resolution": "static", "group": "group:binaries",
+                          "members": members, "evidence": [src_ev(b["src"], fn_main_line(text), "binary target")]}
+    for c in sorted(reach_crates):
+        nodes[crate_ids[c]] = {"id": crate_ids[c], "label": ell(c, MAX_LABEL_NODE), "kind": "crate", "status": "context",
+                               "label_source": "extractor", "resolution": res, "group": "group:crates", "shape": "round",
+                               "evidence": [src_ev(pkgs[c]["manifest"], name_line(manifests[c]), "package name")]}
+    svc_all = {f"service:{s}" for s in bin_services_union(bin_services)} | set(svc_members)
+    for sid in sorted(svc_all):
+        canon = sid.split(":", 1)[1]
+        members = sorted(set(svc_members.get(sid, [])))
+        if canon in svc_first:
+            members.append("signal: " + ell(svc_first[canon]["rx"], 60))
+        ev = svc_ev.get(sid) or (svc_first[canon]["ev"] if canon in svc_first else None)
+        evs = [ev] if ev else []
+        if sid in svc_ev and canon in svc_first and svc_first[canon]["ev"] not in evs:
+            evs.append(svc_first[canon]["ev"])
+        nodes[sid] = {"id": sid, "label": ell(canon, MAX_LABEL_NODE), "kind": "service", "status": "context",
+                      "label_source": "extractor", "resolution": "static", "group": "group:services",
+                      "shape": "cylinder", "members": members, "evidence": evs}
+    # an edge may point at a compose service id that no node was made for (dangling) -> drop
+    edges = {k: e for k, e in edges.items() if e["source"] in nodes and e["target"] in nodes}
+
+    graph = {
+        "schema_version": SCHEMA_VERSION, "view": "process", "title": "Process view: binaries, crates, services",
+        "meta": {"repo": repo.name, "commit": commit, "generated_by": "extractor",
+                 "tools": [{"name": "vr_process", "version": VERSION}],
+                 "mermaid": {"type": "flowchart", "header": "flowchart LR"}},
+        "groups": groups,
+        "nodes": [nodes[k] for k in sorted(nodes)],
+        "edges": [edges[k] for k in sorted(edges)],
+    }
+    deployed = {b["name"] for b in bins if compose_bin.get(b["name"])}
+    summary = {
+        "binaries": len(bins), "crates": len(reach_crates),
+        "services": sum(1 for n in nodes.values() if n["kind"] == "service"),
+        "edges": len(edges), "links_source": meta.source, "link_resolution": res,
+        "bins": [{"name": b["name"], "package": b["pkg"], "src": b["src"],
+                  "crates_direct": [c for c in direct[b["id"]]],
+                  "crates_transitive": transitive[b["id"]],
+                  "services": sorted(bin_services[b["id"]]),
+                  "reach": "all" if inferred_reach[b["id"]] else "closure",
+                  "files_reached": len(reached_files[b["id"]]),
+                  "compose": sorted(compose_bin.get(b["name"], []))} for b in bins],
+        "not_deployed": sorted(b["name"] for b in bins if b["name"] not in deployed and b["name"] not in exempt),
+        "exempt": {k: v for k, v in sorted(exempt.items()) if k in {b["name"] for b in bins}},
+    }
+    return {"graph": graph, "summary": summary}
+
+
+def bin_services_union(m: dict[str, set[str]]) -> set[str]:
+    out: set[str] = set()
+    for v in m.values():
+        out |= v
+    return out
+
+
+def git_commit(repo: Path) -> str:
+    try:
+        r = subprocess.run(["git", "-C", str(repo), "rev-parse", "--short", "HEAD"], capture_output=True, text=True)
+        return r.stdout.strip() if r.returncode == 0 else ""
+    except OSError:
+        return ""
+
+
+def serialize(graph: dict) -> str:
+    return json.dumps(graph, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+
+
+def stable(graph: dict) -> dict:
+    g = json.loads(json.dumps(graph))
+    for k in ("repo", "commit", "branch"):
+        g["meta"].pop(k, None)
+    return g
+
+
+# ------------------------------------------------------------------ CLI
+
+def print_summary(s: dict, out: str | None = None):
+    print(f"process view: {s['binaries']} binaries, {s['crates']} crates, {s['services']} services, {s['edges']} edges"
+          f" (links from {s['links_source']}, resolution {s['link_resolution']})")
+    for b in s["bins"]:
+        svc = ", ".join(b["services"]) or "-"
+        dep = ", ".join(b["compose"]) or "-"
+        print(f"  {b['name']} [{b['package']}] crates {len(b['crates_direct'])} direct/{len(b['crates_transitive'])} transitive;"
+              f" services: {svc}; reach {b['reach']} ({b['files_reached']} files); compose: {dep}")
+    print("not deployed by compose: " + (", ".join(s["not_deployed"]) or "none"))
+    if s["exempt"]:
+        print("exempt: " + ", ".join(f"{k} ({v})" for k, v in s["exempt"].items()))
+    if out:
+        print(f"wrote {out}")
+
+
+def cmd(args) -> int:
+    repo = Path(args.repo).resolve()
+    if not repo.is_dir():
+        raise Usage(f"not a directory: {repo}")
+    out_dir = Path(args.out_dir).resolve() if args.out_dir else repo / "docs" / "architecture"
+    r = derive(repo, out_dir, args.metadata, args.reach, git_commit(repo))
+    graph, summary = r["graph"], r["summary"]
+    target = out_dir / OUT_NAME
+    if args.command == "build":
+        out_dir.mkdir(parents=True, exist_ok=True)
+        target.write_text(serialize(graph), encoding="utf-8")
+        if args.json:
+            print(json.dumps(summary, indent=2, sort_keys=True))
+        else:
+            print_summary(summary, str(target))
+        return 0
+    try:
+        old = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        print(f"drift: {target} is missing or unreadable")
+        return 1
+    a, b = stable(old), stable(graph)
+    if a == b:
+        print(f"ok: {target} matches a fresh derivation")
+        return 0
+    def ids(g, key):
+        return {x["id"] for x in g[key]}
+    lines = []
+    for key in ("nodes", "edges"):
+        for i in sorted(ids(b, key) - ids(a, key)):
+            lines.append(f"  + {i}")
+        for i in sorted(ids(a, key) - ids(b, key)):
+            lines.append(f"  - {i}")
+    if args.json:
+        print(json.dumps({"drift": True, "changes": lines}, indent=2))
+    else:
+        print(f"drift: {target} differs from a fresh derivation ({len(lines)} element(s) added or removed)")
+        print("\n".join(lines[:40]) or "  (same elements, different fields)")
+    return 1
+
+
+# ------------------------------------------------------------------ self-test
+
+def _w(root: Path, rel: str, text: str):
+    p = root / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text, encoding="utf-8")
+
+
+def _fixture(root: Path) -> dict:
+    _w(root, "Cargo.toml", '[workspace]\nmembers = ["crates/*"]\n')
+    _w(root, "crates/kit/Cargo.toml", '[package]\nname = "kit"\n[dependencies]\nleaf = { path = "../leaf" }\n')
+    _w(root, "crates/kit/src/lib.rs",
+       "pub mod db;\n#[cfg(test)]\nmod helpers;\npub mod net;\npub mod late;\npub use db::connect;\n")
+    _w(root, "crates/kit/src/late.rs", "pub fn f() { clickhouse::Client::default(); }\n")
+    _w(root, "crates/kit/src/db.rs",
+       "use sqlx::PgPool;\n// async_nats::Client in a comment is ignored\npub fn connect() {\n    let _ = PgPool::connect;\n}\n"
+       "#[cfg(test)]\nmod t { use async_nats::x; }\n")
+    _w(root, "crates/kit/src/net.rs", "pub fn get() { reqwest::get(); }\n")
+    _w(root, "crates/kit/tests/it.rs", "use opentelemetry::x;\n")
+    _w(root, "crates/leaf/Cargo.toml", '[package]\nname = "leaf"\n')
+    _w(root, "crates/leaf/src/lib.rs", "pub fn leaf() {}\n")
+    _w(root, "crates/testkit/Cargo.toml", '[package]\nname = "testkit"\n')
+    _w(root, "crates/testkit/src/lib.rs", "pub fn t() {}\n")
+    _w(root, "crates/app/Cargo.toml",
+       '[package]\nname = "app"\n[dependencies]\nkit = { path = "../kit" }\n[dev-dependencies]\ntestkit = { path = "../testkit" }\n')
+    _w(root, "crates/app/src/lib.rs", "pub fn lib() {}\n")
+    _w(root, "crates/app/src/bin/server.rs",
+       "mod local;\nfn main() {\n    kit::connect();\n    kit::late::f();\n    local::go();\n    axum::serve(l, r);\n}\n")
+    _w(root, "crates/app/src/bin/local.rs", "pub fn go() { let _ = tokio::process::Command::new(\"x\"); }\n")
+    _w(root, "crates/app/src/bin/worker.rs", "fn main() {\n    let _ = reqwest::Client::new();\n}\n")
+    _w(root, "crates/tools/Cargo.toml", '[package]\nname = "tools"\n')
+    _w(root, "crates/tools/src/main.rs", "fn main() {}\n")
+    _w(root, "deploy/compose/docker-compose.yml",
+       "services:\n"
+       "  postgres:\n    image: pgvector/pgvector:pg18@sha256:abc\n    command:\n      - \"postgres\"\n"
+       "  nats:\n    build:\n      context: .\n    healthcheck:\n      test:\n        [\n          \"CMD\",\n          \"x\",\n        ]\n"
+       "  server:\n    # comment\n    command: [\"/usr/local/bin/server\", \"--x\"]\n"
+       "    depends_on:\n      postgres:\n        condition: service_healthy\n      nats:\n        condition: service_started\n"
+       "  worker:\n    build:\n      context: ../..\n      dockerfile: deploy/worker/Dockerfile\n    depends_on:\n      - postgres\n"
+       "  sandbox-base:\n    image: example/base:latest\n")
+    _w(root, "deploy/worker/Dockerfile", "FROM rust\n# --bin tools in a comment\nRUN cargo build --bin worker\nENTRYPOINT [\"/usr/local/bin/worker\"]\n")
+    pk = lambda name, d, lib, bins, deps: {  # noqa: E731
+        "id": f"path+file://{root}/{d}#{name}@0.1.0", "name": name, "manifest_path": f"{root}/{d}/Cargo.toml",
+        "targets": ([{"name": lib, "kind": ["lib"], "src_path": f"{root}/{d}/src/lib.rs"}] if lib else []) +
+                   [{"name": b, "kind": ["bin"], "src_path": f"{root}/{p}"} for b, p in bins] +
+                   [{"name": "it", "kind": ["test"], "src_path": f"{root}/{d}/tests/it.rs"},
+                    {"name": "ex", "kind": ["example"], "src_path": f"{root}/{d}/examples/ex.rs"}],
+        "dependencies": deps}
+    pkgs = [
+        pk("kit", "crates/kit", "kit", [], [{"name": "leaf", "kind": None, "path": f"{root}/crates/leaf"}]),
+        pk("leaf", "crates/leaf", "leaf", [], []),
+        pk("testkit", "crates/testkit", "testkit", [], []),
+        pk("app", "crates/app", "app",
+           [("server", "crates/app/src/bin/server.rs"), ("worker", "crates/app/src/bin/worker.rs")],
+           [{"name": "kit", "kind": None, "path": f"{root}/crates/kit"},
+            {"name": "testkit", "kind": "dev", "path": f"{root}/crates/testkit"},
+            {"name": "serde", "kind": None}]),
+        pk("tools", "crates/tools", None, [("tools", "crates/tools/src/main.rs")], []),
+    ]
+    return {"packages": pkgs, "workspace_members": [p["id"] for p in pkgs], "workspace_root": str(root), "resolve": None}
+
+
+def selftest() -> int:
+    results: list[tuple[str, bool]] = []
+
+    def check(name, ok):
+        results.append((name, bool(ok)))
+        print(("PASS " if ok else "FAIL ") + name)
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td) / "repo"
+        root.mkdir()
+        meta = _fixture(root)
+        mfile = Path(td) / "meta.json"
+        mfile.write_text(json.dumps(meta), encoding="utf-8")
+        out = root / "docs" / "architecture"
+
+        def run(*extra):
+            return derive(root, out, str(mfile), "closure", "abc1234") if not extra else derive(root, out, str(mfile), extra[0], "abc1234")
+
+        r = run()
+        g, s = r["graph"], r["summary"]
+        nodes = {n["id"]: n for n in g["nodes"]}
+        edges = {e["id"]: e for e in g["edges"]}
+        names = sorted(b["name"] for b in s["bins"])
+        check("bins: test and example targets skipped, three bins found", names == ["server", "tools", "worker"])
+        sv = "bin:app::bin::server"
+        check("links: bin -> own lib and direct dependency crate",
+              f"edge:links:{sv}:crate:app" in edges and f"edge:links:{sv}:crate:kit" in edges)
+        check("links: crate -> crate edge; transitive closure in summary",
+              "edge:links:crate:kit:crate:leaf" in edges and
+              next(b for b in s["bins"] if b["name"] == "server")["crates_transitive"] == ["app", "kit", "leaf"])
+        check("links: dev dependency excluded, unreached crate not drawn",
+              "crate:testkit" not in nodes and not any(e["target"] == "crate:testkit" for e in g["edges"]))
+        check("links: bin-only package has no own-crate edge", not any(e["source"] == "bin:tools::bin::tools" for e in g["edges"] if e["kind"] == "links"))
+        check("links: metadata-derived edges are static", edges[f"edge:links:{sv}:crate:kit"]["resolution"] == "static")
+        pg = edges.get(f"edge:connects:{sv}:service:postgres")
+        check("connects: postgres through re-export (kit::connect -> db.rs), evidence at the first line",
+              pg and pg["resolution"] == "static" and pg["evidence"][0]["path"] == "crates/kit/src/db.rs"
+              and pg["evidence"][0]["line"] == 1)
+        check("connects: module that no reached file references is not scanned (net.rs, reqwest)",
+              f"edge:connects:{sv}:service:http-out" not in edges)
+        check("connects: bin-local `mod` followed (Command::new) and own file first (axum::serve)",
+              f"edge:connects:{sv}:service:subprocess" in edges and f"edge:connects:{sv}:service:http-in" in edges
+              and edges[f"edge:connects:{sv}:service:http-in"]["evidence"][0]["path"].endswith("server.rs"))
+        ne = edges.get(f"edge:connects:{sv}:service:nats")
+        check("connects: comment and cfg(test) tail are ignored (nats edge is compose-only)",
+              ne and all(ev.get("note") == "depends_on" for ev in ne["evidence"]))
+        check("modules: a `mod` declared after a #[cfg(test)] mod is still found (late.rs)",
+              f"edge:connects:{sv}:service:clickhouse" in edges)
+        check("connects: otel never matched (tests/ file)", "service:otel" not in nodes)
+        check("connects: worker reaches reqwest from its own file", f"edge:connects:bin:app::bin::worker:service:http-out" in edges)
+        check("compose: command names the bin, tag is a member line",
+              any(m.startswith("compose: deploy/compose/docker-compose.yml:server") for m in nodes[sv]["members"]))
+        check("compose: Dockerfile --bin/ENTRYPOINT names a bin; comment in Dockerfile ignored",
+              any(m.endswith(":worker") for m in nodes["bin:app::bin::worker"]["members"])
+              and not any(m.startswith("compose:") for m in nodes["bin:tools::bin::tools"]["members"]))
+        check("compose: image alias merges postgres with the signal service; nats from name; unknown name kept",
+              "service:postgres" in nodes and "service:nats" in nodes and "service:sandbox-base" in nodes
+              and any(m.startswith("compose:") for m in nodes["service:postgres"]["members"])
+              and any(m.startswith("signal:") for m in nodes["service:postgres"]["members"]))
+        dp = edges.get(f"edge:connects:{sv}:service:postgres")
+        check("compose: depends_on gives a static connects edge with the compose line (map form)",
+              dp and any(ev.get("note") == "depends_on" and ev["path"].endswith("docker-compose.yml") for ev in dp["evidence"]))
+        wp = edges.get("edge:connects:bin:app::bin::worker:service:postgres")
+        check("compose: depends_on list form", wp and wp["evidence"][0]["note"] == "depends_on")
+        check("compose: multi-line flow list in healthcheck does not break the reader",
+              "bin:app::bin::server" in nodes and "service:nats" in nodes)
+        check("summary: undeployed bins listed", s["not_deployed"] == ["tools"])
+        check("shape: ids valid, labels within limits, evidence everywhere",
+              all(re.fullmatch(r"[A-Za-z0-9_.:-]+", x["id"]) and x.get("evidence") for x in g["nodes"] + g["edges"])
+              and all(len(n["label"]) <= 80 for n in g["nodes"]) and all(len(e.get("label", "")) <= 40 for e in g["edges"]))
+        check("shape: view process, mermaid flowchart, three groups",
+              g["view"] == "process" and g["meta"]["mermaid"]["type"] == "flowchart"
+              and [x["id"] for x in g["groups"]] == ["group:binaries", "group:crates", "group:services"])
+        # determinism and drift
+        a = serialize(run()["graph"])
+        check("determinism: two derivations are byte-identical", a == serialize(run()["graph"]))
+        ns = argparse.Namespace(repo=str(root), out_dir=str(out), metadata=str(mfile), reach="closure", json=False, command="build")
+        _quiet = lambda f, *a: _silence(f, *a)  # noqa: E731
+        check("build: exit 0 and file written", _quiet(cmd, ns) == 0 and (out / OUT_NAME).is_file())
+        ns.command = "check"
+        check("check: no drift exits 0", _quiet(cmd, ns) == 0)
+        _w(root, "crates/app/src/bin/worker.rs", "fn main() {\n    let _ = reqwest::Client::new();\n    let _ = clickhouse::Client::default();\n}\n")
+        check("check: a source change exits 1", _quiet(cmd, ns) == 1)
+        ns.command = "build"
+        _quiet(cmd, ns)
+        # reach all
+        ra = run("all")
+        e_all = {e["id"]: e for e in ra["graph"]["edges"]}
+        check("--reach all: unreached module now matches and the edge is inferred",
+              e_all.get(f"edge:connects:{sv}:service:http-out", {}).get("resolution") == "inferred")
+        # resolve-graph metadata
+        meta2 = json.loads(json.dumps(meta))
+        ids = {p["name"]: p["id"] for p in meta2["packages"]}
+        def node(n, deps):
+            return {"id": ids[n], "deps": [{"name": d, "pkg": ids[d], "dep_kinds": [{"kind": k, "target": None}]} for d, k in deps]}
+        meta2["resolve"] = {"nodes": [node("app", [("kit", None), ("testkit", "dev")]), node("kit", [("leaf", None)]),
+                                      node("leaf", []), node("testkit", []), node("tools", [])]}
+        m2 = Path(td) / "meta2.json"
+        m2.write_text(json.dumps(meta2), encoding="utf-8")
+        g2 = derive(root, out, str(m2), "closure", "x")["graph"]
+        check("resolve graph: same link edges as the dependency lists",
+              {e["id"] for e in g2["edges"] if e["kind"] == "links"} == {e["id"] for e in derive(root, out, str(mfile), "closure", "x")["graph"]["edges"] if e["kind"] == "links"})
+        # Cargo.toml fallback
+        mi = meta_from_cargo_toml(root)
+        check("fallback: Cargo.toml reading finds bins and path deps, resolution inferred",
+              mi.resolution == "inferred" and mi.pkgs["app"]["deps"] == ["kit"] and
+              sorted(b for b, _ in mi.pkgs["app"]["bins"]) == ["local", "server", "worker"] and mi.pkgs["kit"]["deps"] == ["leaf"])
+        # config
+        _w(out, CONFIG_NAME, json.dumps({"signals": [{"service": "redis", "regex": r"\bredis::", "why": "redis client"}],
+                                         "exempt": [{"bin": "tools", "why": "one-shot tool"}]}))
+        _w(root, "crates/app/src/bin/worker.rs", "fn main() { redis::Client::open(); }\n")
+        rc = derive(root, out, str(mfile), "closure", "x")
+        check("config: extra signal applies, exempt bin leaves the undeployed list",
+              "service:redis" in {n["id"] for n in rc["graph"]["nodes"]} and rc["summary"]["not_deployed"] == []
+              and rc["summary"]["exempt"] == {"tools": "one-shot tool"})
+        _w(out, CONFIG_NAME, json.dumps({"exempt": [{"bin": "tools"}]}))
+        try:
+            derive(root, out, str(mfile), "closure", "x")
+            check("refusal: exemption without why exits 2", False)
+        except Usage:
+            check("refusal: exemption without why exits 2", True)
+        _w(out, CONFIG_NAME, json.dumps({"signals": [{"service": "x", "regex": "(", "why": "w"}]}))
+        try:
+            derive(root, out, str(mfile), "closure", "x")
+            check("refusal: bad signal regex exits 2", False)
+        except Usage:
+            check("refusal: bad signal regex exits 2", True)
+        (out / CONFIG_NAME).unlink()
+        try:
+            derive(root, out, str(Path(td) / "missing.json"), "closure", "x")
+            check("refusal: unreadable metadata exits 2", False)
+        except Usage:
+            check("refusal: unreadable metadata exits 2", True)
+        # yaml and use-tree units
+        check("units: use tree expansion",
+              sorted((s, n) for s, n in expand_use("a::{b::{c, d as e}, f::self, g::*}")) ==
+              sorted([(["a", "b", "c"], "c"), (["a", "b", "d"], "e"), (["a", "f"], "f"), (["a", "g", "*"], "*")]))
+        t = parse_yaml("services:\n  a:\n    command: [\"x\", 'y']  # c\n    depends_on:\n      - b\n      - c\n")
+        check("units: yaml flow list and depends_on list",
+              _tokens(t["services"][1]["a"][1]["command"][1]) == ["x", "y"]
+              and [x for _, x in t["services"][1]["a"][1]["depends_on"][1]] == ["b", "c"])
+    bad = [n for n, ok in results if not ok]
+    print(f"selftest: {len(results) - len(bad)}/{len(results)} passed")
+    return 0 if not bad else 1
+
+
+def _silence(f, *a):
+    import contextlib
+    import io
+    with contextlib.redirect_stdout(io.StringIO()):
+        return f(*a)
+
+
+def main(argv=None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if "--selftest" in argv:
+        return selftest()
+    ap = argparse.ArgumentParser(description="Derive the process view (binaries, crates, services).")
+    sub = ap.add_subparsers(dest="command", required=True)
+    for name in ("build", "check"):
+        p = sub.add_parser(name)
+        p.add_argument("--repo", default=".")
+        p.add_argument("--out-dir", default=None)
+        p.add_argument("--metadata", default=None, help="saved `cargo metadata` JSON")
+        p.add_argument("--reach", choices=("closure", "all"), default="closure")
+        p.add_argument("--json", action="store_true")
+    try:
+        args = ap.parse_args(argv)
+    except SystemExit as e:
+        return 2 if e.code else 0
+    try:
+        return cmd(args)
+    except Usage as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -6,7 +6,7 @@ Markdown file is GENERATED from it, so GitHub still renders it and it cannot
 drift. The prose around a block stays hand-written.
 
     vr_mermaid.py import FILE.md [--write] [--repo NAME] [--commit SHA] [--view V] [--force]
-    vr_mermaid.py render FILE.json
+    vr_mermaid.py render FILE.json [--blocks]
     vr_mermaid.py sync DIR
     vr_mermaid.py check DIR
     vr_mermaid.py --selftest [--corpus DIR]
@@ -50,6 +50,26 @@ SUPPORTED MERMAID
   sequenceDiagram   : participant / actor [as "alias"], messages (->> -->> -> --> -x --x -) --)
                       with an optional +/- activation), Note right of / left of / over A[,B],
                       alt/else, opt, loop, par/and, critical/option, break, rect ... end, nested.
+  erDiagram, stateDiagram : RENDER ONLY (derived views `data` and `state`, schema 1.2.0). `import` refuses them with a
+                      message: the JSON is derived from source (vr_data.py and its siblings), never from the Mermaid
+                      text. `render`, `sync` and `check` work. Rules:
+      erDiagram       one entity per node of kind `table` (name = label with every character outside A-Za-z0-9_- turned
+                      into `_`, a leading digit gets a `_` prefix, a repeated name gets `_2`, `_3`); one attribute per
+                      `members` string `name type[ PK][ FK][ NOT NULL]` written `type name PK`, `type name FK` or
+                      `type name PK, FK` (type: every run of characters outside A-Za-z0-9_ becomes `_`, `[]` becomes
+                      `_array`, e.g. numeric(12,4) -> numeric_12_4; NOT NULL has no Mermaid key and is dropped); a table
+                      without members is written as a bare entity name. One relationship per edge of kind `fk`:
+                      `child }o--|| parent : "column"` (the edge label, `fk` when it has none). Every other node and
+                      edge kind is ignored. `render FILE.json --blocks` prints a JSON list of one block per group
+                      ({"group","label","text"}; ungrouped tables form a last block with group ""): the group's tables with
+                      their attributes plus the tables they reference as bare entities; a graph without groups gives one block.
+                      (There is no one-JSON-to-several-blocks marker mechanism: `sync` and `check` use the whole diagram.)
+      stateDiagram    header `stateDiagram-v2`; one composite `state "<group label>" as <id> { ... }` per group (nested by
+                      group.parent), nodes of kind `state` as `state "<label>" as <id>` (just `<id>` when the label equals it),
+                      edges of kind `transition` as `a --> b : label` (inside the composite when both ends are in it,
+                      else at top level). A node whose `stereotype` is `initial` gets `[*] --> it`, `terminal` gets
+                      `it --> [*]` (inside its group's composite). ids are the full node id with every character outside
+                      A-Za-z0-9_ turned into `_` (unique across machines). Other kinds are ignored.
 Any other line stops the import with its line number: a construct that cannot be kept is never dropped.
 
 ID SCHEME (STABLE ID RULE: kind plus content, never a counter or an array position)
@@ -89,7 +109,7 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-SCHEMA_VERSION = "1.0.0"
+SCHEMA_VERSION = "1.0.0"  # of graphs made by import; the schema file is 1.2.0 and accepts them
 MARK_RE = re.compile(r"^<!-- generated from (\S+) by vr_mermaid\.py render; edit the JSON, not this block -->$")
 END_MARK = "<!-- end generated -->"
 EVIDENCE_NOTE = "diagram source authored as JSON (imported from Mermaid)"
@@ -220,6 +240,8 @@ def detect_type(header: str) -> str:
         return "classDiagram"
     if h == "sequenceDiagram":
         return "sequenceDiagram"
+    if re.match(r"^(erDiagram|stateDiagram(-v2)?)$", h):
+        raise MermaidError("%s is render-only: its JSON is derived from source (views data and state), not imported from Mermaid text" % h)
     raise MermaidError("unsupported diagram header %r" % header)
 
 
@@ -697,14 +719,176 @@ def blank_set(g: dict) -> set:
 def render(g: dict) -> str:
     mm = mm_of(g)
     typ = mm.get("type")
-    if typ not in ("flowchart", "classDiagram", "sequenceDiagram"):
-        raise MermaidError("graph has no meta.mermaid.type (flowchart, classDiagram or sequenceDiagram)")
-    out = list(mm.get("preamble") or []) + [mm.get("header") or typ]
+    if typ not in ("flowchart", "classDiagram", "sequenceDiagram", "erDiagram", "stateDiagram"):
+        raise MermaidError("graph has no meta.mermaid.type (flowchart, classDiagram, sequenceDiagram, erDiagram or stateDiagram)")
+    out = list(mm.get("preamble") or []) + [mm.get("header") or ("stateDiagram-v2" if typ == "stateDiagram" else typ)]
     if typ == "sequenceDiagram":
         out += render_sequence(g)
+    elif typ == "erDiagram":
+        out += render_er(g, None)
+    elif typ == "stateDiagram":
+        out += render_state(g)
     else:
         out += render_tree(g, typ)
     return "\n".join(out)
+
+
+# ------------------------------------------------------------------ render only: erDiagram, stateDiagram
+ER_MEMBER_MARKS = ("NOT NULL", "PK", "FK")
+
+
+def safe_word(text: str, fallback: str = "x") -> str:
+    """A Mermaid-safe word: runs of characters outside A-Za-z0-9_ become `_`, a leading digit gets a `_` prefix."""
+    w = re.sub(r"[^A-Za-z0-9_]+", "_", text).strip("_") or fallback
+    return "_" + w if w[0].isdigit() else w
+
+
+def er_names(g: dict) -> dict:
+    """node id -> entity name for every table node: label made safe (A-Za-z0-9_-), repeats get _2, _3 by order."""
+    names: dict = {}
+    used: set = set()
+    for n in g["nodes"]:
+        if n.get("kind") != "table":
+            continue
+        base = re.sub(r"[^A-Za-z0-9_\-]+", "_", full(n)).strip("_") or "table"
+        base = "_" + base if not re.match(r"[A-Za-z_]", base) else base
+        name, k = base, 1
+        while name in used:
+            k += 1
+            name = "%s_%d" % (base, k)
+        used.add(name)
+        names[n["id"]] = name
+    return names
+
+
+def er_attr(member: str) -> str:
+    """`name type[ PK][ FK][ NOT NULL]` -> `type name[ PK[, FK]]`; NOT NULL is dropped (no Mermaid key for it)."""
+    rest = member.strip()
+    marks: list = []
+    while True:
+        for m in ER_MEMBER_MARKS:
+            if rest == m or rest.endswith(" " + m):
+                if m != "NOT NULL":
+                    marks.append(m)
+                rest = rest[: len(rest) - len(m)].rstrip()
+                break
+        else:
+            break
+    parts = rest.split(None, 1)
+    name = safe_word(parts[0] if parts else "", "column")
+    typ = (parts[1] if len(parts) > 1 else "").replace("[]", "_array")
+    typ = safe_word(typ, "unknown")
+    keys = [k for k in ("PK", "FK") if k in marks]
+    return "%s %s%s" % (typ, name, (" " + ", ".join(keys)) if keys else "")
+
+
+def render_er(g: dict, group: str | None) -> list:
+    """Body lines of an erDiagram. group None: the whole graph; else the tables of that group ("" = ungrouped)
+    with their attributes plus the tables they reference as bare entities."""
+    names = er_names(g)
+    nodes = {n["id"]: n for n in g["nodes"] if n["id"] in names}
+    fks = [e for e in g["edges"] if e.get("kind") == "fk" and e["source"] in nodes and e["target"] in nodes]
+    if group is None:
+        full_ids = set(nodes)
+    else:
+        full_ids = {i for i, n in nodes.items() if (n.get("group") or "") == group}
+        fks = [e for e in fks if e["source"] in full_ids]
+    shown = set(full_ids) | {e["target"] for e in fks}
+    out: list = []
+    for n in g["nodes"]:
+        if n["id"] not in shown:
+            continue
+        pad = INDENT
+        attrs = [er_attr(m) for m in (n.get("members") or [])] if n["id"] in full_ids else []
+        if attrs:
+            out.append("%s%s {" % (pad, names[n["id"]]))
+            out += [pad + INDENT + a for a in attrs]
+            out.append(pad + "}")
+        else:
+            out.append("%s%s" % (pad, names[n["id"]]))
+    for e in fks:
+        out.append('%s%s }o--|| %s : "%s"' % (INDENT, names[e["source"]], names[e["target"]], (e.get("label") or "fk").replace('"', "'")))
+    return out
+
+
+def er_blocks(g: dict) -> list:
+    """One block per group of an erDiagram graph: [{"group","label","text"}]; no groups -> one block."""
+    mm = mm_of(g)
+    head = list(mm.get("preamble") or []) + [mm.get("header") or "erDiagram"]
+    tables = [n for n in g["nodes"] if n.get("kind") == "table"]
+    gids = [x["id"] for x in g.get("groups") or []]
+    used = {n.get("group") or "" for n in tables}
+    if not any(gids) or not (used - {""}):
+        return [{"group": "", "label": "", "text": "\n".join(head + render_er(g, None))}]
+    labels = {x["id"]: x.get("label", x["id"]) for x in g.get("groups") or []}
+    order = [i for i in gids if i in used] + ([""] if "" in used else [])
+    return [{"group": i, "label": labels.get(i, ""), "text": "\n".join(head + render_er(g, i))} for i in order]
+
+
+def render_state(g: dict) -> list:
+    nodes = [n for n in g["nodes"] if n.get("kind") == "state"]
+    ids = {n["id"] for n in nodes}
+    groups = {x["id"]: x for x in g.get("groups") or []}
+    sid = {i: safe_word(i) for i in list(ids) + list(groups)}
+    seen: dict = {}
+    for i in list(sid):  # keep ids unique after sanitising
+        k = sid[i]
+        seen[k] = seen.get(k, 0) + 1
+        if seen[k] > 1:
+            sid[i] = "%s_%d" % (k, seen[k])
+    group_of = {n["id"]: (n.get("group") if n.get("group") in groups else None) for n in nodes}
+    edges = [e for e in g["edges"] if e.get("kind") == "transition" and e["source"] in ids and e["target"] in ids]
+
+    def text(obj: dict) -> str:
+        return full(obj).replace('"', "'").replace("\n", " ")
+
+    def body(gid: str | None, depth: int) -> list:
+        pad = INDENT * depth
+        out: list = []
+        for n in nodes:
+            if group_of[n["id"]] != gid:
+                continue
+            lab = text(n)
+            out.append('%sstate "%s" as %s' % (pad, lab, sid[n["id"]]))
+        for x in groups.values():
+            if (x.get("parent") if x.get("parent") in groups else None) == gid and has_content(x["id"]):
+                out.append('%sstate "%s" as %s {' % (pad, text(x), sid[x["id"]]))
+                out += body(x["id"], depth + 1)
+                out.append(pad + "}")
+        for n in nodes:
+            if group_of[n["id"]] != gid:
+                continue
+            if n.get("stereotype") == "initial":
+                out.append("%s[*] --> %s" % (pad, sid[n["id"]]))
+            if n.get("stereotype") == "terminal":
+                out.append("%s%s --> [*]" % (pad, sid[n["id"]]))
+        for e in edges:
+            if lca(group_of[e["source"]], group_of[e["target"]]) == gid:
+                out.append("%s%s --> %s%s" % (pad, sid[e["source"]], sid[e["target"]], (" : " + text(e)) if e.get("label") else ""))
+        return out
+
+    def parent(gid: str | None):
+        p = groups[gid].get("parent") if gid in groups else None
+        return p if p in groups else None
+
+    def chain(gid):
+        c = []
+        while gid is not None:
+            c.append(gid)
+            gid = parent(gid)
+        return c
+
+    def lca(a, b):
+        ca, cb = chain(a), chain(b)
+        for x in ca:
+            if x in cb:
+                return x
+        return None
+
+    def has_content(gid: str) -> bool:
+        return any(gid in chain(group_of[n["id"]]) for n in nodes) or any(parent(x) == gid and has_content(x) for x in groups)
+
+    return body(None, 1)
 
 
 def render_tree(g: dict, typ: str) -> list:
@@ -1005,8 +1189,14 @@ def validate_graph(g: dict) -> list:
 
 def cmd_render(args) -> int:
     try:
-        print(render(json.loads(read(args.file))))
-    except (OSError, ValueError) as exc:
+        g = json.loads(read(args.file))
+        if getattr(args, "blocks", False):
+            if mm_of(g).get("type") != "erDiagram":
+                raise MermaidError("--blocks is for erDiagram graphs")
+            print(json.dumps(er_blocks(g), indent=2))
+            return 0
+        print(render(g))
+    except (OSError, ValueError, KeyError) as exc:
         print("cannot render %s: %s" % (args.file, exc), file=sys.stderr)
         return 2
     return 0
@@ -1392,9 +1582,68 @@ def _selftest(corpus: str | None) -> int:
         ns2 = argparse.Namespace(file=md, write=True, repo="r", commit="c", view=None, force=False)
         before = sorted(os.listdir(d))
         check("import:refuses-bad", cmd_import(ns2) == 1 and sorted(os.listdir(d)) == before)
+    # render-only types: erDiagram (view data) and stateDiagram (view state)
+    ev = [{"tier": "source", "path": "a.rs", "line": 1}]
+    tn = lambda i, label, mem, grp=None: dict({"id": i, "label": label, "kind": "table", "members": mem, "status": "context", "evidence": ev}, **({"group": grp} if grp else {}))
+    er = {"schema_version": "1.2.0", "view": "data", "title": "Data", "meta": {"repo": "r", "commit": "c", "generated_by": "extractor", "mermaid": {"type": "erDiagram", "header": "erDiagram"}},
+          "groups": [{"id": "g:a", "label": "A", "status": "context", "evidence": ev}, {"id": "g:b", "label": "B", "status": "context", "evidence": ev}],
+          "nodes": [tn("table:acct", "acct", ["id uuid PK NOT NULL", "limit numeric(12,4)", "tags text[]"], "g:a"),
+                    tn("table:job-run", "job run", ["id bigint PK", "acct_id uuid FK NOT NULL", "at timestamp with time zone", "bad-name type"], "g:b"),
+                    tn("table:1st", "1st", [], "g:b"),
+                    {"id": "module:x", "label": "x::y", "kind": "module", "status": "context", "evidence": ev}],
+          "edges": [{"id": "edge:fk:table:job-run:table:acct", "source": "table:job-run", "target": "table:acct", "kind": "fk", "label": "acct_id", "status": "context", "evidence": ev},
+                    {"id": "edge:writes:module:x:table:acct", "source": "module:x", "target": "table:acct", "kind": "writes", "count": 3, "status": "context", "evidence": ev}]}
+    want_er = "\n".join(["erDiagram", "    acct {", "        uuid id PK", "        numeric_12_4 limit", "        text_array tags", "    }",
+                         "    job_run {", "        bigint id PK", "        uuid acct_id FK", "        timestamp_with_time_zone at", "        type bad_name", "    }",
+                         "    _1st", '    job_run }o--|| acct : "acct_id"'])
+    check("er:render", render(er) == want_er, render(er))
+    check("er:valid", not validate_graph(er), str(validate_graph(er)[:2]))
+    check("er:deterministic", render(json.loads(json.dumps(er))) == render(er))
+    blocks = er_blocks(er)
+    check("er:blocks-per-group", [b["group"] for b in blocks] == ["g:a", "g:b"] and blocks[1]["text"].split("\n")[1:] == [
+        "    acct", "    job_run {", "        bigint id PK", "        uuid acct_id FK", "        timestamp_with_time_zone at", "        type bad_name", "    }",
+        "    _1st", '    job_run }o--|| acct : "acct_id"'], blocks[1]["text"])
+    check("er:blocks-foreign-bare", "    acct\n" in blocks[1]["text"] + "\n" and "uuid id PK" not in blocks[1]["text"], blocks[1]["text"])
+    check("er:blocks-ungrouped", len(er_blocks(dict(er, groups=[]))) == 1)
+    check("er:ignores-other-kinds", "module" not in render(er) and "writes" not in render(er))
+    check("er:two-keys", er_attr("id uuid PK FK NOT NULL") == "uuid id PK, FK")
+    st = {"schema_version": "1.2.0", "view": "state", "title": "States", "meta": {"repo": "r", "commit": "c", "generated_by": "extractor", "mermaid": {"type": "stateDiagram", "header": "stateDiagram-v2"}},
+          "groups": [{"id": "g:job", "label": "job.status", "status": "context", "evidence": ev}, {"id": "g:run", "label": "Run", "status": "context", "evidence": ev}],
+          "nodes": [{"id": "state:job:new", "label": "new", "kind": "state", "group": "g:job", "stereotype": "initial", "status": "context", "evidence": ev},
+                    {"id": "state:job:done", "label": "done", "kind": "state", "group": "g:job", "stereotype": "terminal", "status": "context", "evidence": ev},
+                    {"id": "state:run:new", "label": "new", "kind": "state", "group": "g:run", "status": "context", "evidence": ev}],
+          "edges": [{"id": "edge:transition:a:b", "source": "state:job:new", "target": "state:job:done", "kind": "transition", "label": "finish", "status": "context", "evidence": ev},
+                    {"id": "edge:transition:c:d", "source": "state:run:new", "target": "state:run:new", "kind": "transition", "status": "context", "evidence": ev}]}
+    want_st = "\n".join(["stateDiagram-v2", '    state "job.status" as g_job {', '        state "new" as state_job_new', '        state "done" as state_job_done',
+                         "        [*] --> state_job_new", "        state_job_done --> [*]", "        state_job_new --> state_job_done : finish", "    }",
+                         '    state "Run" as g_run {', '        state "new" as state_run_new', "        state_run_new --> state_run_new", "    }"])
+    check("state:render", render(st) == want_st, render(st))
+    check("state:valid", not validate_graph(st), str(validate_graph(st)[:2]))
+    # sync and check on a Markdown file holding both generated blocks; refusal of import
+    with tempfile.TemporaryDirectory() as d:
+        for nm, gr in (("er-demo", er), ("state-demo", st)):
+            write(os.path.join(d, nm + ".json"), dump_json(gr))
+            write(os.path.join(d, nm + ".md"), "# t\n\n" + "\n".join(generated_lines(nm + ".json", "stale")) + "\n")
+            check("check:%s-drift" % nm, len(process_dir(d, fix=False)) >= 1)
+            check("sync:%s" % nm, not [x for x in process_dir(d, fix=True) if nm in x] and
+                  not [x for x in process_dir(d, fix=False) if nm in x], str(process_dir(d, fix=False)))
+        check("check:new-types-clean", process_dir(d, fix=False) == [])
+        os.rename(os.path.join(d, "er-demo.md"), os.path.join(d, "er-demo.keep"))
+        write(os.path.join(d, "raw.md"), "```mermaid\nerDiagram\n    A ||--o{ B : x\n```\n")
+        before = sorted(os.listdir(d))
+        ns3 = argparse.Namespace(file=os.path.join(d, "raw.md"), write=True, repo="r", commit="c", view=None, force=False)
+        check("import:refuses-er", cmd_import(ns3) == 1 and sorted(os.listdir(d)) == before)
+    for hdr in ("erDiagram", "stateDiagram-v2", "stateDiagram"):
+        try:
+            import_block(hdr + "\n    A --> B\n")
+            check("import:refuses-" + hdr, False)
+        except MermaidError as exc:
+            check("import:refuses-" + hdr, "render-only" in str(exc), str(exc))
     # the schema declares the new view values and fields
     schema = json.loads(read(os.path.join(HERE, "..", "references", "visual-review", "graph.schema.json")))
     check("schema:views", {"c1", "c2", "c3", "c4", "seq"} <= set(schema["properties"]["view"]["enum"]))
+    check("schema:new-views", {"data", "process", "state"} <= set(schema["properties"]["view"]["enum"]))
+    check("schema:new-types", {"erDiagram", "stateDiagram"} <= set(schema["properties"]["meta"]["properties"]["mermaid"]["properties"]["type"]["enum"]))
     check("schema:frames", "frames" in schema["properties"] and "frame" in schema["$defs"])
     if corpus:
         total, ok, failed = corpus_check(corpus, print)
@@ -1422,6 +1671,7 @@ def main(argv: list | None = None) -> int:
     p.set_defaults(fn=cmd_import)
     p = sub.add_parser("render")
     p.add_argument("file")
+    p.add_argument("--blocks", action="store_true", help="erDiagram: print one block per group as JSON")
     p.set_defaults(fn=cmd_render)
     for name, fn in (("sync", cmd_sync), ("check", cmd_check), ("adopt-anchors", cmd_adopt_anchors)):
         p = sub.add_parser(name)
