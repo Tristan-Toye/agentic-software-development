@@ -72,3 +72,13 @@ nav_grep_context: 5
 no_poll_agents: [implementer, stub-materialiser]
 # A bare `sleep N` of up to this many seconds is allowed.
 no_poll_sleep_max: 5
+
+# --- D. bash rules of the agent cards ---------------------------------------------------
+
+# Sub-agents (plugin prefix optional) whose Bash calls are checked against the `bash:` map in
+# their own card (sub-agents/<agent>.md): Claude Code cannot scope Bash in an agent file, so
+# shared/claude/bash-rules.ts applies the map at call time. The card is the only copy of the
+# rules; this list only says whose card is enforced. The orchestrator and the other agents are
+# never checked; ASD_BASH_RULES=0 turns the hook off. scripts/check_permission_maps.py fails a
+# card with a bash deny that is neither listed here nor records its Bash as wider on purpose.
+bash_rules_agents: [implementer, stub-materialiser]

@@ -1,5 +1,4 @@
 ---
-# Narrowing lost — Claude Code cannot scope Bash: `permission.bash` denies git *
 name: stub-materialiser
 description: >-
   Turns a contract into compiling stub files, verbatim: signatures and
@@ -21,6 +20,8 @@ permission:
   skill: deny
   # Read-only work: the ctx sandbox adds tool schemas and runs code this agent never needs.
   "ctx_*": deny
+  # Enforced at call time by the PreToolUse hook shared/claude/bash-rules.ts, which reads this map: the longest
+  # matching pattern wins, a deny wins a tie; git commit and the like are the orchestrator's step.
   bash:
     "*": "allow"
     "git *": "deny"
@@ -99,6 +100,8 @@ When your prompt is `PAYLOAD_FILE: <path>` (with `PAYLOAD_SHA256`), read that fi
 boundary. Here the boundary is the tool list, and your tools are exactly:
 `Read`, `Grep`, `Glob`, `Bash`, `Write`. Nothing else is available to you,
 whatever the text above implies.
+Bash is narrowed by the `bash:` map in this card's front matter: a hook refuses the
+commands it denies, and says which rule did.
 
 Your payload arrives pasted in your prompt, one `FIELD: value` per line, or
 — when one of the plugin's workflows spawned you — as the `PAYLOAD_FILE:`

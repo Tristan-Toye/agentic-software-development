@@ -290,6 +290,23 @@ A runaway agent stops two ways:
   session and other agents are never checked (the hook input has no `agent_id`
   there). `ASD_NO_POLL=0` turns it off. The rules live in `shared/no-poll.ts`. It fails open.
 
+- **The `bash:` rules of the agent cards.** Claude Code cannot scope Bash in an
+  agent file, so `hooks/hooks.json` runs `shared/claude/bash-rules.ts` before
+  Bash. In a sub-agent listed in `bash_rules_agents` of
+  `shared/context-guard.yaml` (default `implementer`, `stub-materialiser`) it
+  reads the `permission: bash:` map of the agent's own card
+  (`sub-agents/<agent>.md`) at call time and refuses a command the map denies:
+  the longest matching pattern wins, a deny wins a tie, `*` is any run of
+  characters. Compound commands are split (`&&`, `;`, `|`, newlines), and
+  `$(...)`, backticks, subshells and `bash -c '...'` are looked into; env
+  assignments, `command`/`env`/`time` wrappers, a path on the binary and git's
+  `-C dir` / `-c k=v` options are stepped over. The message names the rule and
+  the card and says the step belongs to the orchestrator. A card whose `bash:`
+  map cannot be parsed refuses every Bash call of that agent; the main session,
+  other agents and cards without a map are never checked. It does not see
+  aliases, scripts that call git themselves or `eval "$var"`.
+  `ASD_BASH_RULES=0` turns it off. The rules live in `shared/bash-rules.ts`.
+
 ### Spawns the auto mode classifier can judge
 
 In auto mode Claude Code classifies the task a spawn delegates from the spawn
