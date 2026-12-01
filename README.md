@@ -298,6 +298,15 @@ gets the same two stops from this plugin:
   exclusion guards traversal only, so a named record is corrupted anyway)
   unless it passes `--force-exclude`. `ASD_FIXER_GUARD=0` turns it off; it
   fails open.
+- **A Bash guard.** `hooks/hooks.json` runs `scripts/hooks/bash_guard.py`
+  before every Bash call and denies four shapes the learned rules name: a
+  verdict tool (`cargo test`, `pytest`, `bun test`, the plugin's gates) piped
+  through `head`/`tail`/`grep` (LRN-0112); `git checkout --`/`restore`/`clean -f`
+  over a path with uncommitted work (LRN-0022); a `>` redirect onto an existing
+  secret-named file such as `.env` or `*.pem` (LRN-0044); a `git checkout`/`switch`
+  without `-C` when the repo has several checkouts (LRN-0165). Each refusal
+  names the form that passes. `ASD_BASH_GUARD=0` turns it off; it fails open.
+  Claude Code only: the opencode plugin has no counterpart yet.
 
 - **A hard block for the owner's agent.** `hooks/hooks.json` runs
   `shared/claude/hard-block.ts` before file tools and Bash. It does nothing

@@ -21,7 +21,7 @@ for `flow: 2`), path disjointness, the criterion shapes (EARS, quality
 scenario, a non-empty `Check:` command), anchor existence and the ASD-STE100
 rules. For a dossier that is not yet `done` it also runs the review-cluster rules, each
 named in its message: `[approach-rejected]` (`## Approach` names a rejected option; a DEFECT),
-`[contract-covers-paths]` (a file the contract or a criterion's `(owner: ...)` names is under no
+`[package-guard]` (a changed file's existing sibling test belongs to no work package; a DEFECT), `[contract-covers-paths]` (a file the contract or a criterion's `(owner: ...)` names is under no
 work package; a DEFECT), `[contract-failure-doc]` (a member that can fail or takes a key/id/path
 documents its failure or absent case; a WARNING) and `[anchor-symbol]` (the backticked symbol of
 the sentence appears within 8 lines of the cited `path:line`; a WARNING). Fix a WARNING of these

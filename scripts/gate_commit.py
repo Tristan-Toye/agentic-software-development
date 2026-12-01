@@ -17,7 +17,7 @@ instead of a transcript.
 
     gate_commit.py --root X --paths p1,p2 -m MESSAGE
                    [--gates FILE] [--sign] [--no-verify] [--push]
-                   [--forbid-id DOSSIER_ID]
+                   [--forbid-id DOSSIER_ID] [--contract]
     gate_commit.py --selftest
 
 `--paths` is a comma list (a repeated flag adds to it) of files or directories, relative to `--root` (or
@@ -31,6 +31,13 @@ nothing in a commit) refuses the commit when ID appears in the commit
 message, a named path, a file name under it, or the text of a file under it,
 and names each. Nothing is staged. The Phase 2 contract commit and the Phase
 5 test commit pass the dossier id; cite the Jira key instead.
+
+`--contract` marks the Phase 2 contract commit (LRN-0032). The commit is the base of every
+fork, and a shared type is constructed in tests the defining package's own check never
+visits, so a gates file whose only compile gates are single-package (`cargo ... -p X`,
+`dotnet build X.csproj`) is refused before any gate runs; add a workspace-wide gate
+(`cargo check --workspace --all-targets --locked`, `dotnet build X.sln`). A gates file with
+no compile gate at all is not judged: the check cannot tell which command compiles.
 
 `--gates FILE` runs `run_gates.py FILE --root X` first (`run_gates.py --from-workflow` generates one from CI; the gates file format is
 documented there). The gates see the named paths in `$GATE_PATHS`, space
@@ -190,6 +197,30 @@ def hook_rewrites(root: str, before: dict[str, bytes]) -> dict[str, list[tuple[s
     return out
 
 
+SINGLE_PACKAGE = re.compile(
+    r"\bcargo\b[^\n]*?\s(?:-p|--package)[\s=]|\bdotnet\s+(?:build|test)\b[^\n]*\.(?:cs|fs|vb)proj\b")
+WORKSPACE_WIDE = re.compile(
+    r"\bcargo\b[^\n]*?\s(?:--workspace|--all)\b|\bdotnet\s+(?:build|test)\b[^\n]*\.slnx?\b")
+
+
+def contract_gate_refusal(gates: str | None) -> str | None:
+    """LRN-0032: the contract commit's compile gate is workspace-wide, never one package."""
+    if not gates:
+        return None
+    try:
+        with open(gates, encoding="utf-8") as fh:
+            lines = [l for l in fh.read().splitlines() if l.strip() and not l.lstrip().startswith("#")]
+    except OSError:
+        return None
+    single = [l for l in lines if SINGLE_PACKAGE.search(l)]
+    if single and not any(WORKSPACE_WIDE.search(l) for l in lines):
+        return (f"--contract: the gates compile one package only ({single[0].strip()[:80]!r}). A shared "
+                "type is constructed in tests that check never visits and this commit is every fork's "
+                "base: add a workspace-wide gate (cargo check --workspace --all-targets --locked, or "
+                "dotnet build <solution>.sln) (LRN-0032)")
+    return None
+
+
 def refuse(lines: list[str], reason: str) -> int:
     print("\n".join(clamp([*lines, f"REFUSED: {reason}"])))
     return 1
@@ -207,6 +238,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--push", action="store_true", help="push after the commit")
     ap.add_argument("--forbid-id", metavar="DOSSIER_ID",
                     help="local mode: refuse when this dossier id is in a named path or a file's text")
+    ap.add_argument("--contract", action="store_true",
+                    help="the Phase 2 contract commit: refuse gates that compile one package only (LRN-0032)")
     ap.add_argument("--selftest", action="store_true", help="check the checker")
     args = ap.parse_args(sys.argv[1:] if argv is None else argv)
     if args.selftest:
@@ -228,6 +261,10 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     out_lines: list[str] = []
+    if args.contract:
+        reason = contract_gate_refusal(args.gates)
+        if reason:
+            return refuse(out_lines, reason)
     if args.forbid_id:
         hits = forbidden_id_hits(root, paths, args.forbid_id)
         if args.forbid_id.lower() in (args.message or "").lower():
@@ -407,6 +444,25 @@ def selftest() -> int:
         check("a non-repo root is unusable input", rc == 2)
         rc, _ = call(["--root", root, "--paths", "a.txt", "-m", "x", "--gates", os.path.join(tmp, "none.txt")])
         check("a missing gates file is unusable input", rc == 2)
+
+        # LRN-0032: --contract refuses a single-package compile gate, passes a workspace-wide one.
+        write(tmp, "g_pkg.txt", "build: cargo check -p core --locked\n")
+        write(tmp, "g_ws.txt", "build: cargo check -p core\nall: cargo check --workspace --all-targets --locked\n")
+        write(tmp, "g_none.txt", "fmt: true\n")
+        write(tmp, "g_cs.txt", "build: dotnet build src/Core/Core.csproj\n")
+        write(root, "a.txt", "contract\n")
+        rc, out = call(["--root", root, "--paths", "a.txt", "-m", "c", "--gates", os.path.join(tmp, "g_pkg.txt"), "--contract"])
+        check("--contract refuses a cargo -p only gates file", rc == 1 and "LRN-0032" in out and "nothing staged" not in out)
+        rc, out = call(["--root", root, "--paths", "a.txt", "-m", "c", "--gates", os.path.join(tmp, "g_cs.txt"), "--contract"])
+        check("--contract refuses a single csproj gate", rc == 1 and "LRN-0032" in out)
+        rc, out = call(["--root", root, "--paths", "a.txt", "-m", "c", "--gates", os.path.join(tmp, "g_pkg.txt")])
+        check("without --contract a -p gate is the caller's business", "LRN-0032" not in out)
+        write(root, "a.txt", "contract2\n")
+        rc, out = call(["--root", root, "--paths", "a.txt", "-m", "contract ws", "--gates", os.path.join(tmp, "g_ws.txt"), "--contract"])
+        check("--contract passes when a workspace-wide gate is present", "LRN-0032" not in out)
+        write(root, "a.txt", "contract3\n")
+        rc, out = call(["--root", root, "--paths", "a.txt", "-m", "contract none", "--gates", os.path.join(tmp, "g_none.txt"), "--contract"])
+        check("--contract does not judge a gates file with no compile gate", rc == 0 and "LRN-0032" not in out)
 
         # #262: a commit hook that rewrites a staged test literal is reported, and the call exits 3.
         hook = os.path.join(root, ".git", "hooks", "pre-commit")

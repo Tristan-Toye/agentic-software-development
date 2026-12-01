@@ -97,6 +97,9 @@ times; waves stay in order. A failure prints one FIX LIST
 with every defect of every payload and its exact cure (the `--seal` step last):
 fix the whole list, then run it once more. No lint rule is relaxed by any of it.
 
+**Count the returns.** `verify_wave.py --manifest WAVE.txt` compares the distinct sections it got
+with the manifest's spawn count and prints `SPAWN-DEFECT` (exit 1) when an agent never returned (LRN-0101).
+
 **Admit before you hand-write.** Right after composing, run the same command
 with `--admit-only` (the manifest only gives the spawn count; nothing is
 linted): it takes the slots and waits for them while you have not yet written a
