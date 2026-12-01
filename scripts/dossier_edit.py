@@ -817,7 +817,7 @@ def contract_members(path: str, text: str, is_block: bool = False):
     try:
         if ext == ".rs":
             parser = nav.RustParser(text)
-            return parser.parse(0, len(text), ""), parser.S, nav
+            return _rust_extras(nav, parser, parser.parse(0, len(text), "")), parser.S, nav
         if ext == ".cs":
             parser = nav.CSharpParser(text)
             return parser.parse(0, len(text), ""), parser.S, nav
@@ -833,8 +833,68 @@ def contract_members(path: str, text: str, is_block: bool = False):
                   f"{ext or 'this file type'} is not supported — hand-write that block")
 
 
+# #590: what the Rust parser skips between items and a contract still needs. Module docs (`//!`), item-level macro
+# invocations (`define_text_enum! { ... }`) and free `//` comment runs are pseudo items, kept verbatim; a `//` run
+# directly above an item belongs to it (`lead`). Everything else between items (`use`, blank lines) stays out.
+EXTRA_KINDS = ("moddoc", "macro", "comment")
+_FREE_COMMENT = re.compile(r"\s*//(?![/!])")
+_MACRO_CALL = re.compile(r"([A-Za-z_]\w*(?:::\w+)*)!\s*[(\[{]")
+_DECLARED = re.compile(r"\b(?:enum|struct|trait|type|fn|const|static)\s+([A-Za-z_]\w*)")
+
+
+def _rust_extras(nav, parser, items: list) -> list:
+    lines = parser.text.split("\n")
+    S = parser.S
+    for it in items:  # a free comment run touching the item (no blank line) travels with it
+        k = it.start_line - 1
+        while k > 0 and _FREE_COMMENT.match(lines[k - 1]):
+            k -= 1
+        if k < it.start_line - 1:
+            it.lead = "\n".join(lines[k:it.start_line - 1]) + "\n"
+            it.start_line = k + 1
+    taken = {n for it in items for n in range(it.start_line, it.end_line + 1)}
+    extras = []
+    i = 1
+    while i <= len(lines):
+        row = lines[i - 1]
+        kind, name, qname, j = "", "", "", i
+        if i in taken:
+            i += 1
+            continue
+        if row.lstrip().startswith("//!") or _FREE_COMMENT.match(row):
+            kind = "moddoc" if row.lstrip().startswith("//!") else "comment"
+            while j < len(lines) and j + 1 not in taken and (
+                    lines[j].lstrip().startswith("//!") if kind == "moddoc" else bool(_FREE_COMMENT.match(lines[j]))):
+                j += 1
+            name = qname = "//!" if kind == "moddoc" else row.strip()[:50]
+        elif (m := _MACRO_CALL.match(row)) and m.group(1) != "macro_rules":
+            kind, name = "macro", m.group(1)
+            try:
+                close = parser.pairs[S.starts[i - 1] + m.end() - 1]
+            except KeyError:
+                i += 1
+                continue
+            j = S.line(close)
+            body = S.text[S.starts[i - 1]:S.eol(j)]
+            decl = _DECLARED.search(body)
+            qname = f"{name}({decl.group(1)})" if decl else name
+        else:
+            i += 1
+            continue
+        it = nav.Item("rust", kind, name, qname)
+        it.head = it.attr = it.sig_start = S.starts[i - 1]
+        it.end = it.sig_end = S.eol(j)
+        it.start_line, it.end_line = i, j
+        extras.append(it)
+        i = j + 1
+    return sorted(items + extras, key=lambda x: x.head)
+
+
 def _render(it, S, nav) -> str:
-    return nav.contract(it, S) if it.kind != "const" or it.lang != "python" else S.text[S.line_start(it.head):it.end]
+    if it.lang == "rust" and it.kind in EXTRA_KINDS:
+        return S.text[S.line_start(it.head):it.end]
+    body = nav.contract(it, S) if it.kind != "const" or it.lang != "python" else S.text[S.line_start(it.head):it.end]
+    return getattr(it, "lead", "") + body
 
 
 def rebuild_block(path: str, file_text: str) -> str:
@@ -990,7 +1050,11 @@ def mentioned_names(text: str) -> set[str]:
 
 def mentioned_keys(path: str, file_text: str, names: set[str]) -> set[str]:
     items, S, nav, keys, _ = scoped_members(path, file_text)
-    return {keys[id(it)] for it, _ in nav.flatten(items) if it.name in names and not _is_test_item(it, S)}
+    def hit(it) -> bool:
+        if it.kind == "macro":  # `define_text_enum! { pub enum Kind { .. } }` is named by what it declares
+            return bool(names & set(re.findall(r"[A-Za-z_]\w{3,}", S.text[it.head:it.end])))
+        return it.name in names
+    return {keys[id(it)] for it, _ in nav.flatten(items) if hit(it) and not _is_test_item(it, S)}
 
 
 def baseline_of(text: str) -> str:
@@ -1044,6 +1108,26 @@ def contract_blocks(lines: list[str]) -> list[tuple[str, int, int]]:
     return out
 
 
+SOURCE_EXTS = (".rs", ".py", ".cs")
+
+
+def _non_source(lines: list[str], path: str, a: int) -> str | None:
+    """#590: a block of a file that is not source (SQL, TOML, ...) is never parsed or refused. None for a source block;
+    `verbatim` when its heading says `the file verbatim` (the file is copied in), else `as written` (left alone)."""
+    if os.path.splitext(path)[1].lower() in SOURCE_EXTS:
+        return None
+    head = next((lines[k] for k in range(a - 1, -1, -1) if lines[k].startswith("#")), "")
+    return "verbatim" if re.search(r"(?i)\bthe file verbatim\b", head) else "as written"
+
+
+def _verbatim_block(path: str, fp: str) -> list[str]:
+    try:
+        body = read(fp)
+    except OSError as err:
+        raise Refused(f"{path}: cannot read {fp}: {err}")
+    return (body[:-1] if body.endswith("\n") else body).split("\n")
+
+
 def sync_contract(text: str, root: str) -> tuple[str, list[str], list[str]]:
     """(new dossier text, one note per block, per-member problems found after
     rebuilding — empty when every block equals its file's members)."""
@@ -1067,6 +1151,12 @@ def sync_contract(text: str, root: str) -> tuple[str, list[str], list[str]]:
         notes.append(f"baseline {baseline[:8]} is not in {root}: every block holds its whole file")
     for path, a, b in reversed(blocks):
         fp = path if os.path.isabs(path) else os.path.join(root, path)
+        mode = _non_source(lines, path, a)
+        if mode:
+            if mode == "verbatim":
+                lines[a:b] = _verbatim_block(path, fp)
+            notes.append(f"copied `{path}` verbatim" if mode == "verbatim" else f"left `{path}` as written (not source)")
+            continue
         try:
             file_text = read(fp)
         except OSError as err:
@@ -1078,6 +1168,8 @@ def sync_contract(text: str, root: str) -> tuple[str, list[str], list[str]]:
     new_lines = new.split("\n")
     for path, a, b in contract_blocks(new_lines):
         fp = path if os.path.isabs(path) else os.path.join(root, path)
+        if _non_source(new_lines, path, a):
+            continue
         for p in verify_block(fp, "\n".join(new_lines[a:b]), read(fp)):
             problems.append(f"{path}: {p}")
     return new, notes[:1 if baseline else 0] + list(reversed(notes[1 if baseline else 0:])), problems
@@ -1093,6 +1185,9 @@ def sync_scoped(lines: list[str], blocks: list[tuple[str, int, int]], root: str,
     try:
         for path, a, b in blocks:
             fp = path if os.path.isabs(path) else os.path.join(root, path)
+            if _non_source(lines, path, a):
+                named.append(set())
+                continue
             try:
                 block_keys = set(scoped_members(fp, "\n".join(lines[a:b]), True)[4])
             except Refused as err:
@@ -1119,11 +1214,18 @@ def sync_scoped(lines: list[str], blocks: list[tuple[str, int, int]], root: str,
     seen: set[str] = set()
     plans = []
     for (path, a, b), keys in zip(blocks, named):
-        file_text, changed = files[path]
         fp = path if os.path.isabs(path) else os.path.join(root, path)
+        mode = _non_source(lines, path, a)
+        if mode:
+            block = "\n".join(_verbatim_block(path, fp) if mode == "verbatim" else lines[a:b])
+            notes.append(f"copied `{path}` verbatim" if mode == "verbatim" else f"left `{path}` as written (not source)")
+            plans.append((a, b, block, fp, "", None, path))
+            continue
+        file_text, changed = files[path]
         present = set(scoped_members(fp, file_text)[4])
         gone = sorted(keys - present)
-        scope = (keys & present) | ((changed | mentioned_keys(fp, file_text, mentions)) - all_named[path] if path not in seen else set())
+        scope = (keys & present) | ((changed | mentioned_keys(fp, file_text, mentions) | {k for k in present if k.startswith("moddoc ")})
+                                    - all_named[path] if path not in seen else set())
         seen.add(path)
         block = scoped_block(fp, file_text, scope)
         if not scope:
@@ -1137,6 +1239,8 @@ def sync_scoped(lines: list[str], blocks: list[tuple[str, int, int]], root: str,
     new = "\n".join(out)
     new_lines = new.split("\n")
     for (path, a, b), plan in zip(contract_blocks(new_lines), plans):
+        if plan[5] is None:
+            continue
         for p in verify_scoped(plan[3], "\n".join(new_lines[a:b]), plan[4], plan[5]):
             problems.append(f"{path}: {p}")
     return new, notes + unread, problems
@@ -1630,7 +1734,40 @@ def selftest() -> int:
             fh.write(bad)
         with contextlib.redirect_stderr(errbuf), contextlib.redirect_stdout(io.StringIO()):
             rc3 = run(["sync-contract", path, "--root", td])
-        check("an unsupported language refuses (exit 1, file untouched)", rc3 == 1 and read(path) == bad)
+        check("a non-source block with no `verbatim` heading is left as written (exit 0, #590)", rc3 == 0 and "### src/lib.txt\n\n```rust\n/// Max." in read(path) and read(path) != bad)
+
+    # #590: a block with module docs, an item-level macro, a free `//` run and a SQL sibling round-trips byte-identical.
+    with tempfile.TemporaryDirectory() as td:
+        os.makedirs(os.path.join(td, "src"))
+        RS4 = ("//! Module doc.\n//! Second line.\n\nuse std::fmt;\n\ndefine_text_enum! {\n    pub enum Kind { A, B }\n}\n\n"
+               "// Free note.\n// Second note.\n\n// Touching the impl.\n/// The impl.\nimpl K {\n    /// Go.\n    pub fn go(&self) {\n        a();\n    }\n}\n")
+        SQL = "CREATE TABLE t (id int);\nCREATE INDEX i ON t (id);\n"
+        open(os.path.join(td, "src", "s.rs"), "w", encoding="utf-8").write(RS4)
+        open(os.path.join(td, "src", "m.sql"), "w", encoding="utf-8").write(SQL)
+        open(os.path.join(td, "src", "c.toml"), "w", encoding="utf-8").write("a = 1\n")
+        D4 = ("## Contract\n\n### `src/s.rs`\n\n```rust\nstale\n```\n\n### `src/m.sql` — the file verbatim\n\n```sql\nstale\n```\n\n"
+              "### `src/c.toml` — hand-written\n\n```toml\nkept = 1\n```\n\n## Build log\n\n- x\n")
+        n1, notes1, p1 = sync_contract(D4, td)
+        want_rs = ("//! Module doc.\n//! Second line.\n\ndefine_text_enum! {\n    pub enum Kind { A, B }\n}\n\n"
+                   "// Free note.\n// Second note.\n\n// Touching the impl.\n/// The impl.\nimpl K {\n    /// Go.\n    pub fn go(&self) { … }\n}")
+        check("sync keeps module docs, a macro, a free `//` run and the run touching an impl", want_rs in n1 and p1 == [])
+        check("sync copies a `the file verbatim` block and leaves another non-source block alone",
+              "```sql\nCREATE TABLE t (id int);\nCREATE INDEX i ON t (id);\n```" in n1 and "```toml\nkept = 1\n```" in n1
+              and any("verbatim" in x for x in notes1) and any("as written" in x for x in notes1))
+        n2, _, p2 = sync_contract(n1, td)
+        check("an unchanged file round-trips byte-identical, SQL sibling included", n2 == n1 and p2 == [])
+        cut = n1.replace("define_text_enum! {\n    pub enum Kind { A, B }\n}", "define_text_enum! {\n    pub enum Kind { A }\n}")
+        check("a macro cut short is a MISMATCH", any("MISMATCH" in q and "macro" in q for q in
+              verify_block("s.rs", cut.split("```rust\n")[1].split("```")[0], RS4)))
+        # the same under a baseline: the module doc and a macro the block names survive
+        g = lambda *x: subprocess.run(["git", "-C", td, "-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", *x], capture_output=True, text=True)
+        g("init", "-q"); g("add", "-A"); g("commit", "-q", "-m", "base")
+        sha4 = g("rev-parse", "HEAD").stdout.strip()
+        SB = n1.replace("## Contract", f"---\nid: W-1\nbaseline_commit: {sha4}\n---\n\n## Contract", 1)
+        sb1 = sync_contract(SB.replace(want_rs, "define_text_enum! {\n    pub enum Kind { A, B }\n}\n\nimpl K {\n    pub fn go(&self) { … }\n}"), td)[0]
+        check("scoped sync keeps the module doc and the named macro, with an unchanged file", "//! Module doc.\n//! Second line." in sb1
+              and "pub enum Kind { A, B }" in sb1 and "```sql\nCREATE TABLE t" in sb1)
+        check("scoped sync is idempotent over those shapes", sync_contract(sb1, td)[0] == sb1)
 
     # sync-contract under a baseline: named + changed only, nothing a reader needs lost.
     with tempfile.TemporaryDirectory() as td:

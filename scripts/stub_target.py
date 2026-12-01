@@ -2,6 +2,7 @@
 """The stub a new build targets: the accepting stub, a fresh cut, or a wait.
 
     stub_target.py --root R [--wait] [--dry-run]
+    stub_target.py --root R --blockers <dossier id> --base <ref>
     stub_target.py --selftest
 
 Prints the branch and exits 0 when there is one to build on:
@@ -16,12 +17,18 @@ runner the build ends its turn with `RUNNER: WAITING stub` instead, and the runn
 After a new cut, `map_refresh_pr.py` runs detached to refresh the committed architecture map as a pull request into the
 new stub (opt-in: only when the repo already commits one; ASD_MAP_REFRESH=0 disables). This is the fallback: the /stub command also
 runs it with `--moment integrate` before its full run (a receipt is bound to one head SHA), so development gets current maps in the stub's own merge. `--dry-run` cuts nothing (prints `cut stub/<today>`). Exit 2 on a git or gh failure. `ASD_GH_BIN` replaces gh.
+
+`--blockers` (Phase 0 of /work-on, before any worktree): one line per `blocked_by` entry of the dossier, `<id>: met`,
+`<id>: not done (<status>)` or `<id>: built, not merged (<branch>)`. A blocker counts as met only when its status is
+`done` AND its branch head is an ancestor of `--base` (`git merge-base --is-ancestor`); a branch that is gone (deleted
+on merge) reads as merged. Exit 0 when every blocker is met, 4 when any is not.
 """
 from __future__ import annotations
 
 import argparse
 import datetime
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -109,11 +116,63 @@ def spawn_map_refresh(root: str, stub: str) -> None:
         pass
 
 
+def _front(text: str) -> str:
+    m = re.match(r"---\n(.*?)\n---\n", text or "", re.S)
+    return m.group(1) if m else ""
+
+
+def _blocked_by(fm: str) -> list[str]:
+    b = re.search(r"(?m)^blocked_by:[ \t]*\[([^\]]*)\]", fm)
+    if b:
+        items = b.group(1).split(",")
+    else:
+        b = re.search(r"(?m)^blocked_by:[ \t]*(?:#.*)?\n((?:[ \t]+-[^\n]*\n?)+)", fm)
+        items = [ln.strip()[1:] for ln in b.group(1).splitlines()] if b else []
+    return [i for i in (x.split("#")[0].strip().strip("'\"") for x in items) if i]
+
+
+def _dossier_front(root: str, did: str) -> str | None:
+    d = os.path.join(root, ".discovery", "dossiers")
+    try:
+        names = sorted(n for n in os.listdir(d) if re.match(re.escape(did) + r"(-.*)?\.md$", n))
+        return _front(open(os.path.join(d, names[0]), encoding="utf-8").read()) if names else None
+    except OSError:
+        return None
+
+
+def blocker_states(root: str, dossier: str, base: str) -> list[tuple[str, str]]:
+    """(blocker id, state) for each `blocked_by` entry: `met`, `not done (<status>)` or `built, not merged (<branch>)`.
+    `done` alone is not met: the blocker's head must be an ancestor of `base` (#631)."""
+    out = []
+    for b in _blocked_by(_dossier_front(root, dossier) or ""):
+        fm = _dossier_front(root, b)
+        status = (re.search(r"(?m)^status:[ \t]*(\S+)", fm) or [None, ""])[1] if fm is not None else "missing"
+        if status != "done":
+            out.append((b, f"not done ({status or 'no status'})"))
+            continue
+        br = re.search(r"(?m)^branch:[ \t]*([^\s#]+)", fm or "")
+        branch = br.group(1) if br and br.group(1) != "null" else ""
+        head = ""
+        for ref in ([f"refs/remotes/origin/{branch}", f"refs/heads/{branch}"] if branch else []):
+            rc, sha = sh(["git", "-C", root, "rev-parse", "--verify", "-q", ref + "^{commit}"])
+            if rc == 0:
+                head = sha.strip(); break
+        if not head:  # no branch recorded, or deleted on merge: nothing left to be unmerged
+            out.append((b, "met")); continue
+        rc, msg = sh(["git", "-C", root, "merge-base", "--is-ancestor", head, base])
+        if rc not in (0, 1):
+            raise RuntimeError(f"merge-base --is-ancestor {head[:9]} {base} failed: {msg[:150]}")
+        out.append((b, "met" if rc == 0 else f"built, not merged ({branch})"))
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
     ap.add_argument("--root")
     ap.add_argument("--wait", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--blockers", metavar="DOSSIER")
+    ap.add_argument("--base")
     ap.add_argument("--selftest", action="store_true")
     a = ap.parse_args(argv)
     if a.selftest:
@@ -121,6 +180,13 @@ def main(argv: list[str] | None = None) -> int:
     if not a.root:
         ap.print_usage(sys.stderr); return 2
     try:
+        if a.blockers:
+            if not a.base:
+                ap.print_usage(sys.stderr); return 2
+            states = blocker_states(a.root, a.blockers, a.base)
+            for did, st in states:
+                print(f"{did}: {st}")
+            return 0 if all(st == "met" for _, st in states) else 4
         while True:
             rc, out = target(a.root, a.dry_run)
             if rc == 0 or not a.wait:
@@ -185,6 +251,27 @@ def selftest() -> int:
         except RuntimeError as e:
             ok = "git ls-remote failed" in str(e) and "gh api" in str(e)
         check("both failing: an error (the runner's wait retries it), never a guess", ok)
+    # #631: a blocker whose dossier says `done` but whose branch is not in the base is built, not merged.
+    with tempfile.TemporaryDirectory() as tmp:
+        g = lambda *x: subprocess.run(["git", "-C", tmp, "-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", *x], capture_output=True, text=True)
+        g("init", "-q", "-b", "stub")
+        dd = os.path.join(tmp, ".discovery", "dossiers"); os.makedirs(dd)
+        doc = lambda n, st, br, bl="[]": open(os.path.join(dd, f"W-{n}-x.md"), "w").write(f"---\nid: W-{n}\nstatus: {st}\nbranch: {br}\nblocked_by: {bl}\n---\n")
+        g("commit", "-q", "--allow-empty", "-m", "base")
+        g("checkout", "-q", "-b", "feat/w1"); open(os.path.join(tmp, "w1"), "w").write("1"); g("add", "w1"); g("commit", "-q", "-m", "w1")
+        g("checkout", "-q", "-b", "feat/w2", "stub"); open(os.path.join(tmp, "w2"), "w").write("2"); g("add", "w2"); g("commit", "-q", "-m", "w2")
+        g("checkout", "-q", "stub")
+        g("merge", "-q", "--no-ff", "-m", "merge w2", "feat/w2")
+        doc(1, "done", "feat/w1"); doc(2, "done", "feat/w2"); doc(3, "building", "feat/w3"); doc(4, "done", "gone/w4")
+        doc(9, "ready", "feat/w9", "[W-1, W-2, W-3, W-4]  # why")
+        got = dict(blocker_states(tmp, "W-9", "stub"))
+        check("a done blocker whose branch is not merged into the base is `built, not merged`", got["W-1"] == "built, not merged (feat/w1)", str(got))
+        check("a done blocker whose head is an ancestor of the base is met", got["W-2"] == "met", str(got))
+        check("a blocker that is not done keeps its status; a deleted branch reads as merged", got["W-3"] == "not done (building)" and got["W-4"] == "met", str(got))
+        out = subprocess.run([sys.executable, os.path.abspath(__file__), "--root", tmp, "--blockers", "W-9", "--base", "stub"], capture_output=True, text=True)
+        check("the CLI prints one line per blocker and exits 4 while one is unmerged", out.returncode == 4 and "W-1: built, not merged (feat/w1)" in out.stdout, out.stdout)
+        g("merge", "-q", "--no-ff", "-m", "merge w1", "feat/w1")
+        check("once merged into the base the same blocker is met", dict(blocker_states(tmp, "W-9", "stub"))["W-1"] == "met")
     print("FAILED: " + ", ".join(fails) if fails else "all ok")
     return 1 if fails else 0
 

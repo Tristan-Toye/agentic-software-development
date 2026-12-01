@@ -160,8 +160,11 @@ This is the step everything else depends on.
    keeps the members it names, plus the file's members added or changed since
    `baseline_commit` and those the dossier's work packages, criteria, approach
    or checklist mention in backticks; the rest of the file stays out. Name an
-   unchanged member in its block when a blind author needs it. Never
-   hand-copy a block.
+   unchanged member in its block when a blind author needs it. A Rust block
+   keeps its module docs (`//!`), item-level macro invocations and free `//`
+   comments; a block of a file that is not source (SQL, TOML) is left as
+   written, or copied in when its heading says "the file verbatim". Nothing is
+   saved, demoted or restored around a sync. Never hand-copy a block.
 
    Detail: `ref_section` with `phase-2-conditional` and the heading "A stub that extends a base class outside the contract inherits that base's decisions". (when a stub overrides a hook of a template method.)
 

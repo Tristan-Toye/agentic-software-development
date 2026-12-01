@@ -65,6 +65,27 @@ returning `/plan` run finds the note and no later `/work-on` run resumes a
 dossier whose plan was found wrong — never a reason to silently re-plan
 inline.
 
+**A blocker is met only when it is merged into the base — a `ready` dossier
+with `blocked_by`, before any worktree or fan-out.** `done` says the blocker
+was built, not that its change is in the code this build forks from. Take the
+base the build forks from (the accepting stub: `stub_target.py --root <repo>
+--dry-run`; else `origin/development`), `git fetch` it, and run:
+
+```bash
+python3 ${PLUGIN_ROOT}/scripts/stub_target.py --root <this checkout> --blockers <ID> --base <base ref>
+```
+
+It prints `<id>: met | not done (<status>) | built, not merged (<branch>)` per
+blocker and exits 4 while any is not `met`; it checks the blocker's branch head
+with `git merge-base --is-ancestor <head> <base>` (a deleted branch reads as
+merged; a squash-merged blocker whose head is not in the base needs its PR state
+checked by hand). On `built, not merged` start nothing — no worktree, no agent —
+and report it with the three options: **wait** for the blocker's PR to merge,
+**merge its branch** into the build (the build's PR then carries the blocker's
+commits until the blocker's own PR merges), or **re-plan without the
+dependency**. Under the runner end the turn with the question; log
+`BLOCKER-UNMERGED: <id> <branch> not in <base>`.
+
 **Refresh the contract target — a `ready` dossier with `flow: 2`, before the
 claim.** The code may have moved since `/plan` checked it. Run, in this checkout (a
 `plan-branch=` build: pass the path of the copy you read from that branch,
