@@ -233,7 +233,7 @@ def negative_control_findings(agent: str, maps: Mapping[str, object]) -> list[st
 
 
 # permission key -> the Claude Code tool it governs. Mirrors the
-# table of the cards' blindness guard; `list` has no Claude counterpart.
+# table of the cards' blindness guard.
 CLAUDE_TOOL_OF: dict[str, str] = {
     "read": "Read",
     "edit": "Edit",

@@ -11,9 +11,7 @@ effort: high
 maxTurns: 30
 # The blindness map: read by scripts/check_permission_maps.py and the shared tests, ignored by Claude Code.
 permission:
-  doom_loop: deny
   # Plugin tools no subagent uses: each schema rides on every step.
-  "envsitter_*": deny
   EnterWorktree: deny
   ExitWorktree: deny
   # A subagent asks no user and keeps no todo list: each schema rides on every step.
@@ -32,7 +30,6 @@ permission:
   write: deny
   bash: deny
   grep: deny
-  list: deny
   webfetch: deny
   websearch: deny
   task: deny
