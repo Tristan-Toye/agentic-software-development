@@ -835,6 +835,7 @@ COMPACT_WINDOW_DEFAULT = 250000
 DESC_CAP = 460   # the longest agent, command or skill description the selftest allows (measured prefix cost, runner.md)
 SPLIT_AT_DEFAULT = 135000
 PLAN_LAST_PHASE = 8   # /plan's last phase: its checkpoint is followed by the final report, never a new session
+FD_FIRST_STEP, FD_LAST_STEP = 3, 7   # /fix-deferred: Steps 1-3 are one prep call (one session); Step 7 is the last, its report follows
 # Models whose context window is 200k: a larger auto-compact window is meaningless there (the CLI caps it at the
 # window), so none is passed. claude-opus-5-5 and claude-sonnet-5-5 report a 1M window (modelUsage.contextWindow).
 SMALL_WINDOW = re.compile(r"haiku-[34]|claude-3|opus-4|sonnet-4|\[200k\]", re.I)
@@ -1843,6 +1844,23 @@ class Runner:
         ph = plan_resume_pack.phase_of(cp.get("name", ""))
         return self.plan_sessions() and ph is not None and ph < PLAN_LAST_PHASE and plan_resume_pack.is_phase_end(cp)
 
+    def fd_sessions(self) -> bool:
+        """A /fix-deferred run gives each step from Step 4 on a fresh session (ASD_RUNNER_FD_SESSIONS=0 turns it off)."""
+        return self.command == "fix-deferred" and (os.environ.get("ASD_RUNNER_FD_SESSIONS") or "1").strip() != "0"
+
+    def fd_step_split(self, cp: dict) -> bool:
+        """The checkpoint closes a /fix-deferred step from Step 3 on: its NEXT line names a later step (`NEXT: Step 5 — review`).
+        The session ends here whatever its context. Steps 1 and 2 are checkpointed inside the one prep call, so they never
+        cut; nor does a checkpoint inside a step, whose NEXT line names the same step or none (`NEXT: Skill phase4-wave
+        ...`, `NEXT: wait for CI ...`, as real Step 4 and 6 checkpoints read), nor Step 7's own (its report follows)."""
+        if not self.fd_sessions():
+            return False
+        m = re.search(r"Step\s+(\d+)", cp.get("name", ""))
+        if not m or not (FD_FIRST_STEP <= int(m.group(1)) < FD_LAST_STEP):
+            return False
+        n = re.search(r"Step\s+(\d+)", plan_resume_pack.next_line(cp.get("summary", "")))
+        return bool(n) and int(n.group(1)) > int(m.group(1))
+
     def plan_handoff(self) -> str | None:
         """The fresh /plan session's start: the resume pack (last checkpoints, the phase doc's path, the dossier sections
         that phase needs, the findings paths, the owner's answers since), instead of the phase docs and the whole dossier."""
@@ -1880,6 +1898,10 @@ class Runner:
                 break
         if nxt:
             rows.append(nxt)
+        if self.fd_sessions():
+            rows.append("This session is a fresh one: the steps above are done. Their state is in these checkpoints, the run state "
+                        "`.discovery/deferred/<ID>.fix.json` and the stacked worktree it names; read only the command's section for "
+                        "the step you start, never the triage or the earlier steps' output again.")
         rows.append("Continue from there; do not redo finished stages.")
         return "\n".join(rows)
 
@@ -2545,7 +2567,8 @@ class Runner:
             self.checkpoints.append({"name": str(inp.get("phase", "")), "summary": str(inp.get("summary", ""))})
             write_json(self.cp_path, self.checkpoints)
             at = int(env_num("ASD_RUNNER_SPLIT_AT", SPLIT_AT_DEFAULT, int))
-            if at > 0 and not self.split and (self.ctx >= at or self.plan_phase_split(self.checkpoints[-1])):
+            if at > 0 and not self.split and (self.ctx >= at or self.plan_phase_split(self.checkpoints[-1])
+                                                   or self.fd_step_split(self.checkpoints[-1])):
                 self.split = {"tid": tid, "mid": msg.get("id") or "", "name": self.checkpoints[-1]["name"], "ctx": self.ctx, "ready": False}
 
     def track_event(self, ev: dict) -> None:
@@ -4386,14 +4409,15 @@ for raw in sys.stdin:
         import time; time.sleep(600)
     acts = script["turns"][turn]; turn += 1
     final = ""
-    for a in acts:
+    for k, a in enumerate(acts):
         if "checkpoint" in a:
-            msg = {"id": f"m{n}-{turn}", "content": [{"type": "text", "text": "SECRET-MODEL-TEXT"}, {"type": "tool_use", "id": f"t{n}{turn}", "name": "mcp__plugin_agentic-software-development_nav__phase_checkpoint", "input": {"phase": a["checkpoint"][0], "summary": a["checkpoint"][1]}}]}
+            tid = f"t{n}{turn}" + (f"-{k}" if k else "")   # one id per checkpoint: a turn may take several
+            msg = {"id": f"m{n}-{turn}" + (f"-{k}" if k else ""), "content": [{"type": "text", "text": "SECRET-MODEL-TEXT"}, {"type": "tool_use", "id": tid, "name": "mcp__plugin_agentic-software-development_nav__phase_checkpoint", "input": {"phase": a["checkpoint"][0], "summary": a["checkpoint"][1]}}]}
             if "ctx" in a:
                 msg["usage"] = {"input_tokens": 3, "cache_read_input_tokens": a["ctx"] - 1003, "cache_creation_input_tokens": 1000, "output_tokens": 5}
             out({"type": "assistant", "message": msg})
             if "ctx" in a:
-                out({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": f"t{n}{turn}", "content": "ok"}]}})
+                out({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid, "content": "ok"}]}})
                 if a.get("go_on"):   # the session works on after the checkpoint: one more API response, then the turn's end
                     out({"type": "assistant", "message": {"id": f"m{n}-{turn}b", "content": [{"type": "text", "text": "more work"}], "usage": {"input_tokens": 3, "cache_read_input_tokens": a["ctx"], "cache_creation_input_tokens": 0}}})
                     import time; time.sleep(0.5)
@@ -6799,6 +6823,46 @@ def selftest() -> int:
         env.pop("ASD_RUNNER_PLAN_SESSIONS")
         check("plan sessions: /work-on is unchanged (a phase checkpoint at low context does not split)",
               not any(t.startswith("split at checkpoint Phase 4") for t in t260))
+
+        # a /fix-deferred run: Steps 1-3 are one session, then each step from Step 4 gets a fresh one
+        env["ASD_GH_BIN"] = f"{sys.executable} {os.path.join(fdir, 'gh_ready.py')}"
+        scenario([
+            {"turns": [[{"checkpoint": ["Phase 3 — Fix-deferred — Step 1 — Triage", "3 direct\nNEXT: Step 2"], "ctx": 30000},
+                        {"checkpoint": ["Phase 3 — Fix-deferred — Step 3 — The stacked branch", "worktree /w\nNEXT: Step 4 — fix the direct items"], "ctx": 45000},
+                        {"final": "RUNNER: STAGE-DONE Step 3"}]]},
+            {"turns": [[{"checkpoint": ["Phase 3 — Fix-deferred — Step 4 — wave 1", "D-1 fixed\nNEXT: Step 4 — wave 2"], "ctx": 50000},
+                        {"checkpoint": ["Phase 3 — Fix-deferred — Step 4 — Fix the direct items", "D-1, D-2 fixed\nNEXT: Step 5 — review"], "ctx": 60000},
+                        {"final": "RUNNER: STAGE-DONE Step 4"}]]},
+            {"turns": [[{"checkpoint": ["Phase 3 — Fix-deferred — Step 7 — Report", "PR #9\nNEXT: report"], "ctx": 40000}, {"final": "RUNNER: DONE"}]]},
+        ])
+        p = start("W-268", "--command", "fix-deferred")
+        p.wait(timeout=60)
+        t268 = texts("W-268")
+        check("fix-deferred sessions: the Step 3 checkpoint ends the prep session at 45k; Step 1's does not",
+              "split at checkpoint Phase 3 — Fix-deferred — Step 3 — The stacked branch: context 45k" in t268
+              and not any("split at checkpoint Phase 3 — Fix-deferred — Step 1" in t for t in t268))
+        check("fix-deferred sessions: a checkpoint that stays in Step 4 does not split, the one leaving it does, Step 7's never",
+              not any("Step 4 — wave 1: context" in t for t in t268)
+              and "split at checkpoint Phase 3 — Fix-deferred — Step 4 — Fix the direct items: context 60k" in t268
+              and not any("Step 7" in t and t.startswith("split at") for t in t268) and open(os.path.join(fdir, "count")).read() == "3")
+        m2 = msgs(2)
+        check("fix-deferred sessions: the next session starts with the hand-off, the checkpoints and the fresh-session note",
+              m2[1].startswith("RUNNER HAND-OFF") and "Step 3 — The stacked branch: worktree /w" in m2[1]
+              and "NEXT: Step 4 — fix the direct items" in m2[1] and "This session is a fresh one" in m2[1])
+        rf = Runner(root, "W-269", "fix-deferred", None, "auto", 1)
+        env_fd = os.environ.get("ASD_RUNNER_FD_SESSIONS")
+        os.environ["ASD_RUNNER_FD_SESSIONS"] = "0"
+        off = rf.fd_step_split({"name": "Phase 3 — Fix-deferred — Step 5 — Review", "summary": "NEXT: Step 6"})
+        os.environ.pop("ASD_RUNNER_FD_SESSIONS")
+        if env_fd is not None:
+            os.environ["ASD_RUNNER_FD_SESSIONS"] = env_fd
+        check("fix-deferred sessions: off with ASD_RUNNER_FD_SESSIONS=0; no cut when NEXT names no later step; other commands never",
+              not off and rf.fd_step_split({"name": "Phase 3 — Fix-deferred — Step 5 — Review", "summary": "NEXT: Step 6"})
+              and not rf.fd_step_split({"name": "Phase 4 — Fix-deferred — Step 4 — Fix wave composed", "summary": "NEXT: Skill phase4-wave with the array"})
+              and not rf.fd_step_split({"name": "Phase 6 — Fix-deferred — Step 6 — The pull request", "summary": "NEXT: wait for CI on PR 120"})
+              and not Runner(root, "W-270", "work-on", None, "auto", 1).fd_step_split({"name": "Phase 3 — Fix-deferred — Step 5", "summary": "x"})
+              and not Runner(root, "W-271", "plan", None, "auto", 1).fd_step_split({"name": "Step 4", "summary": "NEXT: Step 5"}))
+        env.pop("ASD_GH_BIN")
 
         # ---- the stall watchdog ----
         env["ASD_STALL_MIN"] = "0.03"
