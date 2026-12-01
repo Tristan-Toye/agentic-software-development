@@ -29,7 +29,7 @@ integration author).
 # Usage
 
     prepare_wave.py MANIFEST --host claude --root X --plugin-root P
-        [--provider zai --model glm-5.3-flash --holder W-014-wave1]
+        [--provider anthropic --model claude-haiku-5-5 --holder W-014-wave1]
         [--lint-only | --admit-only] [--wait-slot SECONDS [--slot-poll S=15]]
         [--log LIVE_DOSSIER]
     prepare_wave.py --admit-next --root X --provider P --model M --holder H
@@ -669,7 +669,7 @@ def selftest() -> int:
             check(f"manifest refused: {bad!r}", False)
         except ValueError:
             pass
-    check("admission line shape", admission_line(3, "zai", "glm", ["granted: zai/glm slots 1,2,3 (held 3 of cap 4, learned; ceiling 6)"]) == "ADMISSION: granted 3 slots — zai/glm, cap 4, ceiling 6")
+    check("admission line shape", admission_line(3, "p", "m", ["granted: p/m slots 1,2,3 (held 3 of cap 4, learned; ceiling 6)"]) == "ADMISSION: granted 3 slots — p/m, cap 4, ceiling 6")
     check("findings keep defects", findings(["payload lint: x", "  DEFECT   OWNED_PATHS missing", "PASS — 0"]) == ["DEFECT   OWNED_PATHS missing"])
 
     with tempfile.TemporaryDirectory() as tmp:

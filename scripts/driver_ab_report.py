@@ -4,16 +4,14 @@ and say per driver: keep, or back to shadow.
 
 Per dossier it reads what the repository already records:
 
-    defects, gaps, contract_changes   the `## Build log` markers budget_report.py
-                                      counts (DEFECT lines, GAP:, CONTRACT-CHANGE:)
+    defects, gaps, contract_changes   the `## Build log` markers (DEFECT lines,
+                                      GAP:, CONTRACT-CHANGE:)
     red_ci                            `SUITE: ci run <url> on <sha> — N failed / ...`
                                       lines with N > 0 (wait_ci.py --log wrote them);
                                       not measured when the log has no `SUITE: ci` line
     owner_questions                   `<repo>.<ID>.Q<n>.jsonl` files in the questions
                                       store ($ASD_QUESTIONS_DIR or ~/.agentic/questions);
                                       not measured when that directory does not exist
-    requests, cost_usd                from a `budget_report.py --json` file
-                                      (`--budget FILE`); not measured without one
 
 A metric whose source is missing prints `not measured`, never 0, and is left out
 of every comparison.
@@ -23,15 +21,11 @@ The verdict for a driver (its dossiers in build order):
     contract_changes, red_ci, owner_questions) is above the baseline median for
     that counter. Two worse dossiers in a row: BACK-TO-SHADOW. Otherwise KEEP.
     With no measured dossier the verdict is `not measured`.
-Requests and cost are shown against the baseline median as information: the plan's
-success bar (cache-read down 20% in the driver's phases) needs the per-phase
-measurement of ledger/optimisations/scripts/measure_orchestrator_phases.py,
-which this script does not repeat.
 
 Usage:
     driver_ab_report.py --baseline W-101,W-102,... \\
         --driver pre_fanout_check=W-110,W-111 --driver strength_gate_prep=W-112 \\
-        [--dossiers .discovery/dossiers] [--questions-dir DIR] [--budget budget.json] \\
+        [--dossiers .discovery/dossiers] [--questions-dir DIR] \\
         [--discovery .git/asd-drivers] [--json out.json]
     driver_ab_report.py --selftest
 
@@ -52,7 +46,12 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 QUALITY = ("defects", "gaps", "contract_changes", "red_ci", "owner_questions")
-COST = ("requests", "cost_usd")
+NEGATED = r"(?:[Nn]o|[Zz]ero|[Ww]ithout)\s+`?"
+DEFECT_RE = re.compile(r"^\W*DEFECT\b")
+GAP_RE = re.compile(r"(?<![\w-])GAP:")
+GAP_NEG = re.compile(NEGATED + r"GAP:")
+CC_RE = re.compile(r"\bCONTRACT-CHANGE:")
+CC_NEG = re.compile(NEGATED + r"CONTRACT-CHANGE:")
 CI_RE = re.compile(r"SUITE: ci run .*?—\s*(\d+)\s+failed")
 CI_ANY = re.compile(r"SUITE: ci run")
 
@@ -62,10 +61,26 @@ def dossier_file(dossiers: str, did: str) -> str | None:
     return hits[0] if hits else None
 
 
-def build_log_metrics(path: str) -> dict:
-    import budget_report
+def quality(path: str) -> dict:
+    """Defect, gap and contract-change counts from a dossier's `## Build log`.
+    The log is the dossier's last section, so it runs to the end of the file."""
+    with open(path, errors="replace") as fh:
+        text = fh.read()
+    start = text.find("## Build log")
+    if start < 0:
+        return {"build_log": False}
+    log = text[start:].splitlines()
+    body = "\n".join(log)
+    return {
+        "build_log": True,
+        "defects": sum(1 for line in log if DEFECT_RE.search(line)),
+        "gaps": max(0, len(GAP_RE.findall(body)) - len(GAP_NEG.findall(body))),
+        "contract_changes": max(0, len(CC_RE.findall(body)) - len(CC_NEG.findall(body))),
+    }
 
-    q = budget_report.quality(path)
+
+def build_log_metrics(path: str) -> dict:
+    q = quality(path)
     if not q.get("build_log"):
         return {"defects": None, "gaps": None, "contract_changes": None, "red_ci": None}
     text = open(path, encoding="utf-8", errors="replace").read()
@@ -83,29 +98,12 @@ def owner_questions(qdir: str | None, did: str) -> int | None:
     return sum(1 for n in os.listdir(qdir) if pat.search(n))
 
 
-def budget_by_dossier(path: str | None) -> dict:
-    if not path:
-        return {}
-    data = json.load(open(path, encoding="utf-8"))
-    out: dict[str, dict] = {}
-    for r in data.get("runs", []):
-        if r.get("host") != "claude":
-            continue
-        cur = out.setdefault(r["run"], {"requests": 0, "cost_usd": 0.0})
-        cur["requests"] += r.get("requests") or 0
-        cur["cost_usd"] += r.get("cost") or 0.0
-    return out
-
-
-def collect(did: str, args, budget: dict) -> dict:
+def collect(did: str, args) -> dict:
     m: dict = {"id": did}
     path = dossier_file(args.dossiers, did)
     m.update(build_log_metrics(path) if path else {"defects": None, "gaps": None, "contract_changes": None, "red_ci": None})
     m["dossier_file"] = path
     m["owner_questions"] = owner_questions(args.questions_dir, did) if path else None  # no dossier record: unknown, not 0
-    b = budget.get(did)
-    m["requests"] = b["requests"] if b else None
-    m["cost_usd"] = round(b["cost_usd"], 2) if b else None
     drv = {}
     for name in ("shadow", "evidence"):
         sub = "driver-shadow" if name == "shadow" else "driver-evidence"
@@ -150,10 +148,6 @@ def verdict(rows: list[dict], base: dict) -> dict:
     else:
         v = "KEEP"
     out = {"verdict": v, "dossiers": detail, "measured": len(measured), "of": len(rows)}
-    for k in COST:
-        b, a = base.get(k), median_of(rows, k)
-        out[k] = {"baseline_median": b, "driver_median": a,
-                  "change_pct": round(100 * (a - b) / b, 1) if (a is not None and b) else None}
     return out
 
 
@@ -162,7 +156,7 @@ def fmt(v) -> str:
 
 
 def report(base_rows: list[dict], drivers: dict[str, list[dict]]) -> dict:
-    base = {k: median_of(base_rows, k) for k in QUALITY + COST}
+    base = {k: median_of(base_rows, k) for k in QUALITY}
     out = {"baseline": {"dossiers": [r["id"] for r in base_rows], "medians": base}, "drivers": {}, "rows": {}}
     for r in base_rows:
         out["rows"][r["id"]] = r
@@ -174,7 +168,7 @@ def report(base_rows: list[dict], drivers: dict[str, list[dict]]) -> dict:
 
 
 def print_report(rep: dict) -> None:
-    cols = QUALITY + COST
+    cols = QUALITY
     print("metric            " + "  ".join(f"{c:>15}" for c in cols))
     print("baseline median   " + "  ".join(f"{fmt(rep['baseline']['medians'][c]):>15}" for c in cols))
     for name, v in rep["drivers"].items():
@@ -184,10 +178,6 @@ def print_report(rep: dict) -> None:
             state = {None: "not comparable", True: "WORSE", False: "ok"}[dd["worse"]]
             print(f"  {dd['id']:<8}" + "  ".join(f"{c}={fmt(r.get(c))}" for c in cols) + f"  -> {state}" +
                   (f" ({'; '.join(dd['above'])})" if dd["above"] else ""))
-        for k in COST:
-            c = v[k]
-            print(f"  {k}: baseline {fmt(c['baseline_median'])}, driver {fmt(c['driver_median'])}" +
-                  (f" ({c['change_pct']:+g}%)" if c["change_pct"] is not None else ""))
 
 
 def parse_ids(text: str) -> list[str]:
@@ -205,13 +195,8 @@ def run(args) -> int:
             print(f"--driver wants NAME=IDS, got {spec!r}", file=sys.stderr)
             return 2
         drivers_ids[name] = parse_ids(ids)
-    try:
-        budget = budget_by_dossier(args.budget)
-    except (OSError, ValueError) as err:
-        print(f"cannot read --budget: {err}", file=sys.stderr)
-        return 2
-    base_rows = [collect(i, args, budget) for i in parse_ids(args.baseline)]
-    drivers = {n: [collect(i, args, budget) for i in ids] for n, ids in drivers_ids.items()}
+    base_rows = [collect(i, args) for i in parse_ids(args.baseline)]
+    drivers = {n: [collect(i, args) for i in ids] for n, ids in drivers_ids.items()}
     rep = report(base_rows, drivers)
     print_report(rep)
     if args.json:
@@ -247,34 +232,25 @@ def selftest() -> int:
         os.makedirs(qd)
         for n in ("repo.W-111.Q1.jsonl", "repo.W-111.Q2.jsonl"):
             open(os.path.join(qd, n), "w").write("{}\n")
-        bj = os.path.join(tmp, "budget.json")
-        json.dump({"runs": [{"host": "claude", "run": "W-101", "requests": 100, "cost": 10.0},
-                            {"host": "claude", "run": "W-102", "requests": 120, "cost": 12.0},
-                            {"host": "claude", "run": "W-110", "requests": 70, "cost": 7.0}]}, open(bj, "w"))
-        ns = argparse.Namespace(dossiers=dd, questions_dir=qd, budget=bj, discovery=None)
-        budget = budget_by_dossier(bj)
-        base_rows = [collect(i, ns, budget) for i in ("W-101", "W-102", "W-103")]
+        ns = argparse.Namespace(dossiers=dd, questions_dir=qd, discovery=None)
+        base_rows = [collect(i, ns) for i in ("W-101", "W-102", "W-103")]
         c("defects counted from the build log", base_rows[0]["defects"] == 1)
         c("red_ci 0 when CI ran green", base_rows[0]["red_ci"] == 0)
-        c("a log with no CI line is not measured, not zero", collect("W-120", ns, budget)["red_ci"] is None)
-        c("owner_questions counted from the store", collect("W-111", ns, budget)["owner_questions"] == 2)
+        c("a log with no CI line is not measured, not zero", collect("W-120", ns)["red_ci"] is None)
+        c("owner_questions counted from the store", collect("W-111", ns)["owner_questions"] == 2)
         c("a missing questions dir is not measured", owner_questions(os.path.join(tmp, "nope"), "W-111") is None)
-        c("requests not measured without budget data", collect("W-111", ns, budget)["requests"] is None)
         rep = report(base_rows, {
-            "pre_fanout_check": [collect(i, ns, budget) for i in ("W-110", "W-111", "W-112")],
-            "strength_gate_prep": [collect(i, ns, budget) for i in ("W-120", "W-121", "W-122")],
+            "pre_fanout_check": [collect(i, ns) for i in ("W-110", "W-111", "W-112")],
+            "strength_gate_prep": [collect(i, ns) for i in ("W-120", "W-121", "W-122")],
         })
-        rep_none = report(base_rows, {"pre_fanout_check": [collect("W-999", ns, budget)]})
+        rep_none = report(base_rows, {"pre_fanout_check": [collect("W-999", ns)]})
         c("two worse in a row -> back to shadow", rep["drivers"]["pre_fanout_check"]["verdict"] == "BACK-TO-SHADOW")
         c("worse dossiers not in a row -> keep", rep["drivers"]["strength_gate_prep"]["verdict"] == "KEEP")
         c("a dossier with no record is not measured", rep_none["drivers"]["pre_fanout_check"]["verdict"] == "not measured")
-        c("requests change shown against the baseline median", rep["drivers"]["pre_fanout_check"]["requests"]["driver_median"] == 70
-          and rep["drivers"]["pre_fanout_check"]["requests"]["change_pct"] == round(100 * (70 - 110) / 110, 1))
-        c("cost not measured when no driver dossier has it", rep["drivers"]["strength_gate_prep"]["requests"]["driver_median"] is None)
         c("fmt prints not measured for None", fmt(None) == "not measured" and fmt(0) == "0")
         out = os.path.join(tmp, "o.json")
         a = argparse.Namespace(baseline="W-101,W-102,W-103", driver=["pre_fanout_check=W-110,W-111,W-112"], dossiers=dd,
-                               questions_dir=qd, budget=bj, discovery=None, json=out)
+                               questions_dir=qd, discovery=None, json=out)
         c("run prints and writes json", run(a) == 0 and os.path.isfile(out))
         a.driver = ["bad"]
         c("a malformed --driver is rejected", run(a) == 2)
@@ -288,7 +264,6 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--driver", action="append", default=[], metavar="NAME=IDS", help="a driver and its dossiers in build order (repeatable)")
     ap.add_argument("--dossiers", default=os.path.join(".discovery", "dossiers"))
     ap.add_argument("--questions-dir", default=os.environ.get("ASD_QUESTIONS_DIR") or os.path.expanduser("~/.agentic/questions"))
-    ap.add_argument("--budget", help="a budget_report.py --json file (requests, cost)")
     ap.add_argument("--discovery", default=os.path.join(".git", "asd-drivers"), help="counts the driver-shadow / driver-evidence files per dossier")
     ap.add_argument("--json", help="write the report here")
     args = ap.parse_args(argv)

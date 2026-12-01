@@ -7,14 +7,6 @@ description: >-
 mode: subagent
 hidden: true
 color: "#2563eb"
-model: zai-coding-plan/glm-5.3-flash
-options:
-  thinking:
-    type: enabled
-    clear_thinking: false
-  reasoning_effort: low
-  temperature: 1
-  top_p: 0.95
 steps: 40
 permission:
   doom_loop: deny

@@ -511,7 +511,7 @@ def selftest() -> int:
     saved = os.environ.get("ASD_ADMISSION_DIR")
     with tempfile.TemporaryDirectory() as tmp:
         os.environ["ASD_ADMISSION_DIR"] = tmp
-        pm = ["--provider", "zai-coding-plan", "--model", "glm-5.3-flash"]
+        pm = ["--provider", "anthropic", "--model", "claude-haiku-5-5"]
         try:
             rc, out = _run(["acquire", *pm, "--n", "4", "--holder", "A"])
             check("full wave of 4 admitted at the default cap", rc == 0 and "granted" in out, out)
@@ -546,7 +546,7 @@ def selftest() -> int:
             check("an explicit cap does not override a deferral", rc == 1)
 
             # a past reset does not defer; a bare rate limit gets the cool-down
-            pm2 = ["--provider", "zai-coding-plan", "--model", "glm-5.3"]
+            pm2 = ["--provider", "anthropic", "--model", "claude-sonnet-5-5"]
             past = _fmt(time.time() - 3600)
             _run(["record-error", *pm2, f"Limit Exhausted. Your limit will reset at {past}"])
             rc, out = _run(["acquire", *pm2, "--n", "1", "--holder", "V"])
@@ -682,7 +682,7 @@ def selftest() -> int:
             check("clearing with nothing pending says so", rc == 1 and "nothing to clear" in out, out)
 
             # the module API validate_pipeline.py --pre-fanout uses
-            pend = pending_deferral("zai-coding-plan", "glm-5.3-flash")
+            pend = pending_deferral("anthropic", "claude-haiku-5-5")
             check("pending_deferral reports the live deadline", pend is not None and pend[0] > time.time())
             check("pending_deferral is None with nothing recorded", pending_deferral("nobody", "none") is None)
 

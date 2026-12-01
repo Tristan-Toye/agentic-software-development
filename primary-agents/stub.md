@@ -8,14 +8,6 @@ description: >-
   flow until green. Merging the stub PR is the user's, or land_stub.py's where the user turned that on.
 mode: primary
 color: "#7c3aed"
-model: zai-coding-plan/glm-5.3
-options:
-  thinking:
-    type: enabled
-    clear_thinking: false
-  reasoning_effort: max
-  temperature: 1
-  top_p: 0.95
 permission:
   "twipe-devkit_twipe_*time_session": allow
   "twipe-devkit_twipe_query_atlassian": allow

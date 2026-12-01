@@ -471,7 +471,7 @@ _BLIND = """---
 name: blind
 description: >-
   A blind agent.
-model: zai/flash
+model: prov/flash
 permission:
   read:
     "*": deny
@@ -524,7 +524,7 @@ def selftest() -> int:
         text = render_agent(tmp)
         check("banner present", "do not edit" in text)
         check("tools emitted", "\ntools: Write\n" in text)
-        check("claude model wins", "\nmodel: haiku\n" in text and "zai/flash" not in text)
+        check("claude model wins", "\nmodel: haiku\n" in text and "prov/flash" not in text)
         check("source permission key dropped", "permission:" not in text.split("\n---\n")[0])
         check("body preserved", "\nBody stays.\n" in text)
         footer = " ".join(text.split("\n---\n")[-1].split())
@@ -543,7 +543,7 @@ def selftest() -> int:
         check("widening recorded", text.count("staging only") == 2)
 
         check("no steps, no maxTurns", "maxTurns" not in render_agent_text(tmp, _BLIND))
-        stepped = _BLIND.replace("model: zai/flash\n", "model: zai/flash\nsteps: 80\n")
+        stepped = _BLIND.replace("model: prov/flash\n", "model: prov/flash\nsteps: 80\n")
         check("steps become maxTurns", "\nmaxTurns: 80\n" in render_agent_text(tmp, stepped))
         override = stepped.replace("  tools: Write\n", "  tools: Write\n  maxTurns: 40\n")
         check("claude.maxTurns wins", "\nmaxTurns: 40\n" in render_agent_text(tmp, override))

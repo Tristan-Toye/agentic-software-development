@@ -8,14 +8,6 @@ description: >-
   then ADRs, the PR and worktree removal. Jira and Tempo logging throughout.
 mode: primary
 color: "#2563eb"
-model: zai-coding-plan/glm-5.3
-options:
-  thinking:
-    type: enabled
-    clear_thinking: false
-  reasoning_effort: max
-  temperature: 1
-  top_p: 0.95
 permission:
   "twipe-devkit_twipe_*time_session": allow
   "twipe-devkit_twipe_query_atlassian": allow

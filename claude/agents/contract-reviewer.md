@@ -122,7 +122,7 @@ When your prompt is `PAYLOAD_FILE: <path>` (with `PAYLOAD_SHA256`), read that fi
 5. `SETTLE-MAP:` — mandatory, even when there is none (`SETTLE-MAP: none`):
    every `SITE:` of your `AMBIGUITY:` lines once, comma-separated, in the
    order reported. The orchestrator logs `AMBIGUITY-SETTLED site=<key>` for
-   each, and `budget_report.py` joins a later row-3 arbitration to it.
+   each, so a later row-3 arbitration can be matched to it.
 6. `NOTICED:` — anything in the stubs the payload did not mention (explicit
    `none` allowed). This line is always last, after `SETTLE-MAP:`.
 

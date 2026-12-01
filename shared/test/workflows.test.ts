@@ -159,7 +159,7 @@ const fakeWave = (prompt: string, opts: Opts) => {
 {
   // Per-agent release and partial waves: a slotted item's verification frees its own slot, and a queued item is
   // spawned only after `prepare_wave.py --admit-next` admitted it.
-  const admission = { provider: "zai", model: "glm", holder: "W-1-wave1", root: "/x" }
+  const admission = { provider: "p", model: "m", holder: "W-1-wave1", root: "/x" }
   const order: string[] = []
   const fake = (prompt: string, opts: Opts) => {
     if (opts.agentType) { order.push("spawn " + opts.label); return "Done.\nNOTICED: none" }
@@ -175,10 +175,10 @@ const fakeWave = (prompt: string, opts: Opts) => {
   const mkArgs = () => ({ pluginRoot: "/plugin", admission, items: [item("P1", { slot: 1 }), item("P2", { slot: 2 }), item("P3", { queued: true })] })
   const { result, calls } = await run(wave, mkArgs(), fake)
   check("admission: every item comes back clean, queued one included", result.map((r: any) => r.verdict).join() === "clean,clean,clean")
-  check("admission: a verified return carries its own --release --slot", calls.some((c) => c.prompt.includes("--agent 'P1'") && c.prompt.includes("--release 'W-1-wave1' --provider 'zai' --model 'glm' --slot '1'")) && calls.some((c) => c.prompt.includes("--agent 'P2'") && c.prompt.includes("--slot '2'")))
+  check("admission: a verified return carries its own --release --slot", calls.some((c) => c.prompt.includes("--agent 'P1'") && c.prompt.includes("--release 'W-1-wave1' --provider 'p' --model 'm' --slot '1'")) && calls.some((c) => c.prompt.includes("--agent 'P2'") && c.prompt.includes("--slot '2'")))
   check("admission: the admitted payload's verification frees the slot admit-next gave it", calls.some((c) => c.prompt.includes("--agent 'P3'") && c.prompt.includes("--slot '1'")))
   check("admission: the queued payload is spawned only after an admit-next", order.indexOf("admit") >= 0 && order.indexOf("spawn P3") > order.indexOf("admit"))
-  check("admission: admit-next is one prepare_wave.py command with the holder", calls.some((c) => String(c.opts.label).startsWith("admit next") && c.prompt.includes("prepare_wave.py' --admit-next --root '/x' --provider 'zai' --model 'glm' --holder 'W-1-wave1'")))
+  check("admission: admit-next is one prepare_wave.py command with the holder", calls.some((c) => String(c.opts.label).startsWith("admit next") && c.prompt.includes("prepare_wave.py' --admit-next --root '/x' --provider 'p' --model 'm' --holder 'W-1-wave1'")))
   check("admission: a verified return is verified alone, before the rest of the wave", order.indexOf("verify P1") < order.indexOf("admit") || order.indexOf("verify P2") < order.indexOf("admit"))
   // a deferral: admit-next refuses, the queued payload is never spawned
   admitAnswer = () => ({ status: "refused", admitted: [] })

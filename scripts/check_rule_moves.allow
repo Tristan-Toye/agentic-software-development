@@ -131,3 +131,6 @@ Under opencode, from the next request on, every earlier step of the run is out o
 Under opencode those fields do not exist: use `dossier_edit.py log` and `ask_owner.py note
 A tool result over opencode's `tool_output` limit arrives as a preview plus the path of th
 **Demotion is the script's**: a CR whose `missing` is non-empty is `demoted (<missing>)`, 
+
+# budget_report.py removed: the row-3 join is now written as a manual match
+`budget_report.py` joins them: a row 3 whose site was settled earlier
