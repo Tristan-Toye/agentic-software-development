@@ -13,9 +13,8 @@ This report puts, per driver:
                 <root>/.discovery/dossiers/<ID>.md, or the copy in the worktree its
                 front matter names when that one has the longer log)
     agreement   only where it is mechanical, else `needs human read`; never guessed:
-                test_round     the driver's failed-test count vs the failed counts of the
-                               `SUITE:` lines
                 pre_fanout_check, strength_gate_prep: always `needs human read`
+                (test_round, the one driver with a mechanical comparison, graduated on 2026-12-01)
 
 and one verdict line per driver:
 
@@ -57,11 +56,8 @@ LINE_SHOW = 6
 PHASE_LINES = {
     "pre_fanout_check": r"(?i)phase 3|census|frozen|checklist|receipt|validat|slice|criteria|\bgates?\b",
     "strength_gate_prep": r"(?i)strength|coverage|weak|stub|red[- ]run",
-    "test_round": r"SUITE|(?i:arbitrat|round|failing|failed)",
 }
 # a SUITE line the orchestrator logged: `SUITE:` at the start of the entry, never a word inside another line
-SUITE_LINE = re.compile(r"^[\s\-*]*SUITE:")
-SUITE_FAILED = re.compile(r"(\d+) failed")
 
 
 def split_front(text: str) -> dict:
@@ -167,24 +163,6 @@ def load_runs(evidence: str, dossier: str, since=None) -> tuple[dict[str, list[d
 def agreement(driver: str, runs: list[dict], log: list[str], have_log: bool) -> tuple[str, str]:
     """(status, detail): status is agree | disagree | needs human read. Only where the comparison is well defined."""
     human = ("needs human read", "no mechanical comparison is defined for this driver")
-    if driver == "test_round":
-        suites = [ln for ln in log if SUITE_LINE.match(ln)]
-        if not suites:
-            return "needs human read", "the build log has no SUITE: line"
-        logged = {int(m.group(1)) for ln in suites for m in [SUITE_FAILED.search(ln)] if m}
-        if not logged:
-            return "needs human read", "the SUITE: lines carry no failed count"
-        counts = []
-        for r in runs:
-            s = (r.get("facts") or {}).get("suite")
-            if isinstance(s, dict) and isinstance(s.get("failed"), int):
-                counts.append(s["failed"])
-        if not counts:
-            return "needs human read", "the shadow runs recorded no suite count (a surprise stop)"
-        missing = [c for c in counts if c not in logged]
-        if not missing:
-            return "agree", f"driver failed counts {counts} all appear in SUITE: lines {sorted(logged)}"
-        return "disagree", f"driver counted {missing} failed; the SUITE: lines say {sorted(logged)}"
     return human
 
 
@@ -328,11 +306,6 @@ def selftest() -> int:
         for i, d in enumerate(("W-1", "W-2", "W-3")):
             ev(evd, d, "strength_gate_prep", 1, 0, facts={"merged": ["A"]})
             dossier(dd, d, ["Phase 5: merged A", "SUITE: local on abc, base def — 5 passed, 0 failed, 0 skipped; /x.log"])
-        # test_round: W-1 agrees (2 failed in the SUITE line), W-2 disagrees, W-3 has a surprise
-        ev(evd, "W-1", "test_round", 1, 1, ["x"], {"suite": {"failed": 2, "passed": 5}})
-        dossier(dd, "W-1", ["SUITE: local on a, base b — 5 passed, 2 failed, 0 skipped; /l"])
-        ev(evd, "W-2", "test_round", 1, 1, ["y"], {"suite": {"failed": 4, "passed": 5}})
-        ev(evd, "W-3", "test_round", 1, 2, stopped="no failure parsed")
         # pre_fanout_check: only two dossiers
         for d in ("W-1", "W-2"):
             ev(evd, d, "pre_fanout_check", 1, 0)
@@ -343,16 +316,6 @@ def selftest() -> int:
         v = {n: p["verdict"] for n, p in rep["drivers"].items()}
         check("dossiers are found from the shadow directories", rep["dossiers"] == ["W-1", "W-2", "W-3"])
         check("strength_gate_prep: 3 dossiers, no surprise -> READY-FOR-ON", v["strength_gate_prep"] == "READY-FOR-ON")
-        check("test_round: a surprise exit -> NOT-YET naming it", v["test_round"] == "NOT-YET" and "W-3" in rep["drivers"]["test_round"]["reason"])
-        tr = {d["dossier"]: d for d in rep["drivers"]["test_round"]["dossiers"]}
-        check("test_round: matching failed count agrees, differing disagrees, a surprise run has no count to compare",
-              tr["W-1"]["agreement"] == "agree" and tr["W-2"]["agreement"] == "disagree" and tr["W-3"]["agreement"] == "needs human read" and tr["W-3"]["surprises"] == 1)
-        dossier(dd, "W-2", ["round 1 arbitrated"])
-        check("test_round: no SUITE line in the log needs a human read",
-              report(evd, dd, ["W-2"], [])["drivers"]["test_round"]["dossiers"][0]["agreement"] == "needs human read")
-        dossier(dd, "W-2", ["SUITE: local on a, base b — 5 passed, 4 failed, 0 skipped; /l"])
-        check("test_round: a failed count present in a SUITE line agrees",
-              report(evd, dd, ["W-2"], [])["drivers"]["test_round"]["dossiers"][0]["agreement"] == "agree")
         check("pre_fanout_check: two dossiers -> NOT-YET with the count", v["pre_fanout_check"] == "NOT-YET" and "2 of 3" in rep["drivers"]["pre_fanout_check"]["reason"])
         check("pre_fanout_check: never a mechanical agreement", all(d["agreement"] == "needs human read" for d in rep["drivers"]["pre_fanout_check"]["dossiers"]))
         # --since drops older evidence and says how many; the default keeps all of it
@@ -366,16 +329,6 @@ def selftest() -> int:
         check("--since: a date parses as UTC", parse_since("2026-11-13", tmp) == cut)
         check("--since: a revision resolves to its commit time", parse_since("HEAD", tmp) is not None)
         check("a corrupt evidence file is a note, not a count", any("unreadable" in n for n in rep["notes"]))
-        # only the SUITE: line counts: build-log entries that merely contain scope / drift / failed words are not it
-        ev(evd, "W-5", "test_round", 1, 1, ["z"], {"suite": {"failed": 3, "passed": 5}})
-        dossier(dd, "W-5", ["CR-4 accepted: the scope of the fix drifts past the owned paths, 3 failed checks",
-                            "AMBIGUITY-SETTLED: the scope reading, 3 failed", "RETURNED P1 with 3 failed; drift noted", "SUITEX 3 failed"])
-        check("test_round: CR-4 / AMBIGUITY-SETTLED / RETURNED lines are not SUITE: lines -> needs human read",
-              report(evd, dd, ["W-5"], ["test_round"])["drivers"]["test_round"]["dossiers"][0]["agreement"] == "needs human read")
-        dossier(dd, "W-5", ["CR-4 scope drift, 9 failed", "- SUITE: local on a, base b — 5 passed, 3 failed, 0 skipped; /l"])
-        m = report(evd, dd, ["W-5"], ["test_round"])
-        check("test_round: only the SUITE: line is compared; --driver narrows",
-              m["drivers"]["test_round"]["dossiers"][0]["agreement"] == "agree" and list(m["drivers"]) == ["test_round"])
         # the worktree copy with the longer log wins
         wt = os.path.join(tmp, "wt")
         dossier(os.path.join(wt, ".discovery", "dossiers"), "W-9", ["a", "b", "SUITE: local on x, base y — 1 passed, 1 failed; /l"])
@@ -390,17 +343,21 @@ def selftest() -> int:
         evd2 = os.path.join(tmp, "evidence2")
         for d in ("W-1", "W-2", "W-3"):
             ev(evd2, d, "strength_gate_prep", 1, 0, [], {"built_ok": 0, "failed": 4})
-            ev(evd2, d, "test_round", 1, 0, [], {"built_ok": 5, "failed": 0})
+            ev(evd2, d, "pre_fanout_check", 1, 0, [], {})
         dd2 = os.path.join(tmp, "dossiers2")
         for d in ("W-1", "W-2", "W-3"):
             dossier(dd2, d, ["Phase 5: merged A"])
-        rep2 = report(evd2, dd2, [], ["strength_gate_prep", "test_round"])
-        mp2, vp2 = rep2["drivers"]["strength_gate_prep"], rep2["drivers"]["test_round"]
+        rep2 = report(evd2, dd2, [], ["strength_gate_prep", "pre_fanout_check"])
+        mp2, vp2 = rep2["drivers"]["strength_gate_prep"], rep2["drivers"]["pre_fanout_check"]
         check("failed builds in the shadow facts -> NOT-YET with the counts", mp2["verdict"] == "NOT-YET" and "0 built ok, 12 failed" in mp2["reason"])
-        check("test_round has an on mode: clean shadow evidence is READY-FOR-ON", vp2["verdict"] == "READY-FOR-ON")
-        driver_modes.NO_ON["test_round"] = "test"
+        check("pre_fanout_check has an on mode: clean shadow evidence is READY-FOR-ON", vp2["verdict"] == "READY-FOR-ON")
+        ev(evd2, "W-4", "pre_fanout_check", 1, 2, stopped="could not run")
+        vs = report(evd2, dd2, [], ["pre_fanout_check"])["drivers"]["pre_fanout_check"]
+        check("a surprise exit -> NOT-YET naming it", vs["verdict"] == "NOT-YET" and "W-4" in vs["reason"])
+        os.remove(os.path.join(evd2, "driver-shadow", "W-4", "pre_fanout_check-20261111T000000Z.json"))
+        driver_modes.NO_ON["pre_fanout_check"] = "test"
         try:
-            vp3 = report(evd2, dd2, [], ["test_round"])["drivers"]["test_round"]
+            vp3 = report(evd2, dd2, [], ["pre_fanout_check"])["drivers"]["pre_fanout_check"]
         finally:
             driver_modes.NO_ON.clear()
         check("a driver with no on mode is NO-ON, never READY-FOR-ON", vp3["verdict"] == "NO-ON" and "shadow only" in vp3["reason"])

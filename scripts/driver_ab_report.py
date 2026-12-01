@@ -263,11 +263,11 @@ def selftest() -> int:
         rep = report(base_rows, {
             "pre_fanout_check": [collect(i, ns, budget) for i in ("W-110", "W-111", "W-112")],
             "strength_gate_prep": [collect(i, ns, budget) for i in ("W-120", "W-121", "W-122")],
-            "test_round": [collect("W-999", ns, budget)],
         })
+        rep_none = report(base_rows, {"pre_fanout_check": [collect("W-999", ns, budget)]})
         c("two worse in a row -> back to shadow", rep["drivers"]["pre_fanout_check"]["verdict"] == "BACK-TO-SHADOW")
         c("worse dossiers not in a row -> keep", rep["drivers"]["strength_gate_prep"]["verdict"] == "KEEP")
-        c("a dossier with no record is not measured", rep["drivers"]["test_round"]["verdict"] == "not measured")
+        c("a dossier with no record is not measured", rep_none["drivers"]["pre_fanout_check"]["verdict"] == "not measured")
         c("requests change shown against the baseline median", rep["drivers"]["pre_fanout_check"]["requests"]["driver_median"] == 70
           and rep["drivers"]["pre_fanout_check"]["requests"]["change_pct"] == round(100 * (70 - 110) / 110, 1))
         c("cost not measured when no driver dossier has it", rep["drivers"]["strength_gate_prep"]["requests"]["driver_median"] is None)

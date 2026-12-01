@@ -7,7 +7,7 @@ run_dossier.py reads a small file and exports `ASD_DRIVER_<NAME>` into the claud
 child of every run it starts:
 
     ~/.agentic/drivers.json          (override: env ASD_DRIVERS_FILE, or --file)
-    {"pre_fanout_check": "shadow", "test_round": "shadow"}
+    {"pre_fanout_check": "shadow", "strength_gate_prep": "shadow"}
 
 A name missing from the file is `off`. An explicit `ASD_DRIVER_<NAME>` already in
 the runner's environment wins over the file. An unknown name or mode is warned
@@ -46,8 +46,8 @@ Usage:
     driver_modes.py --file PATH ...           another file than the default
     driver_modes.py --selftest
 
-NAME is one of pre_fanout_check, strength_gate_prep,
-test_round; MODE is off, shadow or on. The file is written atomically.
+NAME is one of pre_fanout_check,
+strength_gate_prep; MODE is off, shadow or on. The file is written atomically.
 Exit 0 done, 2 bad arguments or an unreadable file.
 
 No third-party imports.
@@ -67,11 +67,12 @@ import sys
 import tempfile
 import time
 
-NAMES = ("pre_fanout_check", "strength_gate_prep", "test_round")
+NAMES = ("pre_fanout_check", "strength_gate_prep")
 FREE: tuple = ()   # script-only drivers, no tokens: exempt from the run quota. None now.
 # Drivers that were switched on and are now just the procedure. name -> graduation date. Never a mode, never exported.
 GRADUATED = {"flow_coverage_gate": "2026-11-20", "finalize_pr": "2026-11-23",
-             "merge_packages": "2026-11-23", "vr_promote_preview": "2026-11-30"}
+             "merge_packages": "2026-11-23", "vr_promote_preview": "2026-11-30",
+             "test_round": "2026-12-01"}
 GRADUATED_SCAN = ("references", "primary-agents", "sub-agents", "skills", "claude", "opencode")   # dirs the agents read
 NO_ON: dict = {}   # drivers with no `on` mode yet: name -> why (`set` refuses on, `all on` leaves them at shadow). None now.
 ALL_ON_SKIP: tuple = ()   # `all on` leaves these at shadow: only an explicit `set name=on` (the owner's call) turns them on. None now.
@@ -386,29 +387,32 @@ def _run_selftest() -> list[str]:
         with tempfile.TemporaryDirectory() as tmp:
             f = os.path.join(tmp, "sub", "drivers.json")
             check("a missing file is no modes, no warning", load(f) == ({}, []))
-            check("set creates the file", main(["--file", f, "set", "test_round=shadow", "pre_fanout_check=ON"]) == 0
-                  and load(f) == ({"test_round": "shadow", "pre_fanout_check": "on"}, []))
-            check("set keeps the others", main(["--file", f, "set", "strength_gate_prep=shadow"]) == 0 and load(f)[0]["test_round"] == "shadow"
-                  and load(f)[0]["strength_gate_prep"] == "shadow")
-            check("a bad pair is refused and writes nothing", main(["--file", f, "set", "nope=on"]) == 2 and main(["--file", f, "set", "test_round=maybe"]) == 2
-                  and load(f)[0]["test_round"] == "shadow" and "nope" not in load(f)[0])
+            check("set creates the file", main(["--file", f, "set", "strength_gate_prep=shadow", "pre_fanout_check=ON"]) == 0
+                  and load(f) == ({"strength_gate_prep": "shadow", "pre_fanout_check": "on"}, []))
+            check("set keeps the others", main(["--file", f, "set", "pre_fanout_check=shadow"]) == 0 and load(f)[0]["strength_gate_prep"] == "shadow"
+                  and load(f)[0]["pre_fanout_check"] == "shadow")
+            check("a bad pair is refused and writes nothing", main(["--file", f, "set", "nope=on"]) == 2 and main(["--file", f, "set", "strength_gate_prep=maybe"]) == 2
+                  and load(f)[0]["strength_gate_prep"] == "shadow" and "nope" not in load(f)[0])
             check("all writes every driver", main(["--file", f, "all", "shadow"]) == 0 and load(f)[0] == {n: "shadow" for n in NAMES})
             check("no temp file is left behind", [x for x in os.listdir(os.path.dirname(f)) if x.endswith(".tmp")] == [])
             check("off clears", main(["--file", f, "off"]) == 0 and load(f) == ({}, []) and json.load(open(f)) == {})
             with open(f, "w") as fh:
-                fh.write('{"test_round": "shadow", "bogus": "on", "strength_gate_prep": "maybe", "pre_fanout_check": 3}')
+                fh.write('{"strength_gate_prep": "shadow", "bogus": "on", "pre_fanout_check": "maybe", "x_y": 3}')
             modes, warns = load(f)
-            check("unknown names and modes are warned about and ignored", modes == {"test_round": "shadow"} and len(warns) == 3)
+            check("unknown names and modes are warned about and ignored", modes == {"strength_gate_prep": "shadow"} and len(warns) == 3)
             with open(f, "w") as fh:
                 fh.write("{not json")
             check("a corrupt file warns and yields no modes", load(f)[0] == {} and len(load(f)[1]) == 1)
             with open(f, "w") as fh:
                 fh.write('["x"]')
             check("a non-object file warns", load(f)[0] == {} and len(load(f)[1]) == 1)
-            write(f, {"test_round": "shadow", "pre_fanout_check": "on"})
-            eff, exp, _ = resolve({"ASD_DRIVER_TEST_ROUND": "off"}, f)
-            check("an explicit environment variable wins and is not exported", eff["test_round"] == "off" and "ASD_DRIVER_TEST_ROUND" not in exp)
-            check("the file's modes are exported", exp == {"ASD_DRIVER_PRE_FANOUT_CHECK": "on"} and eff["pre_fanout_check"] == "on" and eff["strength_gate_prep"] == "off")
+            write(f, {"strength_gate_prep": "shadow", "pre_fanout_check": "on"})
+            eff, exp, _ = resolve({"ASD_DRIVER_STRENGTH_GATE_PREP": "off"}, f)
+            check("an explicit environment variable wins and is not exported", eff["strength_gate_prep"] == "off" and "ASD_DRIVER_STRENGTH_GATE_PREP" not in exp)
+            check("the file's modes are exported", exp == {"ASD_DRIVER_PRE_FANOUT_CHECK": "on"} and eff["pre_fanout_check"] == "on")
+            check("a name missing from the file is off", resolve({}, f)[0]["strength_gate_prep"] == "shadow"
+                  and (write(f, {"pre_fanout_check": "on"}) or resolve({}, f)[0]["strength_gate_prep"] == "off"))
+            write(f, {"strength_gate_prep": "shadow", "pre_fanout_check": "on"})
             os.environ["ASD_DRIVERS_FILE"] = f
             check("ASD_DRIVERS_FILE moves the default", default_file() == f and load()[0]["pre_fanout_check"] == "on")
             del os.environ["ASD_DRIVERS_FILE"]
@@ -418,12 +422,12 @@ def _run_selftest() -> list[str]:
                   and "flow_coverage_gate" not in load(f)[0] and "flow_coverage_gate" not in open(f).read())
             check("show says graduated and not a mode", "flow_coverage_gate" in show(f) and "graduated (always on, part of the procedure)" in show(f))
             with open(f, "w") as fh:
-                fh.write('{"test_round": "shadow", "flow_coverage_gate": "shadow", "_quota": {"limit": 1, "claimed": []}}')
+                fh.write('{"strength_gate_prep": "shadow", "flow_coverage_gate": "shadow", "_quota": {"limit": 1, "claimed": []}}')
             eff, exp, warns = resolve({}, f)
-            check("a stale graduated key is ignored without a warning or an export", load(f) == ({"test_round": "shadow"}, []) and warns == []
-                  and exp == {"ASD_DRIVER_TEST_ROUND": "shadow"} and "flow_coverage_gate" not in eff)
+            check("a stale graduated key is ignored without a warning or an export", load(f) == ({"strength_gate_prep": "shadow"}, []) and warns == []
+                  and exp == {"ASD_DRIVER_STRENGTH_GATE_PREP": "shadow"} and "flow_coverage_gate" not in eff)
             check("writing the file drops the stale key", (write(f, load(f)[0], load_quota(f)), "flow_coverage_gate" not in open(f).read())[1])
-            write(f, {"test_round": "shadow", "pre_fanout_check": "on"})
+            write(f, {"strength_gate_prep": "shadow", "pre_fanout_check": "on"})
             check("no graduated driver is still a driver name", not (set(GRADUATED) & set(NAMES)))
             root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
             check("a graduated driver is named nowhere the agents read: " + ", ".join(graduated_leaks(root)[:5]), graduated_leaks(root) == [])
@@ -434,29 +438,31 @@ def _run_selftest() -> list[str]:
             check("the leak scan finds a graduated name or variable", graduated_leaks(leak) == ["references/x.md:2"])
             check("all on turns every driver on", main(["--file", f, "all", "on"]) == 0 and load(f)[0] == {n: "on" for n in NAMES})
             # the mechanism for a driver with no on mode (none today): refused by set, held at shadow by all
-            NO_ON["test_round"] = "test"
+            NO_ON["strength_gate_prep"] = "test"
             try:
-                check("a NO_ON driver: set on is refused and all on keeps it at shadow", main(["--file", f, "set", "test_round=on"]) == 2
-                      and main(["--file", f, "all", "on"]) == 0 and load(f)[0]["test_round"] == "shadow" and load(f)[0]["pre_fanout_check"] == "on")
+                check("a NO_ON driver: set on is refused and all on keeps it at shadow", main(["--file", f, "set", "strength_gate_prep=on"]) == 2
+                      and main(["--file", f, "all", "on"]) == 0 and load(f)[0]["strength_gate_prep"] == "shadow" and load(f)[0]["pre_fanout_check"] == "on")
             finally:
                 NO_ON.clear()
-            check("the free drivers are known names", set(FREE) <= set(NAMES) and name_of(env_name("test_round")) == "test_round")
+            check("the free drivers are known names", set(FREE) <= set(NAMES) and name_of(env_name("strength_gate_prep")) == "strength_gate_prep")
+            check("test_round is graduated: set says so and writes nothing", main(["--file", f, "set", "test_round=on"]) == 0
+                  and "test_round" not in open(f).read())
             check("vr_promote_preview is graduated: set says so and writes nothing", main(["--file", f, "set", "vr_promote_preview=on"]) == 0
                   and "vr_promote_preview" not in open(f).read())
             # ---- the run quota
             q = os.path.join(tmp, "quota", "drivers.json")
             check("no quota: claim is always true and records nothing", claim("r0", q) is True and not os.path.exists(q))
-            main(["--file", q, "set", "test_round=shadow"])
+            main(["--file", q, "set", "strength_gate_prep=shadow"])
             check("no quota in a file with modes: claim true, file unchanged", claim("r0", q) and load_quota(q) is None and "claimed" not in open(q).read())
             check("limit 2 stores the quota beside the modes", main(["--file", q, "limit", "2"]) == 0 and load_quota(q) == {"limit": 2, "claimed": []}
-                  and load(q) == ({"test_round": "shadow"}, []))
+                  and load(q) == ({"strength_gate_prep": "shadow"}, []))
             check("the quota key is not read as a driver name", load(q)[1] == [])
             check("the first two claims succeed, the third is refused", claim("r1", q) and claim("r2", q) and not claim("r3", q))
             check("a claimed run claims again without a new place", claim("r1", q) and [c["run"] for c in (load_quota(q) or {})["claimed"]] == ["r1", "r2"])
-            check("a full quota leaves the modes alone", load(q)[0] == {"test_round": "shadow"})
+            check("a full quota leaves the modes alone", load(q)[0] == {"strength_gate_prep": "shadow"})
             shown = show(q)
             check("show prints the quota and the claimed runs", "2 of 2 used" in shown and "r1" in shown and "r2" in shown and "used up" in shown)
-            check("set keeps the quota and its claims", main(["--file", q, "set", "strength_gate_prep=on"]) == 0 and len((load_quota(q) or {})["claimed"]) == 2)
+            check("set keeps the quota and its claims", main(["--file", q, "set", "pre_fanout_check=on"]) == 0 and len((load_quota(q) or {})["claimed"]) == 2)
             check("off keeps the quota", main(["--file", q, "off"]) == 0 and (load_quota(q) or {})["limit"] == 2 and load(q)[0] == {})
             check("limit N starts a fresh count", main(["--file", q, "limit", "3"]) == 0 and load_quota(q) == {"limit": 3, "claimed": []})
             check("a bad limit is refused", main(["--file", q, "limit", "many"]) == 2 and main(["--file", q, "limit", "-1"]) == 2 and (load_quota(q) or {})["limit"] == 3)
@@ -466,11 +472,11 @@ def _run_selftest() -> list[str]:
             check("per repo: show lists each repo", "a 2 of 2 used (used up)" in show(q) and "b 2 of 2 used (used up)" in show(q))
             check("plain limit after per-repo drops per_repo", main(["--file", q, "limit", "1"]) == 0 and load_quota(q) == {"limit": 1, "claimed": []})
             with open(q, "w") as fh:
-                fh.write('{"test_round": "shadow"}')
-            check("an old file with only modes still reads", load(q) == ({"test_round": "shadow"}, []) and load_quota(q) is None)
+                fh.write('{"strength_gate_prep": "shadow"}')
+            check("an old file with only modes still reads", load(q) == ({"strength_gate_prep": "shadow"}, []) and load_quota(q) is None)
             # concurrent claims from separate processes never pass the limit
             c = os.path.join(tmp, "conc", "drivers.json")
-            main(["--file", c, "set", "test_round=shadow"])
+            main(["--file", c, "set", "strength_gate_prep=shadow"])
             main(["--file", c, "limit", "3"])
             code = "import sys; sys.path.insert(0, %r); import driver_modes as d; print(d.claim(sys.argv[2], sys.argv[1]))" % os.path.dirname(os.path.abspath(__file__))
             procs = [subprocess.Popen([sys.executable, "-c", code, c, f"run{i}"], stdout=subprocess.PIPE, text=True) for i in range(12)]

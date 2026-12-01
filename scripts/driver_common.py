@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Shared helpers for the mechanical-phase drivers (merge_packages,
-pre_fanout_check, strength_gate_prep, test_round).
+pre_fanout_check, strength_gate_prep, and test_round, graduated 2026-12-01).
 
 A driver chains scripts that already exist, in the order the phase doc lists
 them, and prints EVIDENCE: a bounded digest and the path of the full evidence
