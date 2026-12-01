@@ -158,7 +158,7 @@ rows are its whole edit list. The confinement is the author's usual one: the
 `Read` and `Edit` hook boundary, and on return
 `verify_return.py --census-paths <the TEST_PATHS>` flags an edit off the census
 paths (`TOUCHED_BEYOND`) and a whole-file rewrite (`whole-file-rewrite`). Compose
-it with `compose_payloads.py --set CENSUS=...`; `prepare_wave.py` admits it without
+it with `compose_payloads.py --set CENSUS=...`; `prepare_wave.py` passes it without
 `CORRECTION`. `FAILURES` / `CORRECTION` may ride beside it for a failing run's
 output. The integration author takes the same field for the existing shell
 checks of its package.

@@ -15,17 +15,8 @@ same death: the limit is a property of the batch, not of any one payload.
 Degrade instead, in this order, and log which step you are on:
 
 1. **Wait out the stated reset** when the limit names one — a wave sent
-   into a closed window is a wave that dies whole. `spawn_admission.py
-   record-error "<the error, verbatim>"` puts the deadline in the ledger, so
-   every session on the machine waits with you.
-   When the user says the limit has reset before the deadline, clear it with
-   `spawn_admission.py clear --reason "<what the user said>"` — the owner's
-   verb, which stamps the entry rather than deleting it and refuses one
-   recorded under 120 s ago unless `--force`; never edit the ledger by hand.
+   into a closed window is a wave that dies whole.
 2. **Halve the wave.** Two batches that land beat one batch that dies.
-   A shortage of free slots alone needs no halving: `prepare_wave.py` admits what
-   is free and queues the rest (Phase 4's partial admission), so this step is for
-   a wave a provider limit already killed, not for a busy machine.
 3. **Serialise the kind that is cheapest to lose.** A killed reviewer wastes
    only its generation; a killed implementer or test author may have left a
    partial file, so every retry under pressure pays the tree-diff below

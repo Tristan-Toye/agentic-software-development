@@ -13,7 +13,7 @@ import { canIntegrate, integrationPhase, integrationStopped, markIntegrating, re
 import { blockedTarget } from "../claude/permission-denied.ts"
 import { mergeSpawns, inTimeline } from "../questions/timeline.ts"
 import { nextMerges, dossierOfPr } from "../questions/merges.ts"
-import { agentCounts, waitingForSlots, runStatusText, statusBlocks, openerBlocks } from "../questions/runstatus.ts"
+import { agentCounts, runStatusText, statusBlocks, openerBlocks } from "../questions/runstatus.ts"
 import { mergeTimeline, parseRecord, logEntries, classify, groupByPhase, nowPanel, splitSections, commandStep } from "../questions/timeline.ts"
 import { blockedByOf, controlsFor, runTarget } from "../questions/controls.ts"
 import { readAccounts } from "../questions/accounts.ts"
@@ -355,9 +355,6 @@ check("slack: Status on a thread opener answers in a new message for that run", 
   ].reverse()
   const a = agentCounts(ups)
   check("status: agents of the current stage, running and finished", a.running === 1 && a.done === 2 && a.flagged === 1, JSON.stringify(a))
-  check("status: no slot wait once agents spawned", !waitingForSlots(ups))
-  const wait = [{ ts: T(8), kind: "update", auto: true, event: "log", text: "log: ADMISSION-WAIT: refused — 0 of 16 slots free" }, ...ups] as any
-  check("status: a refused admission after the last spawn is a slot wait", waitingForSlots(wait))
   const run = { repo: "config-harness", id: "W-1", title: "A <title>", state: "running", phase: "4", phaseName: "Fan-out", account: "b", started: T(0), context: 63000, questions: [{ id: "Q1", text: "Pick one" }], updates: ups, link: "http://x/r" }
   const t = runStatusText(run, Date.parse(T(30)))
   check("status: one run's text", t.includes("in progress · Phase 4 · Fan-out · account b") && t.includes("1 running, 2 finished (1 with a gap") && t.includes("Wave one is out.") && !t.includes("More detail") && t.includes("context 63k") && t.includes("❓ *Q1* Pick one") && t.includes("A &lt;title&gt;") && t.includes("⚠ quiet"), t)

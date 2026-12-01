@@ -134,3 +134,62 @@ A tool result over opencode's `tool_output` limit arrives as a preview plus the 
 
 # budget_report.py removed: the row-3 join is now written as a manual match
 `budget_report.py` joins them: a row 3 whose site was settled earlier
+
+# spawn admission removed (owner ruling 2026-12-01)
+`prepare_wave.py` admits the payload, and `verify_return.py --census-paths <TEST
+It also refuses without the `hooks:` field (Phase 2), the `PAYLOAD-LINT:` line a
+You still compose and lint every payload and admit every wave exactly as before;
+Admission before the spawn message
+**Admission before the spawn message — mandatory.** The wave table carries a slo
+Acquire them from the machine-wide ledger, which every session, checkout and plu
+```bash python3 "${PLUGIN_ROOT}/scripts/spawn_admission.py" acquire \ --provider
+Exit 0 grants the slots and prints the cap in force and the ceiling the ledger h
+`prepare_wave.py` calls it with `--partial`: when fewer than N slots are free it
+Exit 1 is a refusal or a deferral, and the ladder below governs what it degrades
+Never send the whole wave past a refusal.
+Each agent's slot is freed when its return is verified:
+`verify_return.py --release <ID>-wave<k> --slot <n>` runs `release --holder <ID>
+Only that slot of the holder is freed, a slot the holder does not hold refuses,
+A final `release --holder <ID>-wave<k> --if-held` is the idempotent safety net (
+When a provider limit kills an agent, `record-error "<the error, verbatim>"` bef
+The two recorded failures: an 8-spawn wave with 4 corpses at their first API cal
+`ADMISSION: skipped — <reason>` is allowed for a wave of one;
+`validate_pipeline.py --pre-fanout` refuses without either line, and refuses a `
+A local cap cannot see other machines on the account — the provider's error stay
+Agents never learn any of this: an agent told about admission control waits on t
+`prepare_wave.py` does the waiting: with the provider, model and holder it block
+The host build slots a gate or test command takes (`build_slots.py`) are the sam
+`validate_pipeline.py --pre-fanout` refuses without it, as for the `contract_rev
+**Under Claude Code, send the wave through the workflow, once.** Everything abov
+"<its hash, from .agent-staging/wave-<holder>.hashes>", "root":
+Verification is mechanical: an item with no `slot` waits for the whole wave, the
+An item that carries a `slot` is verified alone, the moment it returns, with `--
+Admission comes in `args` as the object form `{ pluginRoot, admission: { provide
+`holder` is the wave's, `root` the orchestrator's tree X, `slot` each admitted i
+The workflow spawns the admitted ones, and each time a return frees a slot it ru
+A queued implementer never shares its tree with another implementer (those chain
+Send at most nine spawns per call (the runtime's size guideline; its hard limit
+The workflow frees each agent's own slot through that verification (`--release <
+Safety net, nothing more:
+`spawn_admission.py release --holder <ID>-wave<k> --if-held` (every verified age
+Under rate pressure the workflow runs a wave smaller, not the same wave again: t
+`spawn_admission.py record-error "<the error, verbatim>"` puts the deadline in t
+When the user says the limit has reset before the deadline, clear it with `spawn
+A shortage of free slots alone needs no halving:
+`prepare_wave.py` admits what is free and queues the rest (Phase 4's partial adm
+**No wave spawns without admission.** Its slots come from the machine-wide ledge
+Agents never learn the mechanism.
+An admission refusal, a 429 or an empty return that looks like rate pressure:
+**One call admits the wave.** The lint, the boundary gates and the admission bel
+It runs `check_payload.py` over every payload and `check_permission_maps.py` for
+The slot wait lives in the script: a refusal for lack of slots (or a deferral th
+Fewer free slots than spawns is no wait: the call admits as many as are free (`A
+Payloads of one wave may start at different times; waves stay in order.
+**Admit before you hand-write.** Right after composing, run the same command wit
+Do this for any wave with a judgement field to write.
+`ref_section` with `phase-4-conditional` and the heading "Admission before the s
+(`prepare_wave.py` runs it; read it on a refusal or a deferral.)
+**Check every return with one call.** When an agent returns, run `python3 ${PLUG
+`agentType` (`agentic-software-development:document-drafter`), `label`, `payload
+**Report**: the ticket, the branch, the PR URL, the suite runner and its final r
+| Lint, gate and admit a wave | `python3 ${PLUGIN_ROOT}/scripts/prepare_wave.py

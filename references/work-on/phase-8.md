@@ -66,7 +66,7 @@ surfaced.
   object wrapping it), one item per draft, each carrying every field the workflow
   refuses an item without: `agentType` (`agentic-software-development:document-drafter`),
   `label`, `payloadPath` (the linted final, absolute, under `X/.agent-staging/`),
-  `payloadSha256` (that file's line in the `.agent-staging/wave-<holder>.hashes`
+  `payloadSha256` (that file's line in the `.agent-staging/wave.hashes`
   file `prepare_wave.py` writes, `<sha256>  <path>`; or `shasum -a 256`), `root`
   = `X`, `branch` (its branch), `base` (`X`'s HEAD at the spawn), `pluginRoot`
   (`${PLUGIN_ROOT}`), plus `kind: document-drafter` and `owned` = its

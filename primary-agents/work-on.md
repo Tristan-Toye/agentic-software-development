@@ -137,7 +137,7 @@ not a chain you type. Before you compose a shell command, take the tool:
 | Wait for CI and read its failures | `python3 ${PLUGIN_ROOT}/scripts/wait_ci.py --pr <N>`; under the runner end the turn with `RUNNER: WAITING ci:<N>` and read `CI RESULT <N>: ...` |
 | Several of the target's gate scripts | write them once to `.agent-staging/gates.txt` (`name: command` per line; `[kind: check]` marks a cheap checker script), then `python3 ${PLUGIN_ROOT}/scripts/run_gates.py .agent-staging/gates.txt --root <X> --round --affected-since <last head> [--round-tests a,b]`: the round check after each wave, fix or review round. The PR's CI is the full verification; no full local gate run (only `/stub` runs everything) |
 | A spawn payload | `python3 ${PLUGIN_ROOT}/scripts/compose_payloads.py …` fills every mechanical field; you write only the `@@FILL_<FIELD>@@` fields (Phase 4) |
-| Lint, gate and admit a wave | `python3 ${PLUGIN_ROOT}/scripts/prepare_wave.py …` (Phase 4) |
+| Lint and gate a wave | `python3 ${PLUGIN_ROOT}/scripts/prepare_wave.py …` (Phase 4) |
 | Read or write the dossier | `python3 ${PLUGIN_ROOT}/scripts/dossier_edit.py <section, log, set, add, remove or replace-section> …` |
 | The items of a source file, with line ranges and first doc lines | `code_outline` or `python3 ${PLUGIN_ROOT}/scripts/code_nav.py outline <file>` |
 | One function, type, impl or method — whole, its contract, its doc comment or its signature | `code_item` with `mode` `full`, `contract`, `doc` or `signature` (or `code_nav.py item <file> <Type::method> --mode …`) |

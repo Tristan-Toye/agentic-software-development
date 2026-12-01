@@ -75,7 +75,7 @@ general-purpose one:** `unit-test-author` (Python, Rust, C#, TS test files) or
 package's rows in its payload (`references/payloads/unit-test-author.md`, "A
 census round"), `TEST_PATHS` the existing files and no `CORRECTION`. Both have
 `Edit` under Claude Code, so the change is a scoped in-place edit under the same
-read and edit confinement; `prepare_wave.py` admits the payload, and
+read and edit confinement; `prepare_wave.py` lints the payload, and
 `verify_return.py --census-paths <TEST_PATHS>` checks the return stayed on the
 census paths and was not a whole-file rewrite. The same package form serves a
 Phase 6 correction on a long test file.

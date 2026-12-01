@@ -5,10 +5,9 @@ Every time an implementer or a test author returned, the orchestrator typed the
 same compound command by hand — `git_state.py <worktree> --base <fork>`, `git
 show --stat <sha>`, `rg -c 'unimplemented!' <file>`, a `shasum` of the contract
 to prove the hash stable, `test -f` on paths the author must not have written,
-`spawn_admission.py release`, then one build-log line "P2 (ses_x) RETURNED: <sha>
+then one build-log line "P2 (ses_x) RETURNED: <sha>
 on -p2, db.rs +20/-2 only, 0 unimplemented left, hash stable, tree exact". The
-recorded runs did this 60 times: 123 calls and 5,847 credits with the release
-calls. Each piece already exists as a tool; this script is the fixed bundle of
+recorded runs did this 60 times. Each piece already exists as a tool; this script is the fixed bundle of
 them, so a return costs one step instead of three to five. It never reads the
 agent's own report — every verdict comes from git and the files on disk —
 with one exception, `--report`, below: it reads the report only for claims the
@@ -21,7 +20,6 @@ agent's tool list makes impossible.
         [--staged-copy REL=STAGED[,...] [--staged-allow N]]
         [--contract-hash H [--contract-files f1,f2]]
         [--payload FILE --payload-sha256 H]
-        [--release HOLDER --provider P --model M [--slot N]]
         [--file-gates FILE [--file-gate NAMES]] [--log DOSSIER --agent ID] [--print-line --agent ID]
         [--report FILE --kind KIND [--host claude] [--mode build|fix]] [--uncommitted]
         [--preexisting FILE] [--orchestrator-paths p1,p2]
@@ -95,8 +93,6 @@ truncation still has the verdict, then the detail:
 - the payload: sha256 of `--payload` (the file a workflow spawn read) against
   `--payload-sha256` — `stable` or `CHANGED`; a changed payload means the agent
   may have read something other than what was linted;
-- the release of the agent's admission slot, when `--release HOLDER` is given
-  (with `--provider` and `--model`): spawn_admission.py's own last line;
 - with `--file-gates FILE` (#489; `--file-gate NAMES` narrows it to those gate
   names): the repository's file-level static gates (relocatable-path,
   wall-clock-ceiling, duplicate-helper and numeric-constant-marker checks: the
@@ -139,19 +135,14 @@ routes the site to its owner.
 `--print-line` (with `--agent`) prints the same line as `RETURNED-LINE: <line>`
 without writing it: the phase workflows (`workflows/phase4-wave.js`) run many of
 these at once, and the orchestrator logs the lines itself, in one append, so
-concurrent verifications never race on the dossier. They pass `--release HOLDER
---slot N` (the slot `prepare_wave.py` recorded for this agent): the verified
-return frees exactly its own slot, so other runs do not wait on a finished
-agent. A holder's last slot closes its wave and raises the learned ceiling.
-Without `--slot`, `--release` frees the holder's whole wave (the one-at-a-time
-path). A slot already freed (reclaimed, or a re-run) is echoed, never flagged.
+concurrent verifications never race on the dossier.
 
-The release and the log happen whether or not a check flagged anything: the
+The log happens whether or not a check flagged anything: the
 agent is finished either way, and the log must say what it did.
 
 Exit codes: 0 every check clean; 1 something is flagged (no commits, a file
 outside `--owned`, stubs left, a changed contract hash, a dirty tree, the wrong
-branch, an unverifiable claim in the report, a failed release or log); 2 unusable input.
+branch, an unverifiable claim in the report, a failed log); 2 unusable input.
 
 No third-party imports: this runs wherever python3 and git do.
 """
@@ -883,10 +874,6 @@ def main(argv: list[str] | None = None) -> int:
                     "payload's real last line, print whole or UNREAD, exit 0 or 1, and nothing else")
     ap.add_argument("--payload-sha256", metavar="H", help="with --payload: the hash it was linted at (all 64 hex characters)")
     ap.add_argument("--dossier-id", help="the dossier ID; a new commit whose subject carries it is flagged COMMIT-ID-LEAK")
-    ap.add_argument("--release", metavar="HOLDER", help="release this holder's admission slot(s)")
-    ap.add_argument("--slot", metavar="N", help="with --release: free only this slot of the holder (this agent's)")
-    ap.add_argument("--provider")
-    ap.add_argument("--model")
     ap.add_argument("--log", metavar="DOSSIER", help="append the mechanical RETURNED line to this dossier's Build log")
     ap.add_argument("--agent", help='with --log or --print-line: e.g. "P2 (agent a1b2c3)"')
     ap.add_argument("--print-line", action="store_true", help="print the RETURNED line as RETURNED-LINE: ... without logging it")
@@ -930,10 +917,6 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("--payload-sha256 must be the full 64 hex characters (got %d): a "
                  "truncated hash is a failed integrity check, not a prefix match; copy "
                  "it whole from .agent-staging/wave-*.hashes" % len(args.payload_sha256))
-    if args.release and not (args.provider and args.model):
-        ap.error("--release needs --provider and --model")
-    if args.slot and not args.release:
-        ap.error("--slot needs --release")
     if args.report and not args.kind:
         ap.error("--report needs --kind")
     if (args.log or args.print_line) and not args.agent:
@@ -953,16 +936,6 @@ def main(argv: list[str] | None = None) -> int:
             return 2
 
     out, flags, parts = verify(args)
-    if args.release:
-        cmd = ["release", "--provider", args.provider, "--model", args.model, "--holder", args.release]
-        if args.slot:
-            cmd += ["--slots", args.slot]
-        rc, lines = script("spawn_admission.py", *cmd)
-        out.append("release: " + (lines[-1].strip()[:140] if lines else f"exit {rc}"))
-        # A per-agent slot that is already free was released by a reclaim or an earlier run: nothing to flag.
-        already_free = bool(args.slot) and rc == 1 and any(l.startswith(("refused:", "nothing held")) for l in lines)
-        if rc != 0 and not already_free:
-            flags.append("release")
     if args.log:
         line = f"{args.agent} RETURNED: " + ", ".join(parts)
         rc, lines = script("dossier_edit.py", "log", args.log, line)
@@ -1010,436 +983,408 @@ def selftest() -> int:
 
     check("is_owned: file, dir and glob", is_owned("a/b.rs", ["a/b.rs"]) and is_owned("a/b.rs", ["a"]) and is_owned("a/b.rs", ["a/*.rs"]) and not is_owned("ab/c.rs", ["a"]))
 
-    saved_admission = os.environ.get("ASD_ADMISSION_DIR")
     with tempfile.TemporaryDirectory() as tmp:
-        os.environ["ASD_ADMISSION_DIR"] = os.path.join(tmp, "admission")
+        root = os.path.join(tmp, "p1")
+        os.makedirs(root)
+        git(tmp, "init", "-q", root)
+        for key, value in (("user.name", "t"), ("user.email", "t@example.com"), ("commit.gpgsign", "false"), ("core.hooksPath", "/dev/null")):
+            git(root, "config", key, value)
+        put(root, "src/lib.rs", "pub fn a() -> u8 { todo!() }\npub fn b() -> u8 { todo!() }\n// todo!() in a comment\n")
+        put(root, "src/other.rs", "pub fn o() {}\n")
+        put(root, "contract/c.rs", "pub fn a() -> u8;\n")
+        git(root, "add", "-A")
+        git(root, "commit", "-q", "-m", "base")
+        git(root, "checkout", "-q", "-b", "feat/p1")
+        _, base = git(root, "rev-parse", "HEAD")
+        digest = contract_digest(root, ["contract/c.rs"])
+
+        # --- a clean return: implemented one stub, one file, contract untouched ---
+        put(root, "src/lib.rs", "pub fn a() -> u8 { 1 }\npub fn b() -> u8 { unimplemented!(\"later\") }\n// todo!() in a comment\n")
+        git(root, "commit", "-q", "-am", "P1: fill a")
+        dossier = os.path.join(tmp, "W-001-x.md")
+        put(tmp, "W-001-x.md", "---\nid: W-001\n---\n\n# T\n\n## Build log\n\n- first\n")
+        base_args = ["--root", root, "--branch", "feat/p1", "--base", base, "--owned", "src/lib.rs",
+                     "--contract-hash", digest[:12], "--contract-files", "contract/c.rs"]
+        rc, out = call(base_args)
+        check("a one-file return inside --owned has no TOUCHED_BEYOND", "TOUCHED_BEYOND: none" in out)
+        check("the new commit and its +/- are listed", "commits: 1 since" in out and "src/lib.rs +2/-2" in out)
+        check("stubs left are counted without the comment line", "STUBS_LEFT: 1 (src/lib.rs:1) in 1 owned .rs" in out)
+        check("a stable contract hash is reported", f"contract hash: stable ({digest[:8]})" in out)
+        rc, out = call(base_args + ["--dossier-id", "P1"])
+        check("#431: a commit subject carrying the dossier ID is flagged COMMIT-ID-LEAK", "COMMIT-ID-LEAK" in out and "commit-id-leak" in out.splitlines()[0])
+        rc, out = call(base_args + ["--dossier-id", "W-999"])
+        check("#431: a subject without the dossier ID is not flagged", "COMMIT-ID-LEAK" not in out)
+        check("stubs left flag the return (an implementer must leave none)", rc == 1 and "FLAGGED stubs" in out)
+        check("output is bounded", len(out.splitlines()) <= MAX_LINES)
+
+        # --- --file-gates (#489): the repository's file-level gates over the paths the return wrote ---
+        put(tmp, "fg.txt", 'refused-pattern: ! grep -n "unimplemented" $GATE_PATHS\nclean-pattern: ! grep -n "ZZZ-NEVER-WRITTEN" $GATE_PATHS\n')
+        fg = os.path.join(tmp, "fg.txt")
+        rc, out = call(base_args + ["--file-gates", fg, "--print-line", "--agent", "P1"])
+        check("#489 a return with a refused pattern is flagged file-gate",
+              "file gates over 1 path(s): 1 passed, 1 failed" in out and "FILE-GATE FAILED" in out
+              and "file-gate" in out.split("verdict:")[1].splitlines()[0])
+        rc, out = call(base_args + ["--file-gates", fg, "--file-gate", "clean-pattern", "--print-line", "--agent", "P1"])
+        check("#489 --file-gate narrows the run to the named gates, which pass",
+              "file gates over 1 path(s): 1 passed, 0 failed" in out and "file gates green" in out
+              and "file-gate" not in out.split("verdict:")[1].splitlines()[0])
+
+        # --- the payload a workflow spawn read: stable, then changed ---
+        put(tmp, "payload.md", "TASK: x\n")
+        payload = os.path.join(tmp, "payload.md")
+        with open(payload, "rb") as fh:
+            payload_sha = hashlib.sha256(fh.read()).hexdigest()
+        rc, out = call(base_args + ["--payload", payload, "--payload-sha256", payload_sha])
+        rc, out_trunc = call(base_args + ["--payload", payload, "--payload-sha256", payload_sha[:12]])
+        check("a truncated --payload-sha256 is refused with a clear message",
+              rc == 2 and "64 hex" in out_trunc)
+        rc, out = call(base_args + ["--payload", payload, "--payload-sha256", payload_sha])
+        check("a stable payload is reported", f"payload: stable ({payload_sha[:8]})" in out and "payload" not in out.splitlines()[0])
+        rc, out = call(base_args + ["--payload", payload, "--payload-sha256", "0" * 64])
+        check("a changed payload flags the return", "payload: CHANGED" in out and rc == 1 and "payload" in out.split("FLAGGED")[-1])
+
+        # --- a fully clean return, with log ---
+        put(root, "src/lib.rs", "pub fn a() -> u8 { 1 }\npub fn b() -> u8 { 2 }\n// todo!() in a comment\n")
+        git(root, "commit", "-q", "-am", "P1: fill b")
+        rc, out = call(base_args + ["--log", dossier, "--agent", "P1 (ses_x)"])
+        log_text = open(dossier, encoding="utf-8").read()
+        check("a clean return exits 0 with a clean verdict", rc == 0 and "verdict: clean" in out and "STUBS_LEFT: 0" in out)
+        check("the mechanical RETURNED line is appended to the Build log",
+              re.search(r"- P1 \(ses_x\) RETURNED: [0-9a-f]+ on feat/p1, lib\.rs \+2/-2 only, 0 unimplemented left, hash stable, tree exact\n$", log_text) is not None)
+        check("the log line is echoed", "logged: P1 (ses_x) RETURNED:" in out)
+        # --- touched beyond, changed contract, dirty tree, wrong branch ---
+        put(root, "src/other.rs", "pub fn o() { /* edited */ }\n")
+        put(root, "contract/c.rs", "pub fn a() -> u16;\n")
+        git(root, "commit", "-q", "-am", "P1: strays")
+        put(root, "scratch.txt", "x\n")
+        rc, out = call(["--root", root, "--branch", "feat/other", "--base", base, "--owned", "src/lib.rs",
+                        "--contract-hash", digest, "--contract-files", "contract/c.rs"])
+        check("TOUCHED_BEYOND names the strays, committed and dirty", "TOUCHED_BEYOND: contract/c.rs, scratch.txt, src/other.rs" in out)
+        check("a changed contract is flagged", "contract hash: CHANGED" in out and "hash" in out.splitlines()[0])
+        check("a dirty tree is flagged", "tree: dirty, 1 path(s): scratch.txt" in out)
+        check("the wrong branch is flagged", "BRANCH: HEAD is on feat/p1, expected feat/other" in out)
+        check("every flag reaches the verdict, printed first",
+              rc == 1 and out.splitlines()[0].startswith("verdict: FLAGGED")
+              and all(w in out.splitlines()[0] for w in ("branch", "touched-beyond", "hash", "dirty")))
+
+        # --- the report's own footprint claims, against this commit range ---
+        put(tmp, "fp-clean.md", "Done.\nTOUCHED_BEYOND: none\nno hook rewrote my files\n")
+        put(tmp, "fp-honest.md", "Done.\nTOUCHED_BEYOND: contract/c.rs, scratch.txt, src/other.rs\n")
+
+        def with_owned_report(name: str) -> tuple[int, str]:
+            return call(["--root", root, "--branch", "feat/p1", "--base", base,
+                         "--report", os.path.join(tmp, name), "--kind", "writer",
+                         "--owned", "src/lib.rs"])
+
+        rc, out = with_owned_report("fp-clean.md")
+        check("a footprint claim the commit range contradicts is flagged, paths named",
+              "REPORT-FOOTPRINT: the commit range shows 3 path(s) the report does not account for" in out
+              and "src/other.rs" in out and "report-footprint" in out.splitlines()[0])
+        rc, out = with_owned_report("fp-honest.md")
+        check("a report that accounts for every range path raises no footprint flag",
+              "REPORT-FOOTPRINT" not in out)
+        check("a hook claim with no TOUCHED_BEYOND line claims a clean footprint",
+              footprint_claim("no hook rewrote my files\n") == (True, [])
+              and footprint_claim("TOUCHED_BEYOND: a.rs, b.rs\n") == (True, ["a.rs", "b.rs"])
+              and footprint_claim("all green\n") == (False, []))
+
+        # --- no new commits; a directory owned; --log records the flagged facts ---
+        git(root, "checkout", "-q", "-b", "feat/empty", base)
+        put(root, "scratch.txt", "")
+        os.remove(os.path.join(root, "scratch.txt"))
+        rc, out = call(["--root", root, "--branch", "feat/empty", "--base", base, "--owned", "src", "--log", dossier, "--agent", "P2 (ses_y)"])
+        check("no new commits is flagged", rc == 1 and "NO NEW COMMITS" in out and "no-commits" in out)
+        check("the flagged return is logged as flagged", "- P2 (ses_y) RETURNED: NO NEW COMMITS" in open(dossier, encoding="utf-8").read())
+        check("an owned directory counts its .rs files for stubs", "STUBS_LEFT: 2" in out or "STUBS_LEFT: 2 (" in out)
+
+        # --- a report claiming a run its tools cannot make ---
+        agents = os.path.join(tmp, "agents")
+        put(agents, "writer.md", "---\nname: writer\ntools: Read, Grep, Write\n---\nbody\n")
+        put(agents, "builder.md", "---\nname: builder\ntools: Read, Bash, Edit\n---\nbody\n")
+        put(tmp, "claim.md", "Wrote the tests.\nI ran cargo test, 12 passed.\n")
+        put(tmp, "quiet.md", "Wrote the tests.\n> 12 passed (quoted from the brief)\n```\nexit code 0\n```\n")
+        check("agent_tools reads the tools: line", agent_tools("writer", "claude", agents) == ["Read", "Grep", "Write"])
+        check("unknown kinds and hosts have no tool list", agent_tools("writer", "other", agents) is None and agent_tools("nope", "claude", agents) is None)
+        check("shell_claims finds a test run and skips quotes and fences",
+              shell_claims("ran pytest\nexit code 1") == ["a test run", "an exit code"] and shell_claims("> 12 passed\n```\nexit code 0\n```\n") == [])
+        report_args = ["--root", root, "--branch", "feat/p1", "--base", base]
+        global AGENTS_DIR
+        saved_dir, AGENTS_DIR = AGENTS_DIR, agents
         try:
-            root = os.path.join(tmp, "p1")
-            os.makedirs(root)
-            git(tmp, "init", "-q", root)
-            for key, value in (("user.name", "t"), ("user.email", "t@example.com"), ("commit.gpgsign", "false"), ("core.hooksPath", "/dev/null")):
-                git(root, "config", key, value)
-            put(root, "src/lib.rs", "pub fn a() -> u8 { todo!() }\npub fn b() -> u8 { todo!() }\n// todo!() in a comment\n")
-            put(root, "src/other.rs", "pub fn o() {}\n")
-            put(root, "contract/c.rs", "pub fn a() -> u8;\n")
-            git(root, "add", "-A")
-            git(root, "commit", "-q", "-m", "base")
-            git(root, "checkout", "-q", "-b", "feat/p1")
-            _, base = git(root, "rev-parse", "HEAD")
-            digest = contract_digest(root, ["contract/c.rs"])
-
-            # --- a clean return: implemented one stub, one file, contract untouched ---
-            put(root, "src/lib.rs", "pub fn a() -> u8 { 1 }\npub fn b() -> u8 { unimplemented!(\"later\") }\n// todo!() in a comment\n")
-            git(root, "commit", "-q", "-am", "P1: fill a")
-            dossier = os.path.join(tmp, "W-001-x.md")
-            put(tmp, "W-001-x.md", "---\nid: W-001\n---\n\n# T\n\n## Build log\n\n- first\n")
-            base_args = ["--root", root, "--branch", "feat/p1", "--base", base, "--owned", "src/lib.rs",
-                         "--contract-hash", digest[:12], "--contract-files", "contract/c.rs"]
-            rc, out = call(base_args)
-            check("a one-file return inside --owned has no TOUCHED_BEYOND", "TOUCHED_BEYOND: none" in out)
-            check("the new commit and its +/- are listed", "commits: 1 since" in out and "src/lib.rs +2/-2" in out)
-            check("stubs left are counted without the comment line", "STUBS_LEFT: 1 (src/lib.rs:1) in 1 owned .rs" in out)
-            check("a stable contract hash is reported", f"contract hash: stable ({digest[:8]})" in out)
-            rc, out = call(base_args + ["--dossier-id", "P1"])
-            check("#431: a commit subject carrying the dossier ID is flagged COMMIT-ID-LEAK", "COMMIT-ID-LEAK" in out and "commit-id-leak" in out.splitlines()[0])
-            rc, out = call(base_args + ["--dossier-id", "W-999"])
-            check("#431: a subject without the dossier ID is not flagged", "COMMIT-ID-LEAK" not in out)
-            check("stubs left flag the return (an implementer must leave none)", rc == 1 and "FLAGGED stubs" in out)
-            check("output is bounded", len(out.splitlines()) <= MAX_LINES)
-
-            # --- --file-gates (#489): the repository's file-level gates over the paths the return wrote ---
-            put(tmp, "fg.txt", 'refused-pattern: ! grep -n "unimplemented" $GATE_PATHS\nclean-pattern: ! grep -n "ZZZ-NEVER-WRITTEN" $GATE_PATHS\n')
-            fg = os.path.join(tmp, "fg.txt")
-            rc, out = call(base_args + ["--file-gates", fg, "--print-line", "--agent", "P1"])
-            check("#489 a return with a refused pattern is flagged file-gate",
-                  "file gates over 1 path(s): 1 passed, 1 failed" in out and "FILE-GATE FAILED" in out
-                  and "file-gate" in out.split("verdict:")[1].splitlines()[0])
-            rc, out = call(base_args + ["--file-gates", fg, "--file-gate", "clean-pattern", "--print-line", "--agent", "P1"])
-            check("#489 --file-gate narrows the run to the named gates, which pass",
-                  "file gates over 1 path(s): 1 passed, 0 failed" in out and "file gates green" in out
-                  and "file-gate" not in out.split("verdict:")[1].splitlines()[0])
-
-            # --- the payload a workflow spawn read: stable, then changed ---
-            put(tmp, "payload.md", "TASK: x\n")
-            payload = os.path.join(tmp, "payload.md")
-            with open(payload, "rb") as fh:
-                payload_sha = hashlib.sha256(fh.read()).hexdigest()
-            rc, out = call(base_args + ["--payload", payload, "--payload-sha256", payload_sha])
-            rc, out_trunc = call(base_args + ["--payload", payload, "--payload-sha256", payload_sha[:12]])
-            check("a truncated --payload-sha256 is refused with a clear message",
-                  rc == 2 and "64 hex" in out_trunc)
-            rc, out = call(base_args + ["--payload", payload, "--payload-sha256", payload_sha])
-            check("a stable payload is reported", f"payload: stable ({payload_sha[:8]})" in out and "payload" not in out.splitlines()[0])
-            rc, out = call(base_args + ["--payload", payload, "--payload-sha256", "0" * 64])
-            check("a changed payload flags the return", "payload: CHANGED" in out and rc == 1 and "payload" in out.split("FLAGGED")[-1])
-
-            # --- a fully clean return, with release and log ---
-            put(root, "src/lib.rs", "pub fn a() -> u8 { 1 }\npub fn b() -> u8 { 2 }\n// todo!() in a comment\n")
-            git(root, "commit", "-q", "-am", "P1: fill b")
-            acquire = subprocess.run([sys.executable, os.path.join(SCRIPTS_DIR, "spawn_admission.py"), "acquire", "--provider", "p", "--model", "m", "--n", "1", "--holder", "W-001-p1"],
-                                     capture_output=True, text=True, check=False)
-            check("selftest fixture: slot acquired", acquire.returncode == 0)
-            rc, out = call(base_args + ["--release", "W-001-p1", "--provider", "p", "--model", "m", "--log", dossier, "--agent", "P1 (ses_x)"])
-            log_text = open(dossier, encoding="utf-8").read()
-            check("a clean return exits 0 with a clean verdict", rc == 0 and "verdict: clean" in out and "STUBS_LEFT: 0" in out)
-            check("the release line is echoed", "release: " in out and "released" in out.lower())
-            check("the mechanical RETURNED line is appended to the Build log",
-                  re.search(r"- P1 \(ses_x\) RETURNED: [0-9a-f]+ on feat/p1, lib\.rs \+2/-2 only, 0 unimplemented left, hash stable, tree exact\n$", log_text) is not None)
-            check("the log line is echoed", "logged: P1 (ses_x) RETURNED:" in out)
-            rc, _ = call(["--root", root, "--branch", "feat/p1", "--base", base, "--release", "W-001-p1", "--provider", "p", "--model", "m"])
-            check("releasing a slot that is no longer held is flagged", rc == 1)
-
-            # --- per-agent release: --slot frees exactly that agent's slot ---
-            for who in ("W-002-wave1",):
-                subprocess.run([sys.executable, os.path.join(SCRIPTS_DIR, "spawn_admission.py"), "acquire", "--provider", "p", "--model", "m", "--n", "3", "--holder", who], capture_output=True, text=True, check=False)
-            held_now = lambda: sorted(int(f[:-5]) for f in os.listdir(os.path.join(os.environ["ASD_ADMISSION_DIR"], "p__m", "slots")))
-            before = held_now()
-            rc, out = call(base_args + ["--release", "W-002-wave1", "--provider", "p", "--model", "m", "--slot", str(before[1])])
-            check("--slot frees only this agent's slot and echoes it", "release: released: 1 slot(s)" in out and held_now() == [before[0], before[2]])
-            rc, out = call(base_args + ["--release", "W-002-wave1", "--provider", "p", "--model", "m", "--slot", str(before[1])])
-            check("a per-agent slot already free is not a flag", "release" not in out.split("verdict:")[1].splitlines()[0])
-            call(base_args + ["--release", "W-002-wave1", "--provider", "p", "--model", "m", "--slot", str(before[0])])
-            rc, out = call(base_args + ["--release", "W-002-wave1", "--provider", "p", "--model", "m", "--slot", str(before[2])])
-            check("the last slot closes the holder's wave", "release: released:" in out and held_now() == [])
-
-            # --- touched beyond, changed contract, dirty tree, wrong branch ---
-            put(root, "src/other.rs", "pub fn o() { /* edited */ }\n")
-            put(root, "contract/c.rs", "pub fn a() -> u16;\n")
-            git(root, "commit", "-q", "-am", "P1: strays")
-            put(root, "scratch.txt", "x\n")
-            rc, out = call(["--root", root, "--branch", "feat/other", "--base", base, "--owned", "src/lib.rs",
-                            "--contract-hash", digest, "--contract-files", "contract/c.rs"])
-            check("TOUCHED_BEYOND names the strays, committed and dirty", "TOUCHED_BEYOND: contract/c.rs, scratch.txt, src/other.rs" in out)
-            check("a changed contract is flagged", "contract hash: CHANGED" in out and "hash" in out.splitlines()[0])
-            check("a dirty tree is flagged", "tree: dirty, 1 path(s): scratch.txt" in out)
-            check("the wrong branch is flagged", "BRANCH: HEAD is on feat/p1, expected feat/other" in out)
-            check("every flag reaches the verdict, printed first",
-                  rc == 1 and out.splitlines()[0].startswith("verdict: FLAGGED")
-                  and all(w in out.splitlines()[0] for w in ("branch", "touched-beyond", "hash", "dirty")))
-
-            # --- the report's own footprint claims, against this commit range ---
-            put(tmp, "fp-clean.md", "Done.\nTOUCHED_BEYOND: none\nno hook rewrote my files\n")
-            put(tmp, "fp-honest.md", "Done.\nTOUCHED_BEYOND: contract/c.rs, scratch.txt, src/other.rs\n")
-
-            def with_owned_report(name: str) -> tuple[int, str]:
-                return call(["--root", root, "--branch", "feat/p1", "--base", base,
-                             "--report", os.path.join(tmp, name), "--kind", "writer",
-                             "--owned", "src/lib.rs"])
-
-            rc, out = with_owned_report("fp-clean.md")
-            check("a footprint claim the commit range contradicts is flagged, paths named",
-                  "REPORT-FOOTPRINT: the commit range shows 3 path(s) the report does not account for" in out
-                  and "src/other.rs" in out and "report-footprint" in out.splitlines()[0])
-            rc, out = with_owned_report("fp-honest.md")
-            check("a report that accounts for every range path raises no footprint flag",
-                  "REPORT-FOOTPRINT" not in out)
-            check("a hook claim with no TOUCHED_BEYOND line claims a clean footprint",
-                  footprint_claim("no hook rewrote my files\n") == (True, [])
-                  and footprint_claim("TOUCHED_BEYOND: a.rs, b.rs\n") == (True, ["a.rs", "b.rs"])
-                  and footprint_claim("all green\n") == (False, []))
-
-            # --- no new commits; a directory owned; --log records the flagged facts ---
-            git(root, "checkout", "-q", "-b", "feat/empty", base)
-            put(root, "scratch.txt", "")
-            os.remove(os.path.join(root, "scratch.txt"))
-            rc, out = call(["--root", root, "--branch", "feat/empty", "--base", base, "--owned", "src", "--log", dossier, "--agent", "P2 (ses_y)"])
-            check("no new commits is flagged", rc == 1 and "NO NEW COMMITS" in out and "no-commits" in out)
-            check("the flagged return is logged as flagged", "- P2 (ses_y) RETURNED: NO NEW COMMITS" in open(dossier, encoding="utf-8").read())
-            check("an owned directory counts its .rs files for stubs", "STUBS_LEFT: 2" in out or "STUBS_LEFT: 2 (" in out)
-
-            # --- a report claiming a run its tools cannot make ---
-            agents = os.path.join(tmp, "agents")
-            put(agents, "writer.md", "---\nname: writer\ntools: Read, Grep, Write\n---\nbody\n")
-            put(agents, "builder.md", "---\nname: builder\ntools: Read, Bash, Edit\n---\nbody\n")
-            put(tmp, "claim.md", "Wrote the tests.\nI ran cargo test, 12 passed.\n")
-            put(tmp, "quiet.md", "Wrote the tests.\n> 12 passed (quoted from the brief)\n```\nexit code 0\n```\n")
-            check("agent_tools reads the tools: line", agent_tools("writer", "claude", agents) == ["Read", "Grep", "Write"])
-            check("unknown kinds and hosts have no tool list", agent_tools("writer", "other", agents) is None and agent_tools("nope", "claude", agents) is None)
-            check("shell_claims finds a test run and skips quotes and fences",
-                  shell_claims("ran pytest\nexit code 1") == ["a test run", "an exit code"] and shell_claims("> 12 passed\n```\nexit code 0\n```\n") == [])
-            report_args = ["--root", root, "--branch", "feat/p1", "--base", base]
-            global AGENTS_DIR
-            saved_dir, AGENTS_DIR = AGENTS_DIR, agents
-            try:
-                def with_report(kind: str, name: str) -> tuple[int, str]:
-                    return call(report_args + ["--report", os.path.join(tmp, name), "--kind", kind])
-                rc, out = with_report("writer", "claim.md")
-                check("a Write-only agent claiming a test run is flagged",
-                      "UNVERIFIED: writer claims a test run but has no Bash; re-run it yourself" in out and "unverified" in out.splitlines()[0])
-                rc, out = with_report("builder", "claim.md")
-                check("the same claim from an agent with Bash is clean", "UNVERIFIED: none" in out and "unverified" not in out.splitlines()[0])
-                rc, out = with_report("writer", "quiet.md")
-                check("no claim is clean, quotes and fences included", "UNVERIFIED: none" in out)
-            finally:
-                AGENTS_DIR = saved_dir
-
-            # --- porcelain -z: modified and untracked paths at the first
-            # --- directory level parse whole, first character included ---
-            check("porcelain -z records split on NUL, the rename original skipped",
-                  parse_porcelain_z("R  new_name.rs\0old_name.rs\0?? src/x.rs\0 M y.rs\0")
-                  == ["new_name.rs", "src/x.rs", "y.rs"])
-            git(root, "checkout", "-q", "-b", "feat/porcelain", base)
-            put(root, "Source/Tests/X.cs", "a\n")
-            put(root, "Infrastructure/tests/plan_counts.sh", "b\n")
-            put(root, "src/lib.rs", "pub fn a() -> u8 { 1 }\n")
-            git(root, "commit", "-q", "-am", "P1: fill a")
-            rc, out = call(["--root", root, "--branch", "feat/porcelain", "--base", base,
-                            "--owned", "Source,Infrastructure,src"])
-            check("an untracked and a modified path at the first directory level keep their first character",
-                  "tree: dirty, 2 path(s): Infrastructure/tests/plan_counts.sh, Source/Tests/X.cs" in out
-                  and "TOUCHED_BEYOND: none" in out)
-            git(root, "clean", "-qfd")
-
-            # --- a shared worktree: the sibling's paths are not this author's ---
-            git(root, "checkout", "-q", "-b", "feat/shared", base)
-            put(root, "src/lib.rs", "pub fn a() -> u8 { 1 }\npub fn b() -> u8 { 2 }\n")
-            git(root, "commit", "-q", "-am", "P1: fill both")
-            put(root, "src/sibling.rs", "pub fn s() {}\n")
-            rc, out = call(["--root", root, "--branch", "feat/shared", "--base", base,
-                            "--owned", "src/lib.rs", "--shared-tree", "src/sibling.rs"])
-            check("a sibling author's paths are not this author's TOUCHED_BEYOND",
-                  "TOUCHED_BEYOND: none" in out and "shared-tree: 1 path(s)" in out)
-            check("a sibling's dirty file does not dirty this author's tree", "tree dirty" not in out)
-            check("the shared-tree return is clean", rc == 0)
-
-            # --- CONTRACT_HASH: the payload's CONTRACT block, the composer's recipe ---
-            block_payload = ("TASK: implement\nCONTRACT: |\n  # path: contract/c.rs\n  pub fn a() -> u8;\n\n"
-                             "OWNED_PATHS: src/lib.rs\n")
-            put(tmp, "p-block.md", block_payload)
-            put(tmp, "p-block-outside.md", block_payload.replace("TASK: implement", "TASK: implement now"))
-            put(tmp, "p-block-inside.md", block_payload.replace("u8;", "u16;"))
-            block_hash = ph.contract_hash("# path: contract/c.rs\npub fn a() -> u8;\n")
-
-            def with_block(name: str, **extra: str) -> tuple[int, str]:
-                block_path = os.path.join(tmp, name)
-                with open(block_path, "rb") as fh:
-                    block_sha = hashlib.sha256(fh.read()).hexdigest()
-                argv = ["--root", root, "--branch", "feat/shared", "--base", base,
-                        "--owned", "src/lib.rs", "--shared-tree", "src/sibling.rs",
-                        "--contract-hash", block_hash, "--payload", block_path,
-                        "--payload-sha256", block_sha]
-                for key, value in extra.items():
-                    argv += ["--" + key.replace("_", "-"), value]
-                return call(argv)
-
-            rc, out = with_block("p-block.md", contract_files="contract/c.rs")
-            check("the CONTRACT block hash is the composer's canonical recipe",
-                  f"contract hash: stable ({block_hash[:8]})" in out)
-            check("contract files matching the stamp are not flagged", "contract files:" not in out)
-            rc, out = with_block("p-block-outside.md")
-            check("payload bytes changed outside CONTRACT raise no HASH-FLAG", "contract hash: stable" in out)
-            rc, out = with_block("p-block-inside.md")
-            check("a one-byte edit inside the CONTRACT block always flags",
-                  "contract hash: CHANGED" in out and "hash" in out.splitlines()[0])
-            rc, out = with_block("p-block.md", contract_files="src/lib.rs")
-            check("stub files that moved after the stamp are named",
-                  "contract files: differ from the stamped contract" in out
-                  and "contract-files" in out.splitlines()[0])
-            rc, _ = call(["--root", root, "--branch", "feat/shared", "--base", base,
-                          "--owned", "src", "--contract-hash", "a" * 64, "--contract-files", "contract"])
-            check("a directory in --contract-files is refused as the composer refuses it", rc == 2)
-            check("extract_contract_block de-indents and stops at the next field",
-                  ph.contract_hash(ph.extract_contract_block("CONTRACT: |\n  a\n\n  b\n\nNEXT: x\n"))
-                  == ph.contract_hash("a\n\nb\n"))
-
-            # --- #257: a report must echo the payload's last line; a cut read is flagged ---
-            pl = os.path.join(tmp, "pl.md"); open(pl, "w").write("TASK: x\nOWNED_PATHS: src/lib.rs\nEND: last line here\n")
-            plsha = hashlib.sha256(open(pl, "rb").read()).hexdigest()
-            for name, body, want in (("whole.md", "PAYLOAD-LAST: END: last line here\nDone.\n", "whole"),
-                                     ("cut.md", "Done, nothing to change.\n", "UNREAD"),
-                                     ("says.md", "PAYLOAD-UNREAD: Read returned a note pointing at ctx_search\n", "UNREAD")):
-                put(tmp, name, body)
-                rc, out = call(["--root", root, "--branch", "feat/empty", "--base", base, "--payload", pl, "--payload-sha256", plsha,
-                                "--report", os.path.join(tmp, name), "--kind", "writer"])
-                check(f"#257: payload read {want} for {name}", f"payload read: {want}" in out and (("payload-unread" in out.splitlines()[0]) == (want == "UNREAD")))
-            rc, out = call(["--payload", pl, "--payload-last", "END: last line here"])
-            rc2, out2 = call(["--payload", pl, "--payload-last", "UNREAD: a note"])
-            check("#257: --payload-last checks a reviewer's echo", rc == 0 and "whole" in out and rc2 == 1 and "UNREAD" in out2)
-
-            # --- #403: a payload ends in a unique PAYLOAD-END sentinel; only that exact line proves a read ---
-            sent = "PAYLOAD-END: P1 1a2b3c4d"
-            ps = os.path.join(tmp, "ps.md"); open(ps, "w").write("JIRA_KEY: PROJ-1\nBRANCH: feat/PROJ-1\nSTANDARDS: skills/standards\n" + sent + "\n")
-            pssha = hashlib.sha256(open(ps, "rb").read()).hexdigest()
-            for name, body, want in (("s-ok.md", f"PAYLOAD-LAST: {sent}\nDone.\n", "whole"),
-                                     ("s-std.md", "PAYLOAD-LAST: STANDARDS: skills/standards\n", "UNREAD"),
-                                     ("s-key.md", "PAYLOAD-LAST: PROJ-1\n", "UNREAD"),
-                                     ("s-prose.md", f"PAYLOAD-LAST: STANDARDS: skills/standards\nThe last line is {sent}\n", "UNREAD")):
-                put(tmp, name, body)
-                rc, out = call(["--root", root, "--branch", "feat/empty", "--base", base, "--payload", ps, "--payload-sha256", pssha,
-                                "--report", os.path.join(tmp, name), "--kind", "writer"])
-                check(f"#403: sentinel read {want} for {name}",
-                      f"payload read: {want}" in out and (("payload-unread" in out.splitlines()[0]) == (want == "UNREAD"))
-                      and (want == "whole" or sent in out))
-            rc, out = call(["--payload", ps, "--payload-last", sent])
-            rc2, out2 = call(["--payload", ps, "--payload-last", "PROJ-1"])
-            check("#403: --payload-last accepts the sentinel and refuses another line, naming the sentinel",
-                  rc == 0 and rc2 == 1 and sent in out2)
-            pd = os.path.join(tmp, "pd.md"); open(pd, "w").write(f"NOTE: x {sent} y\n{sent}\n")
-            rc, out = call(["--payload", pd, "--payload-last", sent])
-            check("#403: a sentinel repeated in the payload proves nothing", rc == 1)
-
-            # --- --mode fix: a fix return carries SWEEP: lines whose counts add up ---
-            for name, body, want in (
-                    ("sw-ok.md", "SWEEP: helper call — code_callers load_rows — 4 sites: 3 fixed, 1 not applicable\n", True),
-                    ("sw-none.md", "SWEEP: none — a typo in one docstring, no second site\n", True),
-                    ("sw-missing.md", "Fixed it.\n", False),
-                    ("sw-sum.md", "SWEEP: x — grep y — 5 sites: 3 fixed, 1 not applicable\n", False),
-                    ("sw-parse.md", "SWEEP: x — grep y — several sites\n", False),
-                    ("sw-noreason.md", "SWEEP: none —\n", False)):
-                put(tmp, name, body)
-                rc, out = call(["--root", root, "--branch", "feat/empty", "--base", base,
-                                "--report", os.path.join(tmp, name), "--kind", "writer", "--mode", "fix"])
-                check(f"--mode fix: {name} {'accepted' if want else 'refused'}",
-                      (("SWEEP: REFUSED" in out) != want) and (("sweep" in out.splitlines()[0]) != want))
-            put(tmp, "sw-open.md", "SWEEP: x — grep y — 2 sites: 1 fixed, 1 not applicable\nSWEEP-OPEN: tests/a.py:9 — not this package's\n")
-            rc, out = call(["--root", root, "--branch", "feat/empty", "--base", base,
-                            "--report", os.path.join(tmp, "sw-open.md"), "--kind", "writer", "--mode", "fix"])
-            check("--mode fix: SWEEP-OPEN lines are echoed", "SWEEP-OPEN: tests/a.py:9 — not this package's" in out)
-            check("sweep summary counts the sites", sweep_summary(
-                "SWEEP: a — grep a — 4 sites: 3 fixed, 1 not applicable\nSWEEP: b — grep b — 3 sites: 2 fixed, 1 not applicable\n")
-                == "SWEEP: 2 pattern(s), 7 sites, 5 fixed" and sweep_summary("SWEEP: none — one typo\n") == "SWEEP: none")
-            rc, out = call(["--root", root, "--branch", "feat/empty", "--base", base,
-                            "--report", os.path.join(tmp, "sw-missing.md"), "--kind", "writer"])
-            check("build mode never asks for a SWEEP line", "SWEEP" not in out)
-
-            # --- --uncommitted: a drafter writes its owned files and never commits ---
-            git(root, "checkout", "-q", "feat/empty")
-            if os.path.exists(os.path.join(root, "src/sibling.rs")):
-                os.remove(os.path.join(root, "src/sibling.rs"))
-            put(root, "docs/adr/0001-x.md", "adr\n")
-            ub = ["--root", root, "--branch", "feat/empty", "--base", base, "--uncommitted"]
-            rc, out = call(ub + ["--owned", "docs/adr/0001-x.md", "--print-line", "--agent", "D1"])
-            check("--uncommitted: an owned file written and not committed is clean",
-                  rc == 0 and "verdict: clean" in out and "1 file(s) written, uncommitted" in out)
-            rc, out = call(ub + ["--owned", "docs/adr/0001-x.md,docs/adr/0002-y.md"])
-            check("--uncommitted: an owned file never written is flagged", rc == 1 and "missing-owned" in out.splitlines()[0])
-            put(root, "docs/other.md", "x\n")
-            rc, out = call(ub + ["--owned", "docs/adr"])
-            check("--uncommitted: a path outside TARGET_PATHS is still flagged", rc == 1 and "touched-beyond" in out.splitlines()[0])
-            os.remove(os.path.join(root, "docs/other.md"))
-            os.remove(os.path.join(root, "docs/adr/0001-x.md"))
-
-            # --- #293: paths the orchestrator dirtied are not the drafter's ---
-            put(root, ".discovery/dossier.md", "# dossier\n")
-            put(root, "docs/adr/0009-amend.md", "adr\n")
-            git(root, "add", ".discovery/dossier.md", "docs/adr/0009-amend.md")
-            git(root, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "tracked")
-            base2 = git(root, "rev-parse", "HEAD")[1]
-            put(root, ".discovery/dossier.md", "# dossier\n## Build log\nWORKFLOW: x\n")
-            put(root, "docs/adr/0009-amend.md", "adr amended\n")
-            snap = os.path.join(tmp, "baseline.json")
-            rc, out = call(["--root", root, "--snapshot", snap])
-            check("#293: --snapshot records the dirty paths", rc == 0 and "2 dirty path(s)" in out)
-            ud = ["--root", root, "--branch", "feat/empty", "--base", base2, "--uncommitted", "--owned", "docs/adr/0010-new.md"]
-            put(root, "docs/adr/0010-new.md", "new adr\n")
-            rc, out = call(ud + ["--preexisting", snap])
-            check("#293: dirty-at-launch paths the drafter never touched are clean",
-                  rc == 0 and "verdict: clean" in out and "TOUCHED_BEYOND: none" in out)
-            rc, out = call(ud)
-            check("#293: without a baseline the orchestrator's paths still flag", rc == 1 and "touched-beyond" in out.splitlines()[0])
-            put(root, "docs/adr/0009-amend.md", "adr amended\ndrafter scribble\n")
-            rc, out = call(ud + ["--preexisting", snap])
-            check("#293: a dirty-at-launch path the drafter changed is still flagged",
-                  rc == 1 and "touched-beyond" in out.splitlines()[0] and "0009-amend" in out)
-            put(root, "docs/adr/0009-amend.md", "adr amended\n")
-            put(root, "src/stray.rs", "x\n")
-            rc, out = call(ud + ["--preexisting", snap])
-            check("#293: a stray drafter write outside TARGET_PATHS is still flagged",
-                  rc == 1 and "touched-beyond" in out.splitlines()[0] and "src/stray.rs" in out)
-            os.remove(os.path.join(root, "src/stray.rs"))
-            put(root, ".discovery/dossier.md", "# dossier\n## Build log\nWORKFLOW: x\nmore\n")
-            rc, out = call(ud + ["--preexisting", snap, "--orchestrator-paths", ".discovery/dossier.md"])
-            check("#293: --orchestrator-paths excludes a path the orchestrator wrote during the run",
-                  rc == 0 and "verdict: clean" in out)
-            git(root, "reset", "-q", "--hard", "HEAD~1")
-            git(root, "clean", "-qfd", "docs", ".discovery")
-
-            # --- #230: the first porcelain entry keeps its leading status space ---
-            git(root, "checkout", "-q", "-b", "feat/first-entry", base)
-            put(root, "docs/adr/0003-z.md", "v1\n")
-            put(root, "aa_staged.md", "s1\n")
-            git(root, "add", "docs/adr/0003-z.md", "aa_staged.md")
-            git(root, "commit", "-q", "-m", "seed tracked files")
-            seeded = git(root, "rev-parse", "HEAD")[1]
-            put(root, "docs/adr/0003-z.md", "v2\n")
-            check("a modified-unstaged first entry ( M) keeps its whole path",
-                  porcelain_paths(root) == ["docs/adr/0003-z.md"])
-            rc, out = call(["--root", root, "--branch", "feat/first-entry", "--base", seeded, "--uncommitted",
-                            "--owned", "docs/adr/0003-z.md"])
-            check("a Write-only author who edited one existing owned file is clean",
-                  rc == 0 and "verdict: clean" in out and "touched-beyond" not in out.splitlines()[0])
-            git(root, "checkout", "-q", "--", "docs/adr/0003-z.md")
-            put(root, "aa_staged.md", "s2\n")
-            git(root, "add", "aa_staged.md")
-            check("a staged first entry (M ) keeps its whole path", porcelain_paths(root) == ["aa_staged.md"])
-            git(root, "reset", "-q", "--hard", seeded)
-            put(root, "aa_new.md", "n\n")
-            check("an untracked first entry (??) keeps its whole path", porcelain_paths(root) == ["aa_new.md"])
-            os.remove(os.path.join(root, "aa_new.md"))
-
-            # --- #392: a census-edit author stays on the census paths and edits in place ---
-            census_body = "".join("check %d\n" % i for i in range(40))
-            put(root, "tests/census/test_pin.py", census_body)
-            put(root, "tests/census/test_other.py", census_body)
-            git(root, "add", "-A")
-            git(root, "commit", "-q", "-m", "census base")
-            cbase = git(root, "rev-parse", "HEAD")[1]
-            cargs = ["--root", root, "--branch", git(root, "rev-parse", "--abbrev-ref", "HEAD")[1], "--base", cbase,
-                     "--uncommitted", "--census-paths", "tests/census/test_pin.py"]
-            put(root, "tests/census/test_pin.py", census_body.replace("check 3\n", "check three\n").replace("check 9\n", "check nine\n"))
-            rc, out = call(cargs)
-            check("#392 a scoped in-place census edit is clean", rc == 0 and "verdict: clean" in out and "edited in place" in out)
-            put(root, "tests/census/test_pin.py", "".join("rewritten %d\n" % i for i in range(40)))
-            rc, out = call(cargs)
-            check("#392 a whole-file rewrite of a census path is flagged", rc == 1 and "whole-file-rewrite" in out and "FLAGGED" in out.splitlines()[0])
-            put(root, "tests/census/test_pin.py", census_body.replace("check 3\n", "check three\n"))
-            put(root, "tests/census/test_other.py", census_body.replace("check 4\n", "check four\n"))
-            rc, out = call(cargs)
-            check("#392 an edit beyond the census paths is TOUCHED_BEYOND", rc == 1 and "touched-beyond" in out.splitlines()[0] and "test_other.py" in out)
-            git(root, "checkout", "-q", "--", "tests/census")
-            rc, out = call(["--root", root, "--branch", git(root, "rev-parse", "--abbrev-ref", "HEAD")[1], "--base", cbase,
-                            "--uncommitted", "--census-paths", "tests/census/test_missing.py"])
-            check("#392 a census path that is not in the base tree is flagged", rc == 1 and "census-path" in out)
-
-            # --- LRN-0174: a whole-file rewrite is diffed against the staged copy before any suite run ---
-            staged_path = os.path.join(tmp, "staged_suite.sh")
-            put(root, "tests/census/test_pin.py", census_body.replace("check 3\n", "check 3\ncheck 3b\n"))
-            with open(staged_path, "w", encoding="utf-8") as fh:
-                fh.write(census_body)
-            sargs = ["--root", root, "--branch", git(root, "rev-parse", "--abbrev-ref", "HEAD")[1], "--base", cbase,
-                     "--uncommitted", "--owned", "tests/census/test_pin.py", "--staged-copy", "tests/census/test_pin.py=" + staged_path]
-            rc, out = call(sargs)
-            check("LRN-0174: a rewrite that only adds lines keeps every staged line", rc == 0 and "STAGED-COPY: 1 rewrite" in out)
-            put(root, "tests/census/test_pin.py", census_body.replace("check 3\n", "check  3\n"))
-            rc, out = call(sargs)
-            check("LRN-0174: a corrupted preserved line is flagged staged-delta", rc == 1 and "staged-delta" in out.splitlines()[0] and "check 3" in out)
-            rc, out = call(sargs + ["--staged-allow", "1"])
-            check("LRN-0174: a sanctioned edit within the allowance is clean", rc == 0 and "STAGED-COPY: 1 rewrite" in out)
-            git(root, "checkout", "-q", "--", "tests/census")
-
-            # --- unusable input ---
-            git(root, "checkout", "-q", "feat/empty")
-            # --print-line echoes the RETURNED line and writes nothing
-            before = open(dossier, encoding="utf-8").read()
-            rc, out = call(["--root", root, "--branch", "feat/empty", "--base", base, "--owned", "src", "--print-line", "--agent", "P3 (agent a1b2)"])
-            check("--print-line echoes the RETURNED line first, the verdict second",
-                  "RETURNED-LINE: P3 (agent a1b2) RETURNED: NO NEW COMMITS" in out
-                  and out.splitlines()[0].startswith("RETURNED-LINE:") and out.splitlines()[1].startswith("verdict:"))
-            check("--print-line writes no log", open(dossier, encoding="utf-8").read() == before)
-            rc, _ = call(["--root", root, "--branch", "b", "--base", base, "--print-line"])
-            check("--print-line without --agent is unusable input", rc == 2)
-            rc, _ = call(["--root", tmp, "--branch", "b", "--base", base])
-            check("a non-repo root is unusable input", rc == 2)
-            rc, _ = call(["--root", root, "--branch", "b", "--base", "deadbeef"])
-            check("an unknown base is unusable input", rc == 2)
-            for bad in (["--contract-hash", "ab"], ["--release", "h"], ["--log", dossier]):
-                rc, _ = call(["--root", root, "--branch", "b", "--base", base, *bad])
-                check(f"{bad[0]} without its companions is unusable input", rc == 2)
+            def with_report(kind: str, name: str) -> tuple[int, str]:
+                return call(report_args + ["--report", os.path.join(tmp, name), "--kind", kind])
+            rc, out = with_report("writer", "claim.md")
+            check("a Write-only agent claiming a test run is flagged",
+                  "UNVERIFIED: writer claims a test run but has no Bash; re-run it yourself" in out and "unverified" in out.splitlines()[0])
+            rc, out = with_report("builder", "claim.md")
+            check("the same claim from an agent with Bash is clean", "UNVERIFIED: none" in out and "unverified" not in out.splitlines()[0])
+            rc, out = with_report("writer", "quiet.md")
+            check("no claim is clean, quotes and fences included", "UNVERIFIED: none" in out)
         finally:
-            if saved_admission is None:
-                os.environ.pop("ASD_ADMISSION_DIR", None)
-            else:
-                os.environ["ASD_ADMISSION_DIR"] = saved_admission
+            AGENTS_DIR = saved_dir
+
+        # --- porcelain -z: modified and untracked paths at the first
+        # --- directory level parse whole, first character included ---
+        check("porcelain -z records split on NUL, the rename original skipped",
+              parse_porcelain_z("R  new_name.rs\0old_name.rs\0?? src/x.rs\0 M y.rs\0")
+              == ["new_name.rs", "src/x.rs", "y.rs"])
+        git(root, "checkout", "-q", "-b", "feat/porcelain", base)
+        put(root, "Source/Tests/X.cs", "a\n")
+        put(root, "Infrastructure/tests/plan_counts.sh", "b\n")
+        put(root, "src/lib.rs", "pub fn a() -> u8 { 1 }\n")
+        git(root, "commit", "-q", "-am", "P1: fill a")
+        rc, out = call(["--root", root, "--branch", "feat/porcelain", "--base", base,
+                        "--owned", "Source,Infrastructure,src"])
+        check("an untracked and a modified path at the first directory level keep their first character",
+              "tree: dirty, 2 path(s): Infrastructure/tests/plan_counts.sh, Source/Tests/X.cs" in out
+              and "TOUCHED_BEYOND: none" in out)
+        git(root, "clean", "-qfd")
+
+        # --- a shared worktree: the sibling's paths are not this author's ---
+        git(root, "checkout", "-q", "-b", "feat/shared", base)
+        put(root, "src/lib.rs", "pub fn a() -> u8 { 1 }\npub fn b() -> u8 { 2 }\n")
+        git(root, "commit", "-q", "-am", "P1: fill both")
+        put(root, "src/sibling.rs", "pub fn s() {}\n")
+        rc, out = call(["--root", root, "--branch", "feat/shared", "--base", base,
+                        "--owned", "src/lib.rs", "--shared-tree", "src/sibling.rs"])
+        check("a sibling author's paths are not this author's TOUCHED_BEYOND",
+              "TOUCHED_BEYOND: none" in out and "shared-tree: 1 path(s)" in out)
+        check("a sibling's dirty file does not dirty this author's tree", "tree dirty" not in out)
+        check("the shared-tree return is clean", rc == 0)
+
+        # --- CONTRACT_HASH: the payload's CONTRACT block, the composer's recipe ---
+        block_payload = ("TASK: implement\nCONTRACT: |\n  # path: contract/c.rs\n  pub fn a() -> u8;\n\n"
+                         "OWNED_PATHS: src/lib.rs\n")
+        put(tmp, "p-block.md", block_payload)
+        put(tmp, "p-block-outside.md", block_payload.replace("TASK: implement", "TASK: implement now"))
+        put(tmp, "p-block-inside.md", block_payload.replace("u8;", "u16;"))
+        block_hash = ph.contract_hash("# path: contract/c.rs\npub fn a() -> u8;\n")
+
+        def with_block(name: str, **extra: str) -> tuple[int, str]:
+            block_path = os.path.join(tmp, name)
+            with open(block_path, "rb") as fh:
+                block_sha = hashlib.sha256(fh.read()).hexdigest()
+            argv = ["--root", root, "--branch", "feat/shared", "--base", base,
+                    "--owned", "src/lib.rs", "--shared-tree", "src/sibling.rs",
+                    "--contract-hash", block_hash, "--payload", block_path,
+                    "--payload-sha256", block_sha]
+            for key, value in extra.items():
+                argv += ["--" + key.replace("_", "-"), value]
+            return call(argv)
+
+        rc, out = with_block("p-block.md", contract_files="contract/c.rs")
+        check("the CONTRACT block hash is the composer's canonical recipe",
+              f"contract hash: stable ({block_hash[:8]})" in out)
+        check("contract files matching the stamp are not flagged", "contract files:" not in out)
+        rc, out = with_block("p-block-outside.md")
+        check("payload bytes changed outside CONTRACT raise no HASH-FLAG", "contract hash: stable" in out)
+        rc, out = with_block("p-block-inside.md")
+        check("a one-byte edit inside the CONTRACT block always flags",
+              "contract hash: CHANGED" in out and "hash" in out.splitlines()[0])
+        rc, out = with_block("p-block.md", contract_files="src/lib.rs")
+        check("stub files that moved after the stamp are named",
+              "contract files: differ from the stamped contract" in out
+              and "contract-files" in out.splitlines()[0])
+        rc, _ = call(["--root", root, "--branch", "feat/shared", "--base", base,
+                      "--owned", "src", "--contract-hash", "a" * 64, "--contract-files", "contract"])
+        check("a directory in --contract-files is refused as the composer refuses it", rc == 2)
+        check("extract_contract_block de-indents and stops at the next field",
+              ph.contract_hash(ph.extract_contract_block("CONTRACT: |\n  a\n\n  b\n\nNEXT: x\n"))
+              == ph.contract_hash("a\n\nb\n"))
+
+        # --- #257: a report must echo the payload's last line; a cut read is flagged ---
+        pl = os.path.join(tmp, "pl.md"); open(pl, "w").write("TASK: x\nOWNED_PATHS: src/lib.rs\nEND: last line here\n")
+        plsha = hashlib.sha256(open(pl, "rb").read()).hexdigest()
+        for name, body, want in (("whole.md", "PAYLOAD-LAST: END: last line here\nDone.\n", "whole"),
+                                 ("cut.md", "Done, nothing to change.\n", "UNREAD"),
+                                 ("says.md", "PAYLOAD-UNREAD: Read returned a note pointing at ctx_search\n", "UNREAD")):
+            put(tmp, name, body)
+            rc, out = call(["--root", root, "--branch", "feat/empty", "--base", base, "--payload", pl, "--payload-sha256", plsha,
+                            "--report", os.path.join(tmp, name), "--kind", "writer"])
+            check(f"#257: payload read {want} for {name}", f"payload read: {want}" in out and (("payload-unread" in out.splitlines()[0]) == (want == "UNREAD")))
+        rc, out = call(["--payload", pl, "--payload-last", "END: last line here"])
+        rc2, out2 = call(["--payload", pl, "--payload-last", "UNREAD: a note"])
+        check("#257: --payload-last checks a reviewer's echo", rc == 0 and "whole" in out and rc2 == 1 and "UNREAD" in out2)
+
+        # --- #403: a payload ends in a unique PAYLOAD-END sentinel; only that exact line proves a read ---
+        sent = "PAYLOAD-END: P1 1a2b3c4d"
+        ps = os.path.join(tmp, "ps.md"); open(ps, "w").write("JIRA_KEY: PROJ-1\nBRANCH: feat/PROJ-1\nSTANDARDS: skills/standards\n" + sent + "\n")
+        pssha = hashlib.sha256(open(ps, "rb").read()).hexdigest()
+        for name, body, want in (("s-ok.md", f"PAYLOAD-LAST: {sent}\nDone.\n", "whole"),
+                                 ("s-std.md", "PAYLOAD-LAST: STANDARDS: skills/standards\n", "UNREAD"),
+                                 ("s-key.md", "PAYLOAD-LAST: PROJ-1\n", "UNREAD"),
+                                 ("s-prose.md", f"PAYLOAD-LAST: STANDARDS: skills/standards\nThe last line is {sent}\n", "UNREAD")):
+            put(tmp, name, body)
+            rc, out = call(["--root", root, "--branch", "feat/empty", "--base", base, "--payload", ps, "--payload-sha256", pssha,
+                            "--report", os.path.join(tmp, name), "--kind", "writer"])
+            check(f"#403: sentinel read {want} for {name}",
+                  f"payload read: {want}" in out and (("payload-unread" in out.splitlines()[0]) == (want == "UNREAD"))
+                  and (want == "whole" or sent in out))
+        rc, out = call(["--payload", ps, "--payload-last", sent])
+        rc2, out2 = call(["--payload", ps, "--payload-last", "PROJ-1"])
+        check("#403: --payload-last accepts the sentinel and refuses another line, naming the sentinel",
+              rc == 0 and rc2 == 1 and sent in out2)
+        pd = os.path.join(tmp, "pd.md"); open(pd, "w").write(f"NOTE: x {sent} y\n{sent}\n")
+        rc, out = call(["--payload", pd, "--payload-last", sent])
+        check("#403: a sentinel repeated in the payload proves nothing", rc == 1)
+
+        # --- --mode fix: a fix return carries SWEEP: lines whose counts add up ---
+        for name, body, want in (
+                ("sw-ok.md", "SWEEP: helper call — code_callers load_rows — 4 sites: 3 fixed, 1 not applicable\n", True),
+                ("sw-none.md", "SWEEP: none — a typo in one docstring, no second site\n", True),
+                ("sw-missing.md", "Fixed it.\n", False),
+                ("sw-sum.md", "SWEEP: x — grep y — 5 sites: 3 fixed, 1 not applicable\n", False),
+                ("sw-parse.md", "SWEEP: x — grep y — several sites\n", False),
+                ("sw-noreason.md", "SWEEP: none —\n", False)):
+            put(tmp, name, body)
+            rc, out = call(["--root", root, "--branch", "feat/empty", "--base", base,
+                            "--report", os.path.join(tmp, name), "--kind", "writer", "--mode", "fix"])
+            check(f"--mode fix: {name} {'accepted' if want else 'refused'}",
+                  (("SWEEP: REFUSED" in out) != want) and (("sweep" in out.splitlines()[0]) != want))
+        put(tmp, "sw-open.md", "SWEEP: x — grep y — 2 sites: 1 fixed, 1 not applicable\nSWEEP-OPEN: tests/a.py:9 — not this package's\n")
+        rc, out = call(["--root", root, "--branch", "feat/empty", "--base", base,
+                        "--report", os.path.join(tmp, "sw-open.md"), "--kind", "writer", "--mode", "fix"])
+        check("--mode fix: SWEEP-OPEN lines are echoed", "SWEEP-OPEN: tests/a.py:9 — not this package's" in out)
+        check("sweep summary counts the sites", sweep_summary(
+            "SWEEP: a — grep a — 4 sites: 3 fixed, 1 not applicable\nSWEEP: b — grep b — 3 sites: 2 fixed, 1 not applicable\n")
+            == "SWEEP: 2 pattern(s), 7 sites, 5 fixed" and sweep_summary("SWEEP: none — one typo\n") == "SWEEP: none")
+        rc, out = call(["--root", root, "--branch", "feat/empty", "--base", base,
+                        "--report", os.path.join(tmp, "sw-missing.md"), "--kind", "writer"])
+        check("build mode never asks for a SWEEP line", "SWEEP" not in out)
+
+        # --- --uncommitted: a drafter writes its owned files and never commits ---
+        git(root, "checkout", "-q", "feat/empty")
+        if os.path.exists(os.path.join(root, "src/sibling.rs")):
+            os.remove(os.path.join(root, "src/sibling.rs"))
+        put(root, "docs/adr/0001-x.md", "adr\n")
+        ub = ["--root", root, "--branch", "feat/empty", "--base", base, "--uncommitted"]
+        rc, out = call(ub + ["--owned", "docs/adr/0001-x.md", "--print-line", "--agent", "D1"])
+        check("--uncommitted: an owned file written and not committed is clean",
+              rc == 0 and "verdict: clean" in out and "1 file(s) written, uncommitted" in out)
+        rc, out = call(ub + ["--owned", "docs/adr/0001-x.md,docs/adr/0002-y.md"])
+        check("--uncommitted: an owned file never written is flagged", rc == 1 and "missing-owned" in out.splitlines()[0])
+        put(root, "docs/other.md", "x\n")
+        rc, out = call(ub + ["--owned", "docs/adr"])
+        check("--uncommitted: a path outside TARGET_PATHS is still flagged", rc == 1 and "touched-beyond" in out.splitlines()[0])
+        os.remove(os.path.join(root, "docs/other.md"))
+        os.remove(os.path.join(root, "docs/adr/0001-x.md"))
+
+        # --- #293: paths the orchestrator dirtied are not the drafter's ---
+        put(root, ".discovery/dossier.md", "# dossier\n")
+        put(root, "docs/adr/0009-amend.md", "adr\n")
+        git(root, "add", ".discovery/dossier.md", "docs/adr/0009-amend.md")
+        git(root, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "tracked")
+        base2 = git(root, "rev-parse", "HEAD")[1]
+        put(root, ".discovery/dossier.md", "# dossier\n## Build log\nWORKFLOW: x\n")
+        put(root, "docs/adr/0009-amend.md", "adr amended\n")
+        snap = os.path.join(tmp, "baseline.json")
+        rc, out = call(["--root", root, "--snapshot", snap])
+        check("#293: --snapshot records the dirty paths", rc == 0 and "2 dirty path(s)" in out)
+        ud = ["--root", root, "--branch", "feat/empty", "--base", base2, "--uncommitted", "--owned", "docs/adr/0010-new.md"]
+        put(root, "docs/adr/0010-new.md", "new adr\n")
+        rc, out = call(ud + ["--preexisting", snap])
+        check("#293: dirty-at-launch paths the drafter never touched are clean",
+              rc == 0 and "verdict: clean" in out and "TOUCHED_BEYOND: none" in out)
+        rc, out = call(ud)
+        check("#293: without a baseline the orchestrator's paths still flag", rc == 1 and "touched-beyond" in out.splitlines()[0])
+        put(root, "docs/adr/0009-amend.md", "adr amended\ndrafter scribble\n")
+        rc, out = call(ud + ["--preexisting", snap])
+        check("#293: a dirty-at-launch path the drafter changed is still flagged",
+              rc == 1 and "touched-beyond" in out.splitlines()[0] and "0009-amend" in out)
+        put(root, "docs/adr/0009-amend.md", "adr amended\n")
+        put(root, "src/stray.rs", "x\n")
+        rc, out = call(ud + ["--preexisting", snap])
+        check("#293: a stray drafter write outside TARGET_PATHS is still flagged",
+              rc == 1 and "touched-beyond" in out.splitlines()[0] and "src/stray.rs" in out)
+        os.remove(os.path.join(root, "src/stray.rs"))
+        put(root, ".discovery/dossier.md", "# dossier\n## Build log\nWORKFLOW: x\nmore\n")
+        rc, out = call(ud + ["--preexisting", snap, "--orchestrator-paths", ".discovery/dossier.md"])
+        check("#293: --orchestrator-paths excludes a path the orchestrator wrote during the run",
+              rc == 0 and "verdict: clean" in out)
+        git(root, "reset", "-q", "--hard", "HEAD~1")
+        git(root, "clean", "-qfd", "docs", ".discovery")
+
+        # --- #230: the first porcelain entry keeps its leading status space ---
+        git(root, "checkout", "-q", "-b", "feat/first-entry", base)
+        put(root, "docs/adr/0003-z.md", "v1\n")
+        put(root, "aa_staged.md", "s1\n")
+        git(root, "add", "docs/adr/0003-z.md", "aa_staged.md")
+        git(root, "commit", "-q", "-m", "seed tracked files")
+        seeded = git(root, "rev-parse", "HEAD")[1]
+        put(root, "docs/adr/0003-z.md", "v2\n")
+        check("a modified-unstaged first entry ( M) keeps its whole path",
+              porcelain_paths(root) == ["docs/adr/0003-z.md"])
+        rc, out = call(["--root", root, "--branch", "feat/first-entry", "--base", seeded, "--uncommitted",
+                        "--owned", "docs/adr/0003-z.md"])
+        check("a Write-only author who edited one existing owned file is clean",
+              rc == 0 and "verdict: clean" in out and "touched-beyond" not in out.splitlines()[0])
+        git(root, "checkout", "-q", "--", "docs/adr/0003-z.md")
+        put(root, "aa_staged.md", "s2\n")
+        git(root, "add", "aa_staged.md")
+        check("a staged first entry (M ) keeps its whole path", porcelain_paths(root) == ["aa_staged.md"])
+        git(root, "reset", "-q", "--hard", seeded)
+        put(root, "aa_new.md", "n\n")
+        check("an untracked first entry (??) keeps its whole path", porcelain_paths(root) == ["aa_new.md"])
+        os.remove(os.path.join(root, "aa_new.md"))
+
+        # --- #392: a census-edit author stays on the census paths and edits in place ---
+        census_body = "".join("check %d\n" % i for i in range(40))
+        put(root, "tests/census/test_pin.py", census_body)
+        put(root, "tests/census/test_other.py", census_body)
+        git(root, "add", "-A")
+        git(root, "commit", "-q", "-m", "census base")
+        cbase = git(root, "rev-parse", "HEAD")[1]
+        cargs = ["--root", root, "--branch", git(root, "rev-parse", "--abbrev-ref", "HEAD")[1], "--base", cbase,
+                 "--uncommitted", "--census-paths", "tests/census/test_pin.py"]
+        put(root, "tests/census/test_pin.py", census_body.replace("check 3\n", "check three\n").replace("check 9\n", "check nine\n"))
+        rc, out = call(cargs)
+        check("#392 a scoped in-place census edit is clean", rc == 0 and "verdict: clean" in out and "edited in place" in out)
+        put(root, "tests/census/test_pin.py", "".join("rewritten %d\n" % i for i in range(40)))
+        rc, out = call(cargs)
+        check("#392 a whole-file rewrite of a census path is flagged", rc == 1 and "whole-file-rewrite" in out and "FLAGGED" in out.splitlines()[0])
+        put(root, "tests/census/test_pin.py", census_body.replace("check 3\n", "check three\n"))
+        put(root, "tests/census/test_other.py", census_body.replace("check 4\n", "check four\n"))
+        rc, out = call(cargs)
+        check("#392 an edit beyond the census paths is TOUCHED_BEYOND", rc == 1 and "touched-beyond" in out.splitlines()[0] and "test_other.py" in out)
+        git(root, "checkout", "-q", "--", "tests/census")
+        rc, out = call(["--root", root, "--branch", git(root, "rev-parse", "--abbrev-ref", "HEAD")[1], "--base", cbase,
+                        "--uncommitted", "--census-paths", "tests/census/test_missing.py"])
+        check("#392 a census path that is not in the base tree is flagged", rc == 1 and "census-path" in out)
+
+        # --- LRN-0174: a whole-file rewrite is diffed against the staged copy before any suite run ---
+        staged_path = os.path.join(tmp, "staged_suite.sh")
+        put(root, "tests/census/test_pin.py", census_body.replace("check 3\n", "check 3\ncheck 3b\n"))
+        with open(staged_path, "w", encoding="utf-8") as fh:
+            fh.write(census_body)
+        sargs = ["--root", root, "--branch", git(root, "rev-parse", "--abbrev-ref", "HEAD")[1], "--base", cbase,
+                 "--uncommitted", "--owned", "tests/census/test_pin.py", "--staged-copy", "tests/census/test_pin.py=" + staged_path]
+        rc, out = call(sargs)
+        check("LRN-0174: a rewrite that only adds lines keeps every staged line", rc == 0 and "STAGED-COPY: 1 rewrite" in out)
+        put(root, "tests/census/test_pin.py", census_body.replace("check 3\n", "check  3\n"))
+        rc, out = call(sargs)
+        check("LRN-0174: a corrupted preserved line is flagged staged-delta", rc == 1 and "staged-delta" in out.splitlines()[0] and "check 3" in out)
+        rc, out = call(sargs + ["--staged-allow", "1"])
+        check("LRN-0174: a sanctioned edit within the allowance is clean", rc == 0 and "STAGED-COPY: 1 rewrite" in out)
+        git(root, "checkout", "-q", "--", "tests/census")
+
+        # --- unusable input ---
+        git(root, "checkout", "-q", "feat/empty")
+        # --print-line echoes the RETURNED line and writes nothing
+        before = open(dossier, encoding="utf-8").read()
+        rc, out = call(["--root", root, "--branch", "feat/empty", "--base", base, "--owned", "src", "--print-line", "--agent", "P3 (agent a1b2)"])
+        check("--print-line echoes the RETURNED line first, the verdict second",
+              "RETURNED-LINE: P3 (agent a1b2) RETURNED: NO NEW COMMITS" in out
+              and out.splitlines()[0].startswith("RETURNED-LINE:") and out.splitlines()[1].startswith("verdict:"))
+        check("--print-line writes no log", open(dossier, encoding="utf-8").read() == before)
+        rc, _ = call(["--root", root, "--branch", "b", "--base", base, "--print-line"])
+        check("--print-line without --agent is unusable input", rc == 2)
+        rc, _ = call(["--root", tmp, "--branch", "b", "--base", base])
+        check("a non-repo root is unusable input", rc == 2)
+        rc, _ = call(["--root", root, "--branch", "b", "--base", "deadbeef"])
+        check("an unknown base is unusable input", rc == 2)
+        for bad in (["--contract-hash", "ab"], ["--log", dossier]):
+            rc, _ = call(["--root", root, "--branch", "b", "--base", base, *bad])
+            check(f"{bad[0]} without its companions is unusable input", rc == 2)
 
     for item in failures:
         print("SELFTEST FAIL  " + item)

@@ -276,8 +276,7 @@
     kind, the review rounds spent, the mutation kill table (mutants killed and
     survived, or skipped and why), the ADRs extracted, the drafted rules
     awaiting ratification, any graduation issues (created or awaiting your
-    yes), the admission ledger's learned ceiling per provider and model
-    (`spawn_admission.py status`), the Tempo block, which dossiers this
+    yes), the Tempo block, which dossiers this
     unblocks, and the deferred
     count from step 8 — `N deferred issues captured; /deferred renders them`
     — with the worst risk named in one clause when N is not zero.
