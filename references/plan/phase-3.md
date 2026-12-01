@@ -144,6 +144,13 @@ in a `### Premises` subsection of the register:
 - **A premise that fails changes the row before the card**, not after: the
   row is rewritten, demoted, or becomes a FIX.
 
+**A register whose card was already answered and that has no `### Premises`**
+(written before this rule, or returned by the plan review for it): write the
+lines now, the same way, without a new card. The owner's rulings stand. Only a
+row whose premise turns out not to hold goes back to the owner, as one
+question on that row that states the corrected fact first; a premise that
+holds needs no question.
+
 ### The cap and the self-check
 
 **At most 6 CONFIRM rows.** Before you finish: for each CONFIRM, write its

@@ -61,6 +61,11 @@ Check, in this order:
    follow-up that touches the same files. Each is BLOCKING, with the principle
    number. A CONFIRM row with no line in `### Premises`, or whose premise the
    anchor does not bear out when you open it, is BLOCKING too.
+   **A row the owner ruled on** (its `Ruling` column holds `owner <date>: …`)
+   is not judged against the principles: the owner decided, and the ruling
+   stands. Its premise is still checked. The fix for a missing premise line is
+   the line itself, written by the plan from the code; say so in the change
+   request, and never ask for a new owner card for it.
 
 ### Product coherence — when `PRODUCT_MODEL` is in your payload
 
