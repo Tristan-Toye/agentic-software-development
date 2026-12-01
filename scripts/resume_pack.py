@@ -530,9 +530,9 @@ def selftest() -> int:
         os.makedirs(os.path.join(t, ".discovery", "dossiers"))
         for n in ("findings", "register", "frame"):
             open(os.path.join(stg, n + ".md"), "w").write(n + "\n")
-        body = ["---", "id: W-009", "status: planned", "branch: fix/x", "---", "", "## Problem", "p1", "", "## Approach", "a1", "",
-                "## Decisions", "d1", "", "## Contract", "c1", "c2", "", "## Work packages", "w1", "",
-                "## Acceptance criteria", "ac1", "", "## Build log"] + [f"- log {i}" for i in range(100)]
+        body = ["---", "id: W-009", "status: planned", "branch: fix/x", "---", "", "## Problem", "MARK-P1", "", "## Approach", "MARK-A1", "",
+                "## Decisions", "MARK-D1", "", "## Contract", "MARK-C1", "MARK-C2", "", "## Work packages", "MARK-W1", "",
+                "## Acceptance criteria", "MARK-AC1", "", "## Build log"] + [f"- log {i}" for i in range(100)]
         open(os.path.join(t, ".discovery", "dossiers", "W-009-x.md"), "w").write("\n".join(body) + "\n")
         qd = os.path.join(t, "q")
         os.makedirs(qd)
@@ -548,7 +548,7 @@ def selftest() -> int:
         cps7 = cps[:2] + [{"name": "Phase 6 — plan: pre-check", "summary": f"ok, findings {stg}/findings.md\nNEXT: Phase 7 — review"}]
         p7 = build_pack(t, "W-009", cps7, since="2026-01-01T10:30:00Z", qdir=qd)
         check("phase 7 pack names the phase doc", "phase-7.md" in p7)
-        check("phase 7 pack holds Problem and Decisions, not the Contract", "p1" in p7 and "d1" in p7 and "c2" not in p7)
+        check("phase 7 pack holds Problem and Decisions, not the Contract", "MARK-P1" in p7 and "MARK-D1" in p7 and "MARK-C2" not in p7)
         check("the pack keeps the log's tail only", "log 99" in p7 and "log 10" not in p7 and "earlier line" in p7)
         check("the pack lists the findings path", os.path.join(stg, "findings.md") in p7)
         check("an answer after the checkpoint is in the pack, an older and a foreign one are not",
@@ -562,13 +562,13 @@ def selftest() -> int:
         check("earlier checkpoints are a line each; the Phase 0 summary stays whole",
               "2. Phase 2 — plan: findings: settled 4 NEXT: Phase 2 — more findings" in p7 and "RUN_ROOT=/r" in p7)
         p6 = build_pack(t, "W-009", cps7, phase=6, qdir=qd)
-        check("phase 6 pack holds Contract and Acceptance only", "c1" in p6 and "ac1" in p6 and "p1" not in p6.split("Dossier sections")[1])
+        check("phase 6 pack holds Contract and Acceptance only", "MARK-C1" in p6 and "MARK-AC1" in p6 and "MARK-P1" not in p6.split("Dossier sections")[1])
         p3 = build_pack(t, "W-009", cps[:1], phase=3, qdir=qd)
-        check("phase 3 of a re-plan reads the log's tail only", "log 99" in p3 and "c1" not in p3 and "ac1" not in p3)
+        check("phase 3 of a re-plan reads the log's tail only", "log 99" in p3 and "MARK-C1" not in p3 and "MARK-AC1" not in p3)
         with tempfile.TemporaryDirectory() as e:
             check("phase 3 of a new plan has no dossier section", "needs no dossier section" in build_pack(e, "W-1", cps[:1], phase=3, qdir=qd))
         p4 = build_pack(t, "W-009", cps7, phase=4, qdir=qd)
-        check("phase 4 with a dossier file there is a re-plan: the sections are in", "c1" in p4 and "ac1" in p4)
+        check("phase 4 with a dossier file there is a re-plan: the sections are in", "MARK-C1" in p4 and "MARK-AC1" in p4)
         check("the pack is small: under 12 KB for a 100-line log", len(p7) < 12000)
 
         # the checkpoint tool's block wins over the runner's record; a later checkpoint replaces it
@@ -580,7 +580,7 @@ def selftest() -> int:
               "RESUME PACK for /work-on phase 4" in w4 and os.path.join("work-on", "phase-4.md") in w4
               and "closed: Phase 3 — Mechanical check" in w4 and "LRN-0007" in w4 and "written by the runner" not in w4)
         check("work-on pack: front matter, the core sections and the phase's own, not Decisions",
-              "branch: fix/x" in w4 and "p1" in w4 and "a1" in w4 and "c1" in w4 and "w1" in w4 and "d1" not in w4)
+              "branch: fix/x" in w4 and "MARK-P1" in w4 and "MARK-A1" in w4 and "MARK-C1" in w4 and "MARK-W1" in w4 and "MARK-D1" not in w4)
         check("work-on pack: earlier checkpoints are a line each, any other section is allowed by name",
               "1. Phase 1 — Jira: ticket X-1 NEXT: Phase 2 — the base branch" in w4 and "yours to read by name" in w4)
         _, _, made = ensure_block(t, key, wcps + [{"name": "Phase 4 — wave 1", "summary": "P1 back\nNEXT: launch wave 2"}])
