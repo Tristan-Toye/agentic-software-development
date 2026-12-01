@@ -131,7 +131,7 @@ export function sealedGrep(path: string | undefined, outputMode: string | undefi
 // after the last `__`.
 export const NAV_CONTRACT_ONLY = "contract"
 
-const NAV_TOOL = /(?:^|__)(code_outline|code_item|code_find|code_replace|doc_section|ref_section|arch_find|phase_checkpoint)$/
+const NAV_TOOL = /(?:^|__)(code_outline|code_item|code_find|code_callers|code_search|code_replace|doc_section|ref_section|arch_find|phase_checkpoint)$/
 
 // True when `toolName` is a tool of the nav server (the hook's matcher admits it).
 export const isNavTool = (toolName: string): boolean => NAV_TOOL.test(toolName)

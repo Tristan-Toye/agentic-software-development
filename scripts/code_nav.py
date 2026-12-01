@@ -11,6 +11,8 @@ retry; run the same query here, same arguments, same shape:
     code_item ...   ->  code_nav.py item <file> <Type::method> --mode full|contract|doc|signature
     code_outline    ->  code_nav.py outline <file>
     code_find       ->  code_nav.py find <name> --root <X>
+    code_callers    ->  code_nav.py callers <name> --root <X> [--path <file>]
+    code_search     ->  code_nav.py search "<keywords>" --root <X> [--kind <kind>]
     doc_section     ->  code_nav.py section <file> <heading-or-id>
 
 An orchestrator that reads a 100 KB Rust file with `sed -n` windows, whole-file
@@ -33,6 +35,10 @@ split on headings, fences respected.
     code_nav.py item FILE SYMBOL [--mode M]         one item; M = full|contract|doc|signature
     code_nav.py find SYMBOL [--root DIR] [--kind K] [--limit 40]
                                                     where SYMBOL is defined, across .rs, .py and .cs
+    code_nav.py callers SYMBOL [--root DIR] [--path FILE] [--limit 40] [--timeout 20] [--no-ra]
+                                                    the call sites of a function: path:line, enclosing item, exact|inferred
+    code_nav.py search "KEYWORDS" [--root DIR] [--kind K] [--limit 40]
+                                                    items whose name or doc comment holds every keyword (never bodies)
     code_nav.py section FILE HEADING_OR_ID [--list] one markdown section (or the heading list)
     code_nav.py replace FILE SYMBOL --from-file F [--with-docs]
                                                     replace one item's span with the text in F
@@ -50,6 +56,17 @@ doc = the doc comments only; signature = the signature line(s) only.
 keeping the doc comment above it; --with-docs replaces the doc comment too. Content
 without leading indentation is indented like the item it replaces. The result must
 still parse, and is written atomically (tempfile + os.replace).
+
+`callers` lists one row per call site: `path:line  enclosing item  [exact|inferred]  — source line`.
+For Rust it asks rust-analyzer first (rows `exact`, hard time limit --timeout for the whole attempt,
+server start included); when it is absent, fails or times out it says so on stderr and falls back
+to a name search over the tree (`name(`, `.name(`, `::name(`, `name::<`; comments and string
+literals skipped; rows `inferred`: a same-named function elsewhere is listed too). Python and C#
+always use the name search (Python through `ast`, so only real calls count). The environment
+variable CODE_NAV_NO_RA=1 (or --no-ra) skips rust-analyzer.
+
+`search` ranks the items whose name or doc comment holds EVERY keyword (case-insensitive):
+keywords found in the name first, then the total number of occurrences.
 
 Every output is cut at --max-chars (default 12000) with a
 `(truncated: N more chars — narrow the request)` tail.
@@ -69,6 +86,7 @@ import contextlib
 import io
 import os
 import re
+import shlex
 import shutil
 import sys
 import tempfile
@@ -1222,6 +1240,278 @@ def cmd_find(a: argparse.Namespace) -> int:
     return 0
 
 
+# ---------------------------------------------------------------- callers and search
+
+SOURCE_EXTS = (".rs", ".py", ".cs")
+LANG_OF_EXT = {".rs": "rust", ".py": "python", ".cs": "csharp"}
+ROW_TEXT_MAX = 160
+RA_CMD_ENV = "CODE_NAV_RA_CMD"  # a command line replacing `rust-analyzer` (the selftest points it at a fake server)
+NO_RA_ENV = "CODE_NAV_NO_RA"  # set (non-empty): never start rust-analyzer, same as --no-ra
+
+
+def walk_sources(root: str):
+    """Every .rs/.py/.cs file under `root` (SKIP_DIRS and oversized files left out), sorted, as normalised paths."""
+    for dirpath, dirs, files in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
+        for fn in sorted(files):
+            if not fn.endswith(SOURCE_EXTS):
+                continue
+            fp = os.path.normpath(os.path.join(dirpath, fn))
+            try:
+                if os.path.getsize(fp) > MAX_FILE_BYTES:
+                    continue
+            except OSError:
+                continue
+            yield fp
+
+
+def _dots(name: str) -> str:
+    return name.split("(")[0].replace("::", ".")
+
+
+def fn_definitions(symbol: str, files) -> list[tuple[str, Item, Source]]:
+    """Function-like items named `symbol` (bare or qualified) in `files`: (path, item, source)."""
+    want = _dots(symbol)
+    last = want.split(".")[-1]
+    out: list[tuple[str, Item, Source]] = []
+    for fp in files:
+        try:
+            with open(fp, encoding="utf-8") as fh:
+                if last not in fh.read():
+                    continue
+            _, S, items = load(fp)
+        except (OSError, UnicodeDecodeError, Unusable):
+            continue
+        for it, _ in flatten(items):
+            if not kind_matches(it.kind, "fn"):
+                continue
+            qn = _dots(it.qname)
+            if qn == want or qn.endswith("." + want):
+                out.append((fp, it, S))
+    return out
+
+
+def enclosing(flat: list[tuple[Item, int]], line: int) -> str:
+    """Qualified name of the innermost item whose line range holds `line`; `<module>` when none."""
+    best = "<module>"
+    for it, _ in flat:
+        if it.start_line <= line <= it.end_line:
+            best = it.qname
+    return best
+
+
+def trimmed(text: str, limit: int = ROW_TEXT_MAX) -> str:
+    t = re.sub(r"\s+", " ", text.strip())
+    return t if len(t) <= limit else t[: limit - 1] + "…"
+
+
+def python_call_lines(text: str, last: str) -> set[int]:
+    """Lines of the calls of `last(...)` / `x.last(...)` in a Python file; comments and strings are never calls."""
+    tree = ast.parse(text)
+    lines: set[int] = set()
+    for n in ast.walk(tree):
+        if not isinstance(n, ast.Call):
+            continue
+        f = n.func
+        if isinstance(f, ast.Name) and f.id == last:
+            lines.add(f.lineno)
+        elif isinstance(f, ast.Attribute) and f.attr == last:
+            lines.add(f.end_lineno or f.lineno)
+    return lines
+
+
+def masked_call_lines(text: str, lang: str, last: str, items: list[Item], S: Source) -> set[int]:
+    """Lines where `last(` or `last::<` occur in code (comments and string contents masked), minus each definition's own name."""
+    masked = rust_mask(text)[0] if lang == "rust" else csharp_mask(text)[0]
+    pat = re.compile(r"(?<![A-Za-z0-9_])" + re.escape(last) + r"\s*(?:\(|::\s*<)")
+    own: set[int] = set()
+    for it, _ in flatten(items):
+        if it.name == last and kind_matches(it.kind, "fn"):
+            m = pat.search(masked, it.sig_start, max(it.sig_end, it.sig_start))
+            if m:
+                own.add(m.start())
+    return {S.line(m.start()) for m in pat.finditer(masked) if m.start() not in own}
+
+
+def name_search(files, last: str, langs: set[str]) -> tuple[dict[tuple[str, int], str], int]:
+    """Call sites of the name `last` by text, per file: {(path, line): enclosing qualified name}, files skipped."""
+    sites: dict[tuple[str, int], str] = {}
+    skipped = 0
+    word = re.compile(r"(?<![A-Za-z0-9_])" + re.escape(last) + r"(?![A-Za-z0-9_])")
+    for fp in files:
+        lang = LANG_OF_EXT[os.path.splitext(fp)[1].lower()]
+        if lang not in langs:
+            continue
+        try:
+            with open(fp, encoding="utf-8") as fh:
+                if not word.search(fh.read()):
+                    continue
+            _, S, items = load(fp)
+            lines = python_call_lines(S.text, last) if lang == "python" else masked_call_lines(S.text, lang, last, items, S)
+        except (OSError, UnicodeDecodeError, Unusable, SyntaxError):
+            skipped += 1
+            continue
+        flat = flatten(items)
+        for ln in lines:
+            sites[(fp, ln)] = enclosing(flat, ln)
+    return sites, skipped
+
+
+def ra_callers(defs: list[tuple[str, Item, Source]], root: str, timeout: float, no_ra: bool) -> tuple[list[tuple[str, int]] | None, str]:
+    """Call sites (path, line) from rust-analyzer's incoming calls of every definition, or (None, reason).
+
+    The whole call, server start included, is bounded by `timeout` seconds; the server is killed, not asked to shut down."""
+    if no_ra or os.environ.get(NO_RA_ENV):
+        return None, "disabled by --no-ra"
+    override = os.environ.get(RA_CMD_ENV)
+    cmd = shlex.split(override) if override else ["rust-analyzer"]
+    if not override and not shutil.which("rust-analyzer"):
+        return None, "rust-analyzer not found on PATH"
+    if not os.path.isfile(os.path.join(root, "Cargo.toml")):
+        return None, f"no Cargo.toml in {root}"
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    try:
+        from vr_ra import FAST_OPTIONS, RaClient, RaError  # noqa: E402
+    except ImportError as exc:
+        return None, f"cannot import vr_ra: {exc}"
+    absroot = os.path.abspath(root)
+    ra = RaClient(absroot, cmd=cmd, timeout=timeout, options=FAST_OPTIONS)
+    sites: list[tuple[str, int]] = []
+    try:
+        ra.start()
+        for fp, it, S in defs:
+            m = re.search(r"(?<![A-Za-z0-9_])" + re.escape(it.name) + r"(?![A-Za-z0-9_])", S.text[it.sig_start:it.sig_end])
+            off = it.sig_start + (m.start() if m else 0)
+            line = S.line(off)
+            col = off - S.line_start(off) + 1
+            res = ra.call_hierarchy(os.path.relpath(os.path.abspath(fp), absroot), line, col)
+            for c in res["incoming"]:
+                for ln in c["ranges"] or [c["item"]["line"]]:
+                    rel = os.path.relpath(c["item"]["path"], absroot)
+                    if not rel.startswith(".."):
+                        sites.append((os.path.normpath(os.path.join(root, rel)), ln))
+    except (RaError, OSError, KeyError, ValueError) as exc:
+        return None, str(exc)
+    finally:
+        ra.kill()
+        ra.close()
+    return sites, ""
+
+
+def cmd_callers(a: argparse.Namespace) -> int:
+    if not os.path.isdir(a.root):
+        err(f"--root {a.root} is not a directory")
+        return 2
+    if a.path and not os.path.isfile(a.path):
+        err(f"--path {a.path} is not a file")
+        return 2
+    names = re.findall(r"[A-Za-z_]\w*", a.symbol)
+    if not names:
+        err(f"{a.symbol!r} is not a function name")
+        return 2
+    last = names[-1]
+    files = list(walk_sources(a.root))
+    defs = fn_definitions(a.symbol, [a.path] if a.path else files)
+    langs = {LANG_OF_EXT[os.path.splitext(fp)[1].lower()] for fp, _, _ in defs} or set(LANG_OF_EXT.values())
+    found: dict[tuple[str, int], tuple[str, str]] = {}  # (path, line) -> (enclosing, exact|inferred)
+    rust_defs = [d for d in defs if os.path.splitext(d[0])[1].lower() == ".rs"]
+    if rust_defs:
+        exact, reason = ra_callers(rust_defs, a.root, a.timeout, a.no_ra)
+        if exact is None:
+            err(f"rust-analyzer unavailable ({reason}): name search, rows marked inferred")
+        else:
+            for fp, ln in exact:
+                found[(fp, ln)] = ("", "exact")
+            langs.discard("rust")
+    sites, skipped = name_search(files, last, langs)
+    if skipped:
+        err(f"skipped {skipped} unreadable or unparsable file(s)")
+    for key, who in sites.items():
+        found.setdefault(key, (who, "inferred"))
+    if not found:
+        err(f"no caller of {a.symbol!r} found under {a.root}")
+        return 1
+    cache: dict[str, tuple[list[str], list[tuple[Item, int]]]] = {}
+    rows: list[str] = []
+    for (fp, ln), (who, how) in sorted(found.items()):
+        if fp not in cache:
+            try:
+                _, S, items = load(fp)
+                cache[fp] = (S.text.split("\n"), flatten(items))
+            except (OSError, UnicodeDecodeError, Unusable):
+                cache[fp] = ([], [])
+        lines, flat = cache[fp]
+        who = who or enclosing(flat, ln)
+        src = trimmed(lines[ln - 1]) if 0 < ln <= len(lines) else ""
+        rows.append(f"{fp}:{ln}  {who}  [{how}]  — {src}")
+    out = rows[: a.limit]
+    if len(rows) > a.limit:
+        out.append(f"({len(rows) - a.limit} more call sites — raise --limit or narrow --root)")
+    emit("\n".join(out), a.max_chars)
+    return 0
+
+
+def doc_lines(it: Item, S: Source) -> list[str]:
+    """The documentation text of an item, one entry per line, comment markers and XML tags removed."""
+    out: list[str] = []
+    for s, e in it.docs:
+        for ln in S.text[s:e].split("\n"):
+            ln = re.sub(r"^\s*(?:///|//!|/\*\*|\*/|\*(?!\*)|#!?\[doc\s*=\s*\"?|\"{3}|'{3})\s?", "", ln)
+            ln = re.sub(r"\"?\]\s*$|\*/\s*$|\"{3}\s*$|'{3}\s*$", "", ln)
+            if it.lang == "csharp":
+                ln = re.sub(r"</?[A-Za-z][^>]*>", " ", ln)
+            ln = trimmed(ln, 10_000)
+            if ln:
+                out.append(ln)
+    return out
+
+
+def cmd_search(a: argparse.Namespace) -> int:
+    if not os.path.isdir(a.root):
+        err(f"--root {a.root} is not a directory")
+        return 2
+    words = [w.lower() for w in a.keywords.split()]
+    if not words:
+        err("search needs at least one keyword")
+        return 2
+    hits: list[tuple[int, int, str, int, str]] = []
+    skipped = 0
+    for fp in walk_sources(a.root):
+        try:
+            with open(fp, encoding="utf-8") as fh:
+                low = fh.read().lower()
+            if not all(w in low for w in words):
+                continue
+            _, S, items = load(fp)
+        except (OSError, UnicodeDecodeError, Unusable):
+            skipped += 1
+            continue
+        for it, _ in flatten(items):
+            if it.kind == "impl" or not kind_matches(it.kind, a.kind):
+                continue
+            name = it.qname.lower()
+            docs = doc_lines(it, S)
+            doc_low = [d.lower() for d in docs]
+            if not all(w in name or any(w in d for d in doc_low) for w in words):
+                continue
+            in_name = sum(1 for w in words if w in name)
+            total = sum(name.count(w) + sum(d.count(w) for d in doc_low) for w in words)
+            pick = next((d for d, dl in zip(docs, doc_low) if any(w in dl for w in words)), it.doc_first)
+            tail = f"  — {trimmed(pick, 140)}" if pick else ""
+            hits.append((-in_name, -total, fp, it.start_line, f"{fp}:{it.start_line}  {it.kind}  {it.qname}{tail}"))
+    if skipped:
+        err(f"skipped {skipped} unreadable or unparsable file(s)")
+    if not hits:
+        err(f"nothing under {a.root} has all of {words} in a name or a doc comment")
+        return 1
+    hits.sort()
+    out = [h[4] for h in hits[: a.limit]]
+    if len(hits) > a.limit:
+        out.append(f"({len(hits) - a.limit} more hits — raise --limit or narrow --root/--kind)")
+    emit("\n".join(out), a.max_chars)
+    return 0
+
+
 def norm(s: str) -> str:
     return re.sub(r"\s+", " ", s.replace("`", "")).strip().casefold()
 
@@ -1459,6 +1749,89 @@ async def fetch(url):
 def hello(): pass
 '''
 
+CALLERS_RS = r"""//! Fixture for `callers`.
+/// Counts things.
+pub struct Counter { n: u32 }
+
+impl Counter {
+    /// Bump it.
+    pub fn bump(&mut self) { self.n += 1; }
+
+    pub fn twice(&mut self) {
+        self.bump();
+        // self.bump() in a comment
+        let s = "bump(";
+        Counter::bump(self);
+    }
+}
+
+fn free(c: &mut Counter) {
+    c.bump();
+    let _ = run::<u8>();
+}
+
+fn run<T>() -> u8 { 0 }
+"""
+
+CALLERS_PY = '''def helper(x):
+    """helper(1) in a docstring"""
+    return x
+
+
+class K:
+    def go(self):
+        # helper(2) in a comment
+        s = "helper(3)"
+        return helper(4)
+
+
+def top():
+    return K().go() + helper(5)
+
+
+helper(6)
+'''
+
+CALLERS_CS = """using System;
+class Svc
+{
+    /// <summary>Run it.</summary>
+    public int Run(int x) { return x; }
+    public int Twice()
+    {
+        // Run(1) in a comment
+        var s = "Run(2)";
+        return Run(3) + this.Run(4);
+    }
+    public int Expr() => Run(5);
+}
+"""
+
+SEARCH_RS = r"""/// Parses the retry budget from the config.
+pub fn retry_budget() -> u32 { 3 }
+
+/// Unrelated helper.
+pub fn helper() -> u32 { let budget_of_retry = 1; budget_of_retry }
+
+/// A retry budget holder.
+pub struct Retry {
+    budget: u32,
+}
+
+/// Only one keyword here: retry.
+pub fn retry_only() {}
+"""
+
+SEARCH_PY = '''def other():
+    """Computes the budget for retry loops."""
+    return 1
+
+
+def retry_budget_py():
+    return 2
+'''
+
+
 MD_FIXTURE = '''---
 # yaml comment, not a heading
 ---
@@ -1695,16 +2068,13 @@ def selftest() -> int:
         code, out, _ = run("outline", bp)
         check("1-1  fn a" in out and "2-2  fn b" in out, "byte strings, raw byte strings, byte chars, escaped quotes")
 
-    if fails:
-        sys.stderr.write("selftest FAILED:\n" + "\n".join(f"  - {f}" for f in fails) + "\n")
-        return 1
         # --- C#: types (nested, record, enum), members, overloads, doc comments
         cs = os.path.join(tmp, "d.cs")
         with open(cs, "w", encoding="utf-8") as fh:
             fh.write(CS_FIXTURE)
         code, out, _ = run("outline", cs)
         shape = L(CS_FIXTURE, "/// <summary>A shape.")
-        check(code == 0 and f"{shape}-{L(CS_FIXTURE, 'public enum Color') + 1}  class Shape  — A shape." in out, "cs class range + doc")
+        check(code == 0 and f"{shape}-{L(CS_FIXTURE, 'public enum Color') + 1}    class Shape  — A shape." in out, "cs class range + doc")
         check("  const Shape.Max" in out and "  field Shape._braces" in out, "cs const and field; a string with braces does not confuse")
         check("  ctor Shape.Shape  — Make one." in out, "cs constructor")
         check("  method Shape.Area(int)  — Area of the unit shape." in out and "  method Shape.Area(int, int)  — Area of a w by h shape." in out,
@@ -1740,6 +2110,102 @@ def selftest() -> int:
             fh.write("class Broken { void M() { }\n")
         code, out, er = run("outline", cs)
         check(code == 2, "an unbalanced C# file is unusable input (exit 2)")
+
+        # --- callers and search (rust-analyzer is never started here: --no-ra, a fake server, or a missing binary)
+        env_ra = {k: os.environ.get(k) for k in (NO_RA_ENV, RA_CMD_ENV)}
+        os.environ.pop(NO_RA_ENV, None)
+        os.environ.pop(RA_CMD_ENV, None)
+        try:
+            cdir = os.path.join(tmp, "callers")
+            os.makedirs(os.path.join(cdir, "target"))
+            for n, t in (("lib.rs", CALLERS_RS), ("m.py", CALLERS_PY), ("S.cs", CALLERS_CS)):
+                with open(os.path.join(cdir, n), "w", encoding="utf-8") as fh:
+                    fh.write(t)
+            with open(os.path.join(cdir, "target", "skip.py"), "w", encoding="utf-8") as fh:
+                fh.write("helper(9)\n")
+            rl = os.path.join(cdir, "lib.rs")
+            code, out, er = run("callers", "Counter::bump", "--root", cdir, "--no-ra")
+            lines = out.splitlines()
+            check(code == 0 and len(lines) == 3 and all("[inferred]" in x for x in lines), "callers rust: three inferred rows")
+            check(lines[0].startswith(f"{rl}:{L(CALLERS_RS, 'self.bump();')}  Counter::twice  [inferred]  — self.bump();"), "callers rust: enclosing item and trimmed line")
+            check(any(x.startswith(f"{rl}:{L(CALLERS_RS, 'Counter::bump(self)')}  ") for x in lines), "callers rust: path call")
+            check(any("  free  [inferred]  — c.bump();" in x for x in lines), "callers rust: free function caller")
+            check(not any(x.startswith(f"{rl}:{L(CALLERS_RS, 'pub fn bump')}  ") for x in lines), "callers rust: the definition line is not reported")
+            check(not any(x.startswith(f"{rl}:{L(CALLERS_RS, '// self.bump()')}  ") or x.startswith(f"{rl}:{L(CALLERS_RS, 'let s =')}  ") for x in lines), "callers rust: comment and string not reported")
+            check("rust-analyzer unavailable (disabled by --no-ra): name search, rows marked inferred" in er, "callers rust: fallback is said on stderr")
+            code, out, _ = run("callers", "run", "--root", cdir, "--no-ra")
+            check(code == 0 and "  free  [inferred]  — let _ = run::<u8>();" in out and "fn run<T>" not in out, "callers rust: turbofish call, generic definition skipped")
+            code, out, _ = run("callers", "helper", "--root", cdir)
+            ls = out.splitlines()
+            mp = os.path.join(cdir, "m.py")
+            check(code == 0 and len(ls) == 3 and all("[inferred]" in x for x in ls), "callers python: three rows")
+            check(f"{mp}:{L(CALLERS_PY, 'helper(4)')}  K.go  [inferred]  — return helper(4)" in out, "callers python: method caller")
+            check(f"{mp}:{L(CALLERS_PY, 'helper(5)')}  top  [inferred]" in out and f"{mp}:{L(CALLERS_PY, 'helper(6)')}  <module>  [inferred]" in out, "callers python: function and module level")
+            check("helper(1)" not in out and "helper(2)" not in out and "helper(3)" not in out and "skip.py" not in out, "callers python: docstring, comment, string, skipped dir")
+            code, out, _ = run("callers", "Svc.Run", "--root", cdir)
+            ls = out.splitlines()
+            check(code == 0 and len(ls) == 2 and "Svc.Twice  [inferred]  — return Run(3) + this.Run(4);" in ls[0] and "Svc.Expr  [inferred]  — public int Expr() => Run(5);" in ls[1], "callers csharp: two callers, expression body found")
+            check("Run(1)" not in out and "Run(2)" not in out and "int Run(int x)" not in out, "callers csharp: comment, string, definition not reported")
+            code, out, _ = run("callers", "helper", "--root", cdir, "--limit", "1")
+            check(code == 0 and len(out.splitlines()) == 2 and "(2 more call sites — raise --limit or narrow --root)" in out, "callers: cap line")
+            code, out, er = run("callers", "helper", "--root", cdir, "--path", mp)
+            check(code == 0 and len(out.splitlines()) == 3, "callers: --path names the defining file")
+            code, out, er = run("callers", "never_called_anywhere", "--root", cdir)
+            check(code == 1 and "no caller" in er and not out, "callers: none found is exit 1")
+            code, _, er = run("callers", "(", "--root", cdir)
+            check(code == 2, "callers: bad symbol is exit 2")
+            code, _, er = run("callers", "helper", "--root", os.path.join(cdir, "nope"))
+            check(code == 2, "callers: bad root is exit 2")
+            # the rust-analyzer path, against the fake server of vr_ra.py (one incoming call, reported at line 17 of crates/a/src/lib.rs)
+            rroot = os.path.join(tmp, "ra")
+            os.makedirs(os.path.join(rroot, "crates", "a", "src"))
+            with open(os.path.join(rroot, "Cargo.toml"), "w", encoding="utf-8") as fh:
+                fh.write("[workspace]\n")
+            lib = "".join(f"// line {i}\n" for i in range(1, 16)) + "fn run_loop() {\n    target_fn();\n}\nfn target_fn() {}\n"
+            with open(os.path.join(rroot, "crates", "a", "src", "lib.rs"), "w", encoding="utf-8") as fh:
+                fh.write(lib)
+            here = os.path.dirname(os.path.abspath(__file__))
+            os.environ[RA_CMD_ENV] = shlex.join([sys.executable, os.path.join(here, "vr_ra.py"), "--fake-server"])
+            code, out, er = run("callers", "target_fn", "--root", rroot, "--timeout", "30")
+            check(code == 0 and "lib.rs:17  run_loop  [exact]  — target_fn();" in out and not er, "callers rust: rust-analyzer rows are exact")
+            os.environ[RA_CMD_ENV] = shlex.join([sys.executable, os.path.join(here, "vr_ra.py"), "--fake-server", "hang"])
+            code, out, er = run("callers", "target_fn", "--root", rroot, "--timeout", "2")
+            check(code == 0 and "rust-analyzer unavailable (rust-analyzer timed out after 2 s)" in er and "run_loop  [inferred]" in out, "callers rust: a hung server falls back to the name search")
+            os.environ[RA_CMD_ENV] = os.path.join(tmp, "no-such-server")
+            code, out, er = run("callers", "target_fn", "--root", rroot)
+            check(code == 0 and "rust-analyzer unavailable (cannot start" in er and "[inferred]" in out, "callers rust: a server that cannot start falls back")
+            os.environ.pop(RA_CMD_ENV, None)
+
+            sdir = os.path.join(tmp, "search")
+            os.makedirs(sdir)
+            for n, t in (("s.rs", SEARCH_RS), ("s.py", SEARCH_PY)):
+                with open(os.path.join(sdir, n), "w", encoding="utf-8") as fh:
+                    fh.write(t)
+            code, out, _ = run("search", "retry budget", "--root", sdir)
+            ls = out.splitlines()
+            check(code == 0 and len(ls) == 4, "search: all keywords required, four items match")
+            check(ls[0].split("  ")[2] == "retry_budget" and ls[1].split("  ")[2] == "retry_budget_py", "search: both keywords in the name rank first")
+            check("— Parses the retry budget from the config." in ls[0], "search: row shows the first doc line holding a keyword")
+            check(any("struct  Retry  — A retry budget holder." in x for x in ls), "search: match in the doc only (name has one keyword)")
+            check(any("def  other  — Computes the budget for retry loops." in x for x in ls), "search: match in the doc only")
+            check(not any("retry_only" in x or "helper" in x for x in ls), "search: one keyword missing, or only in a body, does not match")
+            code, out, _ = run("search", "retry budget", "--root", sdir, "--kind", "struct")
+            check(code == 0 and len(out.splitlines()) == 1 and "struct  Retry" in out, "search: --kind filter")
+            code, out, _ = run("search", "RETRY", "--root", sdir, "--limit", "2")
+            check(code == 0 and "more hits" in out and len(out.splitlines()) == 3, "search: case-insensitive, cap line")
+            code, out, er = run("search", "budget_of_retry", "--root", sdir)
+            check(code == 1 and not out, "search: a word only in a body is not found")
+            code, _, _ = run("search", "   ", "--root", sdir)
+            check(code == 2, "search: no keyword is exit 2")
+        finally:
+            for k, v in env_ra.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+    if fails:
+        sys.stderr.write("selftest FAILED:\n" + "\n".join(f"  - {f}" for f in fails) + "\n")
+        return 1
     print("selftest ok")
     return 0
 
@@ -1764,6 +2230,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--root", default=".")
     p.add_argument("--kind")
     p.add_argument("--limit", type=int, default=40)
+    p = sub.add_parser("callers", parents=[common], help="the call sites of a function")
+    p.add_argument("symbol")
+    p.add_argument("--root", default=".")
+    p.add_argument("--path", help="the file that defines it, when the name is ambiguous")
+    p.add_argument("--limit", type=int, default=40)
+    p.add_argument("--timeout", type=float, default=20.0, help="seconds for the whole rust-analyzer attempt, server start included")
+    p.add_argument("--no-ra", action="store_true", help="skip rust-analyzer: name search only")
+    p = sub.add_parser("search", parents=[common], help="keywords in item names and doc comments")
+    p.add_argument("keywords")
+    p.add_argument("--root", default=".")
+    p.add_argument("--kind")
+    p.add_argument("--limit", type=int, default=40)
     p = sub.add_parser("section", parents=[common], help="one markdown section")
     p.add_argument("file")
     p.add_argument("heading", nargs="?", default="")
@@ -1784,7 +2262,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2 if exc.code else 0
     if a.selftest:
         return selftest()
-    handlers = {"outline": cmd_outline, "item": cmd_item, "find": cmd_find, "section": cmd_section, "replace": cmd_replace}
+    handlers = {"outline": cmd_outline, "item": cmd_item, "find": cmd_find, "callers": cmd_callers, "search": cmd_search, "section": cmd_section, "replace": cmd_replace}
     if a.cmd is None:
         ap.print_usage(sys.stderr)
         return 2

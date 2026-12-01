@@ -37,7 +37,7 @@ export const DEFAULTS: Config = {
   min_gain_tokens: 4000,
   mask_agents: ["work-on", "stub", "dossier", "implementer", "integration-test-author", "reviewer"],
   mask_reasoning_agents: ["work-on", "stub", "dossier"],
-  guard_agents: ["work-on", "stub"],
+  guard_agents: ["work-on", "stub", "reviewer"],
   max_read_bytes: 20000,
   nav_redirect: true,
   nav_small_bytes: 4000,

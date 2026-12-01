@@ -236,9 +236,9 @@ const sessionAgents = new Map<string, string>()
 
 // The reason to refuse a call, or undefined to allow it: opencode's args mapped onto the
 // shared read guard (shared/read-guard.ts).
-function refusal(tool: string, args: any, cfg: Config): string | undefined {
+function refusal(tool: string, args: any, cfg: Config, agent: string): string | undefined {
   if (tool === "read")
-    return readGuard({ kind: "read", path: String(args?.filePath ?? ""), limit: args?.limit, offset: args?.offset }, process.cwd(), cfg, pluginRepo)
+    return readGuard({ kind: "read", path: String(args?.filePath ?? ""), limit: args?.limit, offset: args?.offset }, process.cwd(), cfg, pluginRepo, agent)
   if (tool === "bash")
     return readGuard({ kind: "bash", command: String(args?.command ?? "") }, String(args?.workdir ?? process.cwd()), cfg, pluginRepo)
   return undefined
@@ -275,7 +275,7 @@ export const ContextGuardPlugin: Plugin = async () => {
           prefix = "no polling"
         } else {
           if (!agent || !cfg.guard_agents.includes(agent)) return
-          reason = refusal(input.tool, output.args, cfg)
+          reason = refusal(input.tool, output.args, cfg, agent)
         }
       } catch {
         return // a guard error never breaks a call

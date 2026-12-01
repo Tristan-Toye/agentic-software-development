@@ -4,7 +4,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path"
 import { archFind } from "./arch"
 import { MAX_SUMMARY_CHARS, TOOL as CHECKPOINT } from "./checkpoint"
 
-// Host-neutral definitions of the seven tools. opencode's plugins build `tool({...})` from
+// Host-neutral definitions of the tools. opencode's plugins build `tool({...})` from
 // them with tool.schema; the Claude Code MCP server (shared/claude/mcp.ts) builds JSON
 // Schema from the same list. Description, parameters and (for the code_* tools) execute
 // live here once. phase_checkpoint has no execute: what it does differs per host.
@@ -113,6 +113,49 @@ export const TOOLS: ToolDef[] = [
     execute: ({ symbol, root, kind }, ctx) => {
       const args = ["find", symbol, "--root", root ? abs(root, ctx) : ctx.directory]
       if (kind) args.push("--kind", kind)
+      return run(args, ctx.directory)
+    },
+  },
+  {
+    name: "code_callers",
+    description:
+      "Use instead of grep chains to find the CALL SITES of a Rust, Python or C# function or method: one row per " +
+      "call site, `path:line  enclosing_item  [exact|inferred]  — source line`, sorted by path and line. Rust asks " +
+      "rust-analyzer first (rows `exact`, hard time limit, then falls back); otherwise, and for Python and C#, " +
+      "rows come from a name search (`inferred`: they may include same-named functions of other types; comments " +
+      "and string literals are skipped). Skips target/, .git/, node_modules/, .venv/. Pass `path` (the defining " +
+      "file) when the name is ambiguous.",
+    params: [
+      { name: "symbol", type: "string", description: "function or method name, bare or qualified (`Type::method`, `Class.method`)" },
+      { name: "root", type: "string", optional: true, description: "directory to search; default the working directory" },
+      { name: "path", type: "string", optional: true, description: "the file that defines it, when the name is ambiguous" },
+      { name: "limit", type: "number", optional: true, description: "maximum rows; default 40" },
+    ],
+    execute: ({ symbol, root, path, limit }, ctx) => {
+      const args = ["callers", symbol, "--root", root ? abs(root, ctx) : ctx.directory]
+      if (path) args.push("--path", abs(path, ctx))
+      if (limit) args.push("--limit", String(limit))
+      return run(args, ctx.directory)
+    },
+  },
+  {
+    name: "code_search",
+    description:
+      "Use instead of grep chains to find the item that STATES a behaviour: a keyword search over the names and " +
+      "the documentation comments of Rust, Python and C# items, never over bodies. Every keyword must occur in the " +
+      "item's name or doc text (case-insensitive); items with the keywords in the name rank first. One row per " +
+      "item, `path:line  kind  qualified_name  — the first doc line holding a keyword`. Use it to find the contract " +
+      "member whose documentation says what happens in a case, then read it with code_item (mode contract).",
+    params: [
+      { name: "keywords", type: "string", description: "one or more words, space separated; all must match" },
+      { name: "root", type: "string", optional: true, description: "directory to search; default the working directory" },
+      { name: "kind", type: "string", optional: true, description: "restrict to a kind: fn, struct, enum, trait, const, class, ..." },
+      { name: "limit", type: "number", optional: true, description: "maximum rows; default 40" },
+    ],
+    execute: ({ keywords, root, kind, limit }, ctx) => {
+      const args = ["search", keywords, "--root", root ? abs(root, ctx) : ctx.directory]
+      if (kind) args.push("--kind", kind)
+      if (limit) args.push("--limit", String(limit))
       return run(args, ctx.directory)
     },
   },

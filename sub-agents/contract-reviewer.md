@@ -26,6 +26,9 @@ permission:
   # A subagent asks no user and keeps no todo list: each schema rides on every step.
   # Read-only agent: no code_replace (it writes), the navigation readers stay.
   code_replace: deny
+  # It must not see implementation call sites or search results over a tree: blindness. (Claude Code lists only outline and item.)
+  code_callers: deny
+  code_search: deny
   question: deny
   todowrite: deny
   # Pipeline skills are read by path (STANDARDS in the payload); the catalogue buys nothing.

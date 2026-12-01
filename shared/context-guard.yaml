@@ -42,8 +42,10 @@ mask_reasoning_agents: [work-on, stub, dossier]
 # --- B. read guard --------------------------------------------------------------------
 
 # Agents whose wasteful reads are refused (whole dossier reads, large whole-file reads
-# and cats, cargo test through limactl without run_tests.py).
-guard_agents: [work-on, stub]
+# and cats, cargo test through limactl without run_tests.py). The reviewer is guarded for
+# large SOURCE files only: its staged inputs (anything under .agent-staging/) and non-source
+# files are read whole (WHOLE_READ_AGENTS in shared/read-guard.ts).
+guard_agents: [work-on, stub, reviewer]
 # A read or cat without offset/limit of a file larger than this many bytes is refused.
 max_read_bytes: 20000
 

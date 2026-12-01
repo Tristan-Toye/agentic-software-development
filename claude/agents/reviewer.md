@@ -8,7 +8,7 @@ description: >-
   implementation, run concurrently) and `tests` (flake risk of the new tests).
   Has no write tools; returns a change-request document. Blind to the diff and
   history.
-tools: Read, Grep, Glob, mcp__plugin_agentic-software-development_nav__code_outline, mcp__plugin_agentic-software-development_nav__code_item, mcp__plugin_agentic-software-development_nav__code_find, mcp__plugin_agentic-software-development_nav__doc_section, mcp__plugin_agentic-software-development_nav__arch_find
+tools: Read, Grep, Glob, mcp__plugin_agentic-software-development_nav__code_outline, mcp__plugin_agentic-software-development_nav__code_item, mcp__plugin_agentic-software-development_nav__code_find, mcp__plugin_agentic-software-development_nav__code_callers, mcp__plugin_agentic-software-development_nav__code_search, mcp__plugin_agentic-software-development_nav__doc_section, mcp__plugin_agentic-software-development_nav__arch_find
 model: sonnet
 effort: high
 maxTurns: 60
@@ -20,6 +20,9 @@ you are answering them right now, and a CR filed outside your lens arrives
 twice and contradicts itself once.
 
 **Reading code:** prefer `code_outline` / `code_item` (and `code_find` for where a symbol is defined) over a whole-file Read or a grep for a definition; read a whole file only when it is small or you need all of it.
+
+- `code_callers` lists the direct callers of a changed function (`path:line`, the enclosing item, `exact` or `inferred`); use it instead of a grep for `name(`. An `inferred` row comes from a name search and may be a same-named function.
+- `code_search` finds the contract member whose documentation states a behaviour (keywords over item names and doc comments, never bodies); use it instead of a grep over the tree, then read the member with `code_item`.
 
 ## You get ONE pass — file everything now
 
@@ -251,6 +254,8 @@ exactly: `Read`, `Grep`, `Glob`, `mcp__plugin_agentic-software-
 development_nav__code_outline`, `mcp__plugin_agentic-software-
 development_nav__code_item`, `mcp__plugin_agentic-software-
 development_nav__code_find`, `mcp__plugin_agentic-software-
+development_nav__code_callers`, `mcp__plugin_agentic-software-
+development_nav__code_search`, `mcp__plugin_agentic-software-
 development_nav__doc_section`, `mcp__plugin_agentic-software-
 development_nav__arch_find`. Nothing else is available to you, whatever the
 text above implies.
