@@ -272,6 +272,16 @@ reason to look. Route it as a weak line only when the library's health check
 or its statistics show the filter discarding most cases, or when the line's
 mutant survived (the mutation check below).
 
+When the scan reports markers and the new tests are green, run
+`python3 ${PLUGIN_ROOT}/scripts/flake_loop.py --root <X> --test-cmd '<the suite command, with {test} or {file}>' --log <live dossier> <the marked test files>`
+(add `{seed}` where the runner shuffles order; `--tier stack` for stack tests;
+read `--help` for the throttle and VM flags). It repeats only the tests of
+files that carry a marker, 20 times, with the test process throttled, and logs
+`FLAKE-LOOP: ...`. A test that fails any repeat is a flaky or broken test: fix
+it before review, as a row-6 arbitration to its author; it does not go to the
+integration branch as a follow-up. It costs seconds to a couple of minutes for
+unit tests; the stack tier is capped at 5 repeats. No marker, no run.
+
 There is no mandatory two- or three-run whole-suite stability gate. One green
 run is a suite verdict, not proof that every test is stable.
 
@@ -293,7 +303,7 @@ the Phase 7 tests lens. Resolve observed flakes before treating mutant kills
 as evidence.
 
 Set `status: review` once the runner's verdict on the current relevant inputs
-is green and the flake-risk scan and any required investigation are logged.
+is green and the flake-risk scan, the flake loop and any required investigation are logged.
 
 ### Mutation check: default on, scale it honestly
 
