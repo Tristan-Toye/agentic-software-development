@@ -4,24 +4,68 @@
 `stub-materialiser` transcribes any contract, but its payload must be pasted —
 and a large contract (a recorded 53 KB, 59 types) cannot be read whole to be
 pasted under the read guard. When the contract's code is signatures with
-documentation comments only (C# first: `;`-terminated members, records,
-interfaces), no agent is needed: every line is copied byte-for-byte and each
-member that needs one gets a throwing body. The result is exact by
-construction, and the same `--check` diff that guards the agent route guards
-this one.
+documentation comments only (C# and Rust: `;`-terminated members, records,
+interfaces, traits, structs, enums, impl blocks), no agent is needed: every
+line is copied byte-for-byte and each member that needs one gets a placeholder
+body. The result is exact by construction, and the same `--check` diff that
+guards the agent route guards this one.
 
 # Usage
 
-    materialise_stubs.py --root X --contract-paths a.cs,b.cs --owned PATH[,PATH]
+    materialise_stubs.py --root X --contract-paths a.rs,b.rs --owned PATH[,PATH]
         [--define TERM=DOC ... | --definitions-from DOSSIER]
+        [--placeholder TEXT] [--hold-line TEXT ...]
         [--build-check CMD] [--check] [--force]
+    materialise_stubs.py --verify --root X --contract-paths ... --owned ...
+        [--definitions-from DOSSIER] [--build-check CMD]
     materialise_stubs.py --selftest
 
 `--contract-paths` are the contract files, relative to `--root` (or absolute),
 exactly as `compose_payloads.py` takes them. `--owned` maps them to stub
 targets: one path per contract file (1:1), or a single directory every
-contract file lands in under its own basename. A target that exists and was
-not written by this script needs `--force`.
+contract file lands in under its own basename. A target that does not exist is
+written new. A target that exists is EDITED IN PLACE (see below); `--force`
+overwrites it whole instead.
+
+## The profile: placeholder and hold lines
+
+The body of a stubbed member is the repo's marker, not the script's: the
+language default is Rust `unimplemented!()` and C# `throw new
+NotImplementedException()`. A repo overrides it, and may add hold lines (lines
+placed before the placeholder, such as `let _ = ({params});`, that keep an
+unused parameter alive so the stub compiles lint-clean), in
+`<root>/.agentic/stubs.json`, one object per language:
+
+    {"rust": {"placeholder": "todo!()", "hold_lines": ["let _ = ({params});"]},
+     "csharp": {"placeholder": "throw new NotSupportedException()"}}
+
+`{params}` in a hold line becomes the member's parameter names, comma-joined
+(Rust: `self` left out, a trailing comma so that `({params})` is a tuple). The flags `--placeholder TEXT` and a repeatable
+`--hold-line TEXT` override the file. The placeholder is an expression without
+a closing `;`; a C# hold line is a complete statement.
+
+## Edits to existing members
+
+When a target exists, the contract is applied to it member by member, through
+code_nav's parsers and with the result re-parsed before anything is written:
+a member found in the target takes the contract's documentation and signature,
+and keeps its existing body when the contract gives a signature only; a member
+or type that is missing is appended inside the container the contract places
+it in (the impl, trait, class, interface or module), or at the end of the file
+for a top-level item, with the placeholder body. Struct, enum and other
+declarations are replaced whole. The file is untouched when the container
+cannot be found or the result no longer parses.
+
+## GAP
+
+A member the profile cannot handle is printed as `GAP: <member> — <why>` and
+left out, never improvised; the script then exits 3 (the rest is written) and
+the stub-materialiser agent takes the GAP members. Today: a Rust `const`,
+`static` or `type` with no value outside a trait; an existing C# record with a
+primary constructor whose declaration changed; in edit mode a member whose
+container cannot be found, a one-line container, or a target that does not
+parse. Macro invocations and `use` lines in a Rust contract are copied into a
+new file but not applied by an in-place edit; `--check` reports them.
 
 `--definitions-from DOSSIER` reads the dossier's `### Definitions` and refuses
 a term that appears in no contract byte — a definition that never reaches the
@@ -30,28 +74,45 @@ TERM=DOC` checks the same way, one term at a time.
 
 `--check` is the mechanical diff either route ends with: every contract line
 appears in its stub verbatim, except a transformed member line, whose bytes
-must match through the closing parenthesis of its parameter list.
+must match through the closing parenthesis of its parameter list; with C# and
+Rust it also checks member by member that each documentation block and
+signature is carried (indentation aside).
 
-`--build-check CMD` runs CMD after writing (a compile: `dotnet build`); its
-failure fails this script.
+`--build-check CMD` runs CMD after writing (a compile: `dotnet build`, `cargo
+check`); its failure fails this script.
+
+`--verify` is the closing step for EVERY route, hand-typed and reused-from-plan
+stubs included. It writes nothing and runs three checks against the files
+already in place: (1) the signature and documentation diff, (2) the
+definitions check, (3) the build check, one result line each; exit 1 when any
+fails. Existing bodies and other members in the target are fine.
 
 Exit codes: 0 written and checked; 1 refused (a definition missing, a diff
-defect, a failed build check); 2 unusable input.
+defect, a failed build check, a failed verify); 2 unusable input; 3 written
+with GAP members left out.
 
-No third-party imports: this runs wherever python3 does.
+No third-party imports besides the sibling code_nav.py: this runs wherever
+python3 does.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import subprocess
 import sys
 import tempfile
+from dataclasses import dataclass, field
 
-THROW_EXPRESSION = " => throw new NotImplementedException();"
-THROW_BLOCK = " { throw new NotImplementedException(); }"
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import code_nav  # noqa: E402  (the Rust, C# and Python parsers live there)
+
+DEFAULT_PLACEHOLDER = {
+    "csharp": "throw new NotImplementedException()",
+    "rust": "unimplemented!()",
+}
 
 TYPE_DECL = re.compile(
     r"^\s*(?:(?:public|internal|private|protected)\s+)?"
@@ -74,6 +135,98 @@ def write(path: str, text: str) -> None:
 
 class Refusal(Exception):
     """A definition missing, a diff defect, a failed build check. Exit 1."""
+
+
+class Unusable(Exception):
+    """A profile file that does not parse, a flag the tool cannot use. Exit 2."""
+
+
+@dataclass
+class Profile:
+    """What a stubbed body is made of: the placeholder and the hold lines."""
+
+    placeholder: str
+    hold_lines: list[str] = field(default_factory=list)
+
+
+def param_names(sig: str, lang: str) -> list[str]:
+    """Parameter names of the first parameter list in `sig` (`self` left out)."""
+    if lang == "rust":
+        m = re.search(r"\bfn\s+\w+\s*", sig)
+        i = m.end() if m else 0
+        if i < len(sig) and sig[i] == "<":
+            depth = 0
+            while i < len(sig):
+                depth += (sig[i] == "<") - (sig[i] == ">" and sig[i - 1] != "-")
+                i += 1
+                if depth == 0:
+                    break
+        i = sig.find("(", i)
+    else:
+        i = sig.find("(")
+    if i < 0:
+        return []
+    depth, parts, cur, prev = 0, [], "", ""
+    for ch in sig[i:]:
+        if ch in "([{<":
+            depth += 1
+            if depth == 1:
+                prev = ch
+                continue
+        elif ch in ")]}>" and not (ch == ">" and prev in "-="):
+            depth -= 1
+            if depth == 0:
+                break
+        prev = ch
+        if ch == "," and depth == 1:
+            parts.append(cur)
+            cur = ""
+        else:
+            cur += ch
+    parts.append(cur)
+    names = []
+    for part in parts:
+        part = part.strip()
+        if not part:
+            continue
+        if lang == "rust":
+            head = part.split(":", 1)[0].strip() if ":" in part else part
+            head = re.sub(r"^(?:&\s*(?:'\w+\s*)?)?(?:mut\s+)?", "", head)
+            if head == "self" or not re.fullmatch(r"[A-Za-z_]\w*", head):
+                continue
+            names.append(head)
+        else:
+            part = part.split("=", 1)[0].strip()
+            m = re.search(r"([A-Za-z_]\w*)\s*$", part)
+            if m:
+                names.append(m.group(1))
+    return names
+
+
+def hold_statements(profile: Profile, sig: str, lang: str) -> list[str]:
+    names = ", ".join(param_names(sig, lang))
+    if lang == "rust" and names:
+        names += ","  # `({params})` is then a tuple, never a parenthesised name
+    return [h.replace("{params}", names) for h in profile.hold_lines]
+
+
+def load_profile(root: str, lang: str, placeholder: str | None, holds: list[str]) -> Profile:
+    """The repo profile `<root>/.agentic/stubs.json` for `lang`, overridden by flags."""
+    key = {"cs": "csharp", "rs": "rust"}.get(lang, lang)
+    prof = Profile(DEFAULT_PLACEHOLDER[key])
+    path = os.path.join(root, ".agentic", "stubs.json")
+    if os.path.isfile(path):
+        try:
+            data = json.loads(read(path)).get(key, {})
+            prof.placeholder = str(data.get("placeholder", prof.placeholder))
+            prof.hold_lines = [str(h) for h in data.get("hold_lines", [])]
+        except (ValueError, AttributeError) as exc:
+            raise Unusable("%s is not a usable profile: %s" % (path, exc)) from exc
+    if placeholder:
+        prof.placeholder = placeholder
+    if holds:
+        prof.hold_lines = list(holds)
+    return prof
 
 
 # ---------------------------------------------------------------------------
@@ -102,7 +255,7 @@ def _top_level_assign(text: str) -> bool:
     return False
 
 
-def transform_csharp(contract: str) -> str:
+def transform_csharp(contract: str, profile: Profile | None = None) -> str:
     """Stub a signature-only C# contract.
 
     A statement is the run of non-comment lines up to its `;`, `{` or `}`.
@@ -112,6 +265,7 @@ def transform_csharp(contract: str) -> str:
     a class or struct gains a body; a positional record (header ending in `;`)
     gets none, only its CS9113 pragma pair.
     """
+    profile = profile or Profile(DEFAULT_PLACEHOLDER["csharp"])
     out: list[str] = []
     # one entry per open `{`: (kind, type name, restore pragma on close)
     stack: list[tuple[str, str, bool]] = []
@@ -152,7 +306,11 @@ def transform_csharp(contract: str) -> str:
             head = joined.rstrip()[: -len(MEMBER_END)].rstrip()
             ctor = re.search(r"([A-Za-z_][A-Za-z0-9_]*)\s*\(", head)
             is_ctor = bool(ctor and name and ctor.group(1) == name)
-            body = THROW_BLOCK if is_ctor else THROW_EXPRESSION
+            holds = hold_statements(profile, head, "csharp")
+            if is_ctor or holds:
+                body = " { %s }" % " ".join(holds + [profile.placeholder + ";"])
+            else:
+                body = " => %s;" % profile.placeholder
             sig[-1] = last.rstrip()[: -len(MEMBER_END)].rstrip() + body
         out.extend(sig)
 
@@ -189,17 +347,336 @@ def transform_csharp(contract: str) -> str:
     return "\n".join(out)
 
 
-LANGS = {"csharp": transform_csharp, "cs": transform_csharp}
+# ---------------------------------------------------------------------------
+# The Rust profile. Items come from code_nav's RustParser, so a signature that
+# spans lines, a where clause or an attribute is copied exactly as written; the
+# only edit is the `;` that ends a free or impl `fn`, which becomes a body.
+# ---------------------------------------------------------------------------
+
+
+def parse_text(lang: str, text: str) -> tuple[code_nav.Source, list[code_nav.Item]]:
+    """code_nav's items for source text (the same parsers `outline` and `replace` use)."""
+    try:
+        if lang == "rust":
+            parser = code_nav.RustParser(text)
+            return parser.S, parser.parse(0, len(text), "")
+        parser = code_nav.CSharpParser(text)
+        return parser.S, parser.parse(0, len(text), "")
+    except code_nav.Unusable as exc:
+        raise Refusal("the text does not parse: %s" % exc) from exc
+
+
+def _indent(text: str, off: int) -> str:
+    ls = text.rfind("\n", 0, off) + 1
+    return re.match(r"[ \t]*", text[ls:]).group()  # type: ignore[union-attr]
+
+
+def rust_body(profile: Profile, sig: str, ind: str) -> str:
+    lines = hold_statements(profile, sig, "rust") + [profile.placeholder]
+    return " {\n%s\n%s}" % ("\n".join("%s    %s" % (ind, ln) for ln in lines), ind)
+
+
+def _extern_ranges(text: str) -> list[tuple[int, int]]:
+    parser = code_nav.RustParser(text)
+    out = []
+    for m in re.finditer(r'\bextern\b\s*(?:"[^"]*"\s*)?\{', parser.code):
+        out.append((m.end() - 1, parser.pairs[m.end() - 1]))
+    return out
+
+
+def transform_rust(contract: str, profile: Profile | None = None) -> tuple[str, list[str]]:
+    """Stub a signature-only Rust contract: (stub text, GAP lines).
+
+    A `fn` that ends in `;` directly in a module, at the top or in an impl block
+    gains a body of the hold lines and the placeholder; trait methods, structs,
+    enums, macros, uses and every comment and attribute stay byte-identical. A
+    `const`, `static` or `type` with no value outside a trait cannot be stubbed
+    without inventing the value: it is a GAP and is left out.
+    """
+    profile = profile or Profile(DEFAULT_PLACEHOLDER["rust"])
+    S, items = parse_text("rust", contract)
+    externs = _extern_ranges(contract)
+    edits: list[tuple[int, int, str]] = []  # (start, end, replacement)
+    gaps: list[str] = []
+
+    def walk(its: list[code_nav.Item], parent: str) -> None:
+        for it in its:
+            if any(a < it.sig_start < b for a, b in externs):
+                continue
+            if it.kind == "fn" and it.open is None and parent in ("", "mod", "impl"):
+                q = it.sig_end - 1
+                while q > it.sig_start and contract[q - 1] in " \t":
+                    q -= 1
+                sig = contract[it.sig_start : it.sig_end - 1]
+                edits.append((q, it.sig_end, rust_body(profile, sig, _indent(contract, it.sig_start))))
+            elif it.kind in ("const", "static", "type") and parent != "trait":
+                if "=" not in contract[it.sig_start : it.end]:
+                    gaps.append(
+                        "GAP: %s — a %s with no value; the profile cannot invent one"
+                        % (it.qname, it.kind)
+                    )
+                    start = S.line_start(it.head)
+                    end = min(it.end + 1, len(contract)) if contract[it.end : it.end + 1] == "\n" else it.end
+                    edits.append((start, end, ""))
+            elif it.kind in ("impl", "trait", "mod") and it.children:
+                walk(it.children, it.kind)
+
+    walk(items, "")
+    out = contract
+    for start, end, repl in sorted(edits, reverse=True):
+        out = out[:start] + repl + out[end:]
+    return out, gaps
+
+
+def transform_csharp_gaps(contract: str, profile: Profile | None = None) -> tuple[str, list[str]]:
+    return transform_csharp(contract, profile), []
+
+
+LANGS = {
+    "csharp": transform_csharp_gaps,
+    "cs": transform_csharp_gaps,
+    "rust": transform_rust,
+    "rs": transform_rust,
+}
 
 
 def lang_for(contract_paths: list[str]) -> str:
     exts = {os.path.splitext(p)[1].lower() for p in contract_paths}
     if exts <= {".cs"}:
         return "csharp"
+    if exts <= {".rs"}:
+        return "rust"
     raise Refusal(
-        "no language profile for %s (C# only: .cs) — use stub-materialiser"
+        "no language profile for %s (C# .cs and Rust .rs only; one language per call) "
+        "— use stub-materialiser"
         % ", ".join(sorted(exts))
     )
+
+
+# ---------------------------------------------------------------------------
+# Edits to existing members and the member-level diff. Both walk code_nav's
+# items: a member is found by (kind, name[, parameter types]) inside the
+# container the contract places it in.
+# ---------------------------------------------------------------------------
+
+MEMBER_KINDS = {"fn", "method", "ctor", "operator", "dtor", "property", "indexer"}
+CONTAINER_KINDS = {
+    "rust": {"impl", "trait", "mod"},
+    "csharp": {"class", "struct", "interface", "record", "namespace"},
+}
+AUTO_TAIL = re.compile(
+    r"^\s*\{(?:\s*(?:public |private |protected |internal )?(?:get|set|init)\s*;)+\s*\}\s*$"
+)
+PRAGMA_RESTORE = "#pragma warning restore"
+
+
+class EditGap(Exception):
+    """An edit the profile cannot make: the file is left untouched."""
+
+
+def item_key(it: code_nav.Item, lang: str) -> tuple:
+    if lang == "csharp" and it.kind in ("method", "ctor", "operator", "dtor"):
+        return (it.kind, it.name, it.body_indent)
+    return (it.kind, it.qname if lang == "rust" else it.name)
+
+
+def is_container(it: code_nav.Item, lang: str) -> bool:
+    return it.kind in CONTAINER_KINDS[lang] and it.open is not None
+
+
+def head_off(S: code_nav.Source, it: code_nav.Item) -> int:
+    return S.head_start(it.head)
+
+
+def norm(text: str) -> str:
+    """Lines stripped, the CS9113 pragma pair the transform adds ignored."""
+    lines = [ln.strip() for ln in text.strip().split("\n")]
+    out = "\n".join(ln for ln in lines if not ln.startswith("#pragma warning ") or "CS9113" not in ln)
+    return out.rstrip(";").rstrip()
+
+
+def span_ext(text: str, it: code_nav.Item, lang: str) -> int:
+    """End of the item, taking a following `#pragma warning restore` line with it."""
+    end = it.end
+    if lang == "csharp":
+        nl = text.find("\n", end)
+        if nl >= 0:
+            nxt = text[nl + 1 : text.find("\n", nl + 1) if text.find("\n", nl + 1) >= 0 else len(text)]
+            if nxt.strip().startswith(PRAGMA_RESTORE) and not text[end:nl].strip():
+                return nl + 1 + len(nxt)
+    return end
+
+
+def sig_only(text: str, it: code_nav.Item) -> bool:
+    """A member that is a signature and nothing else: no body to keep."""
+    tail = text[it.sig_end : it.end]
+    if it.kind in ("property", "indexer"):
+        return bool(AUTO_TAIL.match(tail))
+    return it.kind in MEMBER_KINDS and tail.strip() == ""
+
+
+def reindent(text: str, to: str) -> str:
+    lines = text.split("\n")
+    first = re.match(r"[ \t]*", lines[0]).group()  # type: ignore[union-attr]
+    out = []
+    for ln in lines:
+        if ln.startswith(first):
+            ln = ln[len(first) :]
+        out.append(to + ln if ln.strip() else ln)
+    return "\n".join(out)
+
+
+def member_sigonly_map(lang: str, text: str) -> dict[tuple, bool]:
+    """Path of keys -> whether the contract gave that member as a signature only."""
+    S, items = parse_text(lang, text)
+    out: dict[tuple, bool] = {}
+
+    def walk(its: list[code_nav.Item], path: tuple) -> None:
+        for it in its:
+            p = path + (item_key(it, lang),)
+            out[p] = sig_only(text, it)
+            if is_container(it, lang):
+                walk(it.children, p)
+
+    walk(items, ())
+    return out
+
+
+def _children(cands: list[code_nav.Item]) -> list[code_nav.Item]:
+    return [ch for c in cands for ch in c.children]
+
+
+def _next_action(lang, ctext, cS, citems, sigmap, ttext, tS, titems, tparent, path, skipped):
+    """The first edit that brings the target nearer the contract, or None."""
+    for c in citems:
+        key = item_key(c, lang)
+        p = path + (key,)
+        if p in skipped:
+            continue
+        cands = [t for t in titems if item_key(t, lang) == key]
+        name = c.qname
+        if not cands:
+            return ("append", tparent, c, p, name)
+        t = cands[0]
+        if is_container(c, lang):
+            if norm(ctext[head_off(cS, c) : c.sig_end]) != norm(ttext[head_off(tS, t) : t.sig_end]):
+                return ("header", t, c, p, name)
+            act = _next_action(
+                lang, ctext, cS, c.children, sigmap, ttext, tS, _children(cands), cands[0], p, skipped
+            )
+            if act:
+                return act
+        elif c.kind in MEMBER_KINDS:
+            if norm(ctext[head_off(cS, c) : c.sig_end]) != norm(ttext[head_off(tS, t) : t.sig_end]):
+                return ("member", t, c, p, name)
+        elif norm(ctext[head_off(cS, c) : c.end]) != norm(ttext[head_off(tS, t) : t.end]):
+            return ("decl", t, c, p, name)
+    return None
+
+
+def apply_edits(
+    lang: str, stub: str, contract: str, target: str
+) -> tuple[str, dict[str, int], list[str]]:
+    """Bring `target` to the contract in place: (new text, counts, GAP lines).
+
+    `stub` is the contract after the language transform (placeholder bodies),
+    `contract` the original (what was given as a signature only keeps the
+    target's existing body). Raises EditGap when the result cannot be trusted.
+    """
+    sigmap = member_sigonly_map(lang, contract)
+    counts = {"edited": 0, "appended": 0}
+    gaps: list[str] = []
+    skipped: set[tuple] = set()
+    cS, citems = parse_text(lang, stub)
+    for _ in range(4 * len(sigmap) + 8):
+        try:
+            tS, titems = parse_text(lang, target)
+        except Refusal as err:
+            raise EditGap("the target does not parse (%s)" % err) from err
+        act = _next_action(lang, stub, cS, citems, sigmap, target, tS, titems, None, (), skipped)
+        if act is None:
+            return target, counts, gaps
+        what, t, c, path, name = act
+        if what == "append":
+            parent = t
+            if parent is not None:
+                close = parent.end - 1
+                cls = tS.line_start(close)
+                if target[cls:close].strip() or target[close] != "}":
+                    skipped.add(path)
+                    gaps.append("GAP: %s — its container %s is on one line" % (name, parent.qname))
+                    continue
+                if parent.children:
+                    ind = _indent(target, head_off(tS, parent.children[0]))
+                else:
+                    ind = _indent(target, parent.sig_start) + "    "
+                body = reindent(stub[head_off(cS, c) : span_ext(stub, c, lang)], ind)
+                lead = "\n" if parent.children else ""
+                target = target[:cls] + lead + body + "\n" + target[cls:]
+            else:
+                body = stub[head_off(cS, c) : span_ext(stub, c, lang)]
+                target = target.rstrip("\n") + "\n\n" + body.rstrip("\n") + "\n" if target.strip() else body.rstrip("\n") + "\n"
+            counts["appended"] += 1
+            continue
+        ind = _indent(target, head_off(tS, t))
+        start = head_off(tS, t)
+        if what == "header":
+            new = reindent(stub[head_off(cS, c) : c.sig_end], ind)
+            end = t.sig_end
+        elif what == "member":
+            keep = sigmap.get(path, False) and not sig_only(target, t)
+            if keep:
+                new = reindent(stub[head_off(cS, c) : c.sig_end], ind)
+                if new.rstrip().endswith(";"):
+                    new = new.rstrip()[:-1].rstrip()
+                end = t.sig_end
+            else:
+                new = reindent(stub[head_off(cS, c) : c.end], ind)
+                end = t.end
+        else:  # a declaration (struct, enum, const, positional record, ...)
+            if lang == "csharp" and c.kind == "record" and "(" in stub[c.sig_start : c.sig_end]:
+                skipped.add(path)
+                gaps.append(
+                    "GAP: %s — an existing record with a primary constructor changed; "
+                    "edit it by hand" % name
+                )
+                continue
+            new = reindent(stub[head_off(cS, c) : c.end], ind)
+            end = t.end
+        target = target[:start] + new + target[end:]
+        counts["edited"] += 1
+    raise EditGap("the edits did not settle (a member keeps differing after its replacement)")
+
+
+def item_defects(lang: str, contract: str, target: str, skip: set[str] = frozenset()) -> list[str]:  # type: ignore[assignment]
+    """Member by member: each documentation block and signature carried in the target."""
+    cS, citems = parse_text(lang, contract)
+    tS, titems = parse_text(lang, target)
+    out: list[str] = []
+
+    def walk(cits, tits, scope) -> None:
+        for c in cits:
+            if c.qname in skip:
+                continue
+            key = item_key(c, lang)
+            cands = [t for t in tits if item_key(t, lang) == key]
+            label = "%s in %s" % (c.qname, scope)
+            if not cands:
+                out.append("not found in the target: %s" % label)
+                continue
+            t = cands[0]
+            if norm(contract[head_off(cS, c) : c.sig_start]) != norm(target[head_off(tS, t) : t.sig_start]):
+                out.append("documentation differs: %s" % label)
+            elif is_container(c, lang) or c.kind in MEMBER_KINDS:
+                if norm(contract[c.sig_start : c.sig_end]) != norm(target[t.sig_start : t.sig_end]):
+                    out.append("signature differs: %s" % label)
+            elif norm(contract[c.sig_start : c.end]) != norm(target[t.sig_start : t.end]):
+                out.append("declaration differs: %s" % label)
+            if is_container(c, lang):
+                walk(c.children, _children(cands), c.qname)
+
+    walk(citems, titems, "the file")
+    return out
 
 
 def definition_terms(dossier_text: str) -> list[str]:
@@ -214,14 +691,11 @@ def definition_terms(dossier_text: str) -> list[str]:
     ]
 
 
-def check_diff(contract: str, stub: str) -> None:
-    """The mechanical diff: every contract line lands verbatim in the stub,
-    except a transformed member line, which must match through the last `)`
-    of its parameter list."""
+def line_defects(contract: str, stub: str, skip_lines: set[str] = frozenset()) -> list[str]:  # type: ignore[assignment]
     stub_lines = stub.split("\n")
-    stub_joined = "\n".join(stub_lines)
+    out = []
     for line in contract.split("\n"):
-        if not line.strip():
+        if not line.strip() or line.strip() in skip_lines:
             continue
         if line in stub_lines:
             continue
@@ -229,11 +703,41 @@ def check_diff(contract: str, stub: str) -> None:
             prefix = line.rstrip()[: line.rfind(MEMBER_END)].rstrip()
             if any(sl.startswith(prefix) for sl in stub_lines):
                 continue
-        raise Refusal(
-            "the stub does not carry this contract line verbatim: %r"
-            % line.strip()[:100]
+        out.append(
+            "the stub does not carry this contract line verbatim: %r" % line.strip()[:100]
         )
-    del stub_joined
+    return out
+
+
+def check_diff(contract: str, stub: str) -> None:
+    """The mechanical diff: every contract line lands verbatim in the stub,
+    except a transformed member line, which must match through the last `)`
+    of its parameter list."""
+    defects = line_defects(contract, stub)
+    if defects:
+        raise Refusal(defects[0])
+
+
+def gap_names(gaps: list[str]) -> set[str]:
+    return {g[len("GAP: ") :].split(" — ", 1)[0] for g in gaps}
+
+
+def all_defects(lang: str, contract: str, target: str, gaps: list[str] = ()) -> list[str]:  # type: ignore[assignment]
+    """Line diff plus the member-level diff (C# and Rust), minus the GAP members."""
+    names = gap_names(list(gaps))
+    skip_lines: set[str] = set()
+    try:
+        S, items = parse_text(lang, contract)
+        parse_text(lang, target)
+    except Refusal as err:
+        return line_defects(contract, target) + ["the file does not parse: %s" % err]
+    for it, _d in code_nav.flatten(items):
+        # a member is checked by its signature and docs below, so a body the
+        # target keeps (a real one, or a property's) is no line defect
+        if it.qname in names or it.kind in MEMBER_KINDS:
+            skip_lines.update(ln.strip() for ln in contract[it.head : it.end].split("\n"))
+    out = line_defects(contract, target, skip_lines)
+    return out + item_defects(lang, contract, target, names)
 
 
 def stub_targets(
@@ -249,6 +753,69 @@ def stub_targets(
         "--owned must name one target per contract file, or one directory "
         "(got %d owned for %d contract file(s))" % (len(owned), len(contract_paths))
     )
+
+
+def run_build_check(cmd: str, root: str) -> str:
+    proc = subprocess.run(cmd, shell=True, cwd=root, capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise Refusal(
+            "the build check failed (exit %d): %s"
+            % (proc.returncode, (proc.stdout + proc.stderr).strip()[:400])
+        )
+    return cmd
+
+
+def definitions_check(args, contracts: dict[str, str]) -> list[str]:
+    terms = [
+        t.split("=", 1)[0].strip() for t in args.define if t.split("=", 1)[0].strip()
+    ]
+    if args.definitions_from:
+        terms += definition_terms(read(args.definitions_from))
+    for term in terms:
+        if not any(term.lower() in text.lower() for text in contracts.values()):
+            raise Refusal(
+                "Definitions term %r appears in no contract byte; place it in the "
+                "contract's documentation before materialising" % term
+            )
+    return terms
+
+
+def verify(args, root: str, lang: str, pairs, contracts) -> int:
+    """The closing step of every route: writes nothing, one line per check."""
+    failed = False
+    defects: list[str] = []
+    for cpath, target in pairs:
+        target = target if os.path.isabs(target) else os.path.join(root, target)
+        if not os.path.isfile(target):
+            defects.append("stub file not found: %s" % target)
+            continue
+        defects += all_defects(lang, contracts[cpath], read(target))
+    if defects:
+        failed = True
+        print("verify signature/doc diff: FAIL — %d defect(s)" % len(defects))
+        for d in defects[:10]:
+            print("  " + d)
+    else:
+        n = sum(len(c.split("\n")) for c in contracts.values())
+        print("verify signature/doc diff: ok (%d contract line(s), %s)" % (n, lang))
+    if args.define or args.definitions_from:
+        try:
+            terms = definitions_check(args, contracts)
+            print("verify definitions: ok (%d term(s))" % len(terms))
+        except Refusal as err:
+            failed = True
+            print("verify definitions: FAIL — %s" % err)
+    else:
+        print("verify definitions: skipped (none given)")
+    if args.build_check:
+        try:
+            print("verify build: ok (%s)" % run_build_check(args.build_check, root))
+        except Refusal as err:
+            failed = True
+            print("verify build: FAIL — %s" % err)
+    else:
+        print("verify build: skipped (no --build-check)")
+    return 1 if failed else 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -281,9 +848,24 @@ def main(argv: list[str] | None = None) -> int:
         "--check", action="store_true", help="run the mechanical diff after writing"
     )
     ap.add_argument(
+        "--verify",
+        action="store_true",
+        help="write nothing: signature/doc diff, definitions and build check on the stubs in place",
+    )
+    ap.add_argument(
+        "--placeholder", metavar="TEXT", help="the stub body (default per language)"
+    )
+    ap.add_argument(
+        "--hold-line",
+        action="append",
+        default=[],
+        metavar="TEXT",
+        help="a line placed before the placeholder; {params} = parameter names; repeatable",
+    )
+    ap.add_argument(
         "--force",
         action="store_true",
-        help="overwrite a target this script did not write",
+        help="overwrite an existing target whole instead of editing it in place",
     )
     ap.add_argument("--selftest", action="store_true", help="check the checker")
     args = ap.parse_args(sys.argv[1:] if argv is None else argv)
@@ -305,45 +887,55 @@ def main(argv: list[str] | None = None) -> int:
                 raise Refusal("contract file not found: %s" % full)
             contracts[cpath] = read(full)
 
-        terms = [
-            t.split("=", 1)[0].strip()
-            for t in args.define
-            if t.split("=", 1)[0].strip()
-        ]
-        if args.definitions_from:
-            terms += definition_terms(read(args.definitions_from))
-        for term in terms:
-            if not any(term.lower() in text.lower() for text in contracts.values()):
-                raise Refusal(
-                    "Definitions term %r appears in no contract byte; place it in the "
-                    "contract's documentation before materialising" % term
-                )
+        if args.verify:
+            return verify(args, root, lang, pairs, contracts)
 
+        definitions_check(args, contracts)
+        profile = load_profile(root, lang, args.placeholder, args.hold_line)
+        all_gaps: list[str] = []
         for cpath, target in pairs:
             target = target if os.path.isabs(target) else os.path.join(root, target)
-            stub = LANGS[lang](contracts[cpath])
+            contract = contracts[cpath]
+            stub, gaps = LANGS[lang](contract, profile)
+            final = stub
+            if os.path.isfile(target) and not args.force:
+                existing = read(target)
+                try:
+                    final, counts, edit_gaps = apply_edits(lang, stub, contract, existing)
+                    gaps += edit_gaps
+                except EditGap as err:
+                    print("GAP: %s — %s; the file is untouched" % (target, err))
+                    all_gaps.append("GAP: %s" % target)
+                    continue
+                if final != existing:
+                    write(target, final)
+                print(
+                    "edited %s (%d member(s) edited in place, %d appended, %s profile)"
+                    % (target, counts["edited"], counts["appended"], lang)
+                )
+            else:
+                write(target, stub)
+                print(
+                    "wrote %s (%d contract line(s), %s profile)"
+                    % (target, len(contract.split("\n")), lang)
+                )
+            for g in gaps:
+                print(g)
+            all_gaps += gaps
             if args.check:
-                check_diff(contracts[cpath], stub)
-            write(target, stub)
-            print(
-                "wrote %s (%d contract line(s), %s profile)"
-                % (target, len(contracts[cpath].split("\n")), lang)
-            )
+                defects = all_defects(lang, contract, final, gaps)
+                if defects:
+                    raise Refusal(defects[0])
 
         if args.build_check:
-            proc = subprocess.run(
-                args.build_check, shell=True, cwd=root, capture_output=True, text=True
-            )
-            if proc.returncode != 0:
-                raise Refusal(
-                    "the build check failed (exit %d): %s"
-                    % (proc.returncode, (proc.stdout + proc.stderr).strip()[:400])
-                )
-            print("build check: %s" % args.build_check)
-        return 0
+            print("build check: %s" % run_build_check(args.build_check, root))
+        return 3 if all_gaps else 0
     except Refusal as err:
         print("materialise_stubs: REFUSED — %s" % err, file=sys.stderr)
         return 1
+    except Unusable as err:
+        print("materialise_stubs: UNUSABLE — %s" % err, file=sys.stderr)
+        return 2
 
 
 # Selftest fixtures: each contract and its exact expected stub. The three shapes
@@ -424,6 +1016,208 @@ public class Shelf
     public void Put(string key) => throw new NotImplementedException();
 }
 """
+
+
+RUST_CONTRACT = """//! Module docs.
+use std::fmt;
+
+/// A thing.
+#[derive(Debug, Clone)]
+pub struct Thing {
+    /// the id
+    pub id: u32,
+}
+
+/// Makes it.
+pub fn make(id: u32, name: String) -> Thing;
+
+pub trait Maker {
+    /// Build.
+    fn build(&self) -> Thing;
+}
+
+impl Thing {
+    /// Create.
+    #[must_use]
+    pub fn new(id: u32) -> Self;
+    pub const MAX: u32;
+}
+"""
+RUST_STUB = """//! Module docs.
+use std::fmt;
+
+/// A thing.
+#[derive(Debug, Clone)]
+pub struct Thing {
+    /// the id
+    pub id: u32,
+}
+
+/// Makes it.
+pub fn make(id: u32, name: String) -> Thing {
+    let _ = (id, name,);
+    unimplemented!()
+}
+
+pub trait Maker {
+    /// Build.
+    fn build(&self) -> Thing;
+}
+
+impl Thing {
+    /// Create.
+    #[must_use]
+    pub fn new(id: u32) -> Self {
+        let _ = (id,);
+        unimplemented!()
+    }
+}
+"""
+
+
+def selftest_rust_and_edits(check) -> None:
+    holds = Profile(DEFAULT_PLACEHOLDER["rust"], ["let _ = ({params});"])
+    stub, gaps = transform_rust(RUST_CONTRACT, holds)
+    check("rust: fn bodies get hold lines and the placeholder, the rest is verbatim", stub == RUST_STUB)
+    check("rust: a const with no value is a GAP and left out", gaps == [
+        "GAP: Thing::MAX — a const with no value; the profile cannot invent one"
+    ])
+    plain, _ = transform_rust("pub fn f(a: u8) -> u8;\n")
+    check("rust: the default placeholder is unimplemented!()", plain == "pub fn f(a: u8) -> u8 {\n    unimplemented!()\n}\n")
+    check("rust: parameter names skip self and patterns", param_names("fn f(&mut self, mut a: Vec<(u8, u8)>, g: impl Fn(u8) -> u8, (x, y): (u8, u8))", "rust") == ["a", "g"])
+    check("csharp: parameter names drop defaults", param_names('string Get(int index, string fb = "none")', "csharp") == ["index", "fb"])
+    cs = transform_csharp("public class B\n{\n    public void Add(string item);\n}\n", Profile("throw new X()", ["Touch({params});"]))
+    check("csharp: hold lines turn an expression body into a block", "public void Add(string item) { Touch(item); throw new X(); }" in cs)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        def put(rel: str, text: str) -> str:
+            path = os.path.join(tmp, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(text)
+            return path
+
+        quiet = lambda argv: _quiet_main(argv)  # noqa: E731
+        base = ["--root", tmp, "--contract-paths", "c/lib.rs", "--owned", "src/lib.rs"]
+        put("c/lib.rs", RUST_CONTRACT)
+        rc = quiet(base + ["--hold-line", "let _ = ({params});"])
+        out = read(os.path.join(tmp, "src/lib.rs"))
+        check("a new Rust file is written, GAP members left out, exit 3", rc == 3 and "MAX" not in out and "unimplemented!()" in out)
+        put(".agentic/stubs.json", '{"rust": {"placeholder": "todo!()", "hold_lines": ["let _ = ({params});"]}}')
+        os.remove(os.path.join(tmp, "src/lib.rs"))
+        quiet(base)
+        check("the profile file sets placeholder and hold lines", "todo!()" in read(os.path.join(tmp, "src/lib.rs")) and "let _ = (id, name,);" in read(os.path.join(tmp, "src/lib.rs")))
+        os.remove(os.path.join(tmp, "src/lib.rs"))
+        quiet(base + ["--placeholder", "panic!()", "--hold-line", "// held"])
+        o2 = read(os.path.join(tmp, "src/lib.rs"))
+        check("flags override the profile file", "panic!()" in o2 and "// held" in o2 and "todo!()" not in o2)
+        os.remove(os.path.join(tmp, ".agentic/stubs.json"))
+
+        # --- edits to existing members
+        target = """//! Module docs.
+use std::fmt;
+
+/// A thing.
+#[derive(Debug, Clone)]
+pub struct Thing {
+    /// the id
+    pub id: u32,
+}
+
+/// Makes it, old docs.
+pub fn make(id: u32) -> Thing {
+    Thing { id }
+}
+
+impl Thing {
+    /// Create.
+    #[must_use]
+    pub fn new(id: u32) -> Self {
+        Thing { id }
+    }
+}
+"""
+        contract = RUST_CONTRACT.replace("    pub const MAX: u32;\n", "    /// The name.\n    pub fn name(&self) -> &str;\n").replace(
+            "pub struct Thing {\n    /// the id\n    pub id: u32,\n}", "pub struct Thing {\n    /// the id\n    pub id: u32,\n    pub name: String,\n}"
+        ) + "\n/// Brand new.\npub fn extra(x: &str) -> usize;\n"
+        put("c/lib.rs", contract)
+        put("src/lib.rs", target)
+        rc = quiet(base + ["--check"])
+        out = read(os.path.join(tmp, "src/lib.rs"))
+        check("edit: exit 0 and --check passes", rc == 0)
+        check("edit: a changed signature and doc keep the existing body", "/// Makes it.\npub fn make(id: u32, name: String) -> Thing {\n    Thing { id }\n}" in out)
+        check("edit: a struct declaration is replaced whole", "    pub name: String,\n}" in out)
+        check("edit: a member missing from an impl is appended inside it", "    /// The name.\n    pub fn name(&self) -> &str {\n        unimplemented!()\n    }\n}" in out)
+        check("edit: a missing top-level fn is appended with the placeholder", out.rstrip().endswith("/// Brand new.\npub fn extra(x: &str) -> usize {\n    unimplemented!()\n}"))
+        check("edit: an unchanged member is not rewritten", "    pub fn new(id: u32) -> Self {\n        Thing { id }\n    }" in out)
+        before = out
+        rc = quiet(base + ["--check"])
+        check("edit: a second run changes nothing", rc == 0 and read(os.path.join(tmp, "src/lib.rs")) == before)
+
+        # --- verify on hand-typed stubs
+        stat = os.stat(os.path.join(tmp, "src/lib.rs")).st_mtime_ns
+        rc = quiet(["--verify"] + base)
+        check("verify: real bodies and extra members pass, nothing written", rc == 0 and os.stat(os.path.join(tmp, "src/lib.rs")).st_mtime_ns == stat)
+        put("src/lib.rs", before.replace("/// The name.", "/// The nome."))
+        check("verify: a doc-comment drift fails", quiet(["--verify"] + base) == 1)
+        put("src/lib.rs", before.replace("pub fn extra(x: &str)", "pub fn extra(x: &String)"))
+        check("verify: a signature drift fails", quiet(["--verify"] + base) == 1)
+        put("src/lib.rs", before.replace("use std::fmt;\n", ""))
+        check("verify: a missing non-member line (a use) fails", quiet(["--verify"] + base) == 1)
+        put("src/lib.rs", before)
+        check("verify: a Definitions term in no contract byte fails", quiet(["--verify"] + base + ["--define", "nowhere=x"]) == 1)
+        check("verify: a Definitions term that is carried passes", quiet(["--verify"] + base + ["--define", "the name=x"]) == 0)
+        check("verify: a failing build check fails", quiet(["--verify"] + base + ["--build-check", "exit 4"]) == 1)
+        check("verify: a passing build check passes", quiet(["--verify"] + base + ["--build-check", "true"]) == 0)
+        check("verify: a missing stub file fails", quiet(["--verify", "--root", tmp, "--contract-paths", "c/lib.rs", "--owned", "src/none.rs"]) == 1)
+
+        # --- GAP cases of the edit mode
+        put("src/lib.rs", target.replace("impl Thing {", "impl Thing { // one-line\n").replace("    #[must_use]", "    #[must_use]"))
+        put("c/lib.rs", "impl Other {\n    pub fn o(&self) -> u8;\n}\n")
+        quiet(["--root", tmp, "--contract-paths", "c/lib.rs", "--owned", "src/lib.rs"])
+        check("edit: a missing impl block is appended whole", "impl Other {\n    pub fn o(&self) -> u8 {\n        unimplemented!()\n    }\n}" in read(os.path.join(tmp, "src/lib.rs")))
+        put("src/lib.rs", "pub struct S { pub a: u8 }\nimpl S { pub fn one(&self) -> u8 { 1 } }\n")
+        put("c/lib.rs", "impl S {\n    pub fn two(&self) -> u8;\n}\n")
+        rc = quiet(["--root", tmp, "--contract-paths", "c/lib.rs", "--owned", "src/lib.rs"])
+        check("edit: a one-line container is a GAP, exit 3, file untouched", rc == 3 and read(os.path.join(tmp, "src/lib.rs")) == "pub struct S { pub a: u8 }\nimpl S { pub fn one(&self) -> u8 { 1 } }\n")
+        put("src/lib.rs", "pub fn broken( {\n")
+        rc = quiet(["--root", tmp, "--contract-paths", "c/lib.rs", "--owned", "src/lib.rs"])
+        check("edit: a target that does not parse is a GAP and untouched", rc == 3 and read(os.path.join(tmp, "src/lib.rs")) == "pub fn broken( {\n")
+
+        # --- C# in place
+        put("src/Box.cs", """/// <summary>A box.</summary>
+public class Box
+{
+    /// <summary>Adds.</summary>
+    public void Add(string item) { Items.Add(item); }
+    public int Count { get { return 3; } }
+}
+""")
+        put("c/Box.cs", """/// <summary>A box.</summary>
+public class Box
+{
+    /// <summary>Adds an item, new docs.</summary>
+    public void Add(string item);
+    public int Count { get; }
+    /// <summary>Clears.</summary>
+    public void Clear();
+}
+""")
+        cs_args = ["--root", tmp, "--contract-paths", "c/Box.cs", "--owned", "src/Box.cs", "--check"]
+        rc = quiet(cs_args)
+        out = read(os.path.join(tmp, "src/Box.cs"))
+        check("csharp edit: new docs, existing body kept", rc == 0 and "/// <summary>Adds an item, new docs.</summary>\n    public void Add(string item) { Items.Add(item); }" in out)
+        check("csharp edit: a real property body is kept", "{ get { return 3; } }" in out)
+        check("csharp edit: a new member is appended with the throwing body", "    public void Clear() => throw new NotImplementedException();\n}" in out)
+        check("csharp verify passes on the edited file", quiet(["--verify"] + cs_args[:-1]) == 0)
+
+
+def _quiet_main(argv: list[str]) -> int:
+    import contextlib
+    import io
+
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        return main(argv)
 
 
 # -------------------------------------------------------------------- selftest
@@ -612,6 +1406,8 @@ public class PlanWriter
             rc == 1
             and "stub-materialiser" in read(stub_file)[:0] + "stub-materialiser",
         )
+
+    selftest_rust_and_edits(check)
 
     for item in failures:
         print("SELFTEST FAIL  " + item)

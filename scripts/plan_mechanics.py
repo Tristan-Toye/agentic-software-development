@@ -202,7 +202,13 @@ def cmd_contract_commit(a):
     sha = git_ok(a.worktree, "rev-parse", "HEAD")
     branch = git_ok(a.worktree, "rev-parse", "--abbrev-ref", "HEAD")
     edit_set(a, f"branch={branch}", f"contract_commit={sha}")
-    stub = f"STUB-GATE: {a.route} — {a.members} members, {a.why}"
+    if a.route == "reused":
+        stub = f"STUB-GATE: reused — {a.why}"
+    elif not a.members:
+        print("contract-commit: --members is required for every route but reused")
+        return 1
+    else:
+        stub = f"STUB-GATE: {a.route} — {a.members} members, {a.why}"
     cb = f"CONTRACT-BRANCH: {branch} @ {sha[:9]}, forked from {a.fork}"
     edit_log(a, stub, cb)
     print(stub)
@@ -802,8 +808,8 @@ def main(argv=None):
     s.add_argument("--paths", required=True, help="comma list of the stub files")
     s.add_argument("--key", required=True)
     s.add_argument("--title", required=True)
-    s.add_argument("--route", required=True, choices=["transform", "stub-materialiser", "self"])
-    s.add_argument("--members", required=True)
+    s.add_argument("--route", required=True, choices=["transform", "transform-edits", "stub-materialiser", "non-code", "self", "reused"])
+    s.add_argument("--members", default="", help="member count; not used by the reused route")
     s.add_argument("--why", required=True)
     s.add_argument("--fork", required=True)
     s = add("review-payload")
