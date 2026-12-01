@@ -73,6 +73,9 @@ def is_commit(root: str, rev: str) -> bool:
     return git(root, "cat-file", "-e", f"{rev}^{{commit}}") is not None
 
 
+NOT_A_HEAD = ("CONTRACT COMMIT", "BASELINE", "CONTRACT-REVIEW")
+
+
 def find_head(root: str, entries: list[str]) -> str | None:
     """Last resolvable commit named before the first round-1 ledger line, best line kind first."""
     tiers: list[list[str]] = [[], [], [], []]
@@ -87,7 +90,10 @@ def find_head(root: str, entries: list[str]) -> str | None:
             tiers[1].extend(shas)
         elif entry.startswith("SUITE"):
             tiers[2].extend(shas)
-        tiers[3].extend(shas)
+        # A contract commit or a baseline is where the build started, never the
+        # head a reviewer read: scoring a review of the stub is meaningless.
+        if not entry.startswith(NOT_A_HEAD):
+            tiers[3].extend(shas)
     for tier in tiers:
         for sha in reversed(tier):
             if is_commit(root, sha):
@@ -322,6 +328,8 @@ def selftest() -> int:
                 {"lens": "style", "path": "src/zzz.rs", "line": 1, "claim": ""}]
     res = score_case(case, findings, 15)
     st, pf = res["lenses"]["style"], res["lenses"]["performance"]
+    check("a contract commit or baseline is never the head",
+          find_head(".", ["BASELINE MOVED: was `HEAD~0`", "CONTRACT COMMIT: `%s` on feat/x" % (git(".", "rev-parse", "--short=9", "HEAD") or "").strip()]) is None)
     check("hit within window", st["hit"] == 1)
     check("same path far line is near", st["near"] == 1)
     check("missing expected line is near", pf["near"] == 1 and pf["hit"] == 0)
