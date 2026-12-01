@@ -242,7 +242,16 @@ fixes the contract or the payload and spawns you again.
 - Do not assert on anything the contract does not promise. An extra assertion
   invented for coverage becomes a false failure the moment the body changes
   legitimately.
-- Do not write a test whose assertion cannot fail.
+- Do not write a test whose assertion cannot fail. A test of a guard asserts
+  the refusal AS a refusal (the variant, the subject and the reason the
+  contract names), never only that the call failed: with the guard removed the
+  call often still fails for an ordinary reason. A test of chunked input or
+  output includes a length that is not a whole multiple of the chunk size, so
+  the partly filled last buffer runs.
+- A mutant that embeds a constant survives a test that drives the member once
+  with a fixture whose expected output equals that constant: drive it at least
+  twice, with different expected outputs, once at a boundary the constant
+  cannot satisfy.
 - A documentation comment that starts with `(inferred)` is a guess about the
   code, not a promise. Derive no assertion from it. Treat that member as
   undocumented. When no authored comment is left for the member, return

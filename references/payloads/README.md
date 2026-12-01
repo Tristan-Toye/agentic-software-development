@@ -182,12 +182,29 @@ or no specific field at all.
   tagged `[member]` as membership of the whole element. Every line whose
   text states the whole result carries the tag (`/work-on` Phase 3, diff
   7; `references/formats/dossier.md` § "The observability checklist"), and the
-  lint warns on an "exactly" line without one.
+  lint warns on an "exactly" line without one. A line that expects an input
+  to pass one stage and reach the behaviour behind it carries an input that
+  satisfies every earlier stage, with the reason (`intent` because the schema
+  stage refuses a call without it): the author copies the literal, and a
+  literal an earlier stage refuses tests the refusal instead.
+- **One citation vocabulary per build, and a prefix no file already cites.**
+  Decide one identifier scheme before the fan-out and have every payload cite
+  it; where an author must cite another, write that identifier beside the
+  line's owner on the checklist, or the coverage diff reports the second
+  author's promises as gaps. Mint a checklist prefix no test file in the
+  repository already cites (the checker matches the pattern anywhere, so an
+  earlier build's prefix reports a promise covered by a test written for
+  something else) and read the checker's COVERED lines before the fan-out.
 - **An existing `TEST_PATHS` file is read, then rewritten whole.** `Write`
   refuses to overwrite a file the agent has not read, so the unit author
   reads it first; under Claude Code its hook-confined `Read` reaches the test
   families for that. A file outside them is staged under `.agent-staging/`
   first; the lint refuses an existing `TEST_PATHS` file the author cannot read.
+  When an author returns an existing test script as one whole-file write,
+  check the delta byte-wise against the staged copy first (additions and the
+  sanctioned edits, nothing else), before any behaviour run: a green suite
+  cannot see preserved bytes the re-emission corrupted, such as heredoc
+  fixtures the suite parses.
 - **A convention, fixture or precedent you hand a blind author is proven
   under the target's whole shape first.** `NAMING`, `STYLE_PATHS`, `FIXTURES`
   and `HARNESS` are executable instructions, not prose. Write the idiom into a
@@ -199,7 +216,10 @@ or no specific field at all.
   target's plain `#[test]`. Before hand-writing a helper, read the crate's
   own test harness for one that already exists — the recorded hand-written
   accessor cost a full blind re-spawn of a 427-line file. Name a precedent
-  by what it **exercises**, never by which file it sits in. An author with
+  by what it **exercises**, never by which file it sits in. Drive a fixture
+  or double through every consumer shape its users will use (a reader that
+  clears its buffer between reads and one that does not) and assert the
+  values, not only the count. An author with
   no compiler cannot discover that your convention fights the language, and
   it will fight it once per test.
 - **`SHARED_IDIOM` is identical, byte for byte, in every payload that shares
@@ -303,7 +323,26 @@ or no specific field at all.
   that ran.** Verifying a command in one shell and pasting a retyped,
   reformatted or path-adjusted variant into the payload verifies nothing —
   the difference is where the failure lives. Copy the invocation that
-  actually ran, byte for byte.
+  actually ran, byte for byte. A literal the payload hands over (expected
+  value, boundary datum, column count) is copied from a read at compose time,
+  never reconstructed or paraphrased: the coverage gate matches citations, not
+  observations, and the author cannot see the canonical file to notice drift.
+  Where a claim selects between implementations that both typecheck (a
+  feature flag, a platform arm, async against blocking), only the produced
+  effect discriminates. A claim must also be runnable by the receiving agent's
+  tools: the test authors and the reviewer run nothing, so say that, tell them
+  to verify by reading, and run the check yourself when they return. A fact
+  the agent cannot check is verified against what defines it: a path by
+  listing it, a lint level, feature list, derive or dependency by reading the
+  manifest or source that sets it, a literal by a tool that computes it, a
+  timing bound by running it under the load it will be judged on.
+- **A count a payload cites comes from a run on the receiving worktree's
+  tree at the commit the payload targets**, never from an earlier phase's log
+  (a merge or sync since makes it stale by construction); a repository-wide
+  count is re-derived in the base worktree after the test authors' files land,
+  because a package worktree forks from the contract commit and cannot see
+  them. An implementer handed counts it cannot reproduce proves them on the
+  pre-change tree.
 - **A prose sentence naming what an env var or fixture mechanism DOES is
   verified, not asserted from memory.** Which database a URL targets, what a
   helper returns, which user a pool connects as — a blind agent cannot check

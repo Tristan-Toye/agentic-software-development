@@ -41,7 +41,9 @@ Ask, per changed function:
 - **Every path out** — each early return, each error arm, each `?`, `catch`
   and `finally`: is the state left behind consistent, is what was acquired
   released, is what was half-written rolled back or reported? Does the error
-  that leaves name the cause the contract promises?
+  that leaves name the cause the contract promises? A cleanup path that fails
+  silently, a guard that permits where its mechanism is missing on a platform,
+  a state-file write that replaces instead of merging are all findings.
 - **What the removed lines did** — a deleted check, lock, validation, retry or
   log line carried a behaviour. Find where the new code carries it; when it
   does not, and neither the contract nor the dossier says it should go, that is
