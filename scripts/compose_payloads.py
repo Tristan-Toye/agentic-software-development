@@ -94,8 +94,8 @@ One fix payload per package carries every CR of the round routed to it, from eve
 is never spawned twice in one round. Each payload also carries `CR_EXCERPTS`: the lines now at each CR's
 Location (a few before, a few after, line-numbered, bounded), read from the tree under --root, so the
 fix implementer opens the spot instead of searching for it; `CRS` stays the authority.
-Each fix package's OWNED_PATHS is its row plus every Location and literal-source Siblings path its
-CRs name (#217; #490: no glob, dotfile or lock); a path two fix packages would both own prints `CONFLICT: ...` and
+Each fix package's OWNED_PATHS is its row plus every Location path its CRs name (#217; #620: never a
+Siblings entry, which is a search note) ; a path two fix packages would both own prints `CONFLICT: ...` and
 nothing is written. A CR's `- Tests:` entries (the proving test's file or project directory) are owned too.
 `--group-conflicts` turns such a CONFLICT into one package (`GROUPED: P2 into P1 ...`). `--package-worktrees`
 gives each fix package its own worktree `<X>-<CODE>` on branch `<branch>-<code>` (the /work-on shape; the wave
@@ -185,6 +185,10 @@ import tempfile
 SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
+if SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, SCRIPTS_DIR)  # driver_common imports its sibling driver_modes
+
+
 def _load(name: str):
     spec = importlib.util.spec_from_file_location(name, os.path.join(SCRIPTS_DIR, name + ".py"))
     module = importlib.util.module_from_spec(spec)
@@ -197,6 +201,7 @@ def _load(name: str):
 cp = _load("check_payload")   # FIELDS, CONDITIONAL, GROUPS — the field tables
 de = _load("dossier_edit")    # section(), split_front_matter(), KEY_RE, Refused
 cc = _load("check_crs")      # sections(), fields(): the change-request document reader
+dc = _load("driver_common")   # parse_package_rows(): the one work-packages table parser (#589)
 pwh = _load("payload_hash")   # the one CONTRACT_HASH recipe, shared with verify_return.py
 sdg = _load("support_digest")  # SUPPORT_DIGEST: signatures + doc comments of the readable support code
 
@@ -287,23 +292,10 @@ def dossier_minus_build_log(text: str) -> str:
     return text if not match else text[: match.start()].rstrip("\n") + "\n"
 
 
-PACKAGE_ROW = re.compile(r"^\s*\|(.+)\|\s*$")
-
-
 def work_packages(text: str) -> list[list[str]]:
-    body = section_body(text, "## Work packages", drop_heading=True)
-    rows: list[list[str]] = []
-    for line in body.splitlines():
-        m = PACKAGE_ROW.match(line)
-        if not m:
-            continue
-        cells = [c.strip() for c in m.group(1).split("|")]
-        if all(re.fullmatch(r"-+", c) for c in cells):
-            continue  # the `|---|---|---|` separator
-        if cells and cells[0].lower() == "package":
-            continue  # the header row
-        rows.append(cells)
-    return rows
+    """Each `## Work packages` row as [package label, owned cell, depends cell], the columns found by
+    header name (#589: `| package | ID | depends on | Owned |` reads like the canonical table)."""
+    return [r["cells"] for r in dc.parse_package_rows(section_body(text, "## Work packages", drop_heading=True))]
 
 
 def find_package_row(text: str, package: str) -> list[str]:
@@ -885,7 +877,7 @@ def compose_implementer(ctx: dict) -> list[Field]:
         if "WORKTREE_DIR" not in sets:
             fields["WORKTREE_DIR"] = Field("WORKTREE_DIR", "%s-%s" % (root.rstrip("/"), code.upper()))
         fields["BRANCH"] = Field("BRANCH", "%s-%s" % (branch, code.lower()))
-        owned_paths = [p.strip() for p in row[1].split(",") if p.strip()]
+        owned_paths = [p.strip().strip("`") for p in row[1].split(",") if p.strip()]
         fields["PACKAGE"] = Field("PACKAGE", row[0])
         criteria = section_body(dossier_text, "## Acceptance criteria")
         fields["CRITERIA"] = Field("CRITERIA", criteria, block=True)
@@ -896,7 +888,7 @@ def compose_implementer(ctx: dict) -> list[Field]:
         fields["BRANCH"] = Field("BRANCH", checked_out_branch(root) or branch)
         if args.package:
             row = find_package_row(dossier_text, args.package)
-            owned_paths = [p.strip() for p in row[1].split(",") if p.strip()]
+            owned_paths = [p.strip().strip("`") for p in row[1].split(",") if p.strip()]
         if "CRS" not in sets and "FAILURES" not in sets:
             fields["CRS"] = Field("CRS", placeholder(
                 "CRS", "the merged change-request documents from the lenses, "
@@ -2087,9 +2079,10 @@ def cr_test_paths(body: str) -> list[str]:
 
 
 def cr_named_paths(body: str, root: str) -> list[str]:
-    """#217: every repo path one CR section names — its Location's path:line
-    entries and its Siblings entries (with or without :line; `none` and the
-    parenthesised `(searched: ...)` note name nothing). Repo-relative, in order."""
+    """#217: every repo path one CR section owns — its Location's path:line
+    entries and its `- Tests:` entries. #620 (a regression of #490): never its
+    Siblings, which are a search note of where else the pattern was looked for,
+    and never a path named in the remedy prose. Repo-relative, in order."""
     fs = cc.fields(body)
     out: list[str] = []
     def add(raw: str) -> None:
@@ -2104,15 +2097,6 @@ def cr_named_paths(body: str, root: str) -> list[str]:
     for raw in re.findall(r"([^\s,;`()\[\]]+):\d+", fs.get("Location", "")):
         add(raw)
     for raw in cr_test_paths(body):
-        add(raw)
-    sib = re.sub(r"\([^)]*\)", " ", fs.get("Siblings", ""))
-    for raw in re.split(r"[\s,;]+", sib):
-        # #490: a Siblings entry owns only when it is a literal source file; a glob or a
-        # dotfile / lock / state file is a search note, not a file the fix edits.
-        bare = raw.strip().strip("`'\"")
-        if any(ch in bare for ch in "*?[") or os.path.basename(bare).startswith(".") \
-                or re.search(r"\.(lock|log|tmp|state|pid)$", bare):
-            continue
         add(raw)
     return out
 
@@ -2180,11 +2164,11 @@ def cr_excerpts(crs: list[tuple[str, str]], root: str) -> str:
 def fix_owned_paths(routed: dict[str, list[tuple[str, str]]], packages: list[list[str]],
                     root: str) -> tuple[dict[str, list[str]], list[str]]:
     """#217: a fix package owns every path its routed CRs name, across projects:
-    its ## Work packages row plus each Location and Siblings path the row does
-    not cover. Returns ({package: added paths}, conflict lines). A path two fix
+    its ## Work packages row plus each Location (and `Tests:`) path the row does
+    not cover; never a Siblings path (#620). Returns ({package: added paths}, conflict lines). A path two fix
     packages of this wave would both own is a conflict: merge them or re-route
     the CR (--assign) before the spawn, so the fix packages stay disjoint."""
-    rows = {c[0]: [e.strip() for e in c[1].split(",") if e.strip()] for c in packages}
+    rows = {c[0]: [e.strip().strip("`") for e in c[1].split(",") if e.strip()] for c in packages}
     added: dict[str, list[str]] = {}
     for pkg, crs in routed.items():
         own = rows.get(pkg, [])
@@ -2241,7 +2225,7 @@ def route_crs(docs: list[tuple[str, str]], packages: list[list[str]], root: str,
             owners: set[str] = set()
             for path in paths:
                 hit = {c[0].split()[0] for c in packages
-                       if any(_owns(e, path) for e in c[1].split(","))}
+                       if any(_owns(e.strip("`"), path) for e in c[1].split(","))}
                 if not hit:
                     unrouted.append("UNROUTED: %s %s — no package owns it" % (key, path))
                     owners = set()
@@ -2411,7 +2395,7 @@ def route_main(args: argparse.Namespace) -> int:
             with open(ns.out, "rb") as fh:
                 sha = hashlib.sha256(fh.read()).hexdigest()
             owned = unique_absolute(
-                [e.strip() for e in find_package_row(dossier_text, pkg)[1].split(",") if e.strip()] + added.get(pkg, []), pkg_root)
+                [e.strip().strip("`") for e in find_package_row(dossier_text, pkg)[1].split(",") if e.strip()] + added.get(pkg, []), pkg_root)
             items.append({"agentType": "agentic-software-development:implementer", "label": "FIX-" + code,
                           "payloadPath": ns.out, "payloadSha256": sha, "root": pkg_root,
                           "branch": pkg_branch, "base": base, "owned": owned,
@@ -3712,6 +3696,31 @@ def selftest() -> int:
               and "kind=implementer" in read_text(manifest_path)
               and ("payload=%s" % impl_path) in read_text(manifest_path))
 
+        # --- #588 #589: a `package | ID | depends on | Owned` table reads like the canonical one; each
+        # implementer's OWNED_PATHS is its own row's paths, never the ID or a sibling's file ---
+        alt_dossier = os.path.join(root, "W-014-alt-header.md")
+        with open(alt_dossier, "w", encoding="utf-8") as fh:
+            fh.write(read_text(dossier_path).replace(
+                "| Package | Owned paths | Depends on |\n|---|---|---|\n| P1 flush coalescing | src/flush.py | — |\n"
+                "| P2 reload guard | src/reload.py | P1 |\n",
+                "| package | ID | depends on | Owned |\n|---|---|---|---|\n| flush coalescing | P1 | — | `src/flush.py` |\n"
+                "| reload guard | P2 | P1 | src/reload.py |\n"))
+        alt_rows = work_packages(read_text(alt_dossier))
+        check("#589: the alt header yields label, owned and depends cells",
+              alt_rows == [["P1 flush coalescing", "`src/flush.py`", "—"], ["P2 reload guard", "src/reload.py", "P1"]], str(alt_rows))
+        alt_owned = {}
+        for pkg in ("P1", "P2"):
+            alt_out = os.path.join(root, ".agent-staging", "alt-%s.md" % pkg)
+            alt_io = io.StringIO()
+            with contextlib.redirect_stdout(alt_io), contextlib.redirect_stderr(alt_io):
+              rc = main(["--kind", "implementer", "--dossier", alt_dossier, "--root", root, "--host", "claude", "--out", alt_out,
+                         "--package", pkg, "--contract-paths", "src/flush.py",
+                         "--test-command", "pytest -q", "--hooks", "none", "--force"])
+            alt_owned[pkg] = [l.strip() for l in section_body_owned(read_text(alt_out)).splitlines()
+                              if l.strip() and not l.strip().startswith("#") and l.strip() != "|"] if rc == 0 else None
+        check("#588: two packages whose contract members live in different files own disjoint paths, not labels",
+              alt_owned == {"P1": ["src/flush.py"], "P2": ["src/reload.py"]}, str(alt_owned) + alt_io.getvalue())
+
 
         # --- --crs: route change requests to one fix payload per package ---
         def cr_section(n: int, loc: str) -> str:
@@ -3726,6 +3735,9 @@ def selftest() -> int:
         sec3, sec4 = cr_section(3, "src/other.py:1"), cr_section(4, "src/flush.py:1, src/reload.py:2")
         with open(crs_doc, "w", encoding="utf-8") as fh:
             fh.write(crs_head + sec1 + sec2 + sec3 + sec4)
+        alt_routed, alt_unrouted = route_crs([("arch", crs_head + sec1 + sec2)], alt_rows, root, {})
+        check("#589: CRs route by the alt-header table without --assign",
+              not alt_unrouted and sorted(alt_routed) == ["P1 flush coalescing", "P2 reload guard"], str((alt_routed.keys(), alt_unrouted)))
         wave_json = os.path.join(root, ".agent-staging", "fixwave", "wave.json")
         route_base = ["--kind", "implementer", "--dossier", dossier_path, "--root", root, "--host", "claude",
                       "--plugin-root", plugin_root, "--hooks", "none", "--test-command", "pytest -q",
@@ -3748,7 +3760,7 @@ def selftest() -> int:
         # CR-4 now names its second file as a sibling in a path no package owns (the library project).
         sec4 = ("## CR-4: name the cause 4\n- Location: src/reload.py:2\n- Observed: o\n- Required: r\n"
                 "- Behaviour held fixed: same variant\n- Rule: errors carry their cause\n"
-                "- Severity: should-fix\n- Siblings: lib/consts.py:4, `lib/names.py`, crates/*/src/*.rs, .state.lock (searched: lib, src)\n\n")
+                "- Severity: should-fix\n- Siblings: lib/consts.py:4, `lib/names.py`, crates/*/src/*.rs, .state.lock (searched: lib, src)\n\n")  # #620: the siblings are named, never owned
         with open(crs_doc, "w", encoding="utf-8") as fh:
             fh.write(crs_head + sec1 + sec2 + sec3 + sec4)
         out_io, err_io = io.StringIO(), io.StringIO()
@@ -3770,13 +3782,14 @@ def selftest() -> int:
               bool(p1) and p1["payloadSha256"] == hashlib.sha256(open(p1["payloadPath"], "rb").read()).hexdigest()
               and p1["branch"] == "fix/PROJ-142-flush-coalescing" and p1["base"] == "abc1234"
               and p1["owned"] == [os.path.join(root, "src/flush.py"), os.path.join(root, "src/other.py")]
-              and p2.get("owned") == [os.path.join(root, q) for q in ("src/reload.py", "lib/consts.py", "lib/names.py")]
+              and p2.get("owned") == [os.path.join(root, "src/reload.py")]
               and p1["kind"] == "implementer" and p1["root"] == root and p1["agentType"].endswith(":implementer"), str(p1))
-        check("#490: a Siblings glob and a non-source sibling never reach OWNED_PATHS",
-              p2.get("owned") == [os.path.join(root, q) for q in ("src/reload.py", "lib/consts.py", "lib/names.py")]
-              and "OWNED_PATHS:" in t2 and "crates/*" not in section_body_owned(t2), t2[-600:])
-        check("#217: the fix payload's OWNED_PATHS lists the CRs' other paths",
-              "lib/consts.py" in t2 and "lib/names.py" in t2 and "src/other.py" in t1, t2[-600:])
+        check("#620: OWNED_PATHS is the CR Locations only; no Siblings path (literal, glob or dotfile) reaches it",
+              p2.get("owned") == [os.path.join(root, "src/reload.py")] and "OWNED_PATHS:" in t2
+              and "lib/consts.py" not in section_body_owned(t2) and "lib/names.py" not in section_body_owned(t2)
+              and "crates/*" not in section_body_owned(t2) and ".state.lock" not in section_body_owned(t2), t2[-600:])
+        check("#217: the fix payload's OWNED_PATHS lists the Locations of every CR routed to it",
+              "src/other.py" in section_body_owned(t1), t1[-600:])
         ex2 = t2.split("CR_EXCERPTS:")[-1].split("OWNED_PATHS:")[0] if "CR_EXCERPTS:" in t2 else ""
         check("fix payload carries CR_EXCERPTS: the line-numbered lines now at each Location, CR ids in the header",
               "# src/reload.py:1-3 (CR-2, CR-4)" in ex2 and "2:     pass" in ex2, t2[-900:])
@@ -3814,7 +3827,8 @@ def selftest() -> int:
                  "- Severity: should-fix\n- Siblings: none (searched: src)\n- Tests: tests/unit/test_flush_cause.py\n\n")
         grp_doc = os.path.join(root, "grp.md")
         with open(grp_doc, "w", encoding="utf-8") as fh:
-            fh.write(crs_head + sec_t + cr_section(6, "src/reload.py:5") + sec4.replace("CR-4", "CR-7").replace("lib/consts.py:4, ", "src/flush.py:2, "))
+            fh.write(crs_head + sec_t + cr_section(6, "src/reload.py:5")
+                     + sec_t.replace("CR-5", "CR-7").replace("src/flush.py:10", "src/reload.py:2"))  # both own the one proving test
         grp_json = os.path.join(root, ".agent-staging", "fixgrp", "wave.json")
         grp_argv = ["--kind", "implementer", "--dossier", dossier_path, "--root", root, "--host", "claude",
                     "--plugin-root", plugin_root, "--hooks", "none", "--base", "abc1234",

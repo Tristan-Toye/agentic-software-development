@@ -52,17 +52,8 @@ def parse_package_table(text: str) -> list[dict]:
     m = re.search(r"^## Work packages\s*$(.*?)(?=^## |\Z)", text, re.M | re.S)
     if not m:
         raise dc.Surprise("the dossier has no `## Work packages` section")
-    rows = []
-    for line in m.group(1).splitlines():
-        line = line.strip()
-        if not line.startswith("|") or re.fullmatch(r"[|\-:\s]+", line):
-            continue
-        cells = [c.strip() for c in line.strip("|").split("|")]
-        if len(cells) < 3 or cells[0].lower() in ("package", ""):
-            continue
-        owned = [p.strip().strip("`") for p in cells[1].split(",") if p.strip() and p.strip() != "—"]
-        deps = [t.strip() for t in re.split(r"[,\s]+", cells[2]) if t.strip() and t.strip() != "—"]
-        rows.append({"id": cells[0].split()[0], "name": cells[0], "owned": owned, "depends": deps})
+    rows = [{"id": r["id"], "name": r["label"], "owned": r["owned"], "depends": r["depends"]}
+            for r in dc.parse_package_rows(m.group(1))]
     if not rows:
         raise dc.Surprise("`## Work packages` has no rows")
     return rows
@@ -233,6 +224,11 @@ def selftest() -> int:
              "| P2 reload | src/reload.py | P1 |\n| P1 flush | src/flush.py, src/flush/ | — |\n| UT unit | tests/test_a.py | — |\n\n## Acceptance criteria\n")
     rows = parse_package_table(table)
     c("table parses three rows", [r["id"] for r in rows] == ["P2", "P1", "UT"])
+    alt = parse_package_table("## Work packages\n\n| package | ID | depends on | Owned |\n|---|---|---|---|\n"
+                              "| reload guard | P2 | P1 | `src/reload.py` |\n| flush | P1 | \u2014 | src/flush.py, src/flush_util.py |\n")
+    c("#589: a `package | ID | depends on | Owned` header parses to ids, paths and depends",
+      [(r["id"], r["owned"], r["depends"]) for r in alt] == [("P2", ["src/reload.py"], ["P1"]), ("P1", ["src/flush.py", "src/flush_util.py"], [])])
+    c("#589: that table merges in dependency order", [r["id"] for r in merge_order(alt)] == ["P1", "P2"])
     ids = [r["id"] for r in merge_order(rows)]
     c("depends-on order puts P1 before P2", ids.index("P1") < ids.index("P2"))
     try:

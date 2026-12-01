@@ -66,6 +66,68 @@ class Surprise(Exception):
     """Anything the driver cannot classify. Carries where it stopped."""
 
 
+# ---------------------------------------------------------------- the work-packages table (#589)
+# The ONE parser of a dossier's `## Work packages` table, used by validate_pipeline.py,
+# compose_payloads.py and merge_packages.py. Columns are found by normalised header name
+# (lower case, punctuation as a space), so `| package | ID | depends on | Owned |` reads like the
+# canonical `| Package | Owned paths | Depends on |` (references/formats/dossier.md).
+PACKAGE_COLUMNS = {
+    "name": ("package", "package name", "name", "work package"),
+    "id": ("id", "package id"),
+    "owned": ("owned paths", "owned path", "owned", "owns", "paths"),
+    "depends": ("depends on", "depends", "dependencies", "deps"),
+}
+
+
+def _header_cell(cell: str) -> str:
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", cell.lower()).split())
+
+
+def _package_columns(cells: list[str]) -> dict[str, int] | None:
+    """Column index per role when `cells` is a header row (it names a package and an owned column)."""
+    found: dict[str, int] = {}
+    for i, cell in enumerate(cells):
+        key = _header_cell(cell)
+        for role, aliases in PACKAGE_COLUMNS.items():
+            if key in aliases and role not in found:
+                found[role] = i
+    return found if "name" in found and "owned" in found else None
+
+
+def parse_package_rows(text: str) -> list[dict]:
+    """Rows of a `## Work packages` table as dicts: `label` (the package's ID and name, the
+    first token being the ID: `P1 flush`), `id`, `owned` (paths, backticks stripped, `—` dropped),
+    `depends` (IDs), and `cells` = [label, owned cell, depends cell] as written. A table with no
+    recognisable header is read by position: package, owned paths, depends on."""
+    cols: dict[str, int] = {"name": 0, "owned": 1, "depends": 2}
+    rows: list[dict] = []
+    for line in text.split("\n"):
+        line = line.strip()
+        if not line.startswith("|") or re.fullmatch(r"[|\-:\s]+", line):
+            continue
+        cells = [c.strip() for c in line.strip("|").split("|")]
+        header = _package_columns(cells)
+        if header is not None:
+            cols = header
+            continue
+        if len(cells) <= cols["owned"] or not cells[cols["name"]] or _header_cell(cells[cols["name"]]) in PACKAGE_COLUMNS["name"]:
+            continue
+        label = cells[cols["name"]]
+        ident = cells[cols["id"]] if "id" in cols and cols["id"] < len(cells) else ""
+        if ident and label.split(" ", 1)[0] != ident:
+            label = f"{ident} {label}"
+        dep_cell = cells[cols["depends"]] if "depends" in cols and cols["depends"] < len(cells) else ""
+        owned_cell = cells[cols["owned"]]
+        rows.append({
+            "label": label,
+            "id": label.split(" ", 1)[0],
+            "owned": [p.strip().strip("`") for p in owned_cell.split(",") if p.strip() and p.strip() != "—"],
+            "depends": [t.strip() for t in re.split(r"[,\s]+", dep_cell) if t.strip() and t.strip() != "—"],
+            "cells": [label, owned_cell, dep_cell],
+        })
+    return rows
+
+
 def resolve_dossier(root: str, dossier: str | None, explicit: str | None = None, required: bool = True,
                     also: tuple = ()) -> str | None:
     """The dossier file of one ID. Dossiers are named `<ID>-<slug>.md`, so

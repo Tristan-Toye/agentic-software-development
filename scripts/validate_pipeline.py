@@ -44,6 +44,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import driver_common as dc  # noqa: E402
 from dossier_pr import is_canonical as pr_is_canonical, normalize_repo as normalize_pr_repo  # noqa: E402
 
 # --------------------------------------------------------------------------
@@ -703,19 +704,8 @@ def check_evidence(where: str, text: str, rep: Report) -> None:
 
 
 def parse_packages(text: str) -> list[tuple[str, list[str]]]:
-    rows: list[tuple[str, list[str]]] = []
-    for line in text.split("\n"):
-        line = line.strip()
-        if not line.startswith("|") or re.fullmatch(r"[|\-:\s]+", line):
-            continue
-        cells = [c.strip() for c in line.strip("|").split("|")]
-        if len(cells) < 2 or cells[0].lower() in ("package", ""):
-            continue
-        paths = [
-            p.strip() for p in cells[1].split(",") if p.strip() and p.strip() != "—"
-        ]
-        rows.append((cells[0], paths))
-    return rows
+    """(package label, owned paths) per row, read by header name (#589)."""
+    return [(r["label"], r["owned"]) for r in dc.parse_package_rows(text)]
 
 
 def implementer_packages(rows: list[tuple[str, list[str]]]) -> list[str]:
@@ -2900,6 +2890,26 @@ def selftest() -> int:
         checks_164[
             "without planning_repo an unresolvable baseline only warns (a tempdir is no git repository; the probe is skipped)"
         ] = not rep3.defects
+        # #589: a `package | ID | depends on | Owned` header validates like the canonical one
+        (d / "W-017-altheader.md").write_text(
+            GOOD_DOSSIER.replace("id: W-014", "id: W-017").replace(
+                "| Package | Owned paths | Depends on |\n|---|---|---|\n| P1 drain lock | src/flush.py | — |\n"
+                "| UT unit tests | tests/unit/test_flush.py | — |\n| IT flow tests | tests/integration/test_flush_flow.py | — |\n",
+                "| package | ID | depends on | Owned |\n|---|---|---|---|\n| drain lock | P1 | — | src/flush.py |\n"
+                "| unit tests | UT | — | tests/unit/test_flush.py |\n| flow tests | IT | — | tests/integration/test_flush_flow.py |\n",
+            )
+        )
+        alt = parse_packages(sections((d / "W-017-altheader.md").read_text()).get("## Work packages", ""))
+        rep_alt = Report()
+        rep_alt.merge(validate_dossier(d / "W-017-altheader.md", root))
+        checks_164["#589: the `package | ID | depends on | Owned` header reads as labelled rows of paths"] = (
+            alt == [("P1 drain lock", ["src/flush.py"]), ("UT unit tests", ["tests/unit/test_flush.py"]),
+                    ("IT flow tests", ["tests/integration/test_flush_flow.py"])]
+        )
+        checks_164["#589: a dossier with that header raises no work-packages DEFECT"] = not any(
+            "Work packages" in x for x in rep_alt.defects
+        )
+        (d / "W-017-altheader.md").unlink()  # the id-uniqueness checks below read this folder
         for name, passed in checks_164.items():
             print(f"{'PASS' if passed else 'FAIL'} — {name}")
         if not all(checks_164.values()):

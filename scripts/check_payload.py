@@ -847,8 +847,12 @@ def owned_path_findings(lines: list[str], kind: str | None) -> list[str]:
         return []
     owned = [p.strip().strip("`") for l in field_body(lines, "OWNED_PATHS").split("\n")
              if not l.strip().startswith("#") for p in l.split(",") if p.strip() and p.strip() != "|"]
-    return ["OWNED_PATHS: %r is a glob; own literal paths or a directory, not a pattern (a CR's Siblings "
-            "search note is not ownership)" % p for p in owned if any(ch in p for ch in "*?[")]
+    globs = ["OWNED_PATHS: %r is a glob; own literal paths or a directory, not a pattern (a CR's Siblings "
+             "search note is not ownership)" % p for p in owned if any(ch in p for ch in "*?[")]
+    # #588: a package label (`P2`, `P2 reload guard`) where a path belongs
+    labels = ["OWNED_PATHS: %r is a package label, not a path; list the paths of its `## Work packages` row" % p
+              for p in owned if re.match(r"^[A-Za-z]{1,3}\d+\b", p) and "/" not in p and not re.search(r"\.\w+$", p)]
+    return globs + labels
 
 
 def hook_output_findings(lines: list[str], kind: str | None) -> list[str]:
@@ -898,6 +902,25 @@ SKIP_DIRS = {".git", ".agent-staging", ".discovery", "node_modules", "target", "
 PASCAL = re.compile(r"\b[A-Z][a-z0-9]+(?:[A-Z][A-Za-z0-9]*)+\b")
 
 
+def candidate_files(worktree: str) -> list[str]:
+    """#621: the worktree's files, repo-relative: tracked and untracked-but-not-ignored, so a git-ignored
+    directory (a Python `.venv`, a build cache) never yields a finding. Outside a git work tree (or with git
+    missing) it walks the tree, skipping SKIP_DIRS."""
+    try:
+        proc = subprocess.run(["git", "-C", worktree, "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+                              capture_output=True, text=True, check=False)
+    except OSError:
+        proc = None
+    if proc is not None and proc.returncode == 0:
+        return [r for r in proc.stdout.split("\0")
+                if r and not set(r.split("/")[:-1]) & SKIP_DIRS and os.path.isfile(os.path.join(worktree, r))]
+    out: list[str] = []
+    for dirpath, dirnames, files in os.walk(worktree):
+        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+        out.extend(os.path.relpath(os.path.join(dirpath, name), worktree) for name in files)
+    return out
+
+
 def closure_findings(lines: list[str], kind: str | None, worktree: str | None) -> list[str]:
     """#534: a blind unit author's world holds every repo type its staged signatures reach,
     transitively. A PascalCase name in a non-comment line of CONTRACT, SUPPORT or a
@@ -938,21 +961,19 @@ def closure_findings(lines: list[str], kind: str | None, worktree: str | None) -
     pattern = re.compile(r"\b%s\s+(%s)\b" % (DECL_KEYWORDS, "|".join(sorted(map(re.escape, names)))))
     found: dict[str, str] = {}
     scanned = 0
-    for dirpath, dirnames, files in os.walk(worktree):
-        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
-        for name in files:
-            if not name.endswith(SOURCE_EXTS) or scanned >= 20000:
+    for rel in candidate_files(worktree):
+        if not rel.endswith(SOURCE_EXTS) or scanned >= 20000:
+            continue
+        scanned += 1
+        full = os.path.join(worktree, rel)
+        try:
+            if os.path.getsize(full) > 1_000_000:
                 continue
-            scanned += 1
-            full = os.path.join(dirpath, name)
-            try:
-                if os.path.getsize(full) > 1_000_000:
-                    continue
-                with open(full, encoding="utf-8", errors="replace") as handle:
-                    for m in pattern.finditer(handle.read()):
-                        found.setdefault(m.group(1), os.path.relpath(full, worktree))
-            except OSError:
-                continue
+            with open(full, encoding="utf-8", errors="replace") as handle:
+                for m in pattern.finditer(handle.read()):
+                    found.setdefault(m.group(1), rel)
+        except OSError:
+            continue
     return ["SUPPORT: %s is reached by a staged signature and declared in %s, but in neither CONTRACT nor "
             "SUPPORT / SUPPORT_PATHS: stage it too (transitively: record parameters, property types, generic "
             "arguments), or the spawn returns GAP: %s" % (n, found[n], n) for n in sorted(found)]
@@ -2264,6 +2285,23 @@ def _selftest_cases() -> int:
     case("#534: the closure is clean once the reached type is staged too",
          unit_ok + closure_sup + "  public record WorkOutputRevision(string Id);\n", "unit-test-author", False,
          host="claude", repo_files=closure_src, worktree=True)
+    # --- #621: a git-ignored directory (a Python .venv) never feeds the closure check ---
+    groups += 1
+    with tempfile.TemporaryDirectory() as tmp:
+        subprocess.run(["git", "-C", tmp, "init", "-q"], capture_output=True, check=False)
+        for rel, content in ((".gitignore", ".venv/\n"), ("src/Other.cs", "public sealed class Other {}\n"),
+                             (".venv/lib/Review.cs", "public record WorkOutputRevision(string Id);\n")):
+            os.makedirs(os.path.dirname(os.path.join(tmp, rel)) or tmp, exist_ok=True)
+            with open(os.path.join(tmp, rel), "w") as fh:
+                fh.write(content)
+        got = closure_findings((unit_ok + closure_sup).replace("{REAL}", tmp).splitlines(), "unit-test-author", tmp)
+        if got:
+            failures.append("#621: a type declared only under an ignored .venv is a finding: %s" % got)
+        with open(os.path.join(tmp, "src", "Review.cs"), "w") as fh:
+            fh.write(closure_src["src/Review.cs"])
+        got = closure_findings((unit_ok + closure_sup).replace("{REAL}", tmp).splitlines(), "unit-test-author", tmp)
+        if not any("WorkOutputRevision" in g and "src/Review.cs" in g for g in got):
+            failures.append("#621: an untracked, not-ignored source file must still count: %s" % got)
     # --- #238: the contract reviewer may be shown the base class a stub extends ---
     cr_ok = ("WORKTREE_DIR: {REAL}\nCONTRACT_PATHS: src/flush.py\nCRITERIA: |\n  AC-1 flush returns the count\n"
              "CHECKLIST_RULES: |\n  return meaning, named error, order, empty case, invalid case, concurrency\n")
@@ -2708,6 +2746,8 @@ def _selftest_cases() -> int:
          hooked.replace("docs/architecture/*.md", "**/*"), "implementer", True, "narrower than the whole tree")
     case("expected hook outputs: a glob over an owned path",
          hooked.replace("docs/architecture/*.md", "src/*.py"), "implementer", True, "matches OWNED_PATHS")
+    case("#588: a package label in OWNED_PATHS is a defect",
+         impl.replace("OWNED_PATHS: src/flush.py", "OWNED_PATHS: src/flush.py, P2 reload guard"), "implementer", True, "is a package label")
     case("#490: a glob in OWNED_PATHS is a defect",
          impl.replace("OWNED_PATHS: src/flush.py", "OWNED_PATHS: src/flush.py, crates/*/src/*.rs"), "implementer", True, "is a glob")
     case("implementer hooks required",
