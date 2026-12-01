@@ -377,7 +377,7 @@ def run_dotnet(ctx: Ctx, tests: list[str]) -> None:
         except OSError:
             text = ""
         if mtp:
-            ctx.notes.append(f"dotnet: {name} runs on Microsoft.Testing.Platform, coverlet.collector does not apply and dotnet-coverage is not installed")
+            ctx.notes.append(f"dotnet: {name} runs on Microsoft.Testing.Platform, coverlet.collector does not apply and dotnet-coverage is not usable")
             continue
         if "coverlet.collector" not in text:
             ctx.notes.append(f"dotnet: {name} has no coverlet.collector and dotnet-coverage is not installed")
