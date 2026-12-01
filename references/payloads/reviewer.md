@@ -27,11 +27,18 @@ index, the dossiers that overlap this one (in flight, done, and the sources of
 deferred items) and which reader this is. A dossier planned before the v9 flow
 may omit them; the reviewer then runs the eight buildability checks only.
 
-`LENS: style | architecture | performance` — after the suite is green. Spawn
-them in one message, with `tests` when it is due, so they run concurrently:
+`LENS: style | architecture | performance | correctness` — after the suite is
+green. Spawn them in one message, with `tests` when it is due, so they run
+concurrently. `compose_payloads.py --review-base <baseline>` fills `DOSSIER`
+(a copy without `## Build log`), `CONTEXT_MAP` (one file for every lens, built
+by `review_context.py` and reused while the scope files are unchanged) and,
+for `correctness` only, `DIFF`:
 
 ```
 LENS: performance
+DOSSIER: /abs/path/repo-W-014/.agent-staging/W-014.review-copy.md
+          # DIFF: /abs/path/repo-W-014/.agent-staging/W-014.review.diff
+          # — `LENS: correctness` only; no other lens is given the change
 WORKTREE_DIR: /abs/path/repo-W-014
 SCOPE: |
   Blast radius — a location list, never the diff:
@@ -51,6 +58,7 @@ RULES: |
   #### Performance
   - Recomputing inside a loop a value that is invariant across iterations
   - Building a full list where a generator would avoid holding everything
+CONTEXT_MAP: /abs/path/repo-W-014/.agent-staging/review-context/W-014.md
 CONTEXT_DOCS: /abs/path/repo-W-014/docs/adr/0003-session-store.md
 ARBITRATIONS: |
   - user ruled 2026-08-10: keep the retry inside flush(); do not extract it

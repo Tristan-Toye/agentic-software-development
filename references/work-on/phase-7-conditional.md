@@ -54,6 +54,14 @@ whose line is not `UNREACHED: none`, or a reply with no such line, is
   the fix document, keep the test (it pins a promise). `PROOF REFUSED` (it never
   ran) is no verdict: fix the test, never the defect. A defect is never fixed
   unproven, and a reviewer's word is not proof.
+- **A `correctness` defect whose promise is in the dossier, not the contract**
+  (its `Contract` line cites `DOSSIER` and a heading): the contract was silent.
+  When an acceptance criterion states the promise, the proof is an integration
+  test (`integration-test-author`, same red-first run). When only the problem,
+  approach or non-goals state it, rule first whether the contract is
+  incomplete: a low-impact gap you rule and log as `PROVISIONAL-RULING:`, a
+  behaviour or contract change goes to the owner (`--kind design`). No fix
+  before the ruling and the red test.
 
 ### Check who may apply each CR before you route it
 
@@ -177,7 +185,7 @@ lint the round's payloads as above, then call the `Workflow` tool once with
 one object per lens in this round:
 
 ```
-{ "lens": "style | architecture | performance | tests", "label": "r1 style",
+{ "lens": "style | architecture | performance | correctness | tests", "label": "r1 style",
   "payloadPath": "<the linted reviewer final, absolute, under <X>/.agent-staging/>",
   "payloadSha256": "<its hash>", "round": 1,
   "reportDir": "<X>/.agent-staging/reviews", "pluginRoot": "<${PLUGIN_ROOT}, absolute>" }
@@ -251,9 +259,9 @@ spawn the lenses in one message as written.
    what is asserted. When it is not due, log `TESTS-LENS: not due —
    FLAKE-RISK none, no observed flake` and spawn three.
 
-### Resolve RULES once, narrow it three ways, and the evidence bars
+### Resolve RULES once, narrow it four ways, and the evidence bars
 
-**Resolve `RULES` once, then narrow it three ways.** Run
+**Resolve `RULES` once, then narrow it four ways.** Run
 `ocr delegate rule --format json <the SCOPE paths>` — it returns per-path
 review checklists, grouped so files sharing a rule appear once. This is
 deterministic rule resolution, not a review: it calls no model, and the rules
@@ -265,8 +273,9 @@ checklist per path — correctness, security, performance, maintainability,
 tests in a single block — and the lenses exist precisely so that one
 question goes to one lens. Split the resolved text by lens before it becomes a
 payload field: readability, naming and documentation items to `style`;
-security, coupling, boundary and contract items to `architecture`; complexity,
-allocation and concurrency items to `performance`. Drop what belongs to no
+security, coupling and boundary items to `architecture`; complexity and
+allocation items to `performance`; correctness, error-handling, contract and
+concurrency-safety items to `correctness`. Drop what belongs to no
 lens — test-coverage rules in particular, because you referee tests and no
 lens authors them. Rules on test determinism and isolation go to `tests` when
 it is due, and are dropped when it is not. Pass `RULES: none` when nothing resolved or `ocr` is
@@ -277,7 +286,8 @@ the file's language and nothing about this repo. A reviewer that sets a rule
 aside for one of those says so in its notes.
 
 **Each lens carries its own evidence bar** (`references/reviewer-lenses/`): performance
-states the input scale that makes the cost matter, style states the observable
+states the input scale that makes the cost matter, correctness states the
+broken promise and a concrete input, style states the observable
 reading cost, architecture states the concrete future change or misuse. A CR
 without its lens's evidence is a note, not a change request — **a matched
 `RULES` item is not evidence and never substitutes for it.**
