@@ -266,6 +266,47 @@ census, a `## Receipt` section left as `pending`, and a
 request; never open a second one. Ready, not draft — the checks run either
 way, and merging stays the user's.
 
+## Step 3a — Preflight: the cheap checks before CI and the full run
+
+Several failures exist the moment the dossiers are merged and need no test
+to show: two migrations with one number, a generated file one merge left
+stale, a name one dossier dropped that another dossier's test still spells.
+A full run finds each in about an hour, one per run. One script finds them
+in seconds to minutes, on the merged head, before anything expensive starts:
+
+`python3 ${PLUGIN_ROOT}/scripts/stub_preflight.py --root <checkout> --base origin/development`
+
+It prints one `PREFLIGHT: <step> <state> — <detail>` line per step
+(`migrations`, `derived`, `consumers`, `build`) and a last line. Copy every
+`PREFLIGHT:` line to the record.
+
+1. **`PREFLIGHT: clean`**: go on to Step 4.
+2. **`migrations` or `derived` has findings**: these are mechanical. On a
+   side branch `chore/preflight-<stub date>-<n>` forked from the stub head,
+   run the script again with `--repair`, commit the working tree, open the
+   pull request into the stub, `wait_ci.py --pr <pr>`, then **you merge it**
+   with `stub_own_merge.py <pr>`, exactly as Step 4 merges the map refresh.
+   Each `NUMBER-PIN:` row is a line that may pin a renumbered migration:
+   read it and correct it in the same pull request when it does.
+3. **`migrations refused`** (exit 3): two new migrations share a number and
+   touch the same object, so their order is a design decision. Attribute it
+   to the dossier that merged last (the census) and fix it as a Step 8 round
+   now, before the full run.
+4. **`consumers` has findings**: each `DROPPED <name>: <path>:<line>` row is
+   a file that still spells a name some merge removed. Read each row once
+   (`code_item` or a bounded `grep -n`). A real consumer (the name it spells
+   is the removed one) is a Step 8 round now, attributed to the dossier
+   whose merge the `==` header above the row names. A row that is another
+   name of the same spelling is logged as `CONSUMER-RULED: <name> <path> —
+   not a consumer: <why>`.
+5. **`build` has findings**: a compile failure on the merged head. A Step 8
+   round now; the full run would only repeat it.
+
+Run the script again after every merge into the stub that this run makes (a
+repair, a fix round), before the next Step 6: a fix can introduce the same
+kinds of defect. A failure of the script itself (exit 2, a timeout) is logged
+as `PREFLIGHT: failed — <why>` and never blocks the integration.
+
 ## Step 4 — Refresh the architecture map
 
 A `local-stack` receipt is bound to one head SHA: `local_stack_status.py post`
@@ -424,6 +465,17 @@ reports a green full run:
    then Step 6 again — the fix changed product code, so the receipt must
    describe the new head before the pull request can be called green.
 
+**A test that failed once and passes when run again is a defect, not
+noise.** Do not start another full run to see whether it passes. Run only
+that test, alone, 20 times through `run_tests.py` (5 times when it needs the
+stack). Any red repeat confirms it: log `FLAKE: <test> — <n>/<repeats> red`,
+attribute it to the dossier that owns the test, and fix it as a round (the
+test's wait, order or shared state, or the product race it found). The fix
+is proven by the same loop, all green, and only then does Step 6 run again.
+All repeats green and no cause found: log `FLAKE: <test> — not reproduced in
+<repeats> repeats`, go on, and name it in the report; a second sighting of
+the same test in a later full run is a round with no further proof needed.
+
 Each round appends to the record: the attribution and its evidence, the
 fix pull request, the review round, the re-verification. There is no round
 limit: the run ends green. It stops early only where this file already says
@@ -474,12 +526,15 @@ report and needs none.
 ## Invariants
 
 - **One full run per head.** Reuse the verdict until relevant inputs
-  change; there are no stability repeats without an observed flake.
+  change; there are no stability repeats without an observed flake, and an
+  observed flake is repeated alone (Step 8), never by a second full run.
+- **Cheap checks first.** `stub_preflight.py` runs on every head before its
+  full run; what it can find is never left for the full run to find.
 - **The receipt is the verdict.** An aggregator's zero exit with skipped
   tiers is not green; every `SKIP` is inspected and named.
 - **Attribution is evidence or it is nothing.** An ambiguous failure stops
   the run; it never selects a convenient dossier.
-- **The pipeline merges only its own fix and map-refresh pull requests.** The stub pull
+- **The pipeline merges only its own fix, preflight-repair and map-refresh pull requests.** The stub pull
   request into `development` is the user's, or `land_stub.py`'s where the user turned it
   on and every check it makes holds; never an agent's.
 - **No direct push to a protected branch** — creation of the stub and

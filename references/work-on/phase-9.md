@@ -54,6 +54,21 @@
    then reports zero unmerged paths. All three were paid for in one recorded
    sync.
 
+   **After the sync, the cheap cross-dossier checks, on the merged tree.**
+   `python3 ${PLUGIN_ROOT}/scripts/stub_preflight.py --root <X> --base origin/<the merge target> --dossier <dossier> --repair`
+   The other dossiers on the target are now in your tree, so this is the
+   first moment these defects can be seen, and the last cheap one: the next
+   is the weekly full run. It renumbers a migration of yours that now
+   collides (never when both touch one object: that prints `REFUSED` and is
+   a ruling), regenerates the generated files the repository lists, and
+   lists every file that still spells a name your change removed
+   (`DROPPED <name>: <path>:<line> (… owner: UNOWNED)`), with the test files
+   that call a shared test helper you changed (`RUN <path>`). Log each
+   `PREFLIGHT:` line. Commit a repair with the sync. A `DROPPED` row with no
+   owner is a consumer nobody updated: fix it through the census package
+   form of Phase 3, or log `CONSUMER-RULED: <name> <path> — not a consumer:
+   <why>`. Run every `RUN` file, focused. A bookkeeping-only sync skips this.
+
    Detail: `ref_section` with `phase-9-conditional` and the heading "Re-derive every derived id and count the sync could have moved". (when the repository derives ids or counts from position or a file census and the sync merged a target that added files.)
 
    Detail: `ref_section` with `phase-9-conditional` and the heading "Architecture diagrams must match the code: the c3 close gate". (for a Rust repository with `docs/architecture/c3-components-*.md`.)
