@@ -159,6 +159,18 @@ def payload_field(text: str, name: str) -> str:
     return "\n".join(body).strip()
 
 
+def owned_entries(text: str) -> list[str]:
+    """The OWNED_PATHS entries of a payload: comma or line separated, `#` aid lines dropped, backticks stripped."""
+    return [e.strip().strip("`") for line in payload_field(text, "OWNED_PATHS").split("\n")
+            if not line.strip().startswith("#") for e in line.split(",") if e.strip() and e.strip() != "|"]
+
+
+def covers(a: str, b: str) -> bool:
+    """One owned path is the other, or a directory holding it."""
+    a, b = os.path.normpath(a), os.path.normpath(b)
+    return a == b or b.startswith(a.rstrip("/") + os.sep) or a.startswith(b.rstrip("/") + os.sep)
+
+
 def wave_findings(rows: list[dict[str, str]]) -> tuple[list[str], list[str]]:
     """(defects, warnings) a single payload cannot show, from the wave as a whole.
 
@@ -178,6 +190,20 @@ def wave_findings(rows: list[dict[str, str]]) -> tuple[list[str], list[str]]:
                 seen.append((row, fh.read()))
         except OSError:
             continue
+    # #588: no path is owned by two implementers of the wave (a label-valued entry is check_payload.py's).
+    owned: list[tuple[str, list[str]]] = []
+    for row, text in seen:
+        if row["kind"] != "implementer":
+            continue
+        owned.append((os.path.basename(row["payload"]), owned_entries(text)))
+    for i, (a_name, a_paths) in enumerate(owned):
+        for b_name, b_paths in owned[i + 1:]:
+            clash = sorted({x for x in a_paths for y in b_paths if covers(x, y)}
+                           | {y for x in a_paths for y in b_paths if covers(x, y)})
+            if clash:
+                defects.append("DEFECT   implementers %s and %s both own %s: owned paths are disjoint across a wave; "
+                               "drop the path from the package whose `## Work packages` row does not own it"
+                               % (a_name, b_name, ", ".join(clash)))
     trees: dict[tuple[str, str], list[str]] = {}
     for row, text in seen:
         tree = payload_field(text, "WORKTREE_DIR").rstrip("/")
@@ -467,6 +493,19 @@ def selftest() -> int:
         d, w = wave_findings([wave_row("implementer", "A1.md", idiom % ("a", "make_row()")),
                               wave_row("unit-test-author", "U1.md", idiom % ("b", "build_row()"))])
         check("LRN-0018: two idiom texts in one wave warn", any("LRN-0018" in x for x in w), str(w))
+
+        # #588: overlapping OWNED_PATHS of implementers refuse the wave.
+        own = "WORKTREE_DIR: /w/%s\nOWNED_PATHS: |\n%s\nTEST_COMMAND: x\n"
+        d, w = wave_findings([wave_row("implementer", "O1.md", own % ("a", "  src/flush.py\n  # stub locations\n  #   f -> src/flush.py:1")),
+                              wave_row("implementer", "O2.md", own % ("b", "  src/reload.py"))])
+        check("#588: disjoint path OWNED_PATHS pass", not d, str(d))
+        d, w = wave_findings([wave_row("implementer", "O1.md", own % ("a", "  src/flush.py, src/reload.py")),
+                              wave_row("implementer", "O2.md", own % ("b", "  src/reload.py"))])
+        check("#588: a path owned by two implementers is a defect naming it",
+              len(d) == 1 and "src/reload.py" in d[0] and "O1.md" in d[0] and "O2.md" in d[0], str(d))
+        d, w = wave_findings([wave_row("implementer", "O1.md", own % ("a", "  src/")),
+                              wave_row("implementer", "O2.md", own % ("b", "  src/reload.py"))])
+        check("#588: a directory and a file under it overlap", len(d) == 1, str(d))
 
         # A failed wave prints one FIX LIST naming every defect, the seal step last.
         fl = fix_list([("/w/P1.md", ["DEFECT   the last non-empty line is not `PAYLOAD-END: P1 <8-hex hash>`: x; seal it with `compose_payloads.py --seal /w/P1.md`.",

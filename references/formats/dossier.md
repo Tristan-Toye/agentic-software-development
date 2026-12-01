@@ -335,6 +335,11 @@ and the observability checklist should have deleted it one step earlier.
 | IT integration tests | tests/integration/test_flush_flow.py | — |
 ```
 
+Every script reads this table through one parser (`driver_common.parse_package_rows`), which
+finds the columns by header name, so the order is free and `| package | ID | depends on | Owned |`
+reads the same: `Package` / `Name`, `ID`, `Owned paths` / `Owned` / `Paths`, `Depends on` /
+`Depends`; a table with no such header is read by position.
+
 Owned path sets are **disjoint across every row**, including the test rows.
 Concurrency is safe only because of that disjointness. Two rows that want the
 same file are one row, or they are sequenced with `Depends on`.
