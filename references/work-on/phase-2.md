@@ -106,6 +106,11 @@ This is the step everything else depends on.
      earlier runs paid for, each one bought with a row-3 arbitration or a
      `GAP:` return. **This is the read side of Phase 8b.** A repo rule
      outranks `skills/standards/engineering-standards.md`.
+   - **Architecture tests.** Does the repo have architecture or convention
+     tests that constrain the names or types you introduce (a namespace-filtered
+     suite, a naming or visibility rule)? Read them before you name a public
+     member, and run them before the first push: they are repository-wide gates
+     (below).
 
     **With the plan's stubs reused (`CONTRACT-REUSED:` above)**, the files
     already hold the contract: run the build check (`BUILD_CHECK`) on `X`,
@@ -327,6 +332,18 @@ This is the step everything else depends on.
    script (a docs, schema or dossier checker) ` [kind: check]` when you write
    the list, so the round check runs it; a self-test or script gate runs in the
    round only when its own files changed, so give it ` [paths: glob,glob]`.
+   **Repository-wide checks are gates whatever the work packages touch.** Read
+   every CI job, not only the touched projects' builds and tests: an
+   architecture or convention suite, a repository-wide infra plan or validate
+   (`terraform plan`) stays in the list even when no package touches its
+   project, and a namespace-filtered architecture suite is named in the `GATES:`
+   line. `--from-workflow` keeps them and prints `# repo-wide:` lines; a step you
+   leave out (`--skip-step`) is logged with why.
+   Set ` [lock: GROUP]` on every gate whose command runs in a shared tool
+   directory (`terraform init` or any gate in one `.terraform`, a fixture or
+   image stage directory two test gates write): gates of one group run one at a
+   time, every other gate stays parallel, so never fall back to `--jobs 1` for
+   the whole list.
    Annotate a gate ` [paths: glob,glob]` when its command is not one plain tool
    (`cargo`, `ruff`, `mypy`, `tsc`, `eslint`, `go` ... are inferred; a script or
    `make` target is path-unknown and never part of a round check).

@@ -275,7 +275,10 @@ above runs as written — compose, lint, `prepare_wave.py`, the
 wave table — and then, instead of one `Agent` call per spawn followed by one
 `verify_return.py` call per return, call the `Workflow` tool once with
 `name: "agentic-software-development:phase4-wave"` and `args`, an array with
-one object per spawn:
+one object per spawn (or `{ "pluginRoot": ..., "items": [<that array>] }`, the one
+object form accepted; `pluginRoot` may then be set once on the object; any other
+wrapper key dies as `bad-args`). Every field but `contractHash`, `contractFiles`
+and `reportDir` is required:
 
 ```
 { "agentType": "agentic-software-development:implementer", "label": "P1",

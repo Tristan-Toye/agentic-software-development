@@ -207,7 +207,7 @@ const fakeWave = (prompt: string, opts: Opts) => {
   })
   check("wave: one dead agent does not stop the others", thrown.result[0].verdict === "clean" && thrown.result[1].verdict === "died")
   // argument checks
-  check("wave: an object wrapping the array names the bare-array shape", await (async () => { const r = await run(wave, { batch: [item("P1")] }, () => null); return r.result[0].flags[0] === "bad-args" && r.result[0].report_excerpt.includes("bare JSON array") && r.result[0].report_excerpt.includes("{batch: [...]}") && r.calls.length === 0 })())
+  check("wave: an object wrapping the array names the accepted shapes", await (async () => { const r = await run(wave, { batch: [item("P1")] }, () => null); return r.result[0].flags[0] === "bad-args" && r.result[0].report_excerpt.includes("item array") && r.result[0].report_excerpt.includes("{pluginRoot, items") && r.result[0].report_excerpt.includes("{batch: [...]}") && r.calls.length === 0 })())
   check("wave: empty args refused", (await run(wave, [], () => null)).result[0].flags[0] === "bad-args")
   check("wave: a pasted prompt refused, nothing spawned", await (async () => { const r = await run(wave, [item("P1", { prompt: "TASK P1" })], () => null); return r.result[0].flags[0] === "bad-args" && r.result[0].report_excerpt.includes("payloadPath") && r.calls.length === 0 })())
   check("wave: missing payloadSha256 refused", (await run(wave, [item("P1", { payloadSha256: "" })], () => null)).result[0].flags[0] === "bad-args")
@@ -243,6 +243,12 @@ const fakeWave = (prompt: string, opts: Opts) => {
   check("wave: owned paths are shell-quoted", q.calls.some((c) => c.prompt.includes("--owned 'a b/c'\\''d.rs'")))
   const objectForm = await run(wave, { pluginRoot: "/plugin", items: [item("P1", { pluginRoot: undefined })] }, (p, o) => (o.agentType ? "ok" : { verdict: "clean", flags: [], returned_line: "r" }))
   check("wave: object form accepted", objectForm.result[0].verdict === "clean")
+  // #622: the flow documents state the shape the workflow accepts, not a bare-array-only rule
+  const refs = join(dir, "..", "references", "work-on")
+  const p8 = readFileSync(join(refs, "phase-8.md"), "utf8")
+  const p4 = readFileSync(join(refs, "phase-4-conditional.md"), "utf8")
+  check("wave: phase-8 8a does not forbid the object form", !p8.includes("never an\n  object wrapping it") && !p8.includes("dies at once as\n  `bad-args`"))
+  check("wave: phase-8 and phase-4-conditional both name the { pluginRoot, items } form and reportDir", [p8, p4].every((t) => t.includes('"items": [') && t.includes("reportDir")))
 }
 
 // ---- phase7-review ------------------------------------------------------------------

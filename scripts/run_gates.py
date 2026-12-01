@@ -18,7 +18,8 @@ One gate per line, `name: command`; `command` runs with `bash -c` in --root.
 ` [needs: <tool>]` — the gate is reported SKIP, never run, when <tool> is not
 found on PATH. Two more optional trailing annotations, in any order with it:
 ` [paths: glob,glob]` names the files whose change can alter the gate (see "Path-affected
-gates") and ` [kind: compile|lint|format|test|check]` classifies it (see "The contract commit").
+gates"), ` [kind: compile|lint|format|test|check]` classifies it (see "The contract commit") and
+` [lock: GROUP]` puts it in a lock group (see "Lock groups").
 Gate names must be unique and match `[A-Za-z0-9_.-]+`.
 
     lint: ruff check .
@@ -26,6 +27,17 @@ Gate names must be unique and match `[A-Za-z0-9_.-]+`.
     e2e: npm run test:e2e [needs: npx]
     # a comment
     fmt: cargo fmt --check
+
+# Lock groups
+
+Gates run concurrently under `--jobs N`, but two gates that write the same directory
+(`terraform init` in one `.terraform`, two suites sharing a fixture or image stage) collide
+and fail only in parallel. ` [lock: GROUP]` (`[A-Za-z0-9_.-]+`) puts a gate in a group:
+gates of one group never run at the same time, in any order, while every other gate stays
+parallel. `--timeout` starts when the gate gets its lock, not while it waits.
+
+    tf-a: terraform -chdir=infra init -backend=false [lock: terraform]
+    tf-b: terraform -chdir=infra validate [lock: terraform]
 
 # Usage
 
@@ -186,7 +198,13 @@ that runs the test suite (`cargo test`, `cargo nextest run`, `pytest`, `bats`,
 included), one that needs a service the host lacks (a database or NATS URL,
 `docker`, `limactl`), one that only reports on the runner (`df`, `du`,
 `echo`), and one named by `--skip-step GLOB` (repeatable, matched on the
-derived gate name). The YAML parser is a minimal stdlib subset
+derived gate name). A repository-wide check is kept as a gate whatever the touched projects
+are, even when it runs through a test runner: an architecture or convention suite
+(`--filter Architecture`, a `tests/architecture` path, `-k arch`) or a repository-wide infra
+check (`terraform plan|validate`, `tflint`) is never skipped as "the test suite", and a
+`# repo-wide: NAME - ...` line names it, flagging a namespace-filtered suite (the contract
+names and types must be checked against it before the first push). Only `--skip-step`
+drops one. The YAML parser is a minimal stdlib subset
 (block maps and lists, `|` blocks, plain and quoted scalars); tabs, flow
 `steps: [..]`, anchors, aliases and `<<:` are refused with exit 2.
 
@@ -210,6 +228,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -917,11 +936,29 @@ SERVICE_STEP = re.compile(r"postgres(?:ql)?://|DATABASE_URL|_DB_\w*=|nats://|red
 DIAGNOSTIC_WORD = re.compile(r"^(?:df|du|free|ls|echo|uname|nproc|lscpu|true|:)\b")
 
 
+# Repository-wide checks that stay gates even when no touched project owns them (#586): an
+# architecture/convention suite run through a test runner, and repository-wide infra checks.
+REPO_WIDE_STEP = re.compile(r"architecture|archtest|arch_test|convention|\bterraform\s+(?:-\S+\s+)*(?:plan|validate)\b|\btflint\b", re.I)
+NAMESPACE_FILTER = re.compile(r"--filter\b|FullyQualifiedName|Category=|-k\s|-m\s|--grep|-t\s", re.I)
+
+
+def repo_wide_note(cmd: str) -> str | None:
+    """The `# repo-wide:` explanation for a kept repository-wide check, or None."""
+    if not REPO_WIDE_STEP.search(cmd):
+        return None
+    note = "repository-wide CI check, kept whatever the touched projects are"
+    if NAMESPACE_FILTER.search(cmd):
+        note += "; namespace-filtered suite: check the names and types the contract introduces against it before the first push"
+    return note
+
+
 def local_skip(cmd: str, name: str, skip_globs: list[str]) -> str | None:
     """Why a derived gate is not a local pre-push gate, or None when it is one."""
     for glob in skip_globs:
         if fnmatch.fnmatch(name, glob):
             return f"--skip-step {glob}"
+    if repo_wide_note(cmd):
+        return None
     if SUITE_STEP.search(cmd):
         return "runs the test suite: the Phase 2 full-suite verdict (SUITE-COMMAND) covers it"
     if SERVICE_STEP.search(cmd):
@@ -953,6 +990,10 @@ def from_workflow(paths: list[str], skip_globs: list[str] | None = None) -> int:
     print(summary)
     for name, cmd in gates:
         print(f"{name}: {cmd}")
+    for name, cmd in gates:
+        note = repo_wide_note(cmd)
+        if note:
+            print(f"# repo-wide: {name} - {note}")
     for line in unsafe:
         print(line)
     print(summary.replace("# ", "run_gates: ", 1), file=sys.stderr)
@@ -966,7 +1007,7 @@ class GateFileError(Exception):
     pass
 
 
-ANNOT_RE = re.compile(r"^(?P<rest>.*)\[(?P<key>needs|paths|kind):\s*(?P<val>[^\]]+)\]\s*$")
+ANNOT_RE = re.compile(r"^(?P<rest>.*)\[(?P<key>needs|paths|kind|lock):\s*(?P<val>[^\]]+)\]\s*$")
 KINDS = ("compile", "lint", "format", "test", "check")
 
 
@@ -978,7 +1019,7 @@ def parse_gates(text: str) -> list[dict]:
         if not stripped or stripped.startswith("#"):
             continue
         annot: dict[str, str] = {}
-        while True:  # trailing `[needs: T]`, `[paths: G,G]`, `[kind: K]`, in any order
+        while True:  # trailing `[needs: T]`, `[paths: G,G]`, `[kind: K]`, `[lock: G]`, in any order
             m = ANNOT_RE.match(stripped)
             if not m or m.group("key") in annot:
                 break
@@ -995,12 +1036,15 @@ def parse_gates(text: str) -> list[dict]:
         kind = annot.get("kind")
         if kind is not None and kind not in KINDS:
             raise GateFileError(f"line {lineno}: [kind: {kind}] is not one of {', '.join(KINDS)}")
+        lock = annot.get("lock")
+        if lock is not None and not NAME_RE.match(lock):
+            raise GateFileError(f"line {lineno}: [lock: {lock}] is not a group name ([A-Za-z0-9_.-]+)")
         paths = [x.strip() for x in annot["paths"].split(",") if x.strip()] if "paths" in annot else None
         if "paths" in annot and not paths:
             raise GateFileError(f"line {lineno}: empty [paths: ] list")
         seen.add(name)
         gates.append({"name": name, "command": command, "needs": needs, "line": lineno,
-                      "paths": paths, "paths_src": "declared" if paths else None, "kind": kind})
+                      "paths": paths, "paths_src": "declared" if paths else None, "kind": kind, "lock": lock})
     if not gates:
         raise GateFileError("the gates file names no gate")
     return gates
@@ -1435,8 +1479,14 @@ def main(argv: list[str]) -> int:
         print(f"run_gates: --env-script {env_script}: no such file", file=sys.stderr)
         return 2
 
+    locks = {g["lock"]: threading.Lock() for g in gates if g.get("lock")}
+
     def work(i: int) -> tuple[int, dict]:
-        return i, run_gate(gates[i]["command"], root, args.timeout, env, env_script)
+        lock = locks.get(gates[i].get("lock") or "")
+        if lock is None:
+            return i, run_gate(gates[i]["command"], root, args.timeout, env, env_script)
+        with lock:  # one gate of a lock group at a time; --timeout starts after the wait
+            return i, run_gate(gates[i]["command"], root, args.timeout, env, env_script)
 
     # One host build slot for the whole run (build_slots.py): every run builds in its own worktree, so
     # fifteen runs gating at once were fifteen cargo builds and a swapping host. Waiting is not gate time:
@@ -1786,6 +1836,61 @@ def selftest() -> int:
             and "SKIP skipped" in out_jobs
             and out_jobs.index("passing") < out_jobs.index("failing") < out_jobs.index("skipped"),
         )
+
+        # --- #675: gates of one lock group never overlap, the rest stay parallel ---
+        lrun = os.path.join(tmp, "lockroot")
+        os.makedirs(lrun, exist_ok=True)
+        def lock_gates(group: str) -> str:
+            ann = f" [lock: {group}]" if group else ""
+            body = "mkdir busy 2>/dev/null || echo overlap >> overlap.txt; sleep 0.4; rmdir busy 2>/dev/null; exit 0"
+            return f"a: {body}{ann}\nb: {body}{ann}\nfree: sleep 0.1\n"
+        lres = {}
+        for group in ("", "terraform"):
+            lg = os.path.join(tmp, f"lock-{group or 'none'}.txt")
+            with open(lg, "w", encoding="utf-8") as fh:
+                fh.write(lock_gates(group))
+            ov = os.path.join(lrun, "overlap.txt")
+            if os.path.exists(ov):
+                os.remove(ov)
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = main([lg, "--root", lrun, "--jobs", "3", "--fresh", "--log-dir", os.path.join(tmp, f"lockl-{group or 'none'}")])
+            lres[group] = (rc, os.path.exists(ov))
+        check("without a lock group two gates sharing a directory collide under --jobs 3 (the self-test is live)",
+              lres[""] == (0, True))
+        check("two gates of one lock group never overlap under --jobs 3", lres["terraform"] == (0, False))
+        lp = parse_gates("t: x [lock: tf] [kind: lint]\nu: y\n")
+        check("[lock:] parses next to other annotations, absent is None", lp[0]["lock"] == "tf" and lp[1]["lock"] is None)
+        def bad_lock() -> bool:
+            try:
+                parse_gates("t: x [lock: a b]\n")
+            except GateFileError:
+                return True
+            return False
+        check("a malformed [lock:] group name is refused", bad_lock())
+
+        # --- #586: repository-wide CI checks stay gates ---
+        rwf = os.path.join(tmp, "repo-wide.yml")
+        with open(rwf, "w", encoding="utf-8") as fh:
+            fh.write("name: ci\non: push\njobs:\n  arch:\n    runs-on: ubuntu-latest\n    steps:\n"
+                     "      - name: Architecture tests\n        run: dotnet test --filter Namespace~Architecture\n"
+                     "      - name: Convention py\n        run: pytest tests/architecture\n"
+                     "      - name: Plan\n        run: terraform -chdir=infra plan -input=false\n"
+                     "      - name: Unit\n        run: pytest tests/unit\n")
+        out_io = io.StringIO()
+        with contextlib.redirect_stdout(out_io), contextlib.redirect_stderr(io.StringIO()):
+            rc_r = main(["--from-workflow", rwf])
+        rout = out_io.getvalue()
+        check("repo-wide: architecture suites and the infra plan are gates, even through a test runner",
+              rc_r == 0 and "arch-architecture-tests: dotnet test" in rout and "arch-convention-py: pytest tests/architecture" in rout
+              and "arch-plan: terraform" in rout)
+        check("repo-wide: they are named on # repo-wide: lines, a filtered suite flagged",
+              "# repo-wide: arch-architecture-tests - " in rout and "namespace-filtered" in rout
+              and "# repo-wide: arch-plan - " in rout)
+        check("repo-wide: an ordinary suite is still skipped", "# skipped: arch-unit - runs the test suite" in rout)
+        out_io = io.StringIO()
+        with contextlib.redirect_stdout(out_io), contextlib.redirect_stderr(io.StringIO()):
+            main(["--from-workflow", rwf, "--skip-step", "arch-plan"])
+        check("repo-wide: --skip-step still drops one", "# skipped: arch-plan - --skip-step" in out_io.getvalue())
 
 
         # --- #132: refuse during a merge/rebase/cherry-pick/bisect ---
