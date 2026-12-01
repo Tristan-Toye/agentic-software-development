@@ -207,7 +207,7 @@ const fakeWave = (prompt: string, opts: Opts) => {
   })
   check("wave: one dead agent does not stop the others", thrown.result[0].verdict === "clean" && thrown.result[1].verdict === "died")
   // argument checks
-  check("wave: an object wrapping the array names the bare-array shape", await (async () => { const r = await run(wave, { batch: [item("P1")] }, () => null); return r.result[0].flags[0] === "bad-args" && r.result[0].report_excerpt.includes("bare JSON array") && r.result[0].report_excerpt.includes("{batch: [...]}") && r.calls.length === 0 })())
+  check("wave: an object wrapping the array names the accepted shapes", await (async () => { const r = await run(wave, { batch: [item("P1")] }, () => null); return r.result[0].flags[0] === "bad-args" && r.result[0].report_excerpt.includes("item array") && r.result[0].report_excerpt.includes("{pluginRoot, items") && r.result[0].report_excerpt.includes("{batch: [...]}") && r.calls.length === 0 })())
   check("wave: empty args refused", (await run(wave, [], () => null)).result[0].flags[0] === "bad-args")
   check("wave: a pasted prompt refused, nothing spawned", await (async () => { const r = await run(wave, [item("P1", { prompt: "TASK P1" })], () => null); return r.result[0].flags[0] === "bad-args" && r.result[0].report_excerpt.includes("payloadPath") && r.calls.length === 0 })())
   check("wave: missing payloadSha256 refused", (await run(wave, [item("P1", { payloadSha256: "" })], () => null)).result[0].flags[0] === "bad-args")
