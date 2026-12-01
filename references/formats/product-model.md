@@ -11,6 +11,7 @@ every plan reads it and the owner approves every change to it.
 
 ```markdown
 status: confirmed
+launch: pre-launch
 
 # Product model
 
@@ -38,6 +39,13 @@ notes and publishes the feed entry. (source: README "Publishing")
 
 - **First line** — `status: draft` or `status: confirmed`. Only the owner moves
   a draft to `confirmed`, on the `/plan` frame card.
+- **`launch:`** — `pre-launch` or `live`, on a line of its own in the header
+  (before the first heading). It is the one place that says whether stored
+  data and callers have to keep working. While it says `pre-launch`, `/plan`
+  does not treat compatibility or a migration as a one-way door (Phase 3,
+  "The kinds") and plans the simpler shape. The owner changes this one line
+  on the day of the launch; no rule and no plan document changes with it. A
+  file with no `launch:` line is read as `live`.
 - **Concepts** — one bullet per term: `- **term** — meaning`. A term means one
   thing in the whole repository; a contract name maps to one of them or is a
   new concept (`R-NAMES`).

@@ -103,7 +103,31 @@ row in Phase 3. Log `SPIKE: <question> — <result>` in the findings file.
    For an empirical unknown, run a timeboxed experiment in a throwaway
    `git worktree`, then remove it. Ask before you run anything that writes
    outside the repository.
-7. **Record what you cannot settle** as `UNKNOWN` with the name of who or what
+7. **Name the standard approach when the problem is a solved one.** Rate
+   limiting, retries, access control, validation of model output, log and
+   metric storage, search, queues, caching, sandboxing and the like have a
+   known way to do them. Before Phase 3 proposes a mechanism of its own, find
+   that way: search online (`WebSearch`, then `WebFetch` on the primary
+   source: the library's or the standard's own documentation) and look for a
+   library or pattern the repository already uses for it. Record one line per
+   problem in the findings file:
+
+   ```
+   STANDARD: <problem> — <the standard approach, with the library or protocol and its URL>; fit: <fits | awkward, because …>
+   ```
+
+   **Fit decides, not fame.** `fits` means it integrates with the code as it
+   is and follows the design principles of Phase 3 ("What you recommend"). A
+   standard that needs a second way of doing something the code already does,
+   couples modules that are separate today, or hides a failure is `awkward`:
+   Phase 3 then names it on the card as considered and does not recommend it.
+   Not a solved problem → `STANDARD: none — <why this is specific to the product>`.
+8. **Verify every external fact online.** A claim about something outside the
+   repository (what a library, a cloud service, an API or a protocol does,
+   costs or limits; its licence; its current version) is a `FACT` only with
+   the URL of the primary source you opened in this run. From memory it is an
+   `INFERENCE`, and a CONFIRM row may not rest on it.
+9. **Record what you cannot settle** as `UNKNOWN` with the name of who or what
    answers it. Never launder an unknown into an inference.
 
 ### Phase 2 ends by writing the findings file
@@ -120,6 +144,7 @@ order, and nothing else:
   led nowhere.
 - `## Unknown` — each `UNKNOWN`, with who or what answers it.
 - `## Spike` — each `SPIKE:` result, or `none`.
+- `## Standard` — each `STANDARD:` line (step 7), or `none — <why>`.
 - `## Pins` — the `adr: none` lines from the pin scan.
 - `## Constraints` — the ADRs that bind the plan, the product-model contradictions
   (CONFIRM rows for Phase 3), and the overlap result.

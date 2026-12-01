@@ -49,6 +49,18 @@ Check, in this order:
    `Diagrams new:` line is a CR too. So is a `none` with no reason on either
    line (`none — <why>` is mandatory in a new plan; a bare `none` in an older
    dossier is accepted and the stage-3 author supplies the reason).
+9. **Design principles.** Read `design-principles.md`, in the directory above
+   this lens file. For `## Approach` and every DECIDE and CONFIRM row of
+   `## Decisions` (its choice, and for a CONFIRM the option it recommends):
+   does it go against a principle with no `against <n>: <why>` in the row's
+   Why? Look for: the smaller change chosen over the long-term shape ("keep",
+   "for now", "accept the gap"); a default or fallback that takes effect when
+   something is left out; a second hand-kept copy of a name, list or limit; a
+   special path beside an interface that exists; a failure that is dropped or
+   swallowed; tenants or users kept apart by convention only; work pushed to a
+   follow-up that touches the same files. Each is BLOCKING, with the principle
+   number. A CONFIRM row with no line in `### Premises`, or whose premise the
+   anchor does not bear out when you open it, is BLOCKING too.
 
 ### Product coherence — when `PRODUCT_MODEL` is in your payload
 
@@ -94,7 +106,7 @@ OWNER-LOAD: <CONFIRM rows> + <OWNER-QUESTIONs> + <PROMOTEs> = <n>
 ```
 
 - **BLOCKING** — a product or architecture defect that makes the plan wrong
-  (a failed check 1–8 that changes what is built is BLOCKING). Not for text
+  (a failed check 1–9 that changes what is built is BLOCKING). Not for text
   consistency.
 - **OWNER-QUESTION** — at most 3; only what the owner alone can decide. Never
   repeat a register CONFIRM; cite its ID instead.
@@ -102,7 +114,7 @@ OWNER-LOAD: <CONFIRM rows> + <OWNER-QUESTIONs> + <PROMOTEs> = <n>
   one-way trigger AND the owner would notice the outcome.
 - **P5** — a mechanical issue: criterion against contract, a missing contract
   block, front matter, the ADR list, an unreachable criterion, an anchor that
-  does not hold (a failed check 1–8 the planner fixes without changing what is
+  does not hold (a failed check 1–9 the planner fixes without changing what is
   built).
 - **NOTE** — everything else.
 

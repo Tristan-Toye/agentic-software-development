@@ -104,6 +104,12 @@ it:
   `R-BOUNDS`, `R-STAGES`, `R-NAMES`, `R-WRITERS`, `R-TRUST`, `R-FAILS`. At most
   six rows are `CONFIRM`. `plan_flow.py register` checks the shape; with
   `--ready` it also requires a ruling on every `CONFIRM`.
+- Every `CONFIRM` row has one line in a `### Premises` subsection:
+  `- <ID>: FACT path:line — <what the code does today>; live|latent|new`
+  (`/plan` Phase 3, "Premises: check before you ask"). The anchor was opened
+  before the owner was asked; `new` (nothing exists yet) needs none.
+- While the product model says `launch: pre-launch`, no `CONFIRM` row rests on
+  a compatibility or migration trigger; such a choice is `DECIDE`.
 
 ### Who owns the contract and the work packages, and when
 

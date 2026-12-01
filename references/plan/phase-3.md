@@ -31,6 +31,20 @@ copies it into the dossier.
   anything reverted by a one-file change.
   CONFIRM is only for a genuine owner choice between acceptable options. A
   defect with one right fix is not CONFIRM: fix it in the plan (a FIX row).
+  An alternative that defeats the purpose of the change is not an option:
+  drop it. One acceptable option left → DECIDE.
+  **Before launch, compatibility is not a trigger.** The product model's
+  header says where the product stands: `launch: pre-launch` or `launch:
+  live` (`formats/product-model.md`). While it says `pre-launch`, nothing
+  stored and no caller has to keep working, so "once rows exist a change is a
+  migration", "stored templates keep today's behaviour" and "old readers"
+  are not one-way triggers. Such a row is DECIDE, and it takes the simpler
+  shape: a required field instead of an optional one, no version bump, no
+  migration step, no fallback for old data. It stays CONFIRM only when it has
+  a trigger that holds before launch too (owner-visible behaviour, money,
+  security, another dossier). `plan_flow.py register` refuses the row
+  otherwise. The day the owner changes the line to `live`, the old rule is
+  back with no other change.
 - **DECIDE** — a two-way door: you pick and record why; it stands unless the
   owner overturns it. A deferral is a valid DECIDE row only when it names who
   decides and when.
@@ -86,12 +100,68 @@ Always present; `n/a, because …` is a valid Choice.
 A contradiction between the code and the product model found in Phase 2 is a
 CONFIRM row too.
 
+### What you recommend
+
+A recommendation is not the smallest change. The owner's standing design
+principles are in `design-principles.md` (`ref_section design-principles
+--list`; read it once, it is one page). Every DECIDE choice and every CONFIRM
+recommendation follows them, and the reviewer's plan lens checks it against
+the same file.
+
+A row whose choice goes against one of them says so in its Why, with the
+number: `against 3: the long-term shape needs the IAM model, which does not
+exist`. For principle 7, use the `STANDARD:` lines of the findings file: `fits`
+→ recommend it over a mechanism of your own; `awkward` → do not recommend it,
+and the row's Why names it and says what does not fit.
+
+### Premises: check before you ask
+
+The owner must never have to find out, in the discussion, that a row rested
+on something that is not so. Before the card, every CONFIRM row gets one line
+in a `### Premises` subsection of the register:
+
+```
+### Premises
+
+- DR-1: FACT crates/store/src/instance.rs:88 — both tables key on the instance id, so two graphs cannot share one; latent
+- DR-2: FACT https://docs.rs/governor/latest/governor/ — keyed limiter, no background task; FACT src/webhook.rs:41 — the handler runs before any lookup; live
+- DR-3: nothing stores a check yet; new
+```
+
+- **Open it now.** The anchor is a `path:line` (or the URL of a primary
+  source, for a fact outside the repository) that you opened in this
+  session, in this phase: a Phase 2 finding is re-opened, not trusted. Read
+  what the code does, including what already prevents the case (a
+  constraint, a row rule, a type, a permission): that is what was missed
+  before.
+- **Say whether the problem is real today:** `live` (it happens, or can
+  happen, on the current code), `latent` (the code is wrong but something
+  else prevents the case today; name it), or `new` (the row is about
+  something that does not exist yet; no anchor needed).
+- **Each alternative on the card is possible.** Check that the code and the
+  services allow what the alternative says, the same way. An alternative you
+  could not verify is not offered.
+- **A premise that fails changes the row before the card**, not after: the
+  row is rewritten, demoted, or becomes a FIX.
+
 ### The cap and the self-check
 
 **At most 6 CONFIRM rows.** Before you finish: for each CONFIRM, write its
 trigger in one line and re-read the NOT CONFIRM list; demote every row that
 matches it. Still over the cap → split the dossier (the R-STAGES table shows
 where), by the rule below.
+
+Then run the check on the staged register. It must print `register: ok`
+before the card is asked:
+
+```bash
+python3 ${PLUGIN_ROOT}/scripts/plan_flow.py register --root ${RUN_ROOT} --card \
+  --dossier ${RUN_ROOT}/.agent-staging/plan-<key>/register.md
+```
+
+It refuses a CONFIRM row with no premise line, a `live` or `latent` premise
+with no anchor, and, before launch, a CONFIRM row whose trigger is
+compatibility or migration.
 
 ### Scope: one dossier by default
 
