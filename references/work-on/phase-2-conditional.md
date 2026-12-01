@@ -98,8 +98,9 @@ renamed a stub's parameters inside the contract commit and reformatted a
 blind author's test in a fix round. So: diff this commit against your own
 edits before any worktree forks from it and revert what the hook wrote;
 skip a workspace-wide hook on your own commits with the repository's bypass
-flag, run its fixers by hand over the files you changed, and say so in the
-message. The bypass ends when the last package merges: from the Phase 5 merge on, and in
+flag, run its fixers by hand over the files you changed (every step that
+writes a file, not only the formatters; stage what each writes into the same
+commit), and say so in the message. The bypass ends when the last package merges: from the Phase 5 merge on, and in
 every later merge, resolve-merge and /fix-deferred commit, the hooks run and a
 failing hook is fixed, never skipped. Every implementer payload carries `HOOKS`
 (`references/payloads/implementer.md`): **the agent stops and reports when a hook

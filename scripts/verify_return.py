@@ -23,7 +23,7 @@ agent's tool list makes impossible.
         [--payload FILE --payload-sha256 H]
         [--release HOLDER --provider P --model M [--slot N]]
         [--file-gates FILE [--file-gate NAMES]] [--log DOSSIER --agent ID] [--print-line --agent ID]
-        [--report FILE --kind KIND [--host claude|opencode]] [--uncommitted]
+        [--report FILE --kind KIND [--host claude|opencode] [--mode build|fix]] [--uncommitted]
         [--preexisting FILE] [--orchestrator-paths p1,p2]
     verify_return.py --root DIR --snapshot FILE
     verify_return.py --selftest
@@ -129,6 +129,13 @@ rewrote my files") are checked against the commit range: any path the range
 shows changed that the report does not account for is flagged
 `REPORT-FOOTPRINT` with the paths named — the verdict comes from the range,
 not the report.
+
+`--mode fix` (with `--report`) is for an implementer's `MODE: fix` return: the report must carry
+one or more `SWEEP: <pattern> — <search> — <N> sites: <M> fixed, <K> not applicable` lines with
+M + K = N, or `SWEEP: none — <reason>`. A missing line, counts that do not parse or add up, or a
+`none` with no reason prints `SWEEP: REFUSED — ...` and flags the return `sweep`. Every
+`SWEEP-OPEN: <path>:<line> — <why>` line is echoed (and joins the RETURNED line) so the orchestrator
+routes the site to its owner.
 
 `--print-line` (with `--agent`) prints the same line as `RETURNED-LINE: <line>`
 without writing it: the phase workflows (`workflows/phase4-wave.js`) run many of
@@ -514,6 +521,45 @@ def staged_copy_findings(root: str, pairs: list[str], allow: int) -> list[str]:
     return out
 
 
+SWEEP_LINE = re.compile(r"^\s*[-*]?\s*SWEEP:\s*(.*?)\s*$")
+SWEEP_OPEN_LINE = re.compile(r"^\s*[-*]?\s*SWEEP-OPEN:\s*(.*?)\s*$")
+SWEEP_COUNTS = re.compile(r"(\d+)\s+sites?:\s*(\d+)\s+fixed,\s*(\d+)\s+not\s+applicable\s*$", re.IGNORECASE)
+SWEEP_NONE = re.compile(r"^none\s*(?:—|--|-|:)\s*(\S.*)$", re.IGNORECASE)
+
+
+def sweep_check(report: str) -> tuple[list[str], list[str]]:
+    """(problems, SWEEP-OPEN lines) of a fix-mode implementer report. Each `SWEEP:` line must end in
+    `<N> sites: <M> fixed, <K> not applicable` with M + K = N, or be `none — <reason>`; at least one is required."""
+    problems: list[str] = []
+    opened: list[str] = []
+    seen = 0
+    for line in report.splitlines():
+        if line.lstrip().startswith(">"):
+            continue
+        match = SWEEP_OPEN_LINE.match(line)
+        if match:
+            opened.append(match.group(1))
+            continue
+        match = SWEEP_LINE.match(line)
+        if not match:
+            continue
+        seen += 1
+        text = match.group(1)
+        counts = SWEEP_COUNTS.search(text)
+        if counts:
+            sites, fixed, na = (int(counts.group(i)) for i in (1, 2, 3))
+            if fixed + na != sites:
+                problems.append(f"SWEEP counts do not add up ({fixed} fixed + {na} not applicable != {sites} sites): {text[:80]}")
+        elif text.lower().startswith("none"):
+            if not SWEEP_NONE.match(text):
+                problems.append("SWEEP: none needs a reason (`SWEEP: none — <why this fix has no second site>`)")
+        else:
+            problems.append(f"SWEEP counts do not parse (want `<N> sites: <M> fixed, <K> not applicable`): {text[:80]}")
+    if not seen:
+        problems.append("no SWEEP: line in a fix-mode return")
+    return problems, opened
+
+
 def verify(args: argparse.Namespace) -> tuple[list[str], list[str], list[str]]:
     """(report lines, flags, the pieces of the RETURNED line)."""
     root = os.path.abspath(args.root)
@@ -769,6 +815,18 @@ def verify(args: argparse.Namespace) -> tuple[list[str], list[str], list[str]]:
                     parts.append(f"REPORT-FOOTPRINT: {len(unaccounted)} unaccounted path(s)")
                     flags.append("report-footprint")
 
+    if args.report and args.mode == "fix" and report_text is not None:
+        problems, opened = sweep_check(report_text)
+        for problem in problems:
+            out.append(f"SWEEP: REFUSED — {problem}")
+        for item in opened:
+            out.append(f"SWEEP-OPEN: {item}")
+        if problems:
+            parts.append(f"SWEEP REFUSED: {problems[0][:60]}")
+            flags.append("sweep")
+        if opened:
+            parts.append(f"SWEEP-OPEN: {len(opened)} site(s) outside this package")
+
     if beyond:
         parts.append("TOUCHED_BEYOND: " + ", ".join(beyond[:3]) + (f" (+{len(beyond) - 3})" if len(beyond) > 3 else ""))
     if args.uncommitted and not commits:
@@ -818,6 +876,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--print-line", action="store_true", help="print the RETURNED line as RETURNED-LINE: ... without logging it")
     ap.add_argument("--report", metavar="FILE", help="the agent's report, read only for claims its tools cannot back")
     ap.add_argument("--kind", help="with --report: the agent kind, e.g. unit-test-author")
+    ap.add_argument("--mode", choices=("build", "fix"), default="build",
+                    help="with --report: `fix` for an implementer's MODE: fix return, which must carry a valid SWEEP: line")
     ap.add_argument("--host", default="claude", choices=("claude", "opencode"), help="with --report: where the tool list comes from")
     ap.add_argument("--file-gates", metavar="FILE",
                     help="a gates file of the repository's file-level static checks (those that read $GATE_PATHS); run over the paths the return wrote, a failure flags it FILE-GATE")
@@ -1201,6 +1261,27 @@ def selftest() -> int:
             pd = os.path.join(tmp, "pd.md"); open(pd, "w").write(f"NOTE: x {sent} y\n{sent}\n")
             rc, out = call(["--payload", pd, "--payload-last", sent])
             check("#403: a sentinel repeated in the payload proves nothing", rc == 1)
+
+            # --- --mode fix: a fix return carries SWEEP: lines whose counts add up ---
+            for name, body, want in (
+                    ("sw-ok.md", "SWEEP: helper call — code_callers load_rows — 4 sites: 3 fixed, 1 not applicable\n", True),
+                    ("sw-none.md", "SWEEP: none — a typo in one docstring, no second site\n", True),
+                    ("sw-missing.md", "Fixed it.\n", False),
+                    ("sw-sum.md", "SWEEP: x — grep y — 5 sites: 3 fixed, 1 not applicable\n", False),
+                    ("sw-parse.md", "SWEEP: x — grep y — several sites\n", False),
+                    ("sw-noreason.md", "SWEEP: none —\n", False)):
+                put(tmp, name, body)
+                rc, out = call(["--root", root, "--branch", "feat/empty", "--base", base,
+                                "--report", os.path.join(tmp, name), "--kind", "writer", "--mode", "fix"])
+                check(f"--mode fix: {name} {'accepted' if want else 'refused'}",
+                      (("SWEEP: REFUSED" in out) != want) and (("sweep" in out.splitlines()[0]) != want))
+            put(tmp, "sw-open.md", "SWEEP: x — grep y — 2 sites: 1 fixed, 1 not applicable\nSWEEP-OPEN: tests/a.py:9 — not this package's\n")
+            rc, out = call(["--root", root, "--branch", "feat/empty", "--base", base,
+                            "--report", os.path.join(tmp, "sw-open.md"), "--kind", "writer", "--mode", "fix"])
+            check("--mode fix: SWEEP-OPEN lines are echoed", "SWEEP-OPEN: tests/a.py:9 — not this package's" in out)
+            rc, out = call(["--root", root, "--branch", "feat/empty", "--base", base,
+                            "--report", os.path.join(tmp, "sw-missing.md"), "--kind", "writer"])
+            check("build mode never asks for a SWEEP line", "SWEEP" not in out)
 
             # --- --uncommitted: a drafter writes its owned files and never commits ---
             git(root, "checkout", "-q", "feat/empty")

@@ -20,7 +20,15 @@ Steps (independent; one failing does not stop the next):
                from the run's log (run_tests.outcomes): `failed` is the wanted
                red; `ok` is a vacuous candidate; no result line is unjudged
                (a collection or compile error leaves every test there). A failure
-               count is never the judgement
+               count is never the judgement. Each failed test's failure text is
+               classed `stub` (it reached the placeholder: "not implemented",
+               NotImplementedException/Error, or a `--stub-marker TEXT`), `assert`
+               (it reached a real comparison), `setup` (a panic or exception that
+               is neither: a fixture the database rejects, a literal the parser
+               refuses, a missing env) or `unknown` (no text found). `stub` and
+               `assert` are the wanted red; every `setup` test is a finding,
+               printed `RED-RUN-SETUP: <test> — <line>`: its red proves nothing
+               about the stub, so it goes back to its author
 
 It never routes a vacuous test, never audits the checklist index and never
 re-spawns an author: it lists what the audit should read. The failing tests
@@ -30,7 +38,7 @@ reason?".
 Usage:
     ASD_DRIVER_STRENGTH_GATE_PREP=on python3 strength_gate_prep.py --dossier W-014 \\
         --worktree X --test-path tests/unit/test_flush.py ... --report unit-report.md \\
-        --test-cmd 'cargo test -p flush' [--coverage-cmd 'python3 tools/check_promise_coverage.py ...'] [--log DOSSIER_FILE]
+        --test-cmd 'cargo test -p flush' [--coverage-cmd 'python3 tools/check_promise_coverage.py ...'] [--stub-marker TEXT ...] [--log DOSSIER_FILE]
 
 Exit 0 clean (every test red, nothing uncovered, no weak flag), 1 findings, 2 surprise.
 Modes and the evidence file: see driver_common.py.
@@ -104,6 +112,89 @@ def weak_hits(wt: str, files: list[str]) -> list[str]:
                 if rx.search(line):
                     hits.append(f"{f}:{n} [{label}] {line.strip()[:100]}")
     return hits
+
+
+STUB_RE = re.compile(r"not (?:yet )?implemented|NotImplementedException|NotImplementedError", re.I)
+ASSERT_RE = re.compile(
+    r"assertion|\bleft:|\bright:|\bExpected\b|\bActual\b|AssertionError|\bAssert\.\w+|^\s*E?\s*assert\b|"
+    r"DID NOT RAISE|did not panic|did not throw|but was\b|Should(?:ly)?\b.*\b(?:be|have)\b|\.Should\(\)",
+    re.I | re.M)
+RESULT_HEAD = re.compile(r"^\s*(?:\S+ \[(?:FAIL|PASS|SKIP)\]|(?:Failed|failed|Passed|passed|Skipped|skipped) \S+ [(\[][^)\]]*[)\]])\s*$")
+
+
+def _named(header: str, name: str) -> bool:
+    return re.search(rf"(?<![\w]){re.escape(name)}(?![\w])", header) is not None
+
+
+def failure_text(log: str, name: str) -> str:
+    """The failure text the log holds for one test: a libtest `---- NAME stdout ----` or nextest
+    `--- STDERR: ... NAME ---` block, a pytest `___ NAME ___` section (its `E ` lines), or the indented
+    lines under an xUnit `NAME [FAIL]` / VSTest `Failed NAME [ms]` / Testing.Platform `failed NAME (ms)`
+    header (up to its `Stack Trace:`). Empty when none is found."""
+    log = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", log)
+    lines = log.splitlines()
+    for i, ln in enumerate(lines):
+        rust = re.match(r"^-{3,4} (?:STDERR:|STDOUT:)?\s*(.*?) (?:stdout )?-{3,4}$", ln)
+        if rust and _named(rust.group(1), name):
+            out = []
+            for nxt in lines[i + 1:]:
+                if re.match(r"^(?:-{3,4} |failures:|-{6,})", nxt) or nxt.startswith("stack backtrace"):
+                    break
+                out.append(nxt)
+            return "\n".join(out).strip()
+        py = re.match(r"^_{2,} (\S+(?: \S+)*?) _{2,}$", ln)
+        if py and _named(py.group(1), name):
+            block = []
+            for nxt in lines[i + 1:]:
+                if re.match(r"^_{2,} .* _{2,}$", nxt) or re.match(r"^={3,}", nxt):
+                    break
+                block.append(nxt)
+            errs = [b for b in block if b.startswith("E ")]
+            return "\n".join(e[1:].strip() for e in errs) if errs else "\n".join(block).strip()
+        if RESULT_HEAD.match(ln) and re.match(r"^\s*(?:\S+ \[FAIL\]|[Ff]ailed )", ln) and _named(ln, name):
+            out = []
+            for nxt in lines[i + 1:]:
+                if not nxt.strip():
+                    if out:
+                        break
+                    continue
+                if not nxt[0].isspace() or RESULT_HEAD.match(nxt) or nxt.strip().startswith("Stack Trace"):
+                    break
+                out.append(nxt.strip())
+            return "\n".join(out).strip()
+    return ""
+
+
+def classify_failure(text: str, markers: list[str] | None = None) -> str:
+    """`stub`, `assert`, `setup` or `unknown` for one failure text. A text holding both a stub placeholder
+    and anything else is `stub`: the test reached the stub, whatever else the log says."""
+    if not text.strip():
+        return "unknown"
+    if STUB_RE.search(text) or any(m and m.lower() in text.lower() for m in (markers or [])):
+        return "stub"
+    if ASSERT_RE.search(text):
+        return "assert"
+    return "setup"
+
+
+def failure_line(text: str) -> str:
+    """The one line to show for a failure text: the panic message (not the `panicked at` location line)
+    or the first message line."""
+    keep = [l.strip() for l in text.splitlines()
+            if l.strip() and not l.strip().startswith(("note:", "Error Message:", "Stack Trace:", "stack backtrace"))]
+    if keep and keep[0].startswith("thread ") and "panicked at" in keep[0]:
+        inline = keep[0].split("panicked at", 1)[1]
+        keep = keep[1:] or [inline]
+    return (keep[0] if keep else "")[:160]
+
+
+def classify_red(log: str, red: list[str], markers: list[str]) -> dict[str, tuple[str, str]]:
+    """test -> (class, failure line) for each failed test."""
+    out = {}
+    for n in red:
+        t = failure_text(log, n)
+        out[n] = (classify_failure(t, markers), failure_line(t))
+    return out
 
 
 def step_scope(d: dc.Driver, wt: str, test_paths: list[str]) -> None:
@@ -180,13 +271,24 @@ def step_red_run(d: dc.Driver, args, wt: str, files: list[str]) -> None:
     vacuous = [n for n, o in got.items() if o == "ok"]
     unjudged = [n for n, o in got.items() if o is None]
     first = {f.name: (f.detail[0] if f.detail else "") for f in fails}
+    classes = classify_red(text, red, args.stub_marker or [])
+    counts = {k: sum(1 for c, _ in classes.values() if c == k) for k in ("stub", "assert", "setup", "unknown")}
+    bad = [(n, c, ln) for n, (c, ln) in classes.items() if c in ("setup", "unknown")]
     d.facts["red_run"] = {
         "log": logp, "exit": rc, "parser": parser or "none", "tests_found": len(names),
         "red": red[:40], "passed_on_stub": vacuous[:40], "no_result_line": unjudged[:40],
         "failing_first_line": {k: v[:140] for k, v in list(first.items())[:25]},
+        "failure_classes": counts, "setup_or_unknown": {n: f"{c}: {ln}" for n, c, ln in bad[:40]},
     }
-    d.step("red-run", "ok" if not vacuous and not unjudged and names else "finding",
-           f"{len(names)} test(s) found; {len(red)} red, {len(vacuous)} passed on the stub, {len(unjudged)} unjudged; full log {logp}")
+    clean = not vacuous and not unjudged and not any(c == "setup" for c, _ in classes.values()) and names
+    d.step("red-run", "ok" if clean else "finding",
+           f"{len(names)} test(s) found; {len(red)} red ({counts['stub']} stub, {counts['assert']} assert, "
+           f"{counts['setup']} setup, {counts['unknown']} unknown), {len(vacuous)} passed on the stub, {len(unjudged)} unjudged; full log {logp}")
+    for n, c, ln in bad:
+        if c == "setup":
+            d.finding(f"RED-RUN-SETUP: {n} \u2014 {ln}")
+        else:
+            d.step("red-run-unknown", "ok", f"RED-RUN-SETUP: {n} \u2014 {ln or 'no failure text found'}")
     if not names:
         d.finding("no test names found in the named files — judge the run by hand")
     if vacuous:
@@ -238,6 +340,8 @@ def build_parser(ap) -> None:
     ap.add_argument("--test-path", action="append", default=[], help="a TEST_PATHS entry (file or directory; repeatable)")
     ap.add_argument("--report", help="the unit author's report (names the checklist members it covers)")
     ap.add_argument("--test-cmd", help="the command that runs the new tests only, on the stubs")
+    ap.add_argument("--stub-marker", action="append", default=[], metavar="TEXT",
+                    help="a placeholder text of the repository's own stubs (repeatable); a failure containing it is class `stub`")
     ap.add_argument("--coverage-cmd", help="the repository's own promise-coverage command, run as given")
 
 
@@ -249,6 +353,27 @@ def selftest() -> int:
            "def test_py():\n    assert x\n")
     c("test names found for rust and python", test_names(src) == ["good_one", "vacuous_one", "test_py"])
     c("js it() names", test_names("it('does a thing', () => {})\n") == ["does a thing"])
+    rust = ("failures:\n\n---- t::stubbed stdout ----\nthread 't::stubbed' panicked at src/lib.rs:4:5:\nnot implemented\nnote: run with `RUST_BACKTRACE=1`\n\n"
+            "---- t::cmp stdout ----\nthread 't::cmp' panicked at tests/t.rs:9:5:\nassertion `left == right` failed\n  left: 1\n right: 2\n\n"
+            "---- t::parse stdout ----\nthread 't::parse' panicked at tests/t.rs:3:30:\ncalled `Result::unwrap()` on an `Err` value: ParseError(\"bad id\")\n\n"
+            "---- t::todo stdout ----\nthread 't::todo' panicked at src/lib.rs:8:5:\nnot yet implemented: later\n\nfailures:\n    t::cmp\n")
+    c("rust: placeholder is stub", classify_red(rust, ["t::stubbed", "t::todo"], []) == {"t::stubbed": ("stub", "not implemented"), "t::todo": ("stub", "not yet implemented: later")})
+    c("rust: assertion is assert", classify_red(rust, ["t::cmp"], [])["t::cmp"][0] == "assert")
+    c("rust: unwrap on Err is setup, with the message line", classify_red(rust, ["t::parse"], [])["t::parse"] == ("setup", "called `Result::unwrap()` on an `Err` value: ParseError(\"bad id\")"))
+    nextest = "--- STDERR:              c::bin t::db ---\nthread 't::db' panicked at tests/t.rs:3:5:\nconstraint violation\n------------\n"
+    c("nextest block read", classify_red(nextest, ["t::db"], [])["t::db"][0] == "setup")
+    py = ("____ test_a ____\n\n    def test_a():\n>       x()\nE       NotImplementedError\n\n____ test_b ____\nE       assert 1 == 2\n"
+          "____ test_c ____\nE       FileNotFoundError: [Errno 2] no such file\n=== short test summary ===\n")
+    c("pytest: stub, assert, setup", [classify_red(py, [n], [])[n][0] for n in ("test_a", "test_b", "test_c")] == ["stub", "assert", "setup"])
+    cs = ("  Ns.C.Stubbed [FAIL]\n    System.NotImplementedException : The method is not implemented.\n    Stack Trace:\n      at X.Assert()\n"
+          "  Ns.C.Cmp [FAIL]\n    Assert.Equal() Failure\n    Expected: 3\n    Actual:   4\n"
+          "  Ns.C.Db [FAIL]\n    Npgsql.PostgresException : 23503: violates foreign key\n")
+    c("xunit: stub, assert, setup", [classify_red(cs, [n], [])[n][0] for n in ("Ns.C.Stubbed", "Ns.C.Cmp", "Ns.C.Db")] == ["stub", "assert", "setup"])
+    vs = "  Failed Ns.C.Env [3 ms]\n  Error Message:\n   System.InvalidOperationException : missing env DB_URL\n  Stack Trace:\n     at x\n"
+    c("vstest: error message line", classify_red(vs, ["Ns.C.Env"], [])["Ns.C.Env"] == ("setup", "System.InvalidOperationException : missing env DB_URL"))
+    c("no text is unknown", classify_failure("") == "unknown" and failure_text("nothing here", "t") == "")
+    c("both stub and setup text prefers stub", classify_failure("connection refused\nnot implemented") == "stub")
+    c("repo marker gives stub", classify_failure("panicked: STUB-BODY hit", ["stub-body"]) == "stub" and classify_failure("panicked: STUB-BODY hit") == "setup")
     with tf.TemporaryDirectory() as tmp:
         wt = os.path.join(tmp, "x")
         dc.fixture_repo(wt)
@@ -276,6 +401,14 @@ def selftest() -> int:
         data = json.load(open(os.path.join(ev, os.listdir(ev)[0])))
         c("good_one judged red with its first line", data["facts"]["red_run"]["red"] == ["good_one"]
           and "good_one" in data["facts"]["red_run"]["failing_first_line"])
+        setup_cmd = ("printf 'test good_one ... FAILED\\ntest vacuous_one ... FAILED\\n\\nfailures:\\n\\n---- vacuous_one stdout ----\\n"
+                     "thread vacuous_one panicked at tests/t.rs:7:5:\\ncalled Result::unwrap() on an Err value: ParseError\\n\\nfailures:\\n\\n"
+                     "---- good_one stdout ----\\nthread good_one panicked at tests/t.rs:3:5:\\nnot implemented\\n\\nfailures:\\n\\n"
+                     "test result: FAILED. 0 passed; 2 failed; 0 ignored\\n'; exit 101")
+        rc, out = dc.run_self("strength_gate_prep.py", *args[:-1], f"sh -c \"{setup_cmd}\"", env=env)
+        c("a setup-class red is a RED-RUN-SETUP finding", rc == 1 and "RED-RUN-SETUP: vacuous_one" in out and "ParseError" in out)
+        data = json.load(open(os.path.join(ev, sorted(os.listdir(ev))[-1])))
+        c("evidence carries the class counts", data["facts"]["red_run"]["failure_classes"] == {"stub": 1, "assert": 0, "setup": 1, "unknown": 0})
         dc.fixture_write(wt, "tests/extra.rs", "x\n")
         rc, out = dc.run_self("strength_gate_prep.py", *args, env=env)
         c("an uncommitted path outside TEST_PATHS is a scope finding", "outside the named TEST_PATHS" in out)

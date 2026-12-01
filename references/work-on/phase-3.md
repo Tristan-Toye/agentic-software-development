@@ -116,6 +116,15 @@ so re-derive them in it, never fall back to a Phase 5 manual diff.
 
 Detail: `ref_section` with `phase-3-conditional` and the heading "Grep for census pins the contract shifts, and log CENSUS". (when the contract adds a migration, a table or a counted file, moves code or a file, changes a string identifier's shape, or tightens a value (a validated member, a required constructor parameter, a defaults entry: census its producers); otherwise log `CENSUS: none — <what was grepped>`, which `--pre-fanout` requires every run.)
 
+**After the contract commit, regenerate what the repository derives from it.**
+`python3 ${PLUGIN_ROOT}/scripts/stub_preflight.py --root <X> --base <baseline_commit> --dossier <dossier> --skip build --repair`
+runs the repository's generated-file checks and repairs (an inventory, a
+diagram anchor, an index), checks the migration numbers, and lists the files
+that still spell a name the contract removed: each `DROPPED … owner: UNOWNED`
+row is a `CENSUS:` row you have not written yet. Commit a repair as its own
+commit on the contract. A repository with no entry in
+`config/stub-preflight.json` still gets the last check.
+
 **Every prose promise in `## Contract` maps to a criterion.** Each sentence of
 the contract's prose (outside code blocks) that promises observable behaviour
 of a binary, a wiring step, an environment variable, a router mount or a
@@ -139,7 +148,14 @@ be constructible without invoking the subject.
 1. **Slice it per surface, and make the slices add up.** Each unit author gets
    exactly the lines its surface can observe — but every line lands with
    exactly one author, and the slices reassembled must equal the whole. A line
-   nobody owns is a promise no test will assert.
+   nobody owns is a promise no test will assert. Enumerate every contract
+   surface, integration ones as much as unit ones (a surface handed prose
+   contributes no lines), with the criteria as an input and never the source;
+   a promise that needs a real service still gets a line naming the mechanism
+   that induces it, or an accepted gap with its reason. A line whose rule has
+   no subject on an author's surface is dropped for that author or says so on
+   the line: a blind author cannot tell a promise that does not apply from one
+   it failed to cover.
 2. **Diff it against the acceptance criteria.** Every criterion must trace to
    at least one checklist line *at least as strong as the criterion*. A
    checklist line that cites a criterion while observing less than it passes
@@ -186,6 +202,12 @@ be constructible without invoking the subject.
    every one on such a line, three delete-first rewrite rounds to fix.
    `check_payload.py` warns on an untagged "exactly" line.
 
+When the change alters a property of the bytes a system stores, sends or
+receives (size, encoding, compressibility, alignment), find every existing
+fixture whose assertion rests on that property before the fan-out and re-derive
+its inputs; where a payload tells an author to copy such a fixture, write the
+re-derived requirement into it, since the author cannot discover it.
+
 Detail: `ref_section` with `phase-3-conditional` and the heading "Tag the lines that hold over a whole domain as properties (Eight diffs, item 8)". (when `PROPERTY_LIBRARY` names a library; with none, tag nothing.)
 
 Detail: `ref_section` with `phase-3-conditional` and the heading "A contract the plan already reviewed: re-review only what changed". (when `.discovery/contract-review/<ID>.json` exists beside the live dossier.)
@@ -196,7 +218,9 @@ either is invisible to you for the same reason. `contract-reviewer` never
 sees the dossier, the plan, or your checklist — its payload is the
 materialised contract files (`CONTRACT_PATHS`), the acceptance criteria
 verbatim, and the observability-checklist rules (`CHECKLIST_RULES`), and it
-derives its **own** `PROMISE_CHECKLIST` from the stubs alone. **When a stub
+derives its **own** `PROMISE_CHECKLIST` from the stubs alone. `CRITERIA` holds only the
+criteria a stub must carry; one owned by an integration test or the stack goes
+in `CRITERIA_NOT_FOR_STUBS` (id and owner), which the reviewer never reports as a defect. **When a stub
 extends a base class that is not in the contract, stage that base's template
 method in `BASE_TEMPLATES`** (`path:start-end`, the template method and what
 it runs before the hook): the reviewer checks every edge promise on the

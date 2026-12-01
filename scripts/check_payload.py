@@ -98,7 +98,9 @@ Nineteen failure modes this catches, each of which cost a real build:
     payload of this kind linted without the flag warns that the excerpt was
     not compared.
 
-12. **A whole-value checklist line with no assertion form** (WARNING). A
+12. **A whole-value checklist line with no assertion form** (DEFECT when the line names a
+    result literal in backticks, "gives exactly `[A, B]`", LRN-0144; WARNING for the looser
+    "exactly" wording). A
     `PROMISE_CHECKLIST` line that states the whole result — "gives exactly",
     "returns `[A, B]`" — is one equality over the whole value, and the line
     says so with a `[whole-value]` tag (or `[member]` for membership of the
@@ -182,6 +184,11 @@ Nineteen failure modes this catches, each of which cost a real build:
 19. **An integration excerpt that carries the `## Build log`** (LRN-0023). A
     `DOSSIER` file that exists and holds the heading has leaked the run's
     rulings, whatever its path: one Read returns the whole file.
+
+20. **A line that sends an agent to obtain a credential** (LRN-0024). An
+    instruction verb (find, read, get, fetch, copy...) followed by an API key,
+    password, secret, credential or access token, outside a negation: an
+    agent sent hunting copies the live secret into its transcript.
 
 Verbatim prose is exempt from two heuristics. Fields that paste text the
 orchestrator did not write (VERBATIM_FIELDS: `CRITERIA`, `CONTRACT`, the
@@ -293,7 +300,7 @@ FIELDS: dict[str, dict[str, set[str]]] = {
     },
     "contract-reviewer": {
         "required": {"WORKTREE_DIR", "CONTRACT_PATHS", "CRITERIA", "CHECKLIST_RULES"},
-        "optional": {"BASE_TEMPLATES"},
+        "optional": {"BASE_TEMPLATES", "CRITERIA_NOT_FOR_STUBS"},
     },
     "stub-materialiser": {
         "required": {"WORKTREE_DIR", "CONTRACT", "OWNED_PATHS", "STUB_STYLE", "BUILD_CHECK"},
@@ -428,7 +435,7 @@ def census_findings(lines: list[str]) -> list[str]:
 def skeleton_findings(lines: list[str], kind: str | None) -> tuple[list[str], list[str]]:
     """Fields the test-author skeletons carry beyond the plain field list:
     a unit CONTRACT without path lines (#184, warning), an integration
-    PROMISE_CHECKLIST without CITATION (#185, warning), and a unit TEST_PATHS
+    PROMISE_CHECKLIST without CITATION (#185, LRN-0074, defect), and a unit TEST_PATHS
     naming an existing file without CORRECTION (#198, defect)."""
     defects: list[str] = []
     warnings: list[str] = []
@@ -457,10 +464,15 @@ def skeleton_findings(lines: list[str], kind: str | None) -> tuple[list[str], li
                     break
     if kind in ("unit-test-author", "integration-test-author") and "CENSUS" in names:
         defects.extend(census_findings(lines))
-    if kind == "integration-test-author" and "PROMISE_CHECKLIST" in names and "CITATION" not in names:
-        warnings.append(
+    if (kind == "integration-test-author" and "PROMISE_CHECKLIST" in names
+            and "CITATION" not in names
+            and not field_value(lines, "PROMISE_CHECKLIST").strip().lower().startswith("none")):
+        defects.append(
             "PROMISE_CHECKLIST is given but there is no CITATION: the Phase 5 index is built "
-            "by grepping citations across the new test files, so the author needs the shape."
+            "by grepping citations across the new test files, so the author needs the shape "
+            "(add `CITATION: |` with the exact comment shape, its position relative to the "
+            "test attribute, and the rule that each identifier appears on exactly one line) "
+            "(LRN-0074)."
         )
     return defects, warnings
 
@@ -491,6 +503,9 @@ EXCERPT_SECTIONS = ("## Problem", "## Approach", "## Acceptance criteria")
 # assertion form.
 WHOLE_VALUE_HINT = re.compile(r"\bexactly\b|\b(gives|returns|yields)\s+`")
 ASSERTION_TAG = re.compile(r"\[(whole-value|member)\]")
+# The exact core of the hint (LRN-0144): a result LITERAL in backticks after the verb.
+# "raises exactly once" stays a warning; "gives exactly `[A, B]`" is a defect.
+WHOLE_VALUE_LITERAL = re.compile(r"\b(gives|returns|yields)\s+(exactly\s+)?`|\bexactly\s+`")
 # A checklist line the unit author writes as a property test, and the kinds a
 # contract line can justify (references/formats/dossier.md, property lines).
 PROPERTY_TAG = re.compile(r"\[property(?::\s*([\w-]*))?\]")
@@ -1567,14 +1582,20 @@ def env_claim_findings(lines: list[str]) -> list[str]:
     return out
 
 
-def assertion_form_findings(lines: list[str], kind: str | None) -> list[str]:
-    """A checklist line that states the whole result names its assertion form."""
+def assertion_form_findings(lines: list[str], kind: str | None, strict: bool = False) -> list[str]:
+    """A checklist line that states the whole result names its assertion form.
+
+    `strict` returns only the lines that state a result literal (a defect, LRN-0144); the
+    default returns the looser "exactly" lines, which stay a warning."""
     if kind != "unit-test-author":
         return []
     out: list[str] = []
     for number in sorted(field_line_numbers(lines, "PROMISE_CHECKLIST")):
         line = lines[number - 1]
-        if WHOLE_VALUE_HINT.search(line) and not ASSERTION_TAG.search(line):
+        hit = WHOLE_VALUE_LITERAL if strict else WHOLE_VALUE_HINT
+        if strict is False and WHOLE_VALUE_LITERAL.search(line):
+            continue  # reported as a defect by the strict pass
+        if hit.search(line) and not ASSERTION_TAG.search(line):
             out.append(
                 "checklist line %d states a whole result with no assertion-form tag: "
                 "%r. Tag it [whole-value] — one equality over the whole value, never "
@@ -1800,6 +1821,33 @@ def no_verify_findings(lines: list[str]) -> list[str]:
     return out
 
 
+# LRN-0024: a payload never sends an agent to obtain a secret. The exact core: an
+# instruction verb, then a credential noun in the same sentence ("read the API key from .env").
+# A bare "token" is not a noun here (LLM tokens); a line that forbids it passes.
+SECRET_HUNT = re.compile(
+    r"\b(find|obtain|discover|look\s+up|locate|retrieve|fetch|grab|copy|get|read|search\s+for|"
+    r"hunt\s+for|ask\s+for|export|source)\b[^.\n]{0,60}?"
+    r"\b(api[ _-]?keys?|(?:access|auth|bearer|login|session|api)\s+tokens?|passwords?|"
+    r"secrets?(?![-\w])|credentials?|private\s+keys?)\b",
+    re.IGNORECASE,
+)
+
+
+def secret_hunt_findings(lines: list[str]) -> list[str]:
+    """A line that tells an agent to obtain a credential (LRN-0024)."""
+    out: list[str] = []
+    for number, line in enumerate(lines, 1):
+        found = SECRET_HUNT.search(line)
+        if found and not NEGATED.search(line[:found.end()]):
+            out.append(
+                "line %d tells an agent to obtain a secret (%r): an agent sent hunting copies the "
+                "live credential into its transcript. State a credential the orchestrator already "
+                "used, name the exact command that materialises one, or run the verification that "
+                "needs it in your own shell (LRN-0024)." % (number, found.group(0)[:50])
+            )
+    return out
+
+
 # LRN-0032: the stub-materialiser's BUILD_CHECK gates the contract commit every implementer forks from.
 SINGLE_CRATE = re.compile(r"\bcargo\b[^\n]*\s(?:-p|--package)[\s=]")
 WORKSPACE_FORM = re.compile(r"--workspace|--all\b")
@@ -2019,6 +2067,7 @@ def lint(lines: list[str], kind: str | None, worktree: str | None,
     defects.extend(verb_findings(lines, worktree))
     defects.extend(build_check_findings(lines, kind))
     defects.extend(no_verify_findings(lines))
+    defects.extend(secret_hunt_findings(lines))
     defects.extend(excerpt_leak_findings(lines, kind))
 
     # 7. a checklist surface the author's world does not carry
@@ -2074,6 +2123,7 @@ def lint(lines: list[str], kind: str | None, worktree: str | None,
     defects.extend(unit_size_findings(lines, kind))
     defects.extend(seam_facts_findings(lines, kind))
     warnings.extend(commit_env_findings(lines, kind))
+    defects.extend(assertion_form_findings(lines, kind, strict=True))
     warnings.extend(assertion_form_findings(lines, kind))
     warnings.extend(negative_input_findings(lines, kind))
     # 12c. a property line the author cannot write as one
@@ -2223,6 +2273,8 @@ def _selftest_cases() -> int:
     case("contract reviewer clean", cr_ok, "contract-reviewer", False)
     case("contract reviewer: BASE_TEMPLATES is a known field", cr_ok + "BASE_TEMPLATES: src/base.py:40-88\n", "contract-reviewer", False)
     case("#403: the PAYLOAD-END sentinel is not an unknown field", cr_ok + "PAYLOAD-END: CR1 1a2b3c4d\n", "contract-reviewer", False)
+    case("contract reviewer: CRITERIA_NOT_FOR_STUBS is a known field",
+         cr_ok + "CRITERIA_NOT_FOR_STUBS: |\n  2 — owner tests/integration/test_x.py, env vm\n", "contract-reviewer", False)
     case("contract reviewer: an unknown field is still refused", cr_ok + "PLAN: the dossier\n", "contract-reviewer", True)
     # --- #198: a unit-author round on an existing test file needs CORRECTION ---
     unit_existing = unit_ok.replace("TEST_PATHS: {REAL}/tests/unit/test_flush.py",
@@ -2383,9 +2435,13 @@ def _selftest_cases() -> int:
          "BOUNDARIES: none\nCONTRACT_HASH: 3f2611f0a91c4d8e\n"
          "CENSUS: |\n  scripts/check.sh:3 — the expected count becomes 18\n",
          "integration-test-author", False, host="claude", tools=["Read", "Grep", "Glob", "Write", "Edit"])
-    case("assertion form: a whole-value line with no tag warns",
+    case("assertion form: a result literal with no tag is a defect (LRN-0144)",
          pasted.replace("PROMISE_CHECKLIST: |\n  flush — return meaning: count\n",
                         "PROMISE_CHECKLIST: |\n  flush — order: gives exactly `[A, B]`\n"),
+         "unit-test-author", True, "assertion-form tag", host="claude", tools=write_only)
+    case("assertion form: the looser `exactly` wording with no literal only warns",
+         pasted.replace("PROMISE_CHECKLIST: |\n  flush — return meaning: count\n",
+                        "PROMISE_CHECKLIST: |\n  flush — retry: raises exactly once\n"),
          "unit-test-author", False, must_warn="assertion-form tag", host="claude", tools=write_only)
     case("assertion form: a tagged whole-value line is quiet",
          pasted.replace("PROMISE_CHECKLIST: |\n  flush — return meaning: count\n",
@@ -2539,13 +2595,17 @@ def _selftest_cases() -> int:
                        "DOSSIER: {REAL}/.discovery/dossiers/W-014-x.md"),
          "integration-test-author", True, "not an excerpt", host="claude", tools=rw)
     case("integration author: a routed unit surface may carry PROMISE_CHECKLIST",
-         integ + "PROMISE_CHECKLIST: |\n  flush — return meaning: count\n",
+         integ + "PROMISE_CHECKLIST: |\n  flush — return meaning: count\nCITATION: |\n  // promise: x\n",
          "integration-test-author", False, host="claude", tools=rw,
          live="{REAL}/.discovery/dossiers/W-014-x.md")
 
-    case("integration author: PROMISE_CHECKLIST without CITATION warns",
+    case("integration author: PROMISE_CHECKLIST without CITATION is a defect (LRN-0074)",
          integ + "PROMISE_CHECKLIST: |\n  flush — return meaning: count\n",
-         "integration-test-author", False, must_warn="CITATION", host="claude", tools=rw,
+         "integration-test-author", True, "no CITATION", host="claude", tools=rw,
+         live="{REAL}/.discovery/dossiers/W-014-x.md")
+    case("integration author: `PROMISE_CHECKLIST: none` needs no CITATION (nothing to cite)",
+         integ + "PROMISE_CHECKLIST: none (IT-2 carries them)\n",
+         "integration-test-author", False, host="claude", tools=rw,
          live="{REAL}/.discovery/dossiers/W-014-x.md")
     case("integration author: PROMISE_CHECKLIST with CITATION does not warn",
          integ + "PROMISE_CHECKLIST: |\n  flush — return meaning: count\n"
@@ -2609,7 +2669,8 @@ def _selftest_cases() -> int:
          unit_ok, "unit-test-author", True, "no TEST_FORM_RULES", host="opencode", worktree=True,
          repo_files=forms)
 
-    integ_grant = integ + "PROMISE_CHECKLIST: |\n  flush — invalid case: RepoGrant::mint(bad) raises\n"
+    integ_grant = integ + ("PROMISE_CHECKLIST: |\n  flush — invalid case: RepoGrant::mint(bad) raises\n"
+                           "CITATION: |\n  // promise: x\n")
     case("integration author with a routed checklist: an unstaged surface is a defect",
          integ_grant, "integration-test-author", True, "RepoGrant", host="claude", tools=rw,
          live="{REAL}/.discovery/dossiers/W-014-x.md")
@@ -2934,6 +2995,12 @@ def _selftest_cases() -> int:
          impl.replace("HOOKS: none\n", "HOOKS: |\n  run git commit -n -m x\n"), "implementer", True, "skips the hook")
     case("LRN-0088: a line that forbids the skip passes",
          impl.replace("HOOKS: none\n", "HOOKS: |\n  never use --no-verify here\n"), "implementer", False)
+    case("LRN-0024: a line that sends the agent to read a key is refused",
+         impl.replace("HOOKS: none\n", "HOOKS: |\n  read the API key from .env and call the service\n"), "implementer", True, "LRN-0024")
+    case("LRN-0024: a line that forbids reading the password passes",
+         impl.replace("HOOKS: none\n", "HOOKS: |\n  never read the password from the vault\n"), "implementer", False)
+    case("LRN-0024: a bare token count is no credential",
+         impl.replace("HOOKS: none\n", "HOOKS: |\n  get the token count from the response\n"), "implementer", False)
     stub = ("WORKTREE_DIR: {REAL}\nCONTRACT: |\n  fn a()\nOWNED_PATHS: src/flush.py\n"
             "STUB_STYLE: |\n  unimplemented!()\nBUILD_CHECK: cargo check --locked\n")
     case("LRN-0032: a workspace-wide BUILD_CHECK passes",

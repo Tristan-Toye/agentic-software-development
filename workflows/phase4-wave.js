@@ -52,6 +52,7 @@ const modelFor = (agentType) => AGENT_MODELS[agentType] || { model: 'sonnet', ef
 //                 writing during the run (live dossier, an ADR it amends). Neither hides a path
 //                 under owned or a path the agent changed.
 //   kind          the agent kind, for verify_return.py --report
+//   mode          `fix` for an implementer in MODE: fix (compose_payloads.py --crs sets it): its report must carry SWEEP: lines
 //   contractHash, contractFiles   both together or neither, for the contract-hash check;
 //                 contractHash is the full 64-hex CONTRACT_HASH (a prefix is refused at
 //                 launch — a truncated copy once verified nothing)
@@ -200,6 +201,8 @@ function verifyArgs(item, reportPath, report) {
   // Writers without Bash never commit: a drafter, and both test-author kinds (the orchestrator commits their files).
   if (WRITE_ONLY_KINDS.has(item.kind)) cmd.push('--uncommitted')
   if (report) cmd.push('--report', reportPath, '--kind', item.kind || '')
+  // A MODE: fix implementer's return must carry valid SWEEP: lines (verify_return.py --mode fix).
+  if (report && item.mode === 'fix') cmd.push('--mode', 'fix')
   // The verified return frees exactly its own slot (a dead agent included: the release never depends on a report).
   if (adm && item.slot) cmd.push('--release', adm.holder, '--provider', adm.provider, '--model', adm.model, '--slot', String(item.slot))
   return cmd

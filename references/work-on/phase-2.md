@@ -61,7 +61,7 @@ log`**.
 
 | Work | Agent | Gate — delegate only past it | Below the gate |
 |---|---|---|---|
-| Place the contract as stubs | `stub-materialiser` | `## Contract` carries **more than four members** | type the stubs yourself |
+| Place the contract as stubs | `materialise_stubs.py`, else `stub-materialiser` | route by the contract's **shape** first (below); `stub-materialiser` only for what the script reports as `GAP:` or has no profile for | type the stubs yourself only at **four members or fewer**, or for non-code |
 | List the blast radius | `blast-radius-scout` | `ocr delegate preview` returns **more than five reviewable files** | run `preview` and narrow it from `--stat` yourself |
 | Draft ADRs / the PR description | `document-drafter` | ADRs are due, or the PR description is being written | write them yourself |
 | Write the unit tests of one package | `unit-test-author` | **no gate to delegate — but a package past 20 `PROMISE_CHECKLIST` lines is split before the spawn**: the harness file first, then one author per further `TEST_PATHS` file, concurrently once they share no file (`check_payload.py` refuses it) | — |
@@ -160,6 +160,14 @@ This is the step everything else depends on.
 
    Detail: `ref_section` with `phase-2-conditional` and the heading "A stub that extends a base class outside the contract inherits that base's decisions". (when a stub overrides a hook of a template method.)
 
+   **Check what the contract names against the manifests.** The package that
+   will implement it must reach every type it names from its own declared
+   dependencies (a stub body names no dependency, so a green check over stubs
+   proves nothing); for every type whose shape the contract changes, find each
+   package whose tests construct it and check that package's test
+   dependencies too, since a struct without a default is built field by field
+   wherever it is used.
+
    **Re-check the `Depends on` column specifically.** `/plan` wrote it against
    a prose contract, where package B genuinely needed package A's types to
    exist. Once you materialise the contract they DO exist, as stubs that
@@ -217,7 +225,8 @@ This is the step everything else depends on.
    <dossier id>`: the id is local, and a contract commit that carries it in
    its message or its text is refused with the file named, before any
    fan-out branch forks from it (removing it later rewrites every commit on
-   top).
+   top). Add `--contract` for the contract commit: it refuses a gates file whose only compile gate is
+   one package (`cargo check -p X`, one csproj), because every fork's base must compile the whole workspace (LRN-0032).
 
    Detail: `ref_section` with `phase-2-conditional` and the heading "Read the repository's commit hooks before the contract commit, and decide the hook policy". (every run records `hooks=none` or `hooks=<hook> — <policy>` before the fan-out (`--pre-fanout` refuses without it) and `contract_commit=$(git rev-parse HEAD)` right after the contract commit; read it when the repository has commit hooks.)
 
@@ -328,30 +337,56 @@ You write this yourself. Do not delegate it: the contract is what you will
 referee with in Phase 6, and a contract you did not write is one you cannot
 referee with.
 
-The contract stays yours; the transcription need not. Past the gate (more
-than four members) pick the route by the contract's shape:
+The contract stays yours; the transcription need not. Pick the route by the
+contract's **shape first, size second**; `self` means only "small":
 
-- **Signature-only code** — every member a `;`-terminated signature with
-  documentation comments (C# declarations): run
+- **Signature-only code, new files** (C# or Rust: `;`-terminated signatures
+  with documentation comments): run
   `python3 ${PLUGIN_ROOT}/scripts/materialise_stubs.py --root X
   --contract-paths <the contract files> --owned <stub targets> --check
   [--definitions-from <live dossier>] [--build-check '<compile>']`. It copies
-  every contract line byte-for-byte, gives each member that needs one a
-  throwing body, places `### Definitions` terms (refusing one in no contract
-  byte), and runs the mechanical diff itself — no agent, no pasted payload,
-  and a 53 KB contract is as cheap as a 5 KB one.
-- **Anything else**: spawn `stub-materialiser` (payload in
-  `references/payloads/stub-materialiser.md`) to place the contract verbatim as
-  compiling stubs in `X` while you refine the packages.
+  every contract line byte-for-byte, gives each member that needs one the
+  repo's placeholder body (`<root>/.agentic/stubs.json`, or `--placeholder` and
+  `--hold-line`), places `### Definitions` terms (refusing one in no contract
+  byte), and runs the mechanical diff itself, at any size. A 53 KB contract is
+  as cheap as a 5 KB one.
+- **The contract edits existing members** (changes a signature or a
+  documentation comment, adds a member to an existing type): the same command.
+  When the target file exists it is edited in place: the contract's docs and
+  signature replace the member's, an existing body stays, a missing member is
+  appended in its container with the placeholder.
+- **A member the script reports as `GAP:`** (exit 3), or code it has no
+  profile for: spawn `stub-materialiser` (payload in
+  `references/payloads/stub-materialiser.md`) for those members only, to place
+  them verbatim as compiling stubs in `X` while you refine the packages.
+- **Not typed code** (shell, SQL, config, docs): type it yourself.
+- **Stubs `/plan` already materialised**: type nothing; verify them.
+- **Four members or fewer** and no script route fits: type the stubs yourself.
+  A contract revision in a later phase that touches a few members takes the
+  script route too; it is the same command.
 
-Below the gate, type the stubs yourself. Either way, compare every signature
-**and every documentation-comment block** mechanically against `## Contract`
-before you commit: each contract doc sentence lands verbatim or is reconciled
-with a `## Build log` note, because you referee with this text and a byte of
-drift is a defect, not a style issue. Log the gate decision and the route:
+On every route the closing step is the same call, before the contract commit:
 
 ```
-STUB-GATE: transform — <N> members, signature-only, materialise_stubs.py
+python3 ${PLUGIN_ROOT}/scripts/materialise_stubs.py --verify --root X
+  --contract-paths <the contract files> --owned <stub targets>
+  [--definitions-from <live dossier>] [--build-check '<compile>']
+```
+
+It writes nothing and prints one result line each for the signature and
+documentation-comment diff, the `### Definitions` check and the build check
+(exit 1 on any failure). Hand-typing skips exactly these checks, and a
+`### Definitions` term that reaches no stub and a contract commit that does not
+build lint-clean are the defects that recur. Each contract doc sentence lands
+verbatim or is reconciled with a `## Build log` note, because you referee with
+this text and a byte of drift is a defect, not a style issue. Log the gate
+decision and the result line of the verify call:
+
+```
+STUB-GATE: transform — <N> members, materialise_stubs.py (<profile>)
+STUB-GATE: transform-edits — <N> members, <M> existing edited in place
 STUB-GATE: stub-materialiser — <N> members, <why the transform cannot run>
+STUB-GATE: non-code — <N> members, <shell|sql|config|docs>, typed by the orchestrator
+STUB-GATE: reused — stubs from /plan at <sha>, verified
 STUB-GATE: self — <N> members, under the gate
 ```

@@ -78,6 +78,11 @@ When your prompt is `PAYLOAD_FILE: <path>` (with `PAYLOAD_SHA256`), read that fi
   nothing else in the worktree except files they import for types.
 - `CRITERIA` — the acceptance criteria, verbatim. The contract must be able
   to express every one; you check that reachability.
+- `CRITERIA_NOT_FOR_STUBS` (optional) — the criteria an integration test or
+  the running stack owns, as id and owner only. They are observable only with
+  the real implementation, so the stubs are not expected to reach them: never
+  report one as unreachable or as a defect. A stub documentation comment that
+  contradicts one of them is still a `DEFECT:`.
 - `BASE_TEMPLATES` (optional) — base classes outside the contract that a
   stub extends, as `path:start-end` ranges: the template method and what it
   does before it calls the subclass. Read exactly these ranges.
@@ -112,7 +117,7 @@ When your prompt is `PAYLOAD_FILE: <path>` (with `PAYLOAD_SHA256`), read that fi
    `pub`/`public`/export is a defect, not a style point.
 4. Check the words. `efficiently`, `properly`, `safely` are not promises —
    a docstring carrying one is a defect.
-5. Check reachability: every criterion in `CRITERIA` must trace to at least
+5. Check reachability: every criterion in `CRITERIA` (not `CRITERIA_NOT_FOR_STUBS`) must trace to at least
    one checklist line at least as strong as the criterion. A criterion the
    contract cannot express is a gap in the contract.
 6. Check edge promises against the base (`BASE_TEMPLATES`). For a stub that

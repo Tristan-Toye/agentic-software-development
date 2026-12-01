@@ -39,6 +39,10 @@ history. `correctness` is the one lens that sees the change: its payload names
 the diff as a file (`DIFF`, written by `--review-base`), and it files defects
 only, each proven red before anyone fixes it.
 
+**Stale names.** When the change removed or renamed a constant, type or function, run
+`python3 ${PLUGIN_ROOT}/scripts/stale_names.py --root X --base <baseline>`: it lists the comments and
+`.md` lines that still name a removed definition (LRN-0069); reword each onto what holds the value now.
+
 **Mark the signals, once per sweep.** Run `python3 ${PLUGIN_ROOT}/scripts/review_signals.py
 --root X --base <baseline> --log <live dossier>`, which appends its three summary lines
 (`FAILURE-SIGNALS:`, `LOG-SIGNALS:`, `SECURITY-TRIGGERS:`) to `## Build log` as they print. Compose the architecture payload

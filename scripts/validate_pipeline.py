@@ -765,6 +765,7 @@ REVIEW_RULE_SEVERITY = {
     "contract-covers-paths": "error",
     "anchor-symbol": "warn",
     "approach-rejected": "error",
+    "package-guard": "error",
 }
 REVIEW_RULE_STATUSES = ("planned", "ready")
 # `approach-rejected` is an error only for a dossier created on or after this date (the day the rule landed); an
@@ -823,6 +824,42 @@ def check_contract_covers_paths(where: str, contract: str, criteria: str, rows: 
     """Every path the contract or the criteria's owner annotations touch is under some work package's path."""
     for msg in contract_path_findings(contract, criteria, rows):
         _review_emit(rep, "contract-covers-paths", where, msg)
+
+
+def sibling_test_names(path: str) -> list[str]:
+    """The sibling test-file names that conventionally guard `path` (empty for a test file itself)."""
+    stem, ext = os.path.splitext(os.path.basename(path))
+    if not stem or re.search(r"(^test_|_tests?$|\.(test|spec)$)", stem):
+        return []
+    return [f"{stem}_test{ext}", f"test_{stem}{ext}", f"{stem}.test{ext}", f"{stem}_tests{ext}",
+            f"{stem}.spec{ext}"]
+
+
+def package_guard_findings(rows: list[tuple[str, list[str]]], repo_root: Path) -> list[str]:
+    """LRN-0123, the exact core: a file a package changes whose sibling test exists in the checkout
+    and is owned by no package. The caller of an ADDED file leaves no text to find; not checked."""
+    flat = [p.strip().strip("`") for _, paths in rows for p in paths]
+    out: list[str] = []
+    for name, paths in rows:
+        for raw in paths:
+            path = raw.strip().strip("`")
+            if not path or any(ch in path for ch in "*?[") or not (repo_root / path).is_file():
+                continue
+            for sibling in sibling_test_names(path):
+                guard = os.path.join(os.path.dirname(path), sibling)
+                if (repo_root / guard).is_file() and not _path_owned(guard, flat):
+                    out.append(
+                        f"package '{name}' changes {path} but its sibling test {guard} belongs to no "
+                        f"package: a test that pins the file goes red after the fan-out. Give {guard} "
+                        f"to the same package (LRN-0123)."
+                    )
+                    break
+    return out
+
+
+def check_package_guards(where: str, rows: list[tuple[str, list[str]]], repo_root: Path, rep: Report) -> None:
+    for msg in package_guard_findings(rows, repo_root):
+        _review_emit(rep, "package-guard", where, msg)
 
 
 def check_contract(where: str, text: str, rep: Report) -> None:
@@ -1585,6 +1622,8 @@ def validate_dossier(path: Path, repo_root: Path, anchor_root: Path | None = Non
         if review_rules and "## Contract" in sec:
             check_contract_covers_paths(f"{where} ## Work packages", sec["## Contract"],
                                         sec.get("## Acceptance criteria", ""), rows, rep)
+        if review_rules:
+            check_package_guards(f"{where} ## Work packages", rows, repo_root, rep)
         n = len(implementer_packages(rows))
         if kanban and n != 1:
             rep.defect(f"{where} ## Work packages", f"a kanban dossier has exactly one implementer package, found {n}")
@@ -3223,6 +3262,11 @@ def selftest_review_rules() -> bool:
             ("a sentence about an absence is not checked", not anchor_symbol_findings(absent, root)),
             ("a plain word is not a symbol", not anchor_symbol_findings(plain_word, root)),
         ]
+    gtmp = tempfile.TemporaryDirectory()
+    guard_root = Path(gtmp.name)
+    (guard_root / "src").mkdir()
+    for fname in ("store.py", "test_store.py", "other.py"):
+        (guard_root / "src" / fname).write_text("x = 1\n")
     cases = anchor_cases + [
         ("a keyed member with no absent case warns", len(rep_of(check_contract_failure_doc, sloppy).warnings) == 1),
         ("a documented absent case is silent", not rep_of(check_contract_failure_doc, sound).warnings),
@@ -3239,6 +3283,16 @@ def selftest_review_rules() -> bool:
                                                               for n, ps in rows]).defects),
         ("an owner annotation outside every package", len(rep_of(check_contract_covers_paths, "```x\n```\n", crit_bad,
                                                                     rows).defects) == 1),
+        ("a changed file whose sibling test is owned by nobody is a defect",
+         len(rep_of(check_package_guards, [("P1 store", ["src/store.py"])], guard_root).defects) == 1),
+        ("the sibling test owned by a row is silent",
+         not rep_of(check_package_guards, [("P1 store", ["src/store.py"]), ("UT", ["src/test_store.py"])], guard_root).defects),
+        ("a file with no sibling test on disk is silent",
+         not rep_of(check_package_guards, [("P1 other", ["src/other.py"])], guard_root).defects),
+        ("a new file (absent on disk) is silent",
+         not rep_of(check_package_guards, [("P1 new", ["src/fresh.py"])], guard_root).defects),
+        ("a test file owned alone is not its own subject",
+         not rep_of(check_package_guards, [("UT", ["src/test_store.py"])], guard_root).defects),
         ("an approach with a rejected option passes", not rep_of(check_approach, "Use a lock.\n\nRejected: a queue.").defects),
         ("an approach with no rejected option is refused", len(_appr("Use a lock. It is simple.", APPROACH_REJECTED_SINCE).defects) == 1),
         ("an older dossier with no rejected option only warns", not _appr("Use a lock. It is simple.", "2026-11-20").defects),

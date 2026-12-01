@@ -24,7 +24,16 @@ fixed order").
     dossier_edit.py section DOSSIER 'HEADING'            print one section
     dossier_edit.py replace-section DOSSIER 'HEADING' --from-file F   (F or - for stdin)
     dossier_edit.py sync-contract DOSSIER --root X      rebuild every ## Contract block from X's files
+    dossier_edit.py commit DOSSIER [-m MESSAGE]         commit a tracked dossier on its own branch (LRN-0137)
     dossier_edit.py --selftest
+
+`commit` is the phase-boundary write: a tracked dossier with uncommitted edits is committed
+(just that path) on the branch its checkout sits on, so the phase's Build log lines and front
+matter live in git and not only in a working tree a sibling `reset` can wipe. It refuses on a
+default branch (main, master, development, production, develop, trunk): that is the shared
+checkout, and the run's bytes belong on the run's own branch. An untracked (local-mode,
+gitignored) dossier or one with nothing to commit is a no-op. `phase_checkpoint` with `dossier`
+and `log` calls it after the append.
 
 `log` requires `## Build log` to be the last section (the fixed body order puts
 it there), so an append at end of file is an append to the log. A line that
@@ -1133,6 +1142,42 @@ def sync_scoped(lines: list[str], blocks: list[tuple[str, int, int]], root: str,
     return new, notes + unread, problems
 
 
+DEFAULT_BRANCHES = ("main", "master", "development", "production", "develop", "trunk")
+
+
+def commit_dossier(dossier: str, message: str | None = None) -> tuple[int, str]:
+    """LRN-0137: commit a tracked, modified dossier on the run's own branch. (rc, one line)."""
+    path = os.path.abspath(dossier)
+    where = os.path.dirname(path)
+
+    def git(*args: str) -> tuple[int, str]:
+        r = subprocess.run(["git", "-C", where, *args], capture_output=True, text=True)
+        return r.returncode, (r.stdout + r.stderr).strip()
+
+    if not os.path.isfile(path):
+        return 2, f"no dossier at {path}"
+    rc, _ = git("ls-files", "--error-unmatch", "--", path)
+    if rc != 0:
+        return 0, "dossier is not tracked (local mode): nothing to commit"
+    rc, status = git("status", "--porcelain", "--", path)
+    if rc != 0:
+        return 1, f"git status failed: {status[:120]}"
+    if not status.strip():
+        return 0, "dossier already committed"
+    rc, branch = git("rev-parse", "--abbrev-ref", "HEAD")
+    if rc != 0 or branch in DEFAULT_BRANCHES or branch == "HEAD":
+        return 1, (f"REFUSED — {os.path.basename(path)} has uncommitted edits on `{branch}`, the shared "
+                   "checkout's branch. Copy it into the run's worktree and commit it there with the phase's "
+                   "work, never edit-in-place on the shared tree (LRN-0137)")
+    subject = message or f"docs: dossier {os.path.splitext(os.path.basename(path))[0]} at a phase boundary"
+    rc, text = git("add", "--", path)
+    if rc == 0:
+        rc, text = git("commit", "-m", subject, "--", path)
+    if rc != 0:
+        return 1, "commit failed: " + " ".join(text.splitlines()[-2:])[:200]
+    return 0, f"committed {os.path.basename(path)} on {branch}"
+
+
 def run(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--selftest", action="store_true", help="check the checker")
@@ -1161,6 +1206,9 @@ def run(argv: list[str]) -> int:
     p_syn = sub.add_parser("sync-contract", help="rebuild each ## Contract block from its file on disk, then verify")
     p_syn.add_argument("dossier")
     p_syn.add_argument("--root", required=True, help="the tree holding the materialised contract files")
+    p_cm = sub.add_parser("commit", help="commit a tracked dossier on its run branch (LRN-0137)")
+    p_cm.add_argument("dossier")
+    p_cm.add_argument("-m", "--message", help="the commit subject")
     p_fl = sub.add_parser("flush-notes", help="apply a main-checkout dossier's notes to a worktree copy, then drop them")
     p_fl.add_argument("dossier", nargs="?", help="the dossier in the main checkout")
     p_fl.add_argument("--into", metavar="FILE", help="the same dossier in the worktree that commits it")
@@ -1170,6 +1218,10 @@ def run(argv: list[str]) -> int:
         return selftest()
     if not args.cmd:
         ap.error("a subcommand is required unless --selftest")
+    if args.cmd == "commit":
+        rc, line = commit_dossier(args.dossier, args.message)
+        print(f"dossier_edit: {line}", file=sys.stderr if rc else sys.stdout)
+        return rc
     if args.cmd == "flush-notes":
         if bool(args.all) == bool(args.dossier and args.into):
             ap.error("flush-notes takes either DOSSIER --into FILE or --all WORKTREE")
@@ -1714,6 +1766,31 @@ def selftest() -> int:
         os.environ.pop("ASD_DOSSIER_REDIRECT")
         if saved_env is not None:
             os.environ["ASD_DOSSIER_REDIRECT"] = saved_env
+
+    # LRN-0137: commit a tracked dossier on its own branch, never on the shared checkout's.
+    with tempfile.TemporaryDirectory() as tmp:
+        def g(*a: str) -> str:
+            return subprocess.run(["git", "-C", tmp, "-c", "user.email=t@t", "-c", "user.name=t", *a],
+                                  capture_output=True, text=True).stdout.strip()
+        g("init", "-q", "-b", "development")
+        doc = os.path.join(tmp, "W-1-x.md")
+        with open(doc, "w") as fh:
+            fh.write(SAMPLE)
+        g("add", "."), g("commit", "-q", "-m", "init")
+        os.environ.update(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+        check("commit: nothing to commit is a no-op", commit_dossier(doc) == (0, "dossier already committed"))
+        with open(doc, "a") as fh:
+            fh.write("- second\n")
+        rc, line = commit_dossier(doc)
+        check("commit: an edit on a default branch is refused and names LRN-0137", rc == 1 and "LRN-0137" in line)
+        g("checkout", "-q", "-b", "feat/run")
+        rc, line = commit_dossier(doc)
+        check("commit: an edit on the run's branch is committed", rc == 0 and "committed" in line
+              and g("status", "--porcelain") == "" and g("log", "-1", "--format=%s").startswith("docs: dossier W-1-x"))
+        loose = os.path.join(tmp, "W-2-y.md")
+        with open(loose, "w") as fh:
+            fh.write(SAMPLE)
+        check("commit: an untracked dossier is a no-op", commit_dossier(loose)[0] == 0 and "not tracked" in commit_dossier(loose)[1])
 
     for item in failures:
         print("SELFTEST FAIL  " + item)
