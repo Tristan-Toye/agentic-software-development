@@ -1,5 +1,6 @@
 <!-- /plan, Phase 8. Read at the start of this phase; the rules that hold
      in every phase stay in primary-agents/plan.md. -->
+<!-- Reads: Problem, Approach, Decisions, Build log -->
 
 ## Phase 8 — Refresh, the final card, `ready`, and the PR
 

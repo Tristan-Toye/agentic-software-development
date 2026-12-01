@@ -1,5 +1,6 @@
 <!-- /plan, Phase 7. Read at the start of this phase; the rules that hold
      in every phase stay in primary-agents/plan.md. -->
+<!-- Reads: Problem, Approach, Decisions, Build log -->
 
 ## Phase 7 — The product-coherence review
 

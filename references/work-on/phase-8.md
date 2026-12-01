@@ -1,5 +1,6 @@
 <!-- /work-on, Phase 8. Read at the start of this phase; the rules that hold
      in every phase stay in primary-agents/work-on.md. -->
+<!-- Reads: Decisions, Contract, Build log -->
 
 ## Phase 8 — Extract two kinds of durable output
 

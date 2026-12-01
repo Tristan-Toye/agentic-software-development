@@ -1,5 +1,6 @@
 <!-- /work-on, Phase 3. Read at the start of this phase; the rules that hold
      in every phase stay in primary-agents/work-on.md. -->
+<!-- Reads: Contract, Work packages, Acceptance criteria, Build log -->
 
 ## Phase 3 — Mechanical check before the fan-out
 

@@ -4,6 +4,8 @@
 //   `dossier_edit.py log <dossier> <line>...`  (flock, skips a line already present)
 //   `ask_owner.py note --root R --dossier ID --stage S --text T`  (the dashboard's and Slack's source)
 // opencode does not call this: the fields are Claude-only (shared/tools.ts `hosts`).
+// It also overwrites the run's resume block (`resume_pack.py --write-block`), the document the
+// runner's next session starts from: `<main checkout>/.discovery/resume/<run key>.md`.
 import { existsSync, readFileSync, realpathSync } from "node:fs"
 import { spawnSync } from "node:child_process"
 import { basename, dirname, isAbsolute, join, resolve } from "node:path"
@@ -24,8 +26,8 @@ export function dossierIdentity(dossier: string, projectDir: string): { id: stri
   return { id, root: at > 0 ? dossier.slice(0, at) : projectDir }
 }
 
-function py(script: string, args: string[], cwd: string): { ok: boolean; out: string } {
-  const r = spawnSync("python3", [join(PLUGIN_ROOT, "scripts", script), ...args], { cwd, encoding: "utf8", timeout: 30000 })
+function py(script: string, args: string[], cwd: string, input?: string): { ok: boolean; out: string } {
+  const r = spawnSync("python3", [join(PLUGIN_ROOT, "scripts", script), ...args], { cwd, encoding: "utf8", timeout: 30000, input })
   const out = `${r.stdout ?? ""}${r.stderr ?? ""}`.trim().split("\n").slice(-2).join(" ")
   return { ok: r.status === 0, out }
 }
@@ -49,4 +51,17 @@ export function applyCheckpointWrites(w: CheckpointWrites, phase: string, summar
     out.push(r.ok ? "owner note: posted" : `owner note NOT posted: ${r.out}`)
   }
   return "\n\n" + out.join("\n")
+}
+
+// Overwrite the run's resume block with this checkpoint: where the run stands, for a fresh session to
+// start from. The run is the runner's (ASD_RUN_KEY), else the one the `dossier` field names; with
+// neither there is no run to name the block after and nothing is written. `rules` is the learned-rules
+// block of the next phase, so the fresh session has it without a checkpoint of its own.
+export function writeResumeBlock(w: CheckpointWrites, phase: string, summary: string, projectDir: string, rules = ""): string {
+  const run = (process.env.ASD_RUN_KEY ?? "").trim()
+  const dossier = w.dossier ? (isAbsolute(w.dossier) ? w.dossier : resolve(projectDir, w.dossier)) : ""
+  if (!run && !(dossier && existsSync(dossier))) return ""
+  const args = ["--write-block", "--root", projectDir, ...(run ? ["--run", run] : ["--dossier", dossier])]
+  const r = py("resume_pack.py", args, projectDir, JSON.stringify({ phase, summary, rules: rules.trim() }))
+  return "\n\n" + (r.ok ? r.out : `resume block NOT written: ${r.out}`)
 }

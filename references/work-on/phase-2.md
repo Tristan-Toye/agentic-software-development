@@ -1,5 +1,6 @@
 <!-- /work-on, Phase 2. Read at the start of this phase; the rules that hold
      in every phase stay in primary-agents/work-on.md. -->
+<!-- Reads: Approach, Contract, Work packages, Acceptance criteria, Build log -->
 
 ## Phase 2 — The base branch, and the contract as real code
 

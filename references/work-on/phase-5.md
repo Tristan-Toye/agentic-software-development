@@ -1,5 +1,6 @@
 <!-- /work-on, Phase 5. Read at the start of this phase; the rules that hold
      in every phase stay in primary-agents/work-on.md. -->
+<!-- Reads: Work packages, Acceptance criteria, Build log -->
 
 ## Phase 5 — Test strength gate, then merge into the base branch
 

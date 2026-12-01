@@ -166,7 +166,9 @@ end the turn with `RUNNER: WAITING <ids>` only when nothing else can proceed.
 After the `Step 3` checkpoint (naming the direct items, the open question ids
 and any `UNROUTED:` ruling still owed), end the turn with
 `RUNNER: STAGE-DONE Step 3`. Step 4 then starts in a new session that needs only
-the checkpoints and the files the prep wrote, not the triage output. In the
+the run's resume block (the Step 3 checkpoint's summary, which the checkpoint
+writes to `.discovery/resume/<run key>.md`) and the files the prep wrote, not
+the triage output. In the
 recorded runs no stage ended here, so Step 4 began with the triage still in
 context: a median 62K tokens in PE against 34K for a new session, and every
 Step 4 session that reached the split point had started that way.

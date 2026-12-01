@@ -1,5 +1,6 @@
 <!-- /plan, Phase 0. Read at the start of this phase; the rules that hold
      in every phase stay in primary-agents/plan.md. -->
+<!-- Reads: none -->
 
 ## Phase 0 — Mode: is `.discovery/` committed?
 

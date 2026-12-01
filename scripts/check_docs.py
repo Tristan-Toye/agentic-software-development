@@ -384,6 +384,31 @@ def check_phases(rel: str, text: str, repo: Path, rep: Report) -> None:
                 )
 
 
+PHASE_DOC_RE = re.compile(r"^references/(plan|work-on)/phase-\d+\.md$")
+READS_RE = re.compile(r"^<!--\s*Reads:\s*(.*?)\s*-->\s*$")
+DOSSIER_SECTIONS = ("Problem", "Approach", "Decisions", "Contract", "Work packages", "Acceptance criteria", "Build log")
+
+
+def check_reads(rel: str, text: str, rep: Report) -> None:
+    """A phase doc names the dossier sections its phase reads, `<!-- Reads: A, B -->` (or `none`) in its head: the
+    runner's resume pack (`resume_pack.py`) gives a fresh session exactly those, so a missing line or a name that is
+    not one of the dossier's fixed headings is a defect."""
+    if not PHASE_DOC_RE.match(rel):
+        return
+    for line in text.split("\n")[:12]:
+        m = READS_RE.match(line.strip())
+        if not m:
+            continue
+        names = [x.strip() for x in m.group(1).split(",") if x.strip()]
+        if not names:
+            rep.defect(rel, "the Reads line is empty; write `none` for a phase that reads no dossier section")
+        for name in names if [n.lower() for n in names] != ["none"] else []:
+            if name not in DOSSIER_SECTIONS:
+                rep.defect(rel, f"Reads names '{name}', which is not a dossier section ({', '.join(DOSSIER_SECTIONS)})")
+        return
+    rep.defect(rel, "no `<!-- Reads: ... -->` line in the first 12 lines (the dossier sections the phase reads, or `none`)")
+
+
 def check_repo(repo: Path) -> Report:
     rep = Report()
     for path in docs(repo):
@@ -398,6 +423,7 @@ def check_repo(repo: Path) -> Report:
         check_paths(rel, text, repo, rep)
         check_script_commands(rel, text, repo, rep)
         check_phases(rel, text, repo, rep)
+        check_reads(rel, text, rep)
     return rep
 
 
@@ -509,6 +535,17 @@ def selftest() -> int:
         phase_file = [w for w in rep.warnings if "references/work-on/phase-6.md" in w]
         check("phase file: owner's Phase 4 resolves", not any("Phase 4" in w for w in phase_file))
         check("phase file: missing phase still warns", any("Phase 13" in w for w in phase_file))
+        check("phase file: no Reads line is a defect", any("phase-6.md" in d and "Reads" in d for d in rep.defects))
+        wo = repo / "references" / "work-on"
+        (wo / "phase-6.md").write_text("<!-- /work-on, Phase 6. -->\n<!-- Reads: Contract, Build log -->\n\n## Phase 6 — Run the tests\n")
+        (wo / "phase-7.md").write_text("<!-- Reads: Contract, Buildlog -->\n\n## Phase 7 — Review\n")
+        (wo / "phase-0.md").write_text("<!-- Reads: none -->\n\n## Phase 0 — Select\n")
+        (wo / "phase-6-conditional.md").write_text("# /work-on Phase 6 — triggered parts\n")
+        reads = [d for d in check_repo(repo).defects if "Reads" in d]
+        check(f"Reads: a valid line and `none` pass, an unknown section is caught, a triggered-parts file needs none: {reads}",
+              len(reads) == 1 and "phase-7.md" in reads[0] and "'Buildlog'" in reads[0])
+        for name in ("phase-7.md", "phase-0.md", "phase-6-conditional.md"):
+            (wo / name).unlink()
 
         # Script commands: the script must exist and accept every flag the line shows.
         (repo / "scripts" / "foo.py").write_text('ap.add_argument("--known")\nap.add_argument("--build-log")\n')

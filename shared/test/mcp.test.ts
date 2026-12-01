@@ -144,6 +144,17 @@ check("phase_checkpoint: a log that is not an array of strings -> isError", (awa
 const plain = (await rpc("tools/call", { name: "phase_checkpoint", arguments: cpArgs })).result
 check("phase_checkpoint without log or note writes nothing", !plain.content[0].text.includes("build log") && readFileSync(dos, "utf8") === readFileSync(dos, "utf8"))
 
+// the resume block: every checkpoint of a known run overwrites `.discovery/resume/<run key>.md`
+const blockFile = join(dir, ".discovery", "resume", `${dir.split("/").pop()}.W-9.md`)
+const block = readFileSync(blockFile, "utf8")
+check("phase_checkpoint: the result names the resume block it wrote", plain.content[0].text.includes(`resume block: `) && plain.content[0].text.includes(".W-9.md"))
+check("resume block: the checkpoint's name, its NEXT line and the summary as the state",
+  block.includes("closed: Phase 6 — round 1\n") && block.includes("\nNEXT: phase 7\n") && block.includes("## State\n\nround 1 ruled") && block.includes("## Owner answers since\n\nnone"))
+await rpc("tools/call", { name: "phase_checkpoint", arguments: { phase: "Phase 7 — round 1", summary: "review clean\nNEXT: Phase 8 — ADRs", dossier: dos } })
+const block2 = readFileSync(blockFile, "utf8")
+check("resume block: the next checkpoint overwrites it (position, not history)", block2.includes("closed: Phase 7 — round 1") && !block2.includes("round 1 ruled"))
+check("resume block: none without a run key or a dossier", !noDos.content[0].text.includes("resume block"))
+
 // protocol errors
 const unknown = await rpc("tools/call", { name: "nope", arguments: {} })
 check("unknown tool: JSON-RPC error", unknown.error?.code === -32602)

@@ -91,7 +91,7 @@ import stack_checkout  # noqa: E402
 import stack_env  # noqa: E402
 import driver_modes  # noqa: E402
 import planning_runs  # noqa: E402
-import plan_resume_pack  # noqa: E402
+import resume_pack  # noqa: E402
 ASK_OWNER = os.path.join(HERE, "ask_owner.py")
 PLUGIN = "agentic-software-development"
 
@@ -119,7 +119,7 @@ You run under the dossier runner and nobody reads the terminal.
 - The plugin's references (`references/work-on/phase-*.md`, `formats/*`, `runner.md`) are long and the same in every stage: read only the section your step needs (`ref_section` with the document's short name, `phase-4` or `formats/dossier`, and a heading or `--list`), not whole files; the phase file you start a phase with is the one you read whole, and never the same section twice in one stage.
 - Phase 2 takes its stub from `python3 scripts/stub_target.py --root R` (the plugin's scripts). Exit 3 (`wait <stub>`) means that stub is being integrated and no new one may be cut until it is in development: end the turn with the line `RUNNER: WAITING stub`; the runner waits without tokens and sends `STUB READY: <branch>` once the new stub is cut. Never cut a stub yourself.
 - A broken environment (the Lima VM stopped or unreachable, a shared docker compose service unhealthy, the disk low) is not an owner question: end the turn with the single line `RUNNER: ENV <vm|stack|disk> <short detail>` and nothing after it. The runner repairs vm and stack when the owner enabled that and answers `RUNNER ENV <kind>: repaired ...` (carry on) or `RUNNER ENV vm: not repaired ...` (then ask the owner as usual). For `stack` the runner never answers with an owner question: a bring-up that a foreign or leftover compose project refuses (`foreign_project_state owner=...`, `suite_window_active holder=...`) is reported as `RUNNER: ENV stack <the refusal line>`; the runner tears a leftover project down itself when it can prove it dead and answers `repaired`, otherwise it answers to skip your live stack tests, defer those criteria to the /stub full suite and head the PR note with `STACK-ENV: skipped — ...`. You never tear down, bring up or restart a shared stack project yourself (opmode-stack.sh, up.sh, compose) and never ask the owner about it. In a /stub run the runner never answers `stack` with an owner question either: it copies the stack's untracked settings into the stack checkout, hands a project the main checkout owns over to the stack checkout when that is safe, answers `repaired` only after proving the project owner and the env script's settings file, and otherwise ends the run itself with the status `STACK-ENV: stopped \u2014 <reason>`; a stack ownership or settings failure is never an owner question. A disk is never repaired automatically. A stale shared fake-llm fixture is the runner's: run tests through `run_tests.py --vm` (it rebuilds from the persistent checkout or skips the DB tests under `STACK-ENV: skipped`); never rebuild or restart a shared stack service from your worktree, and never ask the owner about it.
-- End each stage with its phase_checkpoint call and then, as the last line of your reply, `RUNNER: STAGE-DONE <stage name>`, and stop. The next stage starts in a new process with your checkpoints as its hand-off.
+- End each stage with its phase_checkpoint call and then, as the last line of your reply, `RUNNER: STAGE-DONE <stage name>`, and stop. The next stage starts in a new process from the run's resume block, which that checkpoint writes: its summary is the whole hand-off, so a checkpoint that closes a phase (or step) names the next one in its `NEXT:` line and holds what the next phase must not rediscover.
 - `RUNNER KEEPALIVE: ...` is the runner keeping the prompt cache warm while you wait: reply with exactly `OK` and do nothing else (no tool call, no RUNNER: line, no change to your plan).
 {claude_md}- End with `RUNNER: DONE` when /work-on is finished, and with `RUNNER: FAILED <why>` when you cannot go on. When the owner rules the dossier back to /plan (or the build shows it must be re-planned and the owner agreed), record the ruling and the inputs for the re-plan in the dossier, leave nothing half-built behind, and end with `RUNNER: REPLAN <why>`: the runner sets the dossier to planned and starts /plan itself. Never end such a run with FAILED.
 - A follow-up the owner ruled to be its own dossier (or that you decide must be one) is logged in the build log as exactly one line `FOLLOW-UP-DOSSIER: <key> — <one-line summary>; seed: <the description>` (key like `W-215 F-2`), never as free text such as a FOLLOW-UP idea, a DEFERRED-SCOPE or an OWNER-RULING that only says own dossier. The runner then plans it by itself (a /plan run) and the plan session logs `FOLLOW-UP-PLANNED: <key> → <new ID>` (or `FOLLOW-UP-COVERED: <key> → <ID>`) back in this dossier. A deferred D-item ruled to a dossier keeps its `DEFERRED-TRIAGE: D-n → dossier` line.
@@ -834,8 +834,6 @@ LEAN_PLUGIN_CONTEXT7 = "context7@claude-plugins-official"
 COMPACT_WINDOW_DEFAULT = 250000
 DESC_CAP = 460   # the longest agent, command or skill description the selftest allows (measured prefix cost, runner.md)
 SPLIT_AT_DEFAULT = 135000
-PLAN_LAST_PHASE = 8   # /plan's last phase: its checkpoint is followed by the final report, never a new session
-FD_FIRST_STEP, FD_LAST_STEP = 3, 7   # /fix-deferred: Steps 1-3 are one prep call (one session); Step 7 is the last, its report follows
 # Models whose context window is 200k: a larger auto-compact window is meaningless there (the CLI caps it at the
 # window), so none is passed. claude-opus-5-5 and claude-sonnet-5-5 report a 1M window (modelUsage.contextWindow).
 SMALL_WINDOW = re.compile(r"haiku-[34]|claude-3|opus-4|sonnet-4|\[200k\]", re.I)
@@ -1834,44 +1832,33 @@ class Runner:
             return f"/{PLUGIN}:plan the description in {self.seed} (read that file first: it is the whole brief, a free-form description, not a dossier)"
         return f"/{PLUGIN}:{self.command} {self.dossier}" + (f" {self.items}" if self.items and self.command in ITEM_COMMANDS else "")
 
-    def plan_sessions(self) -> bool:
-        """A /plan run gives each phase a fresh session (ASD_RUNNER_PLAN_SESSIONS=0 turns it off; /work-on is unchanged)."""
-        return self.command == "plan" and (os.environ.get("ASD_RUNNER_PLAN_SESSIONS") or "1").strip() != "0"
+    def unit_sessions(self) -> bool:
+        """/plan, /work-on and /fix-deferred give each phase (step) a fresh session; the command's
+        ASD_RUNNER_{PLAN,WORKON,FD}_SESSIONS=0 turns it off (`resume_pack.SPECS`)."""
+        return resume_pack.sessions_on(self.command)
 
-    def plan_phase_split(self, cp: dict) -> bool:
-        """The checkpoint closes a /plan phase (its NEXT line points at another phase), and a later phase is still to run:
-        the session ends here whatever its context. A checkpoint inside Phase 2 and the last phase's own do not."""
-        ph = plan_resume_pack.phase_of(cp.get("name", ""))
-        return self.plan_sessions() and ph is not None and ph < PLAN_LAST_PHASE and plan_resume_pack.is_phase_end(cp)
+    def unit_split(self, cp: dict) -> bool:
+        """The checkpoint closes a phase (step) and a later one is still to run (its NEXT line names another): the session
+        ends here whatever its context. One rule for the three commands, `resume_pack.is_cut`; a checkpoint inside a phase
+        (a wave, a round, more findings) does not cut, nor the last phase's own, whose report follows."""
+        return self.unit_sessions() and resume_pack.is_cut(self.command, cp)
 
-    def fd_sessions(self) -> bool:
-        """A /fix-deferred run gives each step from Step 4 on a fresh session (ASD_RUNNER_FD_SESSIONS=0 turns it off)."""
-        return self.command == "fix-deferred" and (os.environ.get("ASD_RUNNER_FD_SESSIONS") or "1").strip() != "0"
-
-    def fd_step_split(self, cp: dict) -> bool:
-        """The checkpoint closes a /fix-deferred step from Step 3 on: its NEXT line names a later step (`NEXT: Step 5 — review`).
-        The session ends here whatever its context. Steps 1 and 2 are checkpointed inside the one prep call, so they never
-        cut; nor does a checkpoint inside a step, whose NEXT line names the same step or none (`NEXT: Skill phase4-wave
-        ...`, `NEXT: wait for CI ...`, as real Step 4 and 6 checkpoints read), nor Step 7's own (its report follows)."""
-        if not self.fd_sessions():
-            return False
-        m = re.search(r"Step\s+(\d+)", cp.get("name", ""))
-        if not m or not (FD_FIRST_STEP <= int(m.group(1)) < FD_LAST_STEP):
-            return False
-        n = re.search(r"Step\s+(\d+)", plan_resume_pack.next_line(cp.get("summary", "")))
-        return bool(n) and int(n.group(1)) > int(m.group(1))
-
-    def plan_handoff(self) -> str | None:
-        """The fresh /plan session's start: the resume pack (last checkpoints, the phase doc's path, the dossier sections
-        that phase needs, the findings paths, the owner's answers since), instead of the phase docs and the whole dossier."""
-        if plan_resume_pack.phase_of(self.checkpoints[-1].get("name", "")) is None:
+    def pack_handoff(self) -> str | None:
+        """The fresh session's start: the run's resume block inline (where the run stands, written by the checkpoint
+        itself, by the runner when it is missing or stale) and what the next phase reads: its doc's path, the dossier
+        sections its `Reads:` line names, the run's files, the owner's answers since."""
+        spec = resume_pack.SPECS[self.command]
+        if resume_pack.unit_of(spec, self.checkpoints[-1].get("name", "")) is None:
             return None   # a stage that ended without a phase checkpoint: the plain hand-off sends it to the dossier
         try:
             since = datetime.datetime.fromtimestamp(os.path.getmtime(self.cp_path), datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         except OSError:
             since = ""
         try:
-            pack = plan_resume_pack.build_pack(self.root, self.dossier, self.checkpoints, run=self.key, since=since)
+            had = resume_pack.read_block(resume_pack.block_path(self.root, self.key))
+            pack = resume_pack.build_pack(self.root, self.dossier, self.checkpoints, run=self.key, since=since, command=self.command)
+            if had is None or had["closed"] != " ".join(self.checkpoints[-1].get("name", "").split()):
+                self.log("resume block " + ("missing" if had is None else "stale") + ": written from the runner's checkpoint record", "running")
         except Exception as e:  # the pack is an optimisation: the plain hand-off still works
             self.log(f"resume pack failed ({e}); using the plain hand-off")
             return None
@@ -1880,8 +1867,8 @@ class Runner:
     def handoff(self) -> str | None:
         if not self.checkpoints:
             return None
-        if self.plan_sessions():
-            pack = self.plan_handoff()
+        if self.unit_sessions():
+            pack = self.pack_handoff()
             if pack:
                 return pack
         rows = [f"RUNNER HAND-OFF. Task: run {self.command_line()} in {self.root}.",
@@ -1890,18 +1877,11 @@ class Runner:
             rows.append(f"{i}. {cp['name']}: {clip(cp['summary'], 4000)}")
         nxt = ""
         for cp in reversed(self.checkpoints):
-            for ln in reversed(cp["summary"].splitlines()):
-                if ln.strip().startswith("NEXT:"):
-                    nxt = ln.strip()
-                    break
+            nxt = resume_pack.next_line(cp["summary"])
             if nxt:
                 break
         if nxt:
             rows.append(nxt)
-        if self.fd_sessions():
-            rows.append("This session is a fresh one: the steps above are done. Their state is in these checkpoints, the run state "
-                        "`.discovery/deferred/<ID>.fix.json` and the stacked worktree it names; read only the command's section for "
-                        "the step you start, never the triage or the earlier steps' output again.")
         rows.append("Continue from there; do not redo finished stages.")
         return "\n".join(rows)
 
@@ -2567,8 +2547,7 @@ class Runner:
             self.checkpoints.append({"name": str(inp.get("phase", "")), "summary": str(inp.get("summary", ""))})
             write_json(self.cp_path, self.checkpoints)
             at = int(env_num("ASD_RUNNER_SPLIT_AT", SPLIT_AT_DEFAULT, int))
-            if at > 0 and not self.split and (self.ctx >= at or self.plan_phase_split(self.checkpoints[-1])
-                                                   or self.fd_step_split(self.checkpoints[-1])):
+            if at > 0 and not self.split and (self.ctx >= at or self.unit_split(self.checkpoints[-1])):
                 self.split = {"tid": tid, "mid": msg.get("id") or "", "name": self.checkpoints[-1]["name"], "ctx": self.ctx, "ready": False}
 
     def track_event(self, ev: dict) -> None:
@@ -4718,12 +4697,17 @@ def selftest() -> int:
         m2 = msgs(2)
         check("stage 2 first message is the command", m2[0] == f"/{PLUGIN}:work-on W-1")
         check("stage 2 hand-off carries the earlier checkpoint and the NEXT line",
-              m2[1].startswith("RUNNER HAND-OFF") and "1. Phase 2: contract committed" in m2[1] and "NEXT: Phase 4 wave 1" in m2[1])
+              m2[1].startswith("RUNNER HAND-OFF") and "RESUME PACK for /work-on phase 4" in m2[1] and "closed: Phase 2" in m2[1]
+              and "contract committed" in m2[1] and "NEXT: Phase 4 wave 1" in m2[1])
+        check("the checkpoint tool did not run here, so the runner wrote the resume block and logged it",
+              "resume block missing: written from the runner's checkpoint record" in texts("W-1")
+              and "closed: Phase 4" in open(os.path.join(root, ".discovery", "resume", "repo.W-1.md")).read())
         check("followup then answer went into the same process",
               m2[2] == f"OWNER FOLLOWUP {q1}: why?" and m2[3] == f"OWNER ANSWER {q1} [option A]: go with A")
         m3 = msgs(3)
-        check("stage 3 hand-off lists both checkpoints in order, ends with the last NEXT",
-              "1. Phase 2:" in m3[1] and "2. Phase 4: wave 1 merged" in m3[1] and m3[1].rstrip().splitlines()[-2] == "NEXT: Phase 6")
+        check("stage 3 hand-off: the block of the last checkpoint, the earlier one as a line, the phase NEXT names",
+              "1. Phase 2: contract committed NEXT: Phase 4 wave 1" in m3[1] and "closed: Phase 4" in m3[1] and "wave 1 merged" in m3[1]
+              and "RESUME PACK for /work-on phase 6" in m3[1] and "NEXT: Phase 6" in m3[1])
         check("stage 1 has no hand-off", len(msgs(1)) == 1)
         envs = open(os.path.join(fdir, "env.1")).read().split("\n", 1)
         check("process env ASD_RUN_KEY and flags",
@@ -6757,17 +6741,27 @@ def selftest() -> int:
         env["ASD_RUNNER_SPLIT_AT"] = "135000"
         scenario([
             {"turns": [[{"checkpoint": ["Phase 3", "built\nNEXT: Phase 4"], "ctx": 150000}, {"final": "RUNNER: STAGE-DONE Phase 3"}]]},
-            {"turns": [[{"checkpoint": ["Phase 4", "wave\nNEXT: Phase 6"], "ctx": 120000}, {"final": "RUNNER: STAGE-DONE Phase 4"}]]},
+            {"turns": [[{"checkpoint": ["Phase 4", "wave\nNEXT: Phase 4 — wave 2"], "ctx": 120000}, {"final": "RUNNER: STAGE-DONE Phase 4"}]]},
             {"turns": [[{"final": "RUNNER: DONE"}]]},
         ])
         p = start("W-260")
         check("split: the run finishes with a process per stage", p.wait(timeout=60) == 0 and open(os.path.join(fdir, "count")).read() == "3")
         t260 = texts("W-260")
         check("split: a checkpoint at 150k (limit 135k) logs 'split at checkpoint P: context Nk'", "split at checkpoint Phase 3: context 150k" in t260)
-        check("split: a checkpoint at 120k does not split", not any(t.startswith("split at checkpoint Phase 4") for t in t260))
+        check("split: a checkpoint inside a phase at 120k does not split", not any(t.startswith("split at checkpoint Phase 4") for t in t260))
         m2 = msgs(2)
         check("split: the next stage starts with the hand-off from that checkpoint",
-              m2[0] == f"/{PLUGIN}:work-on W-260" and m2[1].startswith("RUNNER HAND-OFF") and "1. Phase 3: built" in m2[1] and m2[1].rstrip().endswith("Continue from there; do not redo finished stages.") and "NEXT: Phase 4" in m2[1])
+              m2[0] == f"/{PLUGIN}:work-on W-260" and m2[1].startswith("RUNNER HAND-OFF") and "RESUME PACK for /work-on phase 4" in m2[1] and "closed: Phase 3" in m2[1] and "NEXT: Phase 4" in m2[1])
+        rw = Runner(root, "W-272", "work-on", None, "auto", 1)
+        os.environ["ASD_RUNNER_WORKON_SESSIONS"] = "0"
+        w_off = rw.unit_split({"name": "Phase 3 — Mechanical check", "summary": "ok\nNEXT: Phase 4 — fan out"})
+        os.environ.pop("ASD_RUNNER_WORKON_SESSIONS")
+        check("work-on sessions: a phase end splits whatever the context; a wave, Phases 0-1 and Phase 9 do not; ASD_RUNNER_WORKON_SESSIONS=0 turns it off",
+              not w_off and rw.unit_split({"name": "Phase 3 — Mechanical check", "summary": "ok\nNEXT: Phase 4 — fan out"})
+              and not rw.unit_split({"name": "Phase 4 — wave 1", "summary": "ok\nNEXT: launch wave 2"})
+              and not rw.unit_split({"name": "Phase 1 — Jira", "summary": "ok\nNEXT: Phase 2"})
+              and not rw.unit_split({"name": "Phase 9 — PR", "summary": "ok\nNEXT: report"})
+              and not Runner(root, "W-273", "stub", None, "auto", 1).unit_split({"name": "Phase 3", "summary": "NEXT: Phase 4"}))
         check("split: the cut session is gone and the stages end in order",
               not alive(int(open(os.path.join(fdir, "pid.1")).read())) and [x["text"] for x in lines_of(os.path.join(rdir, "repo.W-260.jsonl")) if x.get("kind") == "runner" and x["text"].startswith("stage 1 end")] == ["stage 1 end: Phase 3"]
               and [c["name"] for c in read_json(os.path.join(rdir, "repo.W-260.checkpoints.json"), [])] == ["Phase 3", "Phase 4"])
@@ -6802,14 +6796,14 @@ def selftest() -> int:
         rp = Runner(root, "W-266", "plan", None, "auto", 1)
         check("plan sessions: a checkpoint that stays in Phase 2 does not split, the one that leaves it does, the last phase's never",
               "split at checkpoint Phase 2 — plan: investigate: context 70k" in t264
-              and not rp.plan_phase_split({"name": "Phase 2 — plan: findings", "summary": "four settled\nNEXT: Phase 2 — more"})
-              and rp.plan_phase_split({"name": "Phase 2 — plan: investigate", "summary": "done\nNEXT: Phase 3"})
-              and not rp.plan_phase_split({"name": "Phase 8 — plan: final", "summary": "ready"})
-              and not Runner(root, "W-267", "work-on", None, "auto", 1).plan_phase_split({"name": "Phase 1", "summary": "x"}))
+              and not rp.unit_split({"name": "Phase 2 — plan: findings", "summary": "four settled\nNEXT: Phase 2 — more"})
+              and rp.unit_split({"name": "Phase 2 — plan: investigate", "summary": "done\nNEXT: Phase 3"})
+              and not rp.unit_split({"name": "Phase 8 — plan: final", "summary": "ready"})
+              and not Runner(root, "W-267", "work-on", None, "auto", 1).unit_split({"name": "Phase 1", "summary": "x"}))
         m2 = msgs(2)
         check("plan sessions: the next session starts with the resume pack for the phase the NEXT line names",
               m2[0] == f"/{PLUGIN}:plan W-264" and m2[1].startswith("RUNNER HAND-OFF") and "RESUME PACK for /plan phase 2" in m2[1]
-              and "phase-2.md" in m2[1] and "1. Phase 1 — plan: frame: frame approved" in m2[1])
+              and "phase-2.md" in m2[1] and "closed: Phase 1 — plan: frame" in m2[1] and "frame approved" in m2[1])
         check("plan sessions: the last phase's checkpoint does not split (its report follows)",
               not any(t.startswith("split at checkpoint Phase 8") for t in t264) and open(os.path.join(fdir, "count")).read() == "3")
         scenario([{"turns": [[{"checkpoint": ["Phase 1 — plan: frame", "frame approved\nNEXT: Phase 2"], "ctx": 40000, "go_on": True}, {"final": "RUNNER: STAGE-DONE Phase 1"}]]},
@@ -6821,8 +6815,6 @@ def selftest() -> int:
               not any(t.startswith("split at") for t in texts("W-265")) and "stage 1 end: Phase 1" in texts("W-265")
               and "RESUME PACK" not in msgs(2)[1])
         env.pop("ASD_RUNNER_PLAN_SESSIONS")
-        check("plan sessions: /work-on is unchanged (a phase checkpoint at low context does not split)",
-              not any(t.startswith("split at checkpoint Phase 4") for t in t260))
 
         # a /fix-deferred run: Steps 1-3 are one session, then each step from Step 4 gets a fresh one
         env["ASD_GH_BIN"] = f"{sys.executable} {os.path.join(fdir, 'gh_ready.py')}"
@@ -6846,22 +6838,24 @@ def selftest() -> int:
               and "split at checkpoint Phase 3 — Fix-deferred — Step 4 — Fix the direct items: context 60k" in t268
               and not any("Step 7" in t and t.startswith("split at") for t in t268) and open(os.path.join(fdir, "count")).read() == "3")
         m2 = msgs(2)
-        check("fix-deferred sessions: the next session starts with the hand-off, the checkpoints and the fresh-session note",
-              m2[1].startswith("RUNNER HAND-OFF") and "Step 3 — The stacked branch: worktree /w" in m2[1]
-              and "NEXT: Step 4 — fix the direct items" in m2[1] and "This session is a fresh one" in m2[1])
+        check("fix-deferred sessions: the next session starts with the resume pack for Step 4: the block, the earlier checkpoint as a line",
+              m2[1].startswith("RUNNER HAND-OFF") and "RESUME PACK for /fix-deferred step 4" in m2[1]
+              and "closed: Phase 3 — Fix-deferred — Step 3 — The stacked branch" in m2[1] and "worktree /w" in m2[1]
+              and "NEXT: Step 4 — fix the direct items" in m2[1] and "This session is a fresh one" in m2[1]
+              and "1. Phase 3 — Fix-deferred — Step 1 — Triage: 3 direct NEXT: Step 2" in m2[1])
         rf = Runner(root, "W-269", "fix-deferred", None, "auto", 1)
         env_fd = os.environ.get("ASD_RUNNER_FD_SESSIONS")
         os.environ["ASD_RUNNER_FD_SESSIONS"] = "0"
-        off = rf.fd_step_split({"name": "Phase 3 — Fix-deferred — Step 5 — Review", "summary": "NEXT: Step 6"})
+        off = rf.unit_split({"name": "Phase 3 — Fix-deferred — Step 5 — Review", "summary": "NEXT: Step 6"})
         os.environ.pop("ASD_RUNNER_FD_SESSIONS")
         if env_fd is not None:
             os.environ["ASD_RUNNER_FD_SESSIONS"] = env_fd
         check("fix-deferred sessions: off with ASD_RUNNER_FD_SESSIONS=0; no cut when NEXT names no later step; other commands never",
-              not off and rf.fd_step_split({"name": "Phase 3 — Fix-deferred — Step 5 — Review", "summary": "NEXT: Step 6"})
-              and not rf.fd_step_split({"name": "Phase 4 — Fix-deferred — Step 4 — Fix wave composed", "summary": "NEXT: Skill phase4-wave with the array"})
-              and not rf.fd_step_split({"name": "Phase 6 — Fix-deferred — Step 6 — The pull request", "summary": "NEXT: wait for CI on PR 120"})
-              and not Runner(root, "W-270", "work-on", None, "auto", 1).fd_step_split({"name": "Phase 3 — Fix-deferred — Step 5", "summary": "x"})
-              and not Runner(root, "W-271", "plan", None, "auto", 1).fd_step_split({"name": "Step 4", "summary": "NEXT: Step 5"}))
+              not off and rf.unit_split({"name": "Phase 3 — Fix-deferred — Step 5 — Review", "summary": "NEXT: Step 6"})
+              and not rf.unit_split({"name": "Phase 4 — Fix-deferred — Step 4 — Fix wave composed", "summary": "NEXT: Skill phase4-wave with the array"})
+              and not rf.unit_split({"name": "Phase 6 — Fix-deferred — Step 6 — The pull request", "summary": "NEXT: wait for CI on PR 120"})
+              and not Runner(root, "W-270", "work-on", None, "auto", 1).unit_split({"name": "Phase 3 — Fix-deferred — Step 5", "summary": "x"})
+              and not Runner(root, "W-271", "plan", None, "auto", 1).unit_split({"name": "Step 4", "summary": "NEXT: Step 5"}))
         env.pop("ASD_GH_BIN")
 
         # ---- the stall watchdog ----
