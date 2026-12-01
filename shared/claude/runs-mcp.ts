@@ -166,7 +166,7 @@ const TOOLS: Tool[] = [
       const r = await api(`/api/questions/${enc(a.id)}`)
       if (r.status >= 300) return `refused (HTTP ${r.status}): ${out(r.body)}`
       const q = r.body
-      return out({ id: q.id, state: q.state, dossier: q.dossier, text: q.text, options: q.options, recommendation: q.recommendation, blocks: q.blocks,
+      return out({ id: q.id, state: q.state, dossier: q.dossier, text: q.text, options: q.options, recommendation: q.recommendation, blocks: q.blocks, context: q.context,
         thread: (q.lines || []).slice(1).map((l: any) => `${l.ts} ${l.from} ${l.kind}${l.option ? " [" + l.option + "]" : ""}: ${clip(l.text, 1200)}`) })
     },
   },

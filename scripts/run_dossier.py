@@ -1593,6 +1593,11 @@ def start_reclaim() -> None:
 
 # owner_wait's code for "the owner wrote to the run" (not an answer).
 MESSAGE_RC = 20
+# What follows an owner follow-up that woke a waiting run. The owner is reading the card now, so the turn starts at once and
+# takes no run slot; it may only reply. The run takes a slot again when the owner answers (take_slot(first=True)).
+REPLY_ONLY = (" (RUNNER: the owner is reading this now. This turn is for the reply only and holds no run slot: answer in the "
+              "question's chat with ask_owner.py reply, do no other work, start no sub-agent or background command, then end "
+              "the turn with RUNNER: WAITING on the same ids. The question stays open until the owner picks an option.)")
 # Commands that take an argument list after the dossier id (`--items`).
 ITEM_COMMANDS = ("fix-deferred", "after-merge", "plan", "resolve-merge", "stub")
 
@@ -3328,6 +3333,14 @@ class Runner:
             verb, rest = mk
             if verb == "FAILED" and REPLAN_WORDS.search(rest):
                 verb = "REPLAN"
+            if getattr(self, "reply_only", None) and verb != "WAITING":
+                # The reply-only turn did not end waiting: the session went on with the work, so it needs a slot like any
+                # other working run. Take it now, ahead of the runs that were not answered (it is the owner's turn that woke it).
+                self.log(f"the reply-only turn on {self.reply_only} ended with RUNNER: {verb}, not WAITING; taking a run slot")
+                self.reply_only = None
+                if not self.take_slot(first=True):
+                    return "stopped", ""
+            self.reply_only = None
             if verb in ("STAGE-DONE", "DONE", "REPLAN"):
                 # #239: ending the process kills the background work it started, silently. Hold the end until it is done.
                 bg = self.background()
@@ -3440,7 +3453,7 @@ class Runner:
                 quiet = True
                 continue
             ids = qids
-            self.save(state="waiting", questions=ids, waiting_for="owner")
+            self.save(state="waiting", questions=ids, waiting_for="owner", replying=None)
             self.event(f"waiting on {','.join(ids)}", "waiting")
             qid, rc, out = self.owner_wait(ids)
             if self.stopping:
@@ -3454,11 +3467,19 @@ class Runner:
                 kill_group(self.proc)
                 self.end_process()
                 return "failed", f"waiting on {qid or ids[0]} failed: {out[:200]}"
-            self.save(questions=[i for i in ids if i != qid] if rc == 0 else ids)
+            if rc == 10:
+                # A follow-up, not an answer: the owner is reading the card and waits for the reply. Deliver it at once, with
+                # no slot: the run stays `waiting` (it holds none) and the turn only replies. An answer takes the slot queue below.
+                self.reply_only = qid
+                self.save(questions=ids, replying=qid)
+                self.event(f"follow-up on {qid}: replying at once, without a run slot", "waiting")
+                self.send("OWNER " + out + REPLY_ONLY)
+                continue
+            self.save(questions=[i for i in ids if i != qid], replying=None)
             if not self.take_slot(first=True):
                 return "stopped", ""
-            self.event(("answered " if rc == 0 else "follow-up on ") + qid, "running")
-            why = self.take_restart() if rc == 0 else None
+            self.event("answered " + qid, "running")
+            why = self.take_restart()
             if why is not None:
                 # A rule saved while the agent waited only applies to a new process: restart the stage at this safe
                 # point (the agent is waiting, nothing of its own runs) and hand the answer over.
@@ -4703,7 +4724,7 @@ def selftest() -> int:
               "resume block missing: written from the runner's checkpoint record" in texts("W-1")
               and "closed: Phase 4" in open(os.path.join(root, ".discovery", "resume", "repo.W-1.md")).read())
         check("followup then answer went into the same process",
-              m2[2] == f"OWNER FOLLOWUP {q1}: why?" and m2[3] == f"OWNER ANSWER {q1} [option A]: go with A")
+              m2[2] == f"OWNER FOLLOWUP {q1}: why?" + REPLY_ONLY and m2[3] == f"OWNER ANSWER {q1} [option A]: go with A")
         m3 = msgs(3)
         check("stage 3 hand-off: the block of the last checkpoint, the earlier one as a line, the phase NEXT names",
               "1. Phase 2: contract committed NEXT: Phase 4 wave 1" in m3[1] and "closed: Phase 4" in m3[1] and "wave 1 merged" in m3[1]
@@ -4793,7 +4814,7 @@ def selftest() -> int:
         rt = texts("W-1")
         check("runner lines: start, stages, waiting, answered, done",
               rt[0].startswith("start ") and "stage 1 start" in rt and "stage 2 end: Phase 4" in rt
-              and f"waiting on {q1}" in rt and f"follow-up on {q1}" in rt and f"answered {q1}" in rt and rt[-1] == "done")
+              and f"waiting on {q1}" in rt and f"follow-up on {q1}: replying at once, without a run slot" in rt and f"answered {q1}" in rt and rt[-1] == "done")
         check("runner lines carry state and session",
               all("state" in x for x in lines_of(os.path.join(rdir, "repo.W-1.jsonl")) if x.get("kind") == "runner") and
               any(x.get("session") == "sess-2" for x in lines_of(os.path.join(rdir, "repo.W-1.jsonl"))))
@@ -5180,6 +5201,30 @@ def selftest() -> int:
         dead = subprocess.Popen(["/usr/bin/true"]); dead.wait()
         write_json(busy_files[0], {"pid": dead.pid, "state": "running"})   # a crashed holder
         check("a crashed holder's slot is reclaimed by the queued run", fp.wait(timeout=40) == 0 and state_of("W-98").get("state") == "done")
+        # an owner follow-up wakes a waiting run at once with every slot held; the answer goes through the slot queue
+        for bf in busy_files:
+            write_json(bf, {"pid": os.getpid(), "state": "testing"})
+        q96 = "repo.W-96.Q1"
+        scenario([{"turns": [[{"ask": 1, "dossier": "W-96", "final": "RUNNER: WAITING {id}"}],
+                             [{"reply": q96, "final": "RUNNER: WAITING " + q96}],
+                             [{"final": "RUNNER: DONE"}]]}])
+        wp = start("W-96")
+        until(lambda: os.path.exists(qfile(q96)) and state_of("W-96").get("state") == "waiting", 20)
+        for bf in busy_files:
+            write_json(bf, {"pid": os.getpid(), "state": "running"})   # 3 of 3 slots held by others
+        owner_line(q96, "followup", "what does this change for the editor?")
+        check("follow-up with every slot held: the agent replies at once",
+              bool(until(lambda: any(x.get("kind") == "reply" for x in lines_of(qfile(q96))), 20)))
+        check("...and the run took no slot for it (still waiting, never queued, the reply-only note went with it)",
+              bool(until(lambda: state_of("W-96").get("state") == "waiting" and not state_of("W-96").get("replying"), 10))
+              and not any(t.startswith("queued") for t in texts("W-96"))
+              and any(m.startswith(f"OWNER FOLLOWUP {q96}") and m.endswith(REPLY_ONLY) for m in msgs(1)))
+        owner_line(q96, "answer", "go", "A")
+        check("the answer keeps the slot queue: the run queues behind the 3 busy runs",
+              bool(until(lambda: state_of("W-96").get("state") == "queued", 20)))
+        for bf in busy_files:
+            write_json(bf, {"pid": os.getpid(), "state": "testing"})
+        check("...and goes on when a slot is free", wp.wait(timeout=40) == 0 and state_of("W-96").get("state") == "done")
         for bf in busy_files:
             try: os.remove(bf)
             except OSError: pass

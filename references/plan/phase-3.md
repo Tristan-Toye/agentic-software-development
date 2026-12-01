@@ -143,12 +143,18 @@ python3 ${PLUGIN_ROOT}/scripts/ask_owner.py ask --root ${RUN_ROOT} --dossier <ID
   --question "$(printf '%s\n' 'Confirm these <N> one-way choices as recommended?' \
       '**Recommendation:** A — <why, in one line>' \
       'Q1 (DR-1): <choice, trigger, why>; a) keep (recommended) b) <alternative> …' 'Q2 (R-PINS): …')" --recommend A \
+  --context "<product term a part names>|<what it is and what it does for the user, one or two sentences>" \
+  --context "<the next term>|<…>" \
   --option "A|All as recommended|<one line>" --option "B|Change some|answer per Q in the reply"
 ```
 
 Each part `Qn`, on a line of its own under the decision and the recommendation
 (`owner-questions.md`, "The card layout"), names its row ID, the choice, the one-way trigger, your
-recommendation and every acceptable alternative with its consequence. Run
+recommendation and every acceptable alternative with its consequence. What a
+product thing **is** does not go into a part: every feature, resource or user
+a part names gets a `--context` entry (the product model's term and meaning
+when it has one), which the dashboard opens from the card
+(`owner-questions.md`, "Product context"); the card is refused without one. Run
 `ask_owner.py wait <id>` as a background command and end the turn. Write each
 answer into the row's `Ruling` column (`owner <date>: <answer>`). No CONFIRM
 row → no card; log `CONFIRM-CARD: none`.

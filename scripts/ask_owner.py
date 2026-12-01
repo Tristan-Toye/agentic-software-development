@@ -225,6 +225,23 @@ def approval_kind(question: str, options: list[dict]) -> str | None:
             return "end the stage anyway"
     return None
 
+CONTEXT_MAX, CONTEXT_TEXT_MAX = 12, 700
+
+
+def parse_context(spec: str) -> dict:
+    """`--context "TERM|what it is"`: one product thing the question names, explained for an owner who has not read the
+    code. The dashboard shows these in a pop-up on the card, so the question text stays the decision."""
+    parts = spec.split("|", 1)
+    if len(parts) != 2 or not all(p.strip() for p in parts):
+        raise SystemExit(f"context must be TERM|explanation: {spec!r}")
+    term, text = parts[0].strip(), parts[1].strip()
+    if len(term) < 2 or len(text.split()) < 4:
+        raise SystemExit(f"context {term!r} explains nothing ({text!r}): say what it is and what it does for the user, in a sentence or two")
+    if len(text) > CONTEXT_TEXT_MAX:
+        raise SystemExit(f"context {term!r} is over {CONTEXT_TEXT_MAX} characters: one or two sentences, the rest belongs under **Details**")
+    return {"term": term, "text": text}
+
+
 
 # ---------------------------------------------------------------- the layout lint
 # Every card a run asks follows one layout, bottom line up front (references/owner-questions.md, "The card layout"):
@@ -317,6 +334,17 @@ def cmd_ask(a: argparse.Namespace) -> int:
             print("REFUSED: the question does not follow the card layout (references/owner-questions.md, \"The card "
                   "layout\"):\n" + "\n".join("- " + b for b in bad) + "\nThe layout:\n" + LAYOUT, file=sys.stderr)
             return 2
+    context = [parse_context(c) for c in (a.context or [])]
+    if len(context) > CONTEXT_MAX:
+        raise SystemExit(f"at most {CONTEXT_MAX} --context values")
+    if len({c["term"].lower() for c in context}) != len(context):
+        raise SystemExit("--context terms must be distinct")
+    if a.topic == "plan-confirm" and not context and os.environ.get("ASD_RUN_KEY") and (os.environ.get("ASD_ASK_LINT") or "1").strip() != "0":
+        print("REFUSED: a plan-confirm card needs the product context of what it asks about, as --context \"TERM|what it is\" "
+              "(one per product thing the parts name: the feature, the resource, the user it serves). The dashboard shows it "
+              "in a pop-up on the card; do not write it into the question (references/owner-questions.md, \"Product context\").",
+              file=sys.stderr)
+        return 2
     keys = [o["key"] for o in options]
     if len(set(keys)) != len(keys):
         raise SystemExit("option keys must be distinct")
@@ -336,6 +364,7 @@ def cmd_ask(a: argparse.Namespace) -> int:
         "recommendation": rec, "blocks": clip(a.blocks),
         **({"qkind": a.kind} if a.kind else {}),
         **({"topic": a.topic} if a.topic else {}),
+        **({"context": context} if context else {}),
     }
     while True:
         qid = f"{prefix}{n}"
@@ -553,7 +582,7 @@ def selftest() -> int:
         check("--topic visual-review needs the two review labels", ask_q("Does this match?", ["--kind", "product", "--topic", "visual-review"], dossier="W-93").returncode != 0)
         for pt, pq in (("plan-frame", "Approve the frame?"), ("plan-confirm", "Approve the plan?"), ("plan-final", "Approve the plan description?")):
             po = ("A|Approve|go on", "B|Change|rework it")
-            r = ask_q(pq, ["--kind", "product", "--topic", pt], dossier="W-9" + pt[-1], opts=po)
+            r = ask_q(pq, ["--kind", "product", "--topic", pt] + (["--context", "Export stream|The feed a publisher's systems read each edition from."] if pt == "plan-confirm" else []), dossier="W-9" + pt[-1], opts=po)
             qf = os.path.join(env["ASD_QUESTIONS_DIR"], "myrepo.W-9" + pt[-1] + ".Q1.jsonl")
             stored = json.loads(open(qf).readline()) if os.path.exists(qf) else {}
             check(f"--topic {pt} is stored and passes the approval lint", r.returncode == 0 and stored.get("topic") == pt)
@@ -609,7 +638,24 @@ def selftest() -> int:
         check("layout: over 1500 characters before Details is refused", ask_q("Which cache?\n" + "x " * 800, dossier="W-67").returncode == 2)
         check("layout: a second decision on a card is refused, but the batched plan-confirm and plan-final cards may hold several",
               ask_q("Plan it as framed?\n**Recommendation:** A — it is in scope today.\n# Q2\nAlso this?", fr, dossier="W-68").returncode == 2
-              and ask_q("Confirm the four CONFIRM rows?\n**Recommendation:** A — each row follows the dossier.\n**Q2** row two", ["--kind", "product", "--topic", "plan-confirm", "--recommend", "A"], dossier="W-69").returncode == 0)
+              and ask_q("Confirm the four CONFIRM rows?\n**Recommendation:** A — each row follows the dossier.\n**Q2** row two", ["--kind", "product", "--topic", "plan-confirm", "--recommend", "A", "--context", "Export stream|The feed a publisher's systems read each edition from."], dossier="W-69").returncode == 0)
+        cq = "Confirm the two CONFIRM rows?\n**Recommendation:** A — each row follows the dossier.\nQ1 (DR-1): the key"
+        pc = ["--kind", "product", "--topic", "plan-confirm", "--recommend", "A"]
+        nc = ask_q(cq, pc, dossier="W-74")
+        check("context: a plan-confirm card from a run is refused without --context, and says where the context goes",
+              nc.returncode == 2 and "--context" in nc.stderr and "pop-up" in nc.stderr)
+        check("context: ...not refused outside a run or with ASD_ASK_LINT=0",
+              ask_q(cq, pc, e=env, dossier="W-75").returncode == 0 and ask_q(cq, pc, e=dict(kenv, ASD_ASK_LINT="0"), dossier="W-76").returncode == 0)
+        wc = ask_q(cq, pc + ["--context", "Export stream|The feed a publisher's systems read each edition from.", "--context", "Edition|One day's issue of a title, the unit a reader opens."], dossier="W-77")
+        cl = json.loads(open(os.path.join(env["ASD_QUESTIONS_DIR"], "myrepo.W-77.Q1.jsonl")).readline())
+        check("context: stored on the question line as term and text, in order",
+              wc.returncode == 0 and [c["term"] for c in cl.get("context", [])] == ["Export stream", "Edition"] and cl["context"][1]["text"].startswith("One day's issue"))
+        check("context: an entry that explains nothing, a repeated term, or no '|' is refused",
+              ask_q(cq, pc + ["--context", "Edition|an edition"], dossier="W-78").returncode != 0
+              and ask_q(cq, pc + ["--context", "Export stream|The feed a publisher's systems read each edition from.", "--context", "Export stream|The feed a publisher's systems read each edition from."], dossier="W-78").returncode != 0
+              and ask_q(cq, pc + ["--context", "just words with no separator here"], dossier="W-78").returncode != 0)
+        check("context: a question without --context stores no context field",
+              "context" not in json.loads(open(os.path.join(env["ASD_QUESTIONS_DIR"], "myrepo.W-75.Q1.jsonl")).readline()))
         check("layout: ASD_ASK_LINT=0 and a run without ASD_RUN_KEY are not linted",
               ask_q(buried, e=dict(kenv, ASD_ASK_LINT="0"), dossier="W-71").returncode == 0 and ask_q(buried, e=env, dossier="W-72").returncode == 0)
         check("layout: a run-failure report is exempt", ask_q("The run stopped at stage 2.\n" + "log line\n" * 5, ["--topic", "run-failure"], dossier="W-73").returncode == 0)
@@ -743,6 +789,8 @@ def main() -> int:
     p.add_argument("--kind", choices=KINDS, help="design, product or uncertainty: what the owner is asked to decide (optional)")
     p.add_argument("--topic", choices=TOPICS, help="visual-review: marks the Phase 3 visual-review question the dashboard canvas answers (needs --kind product); run-failure: marks the runner's \"the run failed\" question, which the merge queue closes once the dossier is merged; plan-frame: the /plan P1 frame-approval card; plan-confirm: the batched CONFIRM card at the end of P3; plan-final: the one final owner card after P7 (the three plan-* topics need --kind product, take 2 to 4 options with any labels, and skip the approval lint)")
     p.add_argument("--build-log", metavar="DOSSIER", help="also append `QUESTION: <id> — <question>` to this dossier's Build log")
+    p.add_argument("--context", action="append", metavar="TERM|EXPLANATION",
+                   help="one product thing the question names and what it is, for the pop-up on the card (repeat; needed for --topic plan-confirm)")
     p = sub.add_parser("reply")
     p.add_argument("id")
     p.add_argument("--text", required=True)
