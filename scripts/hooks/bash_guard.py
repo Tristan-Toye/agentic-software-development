@@ -26,7 +26,10 @@ false refusal), and its message names the form that passes.
 
 # Configuration
 
-    ASD_BASH_GUARD   0 turns it off (default on)
+    ASD_BASH_GUARD   0 turns it off (default on); `all` guards every repository
+
+Only a repository the pipeline runs in is guarded: one with a `.discovery/` directory at or above
+the working directory. Elsewhere the hook says nothing.
 
 # Usage
 
@@ -300,8 +303,23 @@ def _lex(line: str) -> list[str]:
     return list(lex)
 
 
-def decide(event: dict) -> dict | None:
-    if os.environ.get("ASD_BASH_GUARD", "1").strip().lower() in ("0", "false", "off", "no"):
+def pipeline_repo(cwd: str) -> bool:
+    """True when `cwd` or a directory above it holds `.discovery/` (a repository the pipeline runs in)."""
+    here = os.path.abspath(cwd)
+    while True:
+        if os.path.isdir(os.path.join(here, ".discovery")):
+            return True
+        parent = os.path.dirname(here)
+        if parent == here:
+            return False
+        here = parent
+
+
+def decide(event: dict, everywhere: bool = False) -> dict | None:
+    mode = os.environ.get("ASD_BASH_GUARD", "1").strip().lower()
+    if mode in ("0", "false", "off", "no"):
+        return None
+    if not (everywhere or mode == "all" or pipeline_repo(str(event.get("cwd") or os.getcwd()))):
         return None
     if event.get("tool_name") != "Bash":
         return None
@@ -341,7 +359,7 @@ def selftest() -> int:
                        capture_output=True, text=True, check=True)
 
     def ask(command: str, cwd: str = "/nonexistent") -> str:
-        out = decide({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": cwd})
+        out = decide({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": cwd}, everywhere=True)
         return out["hookSpecificOutput"]["permissionDecisionReason"] if out else ""
 
     os.environ.pop("ASD_BASH_GUARD", None)
@@ -405,6 +423,13 @@ def selftest() -> int:
         check("a write-protected file fails safe on its own", ask("echo K=2 > .env", main_dir) == "")
         os.chmod(env, 0o644)
     check("other tools are not its business", decide({"tool_name": "Read", "tool_input": {"command": "cargo test | tail"}}) is None)
+    with tempfile.TemporaryDirectory() as scope:
+        plain = {"tool_name": "Bash", "tool_input": {"command": "cargo test | tail"}, "cwd": scope}
+        check("a repository without .discovery/ is not guarded", decide(plain) is None)
+        os.makedirs(os.path.join(scope, ".discovery"))
+        os.makedirs(os.path.join(scope, "crates", "a"))
+        inner = dict(plain, cwd=os.path.join(scope, "crates", "a"))
+        check("a directory under a pipeline repository is guarded", decide(inner) is not None)
     os.environ["ASD_BASH_GUARD"] = "0"
     check("ASD_BASH_GUARD=0 turns it off", ask("cargo test | tail") == "")
     os.environ.pop("ASD_BASH_GUARD", None)
