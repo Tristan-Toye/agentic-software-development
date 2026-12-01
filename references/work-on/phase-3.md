@@ -116,6 +116,15 @@ so re-derive them in it, never fall back to a Phase 5 manual diff.
 
 Detail: `ref_section` with `phase-3-conditional` and the heading "Grep for census pins the contract shifts, and log CENSUS". (when the contract adds a migration, a table or a counted file, moves code or a file, changes a string identifier's shape, or tightens a value (a validated member, a required constructor parameter, a defaults entry: census its producers); otherwise log `CENSUS: none — <what was grepped>`, which `--pre-fanout` requires every run.)
 
+**After the contract commit, regenerate what the repository derives from it.**
+`python3 ${PLUGIN_ROOT}/scripts/stub_preflight.py --root <X> --base <baseline_commit> --dossier <dossier> --skip build --repair`
+runs the repository's generated-file checks and repairs (an inventory, a
+diagram anchor, an index), checks the migration numbers, and lists the files
+that still spell a name the contract removed: each `DROPPED … owner: UNOWNED`
+row is a `CENSUS:` row you have not written yet. Commit a repair as its own
+commit on the contract. A repository with no entry in
+`config/stub-preflight.json` still gets the last check.
+
 **Every prose promise in `## Contract` maps to a criterion.** Each sentence of
 the contract's prose (outside code blocks) that promises observable behaviour
 of a binary, a wiring step, an environment variable, a router mount or a
