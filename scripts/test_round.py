@@ -22,13 +22,13 @@ Steps:
             the log is parsed with run_tests.parse_log, never read through grep
     table   failures grouped by package, counts by kind_hint, FLAKY lines when a
             repeat ran, and the sites seen in earlier rounds (kept in
-            `.git/asd-drivers/driver-state/<ID>/sites.json`, mode on only)
+            `.git/asd-drivers/driver-state/<ID>/sites.json`)
 
 A suite that exits non-zero with no parseable failure (an unknown output format,
 a runner crash) is a surprise, never "green" and never "no failures".
 
 Usage:
-    ASD_DRIVER_TEST_ROUND=on python3 test_round.py --dossier W-014 --worktree X --round 1 \\
+    python3 test_round.py --dossier W-014 --worktree X --round 1 \\
         [--gates FILE] [--run-tests-arg=--vm=nightwatch ...] [--log DOSSIER_FILE] -- cargo test --workspace
 
 Exit 0 green, 1 failures (evidence printed), 2 surprise. See driver_common.py.
@@ -132,7 +132,7 @@ def run(d: dc.Driver, args) -> int:
 
     logp = os.path.join(tempfile.mkdtemp(prefix="asd-round-"), "suite.log")
     extra = [a for a in args.run_tests_arg]
-    if args.log and not d.shadow and not any(a.startswith("--repeat") for a in extra):
+    if args.log and not any(a.startswith("--repeat") for a in extra):
         extra += ["--build-log", args.log]
     rc, digest = dc.script("run_tests.py", "--cwd", wt, "--log", logp, *extra, "--", *cmd, cwd=wt, timeout=7200)
     logf = logp if os.path.isfile(logp) else (logp + ".run1" if os.path.isfile(logp + ".run1") else "")
@@ -183,11 +183,10 @@ def run(d: dc.Driver, args) -> int:
             d.finding(f"(+{len(table) - 6} more failures in the evidence file)")
     if flaky:
         d.finding("repeat run: " + "; ".join(flaky[:3]) + " — row 6: find the mechanism, never rerun until green")
-    if not d.shadow:
-        prior_rounds[str(args.round)] = sorted({t["file"] for t in table if t["file"]})
-        os.makedirs(os.path.dirname(sites_path), exist_ok=True)
-        with open(sites_path, "w", encoding="utf-8") as fh:
-            json.dump(prior_rounds, fh, indent=1, sort_keys=True)
+    prior_rounds[str(args.round)] = sorted({t["file"] for t in table if t["file"]})
+    os.makedirs(os.path.dirname(sites_path), exist_ok=True)
+    with open(sites_path, "w", encoding="utf-8") as fh:
+        json.dump(prior_rounds, fh, indent=1, sort_keys=True)
     d.summary = f"round {args.round} on {st['head'][:9]}: " + (
         f"green, {totals.passed} passed" if not fails and rc == 0 and not d.findings else f"{len(fails)} failure(s), {len(d.findings)} finding(s)")
     return 1 if (fails or flaky or d.findings) else 0
@@ -223,10 +222,8 @@ def selftest() -> int:
                "test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out\\n'; exit 101")
         green = "printf 'test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\\n'"
         crash = "printf 'Segmentation noise\\n'; exit 139"
-        env = {"ASD_DRIVER_TEST_ROUND": "on"}
+        env: dict = {}   # graduated: the procedure, no ASD_DRIVER_ variable needed
         base = ["--dossier", "W-1", "--root", main, "--worktree", wt]
-        rc, out = dc.run_self("test_round.py", *base, "--", "sh", "-c", red, env={})
-        c("off refuses", rc == 3)
         rc, out = dc.run_self("test_round.py", *base, "--round", "1", "--", "sh", "-c", red, env=env)
         c("red suite exits 1 with the failure classified", rc == 1 and "UT [assertion]" in out and "tests/t.rs" in out)
         sites = os.path.join(main, ".git", "asd-drivers", "driver-state", "W-1", "sites.json")
@@ -237,11 +234,8 @@ def selftest() -> int:
         c("green suite exits 0", rc == 0 and "verdict=clean" in out)
         rc, out = dc.run_self("test_round.py", *base, "--round", "4", "--", "sh", "-c", crash, env=env)
         c("an unknown crash output is a surprise, not green", rc == 2 and "no failure parsed" in out)
-        shadow_main = os.path.join(tmp, "main2")
-        dc.fixture_write(shadow_main, ".discovery/dossiers/W-1.md", open(os.path.join(main, ".discovery/dossiers/W-1.md")).read())
-        rc, out = dc.run_self("test_round.py", "--dossier", "W-1", "--root", shadow_main, "--worktree", wt, "--round", "1", "--", "sh", "-c", red,
-                              env={"ASD_DRIVER_TEST_ROUND": "shadow"})
-        c("shadow runs but keeps no sites memory", rc == 1 and not os.path.exists(os.path.join(shadow_main, ".git", "asd-drivers", "driver-state")))
+        rc, out = dc.run_self("test_round.py", *base, "--round", "5", "--", "sh", "-c", red, env={"ASD_DRIVER_TEST_ROUND": "off"})
+        c("graduated: a stale off variable does not switch it off", rc == 1 and "REPEAT SITE" in out)
         # derived from the run context: no --worktree, and --dossier from the branch name
         dc.fixture_git(wt, "checkout", "-q", "-b", "feat/w-1-flush")
         dc.fixture_git(wt, "checkout", "-q", "-b", "feat/zzz")

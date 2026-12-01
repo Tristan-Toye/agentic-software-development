@@ -5488,46 +5488,47 @@ def selftest() -> int:
         check("drivers: no file means no ASD_DRIVER_* in the child and every mode off in the metadata",
               done95 and drv(1) == {} and state_of("W-95").get("drivers") == {n: "off" for n in driver_modes.NAMES})
         dfile = os.path.join(tmp, "drivers.json")
-        write_json(dfile, {"pre_fanout_check": "shadow", "test_round": "SHADOW", "bogus": "on", "strength_gate_prep": "maybe"})
+        write_json(dfile, {"pre_fanout_check": "shadow", "test_round": "SHADOW", "bogus": "on", "strength_gate_prep": "maybe"})   # test_round: graduated, ignored
         env["ASD_DRIVERS_FILE"] = dfile
-        env["ASD_DRIVER_TEST_ROUND"] = "on"   # an explicit variable in the runner's environment outranks the file
+        env["ASD_DRIVER_STRENGTH_GATE_PREP"] = "on"   # an explicit variable in the runner's environment outranks the file
         scenario([{"turns": [[{"final": "RUNNER: DONE"}]]}])
         p = start("W-96")
         done96 = p.wait(timeout=60) == 0
         check("drivers: the file's modes are exported; an explicit ASD_DRIVER_* wins",
-              done96 and drv(1) == {"ASD_DRIVER_PRE_FANOUT_CHECK": "shadow", "ASD_DRIVER_TEST_ROUND": "on"})
+              done96 and drv(1) == {"ASD_DRIVER_PRE_FANOUT_CHECK": "shadow", "ASD_DRIVER_STRENGTH_GATE_PREP": "on"})
         check("drivers: the modes used are recorded in the runner metadata",
-              state_of("W-96").get("drivers") == {"pre_fanout_check": "shadow", "strength_gate_prep": "off", "test_round": "on"})
+              state_of("W-96").get("drivers") == {"pre_fanout_check": "shadow", "strength_gate_prep": "on"})
         t96 = texts("W-96")
         check("drivers: an unknown name and an unknown mode are warned about in the runner log",
               any("unknown driver 'bogus'" in t for t in t96) and any("strength_gate_prep: unknown mode 'maybe'" in t for t in t96))
-        del env["ASD_DRIVER_TEST_ROUND"]
+        del env["ASD_DRIVER_STRENGTH_GATE_PREP"]
         pinned97 = {n: "off" for n in driver_modes.NAMES}
-        pinned97["test_round"] = "shadow"
+        pinned97["strength_gate_prep"] = "shadow"
+        write_json(dfile, {"pre_fanout_check": "shadow", "strength_gate_prep": "on"})   # neither is off: the pin decides
         write_json(os.path.join(rdir, "repo.W-97.runner.json"), {"state": "running", "command": "work-on", "drivers": pinned97})
         scenario([{"turns": [[{"final": "RUNNER: DONE"}]]}])
         p = start("W-97")
         done97 = p.wait(timeout=60) == 0
         check("drivers: a restarted, unfinished run keeps the modes it recorded, not the file's current ones",
-              done97 and drv(1) == {"ASD_DRIVER_TEST_ROUND": "shadow"} and state_of("W-97").get("drivers") == pinned97)
+              done97 and drv(1) == {"ASD_DRIVER_STRENGTH_GATE_PREP": "shadow"} and state_of("W-97").get("drivers") == pinned97)
         pinned98 = dict(pinned97, pre_fanout_check="on")
-        write_json(dfile, {"test_round": "on"})   # pre_fanout_check is now off in the file: the rollback wins over the pin
+        write_json(dfile, {"strength_gate_prep": "on"})   # pre_fanout_check is now off in the file: the rollback wins over the pin
         write_json(os.path.join(rdir, "repo.W-98.runner.json"), {"state": "running", "command": "work-on", "drivers": pinned98})
         scenario([{"turns": [[{"final": "RUNNER: DONE"}]]}])
         p = start("W-98")
         done98 = p.wait(timeout=60) == 0
         check("drivers: a driver switched off in the file is off for a restarted run too; the others stay pinned",
-              done98 and drv(1) == {"ASD_DRIVER_TEST_ROUND": "shadow"} and state_of("W-98").get("drivers") == pinned97)
+              done98 and drv(1) == {"ASD_DRIVER_STRENGTH_GATE_PREP": "shadow"} and state_of("W-98").get("drivers") == pinned97)
 
         # ---- the run quota: only the next N fresh /work-on runs carry the file's modes ----
         qfile_ = os.path.join(tmp, "quota-drivers.json")
         env["ASD_DRIVERS_FILE"] = qfile_
-        write_json(qfile_, {"test_round": "shadow", "pre_fanout_check": "on"})
+        write_json(qfile_, {"strength_gate_prep": "shadow", "pre_fanout_check": "on"})
         check("quota: no quota in the file means every run carries the modes (old behaviour)", driver_modes.load_quota(qfile_) is None)
         subprocess.run([sys.executable, os.path.join(os.path.dirname(me), "driver_modes.py"), "--file", qfile_, "limit", "2"], check=True, capture_output=True)
         qmodes = lambda d: state_of(d).get("drivers")
         qshadow = {n: "off" for n in driver_modes.NAMES}
-        qshadow.update(test_round="shadow", pre_fanout_check="on")
+        qshadow.update(strength_gate_prep="shadow", pre_fanout_check="on")
         qoff = {n: "off" for n in driver_modes.NAMES}
         q3env: dict | None = None
         for did in ("W-q1", "W-q2", "W-q3"):
