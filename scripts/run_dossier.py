@@ -49,7 +49,8 @@ the `result` event ends a turn and the turn's RUNNER: line decides:
     run_dossier.py --selftest
 
 Exit codes of a run: 0 done, 1 failed (the owner chose to stop), 2 another
-runner owns the dossier, 3 stopped, 4 --max-stages reached.
+runner owns the dossier, 3 stopped, 4 --max-stages reached (no limit unless
+the option is given).
 
 # Stores
 
@@ -3599,7 +3600,7 @@ class Runner:
         while True:
             if self.stopping:
                 return self.finish("stopped", "stopped", 3)
-            if started >= self.max_stages:
+            if self.max_stages and started >= self.max_stages:
                 return self.finish("stopped", f"--max-stages {self.max_stages} reached", 4)
             started += 1
             self.save(stage=started, questions=[])
@@ -5265,6 +5266,11 @@ def selftest() -> int:
         check("max-stages: exit 4, state stopped, one process",
               p.wait(timeout=60) == 4 and state_of("W-4").get("state") == "stopped"
               and open(os.path.join(fdir, "count")).read() == "1" and any("--max-stages 1" in t for t in texts("W-4")))
+        scenario([{"turns": [[{"final": f"RUNNER: STAGE-DONE {n}"}]]} for n in range(21)] + [{"turns": [[{"final": "RUNNER: DONE"}]]}])
+        p = start("W-4N")
+        check("max-stages: no limit by default, a run of 22 stages ends done",
+              p.wait(timeout=240) == 0 and state_of("W-4N").get("state") == "done"
+              and open(os.path.join(fdir, "count")).read() == "22")
 
         # ---- 4b. a stop that reaches the claude child first is "stopped"; the same signal with no stop is an outside kill --
         scenario([{"hang": True}])
@@ -7118,7 +7124,7 @@ def main() -> int:
     ap.add_argument("--command", choices=["work-on", "stub", "fix-deferred", "after-merge", "plan", "resolve-merge"], default="work-on")
     ap.add_argument("--model")
     ap.add_argument("--permission-mode", default="auto")
-    ap.add_argument("--max-stages", type=int, default=20)
+    ap.add_argument("--max-stages", type=int, default=0, help="stop the run after it started this many stages (exit 4); 0, the default, sets no limit")
     ap.add_argument("--plan-branch", default="", help="work-on: build stacked on this unmerged plan branch (committed mode, after a re-plan): the plan commits are cherry-picked onto the build branch")
     ap.add_argument("--seed", default="", metavar="FILE", help="plan: a free-form /plan from this description file; the id is a slug "
                     "seed-<words> (no dossier exists yet). The file is copied beside the run's records, so restarts find it")
