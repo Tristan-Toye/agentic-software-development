@@ -6,10 +6,12 @@ Derives, with no model in the loop, `process-view.json` (view `process`, Mermaid
 external services it connects to. Python standard library only.
 
 Usage:
-    vr_process.py build  [--repo REPO] [--out-dir DIR] [--metadata FILE] [--reach closure|all] [--json]
-    vr_process.py check  [--repo REPO] [--out-dir DIR] [--metadata FILE] [--reach closure|all] [--json]
+    vr_process.py build  [--repo REPO] [--name NAME] [--out-dir DIR] [--metadata FILE] [--reach closure|all] [--json]
+    vr_process.py check  [--repo REPO] [--name NAME] [--out-dir DIR] [--metadata FILE] [--reach closure|all] [--json]
     vr_process.py --selftest
 
+`--name NAME` replaces the checkout folder name in meta.repo (default: the folder name); `check` builds with the
+NAME it is given (it already ignores meta.repo, but a stored file then compares equal field for field).
 `--repo` defaults to the current directory, `--out-dir` to `<repo>/docs/architecture`.
 `build` writes `<out-dir>/process-view.json` and prints a summary. `check` derives afresh,
 compares with the committed file (ignoring `meta.repo`, `meta.commit`, `meta.branch`) and
@@ -69,6 +71,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -928,7 +931,7 @@ def alias_service(image: str, name: str) -> str | None:
     return None
 
 
-def derive(repo: Path, out_dir: Path, metadata_file: str | None, reach: str, commit: str = "") -> dict:
+def derive(repo: Path, out_dir: Path, metadata_file: str | None, reach: str, commit: str = "", name: str | None = None) -> dict:
     meta = load_meta(repo, metadata_file)
     signals, exempt = load_config(out_dir)
     sig_re = [(svc, re.compile(rx), why) for svc, rx, why in signals]
@@ -1125,7 +1128,7 @@ def derive(repo: Path, out_dir: Path, metadata_file: str | None, reach: str, com
 
     graph = {
         "schema_version": SCHEMA_VERSION, "view": "process", "title": "Process view: binaries, crates, services",
-        "meta": {"repo": repo.name, "commit": commit, "generated_by": "extractor",
+        "meta": {"repo": name or repo.name, "commit": commit, "generated_by": "extractor",
                  "tools": [{"name": "vr_process", "version": VERSION}],
                  "mermaid": {"type": "flowchart", "header": "flowchart LR"}},
         "groups": groups,
@@ -1198,7 +1201,7 @@ def cmd(args) -> int:
     if not repo.is_dir():
         raise Usage(f"not a directory: {repo}")
     out_dir = Path(args.out_dir).resolve() if args.out_dir else repo / "docs" / "architecture"
-    r = derive(repo, out_dir, args.metadata, args.reach, git_commit(repo))
+    r = derive(repo, out_dir, args.metadata, args.reach, git_commit(repo), args.name)
     graph, summary = r["graph"], r["summary"]
     target = out_dir / OUT_NAME
     if args.command == "build":
@@ -1372,11 +1375,28 @@ def selftest() -> int:
         # determinism and drift
         a = serialize(run()["graph"])
         check("determinism: two derivations are byte-identical", a == serialize(run()["graph"]))
-        ns = argparse.Namespace(repo=str(root), out_dir=str(out), metadata=str(mfile), reach="closure", json=False, command="build")
+        ns = argparse.Namespace(repo=str(root), out_dir=str(out), metadata=str(mfile), reach="closure", json=False, command="build", name=None)
         _quiet = lambda f, *a: _silence(f, *a)  # noqa: E731
         check("build: exit 0 and file written", _quiet(cmd, ns) == 0 and (out / OUT_NAME).is_file())
         ns.command = "check"
         check("check: no drift exits 0", _quiet(cmd, ns) == 0)
+        check("no --name: meta.repo is the folder name",
+              json.loads((out / OUT_NAME).read_text(encoding="utf-8"))["meta"]["repo"] == root.name)
+        # --name: replaces the folder name in meta.repo; check with the same name passes from any folder name
+        ns.command, ns.name, ns.out_dir = "build", "stable-name", str(out / "named")
+        check("--name build: exit 0 and meta.repo is the name",
+              _quiet(cmd, ns) == 0 and json.loads((out / "named" / OUT_NAME).read_text(encoding="utf-8"))["meta"]["repo"] == "stable-name")
+        ns.command = "check"
+        check("--name check from the same tree passes", _quiet(cmd, ns) == 0)
+        other = root.parent / (root.name + "-other-folder")
+        shutil.copytree(root, other)
+        try:
+            ns2 = argparse.Namespace(**dict(vars(ns), repo=str(other), out_dir=str(other / "out" / "named"), metadata=str(mfile)))
+            shutil.copytree(out / "named", other / "out" / "named")
+            check("--name check from a differently named folder passes", _quiet(cmd, ns2) == 0)
+        finally:
+            shutil.rmtree(other, ignore_errors=True)
+        ns.name, ns.out_dir = None, str(out)
         _w(root, "crates/app/src/bin/worker.rs", "fn main() {\n    let _ = reqwest::Client::new();\n    let _ = clickhouse::Client::default();\n}\n")
         check("check: a source change exits 1", _quiet(cmd, ns) == 1)
         ns.command = "build"
@@ -1458,6 +1478,7 @@ def main(argv=None) -> int:
     for name in ("build", "check"):
         p = sub.add_parser(name)
         p.add_argument("--repo", default=".")
+        p.add_argument("--name", default=None, help="NAME replaces the checkout folder name in the title and meta.repo (default: the folder name); give `check` the same NAME as `build`")
         p.add_argument("--out-dir", default=None)
         p.add_argument("--metadata", default=None, help="saved `cargo metadata` JSON")
         p.add_argument("--reach", choices=("closure", "all"), default="closure")

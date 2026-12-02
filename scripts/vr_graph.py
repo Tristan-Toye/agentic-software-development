@@ -11,6 +11,10 @@ ends, duplicate ids, evidence that points at nothing, and the view budgets.
     vr_graph.py parts DIR [--decision yes|no] [--new STEMS] [--affected STEMS]
     vr_graph.py --selftest
 
+--selftest needs the plugin's references/visual-review/ folder for its fixture-backed cases. In a copy of this script
+without that folder those cases are skipped (one line on stderr names what is missing) and the in-code cases still run;
+exit 0 when everything that ran passed. VR_REF_DIR overrides the folder (the self-test uses it to prove the skip path).
+
 `validate` prints {"ok": bool, "issues": [{"code","path","message"}]} and exits
 1 when any issue is an error. Without `--root`, the evidence format is checked
 but no file is opened; with `--root REPO` every cited `path:line` must exist.
@@ -48,7 +52,17 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-REF_DIR = os.path.normpath(os.path.join(HERE, "..", "references", "visual-review"))
+# Seam for the self-test's skip path: VR_REF_DIR overrides where the references folder is looked up (default: next to the plugin).
+REF_DIR = os.environ.get("VR_REF_DIR") or os.path.normpath(os.path.join(HERE, "..", "references", "visual-review"))
+VRLAYOUT = os.path.join(HERE, "..", "shared", "questions", "vrlayout.ts")
+_SKIPPED: set = set()
+
+
+def _have(*paths: str) -> bool:
+    """True when every path exists; otherwise record the missing ones so the self-test skips the cases that need them."""
+    missing = [p for p in paths if not os.path.exists(p)]
+    _SKIPPED.update(os.path.normpath(p) for p in missing)
+    return not missing
 SCHEMA_PATH = os.path.join(REF_DIR, "graph.schema.json")
 FIXTURES = os.path.join(REF_DIR, "fixtures")
 SUPPORTED_MAJOR = 1
@@ -913,137 +927,146 @@ def _selftest() -> int:
     def codes(issues) -> list:
         return sorted({i["code"] for i in issues})
 
+    import copy
+    me = os.path.abspath(__file__)
+
+    def run(*a):
+        return subprocess.run([sys.executable, me] + list(a), capture_output=True, text=True)
+
     repo = os.path.join(FIXTURES, "repo")
     # The default L1 shapes agree with shared/questions/vrlayout.ts: the same fixture is pinned by shared/test/vrshapes.test.ts.
-    with open(L1_SHAPES_FIXTURES, encoding="utf-8") as fh:
-        l1f = json.load(fh)
-    check("l1shapes:cases", len(l1f["cases"]) >= 8)
-    for c in l1f["cases"]:
-        check("l1shapes:" + c["name"], l1_default_shapes(c["graph"]) == c["shapes"], json.dumps(l1_default_shapes(c["graph"])))
+    if _have(L1_SHAPES_FIXTURES):
+        with open(L1_SHAPES_FIXTURES, encoding="utf-8") as fh:
+            l1f = json.load(fh)
+        check("l1shapes:cases", len(l1f["cases"]) >= 8)
+        for c in l1f["cases"]:
+            check("l1shapes:" + c["name"], l1_default_shapes(c["graph"]) == c["shapes"], json.dumps(l1_default_shapes(c["graph"])))
     # the wider terminal / io box is the text room validate() judges a label by (negative: a plain step has the plain room)
     _lab = "x" * 36
     _g = {"view": "L1", "nodes": [{"id": "a", "label": _lab, "kind": "step"}], "flows": []}
     check("l1shapes:plain-room", l1_default_shapes(_g) == {} and shape_width(_lab, None) < shape_width(_lab, "terminal"))
     # The text-fit rule agrees with shared/questions/vrtext.ts: the same fixture is pinned by shared/test/vrtext.test.ts.
-    with open(TEXT_FIXTURES, encoding="utf-8") as fh:
-        tf = json.load(fh)
-    check("textfit:cases", len(tf["cases"]) >= 10)
-    for c in tf["cases"]:
-        w = shape_width(c["label"], c.get("shape"), bool(c.get("folded")))
-        f = text_fit(c["label"], w, bool(c.get("stereotype")), c.get("view"), c.get("shape"))
-        check("textfit:" + c["label"][:30], (w, f["lines"], f["clipped"], f["needed"]) == (c["width"], c["lines"], c["clipped"], c["needed"]),
-              json.dumps([w, f]))
-    # A label that needs a fourth line is reported, a short one is not; the message comes from the same rule.
-    long_g = load(os.path.join(FIXTURES, "minimal.json"))
-    clipped_cases = [c for c in tf["cases"] if c["clipped"] and len(c["label"]) <= NODE_LABEL_MAX and not c.get("folded") and not c.get("shape")]
-    check("textfit:has-clipped-case", bool(clipped_cases))
-    for c in clipped_cases:
-        long_g["nodes"][0]["label"] = c["label"]
+    if _have(TEXT_FIXTURES, SCHEMA_PATH, FIXTURES):
+        with open(TEXT_FIXTURES, encoding="utf-8") as fh:
+            tf = json.load(fh)
+        check("textfit:cases", len(tf["cases"]) >= 10)
+        for c in tf["cases"]:
+            w = shape_width(c["label"], c.get("shape"), bool(c.get("folded")))
+            f = text_fit(c["label"], w, bool(c.get("stereotype")), c.get("view"), c.get("shape"))
+            check("textfit:" + c["label"][:30], (w, f["lines"], f["clipped"], f["needed"]) == (c["width"], c["lines"], c["clipped"], c["needed"]),
+                  json.dumps([w, f]))
+        # A label that needs a fourth line is reported, a short one is not; the message comes from the same rule.
+        long_g = load(os.path.join(FIXTURES, "minimal.json"))
+        clipped_cases = [c for c in tf["cases"] if c["clipped"] and len(c["label"]) <= NODE_LABEL_MAX and not c.get("folded") and not c.get("shape")]
+        check("textfit:has-clipped-case", bool(clipped_cases))
+        for c in clipped_cases:
+            long_g["nodes"][0]["label"] = c["label"]
+            long_g["nodes"][0].pop("stereotype", None)
+            if c.get("stereotype"):
+                long_g["nodes"][0]["stereotype"] = "service"
+            got = [i["code"] for i in validate(long_g) if i["path"] == "nodes[0].label"]
+            check("textfit:validate-flags-clipped:" + c["label"][:20], got == ["label_too_long"], json.dumps(validate(long_g))[:300])
+        # An over-long word is broken across lines; fit_label makes any label pass.
         long_g["nodes"][0].pop("stereotype", None)
-        if c.get("stereotype"):
-            long_g["nodes"][0]["stereotype"] = "service"
-        got = [i["code"] for i in validate(long_g) if i["path"] == "nodes[0].label"]
-        check("textfit:validate-flags-clipped:" + c["label"][:20], got == ["label_too_long"], json.dumps(validate(long_g))[:300])
-    # An over-long word is broken across lines; fit_label makes any label pass.
-    long_g["nodes"][0].pop("stereotype", None)
-    long_g["nodes"][0]["label"] = "go " + "w" * 50  # one long word is broken across lines, not rejected
-    check("textfit:long-word-broken", validate(long_g) == [], str(validate(long_g)))
-    long_g["nodes"][0]["label"] = "nats\ndeploy/compose/docker-compose.yml:52"
-    check("textfit:path-anchor-ok", validate(long_g) == [], str(validate(long_g)))
+        long_g["nodes"][0]["label"] = "go " + "w" * 50  # one long word is broken across lines, not rejected
+        check("textfit:long-word-broken", validate(long_g) == [], str(validate(long_g)))
+        long_g["nodes"][0]["label"] = "nats\ndeploy/compose/docker-compose.yml:52"
+        check("textfit:path-anchor-ok", validate(long_g) == [], str(validate(long_g)))
     for raw in ("w" * 80, "one two " * 10, "x" * 40 + " y"):
         for st in (False, True):
             f = fit_label(raw, st, " x5")
             check("textfit:fit-label", not text_fit(f + " x5", node_width(f + " x5"), st)["clipped"], f)
-    long_g["nodes"][0]["label"] = "Render the walkthrough"
-    check("textfit:validate-accepts-fitting", validate(long_g) == [], json.dumps(validate(long_g))[:300])
-    # Valid fixtures, including the three W-145 ones and the removed-elements one.
-    for name in ("w145-l0", "w145-l1", "w145-l2", "removed", "minimal", "label-at-limit"):
-        g = load(os.path.join(FIXTURES, name + ".json"))
-        check("valid:" + name, validate(g) == [], json.dumps(validate(g))[:300])
-    check("valid:minimal-with-root", validate(load(os.path.join(FIXTURES, "minimal.json")), root=repo) == [])
-    rem = load(os.path.join(FIXTURES, "removed.json"))
-    stat = {n["status"] for n in rem["nodes"]} | {e["status"] for e in rem["edges"]}
-    check("removed-fixture-has-removed", "removed" in stat and "added" in stat and "changed" in stat)
-    # VC-03: one fixture per issue code, the printed code is the file name.
-    wanted = ["duplicate_node_id", "unknown_group_id", "missing_repository_path", "missing_evidence_path",
-              "unknown_edge_source", "unknown_edge_target", "line_range_outside_file", "over_budget",
-              "schema_error", "unsupported_version", "bad_id", "duplicate_edge_id", "unknown_lane_id",
-              "unknown_flow_step", "bad_evidence", "label_too_long"]
-    for code in wanted:
-        p = os.path.join(FIXTURES, "invalid", code + ".json")
-        check("vc03:exists:" + code, os.path.isfile(p))
-        if os.path.isfile(p):
-            got = codes(validate(load(p), root=repo))
-            check("vc03:" + code, code in got, "got %s" % got)
-            check("vc03:only:" + code, got == [code], "got %s" % got)
-    g = load(os.path.join(FIXTURES, "w145-l1.json"))
-    g["meta"]["base_sha"] = "abc1234"
-    check("base_sha:ok", validate(g) == [], validate(g))
-    g["meta"]["base_sha"] = "xyz"
-    check("base_sha:bad", validate(g) != [])
-    # promotion fields: `to` must be a lane, a flow with new_stem needs to + call_kind on every step.
-    import copy
-    l1 = load(os.path.join(FIXTURES, "w145-l1.json"))
-    g = copy.deepcopy(l1)
-    g["nodes"][0]["to"] = "lane-nope"
-    check("to:unknown-lane", "unknown_lane_id" in codes(validate(g)))
-    g = copy.deepcopy(l1)
-    g["flows"][0]["new_stem"] = "seq-x"
-    got = codes(validate(g))
-    check("new_stem:steps-lack-to-and-kind", "step_missing_to" in got and "step_missing_call_kind" in got, got)
-    for n in g["nodes"]:
-        n["to"] = n["lane"]
-        n["call_kind"] = "call"
-    check("new_stem:complete-passes", validate(g) == [], validate(g))
-    g["nodes"][0]["call_kind"] = "shout"
-    check("call_kind:enum", validate(g) != [])
-    # STEP_ROUTING all: a flow without new_stem (the shape of the shadow evidence flows) needs to + call_kind too.
-    g = copy.deepcopy(l1)
-    check("routing:off-flow-without-new_stem-passes", validate(g) == [], validate(g))
-    got = codes(validate(g, step_routing=True))
-    check("routing:all-flags-steps-lacking-to-and-kind", "step_missing_to" in got and "step_missing_call_kind" in got, got)
-    for n in g["nodes"]:
-        if n.get("status") in ("added", "changed"):
+    if _have(SCHEMA_PATH, FIXTURES):
+        long_g["nodes"][0]["label"] = "Render the walkthrough"
+        check("textfit:validate-accepts-fitting", validate(long_g) == [], json.dumps(validate(long_g))[:300])
+    if _have(SCHEMA_PATH, FIXTURES):
+        # Valid fixtures, including the three W-145 ones and the removed-elements one.
+        for name in ("w145-l0", "w145-l1", "w145-l2", "removed", "minimal", "label-at-limit"):
+            g = load(os.path.join(FIXTURES, name + ".json"))
+            check("valid:" + name, validate(g) == [], json.dumps(validate(g))[:300])
+        check("valid:minimal-with-root", validate(load(os.path.join(FIXTURES, "minimal.json")), root=repo) == [])
+        rem = load(os.path.join(FIXTURES, "removed.json"))
+        stat = {n["status"] for n in rem["nodes"]} | {e["status"] for e in rem["edges"]}
+        check("removed-fixture-has-removed", "removed" in stat and "added" in stat and "changed" in stat)
+        # VC-03: one fixture per issue code, the printed code is the file name.
+        wanted = ["duplicate_node_id", "unknown_group_id", "missing_repository_path", "missing_evidence_path",
+                  "unknown_edge_source", "unknown_edge_target", "line_range_outside_file", "over_budget",
+                  "schema_error", "unsupported_version", "bad_id", "duplicate_edge_id", "unknown_lane_id",
+                  "unknown_flow_step", "bad_evidence", "label_too_long"]
+        for code in wanted:
+            p = os.path.join(FIXTURES, "invalid", code + ".json")
+            check("vc03:exists:" + code, os.path.isfile(p))
+            if os.path.isfile(p):
+                got = codes(validate(load(p), root=repo))
+                check("vc03:" + code, code in got, "got %s" % got)
+                check("vc03:only:" + code, got == [code], "got %s" % got)
+        g = load(os.path.join(FIXTURES, "w145-l1.json"))
+        g["meta"]["base_sha"] = "abc1234"
+        check("base_sha:ok", validate(g) == [], validate(g))
+        g["meta"]["base_sha"] = "xyz"
+        check("base_sha:bad", validate(g) != [])
+        # promotion fields: `to` must be a lane, a flow with new_stem needs to + call_kind on every step.
+        l1 = load(os.path.join(FIXTURES, "w145-l1.json"))
+        g = copy.deepcopy(l1)
+        g["nodes"][0]["to"] = "lane-nope"
+        check("to:unknown-lane", "unknown_lane_id" in codes(validate(g)))
+        g = copy.deepcopy(l1)
+        g["flows"][0]["new_stem"] = "seq-x"
+        got = codes(validate(g))
+        check("new_stem:steps-lack-to-and-kind", "step_missing_to" in got and "step_missing_call_kind" in got, got)
+        for n in g["nodes"]:
             n["to"] = n["lane"]
             n["call_kind"] = "call"
-    check("routing:all-complete-passes", validate(g, step_routing=True) == [], validate(g, step_routing=True))
-    # FU-02: 80 passes, 81 fails, a 200-character label fails, the message names the length.
-    g = load(os.path.join(FIXTURES, "label-at-limit.json"))
-    check("fu02:80-ok", len(g["nodes"][1]["label"]) == 80 and validate(g) == [])
-    g["nodes"][1]["label"] += "y"
-    check("fu02:81-fails", codes(validate(g)) == ["label_too_long"], str(validate(g)))
-    g = load(os.path.join(FIXTURES, "invalid", "label_too_long.json"))
-    check("fu02:200", len(g["nodes"][1]["label"]) == 200 and "200" in validate(g)[0]["message"])
-    g = load(os.path.join(FIXTURES, "label-at-limit.json"))
-    g["edges"][0]["label"] = "z" * 41
-    g["title"] = "t" * 101
-    check("fu02:edge-and-title", [i["path"] for i in validate(g)] == ["title", "edges[0].label"], str(validate(g)))
-    sch = load_schema()
-    check("fu02:schema-node-max", sch["$defs"]["node"]["properties"]["label"]["maxLength"] == NODE_LABEL_MAX)
-    # S4 / S5 / S6 content: the message carries the edge id, the line, the view.
-    g = load(os.path.join(FIXTURES, "invalid", "unknown_edge_target.json"))
-    msg = [i for i in validate(g) if i["code"] == "unknown_edge_target"][0]
-    check("s4:edge-id-in-message", g["edges"][0]["id"] in msg["message"], msg["message"])
-    g = load(os.path.join(FIXTURES, "invalid", "over_budget.json"))
-    check("s6:16-features", budget(g)["used"] == 16 and budget(g)["limit"] == 15 and budget(g)["over"])
-    # Without --root the line check is skipped (format only).
-    g = load(os.path.join(FIXTURES, "invalid", "line_range_outside_file.json"))
-    check("root-optional", validate(g) == [])
-    # Budgets: groups not counted; L1 counts steps; L2 counts nodes.
-    l2 = load(os.path.join(FIXTURES, "w145-l2.json"))
-    b = budget(l2)
-    check("budget:l2-groups-not-counted", b["used"] == 12 and len(l2["groups"]) == 5 and not b["over"], str(b))
-    check("budget:l1", budget(load(os.path.join(FIXTURES, "w145-l1.json")))["used"] == 10)
-    check("budget:l0", budget(load(os.path.join(FIXTURES, "w145-l0.json")))["used"] == 7)
-    full = dict(l2, view="full", nodes=l2["nodes"] * 3)
-    check("budget:full-unbudgeted", not budget(full)["over"])
-    # Views data, process, state (schema 1.2.0) and mermaid types erDiagram, stateDiagram: valid and unbudgeted like full.
-    for v, t in (("data", "erDiagram"), ("process", "flowchart"), ("state", "stateDiagram")):
-        nv = dict(l2, view=v, nodes=l2["nodes"] * 3, meta=dict(l2["meta"], mermaid={"type": t, "header": "x"}))
-        check("view:%s-valid-unbudgeted" % v, not budget(nv)["over"] and not [i for i in validate(nv) if i["code"] in ("schema_error",)],
-              str([i for i in validate(nv) if i["code"] == "schema_error"][:2]))
-    check("view:bad-still-rejected", any(i["code"] == "schema_error" for i in validate(dict(l2, view="nope"))))
-    check("mermaid-type:bad-still-rejected", any(i["code"] == "schema_error" for i in validate(dict(l2, meta=dict(l2["meta"], mermaid={"type": "gantt"})))))
+        check("new_stem:complete-passes", validate(g) == [], validate(g))
+        g["nodes"][0]["call_kind"] = "shout"
+        check("call_kind:enum", validate(g) != [])
+        # STEP_ROUTING all: a flow without new_stem (the shape of the shadow evidence flows) needs to + call_kind too.
+        g = copy.deepcopy(l1)
+        check("routing:off-flow-without-new_stem-passes", validate(g) == [], validate(g))
+        got = codes(validate(g, step_routing=True))
+        check("routing:all-flags-steps-lacking-to-and-kind", "step_missing_to" in got and "step_missing_call_kind" in got, got)
+        for n in g["nodes"]:
+            if n.get("status") in ("added", "changed"):
+                n["to"] = n["lane"]
+                n["call_kind"] = "call"
+        check("routing:all-complete-passes", validate(g, step_routing=True) == [], validate(g, step_routing=True))
+        # FU-02: 80 passes, 81 fails, a 200-character label fails, the message names the length.
+        g = load(os.path.join(FIXTURES, "label-at-limit.json"))
+        check("fu02:80-ok", len(g["nodes"][1]["label"]) == 80 and validate(g) == [])
+        g["nodes"][1]["label"] += "y"
+        check("fu02:81-fails", codes(validate(g)) == ["label_too_long"], str(validate(g)))
+        g = load(os.path.join(FIXTURES, "invalid", "label_too_long.json"))
+        check("fu02:200", len(g["nodes"][1]["label"]) == 200 and "200" in validate(g)[0]["message"])
+        g = load(os.path.join(FIXTURES, "label-at-limit.json"))
+        g["edges"][0]["label"] = "z" * 41
+        g["title"] = "t" * 101
+        check("fu02:edge-and-title", [i["path"] for i in validate(g)] == ["title", "edges[0].label"], str(validate(g)))
+        sch = load_schema()
+        check("fu02:schema-node-max", sch["$defs"]["node"]["properties"]["label"]["maxLength"] == NODE_LABEL_MAX)
+        # S4 / S5 / S6 content: the message carries the edge id, the line, the view.
+        g = load(os.path.join(FIXTURES, "invalid", "unknown_edge_target.json"))
+        msg = [i for i in validate(g) if i["code"] == "unknown_edge_target"][0]
+        check("s4:edge-id-in-message", g["edges"][0]["id"] in msg["message"], msg["message"])
+        g = load(os.path.join(FIXTURES, "invalid", "over_budget.json"))
+        check("s6:16-features", budget(g)["used"] == 16 and budget(g)["limit"] == 15 and budget(g)["over"])
+        # Without --root the line check is skipped (format only).
+        g = load(os.path.join(FIXTURES, "invalid", "line_range_outside_file.json"))
+        check("root-optional", validate(g) == [])
+        # Budgets: groups not counted; L1 counts steps; L2 counts nodes.
+        l2 = load(os.path.join(FIXTURES, "w145-l2.json"))
+        b = budget(l2)
+        check("budget:l2-groups-not-counted", b["used"] == 12 and len(l2["groups"]) == 5 and not b["over"], str(b))
+        check("budget:l1", budget(load(os.path.join(FIXTURES, "w145-l1.json")))["used"] == 10)
+        check("budget:l0", budget(load(os.path.join(FIXTURES, "w145-l0.json")))["used"] == 7)
+        full = dict(l2, view="full", nodes=l2["nodes"] * 3)
+        check("budget:full-unbudgeted", not budget(full)["over"])
+        # Views data, process, state (schema 1.2.0) and mermaid types erDiagram, stateDiagram: valid and unbudgeted like full.
+        for v, t in (("data", "erDiagram"), ("process", "flowchart"), ("state", "stateDiagram")):
+            nv = dict(l2, view=v, nodes=l2["nodes"] * 3, meta=dict(l2["meta"], mermaid={"type": t, "header": "x"}))
+            check("view:%s-valid-unbudgeted" % v, not budget(nv)["over"] and not [i for i in validate(nv) if i["code"] in ("schema_error",)],
+                  str([i for i in validate(nv) if i["code"] == "schema_error"][:2]))
+        check("view:bad-still-rejected", any(i["code"] == "schema_error" for i in validate(dict(l2, view="nope"))))
+        check("mermaid-type:bad-still-rejected", any(i["code"] == "schema_error" for i in validate(dict(l2, meta=dict(l2["meta"], mermaid={"type": "gantt"})))))
     # View "map": the folded first screen (top-level groups) and the widest group are budgeted; features are not counted at the top.
     nd = lambda i, gr: {"id": "n%d" % i, "label": "n", "kind": "feature", "status": "context", "group": gr}
     mp = {"view": "map", "groups": [{"id": "g%d" % i} for i in range(4)], "nodes": [nd(i, "g%d" % (i % 4)) for i in range(40)], "edges": []}
@@ -1064,154 +1087,153 @@ def _selftest() -> int:
     issues_d: list = []
     _seq_group_issues(gd, issues_d)
     check("budget:seq-too-deep", [i["code"] for i in issues_d] == ["seq_too_deep"], str(issues_d))
-    ts = open(os.path.join(HERE, "..", "shared", "questions", "vrlayout.ts")).read()
-    mt = re.search(r"SEQ_BUDGET = \{ lanes: (\d+), messages: (\d+), group: (\d+), laneLabel: (\d+), msgLabel: (\d+), maxLevels: (\d+) \}", ts)
-    check("budget:seq-numbers-match-vrlayout", bool(mt) and [int(x) for x in mt.groups()] == [SEQ[k] for k in ("lanes", "messages", "group", "lane_label", "msg_label", "levels")], str(mt and mt.groups()))
-    # Evidence sentences: inferred ok, end before start, absolute path refused.
-    base = load(os.path.join(FIXTURES, "minimal.json"))
-    for label, ev, want in (
-        ("inferred-ok", [{"tier": "inferred", "note": "why"}], None),
-        ("end-before-line", [{"tier": "source", "path": "src/lib.rs", "line": 3, "end_line": 1}], "bad_evidence"),
-        ("absolute-path", [{"tier": "source", "path": "/etc/passwd", "line": 1}], "bad_evidence"),
-        ("empty-evidence", [], "missing_evidence_path"),
-    ):
-        gg = json.loads(json.dumps(base))
-        gg["nodes"][0]["evidence"] = ev
-        got = codes(validate(gg, root=repo))
-        check("evidence:" + label, (want is None and got == []) or (want in got), str(got))
-    # View decision: the fixture is valid; each rule has one failing graph (a mutation of it) that raises exactly that code.
-    dec = load(os.path.join(FIXTURES, "decision-retry.json"))
-    check("decision:valid", validate(dec) == [], json.dumps(validate(dec))[:300])
-    check("decision:valid-with-routing-and-root-free", validate(dec, step_routing=True) == [], "STEP_ROUTING is for sequence drafts only")
-    check("decision:no-to-call_kind-needed", all("to" not in n and "call_kind" not in n for n in dec["nodes"]))
-    b = budget(dec)
-    check("decision:budget", b["used"] == 8 and b["decisions"] == 2 and b["paths"] == 2 and not b["over"], str(b))
-    check("decision:l1-step-ok", validate(dec, l1_steps={"step:deliver::send"}) == [])
-    S, SEND, OK1, OK2 = "end:start:delivery", "proc:deliver::send", "decision:deliver::run:status-ok", "decision:deliver::run:attempts-left"
-    BACK, DLQ, DONE, PARK = "proc:deliver::backoff", "proc:deliver::dead_letter", "end:ok:delivered", "end:error:parked"
+    if _have(VRLAYOUT):
+        ts = open(VRLAYOUT, encoding="utf-8").read()
+        mt = re.search(r"SEQ_BUDGET = \{ lanes: (\d+), messages: (\d+), group: (\d+), laneLabel: (\d+), msgLabel: (\d+), maxLevels: (\d+) \}", ts)
+        check("budget:seq-numbers-match-vrlayout", bool(mt) and [int(x) for x in mt.groups()] == [SEQ[k] for k in ("lanes", "messages", "group", "lane_label", "msg_label", "levels")], str(mt and mt.groups()))
+    if _have(SCHEMA_PATH, FIXTURES):
+        # Evidence sentences: inferred ok, end before start, absolute path refused.
+        base = load(os.path.join(FIXTURES, "minimal.json"))
+        for label, ev, want in (
+            ("inferred-ok", [{"tier": "inferred", "note": "why"}], None),
+            ("end-before-line", [{"tier": "source", "path": "src/lib.rs", "line": 3, "end_line": 1}], "bad_evidence"),
+            ("absolute-path", [{"tier": "source", "path": "/etc/passwd", "line": 1}], "bad_evidence"),
+            ("empty-evidence", [], "missing_evidence_path"),
+        ):
+            gg = json.loads(json.dumps(base))
+            gg["nodes"][0]["evidence"] = ev
+            got = codes(validate(gg, root=repo))
+            check("evidence:" + label, (want is None and got == []) or (want in got), str(got))
+        # View decision: the fixture is valid; each rule has one failing graph (a mutation of it) that raises exactly that code.
+        dec = load(os.path.join(FIXTURES, "decision-retry.json"))
+        check("decision:valid", validate(dec) == [], json.dumps(validate(dec))[:300])
+        check("decision:valid-with-routing-and-root-free", validate(dec, step_routing=True) == [], "STEP_ROUTING is for sequence drafts only")
+        check("decision:no-to-call_kind-needed", all("to" not in n and "call_kind" not in n for n in dec["nodes"]))
+        b = budget(dec)
+        check("decision:budget", b["used"] == 8 and b["decisions"] == 2 and b["paths"] == 2 and not b["over"], str(b))
+        check("decision:l1-step-ok", validate(dec, l1_steps={"step:deliver::send"}) == [])
+        S, SEND, OK1, OK2 = "end:start:delivery", "proc:deliver::send", "decision:deliver::run:status-ok", "decision:deliver::run:attempts-left"
+        BACK, DLQ, DONE, PARK = "proc:deliver::backoff", "proc:deliver::dead_letter", "end:ok:delivered", "end:error:parked"
 
-    def mut(fn):
-        g = copy.deepcopy(dec)
-        fn(g)
-        return g
+        def mut(fn):
+            g = copy.deepcopy(dec)
+            fn(g)
+            return g
 
-    def node(g, nid):
-        return next(n for n in g["nodes"] if n["id"] == nid)
+        def node(g, nid):
+            return next(n for n in g["nodes"] if n["id"] == nid)
 
-    def edge(g, a, b2):
-        return next(e for e in g["edges"] if e["source"] == a and e["target"] == b2)
+        def edge(g, a, b2):
+            return next(e for e in g["edges"] if e["source"] == a and e["target"] == b2)
 
-    def drop_edge(g, a, b2):
-        g["edges"].remove(edge(g, a, b2))
+        def drop_edge(g, a, b2):
+            g["edges"].remove(edge(g, a, b2))
 
-    def second_start(g):
-        g["nodes"].append({"id": "end:start:retry", "label": "Replay requested", "kind": "terminal", "shape": "terminal", "terminal": "start", "status": "added",
-                           "evidence": [{"tier": "inferred", "note": "t"}]})
-        g["edges"].append({"id": "edge:flow:replay", "source": "end:start:retry", "target": SEND, "kind": "flow", "status": "added", "evidence": [{"tier": "inferred", "note": "t"}]})
-
-    def no_end(g):
-        for n in g["nodes"]:
-            if n.get("terminal") == "end":
-                n["shape"], n["kind"] = "process", "step"
-                del n["terminal"]
-                n.pop("outcome", None)
-
-    def four_exit(g):
-        for i in (1, 2):
-            g["edges"].append({"id": "edge:flow:x%d" % i, "source": OK2, "target": PARK, "kind": "flow", "label": "OPT%d" % i, "status": "added",
+        def second_start(g):
+            g["nodes"].append({"id": "end:start:retry", "label": "Replay requested", "kind": "terminal", "shape": "terminal", "terminal": "start", "status": "added",
                                "evidence": [{"tier": "inferred", "note": "t"}]})
+            g["edges"].append({"id": "edge:flow:replay", "source": "end:start:retry", "target": SEND, "kind": "flow", "status": "added", "evidence": [{"tier": "inferred", "note": "t"}]})
 
-    def one_exit(g):
-        drop_edge(g, OK2, DLQ)
+        def no_end(g):
+            for n in g["nodes"]:
+                if n.get("terminal") == "end":
+                    n["shape"], n["kind"] = "process", "step"
+                    del n["terminal"]
+                    n.pop("outcome", None)
 
-    def island(g):
-        g["nodes"].append({"id": "proc:island", "label": "Orphan", "kind": "step", "shape": "process", "status": "added", "evidence": [{"tier": "inferred", "note": "t"}]})
-        g["edges"].append({"id": "edge:flow:island", "source": "proc:island", "target": PARK, "kind": "flow", "status": "added", "evidence": [{"tier": "inferred", "note": "t"}]})
+        def four_exit(g):
+            for i in (1, 2):
+                g["edges"].append({"id": "edge:flow:x%d" % i, "source": OK2, "target": PARK, "kind": "flow", "label": "OPT%d" % i, "status": "added",
+                                   "evidence": [{"tier": "inferred", "note": "t"}]})
 
-    def dup_labels(g):
-        edge(g, OK1, OK2)["label"] = "YES"
+        def one_exit(g):
+            drop_edge(g, OK2, DLQ)
 
-    def loop_no_decision(g):
-        g["nodes"].append({"id": "proc:spin", "label": "Spin", "kind": "step", "shape": "process", "status": "added", "evidence": [{"tier": "inferred", "note": "t"}]})
-        g["edges"] += [{"id": "edge:flow:spin1", "source": SEND, "target": "proc:spin", "kind": "flow", "status": "added", "evidence": [{"tier": "inferred", "note": "t"}]},
-                       {"id": "edge:flow:spin2", "source": "proc:spin", "target": SEND, "kind": "flow", "status": "added", "evidence": [{"tier": "inferred", "note": "t"}]}]
-        drop_edge(g, SEND, OK1)
-        g["edges"].append({"id": "edge:flow:spin3", "source": "proc:spin", "target": OK1, "kind": "flow", "status": "added", "evidence": [{"tier": "inferred", "note": "t"}]})
+        def island(g):
+            g["nodes"].append({"id": "proc:island", "label": "Orphan", "kind": "step", "shape": "process", "status": "added", "evidence": [{"tier": "inferred", "note": "t"}]})
+            g["edges"].append({"id": "edge:flow:island", "source": "proc:island", "target": PARK, "kind": "flow", "status": "added", "evidence": [{"tier": "inferred", "note": "t"}]})
 
-    def many_nodes(g):
-        prev = PARK
-        for i in range(7):
-            g["nodes"].append({"id": "proc:pad%d" % i, "label": "Pad %d" % i, "kind": "step", "shape": "process", "status": "added", "evidence": [{"tier": "inferred", "note": "t"}]})
-        # chain the padding between DLQ and the error end so every node stays reachable and has one exit
-        drop_edge(g, DLQ, PARK)
-        ids = [DLQ] + ["proc:pad%d" % i for i in range(7)] + [PARK]
-        for i, (a, b2) in enumerate(zip(ids, ids[1:])):
-            g["edges"].append({"id": "edge:flow:pad%d" % i, "source": a, "target": b2, "kind": "flow", "status": "added", "evidence": [{"tier": "inferred", "note": "t"}]})
+        def dup_labels(g):
+            edge(g, OK1, OK2)["label"] = "YES"
 
-    def six_decisions(g):
-        # replace the process "backoff" by a chain of 4 more yes/no decisions that all leave to the same end
-        for i in range(4):
-            nid = "decision:extra%d" % i
-            g["nodes"].append({"id": nid, "label": "Extra %d?" % i, "kind": "decision", "shape": "decision", "status": "added", "evidence": [{"tier": "inferred", "note": "t"}]})
-        drop_edge(g, OK1, OK2)
-        ids = [OK1] + ["decision:extra%d" % i for i in range(4)] + [OK2]
-        for i, (a, b2) in enumerate(zip(ids, ids[1:])):
-            g["edges"].append({"id": "edge:flow:ch%d" % i, "source": a, "target": b2, "kind": "flow", "label": "NO", "status": "added", "evidence": [{"tier": "inferred", "note": "t"}]})
-        for i in range(4):
-            g["edges"].append({"id": "edge:flow:out%d" % i, "source": "decision:extra%d" % i, "target": DONE, "kind": "flow", "label": "YES", "status": "added",
-                               "evidence": [{"tier": "inferred", "note": "t"}]})
+        def loop_no_decision(g):
+            g["nodes"].append({"id": "proc:spin", "label": "Spin", "kind": "step", "shape": "process", "status": "added", "evidence": [{"tier": "inferred", "note": "t"}]})
+            g["edges"] += [{"id": "edge:flow:spin1", "source": SEND, "target": "proc:spin", "kind": "flow", "status": "added", "evidence": [{"tier": "inferred", "note": "t"}]},
+                           {"id": "edge:flow:spin2", "source": "proc:spin", "target": SEND, "kind": "flow", "status": "added", "evidence": [{"tier": "inferred", "note": "t"}]}]
+            drop_edge(g, SEND, OK1)
+            g["edges"].append({"id": "edge:flow:spin3", "source": "proc:spin", "target": OK1, "kind": "flow", "status": "added", "evidence": [{"tier": "inferred", "note": "t"}]})
 
-    rules = [
-        ("no_start", lambda g: node(g, S).update(terminal="end"), {"no_start", "end_has_exit"}),
-        ("multiple_start", second_start, {"multiple_start"}),
-        ("no_end", no_end, {"no_end", "dead_end"}),
-        ("end_has_exit", lambda g: g["edges"].append({"id": "edge:flow:out", "source": DONE, "target": SEND, "kind": "flow", "status": "added", "evidence": [{"tier": "inferred", "note": "t"}]}), {"end_has_exit"}),
-        ("dead_end", lambda g: drop_edge(g, SEND, OK1), {"dead_end", "unreachable_node"}),
-        ("unreachable_node", island, {"unreachable_node"}),
-        ("decision_exits:4", four_exit, {"decision_exits"}),
-        ("decision_exits:1", one_exit, {"decision_exits", "unreachable_node"}),
-        ("unlabeled_branch", lambda g: edge(g, OK1, DONE).pop("label"), {"unlabeled_branch"}),
-        ("duplicate_branch_label", dup_labels, {"duplicate_branch_label"}),
-        ("fork_without_decision", lambda g: g["edges"].append({"id": "edge:flow:fork", "source": SEND, "target": DONE, "kind": "flow", "status": "added", "evidence": [{"tier": "inferred", "note": "t"}]}), {"fork_without_decision"}),
-        ("unbounded_loop", loop_no_decision, {"unbounded_loop", "fork_without_decision"}),
-        ("decision_label", lambda g: node(g, OK1).update(label="Did the subscriber answer with a 2xx status code?!"), {"decision_label"}),
-        ("decision_evidence", lambda g: node(g, OK1).update(evidence=[{"tier": "source", "note": "no path"}]), {"decision_evidence", "missing_evidence_path"}),
-        ("over_budget:nodes", many_nodes, {"over_budget"}),
-        ("over_budget:decisions", six_decisions, {"over_budget"}),
-        ("bad_shape:unknown", lambda g: node(g, SEND).update(shape="hexagon"), {"bad_shape"}),
-        ("bad_shape:terminal-field", lambda g: node(g, S).pop("terminal"), {"bad_shape"}),
-        ("bad_shape:outcome-off-end", lambda g: node(g, SEND).update(outcome="ok"), {"bad_shape"}),
-        ("bad_shape:io-off-io", lambda g: node(g, BACK).update(io="in"), {"bad_shape"}),
-    ]
-    for name, fn, want in rules:
-        got = set(codes(validate(mut(fn))))
-        check("decision:rule:" + name, want <= got and got == want, "got %s want %s" % (sorted(got), sorted(want)))
-    check("decision:unknown-step", codes(validate(dec, l1_steps={"step:other"})) == ["unknown_step"])
-    # Mermaid-compatible aliases are the same shapes; the decision view is closed on the schema side too.
-    al = mut(lambda g: [node(g, S).update(shape="stadium"), node(g, BACK).update(shape="rect"), node(g, OK1).update(shape="diamond"), node(g, OK2).update(shape="diamond")])
-    check("decision:aliases", validate(al) == [] and budget(al)["decisions"] == 2, str(validate(al)))
-    check("decision:bad-branch-enum", validate(mut(lambda g: edge(g, OK1, DONE).update(branch="maybe"))) != [])
-    # Paths: a loop is walked once; 3-way decision gives 3 routes; the count is capped.
-    tri = mut(lambda g: g["edges"].append({"id": "edge:flow:tri", "source": OK2, "target": DONE, "kind": "flow", "label": "SKIP", "branch": "case", "status": "added", "evidence": [{"tier": "inferred", "note": "t"}]}))
-    check("decision:paths-3-way", budget(tri)["paths"] == 3 and validate(tri) == [], str(budget(tri)))
-    broken = mut(lambda g: drop_edge(g, SEND, OK1))
-    check("decision:flow-rules-off-for-merged", validate(broken, flow_rules=False) == [] and validate(broken) != [])
-    check("decision:cycle-with-decision-ok", any(e["source"] == BACK and e["target"] == SEND for e in dec["edges"]))
-    # CLI: exit 1 on an invalid file, 0 on a valid one, 2 on junk.
-    me = os.path.abspath(__file__)
-    def run(*a):
-        return subprocess.run([sys.executable, me] + list(a), capture_output=True, text=True)
-    r = run("validate", os.path.join(FIXTURES, "invalid", "duplicate_node_id.json"))
-    check("cli:invalid-exit-1", r.returncode == 1 and "duplicate_node_id" in r.stdout)
-    r = run("validate", os.path.join(FIXTURES, "w145-l1.json"))
-    check("cli:valid-exit-0", r.returncode == 0 and json.loads(r.stdout)["ok"] is True)
-    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as tf:
-        tf.write("{nope")
-    r = run("validate", tf.name)
-    os.unlink(tf.name)
-    check("cli:junk-exit-2", r.returncode == 2)
-    r = run("budget", os.path.join(FIXTURES, "invalid", "over_budget.json"))
-    check("cli:budget-over", r.returncode == 1 and json.loads(r.stdout)["used"] == 16)
+        def many_nodes(g):
+            prev = PARK
+            for i in range(7):
+                g["nodes"].append({"id": "proc:pad%d" % i, "label": "Pad %d" % i, "kind": "step", "shape": "process", "status": "added", "evidence": [{"tier": "inferred", "note": "t"}]})
+            # chain the padding between DLQ and the error end so every node stays reachable and has one exit
+            drop_edge(g, DLQ, PARK)
+            ids = [DLQ] + ["proc:pad%d" % i for i in range(7)] + [PARK]
+            for i, (a, b2) in enumerate(zip(ids, ids[1:])):
+                g["edges"].append({"id": "edge:flow:pad%d" % i, "source": a, "target": b2, "kind": "flow", "status": "added", "evidence": [{"tier": "inferred", "note": "t"}]})
+
+        def six_decisions(g):
+            # replace the process "backoff" by a chain of 4 more yes/no decisions that all leave to the same end
+            for i in range(4):
+                nid = "decision:extra%d" % i
+                g["nodes"].append({"id": nid, "label": "Extra %d?" % i, "kind": "decision", "shape": "decision", "status": "added", "evidence": [{"tier": "inferred", "note": "t"}]})
+            drop_edge(g, OK1, OK2)
+            ids = [OK1] + ["decision:extra%d" % i for i in range(4)] + [OK2]
+            for i, (a, b2) in enumerate(zip(ids, ids[1:])):
+                g["edges"].append({"id": "edge:flow:ch%d" % i, "source": a, "target": b2, "kind": "flow", "label": "NO", "status": "added", "evidence": [{"tier": "inferred", "note": "t"}]})
+            for i in range(4):
+                g["edges"].append({"id": "edge:flow:out%d" % i, "source": "decision:extra%d" % i, "target": DONE, "kind": "flow", "label": "YES", "status": "added",
+                                   "evidence": [{"tier": "inferred", "note": "t"}]})
+
+        rules = [
+            ("no_start", lambda g: node(g, S).update(terminal="end"), {"no_start", "end_has_exit"}),
+            ("multiple_start", second_start, {"multiple_start"}),
+            ("no_end", no_end, {"no_end", "dead_end"}),
+            ("end_has_exit", lambda g: g["edges"].append({"id": "edge:flow:out", "source": DONE, "target": SEND, "kind": "flow", "status": "added", "evidence": [{"tier": "inferred", "note": "t"}]}), {"end_has_exit"}),
+            ("dead_end", lambda g: drop_edge(g, SEND, OK1), {"dead_end", "unreachable_node"}),
+            ("unreachable_node", island, {"unreachable_node"}),
+            ("decision_exits:4", four_exit, {"decision_exits"}),
+            ("decision_exits:1", one_exit, {"decision_exits", "unreachable_node"}),
+            ("unlabeled_branch", lambda g: edge(g, OK1, DONE).pop("label"), {"unlabeled_branch"}),
+            ("duplicate_branch_label", dup_labels, {"duplicate_branch_label"}),
+            ("fork_without_decision", lambda g: g["edges"].append({"id": "edge:flow:fork", "source": SEND, "target": DONE, "kind": "flow", "status": "added", "evidence": [{"tier": "inferred", "note": "t"}]}), {"fork_without_decision"}),
+            ("unbounded_loop", loop_no_decision, {"unbounded_loop", "fork_without_decision"}),
+            ("decision_label", lambda g: node(g, OK1).update(label="Did the subscriber answer with a 2xx status code?!"), {"decision_label"}),
+            ("decision_evidence", lambda g: node(g, OK1).update(evidence=[{"tier": "source", "note": "no path"}]), {"decision_evidence", "missing_evidence_path"}),
+            ("over_budget:nodes", many_nodes, {"over_budget"}),
+            ("over_budget:decisions", six_decisions, {"over_budget"}),
+            ("bad_shape:unknown", lambda g: node(g, SEND).update(shape="hexagon"), {"bad_shape"}),
+            ("bad_shape:terminal-field", lambda g: node(g, S).pop("terminal"), {"bad_shape"}),
+            ("bad_shape:outcome-off-end", lambda g: node(g, SEND).update(outcome="ok"), {"bad_shape"}),
+            ("bad_shape:io-off-io", lambda g: node(g, BACK).update(io="in"), {"bad_shape"}),
+        ]
+        for name, fn, want in rules:
+            got = set(codes(validate(mut(fn))))
+            check("decision:rule:" + name, want <= got and got == want, "got %s want %s" % (sorted(got), sorted(want)))
+        check("decision:unknown-step", codes(validate(dec, l1_steps={"step:other"})) == ["unknown_step"])
+        # Mermaid-compatible aliases are the same shapes; the decision view is closed on the schema side too.
+        al = mut(lambda g: [node(g, S).update(shape="stadium"), node(g, BACK).update(shape="rect"), node(g, OK1).update(shape="diamond"), node(g, OK2).update(shape="diamond")])
+        check("decision:aliases", validate(al) == [] and budget(al)["decisions"] == 2, str(validate(al)))
+        check("decision:bad-branch-enum", validate(mut(lambda g: edge(g, OK1, DONE).update(branch="maybe"))) != [])
+        # Paths: a loop is walked once; 3-way decision gives 3 routes; the count is capped.
+        tri = mut(lambda g: g["edges"].append({"id": "edge:flow:tri", "source": OK2, "target": DONE, "kind": "flow", "label": "SKIP", "branch": "case", "status": "added", "evidence": [{"tier": "inferred", "note": "t"}]}))
+        check("decision:paths-3-way", budget(tri)["paths"] == 3 and validate(tri) == [], str(budget(tri)))
+        broken = mut(lambda g: drop_edge(g, SEND, OK1))
+        check("decision:flow-rules-off-for-merged", validate(broken, flow_rules=False) == [] and validate(broken) != [])
+        check("decision:cycle-with-decision-ok", any(e["source"] == BACK and e["target"] == SEND for e in dec["edges"]))
+        # CLI: exit 1 on an invalid file, 0 on a valid one, 2 on junk.
+        r = run("validate", os.path.join(FIXTURES, "invalid", "duplicate_node_id.json"))
+        check("cli:invalid-exit-1", r.returncode == 1 and "duplicate_node_id" in r.stdout)
+        r = run("validate", os.path.join(FIXTURES, "w145-l1.json"))
+        check("cli:valid-exit-0", r.returncode == 0 and json.loads(r.stdout)["ok"] is True)
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as tf:
+            tf.write("{nope")
+        r = run("validate", tf.name)
+        os.unlink(tf.name)
+        check("cli:junk-exit-2", r.returncode == 2)
+        r = run("budget", os.path.join(FIXTURES, "invalid", "over_budget.json"))
+        check("cli:budget-over", r.returncode == 1 and json.loads(r.stdout)["used"] == 16)
     # ---- the stage-3 parts: every part is content or a stated reason
     import shutil as _sh
     def _pd(files):
@@ -1276,6 +1298,15 @@ def _selftest() -> int:
     _sh.rmtree(_d)
     r = run("parts", _d, "--decision", "no")
     check("cli:parts-exit-1", r.returncode == 1 and json.loads(r.stdout)["ok"] is False)
+    # skip path: with no references folder the fixture-backed cases are skipped (one stderr line) and the in-code cases still pass
+    if not os.environ.get("VR_REF_DIR"):
+        with tempfile.TemporaryDirectory() as _empty:
+            r = subprocess.run([sys.executable, me, "--selftest"], capture_output=True, text=True, env=dict(os.environ, VR_REF_DIR=_empty))
+        check("skip:no-references-exit-0", r.returncode == 0 and "selftest ok" in r.stdout, r.stdout + r.stderr)
+        check("skip:one-stderr-line-names-what-and-why", len(r.stderr.strip().splitlines()) == 1 and "skipped" in r.stderr and "not found" in r.stderr, r.stderr)
+    if _SKIPPED:
+        print("vr_graph selftest: skipped fixture-backed cases, not found: %s (the references folder ships with the plugin only)"
+              % ", ".join(sorted(_SKIPPED)), file=sys.stderr)
     if fails:
         print("vr_graph selftest FAILED:\n  " + "\n  ".join(fails), file=sys.stderr)
         return 1

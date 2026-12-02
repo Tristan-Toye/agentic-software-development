@@ -8,11 +8,15 @@ per state, one edge of kind `transition` per distinct (from, to) pair. Python
 standard library only. Deterministic: same input, byte-identical output.
 
 Usage:
-    vr_state.py build  --repo REPO [--out-dir docs/architecture] [--stem state-machines]
+    vr_state.py build  --repo REPO [--name NAME] [--out-dir docs/architecture] [--stem state-machines]
                        [--only REGEX] [--name-regex RE] [--column-regex RE] [--json]
     vr_state.py check  (same options)   exit 1 when the committed file differs from a
                                         fresh derivation (meta.commit is ignored)
     vr_state.py --selftest
+
+--name NAME replaces the checkout folder name in the title ("State machines of NAME") and meta.repo; default is the
+folder name. check builds with the NAME it is given, so build --name X then check --name X reports no drift from any
+folder (needed by a copy of this script in a consumer repo).
 
 HONESTY RULE. States are facts. A transition is reported only together with the
 evidence line that performs it. Whatever the tool did not read off a literal is
@@ -1548,7 +1552,8 @@ def select(res: dict, only: str, col_rx) -> list:
     return sorted(out, key=lambda m: (m.label, m.key))
 
 
-def build_graph(repo: Path, res: dict, only: str = None) -> dict:
+def build_graph(repo: Path, res: dict, only: str = None, name: str = None) -> dict:
+    view_name = name or repo.name
     sel = select(res, only, res["col_rx"])
     groups, nodes, edges = [], [], []
     for m in sel:
@@ -1621,8 +1626,8 @@ def build_graph(repo: Path, res: dict, only: str = None) -> dict:
     return {
         "schema_version": SCHEMA_VERSION,
         "view": "state",
-        "title": _ellipsis("State machines of %s" % repo.name, 100),
-        "meta": {"repo": repo.name, "commit": commit, "generated_by": "extractor",
+        "title": _ellipsis("State machines of %s" % view_name, 100),
+        "meta": {"repo": view_name, "commit": commit, "generated_by": "extractor",
                  "tools": [{"name": "vr_state", "version": VERSION}],
                  "layers": {"enums": {"status": "ran"}, "migrations": {"status": "ran"},
                             "sql-literals": {"status": "ran"}, "match-arms": {"status": "ran"}},
@@ -1713,7 +1718,7 @@ def cmd(args) -> int:
     except UsageError as e:
         print("vr_state: %s" % e, file=sys.stderr)
         return 2
-    graph = build_graph(repo, res, args.only)
+    graph = build_graph(repo, res, args.only, args.name)
     summ = summarize(res, graph, args.only)
     out_dir = Path(args.out_dir)
     if not out_dir.is_absolute():
@@ -1925,7 +1930,7 @@ mod tests {
         chk("deterministic", render(build_graph(repo, derive(repo))) == render(g))
         # CLI
         ns = argparse.Namespace(cmd="build", repo=str(repo), out_dir="docs/architecture", stem="state-machines",
-                                only=None, name_regex=NAME_RE_DEFAULT, column_regex=COL_RE_DEFAULT, json=False)
+                                only=None, name_regex=NAME_RE_DEFAULT, column_regex=COL_RE_DEFAULT, json=False, name=None)
         import io
         import contextlib
         buf = io.StringIO()
@@ -1946,6 +1951,26 @@ mod tests {
             rc6 = cmd(ns)
         chk("build 0, check clean 0, check drift 1, missing file 1, bad repo 2, bad --only 2",
             (rc, rc2, rc3, rc4, rc5, rc6) == (0, 0, 1, 1, 2, 2), (rc, rc2, rc3, rc4, rc5, rc6))
+        # --name: replaces the folder name in title and meta.repo; check from another folder name passes
+        import shutil
+        g_def = build_graph(repo, derive(repo))
+        chk("no --name: title and meta.repo carry the folder name",
+            g_def["meta"]["repo"] == repo.name and g_def["title"] == "State machines of " + repo.name)
+        other = repo.parent / (repo.name + "-other-folder")
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                rn = main(["build", "--repo", str(repo), "--name", "stable-name", "--out-dir", "docs/named"])
+            gn = json.loads((repo / "docs/named/state-machines.json").read_text())
+            chk("--name sets title and meta.repo", rn == 0 and gn["meta"]["repo"] == "stable-name"
+                and gn["title"] == "State machines of stable-name")
+            shutil.copytree(repo, other)
+            with contextlib.redirect_stdout(io.StringIO()):
+                rsame = main(["check", "--repo", str(other), "--name", "stable-name", "--out-dir", "docs/named"])
+                rnone = main(["check", "--repo", str(other), "--out-dir", "docs/named"])
+            chk("check --name from a differently named folder passes; without --name it reports drift",
+                (rsame, rnone) == (0, 1), (rsame, rnone))
+        finally:
+            shutil.rmtree(other, ignore_errors=True)
         res2 = derive(repo)
         only = build_graph(repo, res2, "jobs")
         chk("--only restricts machines", [gg["label"] for gg in only["groups"]] == ["jobs.status"], [gg["label"] for gg in only["groups"]])
@@ -1961,6 +1986,7 @@ def main(argv=None) -> int:
     for name, h in (("build", "write the state-machine graph"), ("check", "exit 1 when the committed file drifts")):
         p = sub.add_parser(name, help=h)
         p.add_argument("--repo", default=".")
+        p.add_argument("--name", default=None, help="NAME replaces the checkout folder name in the title and meta.repo (default: the folder name); give `check` the same NAME as `build`")
         p.add_argument("--out-dir", default="docs/architecture")
         p.add_argument("--stem", default="state-machines")
         p.add_argument("--only", help="regex: restrict to machines whose label matches")

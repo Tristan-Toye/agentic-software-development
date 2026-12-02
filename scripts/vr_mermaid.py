@@ -11,6 +11,10 @@ drift. The prose around a block stays hand-written.
     vr_mermaid.py check DIR
     vr_mermaid.py --selftest [--corpus DIR]
 
+--selftest reads the plugin's references/visual-review/graph.schema.json for its schema:* cases. When that file is
+absent (a copy of this script outside the plugin) those cases are skipped, one line on stderr says so, and the rest
+still run. VR_REF_DIR overrides the references folder (the self-test uses it to prove the skip path).
+
 import   parse every ```mermaid block of FILE.md into one graph JSON, written next to the .md
          as <stem>.json (one block in the file) or <stem>.<n>.json (n = 1.. = the block's
          position among all blocks of the file). Without --write: print what it would do.
@@ -107,6 +111,8 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+# Seam for the self-test skip path: VR_REF_DIR overrides where the references folder is looked up (default: next to the plugin).
+REF_DIR = os.environ.get("VR_REF_DIR") or os.path.normpath(os.path.join(HERE, "..", "references", "visual-review"))
 sys.path.insert(0, HERE)
 
 SCHEMA_VERSION = "1.0.0"  # of graphs made by import; the schema file is 1.2.0 and accepts them
@@ -1452,6 +1458,8 @@ def _selftest(corpus: str | None) -> int:
         if not cond:
             fails.append("%s %s" % (name, why))
 
+    schema_path = os.path.join(REF_DIR, "graph.schema.json")
+    have_schema = os.path.isfile(schema_path)  # without it (a copy outside the plugin) every case that validates against it is skipped
     cases = (("flow", "c2-demo", FIX_FLOW), ("class", "c4-demo", FIX_CLASS), ("seq", "seq-demo", FIX_SEQ))
     graphs = {}
     for name, stem, src in cases:
@@ -1460,8 +1468,9 @@ def _selftest(corpus: str | None) -> int:
             graphs[name] = g
             g2 = json.loads(json.dumps(g))
             check("roundtrip:" + name, render(g2) == normalise(src), "line %d" % first_diff(render(g2), normalise(src)))
-            issues = validate_graph(g2)
-            check("valid:" + name, not issues, str(issues[:3]))
+            if have_schema:
+                issues = validate_graph(g2)
+                check("valid:" + name, not issues, str(issues[:3]))
             import vr_graph
             check("budget:" + name, not vr_graph.budget(g2)["over"])
             ids = [n["id"] for n in g2["nodes"]] + [e["id"] for e in g2["edges"]] + [x["id"] for x in g2.get("groups", [])]
@@ -1503,7 +1512,8 @@ def _selftest(corpus: str | None) -> int:
         check("seq:actor", any(l.get("declare") == "actor" for l in s["lanes"]))
         bad = json.loads(json.dumps(s))
         bad["frames"][0]["last"] = "msg:nope"
-        check("seq:frame-ref-validated", [i["code"] for i in validate_graph(bad)] == ["unknown_frame_step"])
+        if have_schema:
+            check("seq:frame-ref-validated", [i["code"] for i in validate_graph(bad)] == ["unknown_frame_step"])
         # editing the JSON changes the render (the JSON is the source)
         s2 = json.loads(json.dumps(s))
         for n in s2["nodes"]:
@@ -1526,62 +1536,63 @@ def _selftest(corpus: str | None) -> int:
         except MermaidError:
             pass
     # markdown flow in a temp dir
-    with tempfile.TemporaryDirectory() as d:
-        md = os.path.join(d, "seq-demo.md")
-        write(md, "# Demo sequence\n\nProse one.\n\n```mermaid\n%s```\n\nProse two.\n\n```mermaid\nflowchart LR\n    a[\"A\"]\n    b[\"B\"]\n    a --> b\n```\n\nEnd.\n" % FIX_SEQ)
-        ns = argparse.Namespace(file=md, write=False, repo="r", commit="c", view=None, force=False)
-        check("import:dry-run-writes-nothing", cmd_import(ns) == 0 and sorted(os.listdir(d)) == ["seq-demo.md"])
-        ns.write = True
-        check("import:write", cmd_import(ns) == 0)
-        check("import:json-names", sorted(os.listdir(d)) == ["seq-demo.1.json", "seq-demo.2.json", "seq-demo.md"], str(sorted(os.listdir(d))))
-        text = read(md)
-        check("import:markers", text.count("<!-- generated from seq-demo.1.json by vr_mermaid.py render; edit the JSON, not this block -->\n```mermaid\n") == 1
-              and text.count(END_MARK) == 2 and "Prose one." in text and "Prose two." in text and text.endswith("End.\n"))
-        check("check:clean", process_dir(d, fix=False) == [], str(process_dir(d, fix=False)))
-        check("import:again-is-noop", cmd_import(ns) == 0 and read(md) == text)
-        jp = os.path.join(d, "seq-demo.2.json")
-        g2 = json.loads(read(jp))
-        g2["nodes"][1]["label"] = "B2"
-        write(jp, dump_json(g2))
-        p = process_dir(d, fix=False)
-        check("check:drift", len(p) == 1 and "seq-demo.2.json" in p[0], str(p))
-        check("sync:fixes", process_dir(d, fix=True) == [] and process_dir(d, fix=False) == [] and 'b["B2"]' in read(md))
-        write(md, read(md).replace('b["B2"]', 'b["B3"]', 1))
-        check("adopt:edited-block-drifts", len(process_dir(d, fix=False)) == 1)
-        nsa = argparse.Namespace(file=md, write=True, repo="r", commit="c", view=None, force=False, adopt=True)
-        check("adopt:takes-the-md-edit", cmd_import(nsa) == 0 and process_dir(d, fix=False) == [] and "B3" in read(jp) and 'b["B3"]' in read(md))
-        # adopt-anchors: a block re-anchored in the .md (only a path:NNN line number moved) is adopted;
-        # a file that also holds a real edit is left alone
-        g2 = json.loads(read(jp))
-        g2["nodes"][1]["label"] = "src/a.rs:10 B4"
-        write(jp, dump_json(g2))
-        process_dir(d, fix=True)
-        write(md, read(md).replace("src/a.rs:10", "src/a.rs:17", 1))
-        p = process_dir(d, fix=False)
-        check("adopt-anchors:check-names-it", len(p) == 1 and "adopt-anchors" in p[0] and "anchor line numbers only" in p[0], str(p))
-        check("adopt-anchors:drift-is-anchor-only", drift_of(md)[1] == [] and len(drift_of(md)[0]) == 1, str(drift_of(md)))
-        check("adopt-anchors:adopts", cmd_adopt_anchors(argparse.Namespace(dir=d)) == 0 and process_dir(d, fix=False) == []
-              and "src/a.rs:17" in read(jp))
-        write(md, read(md).replace("src/a.rs:17", "src/a.rs:20", 1).replace("B4", "B5", 1))
-        before = read(jp)
-        check("adopt-anchors:real-edit-left", cmd_adopt_anchors(argparse.Namespace(dir=d)) == 0 and read(jp) == before
-              and drift_of(md)[1] != [], str(drift_of(md)))
-        process_dir(d, fix=True)
-        write(md, read(md).replace("```mermaid\nflowchart", "```mermaid\nflowchart", 1) + "\n```mermaid\nflowchart LR\n    x --> y\n```\n")
-        p = process_dir(d, fix=False)
-        check("check:unmarked", any("unmarked" in x for x in p), str(p))
-        os.remove(jp)
-        p = process_dir(d, fix=False)
-        check("check:missing-json", any("does not exist" in x for x in p), str(p))
-        write(md, "<!-- generated from nope.json by vr_mermaid.py render; edit the JSON, not this block -->\n```mermaid\nflowchart LR\n```\n<!-- end generated -->\n")
-        check("check:missing-json-2", any("nope.json" in x for x in process_dir(d, fix=False)))
-        write(md, "<!-- generated from seq-demo.1.json by vr_mermaid.py render; edit the JSON, not this block -->\n```mermaid\nsequenceDiagram\n```\n")
-        check("check:no-end-marker", any("end generated" in x for x in process_dir(d, fix=False)))
-        # an import that cannot round-trip writes nothing
-        write(md, "```mermaid\nflowchart LR\n    a --> b : bad\n```\n")
-        ns2 = argparse.Namespace(file=md, write=True, repo="r", commit="c", view=None, force=False)
-        before = sorted(os.listdir(d))
-        check("import:refuses-bad", cmd_import(ns2) == 1 and sorted(os.listdir(d)) == before)
+    if have_schema:
+        with tempfile.TemporaryDirectory() as d:
+            md = os.path.join(d, "seq-demo.md")
+            write(md, "# Demo sequence\n\nProse one.\n\n```mermaid\n%s```\n\nProse two.\n\n```mermaid\nflowchart LR\n    a[\"A\"]\n    b[\"B\"]\n    a --> b\n```\n\nEnd.\n" % FIX_SEQ)
+            ns = argparse.Namespace(file=md, write=False, repo="r", commit="c", view=None, force=False)
+            check("import:dry-run-writes-nothing", cmd_import(ns) == 0 and sorted(os.listdir(d)) == ["seq-demo.md"])
+            ns.write = True
+            check("import:write", cmd_import(ns) == 0)
+            check("import:json-names", sorted(os.listdir(d)) == ["seq-demo.1.json", "seq-demo.2.json", "seq-demo.md"], str(sorted(os.listdir(d))))
+            text = read(md)
+            check("import:markers", text.count("<!-- generated from seq-demo.1.json by vr_mermaid.py render; edit the JSON, not this block -->\n```mermaid\n") == 1
+                  and text.count(END_MARK) == 2 and "Prose one." in text and "Prose two." in text and text.endswith("End.\n"))
+            check("check:clean", process_dir(d, fix=False) == [], str(process_dir(d, fix=False)))
+            check("import:again-is-noop", cmd_import(ns) == 0 and read(md) == text)
+            jp = os.path.join(d, "seq-demo.2.json")
+            g2 = json.loads(read(jp))
+            g2["nodes"][1]["label"] = "B2"
+            write(jp, dump_json(g2))
+            p = process_dir(d, fix=False)
+            check("check:drift", len(p) == 1 and "seq-demo.2.json" in p[0], str(p))
+            check("sync:fixes", process_dir(d, fix=True) == [] and process_dir(d, fix=False) == [] and 'b["B2"]' in read(md))
+            write(md, read(md).replace('b["B2"]', 'b["B3"]', 1))
+            check("adopt:edited-block-drifts", len(process_dir(d, fix=False)) == 1)
+            nsa = argparse.Namespace(file=md, write=True, repo="r", commit="c", view=None, force=False, adopt=True)
+            check("adopt:takes-the-md-edit", cmd_import(nsa) == 0 and process_dir(d, fix=False) == [] and "B3" in read(jp) and 'b["B3"]' in read(md))
+            # adopt-anchors: a block re-anchored in the .md (only a path:NNN line number moved) is adopted;
+            # a file that also holds a real edit is left alone
+            g2 = json.loads(read(jp))
+            g2["nodes"][1]["label"] = "src/a.rs:10 B4"
+            write(jp, dump_json(g2))
+            process_dir(d, fix=True)
+            write(md, read(md).replace("src/a.rs:10", "src/a.rs:17", 1))
+            p = process_dir(d, fix=False)
+            check("adopt-anchors:check-names-it", len(p) == 1 and "adopt-anchors" in p[0] and "anchor line numbers only" in p[0], str(p))
+            check("adopt-anchors:drift-is-anchor-only", drift_of(md)[1] == [] and len(drift_of(md)[0]) == 1, str(drift_of(md)))
+            check("adopt-anchors:adopts", cmd_adopt_anchors(argparse.Namespace(dir=d)) == 0 and process_dir(d, fix=False) == []
+                  and "src/a.rs:17" in read(jp))
+            write(md, read(md).replace("src/a.rs:17", "src/a.rs:20", 1).replace("B4", "B5", 1))
+            before = read(jp)
+            check("adopt-anchors:real-edit-left", cmd_adopt_anchors(argparse.Namespace(dir=d)) == 0 and read(jp) == before
+                  and drift_of(md)[1] != [], str(drift_of(md)))
+            process_dir(d, fix=True)
+            write(md, read(md).replace("```mermaid\nflowchart", "```mermaid\nflowchart", 1) + "\n```mermaid\nflowchart LR\n    x --> y\n```\n")
+            p = process_dir(d, fix=False)
+            check("check:unmarked", any("unmarked" in x for x in p), str(p))
+            os.remove(jp)
+            p = process_dir(d, fix=False)
+            check("check:missing-json", any("does not exist" in x for x in p), str(p))
+            write(md, "<!-- generated from nope.json by vr_mermaid.py render; edit the JSON, not this block -->\n```mermaid\nflowchart LR\n```\n<!-- end generated -->\n")
+            check("check:missing-json-2", any("nope.json" in x for x in process_dir(d, fix=False)))
+            write(md, "<!-- generated from seq-demo.1.json by vr_mermaid.py render; edit the JSON, not this block -->\n```mermaid\nsequenceDiagram\n```\n")
+            check("check:no-end-marker", any("end generated" in x for x in process_dir(d, fix=False)))
+            # an import that cannot round-trip writes nothing
+            write(md, "```mermaid\nflowchart LR\n    a --> b : bad\n```\n")
+            ns2 = argparse.Namespace(file=md, write=True, repo="r", commit="c", view=None, force=False)
+            before = sorted(os.listdir(d))
+            check("import:refuses-bad", cmd_import(ns2) == 1 and sorted(os.listdir(d)) == before)
     # render-only types: erDiagram (view data) and stateDiagram (view state)
     ev = [{"tier": "source", "path": "a.rs", "line": 1}]
     tn = lambda i, label, mem, grp=None: dict({"id": i, "label": label, "kind": "table", "members": mem, "status": "context", "evidence": ev}, **({"group": grp} if grp else {}))
@@ -1597,7 +1608,8 @@ def _selftest(corpus: str | None) -> int:
                          "    job_run {", "        bigint id PK", "        uuid acct_id FK", "        timestamp_with_time_zone at", "        type bad_name", "    }",
                          "    _1st", '    job_run }o--|| acct : "acct_id"'])
     check("er:render", render(er) == want_er, render(er))
-    check("er:valid", not validate_graph(er), str(validate_graph(er)[:2]))
+    if have_schema:
+        check("er:valid", not validate_graph(er), str(validate_graph(er)[:2]))
     check("er:deterministic", render(json.loads(json.dumps(er))) == render(er))
     blocks = er_blocks(er)
     check("er:blocks-per-group", [b["group"] for b in blocks] == ["g:a", "g:b"] and blocks[1]["text"].split("\n")[1:] == [
@@ -1618,21 +1630,23 @@ def _selftest(corpus: str | None) -> int:
                          "        [*] --> state_job_new", "        state_job_done --> [*]", "        state_job_new --> state_job_done : finish", "    }",
                          '    state "Run" as g_run {', '        state "new" as state_run_new', "        state_run_new --> state_run_new", "    }"])
     check("state:render", render(st) == want_st, render(st))
-    check("state:valid", not validate_graph(st), str(validate_graph(st)[:2]))
+    if have_schema:
+        check("state:valid", not validate_graph(st), str(validate_graph(st)[:2]))
     # sync and check on a Markdown file holding both generated blocks; refusal of import
-    with tempfile.TemporaryDirectory() as d:
-        for nm, gr in (("er-demo", er), ("state-demo", st)):
-            write(os.path.join(d, nm + ".json"), dump_json(gr))
-            write(os.path.join(d, nm + ".md"), "# t\n\n" + "\n".join(generated_lines(nm + ".json", "stale")) + "\n")
-            check("check:%s-drift" % nm, len(process_dir(d, fix=False)) >= 1)
-            check("sync:%s" % nm, not [x for x in process_dir(d, fix=True) if nm in x] and
-                  not [x for x in process_dir(d, fix=False) if nm in x], str(process_dir(d, fix=False)))
-        check("check:new-types-clean", process_dir(d, fix=False) == [])
-        os.rename(os.path.join(d, "er-demo.md"), os.path.join(d, "er-demo.keep"))
-        write(os.path.join(d, "raw.md"), "```mermaid\nerDiagram\n    A ||--o{ B : x\n```\n")
-        before = sorted(os.listdir(d))
-        ns3 = argparse.Namespace(file=os.path.join(d, "raw.md"), write=True, repo="r", commit="c", view=None, force=False)
-        check("import:refuses-er", cmd_import(ns3) == 1 and sorted(os.listdir(d)) == before)
+    if have_schema:
+        with tempfile.TemporaryDirectory() as d:
+            for nm, gr in (("er-demo", er), ("state-demo", st)):
+                write(os.path.join(d, nm + ".json"), dump_json(gr))
+                write(os.path.join(d, nm + ".md"), "# t\n\n" + "\n".join(generated_lines(nm + ".json", "stale")) + "\n")
+                check("check:%s-drift" % nm, len(process_dir(d, fix=False)) >= 1)
+                check("sync:%s" % nm, not [x for x in process_dir(d, fix=True) if nm in x] and
+                      not [x for x in process_dir(d, fix=False) if nm in x], str(process_dir(d, fix=False)))
+            check("check:new-types-clean", process_dir(d, fix=False) == [])
+            os.rename(os.path.join(d, "er-demo.md"), os.path.join(d, "er-demo.keep"))
+            write(os.path.join(d, "raw.md"), "```mermaid\nerDiagram\n    A ||--o{ B : x\n```\n")
+            before = sorted(os.listdir(d))
+            ns3 = argparse.Namespace(file=os.path.join(d, "raw.md"), write=True, repo="r", commit="c", view=None, force=False)
+            check("import:refuses-er", cmd_import(ns3) == 1 and sorted(os.listdir(d)) == before)
     for hdr in ("erDiagram", "stateDiagram-v2", "stateDiagram"):
         try:
             import_block(hdr + "\n    A --> B\n")
@@ -1640,11 +1654,22 @@ def _selftest(corpus: str | None) -> int:
         except MermaidError as exc:
             check("import:refuses-" + hdr, "render-only" in str(exc), str(exc))
     # the schema declares the new view values and fields
-    schema = json.loads(read(os.path.join(HERE, "..", "references", "visual-review", "graph.schema.json")))
-    check("schema:views", {"c1", "c2", "c3", "c4", "seq"} <= set(schema["properties"]["view"]["enum"]))
-    check("schema:new-views", {"data", "process", "state"} <= set(schema["properties"]["view"]["enum"]))
-    check("schema:new-types", {"erDiagram", "stateDiagram"} <= set(schema["properties"]["meta"]["properties"]["mermaid"]["properties"]["type"]["enum"]))
-    check("schema:frames", "frames" in schema["properties"] and "frame" in schema["$defs"])
+    if have_schema:
+        schema = json.loads(read(schema_path))
+        check("schema:views", {"c1", "c2", "c3", "c4", "seq"} <= set(schema["properties"]["view"]["enum"]))
+        check("schema:new-views", {"data", "process", "state"} <= set(schema["properties"]["view"]["enum"]))
+        check("schema:new-types", {"erDiagram", "stateDiagram"} <= set(schema["properties"]["meta"]["properties"]["mermaid"]["properties"]["type"]["enum"]))
+        check("schema:frames", "frames" in schema["properties"] and "frame" in schema["$defs"])
+    else:
+        print("vr_mermaid selftest: skipped the cases that validate against the schema, not found: %s (the references folder ships with the plugin only)"
+              % os.path.normpath(schema_path), file=sys.stderr)
+    # skip path: with no references folder the schema cases are skipped (one stderr line) and the in-code cases still pass
+    if not os.environ.get("VR_REF_DIR"):
+        with tempfile.TemporaryDirectory() as empty:
+            r = subprocess.run([sys.executable, os.path.abspath(__file__), "--selftest"], capture_output=True, text=True,
+                               env=dict(os.environ, VR_REF_DIR=empty))
+        check("skip:no-references-exit-0", r.returncode == 0 and "selftests passed" in r.stdout, r.stdout + r.stderr)
+        check("skip:one-stderr-line-names-what-and-why", len(r.stderr.strip().splitlines()) == 1 and "skipped" in r.stderr and "not found" in r.stderr, r.stderr)
     if corpus:
         total, ok, failed = corpus_check(corpus, print)
         check("corpus", not failed, "%d of %d failed" % (len(failed), total))
