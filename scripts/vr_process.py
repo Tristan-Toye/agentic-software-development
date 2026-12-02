@@ -18,8 +18,8 @@ compares with the committed file (ignoring `meta.repo`; the view carries no comm
 exits 1 on drift. Exit codes: 0 ok, 1 drift, 2 usage or unreadable input.
 
 Facts and rules
-  1. Binaries. `cargo metadata --format-version 1` (run in the repo, PATH extended with
-     `$HOME/.cargo/bin`) or `--metadata FILE` (a saved metadata JSON; paths are made relative to
+  1. Binaries. `cargo metadata --format-version 1` (run in the repo; cargo is looked up on PATH first,
+     then `$HOME/.cargo/bin`) or `--metadata FILE` (a saved metadata JSON; paths are made relative to
      its `workspace_root`). Every target of kind `bin` of a workspace member is a `bin` node.
      test, example and bench targets are skipped.
   2. Links. The `resolve` graph (when present) gives each package's direct workspace
@@ -601,7 +601,9 @@ def load_meta(repo: Path, metadata_file: str | None) -> Meta:
             raise Usage(f"cannot read metadata {metadata_file}: {e}")
         return meta_from_json(data, "metadata file")
     env = dict(os.environ)
-    env["PATH"] = os.path.expanduser("~/.cargo/bin") + os.pathsep + env.get("PATH", "")
+    home = env.get("HOME", "")
+    if home:  # fallback only: the caller's PATH wins, and no entry without a HOME
+        env["PATH"] = env.get("PATH", "") + os.pathsep + os.path.join(home, ".cargo", "bin")
     try:
         r = subprocess.run(["cargo", "metadata", "--format-version", "1"], cwd=str(repo), env=env,
                            capture_output=True, timeout=300)
@@ -1313,6 +1315,25 @@ def selftest() -> int:
         g, s = r["graph"], r["summary"]
         nodes = {n["id"]: n for n in g["nodes"]}
         edges = {e["id"]: e for e in g["edges"]}
+        with tempfile.TemporaryDirectory() as ctd:
+            bins = {}
+            for tag, d in (("path", Path(ctd) / "pbin"), ("home", Path(ctd) / "home" / ".cargo" / "bin")):
+                d.mkdir(parents=True)
+                (d / "cargo").write_text(f"#!/bin/sh\ntouch '{ctd}/ran-{tag}'\nexit 1\n", encoding="utf-8")
+                (d / "cargo").chmod(0o755)
+            saved = {k: os.environ.get(k) for k in ("PATH", "HOME")}
+            os.environ["PATH"] = str(Path(ctd) / "pbin") + os.pathsep + saved["PATH"]
+            os.environ["HOME"] = str(Path(ctd) / "home")
+            try:
+                load_meta(root, None)
+            finally:
+                for k, v in saved.items():
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
+            check("cargo: PATH entry wins over ~/.cargo/bin",
+                  (Path(ctd) / "ran-path").exists() and not (Path(ctd) / "ran-home").exists())
         check("built view has no meta.commit or meta.branch", "commit" not in g["meta"] and "branch" not in g["meta"])
         names = sorted(b["name"] for b in s["bins"])
         check("bins: test and example targets skipped, three bins found", names == ["server", "tools", "worker"])
