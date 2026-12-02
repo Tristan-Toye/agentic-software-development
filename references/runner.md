@@ -496,8 +496,8 @@ the recorded checkpoints.
   counts what was delivered, so a resumed run never sends one twice. The
   message outranks an earlier answer: the agent acts on it and confirms in a
   note.
-- **Limits:** `--max-stages` caps the number of stages a run starts
-  (default 20). A crash of the process counts as `FAILED`.
+- **Limits:** a run has no stage limit by default. `--max-stages N` stops
+  it after N started stages (exit 4); 0 means no limit. A crash of the process counts as `FAILED`.
 
 ## Slots that follow the budget
 
