@@ -11,7 +11,7 @@ Usage:
     vr_state.py build  --repo REPO [--name NAME] [--out-dir docs/architecture] [--stem state-machines]
                        [--only REGEX] [--name-regex RE] [--column-regex RE] [--json]
     vr_state.py check  (same options)   exit 1 when the committed file differs from a
-                                        fresh derivation (meta.commit is ignored)
+                                        fresh derivation (a meta.commit from older builds is ignored)
     vr_state.py --selftest
 
 --name NAME replaces the checkout folder name in the title ("State machines of NAME") and meta.repo; default is the
@@ -1611,13 +1611,6 @@ def build_graph(repo: Path, res: dict, only: str = None, name: str = None) -> di
             if len(tr["ev"]) > 1:
                 edge["count"] = len(tr["ev"])
             edges.append(edge)
-    commit = "unknown"
-    try:
-        r = subprocess.run(["git", "-C", str(repo), "rev-parse", "--short", "HEAD"], capture_output=True, text=True, timeout=30)
-        if r.returncode == 0 and r.stdout.strip():
-            commit = r.stdout.strip()
-    except (OSError, subprocess.SubprocessError):
-        pass
     nodes.sort(key=lambda n: n["id"])
     edges.sort(key=lambda e: e["id"])
     groups.sort(key=lambda g: g["id"])
@@ -1627,7 +1620,7 @@ def build_graph(repo: Path, res: dict, only: str = None, name: str = None) -> di
         "schema_version": SCHEMA_VERSION,
         "view": "state",
         "title": _ellipsis("State machines of %s" % view_name, 100),
-        "meta": {"repo": view_name, "commit": commit, "generated_by": "extractor",
+        "meta": {"repo": view_name, "generated_by": "extractor",
                  "tools": [{"name": "vr_state", "version": VERSION}],
                  "layers": {"enums": {"status": "ran"}, "migrations": {"status": "ran"},
                             "sql-literals": {"status": "ran"}, "match-arms": {"status": "ran"}},
@@ -1927,6 +1920,7 @@ mod tests {
             g["view"] == "state" and g["meta"]["mermaid"]["type"] == "stateDiagram" and
             all(x.get("evidence") for x in g["nodes"] + g["edges"] + g["groups"]))
         chk("ids match the schema pattern", all(re.fullmatch(r"[A-Za-z0-9_.:-]+", x["id"]) for x in g["nodes"] + g["edges"] + g["groups"]))
+        chk("built view has no meta.commit", "commit" not in g["meta"])
         chk("deterministic", render(build_graph(repo, derive(repo))) == render(g))
         # CLI
         ns = argparse.Namespace(cmd="build", repo=str(repo), out_dir="docs/architecture", stem="state-machines",

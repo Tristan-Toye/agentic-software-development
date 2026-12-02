@@ -47,7 +47,6 @@
       "type": "object",
       "required": [
         "repo",
-        "commit",
         "generated_by"
       ],
       "additionalProperties": true,
@@ -61,7 +60,7 @@
         },
         "commit": {
           "type": "string",
-          "description": "Commit the evidence paths resolve at."
+          "description": "Commit the evidence paths resolve at. Optional: derived views (vr_data, vr_state, vr_process) carry none."
         },
         "branch": {
           "type": "string"

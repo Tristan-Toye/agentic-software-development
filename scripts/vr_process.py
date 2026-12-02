@@ -14,7 +14,7 @@ Usage:
 NAME it is given (it already ignores meta.repo, but a stored file then compares equal field for field).
 `--repo` defaults to the current directory, `--out-dir` to `<repo>/docs/architecture`.
 `build` writes `<out-dir>/process-view.json` and prints a summary. `check` derives afresh,
-compares with the committed file (ignoring `meta.repo`, `meta.commit`, `meta.branch`) and
+compares with the committed file (ignoring `meta.repo`; the view carries no commit stamp, and `meta.commit` or `meta.branch` left by older builds are dropped) and
 exits 1 on drift. Exit codes: 0 ok, 1 drift, 2 usage or unreadable input.
 
 Facts and rules
@@ -931,7 +931,7 @@ def alias_service(image: str, name: str) -> str | None:
     return None
 
 
-def derive(repo: Path, out_dir: Path, metadata_file: str | None, reach: str, commit: str = "", name: str | None = None) -> dict:
+def derive(repo: Path, out_dir: Path, metadata_file: str | None, reach: str, name: str | None = None) -> dict:
     meta = load_meta(repo, metadata_file)
     signals, exempt = load_config(out_dir)
     sig_re = [(svc, re.compile(rx), why) for svc, rx, why in signals]
@@ -1128,7 +1128,7 @@ def derive(repo: Path, out_dir: Path, metadata_file: str | None, reach: str, com
 
     graph = {
         "schema_version": SCHEMA_VERSION, "view": "process", "title": "Process view: binaries, crates, services",
-        "meta": {"repo": name or repo.name, "commit": commit, "generated_by": "extractor",
+        "meta": {"repo": name or repo.name, "generated_by": "extractor",
                  "tools": [{"name": "vr_process", "version": VERSION}],
                  "mermaid": {"type": "flowchart", "header": "flowchart LR"}},
         "groups": groups,
@@ -1158,14 +1158,6 @@ def bin_services_union(m: dict[str, set[str]]) -> set[str]:
     for v in m.values():
         out |= v
     return out
-
-
-def git_commit(repo: Path) -> str:
-    try:
-        r = subprocess.run(["git", "-C", str(repo), "rev-parse", "--short", "HEAD"], capture_output=True, text=True)
-        return r.stdout.strip() if r.returncode == 0 else ""
-    except OSError:
-        return ""
 
 
 def serialize(graph: dict) -> str:
@@ -1201,7 +1193,7 @@ def cmd(args) -> int:
     if not repo.is_dir():
         raise Usage(f"not a directory: {repo}")
     out_dir = Path(args.out_dir).resolve() if args.out_dir else repo / "docs" / "architecture"
-    r = derive(repo, out_dir, args.metadata, args.reach, git_commit(repo), args.name)
+    r = derive(repo, out_dir, args.metadata, args.reach, args.name)
     graph, summary = r["graph"], r["summary"]
     target = out_dir / OUT_NAME
     if args.command == "build":
@@ -1315,12 +1307,13 @@ def selftest() -> int:
         out = root / "docs" / "architecture"
 
         def run(*extra):
-            return derive(root, out, str(mfile), "closure", "abc1234") if not extra else derive(root, out, str(mfile), extra[0], "abc1234")
+            return derive(root, out, str(mfile), "closure") if not extra else derive(root, out, str(mfile), extra[0])
 
         r = run()
         g, s = r["graph"], r["summary"]
         nodes = {n["id"]: n for n in g["nodes"]}
         edges = {e["id"]: e for e in g["edges"]}
+        check("built view has no meta.commit or meta.branch", "commit" not in g["meta"] and "branch" not in g["meta"])
         names = sorted(b["name"] for b in s["bins"])
         check("bins: test and example targets skipped, three bins found", names == ["server", "tools", "worker"])
         sv = "bin:app::bin::server"
@@ -1415,9 +1408,9 @@ def selftest() -> int:
                                       node("leaf", []), node("testkit", []), node("tools", [])]}
         m2 = Path(td) / "meta2.json"
         m2.write_text(json.dumps(meta2), encoding="utf-8")
-        g2 = derive(root, out, str(m2), "closure", "x")["graph"]
+        g2 = derive(root, out, str(m2), "closure")["graph"]
         check("resolve graph: same link edges as the dependency lists",
-              {e["id"] for e in g2["edges"] if e["kind"] == "links"} == {e["id"] for e in derive(root, out, str(mfile), "closure", "x")["graph"]["edges"] if e["kind"] == "links"})
+              {e["id"] for e in g2["edges"] if e["kind"] == "links"} == {e["id"] for e in derive(root, out, str(mfile), "closure")["graph"]["edges"] if e["kind"] == "links"})
         # Cargo.toml fallback
         mi = meta_from_cargo_toml(root)
         check("fallback: Cargo.toml reading finds bins and path deps, resolution inferred",
@@ -1427,25 +1420,25 @@ def selftest() -> int:
         _w(out, CONFIG_NAME, json.dumps({"signals": [{"service": "redis", "regex": r"\bredis::", "why": "redis client"}],
                                          "exempt": [{"bin": "tools", "why": "one-shot tool"}]}))
         _w(root, "crates/app/src/bin/worker.rs", "fn main() { redis::Client::open(); }\n")
-        rc = derive(root, out, str(mfile), "closure", "x")
+        rc = derive(root, out, str(mfile), "closure")
         check("config: extra signal applies, exempt bin leaves the undeployed list",
               "service:redis" in {n["id"] for n in rc["graph"]["nodes"]} and rc["summary"]["not_deployed"] == []
               and rc["summary"]["exempt"] == {"tools": "one-shot tool"})
         _w(out, CONFIG_NAME, json.dumps({"exempt": [{"bin": "tools"}]}))
         try:
-            derive(root, out, str(mfile), "closure", "x")
+            derive(root, out, str(mfile), "closure")
             check("refusal: exemption without why exits 2", False)
         except Usage:
             check("refusal: exemption without why exits 2", True)
         _w(out, CONFIG_NAME, json.dumps({"signals": [{"service": "x", "regex": "(", "why": "w"}]}))
         try:
-            derive(root, out, str(mfile), "closure", "x")
+            derive(root, out, str(mfile), "closure")
             check("refusal: bad signal regex exits 2", False)
         except Usage:
             check("refusal: bad signal regex exits 2", True)
         (out / CONFIG_NAME).unlink()
         try:
-            derive(root, out, str(Path(td) / "missing.json"), "closure", "x")
+            derive(root, out, str(Path(td) / "missing.json"), "closure")
             check("refusal: unreadable metadata exits 2", False)
         except Usage:
             check("refusal: unreadable metadata exits 2", True)

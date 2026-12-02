@@ -65,8 +65,8 @@ Graph (view `data`): nodes kind `table` (label table name, members, stereotype) 
 `crate::module`, group `crate:<crate>`); edges kind `fk` table->table (label = column), `writes` and `reads`
 module->table with `count` = statements and one evidence entry per statement. Table node group = `domain:<crate>`,
 the crate of the module with the most write statements to it (ties: alphabetical on the module; no writer:
-`domain:unowned`). Node ids: table:<name>, module:<crate>::<module>. meta.commit is HEAD's short hash and is ignored
-by `check`.
+`domain:unowned`). Node ids: table:<name>, module:<crate>::<module>. The view carries no commit stamp (git history records
+when it changed); `check` drops a `meta.commit` left by older builds.
 
 owners: exit 1 when a table is written from more than N crates or M modules and is not in the allow file (a JSON
 list of {"table", "why"}); an entry without `why` is exit 2; an entry for a table that no longer violates is
@@ -857,16 +857,6 @@ def owner_of(own) -> tuple:
     return sorted(w.items(), key=lambda kv: (-kv[1], label_of(kv[0])))[0][0]
 
 
-def head_commit(repo: Path) -> str:
-    try:
-        r = subprocess.run(["git", "-C", str(repo), "rev-parse", "--short=8", "HEAD"], capture_output=True, text=True)
-        if r.returncode == 0 and r.stdout.strip():
-            return r.stdout.strip()
-    except OSError:
-        pass
-    return "0000000"
-
-
 def member_strings(t: Table) -> list:
     fkcols = {c for fk in t.fks for c in fk["cols"]}
     out = []
@@ -941,7 +931,7 @@ def build_graph(d: dict) -> dict:
     edges.sort(key=lambda e: e["id"])
     return {
         "schema_version": "1.1.0", "view": "data", "title": trunc("Data model of %s" % view_name, 100),
-        "meta": {"repo": view_name, "commit": head_commit(repo), "generated_by": "extractor",
+        "meta": {"repo": view_name, "generated_by": "extractor",
                  "tools": [{"name": "vr_data", "version": VERSION}],
                  "mermaid": {"type": "erDiagram", "header": "erDiagram"}},
         "groups": [groups[k] for k in sorted(groups)], "nodes": nodes, "edges": edges,
@@ -1056,7 +1046,13 @@ def cmd_build(args) -> int:
 
 
 def strip_commit(text: str) -> str:
-    return re.sub(r'"commit": "[^"]*"', '"commit": ""', text)
+    """Drop `meta.commit` from a committed view written before the stamp was removed."""
+    try:
+        g = json.loads(text)
+        g.get("meta", {}).pop("commit", None)
+        return json.dumps(g, indent=2, sort_keys=True, ensure_ascii=False)
+    except (ValueError, AttributeError):
+        return text
 
 
 def first_difference(name: str, old: str, new: str) -> str:
@@ -1293,6 +1289,7 @@ mod tests { fn t() { let _ = "delete from tracks"; } }
         md = render_ownership(d)
         check("ownership md has no timestamp and lists multi-crate writers", "nodes (crate-a, crate_b)" in md
               and not re.search(r"\d{4}-\d\d-\d\d", md))
+        check("built view has no meta.commit", "commit" not in build_graph(d)["meta"])
         check("deterministic", render_graph(build_graph(d)) == render_graph(build_graph(derive(tmp))))
         ids = [x["id"] for x in g["nodes"] + g["edges"] + g["groups"]]
         check("ids unique and match the id pattern", len(ids) == len(set(ids)) and all(re.match(r"^[A-Za-z0-9_.:-]+$", i) for i in ids))
