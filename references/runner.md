@@ -908,6 +908,47 @@ The prompt tells the orchestrator these rules:
 
 The dashboard shows these lines on each running dossier, newest first.
 
+## Telemetry
+
+Claude Code can export what it measures as OpenTelemetry events. The runner
+turns that on for the sessions it starts, so a run's tokens, cost, tool results
+and errors can be read per subagent. Interactive sessions are not touched.
+
+- **The receiver:** `scripts/otel_receiver.py serve` listens on
+  `127.0.0.1:4318` (`ASD_OTEL_PORT`) for OTLP `http/json` and appends one JSON
+  line per event to `$ASD_TELEMETRY_DIR/<run key>.jsonl` (default
+  `~/.agentic/telemetry`). `scripts/install_otel_agent.sh` installs it as the
+  LaunchAgent `dev.tristan.asd-otel`; `--uninstall` removes it.
+- **The switch:** the receiver itself. When it answers at a run's first
+  session, the runner adds the export variables to every session of that run
+  and writes `telemetry: on (<file>)` to the updates; when it does not, the
+  line is `telemetry: off (no receiver on port …)` and nothing is exported.
+  `ASD_OTEL=0` in the runner's environment keeps a run off.
+- **What the runner sets:** `CLAUDE_CODE_ENABLE_TELEMETRY=1`,
+  `OTEL_LOGS_EXPORTER=otlp`, `OTEL_EXPORTER_OTLP_LOGS_PROTOCOL=http/json`,
+  `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT`, `OTEL_LOG_TOOL_DETAILS=1` and
+  `OTEL_RESOURCE_ATTRIBUTES=asd.run=<key>,asd.command=<command>`. A variable
+  already in the runner's environment is left as it is. Metrics and traces are
+  not exported: the events hold the same figures per request.
+- **A line:** `ts`, `event`, `run`, `command`, `session`, then `agent_id` and
+  `parent_agent_id` on a subagent's events (absent on the main session), then
+  the event's own attributes under Claude Code's names. The events that matter:
+  `api_request` (`model`, `input_tokens`, `output_tokens`,
+  `cache_read_tokens`, `cache_creation_tokens`, `cost_usd`, `duration_ms`),
+  `api_error`, `tool_result` (`tool_name`, `success`, `duration_ms`),
+  `tool_decision` and `subagent_completed` (`agent_type`, `total_tool_uses`,
+  `duration_ms`, `model`).
+- **What is in the files:** tool parameters and Bash commands
+  (`OTEL_LOG_TOOL_DETAILS=1`; without it a plugin agent's name reads
+  `custom`). Prompt and response text are not exported, and the account's
+  identity (`user.*`, `organization.*`) is dropped on arrival. The files stay
+  on this machine.
+- **Reading it:** `scripts/otel_receiver.py report <run key>` prints one row
+  per agent (requests, tokens, cost, errors, failed tools, models);
+  `--json` gives the same as JSON. Costs are Claude Code's own estimate.
+- **When the receiver stops mid-run:** Claude Code drops the events it cannot
+  deliver and the run goes on; the file simply ends early.
+
 ## Automatic work (`scripts/auto_work.py`)
 
 Off unless the owner turns it on for a repository (the dashboard toggle, or
