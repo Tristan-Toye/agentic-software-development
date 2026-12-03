@@ -4,10 +4,14 @@
 No model in the loop, deterministic (same input, byte-identical output), Python standard library only.
 
 Usage:
-    vr_data.py build  --repo REPO [--migrations DIR]... [--out-dir docs/architecture] [--stem data-model] [--strict] [--json]
-    vr_data.py check  --repo REPO [same options]   # exit 1 when a committed file differs from a fresh derivation
+    vr_data.py build  --repo REPO [--name NAME] [--migrations DIR]... [--out-dir docs/architecture] [--stem data-model] [--strict] [--json]
+    vr_data.py check  --repo REPO [--name NAME] [same options]   # exit 1 when a committed file differs from a fresh derivation
     vr_data.py owners --repo REPO --max-crates N --max-modules M [--allow FILE] [--migrations DIR]...
     vr_data.py --selftest
+
+--name NAME replaces the checkout folder name in the view title ("Data model of NAME") and meta.repo; default is the
+folder name. check builds with the NAME it is given, so build --name X then check --name X reports no drift from any
+folder (a copy of this script in a consumer repo needs it, as folder names differ between checkouts).
 
 Outputs of build (in OUT_DIR):
     <stem>.json           graph of view `data` (meta.mermaid.type erDiagram), one group per table domain
@@ -61,8 +65,8 @@ Graph (view `data`): nodes kind `table` (label table name, members, stereotype) 
 `crate::module`, group `crate:<crate>`); edges kind `fk` table->table (label = column), `writes` and `reads`
 module->table with `count` = statements and one evidence entry per statement. Table node group = `domain:<crate>`,
 the crate of the module with the most write statements to it (ties: alphabetical on the module; no writer:
-`domain:unowned`). Node ids: table:<name>, module:<crate>::<module>. meta.commit is HEAD's short hash and is ignored
-by `check`.
+`domain:unowned`). Node ids: table:<name>, module:<crate>::<module>. The view carries no commit stamp (git history records
+when it changed); `check` drops a `meta.commit` left by older builds.
 
 owners: exit 1 when a table is written from more than N crates or M modules and is not in the allow file (a JSON
 list of {"table", "why"}); an entry without `why` is exit 2; an entry for a table that no longer violates is
@@ -812,7 +816,7 @@ def scan_access(repo: Path, files: list, model: Model):
 
 # ------------------------------------------------------------------ derivation
 
-def derive(repo: Path, mig_dirs: list = None) -> dict:
+def derive(repo: Path, mig_dirs: list = None, name: str = None) -> dict:
     files = candidate_files(repo)
     dirs = list(mig_dirs) if mig_dirs else migration_dirs(files)
     for d in dirs:
@@ -822,7 +826,7 @@ def derive(repo: Path, mig_dirs: list = None) -> dict:
     replay(model, repo, dirs)
     # tables that a later migration touched keep order; children never become tables
     accesses, unmatched = scan_access(repo, files, model)
-    return {"repo": repo, "model": model, "accesses": accesses, "unmatched": unmatched, "dirs": dirs}
+    return {"repo": repo, "name": name or repo.name, "model": model, "accesses": accesses, "unmatched": unmatched, "dirs": dirs}
 
 
 def trunc(s: str, n: int) -> str:
@@ -853,16 +857,6 @@ def owner_of(own) -> tuple:
     return sorted(w.items(), key=lambda kv: (-kv[1], label_of(kv[0])))[0][0]
 
 
-def head_commit(repo: Path) -> str:
-    try:
-        r = subprocess.run(["git", "-C", str(repo), "rev-parse", "--short=8", "HEAD"], capture_output=True, text=True)
-        if r.returncode == 0 and r.stdout.strip():
-            return r.stdout.strip()
-    except OSError:
-        pass
-    return "0000000"
-
-
 def member_strings(t: Table) -> list:
     fkcols = {c for fk in t.fks for c in fk["cols"]}
     out = []
@@ -880,6 +874,7 @@ def member_strings(t: Table) -> list:
 
 def build_graph(d: dict) -> dict:
     model, repo = d["model"], d["repo"]
+    view_name = d.get("name") or repo.name
     own = owners_of(d)
     nodes, edges, groups = [], [], {}
     domain_of = {}
@@ -935,8 +930,8 @@ def build_graph(d: dict) -> dict:
     nodes.extend(modules[k] for k in sorted(modules))
     edges.sort(key=lambda e: e["id"])
     return {
-        "schema_version": "1.1.0", "view": "data", "title": trunc("Data model of %s" % repo.name, 100),
-        "meta": {"repo": repo.name, "commit": head_commit(repo), "generated_by": "extractor",
+        "schema_version": "1.1.0", "view": "data", "title": trunc("Data model of %s" % view_name, 100),
+        "meta": {"repo": view_name, "generated_by": "extractor",
                  "tools": [{"name": "vr_data", "version": VERSION}],
                  "mermaid": {"type": "erDiagram", "header": "erDiagram"}},
         "groups": [groups[k] for k in sorted(groups)], "nodes": nodes, "edges": edges,
@@ -1041,7 +1036,7 @@ def outputs(d: dict, stem: str):
 
 def cmd_build(args) -> int:
     repo = Path(args.repo).resolve()
-    d = derive(repo, args.migrations)
+    d = derive(repo, args.migrations, args.name)
     out = repo / args.out_dir
     out.mkdir(parents=True, exist_ok=True)
     for name, text in outputs(d, args.stem).items():
@@ -1051,7 +1046,13 @@ def cmd_build(args) -> int:
 
 
 def strip_commit(text: str) -> str:
-    return re.sub(r'"commit": "[^"]*"', '"commit": ""', text)
+    """Drop `meta.commit` from a committed view written before the stamp was removed."""
+    try:
+        g = json.loads(text)
+        g.get("meta", {}).pop("commit", None)
+        return json.dumps(g, indent=2, sort_keys=True, ensure_ascii=False)
+    except (ValueError, AttributeError):
+        return text
 
 
 def first_difference(name: str, old: str, new: str) -> str:
@@ -1079,7 +1080,7 @@ def first_difference(name: str, old: str, new: str) -> str:
 
 def cmd_check(args) -> int:
     repo = Path(args.repo).resolve()
-    d = derive(repo, args.migrations)
+    d = derive(repo, args.migrations, args.name)
     rc = 0
     for name, text in outputs(d, args.stem).items():
         p = repo / args.out_dir / name
@@ -1288,13 +1289,14 @@ mod tests { fn t() { let _ = "delete from tracks"; } }
         md = render_ownership(d)
         check("ownership md has no timestamp and lists multi-crate writers", "nodes (crate-a, crate_b)" in md
               and not re.search(r"\d{4}-\d\d-\d\d", md))
+        check("built view has no meta.commit", "commit" not in build_graph(d)["meta"])
         check("deterministic", render_graph(build_graph(d)) == render_graph(build_graph(derive(tmp))))
         ids = [x["id"] for x in g["nodes"] + g["edges"] + g["groups"]]
         check("ids unique and match the id pattern", len(ids) == len(set(ids)) and all(re.match(r"^[A-Za-z0-9_.:-]+$", i) for i in ids))
         check("table in domain group of its top writer", nn["table:pairs"]["group"] == "domain:crate-a")
         check("view data and erDiagram", g["view"] == "data" and g["meta"]["mermaid"]["type"] == "erDiagram")
         # commands
-        ns = argparse.Namespace(repo=str(tmp), migrations=None, out_dir="docs/architecture", stem="data-model", strict=False, json=False)
+        ns = argparse.Namespace(repo=str(tmp), migrations=None, out_dir="docs/architecture", stem="data-model", strict=False, json=False, name=None)
         import io
         import contextlib
         buf = io.StringIO()
@@ -1302,6 +1304,26 @@ mod tests { fn t() { let _ = "delete from tracks"; } }
             rb = cmd_build(ns)
             rc0 = cmd_check(ns)
         check("build then check passes", rb == 0 and rc0 == 0)
+        # --name: replaces the folder name in title and meta.repo; check from another folder with the same name passes
+        g0 = json.loads((tmp / "docs/architecture/data-model.json").read_text(encoding="utf-8"))
+        check("no --name: title and meta.repo carry the folder name",
+              g0["meta"]["repo"] == tmp.name and g0["title"] == "Data model of " + tmp.name)
+        other = tmp.parent / (tmp.name + "-other-folder")
+        quiet = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(quiet):
+                rn = main(["build", "--repo", str(tmp), "--name", "stable-name", "--out-dir", "docs/named"])
+            gn = json.loads((tmp / "docs/named/data-model.json").read_text(encoding="utf-8"))
+            check("--name sets title and meta.repo", rn == 0 and gn["meta"]["repo"] == "stable-name"
+                  and gn["title"] == "Data model of stable-name")
+            shutil.copytree(tmp, other)
+            with contextlib.redirect_stdout(quiet):
+                rsame = main(["check", "--repo", str(other), "--name", "stable-name", "--out-dir", "docs/named"])
+                rnone = main(["check", "--repo", str(other), "--out-dir", "docs/named"])
+            check("check --name from a differently named folder passes; without --name it reports drift",
+                  rsame == 0 and rnone == 1)
+        finally:
+            shutil.rmtree(other, ignore_errors=True)
         ns.strict = True
         with contextlib.redirect_stdout(buf):
             rs = cmd_build(ns)
@@ -1357,6 +1379,8 @@ def main(argv=None) -> int:
     for name in ("build", "check", "owners"):
         p = sub.add_parser(name)
         p.add_argument("--repo", default=".")
+        if name != "owners":
+            p.add_argument("--name", default=None, help="NAME replaces the checkout folder name in the title and meta.repo (default: the folder name); give `check` the same NAME as `build`")
         p.add_argument("--migrations", action="append")
         if name != "owners":
             p.add_argument("--out-dir", default="docs/architecture")

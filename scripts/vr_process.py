@@ -6,18 +6,20 @@ Derives, with no model in the loop, `process-view.json` (view `process`, Mermaid
 external services it connects to. Python standard library only.
 
 Usage:
-    vr_process.py build  [--repo REPO] [--out-dir DIR] [--metadata FILE] [--reach closure|all] [--json]
-    vr_process.py check  [--repo REPO] [--out-dir DIR] [--metadata FILE] [--reach closure|all] [--json]
+    vr_process.py build  [--repo REPO] [--name NAME] [--out-dir DIR] [--metadata FILE] [--reach closure|all] [--json]
+    vr_process.py check  [--repo REPO] [--name NAME] [--out-dir DIR] [--metadata FILE] [--reach closure|all] [--json]
     vr_process.py --selftest
 
+`--name NAME` replaces the checkout folder name in meta.repo (default: the folder name); `check` builds with the
+NAME it is given (it already ignores meta.repo, but a stored file then compares equal field for field).
 `--repo` defaults to the current directory, `--out-dir` to `<repo>/docs/architecture`.
 `build` writes `<out-dir>/process-view.json` and prints a summary. `check` derives afresh,
-compares with the committed file (ignoring `meta.repo`, `meta.commit`, `meta.branch`) and
+compares with the committed file (ignoring `meta.repo`; the view carries no commit stamp, and `meta.commit` or `meta.branch` left by older builds are dropped) and
 exits 1 on drift. Exit codes: 0 ok, 1 drift, 2 usage or unreadable input.
 
 Facts and rules
-  1. Binaries. `cargo metadata --format-version 1` (run in the repo, PATH extended with
-     `$HOME/.cargo/bin`) or `--metadata FILE` (a saved metadata JSON; paths are made relative to
+  1. Binaries. `cargo metadata --format-version 1` (run in the repo; cargo is looked up on PATH first,
+     then `$HOME/.cargo/bin`) or `--metadata FILE` (a saved metadata JSON; paths are made relative to
      its `workspace_root`). Every target of kind `bin` of a workspace member is a `bin` node.
      test, example and bench targets are skipped.
   2. Links. The `resolve` graph (when present) gives each package's direct workspace
@@ -69,6 +71,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -598,7 +601,9 @@ def load_meta(repo: Path, metadata_file: str | None) -> Meta:
             raise Usage(f"cannot read metadata {metadata_file}: {e}")
         return meta_from_json(data, "metadata file")
     env = dict(os.environ)
-    env["PATH"] = os.path.expanduser("~/.cargo/bin") + os.pathsep + env.get("PATH", "")
+    home = env.get("HOME", "")
+    if home:  # fallback only: the caller's PATH wins, and no entry without a HOME
+        env["PATH"] = env.get("PATH", "") + os.pathsep + os.path.join(home, ".cargo", "bin")
     try:
         r = subprocess.run(["cargo", "metadata", "--format-version", "1"], cwd=str(repo), env=env,
                            capture_output=True, timeout=300)
@@ -928,7 +933,7 @@ def alias_service(image: str, name: str) -> str | None:
     return None
 
 
-def derive(repo: Path, out_dir: Path, metadata_file: str | None, reach: str, commit: str = "") -> dict:
+def derive(repo: Path, out_dir: Path, metadata_file: str | None, reach: str, name: str | None = None) -> dict:
     meta = load_meta(repo, metadata_file)
     signals, exempt = load_config(out_dir)
     sig_re = [(svc, re.compile(rx), why) for svc, rx, why in signals]
@@ -1125,7 +1130,7 @@ def derive(repo: Path, out_dir: Path, metadata_file: str | None, reach: str, com
 
     graph = {
         "schema_version": SCHEMA_VERSION, "view": "process", "title": "Process view: binaries, crates, services",
-        "meta": {"repo": repo.name, "commit": commit, "generated_by": "extractor",
+        "meta": {"repo": name or repo.name, "generated_by": "extractor",
                  "tools": [{"name": "vr_process", "version": VERSION}],
                  "mermaid": {"type": "flowchart", "header": "flowchart LR"}},
         "groups": groups,
@@ -1155,14 +1160,6 @@ def bin_services_union(m: dict[str, set[str]]) -> set[str]:
     for v in m.values():
         out |= v
     return out
-
-
-def git_commit(repo: Path) -> str:
-    try:
-        r = subprocess.run(["git", "-C", str(repo), "rev-parse", "--short", "HEAD"], capture_output=True, text=True)
-        return r.stdout.strip() if r.returncode == 0 else ""
-    except OSError:
-        return ""
 
 
 def serialize(graph: dict) -> str:
@@ -1198,7 +1195,7 @@ def cmd(args) -> int:
     if not repo.is_dir():
         raise Usage(f"not a directory: {repo}")
     out_dir = Path(args.out_dir).resolve() if args.out_dir else repo / "docs" / "architecture"
-    r = derive(repo, out_dir, args.metadata, args.reach, git_commit(repo))
+    r = derive(repo, out_dir, args.metadata, args.reach, args.name)
     graph, summary = r["graph"], r["summary"]
     target = out_dir / OUT_NAME
     if args.command == "build":
@@ -1312,12 +1309,32 @@ def selftest() -> int:
         out = root / "docs" / "architecture"
 
         def run(*extra):
-            return derive(root, out, str(mfile), "closure", "abc1234") if not extra else derive(root, out, str(mfile), extra[0], "abc1234")
+            return derive(root, out, str(mfile), "closure") if not extra else derive(root, out, str(mfile), extra[0])
 
         r = run()
         g, s = r["graph"], r["summary"]
         nodes = {n["id"]: n for n in g["nodes"]}
         edges = {e["id"]: e for e in g["edges"]}
+        with tempfile.TemporaryDirectory() as ctd:
+            bins = {}
+            for tag, d in (("path", Path(ctd) / "pbin"), ("home", Path(ctd) / "home" / ".cargo" / "bin")):
+                d.mkdir(parents=True)
+                (d / "cargo").write_text(f"#!/bin/sh\ntouch '{ctd}/ran-{tag}'\nexit 1\n", encoding="utf-8")
+                (d / "cargo").chmod(0o755)
+            saved = {k: os.environ.get(k) for k in ("PATH", "HOME")}
+            os.environ["PATH"] = str(Path(ctd) / "pbin") + os.pathsep + saved["PATH"]
+            os.environ["HOME"] = str(Path(ctd) / "home")
+            try:
+                load_meta(root, None)
+            finally:
+                for k, v in saved.items():
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
+            check("cargo: PATH entry wins over ~/.cargo/bin",
+                  (Path(ctd) / "ran-path").exists() and not (Path(ctd) / "ran-home").exists())
+        check("built view has no meta.commit or meta.branch", "commit" not in g["meta"] and "branch" not in g["meta"])
         names = sorted(b["name"] for b in s["bins"])
         check("bins: test and example targets skipped, three bins found", names == ["server", "tools", "worker"])
         sv = "bin:app::bin::server"
@@ -1372,11 +1389,28 @@ def selftest() -> int:
         # determinism and drift
         a = serialize(run()["graph"])
         check("determinism: two derivations are byte-identical", a == serialize(run()["graph"]))
-        ns = argparse.Namespace(repo=str(root), out_dir=str(out), metadata=str(mfile), reach="closure", json=False, command="build")
+        ns = argparse.Namespace(repo=str(root), out_dir=str(out), metadata=str(mfile), reach="closure", json=False, command="build", name=None)
         _quiet = lambda f, *a: _silence(f, *a)  # noqa: E731
         check("build: exit 0 and file written", _quiet(cmd, ns) == 0 and (out / OUT_NAME).is_file())
         ns.command = "check"
         check("check: no drift exits 0", _quiet(cmd, ns) == 0)
+        check("no --name: meta.repo is the folder name",
+              json.loads((out / OUT_NAME).read_text(encoding="utf-8"))["meta"]["repo"] == root.name)
+        # --name: replaces the folder name in meta.repo; check with the same name passes from any folder name
+        ns.command, ns.name, ns.out_dir = "build", "stable-name", str(out / "named")
+        check("--name build: exit 0 and meta.repo is the name",
+              _quiet(cmd, ns) == 0 and json.loads((out / "named" / OUT_NAME).read_text(encoding="utf-8"))["meta"]["repo"] == "stable-name")
+        ns.command = "check"
+        check("--name check from the same tree passes", _quiet(cmd, ns) == 0)
+        other = root.parent / (root.name + "-other-folder")
+        shutil.copytree(root, other)
+        try:
+            ns2 = argparse.Namespace(**dict(vars(ns), repo=str(other), out_dir=str(other / "out" / "named"), metadata=str(mfile)))
+            shutil.copytree(out / "named", other / "out" / "named")
+            check("--name check from a differently named folder passes", _quiet(cmd, ns2) == 0)
+        finally:
+            shutil.rmtree(other, ignore_errors=True)
+        ns.name, ns.out_dir = None, str(out)
         _w(root, "crates/app/src/bin/worker.rs", "fn main() {\n    let _ = reqwest::Client::new();\n    let _ = clickhouse::Client::default();\n}\n")
         check("check: a source change exits 1", _quiet(cmd, ns) == 1)
         ns.command = "build"
@@ -1395,9 +1429,9 @@ def selftest() -> int:
                                       node("leaf", []), node("testkit", []), node("tools", [])]}
         m2 = Path(td) / "meta2.json"
         m2.write_text(json.dumps(meta2), encoding="utf-8")
-        g2 = derive(root, out, str(m2), "closure", "x")["graph"]
+        g2 = derive(root, out, str(m2), "closure")["graph"]
         check("resolve graph: same link edges as the dependency lists",
-              {e["id"] for e in g2["edges"] if e["kind"] == "links"} == {e["id"] for e in derive(root, out, str(mfile), "closure", "x")["graph"]["edges"] if e["kind"] == "links"})
+              {e["id"] for e in g2["edges"] if e["kind"] == "links"} == {e["id"] for e in derive(root, out, str(mfile), "closure")["graph"]["edges"] if e["kind"] == "links"})
         # Cargo.toml fallback
         mi = meta_from_cargo_toml(root)
         check("fallback: Cargo.toml reading finds bins and path deps, resolution inferred",
@@ -1407,25 +1441,25 @@ def selftest() -> int:
         _w(out, CONFIG_NAME, json.dumps({"signals": [{"service": "redis", "regex": r"\bredis::", "why": "redis client"}],
                                          "exempt": [{"bin": "tools", "why": "one-shot tool"}]}))
         _w(root, "crates/app/src/bin/worker.rs", "fn main() { redis::Client::open(); }\n")
-        rc = derive(root, out, str(mfile), "closure", "x")
+        rc = derive(root, out, str(mfile), "closure")
         check("config: extra signal applies, exempt bin leaves the undeployed list",
               "service:redis" in {n["id"] for n in rc["graph"]["nodes"]} and rc["summary"]["not_deployed"] == []
               and rc["summary"]["exempt"] == {"tools": "one-shot tool"})
         _w(out, CONFIG_NAME, json.dumps({"exempt": [{"bin": "tools"}]}))
         try:
-            derive(root, out, str(mfile), "closure", "x")
+            derive(root, out, str(mfile), "closure")
             check("refusal: exemption without why exits 2", False)
         except Usage:
             check("refusal: exemption without why exits 2", True)
         _w(out, CONFIG_NAME, json.dumps({"signals": [{"service": "x", "regex": "(", "why": "w"}]}))
         try:
-            derive(root, out, str(mfile), "closure", "x")
+            derive(root, out, str(mfile), "closure")
             check("refusal: bad signal regex exits 2", False)
         except Usage:
             check("refusal: bad signal regex exits 2", True)
         (out / CONFIG_NAME).unlink()
         try:
-            derive(root, out, str(Path(td) / "missing.json"), "closure", "x")
+            derive(root, out, str(Path(td) / "missing.json"), "closure")
             check("refusal: unreadable metadata exits 2", False)
         except Usage:
             check("refusal: unreadable metadata exits 2", True)
@@ -1458,6 +1492,7 @@ def main(argv=None) -> int:
     for name in ("build", "check"):
         p = sub.add_parser(name)
         p.add_argument("--repo", default=".")
+        p.add_argument("--name", default=None, help="NAME replaces the checkout folder name in the title and meta.repo (default: the folder name); give `check` the same NAME as `build`")
         p.add_argument("--out-dir", default=None)
         p.add_argument("--metadata", default=None, help="saved `cargo metadata` JSON")
         p.add_argument("--reach", choices=("closure", "all"), default="closure")
