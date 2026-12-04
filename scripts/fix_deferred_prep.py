@@ -13,7 +13,8 @@ orchestrator only judges what a script cannot: the items this call flags `ask`.
 
 What it does, in order (every step is safe to run again):
 
-1. Reads the deferred record `R/.discovery/deferred/<ID>.yaml` (build_records.py's loader) and
+1. Reads the deferred record of the stacked worktree (settle_record: the stack base's committed copy; the
+   checkout's `R/.discovery/deferred/<ID>.yaml` seeds it, or adds its extra items under fresh ids) (build_records.py's loader) and
    the dossier's front matter (`branch`, `pr`). `--items` limits the scope; every other item is
    left alone. An item whose state is already fixed / wontfix / dossier is skipped.
 2. Finds the base: the dossier's pull request open -> its head branch is the base and its own
@@ -558,19 +559,47 @@ def read_record_path(root: str, wt: str | None, did: str) -> str:
     return build_records.record_path(os.path.join(root, ".discovery"), "deferred", did)
 
 
+def item_key(item: dict) -> str:
+    """What makes two record items the same item whatever their id: the title, else the evidence."""
+    return " ".join(str(item.get("title") or item.get("evidence") or "").lower().split())
+
+
+def settle_record(root: str, wt: str, did: str) -> tuple[str, dict[str, str]]:
+    """One record per dossier: the stacked worktree's copy (the one the stack base committed, which the dashboard and
+    eager merge read) is the record the run triages, marks and commits. The main checkout's copy only seeds a worktree
+    that has none. When both exist, the checkout's copy is a second record that numbered its items on its own: an item
+    of it that the worktree's record lacks is appended there under a fresh id, so an id never names two items.
+    Returns (the worktree record's path, {checkout id: its id in the worktree record} for every id that differs)."""
+    wpath = build_records.record_path(os.path.join(wt, ".discovery"), "deferred", did)
+    rpath = build_records.record_path(os.path.join(root, ".discovery"), "deferred", did)
+    if not os.path.exists(wpath) or not os.path.exists(rpath) or os.path.realpath(wpath) == os.path.realpath(rpath):
+        return wt_record(root, wt, did), {}
+    extra = build_records.load(rpath, {"items": [], "sources": []})
+    moved: dict[str, str] = {}
+
+    def fn(data: dict) -> str:
+        have = {item_key(i): i.get("id") for i in data["items"]}
+        for it in extra["items"]:
+            same = have.get(item_key(it))
+            if same is None:
+                same = build_records.next_id(data["items"])
+                data["items"].append(dict(it, id=same))
+                have[item_key(it)] = same
+            if same != it.get("id"):
+                moved[str(it.get("id"))] = same
+        for src in extra.get("sources") or []:
+            if src not in data["sources"]:
+                data["sources"].append(src)
+        return "settled"
+
+    build_records.update(wpath, {"items": [], "sources": []}, fn)
+    return wpath, moved
+
+
 def prepare(args) -> int:
     root = os.path.abspath(args.root)
     did = args.dossier
-    path = build_records.record_path(os.path.join(root, ".discovery"), "deferred", did)
-    data = build_records.load(path, {"items": [], "sources": []})
-    items = data["items"]
-    if not items:
-        raise Refused(f"no deferred record at {path} (an older run keeps its ledger in the dossier's ## Build log)")
     scope = [x for x in (args.items or "").split(",") if x]
-    ids = {i.get("id") for i in items}
-    unknown = [x for x in scope if x not in ids]
-    if unknown:
-        raise Refused(f"{', '.join(unknown)} is not in the record {path}")
     dossier = find_dossier(root, did)
     if not dossier:
         raise Refused(f"no dossier {did}-*.md under {root}/.discovery/dossiers")
@@ -580,6 +609,16 @@ def prepare(args) -> int:
     base = resolve_base(fm, root, args.pr_json)
     wt, kind, fork = ensure_branch(root, did, base["base"])
     branch = f"fix/{did}-deferred"
+    path, moved = settle_record(root, wt, did)
+    for old, new in moved.items():
+        print(f"fix_deferred_prep: {did}: the checkout's record calls {new} {old}; the worktree's record is the one "
+              f"record, so it is {new} from here on")
+    items = build_records.load(path, {"items": [], "sources": []})["items"]
+    if not items:
+        raise Refused(f"no deferred record at {path} (an older run keeps its ledger in the dossier's ## Build log)")
+    unknown = [x for x in scope if x not in {i.get("id") for i in items}]
+    if unknown:
+        raise Refused(f"{', '.join(unknown)} is not in the record {path}")
     wt_dossier = find_dossier(wt, did) or seed_discovery(root, wt, did, dossier, dossier_text)
     if not wt_dossier:
         raise Refused(f"the worktree {wt} holds no dossier {did}-*.md: the stack base {base['base']} lacks the build copy")
@@ -1023,6 +1062,32 @@ def selftest() -> int:
             prepare(ns)
         check("prep: --direct skips the checks (the owner ruled fix it anyway)", "DIRECT: D-4" in buf.getvalue()
               and "CHECK: D-4" not in buf.getvalue(), buf.getvalue())
+
+        # a second record in the checkout that numbered its own item D-1 (W-186): one record, no id names two items
+        before = {i["id"]: item_key(i) for i in json.load(open(wrec))["items"]}
+        kept = json.load(open(wrec))["items"][1]
+        build_records.atomic_write(rec, json.dumps({"items": [
+            {"id": "D-1", "title": "stop write has three owners", "evidence": "src/a.py:3 three copies", "fix": "one owner",
+             "boundary": "internal", "blast_radius": "x", "state": "open"},
+            dict(kept, id="D-2")], "sources": ["second pass"]}))
+        wt9 = worktree_path(main, "W-9")
+        path9, moved = settle_record(main, wt9, "W-9")
+        after = {i["id"]: item_key(i) for i in json.load(open(wrec))["items"]}
+        fresh = moved.get("D-1", "")
+        check("settle: the checkout's extra item joins the worktree's record under a fresh id; no existing id changes meaning",
+              path9 == wrec and fresh not in before and after.get(fresh) == "stop write has three owners"
+              and all(after[k] == v for k, v in before.items()) and "D-2" not in moved
+              and "second pass" in json.load(open(wrec))["sources"], f"{moved} {after}")
+        _, again = settle_record(main, wt9, "W-9")
+        check("settle: a second call adds nothing and reports the same id",
+              again == moved and len(json.load(open(wrec))["items"]) == len(after), str(again))
+        ns.items, ns.direct = "D-1", None
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            prepare(ns)
+        check("settle: prepare says which id the checkout's item has now, and a scoped D-1 is the worktree record's D-1",
+              f"calls {fresh} D-1" in buf.getvalue()
+              and {i["id"]: i["state"] for i in json.load(open(wrec))["items"]}[fresh] == "open", buf.getvalue())
 
     print("selftest:", "ok" if ok else "FAILED")
     return 0 if ok else 1
