@@ -146,20 +146,26 @@ def build_copy(root: str, dossier: str, fm: dict[str, str]) -> tuple[dict[str, s
 
 def build_copy_text(root: str, dossier: str, fm: dict[str, str]) -> tuple[dict[str, str], str, str]:
     """The front matter to stack on, and where it came from. The main checkout's copy is often the pre-build one
-    (no branch, no PR: the build wrote both on its own branch, which merges into a stub, not into the checkout's
-    branch); then the newest copy on any ref that names a PR or a branch is the build's own."""
+    (no PR, and no branch or only the planned branch name: the build wrote both on its own branch, which merges into
+    a stub, not into the checkout's branch). A copy that names a PR is the build's own, so a checkout copy without
+    one yields to the newest copy on any ref that has one; a branch alone is the base only when no copy names a PR."""
     here = open(dossier, encoding="utf-8").read()
-    if _names_base(fm):
+    if pr_numbers(fm.get("pr", "")):
         return fm, "checkout", here
     rel = os.path.relpath(dossier, root)
     rc, out = git(root, "log", "--all", "--format=%H", "-n", "60", "--", rel)
+    branch_only = None
     for sha in (out.split() if rc == 0 else []):
         rc2, text2 = git(root, "show", f"{sha}:{rel}")
         if rc2 == 0:
             cand = front(text2)
-            if _names_base(cand):
+            if pr_numbers(cand.get("pr", "")):
                 return cand, f"build copy @ {sha[:9]}", text2
-    return fm, "checkout", here
+            if branch_only is None and _names_base(cand):
+                branch_only = (cand, f"build copy @ {sha[:9]}", text2)
+    if _names_base(fm) or branch_only is None:
+        return fm, "checkout", here
+    return branch_only
 
 
 def pr_state(root: str, number: int, pr_json: str | None) -> dict:
@@ -964,6 +970,18 @@ def selftest() -> int:
         check("pre-build copy in the checkout: the build branch's copy (bare PR number) gives the stack base",
               rc == 0 and "pre-build copy" in buf.getvalue() and sh(wt3, "branch", "--show-current") == "fix/W-11-deferred"
               and "pr: 11" in open(find_dossier(wt3, "W-11")).read(), buf.getvalue())
+        # the checkout's pre-build copy names the planned branch but no PR (W-186): the copy with the PR still wins
+        d11 = os.path.join(main, ".discovery", "dossiers", "W-11-pre.md")
+        planned = front(pre.replace("branch: null", "branch: feat/W-11-planned"))
+        got, src = build_copy(main, d11, planned)
+        check("pre-build copy with a planned branch and no PR: the build copy that names the PR gives the base",
+              got.get("pr") == "11" and got.get("branch") == "feat/W-11" and src.startswith("build copy"), f"{got} {src}")
+        d12 = os.path.join(main, ".discovery", "dossiers", "W-12-only-here.md")
+        with open(d12, "w") as fh:
+            fh.write(pre.replace("W-11", "W-12").replace("branch: null", "branch: feat/W-12"))
+        got, src = build_copy(main, d12, front(open(d12).read()))
+        os.remove(d12)
+        check("no copy names a PR: the checkout's branch stays the base", src == "checkout" and got["branch"] == "feat/W-12", f"{got} {src}")
     with tempfile.TemporaryDirectory() as tmp:  # covered elsewhere: out of scope, another dossier, the mainline
         import io
         import contextlib
