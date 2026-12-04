@@ -61,6 +61,10 @@ session, questions, claude_pid}, `<key>.checkpoints.json` [{name, summary}],
 carry arguments); $ASD_RUNNER_GRACE (seconds, default 1.5) is how long a stage
 that was handed a second message waits after its first result for another.
 
+Telemetry: when scripts/otel_receiver.py answers on its port, every session of
+the run exports Claude Code's events to it (`~/.agentic/telemetry/<key>.jsonl`)
+and the updates say `telemetry: on`; ASD_OTEL=0 keeps it off (references/runner.md).
+
 The runner's stdout is one line per event worth seeing, never model text.
 Python 3 standard library only.
 """
@@ -93,6 +97,7 @@ import stack_env  # noqa: E402
 import driver_modes  # noqa: E402
 import planning_runs  # noqa: E402
 import resume_pack  # noqa: E402
+import otel_receiver  # noqa: E402
 ASK_OWNER = os.path.join(HERE, "ask_owner.py")
 PLUGIN = "agentic-software-development"
 
@@ -1957,7 +1962,25 @@ class Runner:
             self.git_harden(env)
         if (os.environ.get("ASD_RUNNER_LEAN") or "1").strip() != "0":
             env.update(lean_env())
+        env.update(self.otel_exports())
         return env
+
+    def otel_exports(self) -> dict:
+        """The variables that make this run's sessions export their events to the local receiver
+        (scripts/otel_receiver.py), or {} when the export is off. Settled once per runner process and said in the
+        updates: on when the receiver answers, off when it does not or ASD_OTEL=0."""
+        if getattr(self, "_otel", None) is None:
+            state = self.state.get("state") or "running"   # a runner line carries the state it was written in
+            if (os.environ.get("ASD_OTEL") or "").strip() == "0":
+                self._otel = {}
+                self.event("telemetry: off (ASD_OTEL=0)", state)
+            elif otel_receiver.alive():
+                self._otel = otel_receiver.session_env(self.key, self.command or "", dict(os.environ))
+                self.event(f"telemetry: on ({otel_receiver.run_file(self.key)})", state)
+            else:
+                self._otel = {}
+                self.event(f"telemetry: off (no receiver on port {otel_receiver.port()}; scripts/install_otel_agent.sh installs it)", state)
+        return self._otel
 
     def git_harden(self, env: dict) -> None:
         """Git never waits on a prompt or a dead connection (a `git pull` hung a session for 40 hours): no terminal
@@ -4368,6 +4391,7 @@ inlog = open(os.path.join(d, f"in.{n}.jsonl"), "a")
 open(os.path.join(d, f"pid.{n}"), "w").write(str(os.getpid()))
 open(os.path.join(d, f"env.{n}"), "w").write(os.environ.get("ASD_RUN_KEY", "") + "\n" + " ".join(sys.argv[1:]))
 json.dump({k: v for k, v in os.environ.items() if k.startswith("ASD_DRIVER_")}, open(os.path.join(d, f"drv.{n}"), "w"))
+json.dump({k: v for k, v in os.environ.items() if k.startswith(("OTEL_", "CLAUDE_CODE_ENABLE_TELEMETRY"))}, open(os.path.join(d, f"otel.{n}"), "w"))
 ask = os.path.join(os.environ["ASD_ASK_OWNER"])
 def out(o):
     sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
@@ -4624,6 +4648,37 @@ def selftest() -> int:
         if not ok:
             failures.append(name)
 
+    # Telemetry: the fixture runs export to a receiver of their own, never to the owner's (children inherit this).
+    otel_tmp = tempfile.mkdtemp(prefix="asd-otel-")
+    otel_server = otel_receiver.ThreadingHTTPServer((otel_receiver.HOST, 0), otel_receiver.Handler)
+    threading.Thread(target=otel_server.serve_forever, daemon=True).start()
+    os.environ["ASD_OTEL_PORT"] = str(otel_server.server_address[1])
+    os.environ["ASD_TELEMETRY_DIR"] = otel_tmp
+    os.environ.pop("ASD_OTEL", None)
+    for name in [k for k in os.environ if k.startswith("OTEL_") or k == "CLAUDE_CODE_ENABLE_TELEMETRY"]:
+        os.environ.pop(name)
+
+    def otel_probe(**env) -> tuple[dict, list[str]]:
+        said: list[str] = []
+        stub = argparse.Namespace(key="repo.W-9", command="plan", state={"state": "running"}, _otel=None, event=lambda text, state=None: said.append(f"{state}: {text}"))
+        old = {k: os.environ.get(k) for k in env}
+        os.environ.update(env)
+        try:
+            return Runner.otel_exports(stub), said
+        finally:
+            for k, v in old.items():
+                os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+
+    exports, said = otel_probe()
+    check("telemetry: on when the receiver answers; the run and command tag the events",
+          exports.get("OTEL_RESOURCE_ATTRIBUTES") == "asd.run=repo.W-9,asd.command=plan" and exports.get("CLAUDE_CODE_ENABLE_TELEMETRY") == "1"
+          and exports.get("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", "").endswith(f":{os.environ['ASD_OTEL_PORT']}/v1/logs")
+          and said == [f"running: telemetry: on ({os.path.join(otel_tmp, 'repo.W-9.jsonl')})"])
+    exports, said = otel_probe(ASD_OTEL="0")
+    check("telemetry: ASD_OTEL=0 keeps it off, and the updates say so", exports == {} and said == ["running: telemetry: off (ASD_OTEL=0)"])
+    exports, said = otel_probe(ASD_OTEL_PORT="1")
+    check("telemetry: off without a receiver, and the updates say so", exports == {} and len(said) == 1 and "telemetry: off (no receiver on port 1" in said[0])
+
     selftest_reserved(check)
     selftest_main_lock(check)
 
@@ -4735,6 +4790,10 @@ def selftest() -> int:
         check("process env ASD_RUN_KEY and flags",
               envs[0] == "repo.W-1" and "--input-format stream-json" in envs[1] and "--output-format stream-json" in envs[1]
               and "--verbose" in envs[1] and "--permission-mode auto" in envs[1] and "RUNNER: DONE" in envs[1])
+        otel1 = json.load(open(os.path.join(fdir, "otel.1")))
+        check("telemetry: a stage's session exports its events, tagged with the run, and the run says it once",
+              otel1.get("OTEL_RESOURCE_ATTRIBUTES") == "asd.run=repo.W-1,asd.command=work-on" and otel1.get("OTEL_LOGS_EXPORTER") == "otlp"
+              and otel1.get("OTEL_EXPORTER_OTLP_LOGS_PROTOCOL") == "http/json" and sum(x.startswith("telemetry: on (") for x in texts("W-1")) == 1)
         st = state_of("W-1")
         check("runner.json done", st.get("state") == "done" and st.get("stage") == 3 and st.get("session") == "sess-3"
               and st.get("pid") and st.get("started") and st.get("questions") == [])
