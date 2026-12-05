@@ -311,9 +311,10 @@ the stub. The pull request is open, so the stub is closed to new dossiers.
    <pr>`, then **you merge it** into the stub with `stub_own_merge.py <pr>`, exactly as Step 8 merges a fix
    pull request — the yes from the gates covers this merge and nothing else.
    Re-fetch the stub; Steps 5 and 6 then cover that head.
-4. **Again after a product-code fix.** Whenever Step 8 merges a fix that
-   touched product code (which already forces a Step 6 re-run), run this step
-   again before that re-run, so the last receipt's head includes current maps.
+4. **Again before the full re-run.** When Step 8 has merged a fix that
+   touched product code, the full run is repeated once, after the last round
+   (Step 8, item 5). Run this step again before that re-run, not after each
+   round, so the last receipt's head includes current maps.
 5. **A failure never blocks the integration.** Any failure — the script
    (`status: failed`), a red or superseded CI, a merge refused — is logged
    as `MAP-REFRESH: failed — <why>` in the record and in a dashboard note;
@@ -396,8 +397,11 @@ The integrated verdict, once per head, in the VM, on the guarded path:
    is the pull request's required `local-stack` context.
 5. **Validity**: the verdict describes one head. Any product-code change
    after it — a fix round, a sync merge that touched code — invalidates it:
-   re-run the full command for the new head and re-post. Documentation-only
-   changes do not; log the ruling either way.
+   the head that goes to `development` needs a full run of its own and a new
+   post. Fix rounds do not each pay for one: Step 8 proves a round with a
+   selected run and repeats the full command once, on the head that carries
+   every fix. Documentation-only changes do not invalidate it; log the ruling
+   either way.
 
 ## Step 7 — Audit every dossier against its criteria
 
@@ -444,9 +448,19 @@ reports a green full run:
    on the fix diff; its change requests go back to the same implementer.
    A fix pull request does not merge past an unresolved change request.
 5. **Re-verify.** The focused failing test first; the affected gates; then
-   Step 4 again (the map refresh, so the new head carries current maps),
-   then Step 6 again — the fix changed product code, so the receipt must
-   describe the new head before the pull request can be called green.
+   one **selected run** on the new stub head, in the stack checkout synced to
+   it: Step 6's run line with `--stack --select-base=<SHA>`, where `<SHA>` is
+   the head the last full run described. It runs the stack suites of every
+   crate the fixes since that full run can reach, so it covers this round and
+   the rounds before it. It posts no receipt. A red selected run is the next
+   round, attributed like any failure. A runner that refuses the option
+   (exit 2, unknown option) has no selected run: use Step 6 here instead.
+6. **The full run, once.** When no failure group of the last full run is
+   open and the selected run of the last round is green: Step 4 again (the
+   map refresh, so the final head carries current maps), then Step 6 again
+   on that head. The fixes changed product code, so the receipt must
+   describe the head that carries all of them before the pull request can be
+   called green. A red full run opens the loop again from item 1.
 
 **A test that failed once and passes when run again is a defect, not
 noise.** Do not start another full run to see whether it passes. Run only
@@ -511,6 +525,9 @@ report and needs none.
 - **One full run per head.** Reuse the verdict until relevant inputs
   change; there are no stability repeats without an observed flake, and an
   observed flake is repeated alone (Step 8), never by a second full run.
+- **The receipt comes from a full run on the final head, always.** A
+  selected run proves a fix round and nothing more: it posts no receipt, and
+  no number of green selected runs replaces the full run that follows them.
 - **Cheap checks first.** `stub_preflight.py` runs on every head before its
   full run; what it can find is never left for the full run to find.
 - **The receipt is the verdict.** An aggregator's zero exit with skipped
