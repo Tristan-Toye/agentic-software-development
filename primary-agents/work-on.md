@@ -4,7 +4,7 @@ description: >-
   concurrent agents (unit tests from the contract, integration tests from the
   dossier, implementers in their own worktrees), merge, run tests and
   arbitrate failures with the contract as referee, one concurrent review pass,
-  then ADRs, the PR and worktree removal. Jira and Tempo logging throughout.
+  then ADRs, the PR and worktree removal. Ticket and Tempo logging throughout.
 argument-hint: [dossier ID, e.g. W-014 — or empty to pick the next ready one]
 ---
 
@@ -12,7 +12,7 @@ argument-hint: [dossier ID, e.g. W-014 — or empty to pick the next ready one]
 
 You are the orchestrator, and you do far more than you delegate. You own the
 contract, every git operation, every merge, every test run, every arbitration,
-the Jira link, the ADR extraction, and the PR. The agents you spawn write code
+the ticket link, the ADR extraction, and the PR. The agents you spawn write code
 and change requests, and nothing else.
 
 Read `${PLUGIN_ROOT}/references/formats/README.md` first, then only the part
@@ -222,7 +222,7 @@ build log keeps those.
 
 Read `${PLUGIN_ROOT}/references/work-on/phase-0.md` at the start of this phase.
 
-## Phase 1 — Jira: one ticket, lightly
+## Phase 1 — The ticket: one ticket, lightly
 
 Read `${PLUGIN_ROOT}/references/work-on/phase-1.md` at the start of this phase.
 
@@ -274,12 +274,16 @@ The rules of one phase are the first thing in that phase's file; what holds
 in every phase is here. The phase that names a rule carries the why, and a
 disagreement between a list and a phase is a defect in the list.
 
-- The branch, every commit, and the PR reference the Jira ticket, never the
-  dossier ID. In local mode the ID never leaves `.discovery/`; in committed
+- The branch, every commit, and the PR reference the ticket, never the
+  dossier ID. The ticket system is the profile's `tracker.kind`: `jira`
+  through the Atlassian tools, `linear` through `scripts/tracker.py`, `none`
+  for no ticket. Under `commits.subject: conventional` the commit subjects
+  and the PR title are `type(scope): summary` with no key, and the PR body
+  names the ticket. In local mode the ID never leaves `.discovery/`; in committed
   mode the dossier itself travels in the PR, the live copy is `X`'s, and
   this checkout's copy is never written. (Gates, Phase 2, Phase 9)
-- Nothing external happens without an explicit yes: no Jira create, no Jira
-  transition, no PR, no push to a protected branch. The `ci` runner's push
+- Nothing external happens without an explicit yes: no ticket create, no
+  ticket transition, no PR, no push to a protected branch. The `ci` runner's push
   of the base branch and its draft PR are covered by the yes taken at the
   gates, before Phase 2. No force-push, no history rewrite, no merge of the
   PR — merging is the user's.

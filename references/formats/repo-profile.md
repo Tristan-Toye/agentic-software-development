@@ -67,10 +67,10 @@ python3 ${PLUGIN_ROOT}/scripts/repo_profile.py summary          # what the sessi
 | `features.deferred` | `true` | The deferred report after a build. |
 | `features.product_summary` | `true` | The runner's product summary after a build. |
 | `features.proofs` | `false` | The proof phase: integration-test and GUI proofs, attached to the PR and the ticket. |
-| `adr.format` | `asd`, `envoy-bin-adr` | `asd`: `references/formats/adr.md`. `envoy-bin-adr`: the repository's `bin/adr` tool and its format. |
+| `adr.format` | `asd`, `envoy-bin-adr` | `asd`: `references/formats/adr.md`. `envoy-bin-adr`: the repository's `bin/adr` tool and its format (`references/formats/adr.md`, "The repository's own ADR tool"); `validate_pipeline.py` checks the ADRs a branch adds in that format. |
 | `adr.dir` | `"docs/adr"` | Where ADRs live. |
 | `product_model.path` | `"docs/product/model.md"` | The product model `/plan` reads. |
-| `tracker.kind` | `jira`, `linear`, `none` | The ticket system of Phase 1, Phase 9 and `/plan`. |
+| `tracker.kind` | `jira`, `linear`, `none` | The ticket system of Phase 1, Phase 9 and `/plan`. `linear` goes through `scripts/tracker.py` (`check`, `get`, `comment`, `attach`, `create`); `jira` keeps the Atlassian tools; `none` skips the ticket steps. The dossier keeps the key in `ticket:` (`jira:` in an older dossier). |
 | `tracker.require_issue` | `false` | `true`: a build does not start without a ticket. |
 | `tracker.team` | `null` | The team key, such as `ENG`. |
 | `tracker.token_file` | `null` | A file that holds the API token. The token is read at call time, never put in the environment, a command line or a log. |
@@ -81,7 +81,7 @@ python3 ${PLUGIN_ROOT}/scripts/repo_profile.py summary          # what the sessi
 | `delivery.stub` | `{branch, target, verify}` | How a batch is integrated: the integration branch pattern, its target and how it is verified (`stack-suite`, `proofs`, `ci`). |
 | `delivery.kanban` | `{target, verify}` | How a direct PR is targeted and verified (`ci`, `proofs`). |
 | `worktree.create`, `worktree.remove` | `null` | The repository's own worktree commands. `{path}` and `{branch}` are filled in. `null` means plain `git worktree add` and `remove`. |
-| `commits.subject` | `key-prefix`, `conventional` | `KEY-1: summary`, or `type(scope): summary`. |
+| `commits.subject` | `key-prefix`, `conventional` | `KEY-1: summary`, or `type(scope): summary` with the key in the PR body only. Read by `compose_payloads.py` (the implementer's `COMMIT_SUBJECT`), `plan_mechanics.py` (the contract and plan commits, the plan PR title) and `fix_deferred_prep.py`. |
 | `guardrails.blocked_commands` | `[]` | Command patterns that no agent of the pipeline runs (refused by the Bash guard). |
 | `standards` | `{}` | Role to a list of repository files that bind that role, in addition to the plugin's standards. Roles: `orchestrator`, `plan`, `implementer`, `unit-test-author`, `integration-test-author`, `reviewer`, `reviewer:<lens>`, `document-drafter`. A repository standard wins over a plugin standard on the same point. |
 

@@ -55,6 +55,7 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import plan_flow as pf  # noqa: E402
+import repo_profile  # noqa: E402
 
 PLUGIN_ROOT = os.path.dirname(HERE)
 MAX_ROUNDS = 3
@@ -65,6 +66,28 @@ class Fail(Exception):
     def __init__(self, msg, code=2):
         super().__init__(msg)
         self.code = code
+
+
+def conventional(root):
+    try:
+        return repo_profile.get(root, "commits.subject") == "conventional"
+    except (repo_profile.ProfileError, KeyError) as e:
+        raise Fail(f"the repository profile does not load: {e}")
+
+
+def subject(root, key, what, title, conventional_type):
+    """A commit subject or PR title. `key-prefix` (the default): `<KEY>: <what> — <title>`. The profile's
+    `commits.subject: conventional`: `<type>(<what>): <title>`, with no key; the PR body names the ticket."""
+    return f"{conventional_type}({what}): {title}" if conventional(root) else f"{key}: {what} — {title}"
+
+
+def ticket_label(root):
+    """The ticket line's label in a PR body: `Jira` by default, `Linear` or `Ticket` by the profile's tracker.kind."""
+    try:
+        kind = repo_profile.get(root, "tracker.kind")
+    except (repo_profile.ProfileError, KeyError):
+        return "Ticket"
+    return {"jira": "Jira", "linear": "Linear"}.get(kind, "Ticket")
 
 
 def scripts_dir():
@@ -193,7 +216,7 @@ def cmd_contract_open(a):
 def cmd_contract_commit(a):
     paths = [p for p in a.paths.split(",") if p]
     rc, out = run(tool("gate_commit.py", "--root", a.worktree, "--paths", ",".join(paths),
-                       "-m", f"{a.key}: contract — {a.title}", "--forbid-id", dossier_id(a)))
+                       "-m", subject(a.worktree, a.key, "contract", a.title, "chore"), "--forbid-id", dossier_id(a)))
     if rc != 0:
         print("contract-commit: gate_commit failed")
         for ln in capped(out.splitlines(), 12):
@@ -444,7 +467,7 @@ def body_for_pr(a):
         return "\n".join(s).strip() if s else "(none)"
 
     dec = pf.section(text, "Decisions")
-    out = [f"Jira: {a.key}", "", "## Problem", part("Problem"), "", "## Approach", part("Approach"), ""]
+    out = [f"{ticket_label(a.root)}: {a.key}", "", "## Problem", part("Problem"), "", "## Approach", part("Approach"), ""]
     if dec:
         out += ["## Decisions", "\n".join(dec).strip(), ""]
     out += ["## Acceptance criteria", part("Acceptance criteria"), "",
@@ -468,7 +491,7 @@ def cmd_publish(a):
         print("publish: stray paths left out of the commit: " + ", ".join(stray[:10]))
     if stage:
         rc, out = run(tool("gate_commit.py", "--root", a.root, "--paths", ",".join(stage),
-                           "-m", f"{a.key}: plan — {a.title}"))
+                           "-m", subject(a.root, a.key, "plan", a.title, "docs")))
         if rc != 0:
             print("publish: plan commit failed")
             for ln in capped(out.splitlines(), 12):
@@ -487,7 +510,7 @@ def cmd_publish(a):
     renum = [x.strip() for x in out.splitlines() if x.startswith("updated dossier")]
     if renum:
         git(a.root, "add", "--", ".discovery/dossiers")
-        git(a.root, "commit", "-m", f"{a.key}: settle dossier ids")
+        git(a.root, "commit", "-m", "chore(plan): settle dossier ids" if conventional(a.root) else f"{a.key}: settle dossier ids")
         print("publish: renumbered: " + "; ".join(renum))
         if not a.renumbered_ok:
             print("publish: stopped before the push; rename the branch and `branch:` if they carry the ID, "
@@ -511,7 +534,7 @@ def cmd_publish(a):
         print(f"publish: pushed {plan_branch}" + (f" and {a.branch}" if a.branch else "") + f"; body at {body}; open the PR by hand")
         return 0
     rc, out = run(["gh", "pr", "create", "--base", a.base, "--head", plan_branch,
-                   "--title", f"{a.key}: plan — {a.title}", "--body-file", body], cwd=a.root)
+                   "--title", subject(a.root, a.key, "plan", a.title, "docs"), "--body-file", body], cwd=a.root)
     if rc != 0:
         print(f"publish: pushed, but gh pr create failed; body at {body}")
         for ln in capped(out.splitlines(), 6):
@@ -613,7 +636,17 @@ def selftest():
         ok = ok and bool(cond)
 
     base = tempfile.mkdtemp(prefix="plan-mech-")
-    old = {k: os.environ.get(k) for k in ("PLAN_MECH_SCRIPTS", "FAKE_LOG", "PATH")}
+    old = {k: os.environ.get(k) for k in ("PLAN_MECH_SCRIPTS", "FAKE_LOG", "PATH", "ASD_PROFILE")}
+    prof = os.path.join(base, "profile.json")
+    with open(prof, "w") as f:
+        json.dump({"commits": {"subject": "conventional"}, "tracker": {"kind": "linear"}}, f)
+    os.environ.pop("ASD_PROFILE", None)
+    check("key-prefix (the default): the subject keeps the key", subject(base, "PROJ-1", "plan", "T", "docs") == "PROJ-1: plan — T"
+          and ticket_label(base) == "Jira")
+    os.environ["ASD_PROFILE"] = prof
+    check("commits.subject conventional: type(scope) and no key", subject(base, "ENG-1", "contract", "T", "chore") == "chore(contract): T"
+          and ticket_label(base) == "Linear")
+    os.environ.pop("ASD_PROFILE", None)
     try:
         fakes = os.path.join(base, "fakes")
         os.makedirs(fakes)

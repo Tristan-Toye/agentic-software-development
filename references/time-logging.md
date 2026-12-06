@@ -91,7 +91,7 @@ fair-share model attributes overlapping wall-clock across them. So:
 ticket the moment the session opens. Reconcile that with each command's phase
 order:
 
-- If the dossier already has a ticket (the `jira` field in its front matter),
+- If the dossier already has a ticket (the `ticket` field in its front matter, or `jira` in an older one),
   use it.
 - If none exists yet, **settle the ticket first** — with the user's approval,
   via the Rovo flow in the `time-logging` skill — before opening the session.
