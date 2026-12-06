@@ -918,7 +918,8 @@ and errors can be read per subagent. Interactive sessions are not touched.
   `127.0.0.1:4318` (`ASD_OTEL_PORT`) for OTLP `http/json` and appends one JSON
   line per event to `$ASD_TELEMETRY_DIR/<run key>.jsonl` (default
   `~/.agentic/telemetry`). `scripts/install_otel_agent.sh` installs it as the
-  LaunchAgent `dev.tristan.asd-otel`; `--uninstall` removes it.
+  LaunchAgent `dev.tristan.asd-otel` (macOS) or the systemd user unit
+  `asd-otel.service` (Linux); `--uninstall` removes it.
 - **The switch:** the receiver itself. When it answers at a run's first
   session, the runner adds the export variables to every session of that run
   and writes `telemetry: on (<file>)` to the updates; when it does not, the
