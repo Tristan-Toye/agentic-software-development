@@ -842,12 +842,37 @@ def _fm_items(raw: str) -> list[str]:
     return [raw] if raw else []
 
 
+def _join_flow_lists(head: str) -> str:
+    """Front matter as a formatter such as Prettier writes it: a `[a, b]` list that does not
+    fit on its line is broken over several lines (`key:` then `  [`, one item per line, `  ]`).
+    Joins each such list back onto its key's line, so the line parser reads both shapes."""
+    out: list[str] = []
+    buf: list[str] | None = None
+    for line in head.splitlines():
+        s = line.strip()
+        if buf is not None:
+            buf.append(s)
+            if s.startswith("]"):
+                out[-1] = out[-1].rstrip() + " " + " ".join(buf).replace("[ ", "[").replace(", ]", "]").replace(",]", "]")
+                buf = None
+            continue
+        if s.startswith("[") and not s.endswith("]") and out and re.match(r"^[a-z]+:\s*$", out[-1]):
+            buf = [s]
+            continue
+        if s.startswith("[") and s.endswith("]") and out and re.match(r"^[a-z]+:\s*$", out[-1]):
+            out[-1] = out[-1].rstrip() + " " + s
+            continue
+        out.append(line)
+    return "\n".join(out)
+
+
 def parse_pack(text: str, name: str) -> dict:
     """A pack file's front matter (pack, summary, detect, diff, roles) and its body.
     Refuses a pack whose front matter does not follow skills/standards/packs/README.md."""
     if not text.startswith("---\n") or "\n---\n" not in text[4:]:
         raise Refusal("pack %s: no front matter" % name)
     head, body = text[4:].split("\n---\n", 1)
+    head = _join_flow_lists(head)
     meta: dict[str, object] = {}
     key = None
     for line in head.splitlines():
@@ -1012,6 +1037,7 @@ def parse_knowledge(text: str, name: str) -> dict:
     if not text.startswith("---\n") or "\n---\n" not in text[4:]:
         raise Refusal("%s: no front matter" % what)
     head, body = text[4:].split("\n---\n", 1)
+    head = _join_flow_lists(head)
     meta: dict[str, object] = {}
     key = None
     for line in head.splitlines():
@@ -3506,6 +3532,14 @@ def selftest_standards(failures: list[str]) -> None:
             check("knowledge: --standards-for lists the area files",
                   "knowledge: %s — every change" % os.path.join(kdir, "overview.md")
                   in standards_report(root, plugin, "implementer", []))
+            wrapped = ("---\narea: x\npaths:\n  - \"web/**\"\nroles:\n  [\n    implementer,\n    reviewer:tests,\n  ]\n"
+                       "---\n\n# X\n\n- **A.** b. Source: `web/App.tsx`.\n")
+            try:
+                got = parse_knowledge(wrapped, "x")
+                check("knowledge: a list a formatter broke over several lines parses",
+                      got["roles"] == ["implementer", "reviewer:tests"] and got["paths"] == ["web/**"], got)
+            except Refusal as err:
+                check("knowledge: a list a formatter broke over several lines parses", False, err)
             for bad_text, why in (("---\narea: other\nroles: [implementer]\n---\nx", "not the file name"),
                                   ("---\narea: x\nroles: [wizard]\n---\nx", "wizard"),
                                   ("---\narea: x\npaths: []\nroles: [plan]\n---\nx", "leave the key out"),
