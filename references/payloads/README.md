@@ -125,12 +125,22 @@ or no specific field at all.
   directory resolves to a file that does not exist or to the wrong version,
   and the agent halts or guesses. The same rule keeps `TEST_PATHS`,
   `STYLE_PATHS`, `SUPPORT_PATHS`, `WORKTREE_DIR`, `DOSSIER`, `STANDARDS`,
-  `CONTEXT_DOCS`, `TARGET_PATHS`, and `CONTRACT` (when it names a path
+  `PACKS`, `REPO_STANDARDS`, `CONTEXT_DOCS`, `TARGET_PATHS`, and `CONTRACT` (when it names a path
   rather than pasting text) unambiguous whatever the agent's working
   directory is — `check_payload.py` refuses a relative value in any of
   them. `OWNED_PATHS` and `CONTRACT_PATHS` are the deliberate exception:
   relative to `WORKTREE_DIR` by design, for the agent that already works
   there.
+- **The standards arrive in three layers, filled by the composer.** `STANDARDS`
+  is the plugin core; `PACKS` the technology packs whose `detect:` matches a
+  manifest and whose `diff:` matches the change's scope; `REPO_STANDARDS` the
+  files the profile's `standards` names for the role (`reviewer` reaches every
+  lens, `reviewer:<lens>` one). A test author reads only `.agent-staging/`, so
+  its `STANDARDS` and `REPO_STANDARDS` are staged copies: the core's test rules
+  and its packs. With no profile and no pack in scope, only `STANDARDS` ships,
+  as before. The order and the pack format: `skills/standards/packs/README.md`;
+  the list for a hand-written payload (a document drafter, `/plan`):
+  `compose_payloads.py --standards-for ROLE --root X`.
 - **`OWNED_PATHS` is assigned by the orchestrator from `## Work packages`**,
   never negotiated by the agent, and disjoint across every concurrent spawn.
   `scripts/validate_pipeline.py` checks the disjointness before the fan-out.

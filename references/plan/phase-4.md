@@ -62,7 +62,9 @@ there does not read as a defect, it reads as an unexplainable test failure:
    Phase 8b). Look where the repo keeps them (`docs/adr/RULES.md`, a rules
    section in `CLAUDE.md`, a conventions doc); there may be none yet. Reading
    them is the whole return on that cost, and a repo rule outranks
-   `skills/standards/engineering-standards.md`.
+   `skills/standards/engineering-standards.md`. The repository's standards
+   for `plan` and the packs that apply are listed by
+   `python3 ${PLUGIN_ROOT}/scripts/compose_payloads.py --standards-for plan --root <repo>`.
 
 Then write the signatures and the documentation comments, **with no bodies**.
 Three agents will build against this text concurrently and blind: a unit test

@@ -51,6 +51,13 @@ SUPPORT: |
 NAMING: Subject_StateUnderTest_ExpectedBehavior — Subject is the public member
         under test, e.g. Flush_EmptyQueue_ReturnsZero
 VOCABULARY: "drain", "coalesce", "batch" — the project's terms for these ideas
+          # with the profile's `glossary`, the composer fills it with the
+          # staged glossary copy; --set still wins
+STANDARDS: /abs/path/repo-W-014/.agent-staging/standards-unit-test-author.md
+          # written by compose_payloads.py: the core's test rules and the packs
+          # that apply to this change (skills/standards/packs/README.md)
+REPO_STANDARDS: /abs/path/repo-W-014/.agent-staging/repo-standards-unit-test-author.md
+          # only when the profile's `standards` names files for this role
 TEST_FORM_RULES: |
   env!("CARGO_MANIFEST_DIR") -> testsupport::repo_root()
           # the repository's refused test-code forms, `refused form -> use

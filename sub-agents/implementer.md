@@ -68,6 +68,15 @@ When your prompt is `PAYLOAD_FILE: <path>` (with `PAYLOAD_SHA256`), read that fi
   `EXPECTED_HOOK_OUTPUTS:` sub-list (`<hook step>: <path glob>` per line),
   below: a refused commit is reported, never forced.
 - `STANDARDS` — path to the engineering standards. They bind your code.
+- `PACKS` — present only when technology packs apply to this change: one path
+  per pack (`skills/standards/packs/`). They bind your code like `STANDARDS`.
+- `REPO_STANDARDS` — present only when the repository names its own
+  standards: one path per file. On the same point the order is
+  `REPO_STANDARDS`, then `PACKS`, then `STANDARDS`. A pack rule you set aside
+  for a repository rule gets one line in your report:
+  `PACK-SET-ASIDE: <pack> <rule id> — <repo file>: <why>`.
+- `VOCABULARY` — present only when the repository has a glossary: its path.
+  Name new types, functions and fields with its terms.
 - `JIRA_KEY` — the commit message prefix; `none` means no ticket, and
   `COMMIT_SUBJECT` then gives the subject form. `COMMIT_ENV` (optional) holds the
   shell lines to run before `git commit`.

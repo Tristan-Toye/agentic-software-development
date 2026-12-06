@@ -47,6 +47,13 @@ VERIFY_EMBEDDED: |
    script's real write line and marker. Omit when no owned path has that
    shape.>
 STANDARDS: ${PLUGIN_ROOT}/skills/standards/engineering-standards.md
+PACKS: |
+  <only when a technology pack applies: one absolute path per pack, written by
+   compose_payloads.py (skills/standards/packs/README.md)>
+REPO_STANDARDS: |
+  <only when the profile's `standards` names files for this role: one absolute
+   path per file>
+VOCABULARY: <only with the profile's `glossary`: its absolute path>
 JIRA_KEY: PROJ-142
 COMMIT_SUBJECT: <only when JIRA_KEY is none: the subject form, e.g. `feat: <what>`>
 # the report must end with a TOUCHED_BEYOND section (see the field rules)
@@ -115,6 +122,13 @@ VERIFY_EMBEDDED: |
    heredoc itself: the fix round is the recorded escape, where re-indented
    except clauses passed bash -n and killed every invocation at parse time>
 STANDARDS: ${PLUGIN_ROOT}/skills/standards/engineering-standards.md
+PACKS: |
+  <only when a technology pack applies: one absolute path per pack, written by
+   compose_payloads.py (skills/standards/packs/README.md)>
+REPO_STANDARDS: |
+  <only when the profile's `standards` names files for this role: one absolute
+   path per file>
+VOCABULARY: <only with the profile's `glossary`: its absolute path>
 JIRA_KEY: PROJ-142
 ```
 

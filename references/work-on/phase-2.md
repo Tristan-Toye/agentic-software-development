@@ -105,7 +105,11 @@ This is the step everything else depends on.
      `CLAUDE.md`, a conventions doc — there may be none yet) — the rules
      earlier runs paid for, each one bought with a row-3 arbitration or a
      `GAP:` return. **This is the read side of Phase 8b.** A repo rule
-     outranks `skills/standards/engineering-standards.md`.
+     outranks `skills/standards/engineering-standards.md`. The files the
+     profile names for `orchestrator`, and the packs this change selects, are
+     listed by `python3 ${PLUGIN_ROOT}/scripts/compose_payloads.py --standards-for orchestrator --root <X> --dossier <live dossier>`;
+     every sub-agent gets its own layers in its payload, so the contract
+     never has to restate them.
    - **Architecture tests.** Does the repo have architecture or convention
      tests that constrain the names or types you introduce (a namespace-filtered
      suite, a naming or visibility rule)? Read them before you name a public

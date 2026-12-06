@@ -39,7 +39,11 @@ stricter list than CI's; only `--set TEST_COMMAND=` replaces it whole; a
 -- bash -c '<cmd>'`, so it runs once and the implementer greps the log),
 MAX_SINGLE_EDIT, CITATION and NAMING
 (fixed process conventions, from the skeletons, overridable with --set),
-ROUND (default 1); ARBITRATIONS is always a fill.
+ROUND (default 1); ARBITRATIONS is always a fill. The layered standards
+(skills/standards/packs/README.md) are mechanical too: STANDARDS (the core; a
+staged slice for a test author), PACKS and REPO_STANDARDS (only when not
+empty) and VOCABULARY from the profile's `glossary`; `--standards-for ROLE`
+prints the same layers for a payload this script does not compose.
 
 Judgement, `@@FILL_<FIELD>@@` unless given with --set: PROMISE_CHECKLIST,
 TEST_PATHS, TEST_FRAMEWORK, CONVENTIONS, VOCABULARY, FIXTURES, STYLE_PATHS /
@@ -770,20 +774,16 @@ PROPERTY_SCAN_SKIP = {".git", "node_modules", "target", "bin", "obj", ".venv", "
                       "dist", "build", ".agent-staging", ".discovery", "vendor"}
 
 
-def property_library(root: str, max_depth: int = 3) -> str:
-    """PROPERTY_LIBRARY: every property-testing library the repository's own
-    manifests declare (root and up to `max_depth` directories down), with the
-    manifest that declares it — or the explicit `none declared` sentence, so
-    the author can tell "no library" from "nobody looked" and writes example
-    tests only."""
-    import fnmatch
-
+def manifest_matches(root: str, specs, max_depth: int = 3) -> dict[str, str]:
+    """The one manifest scan (PROPERTY_LIBRARY and the technology packs): for each
+    `(name, basename globs, regex)` in `specs`, the first manifest at the root or up to
+    `max_depth` directories down whose text matches, as {name: manifest path relative to root}."""
     found: dict[str, str] = {}
     root = os.path.abspath(root)
     for here, dirs, files in os.walk(root):
         depth = here[len(root):].count(os.sep)
         dirs[:] = sorted(d for d in dirs if d not in PROPERTY_SCAN_SKIP and depth < max_depth)
-        for name, patterns, rx in PROPERTY_LIBRARIES:
+        for name, patterns, rx in specs:
             if name in found:
                 continue
             for f in sorted(files):
@@ -797,10 +797,306 @@ def property_library(root: str, max_depth: int = 3) -> str:
                 if rx.search(text):
                     found[name] = os.path.relpath(os.path.join(here, f), root)
                     break
+    return found
+
+
+def property_library(root: str, max_depth: int = 3) -> str:
+    """PROPERTY_LIBRARY: every property-testing library the repository's own
+    manifests declare (root and up to `max_depth` directories down), with the
+    manifest that declares it — or the explicit `none declared` sentence, so
+    the author can tell "no library" from "nobody looked" and writes example
+    tests only."""
+    found = manifest_matches(root, PROPERTY_LIBRARIES, max_depth)
     if not found:
         return ("none declared (no property-testing library in the repository's "
                 "manifests): write example tests only, and never add a dependency")
     return "; ".join("%s (declared in %s)" % (n, p) for n, p in found.items())
+
+
+# ---------------------------------------------------------------------------
+# Layered standards (skills/standards/packs/README.md). Layer 1 is the plugin core
+# (STANDARDS), layer 2 the technology packs a repository's manifests and the change's
+# scope select (PACKS), layer 3 the repository's own files from the profile's
+# `standards` (REPO_STANDARDS). The profile is read through repo_profile.load, never
+# looked up here. With no profile and no pack that applies, a payload carries only
+# STANDARDS, as before.
+# ---------------------------------------------------------------------------
+
+rp = _load("repo_profile")
+PACK_ROLES = ("implementer", "unit-test-author", "integration-test-author", "plan", "reviewer")
+TEST_AUTHOR_ROLES = ("unit-test-author", "integration-test-author")
+PRECEDENCE_LINE = ("Precedence, highest first: ARBITRATIONS > CONTEXT_DOCS (the repository's ADRs) > "
+                   "REPO_STANDARDS > PACKS > STANDARDS (the plugin core) > RULES. A repository rule may "
+                   "tighten a core security or isolation rule; it loosens one only through an ADR or an "
+                   "arbitration. Set a pack rule aside for a repository rule in one line: "
+                   "`PACK-SET-ASIDE: <pack> <rule id> — <repo file>: <why>`.")
+
+
+def _fm_items(raw: str) -> list[str]:
+    raw = raw.strip()
+    if raw.startswith("[") and raw.endswith("]"):
+        return [x.strip().strip("\"'") for x in raw[1:-1].split(",") if x.strip()]
+    return [raw] if raw else []
+
+
+def parse_pack(text: str, name: str) -> dict:
+    """A pack file's front matter (pack, summary, detect, diff, roles) and its body.
+    Refuses a pack whose front matter does not follow skills/standards/packs/README.md."""
+    if not text.startswith("---\n") or "\n---\n" not in text[4:]:
+        raise Refusal("pack %s: no front matter" % name)
+    head, body = text[4:].split("\n---\n", 1)
+    meta: dict[str, object] = {}
+    key = None
+    for line in head.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        item = re.match(r"^\s+-\s+(.*)$", line)
+        if item and key in ("detect", "diff", "roles"):
+            value = item.group(1).strip()
+            if key != "detect" and len(value) > 1 and value[0] == value[-1] and value[0] in "\"'":
+                value = value[1:-1]
+            meta[key].append(value)  # type: ignore[union-attr]
+            continue
+        kv = re.match(r"^([a-z]+):\s*(.*)$", line)
+        if not kv:
+            raise Refusal("pack %s: front-matter line %r is not `key: value`" % (name, line))
+        key, value = kv.group(1), kv.group(2)
+        meta[key] = _fm_items(value) if key in ("detect", "diff", "roles") else value.strip()
+    if meta.get("pack") != name:
+        raise Refusal("pack %s: `pack:` is %r, not the file name" % (name, meta.get("pack")))
+    detect = []
+    for spec in meta.get("detect", []):  # type: ignore[union-attr]
+        if " :: " not in spec:
+            raise Refusal("pack %s: detect line %r is not `<manifest glob> :: <regex>`" % (name, spec))
+        glob, rx = spec.split(" :: ", 1)
+        try:
+            detect.append((name, tuple(g.strip() for g in glob.split(",")), re.compile(rx.strip(), re.M)))
+        except re.error as err:
+            raise Refusal("pack %s: detect regex %r: %s" % (name, rx, err))
+    roles = list(meta.get("roles", []))  # type: ignore[arg-type]
+    bad = [r for r in roles if r.split(":", 1)[0] not in PACK_ROLES]
+    if not roles or bad:
+        raise Refusal("pack %s: roles %s; a role is one of %s or reviewer:<lens>"
+                      % (name, bad or "missing", ", ".join(PACK_ROLES)))
+    return {"name": name, "summary": meta.get("summary", ""), "detect": detect,
+            "diff": meta["diff"] if "diff" in meta else None, "roles": roles, "body": body.strip("\n")}
+
+
+def load_packs(plugin_root: str) -> list[dict]:
+    packs_dir = os.path.join(plugin_root, "skills", "standards", "packs")
+    if not os.path.isdir(packs_dir):
+        return []
+    out = []
+    for f in sorted(os.listdir(packs_dir)):
+        if f.endswith(".md") and f != "README.md":
+            pack = parse_pack(read_text(os.path.join(packs_dir, f)), f[:-3])
+            pack["path"] = os.path.join(packs_dir, f)
+            out.append(pack)
+    return out
+
+
+def role_takes(pack_roles: list[str], role: str) -> bool:
+    """`reviewer` in a pack reaches every lens; `plan` also reaches the plan lens; the
+    orchestrator, who writes the contract, reads every pack that applies."""
+    if role == "orchestrator":
+        return True
+    lens_of = role.split(":", 1)[1] if role.startswith("reviewer:") else None
+    for r in pack_roles:
+        if r == role or (lens_of and r == "reviewer") or (lens_of == "plan" and r == "plan"):
+            return True
+    return False
+
+
+def _path_hits(path: str, globs: list[str], root: str) -> bool:
+    p = path.strip().strip("`").strip()
+    while p.startswith("./"):
+        p = p[2:]
+    if os.path.isabs(p):
+        p = os.path.relpath(p, root)
+    p = p.rstrip("/")
+
+    def hit(candidate: str) -> bool:
+        return any(fnmatch.fnmatch(candidate, g) or (g.startswith("**/") and fnmatch.fnmatch(candidate, g[3:]))
+                   for g in globs)
+    if hit(p) or hit(p + "/"):
+        return True
+    full = os.path.join(root, p)
+    if os.path.isdir(full):  # an owned directory: any file under it
+        seen = 0
+        for here, dirs, files in os.walk(full):
+            dirs[:] = [d for d in dirs if d not in PROPERTY_SCAN_SKIP]
+            for f in files:
+                seen += 1
+                if hit(os.path.relpath(os.path.join(here, f), root)):
+                    return True
+                if seen > 5000:
+                    return False
+    return False
+
+
+def scope_paths(ctx: dict) -> list[str]:
+    """The change's scope for a pack's `diff:` globs: the --package row's owned paths (else
+    every work-package row's), the contract paths, and a TEST_PATHS given with --set."""
+    args, text = ctx["args"], ctx["dossier_text"]
+    rows = [find_package_row(text, args.package)] if getattr(args, "package", None) else work_packages(text)
+    out = [p.strip().strip("`") for row in rows if len(row) > 1 for p in row[1].split(",") if p.strip()]
+    out += list(getattr(args, "contract_paths", None) or [])
+    out += [p for p in LIST_SPLIT.split(ctx["sets"].get("TEST_PATHS", "")) if p and not is_placeholder(p)]
+    return out
+
+
+LIST_SPLIT = re.compile(r"[,\s]+")
+
+
+def load_profile(root: str) -> dict:
+    try:
+        return rp.load(root)
+    except rp.ProfileError as err:
+        raise Refusal("repo profile: %s (repo_profile.py check)" % err)
+
+
+def select_standards(root: str, plugin_root: str, role: str, scope: list[str], profile: dict) -> dict:
+    """The layered standards of one role: {"packs": [pack, ...], "repo": [abs path, ...],
+    "why": {pack name: reason}}. A pack applies when the profile enables it or a manifest
+    matches its `detect:`, the profile does not disable it, its `roles:` take this role and
+    its `diff:` (when it has one) matches a scope path. An overridden pack is replaced by
+    its repository files, which join REPO_STANDARDS."""
+    conf = profile.get("packs", {})
+    enabled, disabled = set(conf.get("enable", [])), set(conf.get("disable", []))
+    overrides = conf.get("override", {})
+    packs = load_packs(plugin_root)
+    detected = manifest_matches(root, [spec for p in packs for spec in p["detect"]])
+    chosen, repo_files, why = [], [], {}
+    for pack in packs:
+        name = pack["name"]
+        if name in disabled or not role_takes(pack["roles"], role):
+            continue
+        if name not in enabled and name not in detected:
+            continue
+        if pack["diff"] is not None and not any(_path_hits(s, pack["diff"], root) for s in scope):
+            continue
+        if name in overrides:
+            repo_files += overrides[name]
+            why[name] = "replaced by the repository's own file (packs.override)"
+            continue
+        why[name] = "enabled by the profile" if name in enabled else "declared in %s" % detected[name]
+        chosen.append(pack)
+    lens_role = role.split(":", 1)[0]
+    std = profile.get("standards", {})
+    named = list(std.get(role, [])) + (list(std.get(lens_role, [])) if lens_role != role else [])
+    out_repo: list[str] = []
+    for rel in named + repo_files:
+        path = rel if os.path.isabs(rel) else os.path.join(root, rel)
+        if not os.path.isfile(path):
+            raise Refusal("repo profile: standards file %s (for %s) does not exist under %s" % (rel, role, root))
+        if path not in out_repo:
+            out_repo.append(path)
+    return {"packs": chosen, "repo": out_repo, "why": why}
+
+
+def core_test_slice(core_text: str) -> str:
+    """The test authors' slice of the core: `## How they apply`, the citable rules whose ID
+    starts with 4 (the test rules) and the `### Tests` part of `## Plugin rules`."""
+    parts = []
+    how = section_body(core_text, "## How they apply", drop_heading=False) if "\n## How they apply" in core_text else ""
+    if how:
+        parts.append(how.strip("\n"))
+    lines = core_text.splitlines()
+    table, in_cite = [], False
+    for line in lines:
+        if line.startswith("## "):
+            in_cite = line.startswith("## Citable rules")
+            continue
+        if in_cite and line.startswith("|") and (line.startswith("| ID") or line.startswith("|---")
+                                                  or re.match(r"^\|\s*4\d{3}", line)):
+            table.append(line)
+    if len(table) > 2:
+        parts.append("## Citable rules (tests)\n\n" + "\n".join(table))
+    tests, on = [], False
+    for line in lines:
+        if line.startswith("### Tests"):
+            on = True
+        elif on and (line.startswith("## ") or line.startswith("### ")):
+            break
+        if on:
+            tests.append(line)
+    if tests:
+        parts.append("\n".join(tests).strip("\n"))
+    return "\n\n".join(parts)
+
+
+def stage_text(root: str, name: str, text: str) -> str:
+    staging = os.path.join(root, ".agent-staging")
+    os.makedirs(staging, exist_ok=True)
+    path = os.path.join(staging, name)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    return path
+
+
+def add_standards(ctx: dict, fields: dict, role: str, staged: bool) -> None:
+    """Fill STANDARDS, PACKS, REPO_STANDARDS and VOCABULARY for one role.
+
+    An agent that reads freely (implementer, reviewer) gets paths: STANDARDS stays the core
+    file, PACKS and REPO_STANDARDS are added only when not empty. A test author reads only
+    `.agent-staging/` and test files, so it gets staged copies: STANDARDS is its slice of the
+    core plus its packs, REPO_STANDARDS the repository files' text. VOCABULARY is the profile's
+    `glossary` (staged for a test author), unless --set gives it."""
+    root, plugin_root, sets = ctx["root"], ctx["plugin_root"], ctx["sets"]
+    profile = load_profile(root)
+    sel = select_standards(root, plugin_root, role, scope_paths(ctx), profile)
+    core = os.path.join(plugin_root, "skills", "standards", "engineering-standards.md")
+    tag = role.replace(":", "-")
+    if staged:
+        text = ["# Standards for the %s" % role, "",
+                "Staged by compose_payloads.py from the plugin core (layer 1) and the technology packs "
+                "(layer 2) that apply to this change. %s" % PRECEDENCE_LINE, "",
+                "<!-- core: %s -->" % core, core_test_slice(read_text(core))]
+        for pack in sel["packs"]:
+            text += ["", "<!-- pack: %s (%s) -->" % (pack["path"], sel["why"][pack["name"]]), pack["body"]]
+        fields["STANDARDS"] = Field("STANDARDS", stage_text(root, "standards-%s.md" % tag, "\n".join(text) + "\n"))
+        if sel["repo"]:
+            repo = ["# Repository standards for the %s" % role, "",
+                    "The repository's own rules (layer 3). They win over STANDARDS on the same point. %s"
+                    % PRECEDENCE_LINE]
+            for path in sel["repo"]:
+                repo += ["", "<!-- repo: %s -->" % os.path.relpath(path, root), read_text(path).strip("\n")]
+            fields["REPO_STANDARDS"] = Field("REPO_STANDARDS",
+                                             stage_text(root, "repo-standards-%s.md" % tag, "\n".join(repo) + "\n"))
+    else:
+        fields["STANDARDS"] = Field("STANDARDS", core)
+        if sel["packs"]:
+            fields["PACKS"] = Field("PACKS", "\n".join(p["path"] for p in sel["packs"]), block=True)
+        if sel["repo"]:
+            fields["REPO_STANDARDS"] = Field("REPO_STANDARDS", "\n".join(sel["repo"]), block=True)
+    glossary = profile.get("glossary")
+    wants_vocab = role in TEST_AUTHOR_ROLES or role in ("implementer", "reviewer:style")
+    if glossary and wants_vocab and "VOCABULARY" not in sets:
+        gpath = glossary if os.path.isabs(glossary) else os.path.join(root, glossary)
+        if not os.path.isfile(gpath):
+            raise Refusal("repo profile: glossary %s does not exist under %s" % (glossary, root))
+        if staged:
+            gpath = stage_text(root, "glossary.md", read_text(gpath))
+            fields["VOCABULARY"] = Field("VOCABULARY", "the terms of the project glossary, %s; a term it "
+                                         "lacks takes the contract's own word" % gpath)
+        else:
+            fields["VOCABULARY"] = Field("VOCABULARY", gpath)
+
+
+def standards_report(root: str, plugin_root: str, role: str, scope: list[str]) -> str:
+    """`--standards-for ROLE`: the layered standards one role reads, one line each (for /plan,
+    the orchestrator's own reads and the hand-written document-drafter payload)."""
+    profile = load_profile(root)
+    sel = select_standards(root, plugin_root, role, scope, profile)
+    lines = ["core: %s" % os.path.join(plugin_root, "skills", "standards", "engineering-standards.md"),
+             "core: %s" % os.path.join(plugin_root, "references", "design-principles.md")]
+    lines += ["pack: %s — %s" % (p["path"], sel["why"][p["name"]]) for p in sel["packs"]]
+    lines += ["pack-replaced: %s — %s" % (n, w) for n, w in sel["why"].items() if "replaced" in w]
+    lines += ["repo: %s" % p for p in sel["repo"]]
+    if profile.get("glossary"):
+        lines.append("glossary: %s" % os.path.join(root, profile["glossary"]))
+    lines.append("precedence: " + PRECEDENCE_LINE)
+    return "\n".join(lines) + "\n"
 
 
 def ci_environment(root: str) -> str | None:
@@ -944,8 +1240,7 @@ def compose_implementer(ctx: dict) -> list[Field]:
     if commit_env:
         # #458: the hook runs toolchain binaries; the agent's shell may not have them on PATH
         fields["COMMIT_ENV"] = Field("COMMIT_ENV", "\n".join(commit_env), block=True)
-    fields["STANDARDS"] = Field("STANDARDS", os.path.join(
-        ctx["plugin_root"], "skills", "standards", "engineering-standards.md"))
+    add_standards(ctx, fields, "implementer", staged=False)
     jira = fm.get("jira", placeholder("JIRA_KEY", "the dossier's jira: front-matter field"))
     if jira.strip().lower() in ("null", "none", "~"):
         # #431: no ticket by the owner's ruling; the subject form is stated, never left to a fallback
@@ -970,7 +1265,8 @@ def compose_implementer(ctx: dict) -> list[Field]:
     order = (["WORKTREE_DIR", "BRANCH", "MODE", "CONTRACT"]
              + (["PACKAGE", "SHARED_IDIOM", "OWNED_PATHS", "CRITERIA"] if mode == "build"
                 else ["CRS", "CR_EXCERPTS", "FAILURES", "OWNED_PATHS"])
-             + ["TEST_COMMAND", "HOOKS", "COMMIT_ENV", "VERIFY_EMBEDDED", "STANDARDS", "JIRA_KEY", "COMMIT_SUBJECT"])
+             + ["TEST_COMMAND", "HOOKS", "COMMIT_ENV", "VERIFY_EMBEDDED", "STANDARDS", "PACKS", "REPO_STANDARDS", "VOCABULARY",
+                "JIRA_KEY", "COMMIT_SUBJECT"])
     return ordered(fields, order)
 
 
@@ -1281,6 +1577,7 @@ def compose_unit_test_author(ctx: dict) -> list[Field]:
     }
     fields["STYLE_SAMPLE"] = Field("STYLE_SAMPLE", placeholder(
         "STYLE_SAMPLE", "one existing test from this repo, pasted verbatim"), block=True)
+    add_standards(ctx, fields, "unit-test-author", staged=True)
 
     apply_overrides(fields, sets, blocks={
         "CONTRACT", "PROMISE_CHECKLIST", "CONVENTIONS", "FIXTURES", "STYLE_SAMPLE",
@@ -1299,7 +1596,7 @@ def compose_unit_test_author(ctx: dict) -> list[Field]:
     order = ["CONTRACT", "PROMISE_CHECKLIST", "TEST_PATHS", "TEST_FRAMEWORK",
              "MAX_SINGLE_EDIT", "CITATION", "CONVENTIONS",
              "STYLE_PATHS", "STYLE_SAMPLE", "SUPPORT_PATHS", "SUPPORT",
-             "NAMING", "TEST_FORM_RULES", "PROPERTY_LIBRARY", "VOCABULARY", "FIXTURES",
+             "NAMING", "STANDARDS", "REPO_STANDARDS", "TEST_FORM_RULES", "PROPERTY_LIBRARY", "VOCABULARY", "FIXTURES",
              "SHARED_IDIOM", "SEAM_FACTS", "DELIVERY_CHANGE", "FAILURES", "CORRECTION", "CENSUS",
              "BASELINE_COUNTS_FROM", "CONTRACT_HASH"]
     return ordered(fields, order)
@@ -1494,6 +1791,7 @@ def compose_integration_test_author(ctx: dict) -> list[Field]:
     }
     if support_digest:
         fields["SUPPORT_DIGEST"] = Field("SUPPORT_DIGEST", support_digest)
+    add_standards(ctx, fields, "integration-test-author", staged=True)
     checklist = integration_checklist(ctx, dossier_id)
     if checklist:
         fields["PROMISE_CHECKLIST"] = Field("PROMISE_CHECKLIST", checklist, block=True)
@@ -1509,7 +1807,8 @@ def compose_integration_test_author(ctx: dict) -> list[Field]:
             "BASELINE_COUNTS_FROM", "the sha the FAILURES counts were taken at, or "
             "`pre-change tree re-run` — never an earlier phase's numbers"))
     order = ["WORKTREE_DIR", "DOSSIER", "CONTRACT", "PROMISE_CHECKLIST", "TEST_PATHS",
-             "TEST_FRAMEWORK", "CITATION", "HARNESS", "CI_ENVIRONMENT", "TEST_FORM_RULES",
+             "TEST_FRAMEWORK", "CITATION", "HARNESS", "CI_ENVIRONMENT", "STANDARDS", "REPO_STANDARDS",
+             "VOCABULARY", "TEST_FORM_RULES",
              "STYLE_SAMPLE", "SUPPORT_DIGEST", "SUPPORT_PATHS", "SUPPORT",
              "BOUNDARIES", "SHARED_IDIOM", "SEAM_FACTS", "DELIVERY_CHANGE", "FAILURES", "CORRECTION", "CENSUS",
              "CONTRACT_HASH"]
@@ -1575,8 +1874,6 @@ def compose_reviewer(ctx: dict) -> list[Field]:
     fields: dict[str, Field] = {
         "LENS": Field("LENS", lens),
         "WORKTREE_DIR": Field("WORKTREE_DIR", root),
-        "STANDARDS": Field("STANDARDS", os.path.join(
-            ctx["plugin_root"], "skills", "standards", "engineering-standards.md")),
         "ROUND": Field("ROUND", sets.get("ROUND", "1")),
         # The lens's own instructions live in a file, so a spawn carries only its lens.
         "LENS_DOC": Field("LENS_DOC", os.path.join(
@@ -1673,12 +1970,13 @@ def compose_reviewer(ctx: dict) -> list[Field]:
         fields["ARBITRATIONS"] = Field("ARBITRATIONS", placeholder(
             "ARBITRATIONS", "every Phase 6 ruling so far, one per line, or `none`"), block=True)
 
+    add_standards(ctx, fields, "reviewer:%s" % lens, staged=False)
     apply_overrides(fields, sets, blocks={
         "DOSSIER", "CRITERIA", "SCOPE", "CONTRACT", "RUN_EVIDENCE", "RULES",
-        "ARBITRATIONS", "PRIOR_CRS", "SIGNALS",
+        "ARBITRATIONS", "PRIOR_CRS", "SIGNALS", "PACKS", "REPO_STANDARDS",
     })
     order = ["LENS", "LENS_DOC", "DOSSIER", "DIFF", "WORKTREE_DIR", "SCOPE", "CONTRACT", "RUN_EVIDENCE",
-             "CRITERIA", "STANDARDS", "RULES", "SIGNALS", "CONTEXT_MAP", "CONTEXT_DOCS", "ARBITRATIONS",
+             "CRITERIA", "STANDARDS", "PACKS", "REPO_STANDARDS", "VOCABULARY", "RULES", "SIGNALS", "CONTEXT_MAP", "CONTEXT_DOCS", "ARBITRATIONS",
              "PRIOR_CRS", "ROUND"]
     return ordered(fields, order)
 
@@ -2516,6 +2814,10 @@ def main(argv: list[str]) -> int:
                              "every other argument given here (--dossier, --root, --host, --manifest, ...) applies to all lines, "
                              "a line's own value wins. Every line runs; exit 1 when any was refused")
     parser.add_argument("--verbose", action="store_true", help="print every filled field name and the manifest line (default: one summary line)")
+    parser.add_argument("--standards-for", metavar="ROLE",
+                        help="print the layered standards ROLE reads (core, packs, repository files, glossary) for the "
+                             "change in --dossier (or the whole repository without one) and exit; roles as in "
+                             "skills/standards/packs/README.md, e.g. plan, implementer, reviewer:style, document-drafter")
     parser.add_argument("--selftest", action="store_true")
     args = parser.parse_args(argv)
 
@@ -2533,6 +2835,19 @@ def main(argv: list[str]) -> int:
     if args.emit_prompt:
         try:
             sys.stdout.write(emit_prompt(args.emit_prompt))
+        except Refusal as err:
+            print("compose_payloads: REFUSED — %s" % err, file=sys.stderr)
+            return 1
+        return 0
+    if args.standards_for:
+        if not args.root:
+            parser.error("--standards-for needs --root")
+        root = os.path.abspath(args.root)
+        args.contract_paths = [p for p in args.contract_paths.split(",") if p]
+        try:
+            text = read_text(args.dossier) if args.dossier else ""
+            scope = scope_paths({"args": args, "dossier_text": text, "sets": {}}) if text else ["."]
+            sys.stdout.write(standards_report(root, os.path.abspath(args.plugin_root), args.standards_for, scope))
         except Refusal as err:
             print("compose_payloads: REFUSED — %s" % err, file=sys.stderr)
             return 1
@@ -2786,6 +3101,230 @@ def selftest_blind_inputs(failures: list[str]) -> None:
         check("#404: a path absent at the ref is refused by name", rc == 1 and "src/Later.cs" in out, out[-200:])
         rc, _t, out = compose_to("UT-ref2.md", post, ["--contract-ref", sha], kind="integration-test-author")
         check("#404: the integration author reads at the ref too", rc == 0 and "SECRETBODY" not in _t)
+
+
+CORE_FIXTURE = """# core fixture
+
+## How they apply
+
+- They bind generation and review.
+
+## Citable rules
+
+| ID | Priority | Rule |
+|---|---|---|
+| 1002 | critical | Never select star. |
+| 4001 | must | Tests are deterministic. |
+
+## Plugin rules
+
+| ID | Priority | Rule |
+|---|---|---|
+| ASD 1 | must | Expected failures are values. |
+
+### Tests
+
+| ID | Priority | Rule |
+|---|---|---|
+| ASD 9 | must | Replay the committed migrations. |
+
+## Security
+
+- secure fixture line
+"""
+
+PACK_FIXTURES = {
+    "uipack": "---\npack: uipack\nsummary: ui\ndetect:\n  - package.json :: \"react\"\\s*:\ndiff:\n  - \"**/*.tsx\"\n"
+              "roles: [implementer, unit-test-author, reviewer:style]\n---\n\n# UI\n\n- **UI 1.** ui rule body.\n",
+    "pypack": "---\npack: pypack\nsummary: py\ndetect:\n  - pyproject.toml, requirements*.txt :: ^\\s*sqlx\\b\ndiff:\n  - \"src/**\"\n"
+              "roles: [reviewer, integration-test-author, unit-test-author]\n---\n\n# PY\n\n- **PY 1.** py rule body.\n",
+    "optin": "---\npack: optin\nsummary: opt-in only\ndetect: []\nroles: [implementer, plan]\n---\n\n# OPT\n\n- **OPT 1.** opt rule.\n",
+}
+
+
+def selftest_standards(failures: list[str]) -> None:
+    """The layered standards: pack parsing, detection, diff gating, role slicing, the profile's
+    enable/disable/override, REPO_STANDARDS, the test authors' staged STANDARDS, the glossary."""
+    import contextlib
+    import io
+
+    def check(name: str, ok: bool, detail: str = "") -> None:
+        if not ok:
+            failures.append("standards: %s%s" % (name, (": " + str(detail)[:600]) if detail else ""))
+
+    # The shipped packs: each parses, stays short, names its own file, and names no one company's repo.
+    real_root = os.path.dirname(SCRIPTS_DIR)
+    try:
+        shipped = load_packs(real_root)
+        check("the plugin ships packs", len(shipped) >= 5, [p["name"] for p in shipped])
+        for pack in shipped:
+            n = read_text(pack["path"]).count("\n")
+            check("pack %s is at most 80 lines" % pack["name"], n <= 80, n)
+            check("pack %s has a summary" % pack["name"], bool(pack["summary"]))
+    except Refusal as err:
+        check("every shipped pack parses", False, err)
+    for rel in ("skills/standards/engineering-standards.md", "skills/standards/packs"):
+        full = os.path.join(real_root, rel)
+        files = [full] if os.path.isfile(full) else [os.path.join(full, f) for f in os.listdir(full)]
+        for f in files:
+            check("%s names no source repository" % os.path.relpath(f, real_root),
+                  "envoy" not in read_text(f).lower())
+    try:
+        parse_pack("---\npack: x\nroles: [wizard]\n---\nbody", "x")
+        check("a pack with an unknown role is refused", False)
+    except Refusal as err:
+        check("a pack with an unknown role names it", "wizard" in str(err), err)
+
+    saved_env = {k: os.environ.get(k) for k in ("ASD_PROFILE", "ASD_PROFILES_DIR")}
+    saved_dir = rp.PACKS_DIR
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            plugin = os.path.join(tmp, "plugin")
+            packs_dir = os.path.join(plugin, "skills", "standards", "packs")
+            os.makedirs(packs_dir)
+            with open(os.path.join(plugin, "skills", "standards", "engineering-standards.md"), "w") as fh:
+                fh.write(CORE_FIXTURE)
+            for name, text in PACK_FIXTURES.items():
+                with open(os.path.join(packs_dir, name + ".md"), "w") as fh:
+                    fh.write(text)
+            os.makedirs(os.path.join(plugin, "references", "reviewer-lenses"))
+            for lens_name in ("style", "architecture"):
+                with open(os.path.join(plugin, "references", "reviewer-lenses", lens_name + ".md"), "w") as fh:
+                    fh.write("## LENS: %s\n" % lens_name)
+            rp.PACKS_DIR = packs_dir
+            os.environ.pop("ASD_PROFILE", None)
+            os.environ["ASD_PROFILES_DIR"] = os.path.join(tmp, "no-profiles")
+            root = os.path.join(tmp, "repo")
+            for d in ("web", "src", "docs", "tests"):
+                os.makedirs(os.path.join(root, d))
+            with open(os.path.join(root, "web", "package.json"), "w") as fh:
+                fh.write('{"dependencies": {"react": "19"}}')
+            for rel, text in (("src/flush.py", CONTRACT_FIXTURE), ("web/App.tsx", "export {}\n"),
+                              ("docs/ui.md", "# repo UI rules\n- REPO UI 1.\n"),
+                              ("docs/review.md", "# repo review rules\n"), ("GLOSSARY.md", "# Glossary\n**Drain**: ...\n")):
+                with open(os.path.join(root, rel), "w") as fh:
+                    fh.write(text)
+            dossier = os.path.join(root, "W-014.md")
+            with open(dossier, "w") as fh:
+                fh.write(DOSSIER_FIXTURE.replace("| P2 reload guard | src/reload.py | P1 |",
+                                                 "| P2 reload guard | src/reload.py | P1 |\n| P3 panel | web/ | — |"))
+            no_profile = rp.load(root)
+
+            def sel(role, scope, profile=None):
+                return select_standards(root, plugin, role, scope, profile or no_profile)
+
+            names = lambda r: [p["name"] for p in r["packs"]]
+            check("detected and in scope: the ui pack reaches the implementer",
+                  names(sel("implementer", ["web/App.tsx"])) == ["uipack"], names(sel("implementer", ["web/App.tsx"])))
+            check("diff gating: a backend-only scope does not load the ui pack",
+                  names(sel("implementer", ["src/flush.py"])) == [])
+            check("an owned directory matches the files under it", names(sel("implementer", ["web/"])) == ["uipack"])
+            check("roles: the architecture lens takes no style-only pack",
+                  names(sel("reviewer:architecture", ["web/App.tsx"])) == [])
+            check("roles: reviewer:style takes it", names(sel("reviewer:style", ["web/App.tsx"])) == ["uipack"])
+            check("not detected: the py pack stays out", names(sel("reviewer:architecture", ["src/flush.py"])) == [])
+            with open(os.path.join(root, "requirements-dev.txt"), "w") as fh:
+                fh.write("sqlx==1\n")
+            check("a second manifest glob detects the py pack, for every lens",
+                  names(sel("reviewer:correctness", ["src/flush.py"])) == ["pypack"])
+            check("no detect line: an opt-in pack stays out without the profile",
+                  names(sel("implementer", ["src/flush.py"])) == [])
+
+            prof_path = os.path.join(tmp, "profile.json")
+
+            def with_profile(doc):
+                with open(prof_path, "w") as fh:
+                    json.dump(doc, fh)
+                os.environ["ASD_PROFILE"] = prof_path
+                return rp.load(root)
+
+            prof = with_profile({"packs": {"enable": ["optin"], "disable": ["pypack"],
+                                           "override": {"uipack": ["docs/ui.md"]}},
+                                 "standards": {"reviewer": ["docs/review.md"], "reviewer:style": ["docs/ui.md"]},
+                                 "glossary": "GLOSSARY.md"})
+            check("profile enable: the opt-in pack loads, for plan too",
+                  names(sel("implementer", ["src/flush.py"], prof)) == ["optin"]
+                  and names(sel("reviewer:plan", [], prof)) == ["optin"])
+            check("profile disable: the detected py pack is gone",
+                  names(sel("reviewer:correctness", ["src/flush.py"], prof)) == [])
+            r = sel("implementer", ["web/App.tsx"], prof)
+            check("profile override: the repo file replaces the pack",
+                  "uipack" not in names(r) and r["repo"] == [os.path.join(root, "docs", "ui.md")], r["repo"])
+            r = sel("reviewer:style", ["web/App.tsx"], prof)
+            check("REPO_STANDARDS: lens role first, then every lens, override once",
+                  r["repo"] == [os.path.join(root, "docs", "ui.md"), os.path.join(root, "docs", "review.md")], r["repo"])
+            bad = with_profile({"standards": {"implementer": ["docs/missing.md"]}})
+            try:
+                sel("implementer", [], bad)
+                check("a missing repo standard is refused", False)
+            except Refusal as err:
+                check("a missing repo standard is named", "docs/missing.md" in str(err), err)
+
+            # End to end, through main(): the payload fields each role gets.
+            def compose_to(name, argv):
+                out_path = os.path.join(root, ".agent-staging", "payloads", name)
+                out_io, err_io = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(out_io), contextlib.redirect_stderr(err_io):
+                    rc = main(argv + ["--dossier", dossier, "--root", root, "--out", out_path,
+                                      "--plugin-root", plugin, "--force"])
+                return rc, (read_text(out_path) if rc == 0 else out_io.getvalue() + err_io.getvalue())
+
+            os.environ.pop("ASD_PROFILE", None)
+            rc, text = compose_to("impl-none.md", ["--kind", "implementer", "--package", "P1", "--contract-paths",
+                                                   "src/flush.py", "--test-command", "pytest -q", "--hooks", "none"])
+            check("no profile, no pack in scope: the implementer payload carries STANDARDS only",
+                  rc == 0 and "STANDARDS: %s" % os.path.join(plugin, "skills", "standards", "engineering-standards.md") in text
+                  and "PACKS" not in text and "REPO_STANDARDS" not in text and "VOCABULARY" not in text, text)
+            rc, text = compose_to("impl-ui.md", ["--kind", "implementer", "--package", "P3", "--contract-paths",
+                                                 "src/flush.py", "--test-command", "pytest -q", "--hooks", "none"])
+            check("a package that owns UI paths gets the ui pack in PACKS",
+                  rc == 0 and "PACKS: |" in text and os.path.join(packs_dir, "uipack.md") in text, text)
+            rc, text = compose_to("ut.md", ["--kind", "unit-test-author", "--contract-paths", "src/flush.py"])
+            staged = os.path.join(root, ".agent-staging", "standards-unit-test-author.md")
+            check("the unit author gets a staged STANDARDS", rc == 0 and "STANDARDS: %s" % staged in text, text)
+            slice_text = read_text(staged) if os.path.isfile(staged) else ""
+            check("the unit author's slice: how they apply, the 4xxx rows, the Tests part, its packs",
+                  "They bind generation" in slice_text and "| 4001 |" in slice_text and "ASD 9" in slice_text
+                  and "PY 1" in slice_text and "Precedence" in slice_text, slice_text)
+            check("the unit author's slice leaves out the rest of the core",
+                  "| 1002 |" not in slice_text and "ASD 1 |" not in slice_text and "secure fixture" not in slice_text,
+                  slice_text)
+            rc, text = compose_to("it.md", ["--kind", "integration-test-author", "--contract-paths", "src/flush.py"])
+            check("the integration author gets a staged STANDARDS too", rc == 0 and
+                  "STANDARDS: %s" % os.path.join(root, ".agent-staging", "standards-integration-test-author.md") in text, text)
+            with_profile({"standards": {"unit-test-author": ["docs/review.md"]}, "glossary": "GLOSSARY.md"})
+            rc, text = compose_to("ut2.md", ["--kind", "unit-test-author", "--contract-paths", "src/flush.py"])
+            repo_staged = os.path.join(root, ".agent-staging", "repo-standards-unit-test-author.md")
+            check("the unit author's REPO_STANDARDS is a staged copy",
+                  rc == 0 and "REPO_STANDARDS: %s" % repo_staged in text
+                  and "repo review rules" in (read_text(repo_staged) if os.path.isfile(repo_staged) else ""), text)
+            check("the glossary fills the unit author's VOCABULARY from a staged copy",
+                  "VOCABULARY: the terms of the project glossary, %s" % os.path.join(root, ".agent-staging", "glossary.md")
+                  in text and "@@FILL_VOCABULARY@@" not in text, text)
+            rc, text = compose_to("ut3.md", ["--kind", "unit-test-author", "--contract-paths", "src/flush.py",
+                                             "--set", "VOCABULARY=drain, batch"])
+            check("--set VOCABULARY wins over the glossary", rc == 0 and "VOCABULARY: drain, batch" in text, text)
+            rc, text = compose_to("rv-style.md", ["--kind", "reviewer", "--set", "LENS=style"])
+            check("the style lens gets the glossary path as VOCABULARY",
+                  rc == 0 and "VOCABULARY: %s" % os.path.join(root, "GLOSSARY.md") in text, text)
+            rc, text = compose_to("rv-arch.md", ["--kind", "reviewer", "--set", "LENS=architecture"])
+            check("the architecture lens gets no VOCABULARY", rc == 0 and "VOCABULARY" not in text, text)
+            with open(prof_path, "w") as fh:
+                json.dump({"packs": {"enable": ["nope"]}}, fh)
+            os.environ["ASD_PROFILE"] = prof_path
+            rc, text = compose_to("bad.md", ["--kind", "reviewer", "--set", "LENS=style"])
+            check("a profile that does not load refuses the compose", rc == 1 and "repo profile" in text, text)
+            os.environ.pop("ASD_PROFILE", None)
+            report = standards_report(root, plugin, "plan", [])
+            check("--standards-for lists the core and the precedence", "core: " in report and "precedence:" in report,
+                  report)
+    finally:
+        rp.PACKS_DIR = saved_dir
+        for k, v in saved_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
 
 
 def selftest() -> int:
@@ -3944,6 +4483,7 @@ def selftest() -> int:
         check("#460: check_payload accepts the sealed payload's sentinel", "PAYLOAD-END" not in out2, out2)
 
     selftest_blind_inputs(failures)
+    selftest_standards(failures)
 
     for item in failures:
         print("SELFTEST FAIL  %s" % item)

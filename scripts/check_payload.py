@@ -256,6 +256,8 @@ FIELDS: dict[str, dict[str, set[str]]] = {
             "SHARED_IDIOM", "SEAM_FACTS", "STYLE_PATHS", "STYLE_SAMPLE", "SUPPORT_PATHS",
             "SUPPORT", "DELIVERY_CHANGE", "FAILURES", "CORRECTION", "CENSUS",
             "BASELINE_COUNTS_FROM", "TEST_FORM_RULES", "PROPERTY_LIBRARY",
+            # the layered standards, staged under .agent-staging/ (skills/standards/packs/README.md)
+            "STANDARDS", "REPO_STANDARDS",
         },
     },
     "integration-test-author": {
@@ -273,7 +275,7 @@ FIELDS: dict[str, dict[str, set[str]]] = {
             "SHARED_IDIOM", "SEAM_FACTS", "DELIVERY_CHANGE", "PROMISE_CHECKLIST",
             "SUPPORT_PATHS", "SUPPORT", "FAILURES", "CORRECTION", "CENSUS",
             "BASELINE_COUNTS_FROM", "CITATION", "CI_ENVIRONMENT", "TEST_FORM_RULES",
-            "PROPERTY_LIBRARY", "SUPPORT_DIGEST",
+            "PROPERTY_LIBRARY", "SUPPORT_DIGEST", "STANDARDS", "REPO_STANDARDS", "VOCABULARY",
         },
     },
     "implementer": {
@@ -284,6 +286,8 @@ FIELDS: dict[str, dict[str, set[str]]] = {
         "optional": {
             "PACKAGE", "CRITERIA", "CRS", "CR_EXCERPTS", "FAILURES", "SHARED_IDIOM",
             "VERIFY_EMBEDDED", "BASELINE_COUNTS_FROM", "COMMIT_ENV", "COMMIT_SUBJECT",
+            # layers 2 and 3 of the standards, and the profile's glossary
+            "PACKS", "REPO_STANDARDS", "VOCABULARY",
         },
     },
     "reviewer": {
@@ -295,6 +299,8 @@ FIELDS: dict[str, dict[str, set[str]]] = {
             "CONTEXT_MAP", "DIFF",
             # LENS: plan, the /plan Phase 7 product-coherence review
             "PRODUCT_MODEL", "ADR_INDEX", "RELATED_DOSSIERS", "READER",
+            # layers 2 and 3 of the standards, and the profile's glossary (style lens)
+            "PACKS", "REPO_STANDARDS", "VOCABULARY",
         },
     },
     "contract-reviewer": {
@@ -705,7 +711,7 @@ def missing_tool_findings(present: list[str], kind: str | None,
 LIST_SEPARATOR = re.compile(r"[,\s]+")
 PATH_VALUED_FIELDS = (
     "TEST_PATHS", "STYLE_PATHS", "SUPPORT_PATHS", "SUPPORT_DIGEST", "WORKTREE_DIR", "DOSSIER",
-    "STANDARDS", "CONTEXT_DOCS", "TARGET_PATHS",
+    "STANDARDS", "PACKS", "REPO_STANDARDS", "CONTEXT_DOCS", "TARGET_PATHS",
     "REPO", "WORK_DIR", "OUT_DIR", "SCRIPTS_DIR",
 )
 NOT_A_PATH_VALUE = re.compile(r"^(|none|null|n/a)$", re.IGNORECASE)

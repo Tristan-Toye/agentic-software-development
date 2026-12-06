@@ -67,6 +67,9 @@ python3 ${PLUGIN_ROOT}/scripts/repo_profile.py summary          # what the sessi
 | `features.deferred` | `true` | The deferred report after a build. |
 | `features.product_summary` | `true` | The runner's product summary after a build. |
 | `features.proofs` | `false` | The proof phase: integration-test and GUI proofs, attached to the PR and the ticket. |
+| `features.stress_test` | `false` | `/work-on` Phase 6b: scenarios run through the real entry points after a green Phase 6. |
+| `features.closeout_review` | `false` | The closeout review after Phase 7: one review by a reviewer of another model family. Needs `closeout_review.command`. |
+| `closeout_review.command` | `null` | The command that runs the closeout reviewer (prompt on standard input, findings on standard output). |
 | `adr.format` | `asd`, `envoy-bin-adr` | `asd`: `references/formats/adr.md`. `envoy-bin-adr`: the repository's `bin/adr` tool and its format. |
 | `adr.dir` | `"docs/adr"` | Where ADRs live. |
 | `product_model.path` | `"docs/product/model.md"` | The product model `/plan` reads. |
@@ -83,7 +86,11 @@ python3 ${PLUGIN_ROOT}/scripts/repo_profile.py summary          # what the sessi
 | `worktree.create`, `worktree.remove` | `null` | The repository's own worktree commands. `{path}` and `{branch}` are filled in. `null` means plain `git worktree add` and `remove`. |
 | `commits.subject` | `key-prefix`, `conventional` | `KEY-1: summary`, or `type(scope): summary`. |
 | `guardrails.blocked_commands` | `[]` | Command patterns that no agent of the pipeline runs (refused by the Bash guard). |
-| `standards` | `{}` | Role to a list of repository files that bind that role, in addition to the plugin's standards. Roles: `orchestrator`, `plan`, `implementer`, `unit-test-author`, `integration-test-author`, `reviewer`, `reviewer:<lens>`, `document-drafter`. A repository standard wins over a plugin standard on the same point. |
+| `standards` | `{}` | Role to a list of repository files that bind that role, in addition to the plugin's standards. Roles: `orchestrator`, `plan`, `implementer`, `unit-test-author`, `integration-test-author`, `reviewer` (every lens), `reviewer:<lens>`, `document-drafter`. `compose_payloads.py` passes them as the role's `REPO_STANDARDS` field (a staged copy for a test author). A repository standard wins over a pack and the plugin core on the same point; it loosens a core security or isolation rule only through an ADR or an arbitration. |
+| `packs.enable` | `[]` | Technology packs (`skills/standards/packs/`) to load although no manifest declares them. The pack's `diff:` globs still apply. |
+| `packs.disable` | `[]` | Packs never to load, also when a manifest declares them. |
+| `packs.override` | `{}` | Pack to a list of repository files that replace it: the pack does not load, and the files join `REPO_STANDARDS` of each role the pack would reach. Replaced whole, never merged. |
+| `glossary` | `null` | The repository's glossary file (`formats/glossary.md`). It fills `VOCABULARY` for the test authors (a staged copy), the implementer and the style lens. |
 
 A key in this table that no script reads yet is a declared switch. The phase
 that owns the step still honours it, by the rule above.
@@ -111,6 +118,20 @@ that owns the step still honours it, by the rule above.
   "worktree": { "create": "bin/create-worktree.sh {path} {branch}", "remove": "bin/remove-worktree.sh {path}" },
   "commits": { "subject": "conventional" },
   "guardrails": { "blocked_commands": ["pnpm db:dump-from-prod*", "bin/dump-prod-org*", "bin/prod-db-ro*"] },
-  "standards": { "implementer": ["AGENTS.md"] }
+  "standards": {
+    "implementer": ["AGENTS.md", "agents/skills/error-handling/SKILL.md"],
+    "unit-test-author": ["agents/skills/writing-tests/SKILL.md"],
+    "reviewer": ["AGENTS.md"],
+    "reviewer:architecture": ["agents/skills/codebase-design/SKILL.md"]
+  },
+  "packs": { "enable": ["authz"],
+             "override": { "react": ["agents/skills/react-effects/SKILL.md"],
+                           "authz": ["agents/skills/rbac/SKILL.md"] } },
+  "glossary": "GLOSSARY.md"
 }
 ```
+
+`packs.override` sends the repository's own skill wherever the pack would go,
+because the repository's skill is the source the pack was written from. A pack
+with no override still loads beside the repository's files; on a point where
+they disagree, the repository wins.

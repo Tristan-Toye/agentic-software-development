@@ -13,6 +13,12 @@ WORKTREE_DIR: /abs/path/repo            # ${RUN_ROOT}: the main checkout in
 CRITERIA: |
   <the acceptance criteria, verbatim>
 STANDARDS: ${PLUGIN_ROOT}/skills/standards/engineering-standards.md
+PACKS: |
+  <only when a technology pack applies: one absolute path per pack, written by
+   compose_payloads.py (skills/standards/packs/README.md)>
+REPO_STANDARDS: |
+  <only when the profile's `standards` names files for this role: one absolute
+   path per file>
 CONTEXT_DOCS: /abs/path/repo/docs/adr/0003-session-store.md
 PRODUCT_MODEL: /abs/path/repo/docs/product/model.md   # or `none`
 ADR_INDEX: /abs/path/repo/docs/adr/index.md
@@ -53,6 +59,12 @@ RUN_EVIDENCE: |
 CRITERIA: |
   <the acceptance criteria, for context>
 STANDARDS: ${PLUGIN_ROOT}/skills/standards/engineering-standards.md
+PACKS: |
+  <only when a technology pack applies: one absolute path per pack, written by
+   compose_payloads.py (skills/standards/packs/README.md)>
+REPO_STANDARDS: |
+  <only when the profile's `standards` names files for this role: one absolute
+   path per file>
 RULES: |
   # ocr delegate rule, narrowed to this lens. `none` when nothing resolved.
   #### Performance
@@ -102,6 +114,12 @@ RUN_EVIDENCE: |
 CRITERIA: |
   <the acceptance criteria, for context>
 STANDARDS: ${PLUGIN_ROOT}/skills/standards/engineering-standards.md
+PACKS: |
+  <only when a technology pack applies: one absolute path per pack, written by
+   compose_payloads.py (skills/standards/packs/README.md)>
+REPO_STANDARDS: |
+  <only when the profile's `standards` names files for this role: one absolute
+   path per file>
 RULES: none
 CONTEXT_DOCS: none
 ARBITRATIONS: |
@@ -150,8 +168,8 @@ PRIOR_CRS: |
   prevent. **The orchestrator narrows it per lens before it is a payload
   field**, and a rule that belongs to no lens is dropped, not distributed.
   It is a checklist, not a licence: a rule still becomes a CR only with that
-  lens's evidence, and it loses to `STANDARDS`, `CONTEXT_DOCS` and
-  `ARBITRATIONS` whenever they disagree. `RULES: none` is a valid field and
+  lens's evidence, and it loses to `STANDARDS`, `PACKS`, `REPO_STANDARDS`,
+  `CONTEXT_DOCS` and `ARBITRATIONS` whenever they disagree. `RULES: none` is a valid field and
   the right one when nothing resolved or `ocr` was unavailable — the field
   stays present so a lens can tell "no rules" from "forgotten".
 - **`CONTRACT` comes from the dossier's `## Contract`, never from the contract

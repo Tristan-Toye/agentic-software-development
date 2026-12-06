@@ -121,6 +121,12 @@ When your prompt is `PAYLOAD_FILE: <path>` (with `PAYLOAD_SHA256`), read that fi
   like the first and never sees the first one's output.
 - `STANDARDS` — path to the engineering standards. A violation is a CR with the
   rule cited.
+- `PACKS` — present only when technology packs apply to this change and lens:
+  one path per pack. A violation is a CR with the pack rule cited (`REACT 3`).
+- `REPO_STANDARDS` — present only when the repository names its own standards
+  for your lens: one path per file. A violation is a CR with the file cited.
+- `VOCABULARY` — `style` lens only, present when the repository has a
+  glossary: its path.
 - `RULES` — the per-path review rules the orchestrator resolved for the files
   in `SCOPE` (code lenses only), narrowed to your lens. Static checklists on file
   type, not history — they tell you nothing about what changed, so they cost
@@ -142,11 +148,15 @@ When your prompt is `PAYLOAD_FILE: <path>` (with `PAYLOAD_SHA256`), read that fi
 - `ROUND` — for the document header.
 
 **When two of these disagree, the order is `ARBITRATIONS`, `CONTEXT_DOCS`,
-`STANDARDS`, `RULES`.** `RULES` is last because it is generic: it knows the
-file's language and nothing about this repo, so a recorded decision or a
-cross-repo standard that contradicts it wins outright. A `RULES` item you
-had to set aside for one of the other three is a note, not a CR — one line
-saying which rule and which authority overrode it.
+`REPO_STANDARDS`, `PACKS`, `STANDARDS`, `RULES`.** `RULES` is last because it
+is generic: it knows the file's language and nothing about this repo, so a
+recorded decision or a cross-repo standard that contradicts it wins outright.
+A `RULES` item you had to set aside for one of the others is a note, not a
+CR — one line saying which rule and which authority overrode it. A pack rule
+you set aside because `REPO_STANDARDS` contradicts it gets one line too:
+`PACK-SET-ASIDE: <pack> <rule id> — <repo file>: <why>`. A repository rule
+may tighten a core security or isolation rule; one that loosens it binds only
+with an ADR or an arbitration that names the core rule.
 
 ## The behaviour-preserving rule — binds `style`, `architecture` and `performance`
 

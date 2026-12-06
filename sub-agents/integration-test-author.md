@@ -78,6 +78,14 @@ When your prompt is `PAYLOAD_FILE: <path>` (with `PAYLOAD_SHA256`), read that fi
   `refused form -> use instead` line each, or `none declared`. Never write a
   refused form; use the helper named after the arrow.
 - `STYLE_SAMPLE` — one existing integration test, verbatim.
+- `STANDARDS` — a staged file under `.agent-staging/`: the test rules of the
+  plugin's engineering standards, and the technology packs that apply to this
+  change. They bind your tests. Cite a rule by its ID when it drives a choice.
+- `REPO_STANDARDS` — present only when the repository names standards for
+  your role: a staged copy of them. On the same point they win over
+  `STANDARDS`; the file states the full order.
+- `VOCABULARY` — present only when the repository has a glossary: use its
+  terms in test names and messages.
 - `SUPPORT_DIGEST` — present when the repository has test support (harness, fixtures,
   conftest, builders, fakes): the path of one generated file holding the signatures and
   doc comments of every such file you may read, bodies replaced by `…`. It is built from

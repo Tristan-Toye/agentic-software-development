@@ -150,7 +150,14 @@ tool set — that request is always refused.
 - `SUPPORT` — the same signature surface, pasted verbatim.
 - `NAMING` — the test naming convention.
 - `VOCABULARY` — domain terms to use in names, so the tests read in the
-  project's own language.
+  project's own language. It can name a staged glossary: use its terms, and
+  never a synonym it lists to avoid.
+- `STANDARDS` — a staged file under `.agent-staging/`: the test rules of the
+  plugin's engineering standards, and the technology packs that apply to this
+  change. They bind your tests. Cite a rule by its ID when it drives a choice.
+- `REPO_STANDARDS` — present only when the repository names standards for
+  your role: a staged copy of them. On the same point they win over
+  `STANDARDS`; the file states the full order.
 - `TEST_FORM_RULES` — the repository's refused test-code forms, one
   `refused form -> use instead` line each, or `none declared`. Never write a
   refused form; use the helper named after the arrow.

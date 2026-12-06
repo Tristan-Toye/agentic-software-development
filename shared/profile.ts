@@ -24,6 +24,9 @@ export type Profile = {
   commits: { subject: "key-prefix" | "conventional" }
   guardrails: { blocked_commands: string[] }
   standards: Record<string, string[]>
+  packs: { enable: string[]; disable: string[]; override: Record<string, string[]> }
+  glossary: string | null
+  closeout_review: { command: string | null }
 }
 
 export type ProfileResult = { profile: Profile; path: string | null } | { error: string; path: string | null }

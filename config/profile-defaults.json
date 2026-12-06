@@ -15,7 +15,9 @@
     "time_logging": true,
     "deferred": true,
     "product_summary": true,
-    "proofs": false
+    "proofs": false,
+    "stress_test": false,
+    "closeout_review": false
   },
   "adr": {
     "format": "asd",
@@ -57,5 +59,14 @@
   "guardrails": {
     "blocked_commands": []
   },
-  "standards": {}
+  "standards": {},
+  "packs": {
+    "enable": [],
+    "disable": [],
+    "override": {}
+  },
+  "glossary": null,
+  "closeout_review": {
+    "command": null
+  }
 }

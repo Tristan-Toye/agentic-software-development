@@ -79,13 +79,44 @@ def _standards(v):
     return None
 
 
+PACKS_DIR = os.path.join(PLUGIN_ROOT, "skills", "standards", "packs")
+
+
+def pack_names() -> list[str]:
+    """The technology packs the plugin ships: skills/standards/packs/<name>.md, README.md excluded."""
+    try:
+        return sorted(f[:-3] for f in os.listdir(PACKS_DIR) if f.endswith(".md") and f != "README.md")
+    except OSError:
+        return []
+
+
+def _pack_list(v):
+    if _str_list(v):
+        return "is a list of pack names"
+    unknown = [x for x in v if x not in pack_names()]
+    return f"names unknown pack(s) {', '.join(unknown)}; packs are {', '.join(pack_names())}" if unknown else None
+
+
+def _pack_override(v):
+    if not isinstance(v, dict):
+        return "is an object of pack -> list of repository files"
+    unknown = [k for k in v if k not in pack_names()]
+    if unknown:
+        return f"names unknown pack(s) {', '.join(unknown)}; packs are {', '.join(pack_names())}"
+    for k, paths in v.items():
+        if _str_list(paths) or not paths:
+            return f"[{k!r}] is not a non-empty list of paths"
+    return None
+
+
 SCHEMA = {
     "version": (1,),
     "languages": _languages,
     "branches": {"base": str, "release": _NULL_STR},
     "contract_docs": ("persistent", "strip_before_push"),
     "features": {k: bool for k in ("adr", "visual_review", "architecture_diagrams", "learned_rules",
-                                   "product_model", "time_logging", "deferred", "product_summary", "proofs")},
+                                   "product_model", "time_logging", "deferred", "product_summary", "proofs",
+                                   "stress_test", "closeout_review")},
     "adr": {"format": ("asd", "envoy-bin-adr"), "dir": str},
     "product_model": {"path": str},
     "tracker": {"kind": ("jira", "linear", "none"), "require_issue": bool, "team": _NULL_STR, "token_file": _NULL_STR},
@@ -99,7 +130,14 @@ SCHEMA = {
     "commits": {"subject": ("key-prefix", "conventional")},
     "guardrails": {"blocked_commands": _str_list},
     "standards": _standards,
+    "packs": {"enable": _pack_list, "disable": _pack_list, "override": _pack_override},
+    "glossary": _NULL_STR,
+    "closeout_review": {"command": _NULL_STR},
 }
+
+
+# Maps a profile replaces whole, never merged key by key: their keys are data (roles, pack names).
+REPLACED_WHOLE = ("standards", "override")
 
 
 class ProfileError(ValueError):
@@ -134,6 +172,14 @@ def _check(value, spec, path: str, out: list) -> None:
 def validate(profile: dict) -> list[str]:
     out: list[str] = []
     _check(profile, SCHEMA, "", out)
+    if out:
+        return out
+    if profile.get("features", {}).get("closeout_review") and not profile.get("closeout_review", {}).get("command"):
+        out.append("features.closeout_review: is true, but closeout_review.command names no command")
+    packs = profile.get("packs", {})
+    both = sorted(set(packs.get("enable", [])) & set(packs.get("disable", [])))
+    if both:
+        out.append(f"packs: {', '.join(both)} is both enabled and disabled")
     return out
 
 
@@ -142,7 +188,7 @@ def _merge(base: dict, over: dict) -> dict:
     for k, v in over.items():
         if k.startswith("$") or k == "comment":
             continue
-        if isinstance(v, dict) and isinstance(out.get(k), dict) and k not in ("standards",):
+        if isinstance(v, dict) and isinstance(out.get(k), dict) and k not in REPLACED_WHOLE:
             out[k] = _merge(out[k], v)
         else:
             out[k] = copy.deepcopy(v)
@@ -239,7 +285,7 @@ def summary(root: str) -> str:
     def walk(node, ref, prefix):
         for k, v in node.items():
             key = f"{prefix}.{k}" if prefix else k
-            if isinstance(v, dict) and isinstance(ref.get(k), dict) and k != "standards":
+            if isinstance(v, dict) and isinstance(ref.get(k), dict) and k not in REPLACED_WHOLE:
                 walk(v, ref[k], key)
             elif v != ref.get(k):
                 lines.append(f"- `{key}`: {json.dumps(v)}")
@@ -279,6 +325,22 @@ def selftest() -> int:
             check("tracker merged", p["tracker"] == {"kind": "linear", "require_issue": False, "team": "ENG", "token_file": None})
             check("feature()", feature(repo, "visual_review") is False and feature(repo, "adr") is True)
             check("get() dotted", get(repo, "tracker.kind") == "linear")
+            check("new switches default off", feature(repo, "stress_test") is False
+                  and feature(repo, "closeout_review") is False and get(repo, "glossary") is None
+                  and get(repo, "packs") == {"enable": [], "disable": [], "override": {}})
+            check("every shipped pack has a name", bool(pack_names()) and "README" not in pack_names())
+            some = pack_names()[:2]
+            if len(some) == 2:
+                merged = _merge(defaults(), {"packs": {"disable": [some[0]], "override": {some[1]: ["A.md"]}},
+                                             "glossary": "GLOSSARY.md", "features": {"closeout_review": True},
+                                             "closeout_review": {"command": "other-cli review"}})
+                check("packs, glossary and closeout validate", validate(merged) == [])
+                check("packs merge keeps enable", merged["packs"]["enable"] == [] and merged["packs"]["disable"] == [some[0]])
+                again = _merge(merged, {"packs": {"override": {some[0]: ["B.md"]}}})
+                check("packs.override is replaced whole", again["packs"]["override"] == {some[0]: ["B.md"]})
+                check("a pack enabled and disabled is refused",
+                      any("both enabled and disabled" in e for e in validate(
+                          _merge(defaults(), {"packs": {"enable": [some[0]], "disable": [some[0]]}}))))
             s = summary(repo)
             check("summary lists only the differences", "`contract_docs`" in s and "`features.visual_review`" in s
                   and "`features.adr`" not in s)
@@ -304,7 +366,11 @@ def selftest() -> int:
                     {"contract_docs": "maybe"}, "contract_docs"), ({"features": {"adr": "yes"}}, "features.adr"),
                     ({"delivery": {"flows": {"stub": False, "kanban": False}}}, "both flows off"),
                     ({"standards": {"wizard": ["x.md"]}}, "wizard"), ({"languages": ["cobol"]}, "languages"),
-                    ({"tracker": {"kind": "trello"}}, "tracker.kind")):
+                    ({"tracker": {"kind": "trello"}}, "tracker.kind"),
+                    ({"packs": {"enable": ["no-such-pack"]}}, "no-such-pack"),
+                    ({"packs": {"override": {"no-such-pack": ["x.md"]}}}, "no-such-pack"),
+                    ({"features": {"closeout_review": True}}, "closeout_review.command"),
+                    ({"glossary": 3}, "glossary")):
                 with open(inrepo, "w") as f:
                     json.dump(bad_doc, f)
                 try:
