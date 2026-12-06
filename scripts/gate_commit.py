@@ -50,7 +50,9 @@ change already staged elsewhere in the index stays out of it. `--sign` adds
 `-S`; `--no-verify` skips the repository's commit hooks (for a phase that logs
 that policy). `--push` then runs `git push`, or `git push -u origin HEAD` when
 the branch has no upstream yet; a failed push leaves the commit in place and
-exits 1.
+exits 1. Under the profile's `contract_docs: strip_before_push` the push is
+refused (`push: REFUSED ...`, exit 1, the commit stays) while the commit still
+adds a contract doc comment (`strip_contract_docs.push_refusal`).
 
 Output (at most 12 lines): the gate verdict lines, `commit: <sha> <subject>
 (N file(s))`, `push: ...` when asked, and `left: N path(s) still uncommitted`.
@@ -313,7 +315,15 @@ def main(argv: list[str] | None = None) -> int:
                          "restore the author's bytes, exempt them in the hook's config by the narrowest pattern, and commit again; "
                          "a green suite after the rewrite is no evidence.")
         code = 3
+    refused = None
     if args.push:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import strip_contract_docs
+        refused = strip_contract_docs.push_refusal(root)
+    if refused:
+        out_lines.append("push: REFUSED " + refused[:400] + " (the commit stays)")
+        code = 1
+    elif args.push:
         rc, _ = git(root, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")
         rc, text = git(root, "push") if rc == 0 else git(root, "push", "-u", "origin", "HEAD")
         if rc == 0:

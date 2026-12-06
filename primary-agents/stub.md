@@ -451,7 +451,10 @@ reports a green full run:
    `fix/<ID>-stub<date>-<round>`, pull request into the stub, the five
    checks through `wait_ci.py`, then **you merge it** with
    `stub_own_merge.py <pr>` — the yes from the
-   gates covers exactly this merge and nothing else.
+   gates covers exactly this merge and nothing else. Under the profile's
+   `contract_docs: strip_before_push` a fix carries no contract doc comment:
+   the guards refuse its push until `strip_contract_docs.py --root <WT>
+   --dossier <ID>` has run and the strip is committed.
 4. **Review the fix.** One `reviewer` round, `style` and `architecture`,
    on the fix diff; its change requests go back to the same implementer.
    A fix pull request does not merge past an unresolved change request.

@@ -54,10 +54,11 @@ python3 ${PLUGIN_ROOT}/scripts/repo_profile.py summary          # what the sessi
 
 | Key | Values (default first) | Read by |
 |---|---|---|
-| `languages` | `"auto"` or a list of `rust`, `python`, `csharp`, `typescript` | Language detection: visual review, code navigation, stub materialising. A list replaces detection. |
+| `languages` | `"auto"` or a list of `rust`, `python`, `csharp`, `typescript` | Language detection: visual review, code navigation, stub materialising. A list replaces detection. A list that names `typescript` also makes `run_tests.py` add Vitest's JSON reporter to a Vitest command. |
 | `branches.base` | `"development"` | The branch a build forks from and a PR targets when the delivery section does not say otherwise. |
 | `branches.release` | `"production"`, or `null` | The release branch, when there is one. |
-| `contract_docs` | `persistent`, `strip_before_push` | `strip_before_push`: the contract's doc comments exist during the build (blind agents and arbitration read them), and they are removed before the branch is pushed. Use it for a repository that allows no doc comments. |
+| `contract_docs` | `persistent`, `strip_before_push` | `strip_before_push`: the contract's doc comments exist during the build (blind agents and arbitration read them), and `scripts/strip_contract_docs.py` removes them before the first push. Use it for a repository that allows no doc comments. See "Contract docs that are stripped before the push" below. |
+| `contract_docs_lint_allow` | `[]`, or a list of lint rule ids | Under `strip_before_push`: the lint rules that forbid the contract's doc comments (Envoy: `["envoy/restrict-comments"]`). `run_gates.py` allows them in the lint gates while the tree holds contract docs, and never after the strip. |
 | `features.adr` | `true` | Phase 8a. The format comes from `adr.format`. |
 | `features.visual_review` | `true` | The Phase 3 visual review (`vr_prepare.py`). |
 | `features.architecture_diagrams` | `true` | The Phase 9 diagram gate and the `/stub` map refresh. |
@@ -88,6 +89,54 @@ python3 ${PLUGIN_ROOT}/scripts/repo_profile.py summary          # what the sessi
 A key in this table that no script reads yet is a declared switch. The phase
 that owns the step still honours it, by the rule above.
 
+## Contract docs that are stripped before the push
+
+`contract_docs: strip_before_push` is for a repository whose lint forbids doc
+comments. The contract-first build still needs them: the blind test authors
+and the implementers read the stubs' doc comments, and Phase 6 arbitrates with
+them. So the docs exist during the build, and nothing that is pushed carries
+them. The dossier's `## Contract` section is the permanent copy of the
+contract.
+
+The life of the docs in one build:
+
+| When | What runs | The docs |
+|---|---|---|
+| Phase 2 to the end of Phase 5 | The contract commit, the fan-out, the merges. Every gate run (`run_gates.py`) allows the `contract_docs_lint_allow` rules in the lint gates and prints `CONTRACT-DOCS: present`. | In the stubs and in the merged files. |
+| Before the first push | `strip_contract_docs.py --root X --dossier <ID>`, then the round check (`run_gates.py --round`), whose lint gates now run with no allowance (`CONTRACT-DOCS: none in the tree`), then a commit `strip contract docs` through the hooks, then the push. Log `CONTRACT-DOCS: stripped <N> comment(s) on <sha>`. | Removed from the tree. |
+| Every gate run after the strip | The lint gates run with no allowance. A comment an implementer added anywhere fails them, as the repository's CI would. | None. |
+| After the strip | Arbitration, fix rounds, review, the PR. The contract comes from the dossier's `## Contract` section, and a ruling quotes it. Payloads take it as they already do after the merge: from that section, or a test author's from the contract commit (`compose_payloads.py --contract-ref`). A row-3 contract fix goes into the dossier and the payloads, never into a file. | Only in the dossier, and in the commits before the strip. |
+
+The first push is in Phase 6 under the `ci` and `stub` suite runners (the push
+that opens the draft PR), and in Phase 9 under `local`. Each later push is
+guarded, so a fix that adds a doc comment again cannot ship it:
+
+- **The Bash guard** (`scripts/hooks/bash_guard.py`) refuses an agent's `git
+  push` while the committed head adds a contract doc comment. It needs no
+  `.discovery/`.
+- **`gate_commit.py --push`** and **`fix_deferred_pr.py`** refuse the push
+  the same way, before they call git.
+- All three call `strip_contract_docs.push_refusal`, and all three fail open:
+  an error never blocks a push.
+
+The other scripts that push (`merge_dossier.py`, `ci_recover.py`,
+`stub_sync_pr.py`, `map_refresh_pr.py`, `land_stub.py`) push merges or
+records of branches that were already guarded, so they are not changed.
+
+What the strip removes: a doc comment that the diff from the base adds, on a
+symbol of the contract surface (`contract_surface.py`, or the dossier's
+`## Contract` blocks when that script is not installed). A comment that was on
+the base is never touched. It keeps lint directives, a JSDoc that is only
+`@public` or `@internal`, and `@invariant` and `@external-contract` tags, which
+it rewrites to the single-line form the lint allows (`// @invariant <text>`).
+`--check` reads the committed head and exits 1 when it still adds one; a
+second strip removes nothing.
+
+A run that pushes with no dossier (a repair, a hand edit) is checked against
+every file the branch changes. The commits before the strip still hold the
+docs. A squash merge drops them from the target branch; a merge commit keeps
+them in its history.
+
 ## Example: a TypeScript repository with no doc comments, kept local
 
 `~/.agentic/profiles/envoy.json`:
@@ -98,6 +147,7 @@ that owns the step still honours it, by the rule above.
   "languages": ["typescript"],
   "branches": { "base": "main", "release": null },
   "contract_docs": "strip_before_push",
+  "contract_docs_lint_allow": ["envoy/restrict-comments"],
   "features": { "visual_review": false, "architecture_diagrams": false, "learned_rules": false,
                 "time_logging": false, "proofs": true },
   "adr": { "format": "envoy-bin-adr", "dir": "docs/adrs" },

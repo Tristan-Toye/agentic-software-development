@@ -10,6 +10,7 @@ export type Profile = {
   languages: "auto" | string[]
   branches: { base: string; release: string | null }
   contract_docs: "persistent" | "strip_before_push"
+  contract_docs_lint_allow: string[]
   features: Record<string, boolean>
   adr: { format: "asd" | "envoy-bin-adr"; dir: string }
   product_model: { path: string }

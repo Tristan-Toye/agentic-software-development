@@ -337,6 +337,11 @@ counts the review rounds and the items they added.
 
 Call `phase_checkpoint` for `Fix-deferred — Step 6 — The pull request`.
 
+Under the profile's `contract_docs: strip_before_push`, the script refuses
+the push while the branch head adds a contract doc comment: run
+`strip_contract_docs.py --root <WT> --dossier <ID>`, commit through the hooks,
+and call the script again.
+
 One script call pushes the branch, opens the pull request as **a GitHub stack**
 with the dossier's own pull request (never as a loose PR), sets its title and
 body, closes the items in the record, logs, and removes the worktree:

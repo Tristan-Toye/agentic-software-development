@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Claude Code PreToolUse hook: refuse four Bash shapes that the learned rules name and agents repeat.
+"""Claude Code PreToolUse hook: refuse five Bash shapes that the learned rules and the repository profile name.
 
 Each refusal is the exact core of a rule, narrow on purpose (a missed case costs less than a
 false refusal), and its message names the form that passes.
@@ -23,6 +23,14 @@ false refusal), and its message names the form that passes.
 - A branch switch with no `-C <path>` while the repository has more than one checkout
   (LRN-0165): `git checkout BRANCH` / `git switch BRANCH` lands in whichever checkout the shell
   fell back to when its working directory was dropped. Name the checkout and verify the head.
+
+- A `git push` that would ship the contract's doc comments, in a repository whose profile says
+  `contract_docs: strip_before_push` (references/formats/repo-profile.md). The committed HEAD of
+  the checkout (`-C <path>` or the working directory) is checked by
+  `strip_contract_docs.push_refusal`: a doc comment the build added to a contract-surface symbol
+  refuses the push, and the message names the strip command. Unlike the others, this one needs no
+  `.discovery/` (a repository that keeps its profile off-tree has none). `--delete` and `--dry-run`
+  pushes are not judged; errors allow the push.
 
 # Configuration
 
@@ -279,6 +287,36 @@ def switch_refusal(stage: list[str], cwd: str) -> str | None:
     )
 
 
+def push_refusal(stage: list[str], cwd: str) -> str | None:
+    """The contract-docs guard of one `git push` stage (only under `contract_docs: strip_before_push`)."""
+    directory, sub, args, is_git = git_context(stage)
+    if not is_git or sub != "push" or any(a in ("--delete", "-d", "--dry-run", "-n") for a in args):
+        return None
+    where = directory if directory and os.path.isabs(directory) else os.path.join(cwd, directory or "")
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        import strip_contract_docs
+        return strip_contract_docs.push_refusal(os.path.abspath(where))
+    except Exception:  # noqa: BLE001 - fail open
+        return None
+
+
+def push_guard(command: str, cwd: str) -> str | None:
+    if "push" not in command:
+        return None
+    for line in logical_lines(command):
+        try:
+            tokens = list(_lex(line))
+        except ValueError:
+            continue
+        for pipeline in split_pipelines(tokens):
+            for stage in pipeline:
+                found = push_refusal(stage, cwd)
+                if found:
+                    return found
+    return None
+
+
 def refusal(command: str, cwd: str) -> str | None:
     for line in logical_lines(command):
         try:
@@ -319,15 +357,17 @@ def decide(event: dict, everywhere: bool = False) -> dict | None:
     mode = os.environ.get("ASD_BASH_GUARD", "1").strip().lower()
     if mode in ("0", "false", "off", "no"):
         return None
-    if not (everywhere or mode == "all" or pipeline_repo(str(event.get("cwd") or os.getcwd()))):
-        return None
     if event.get("tool_name") != "Bash":
         return None
     tool_input = event.get("tool_input")
     if not isinstance(tool_input, dict):
         return None
     cwd = str(event.get("cwd") or os.getcwd())
-    reason = refusal(str(tool_input.get("command", "")), cwd)
+    command = str(tool_input.get("command", ""))
+    reason = push_guard(command, cwd)
+    if not reason and not (everywhere or mode == "all" or pipeline_repo(cwd)):
+        return None
+    reason = reason or refusal(command, cwd)
     if not reason:
         return None
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
@@ -422,6 +462,37 @@ def selftest() -> int:
         os.chmod(env, 0o444)
         check("a write-protected file fails safe on its own", ask("echo K=2 > .env", main_dir) == "")
         os.chmod(env, 0o644)
+        # The contract-docs push guard: only under a strip_before_push profile.
+        saved = {k: os.environ.get(k) for k in ("ASD_PROFILE", "ASD_PROFILES_DIR")}
+        try:
+            os.environ["ASD_PROFILES_DIR"] = os.path.join(tmp, "profiles")
+            os.environ.pop("ASD_PROFILE", None)
+            git(other, "checkout", "-q", "-b", "feat/docs")
+            with open(os.path.join(other, "a.ts"), "w") as fh:
+                fh.write("/** Adds. */\nexport function add(): void {}\n")
+            git(other, "add", "a.ts")
+            git(other, "commit", "-q", "--no-gpg-sign", "-m", "docs")
+            git(main_dir, "update-ref", "refs/remotes/origin/development", "development")
+            plain_push = {"tool_name": "Bash", "tool_input": {"command": "git push -u origin feat/docs"}, "cwd": other}
+            check("no profile: a push is not judged", decide(plain_push) is None)
+            prof = os.path.join(tmp, "p.json")
+            with open(prof, "w") as fh:
+                json.dump({"contract_docs": "strip_before_push"}, fh)
+            os.environ["ASD_PROFILE"] = prof
+            out = decide(plain_push)
+            check("strip_before_push: a push that ships contract docs is refused, with no .discovery/",
+                  bool(out) and "contract-docs guard" in out["hookSpecificOutput"]["permissionDecisionReason"])
+            check("git -C <path> push is judged in that checkout", bool(ask("git -C %s push" % other, "/")))
+            check("a --dry-run push is not judged", ask("git -C %s push --dry-run" % other, "/") == "")
+            git(other, "rm", "-q", "a.ts")
+            git(other, "commit", "-q", "--no-gpg-sign", "-m", "strip")
+            check("a head with no added docs pushes", decide(plain_push) is None)
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
     check("other tools are not its business", decide({"tool_name": "Read", "tool_input": {"command": "cargo test | tail"}}) is None)
     with tempfile.TemporaryDirectory() as scope:
         plain = {"tool_name": "Bash", "tool_input": {"command": "cargo test | tail"}, "cwd": scope}

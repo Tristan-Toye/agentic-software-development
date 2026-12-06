@@ -124,6 +124,27 @@ when their own files changed); and the named test gates. Every other gate is rep
 `skipped: not part of the round check`, a gate of unknown kind included. It never reads or writes
 the whole-list receipt. The full mode (no `--round`) stays for /stub.
 
+# Contract docs and the lint allowance: --contract-docs auto|allow|strict
+
+A repository whose profile says `contract_docs: strip_before_push` forbids the contract's doc comments in
+its lint (Envoy: `envoy/restrict-comments`), yet they exist during the build and are stripped before the
+first push (`strip_contract_docs.py`). With `contract_docs_lint_allow: [<rule id>, ...]` in the profile,
+`auto` (the default) asks `strip_contract_docs.docs_present()` whether the working tree still holds contract
+docs this build added; while it does, every lint gate runs with those rules allowed. An `oxlint` command
+gets `-c <copy>`: a copy of the config it would read (its `-c` file, else `.oxlintrc.json` in its
+directory) with each rule set `off` in `rules` and in every `overrides` entry, written beside the original
+as `.oxlintrc.asd-allow-<gate>.json` (so relative plugin paths and `ignorePatterns` mean the same),
+listed in the repository's `info/exclude`, and deleted when the run ends. oxlint's own `-A <rule>` does
+not turn off a rule its config file sets (oxlint 1.73, a JS plugin rule). An `eslint` command gets
+`--rule '<rule>: off'`, which wins over its config. A `pnpm|npm|yarn [run] <script>` whose package.json
+script is one oxlint or eslint command gets the same flags passed on (`--` first for npm).
+The run prints `CONTRACT-DOCS: present — ...` with the gates it changed; a lint gate whose command cannot
+take the flags (a chain of scripts, a shell pipeline) runs as written and is named. Once the tree holds
+none (after the strip), the gates run with no allowance and print `CONTRACT-DOCS: none in the tree`.
+`allow` applies the allowance without asking; `strict` never applies it. A run with the allowance applied
+never writes the whole-list receipt, so a later `--receipt` never takes it for the strict run. Without a
+profile, or with `contract_docs: persistent`, nothing changes and nothing is printed.
+
 # Long runs: --detach, then --wait
 
 `--detach` starts the same run (every other flag kept) in its own session,
@@ -1294,6 +1315,157 @@ def parse_or_usage(ap: argparse.ArgumentParser, argv: list[str]) -> argparse.Nam
     return args
 
 
+ALLOW_CONFIG = ".oxlintrc.asd-allow-{}.json"
+
+
+def _config_arg(words: list[str]) -> tuple[int, str] | None:
+    """(index, value) of an oxlint `-c X` / `--config X` / `--config=X`."""
+    for i, w in enumerate(words):
+        if w in ("-c", "--config") and i + 1 < len(words):
+            return i, words[i + 1]
+        if w.startswith("--config="):
+            return i, w.split("=", 1)[1]
+    return None
+
+
+def oxlint_allow_config(cwd: str, words: list[str], rules: list[str], gate: str) -> tuple[str, list[str]] | None:
+    """(the allowance config written beside the one oxlint would read, the words with `-c` pointing at it)."""
+    found = _config_arg(words)
+    src = os.path.join(cwd, found[1]) if found else os.path.join(cwd, ".oxlintrc.json")
+    try:
+        with open(src, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    for rule in rules:
+        data.setdefault("rules", {})[rule] = "off"
+        for ov in data.get("overrides") or []:
+            if isinstance(ov, dict) and rule in (ov.get("rules") or {}):
+                ov["rules"][rule] = "off"
+    dst = os.path.join(os.path.dirname(os.path.abspath(src)), ALLOW_CONFIG.format(_slug(gate) or "gate"))
+    with open(dst, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=2)
+    _exclude_allow_configs(cwd)
+    if found:
+        i = found[0]
+        new = words[:i] + (["-c", dst] + words[i + 2:] if words[i] in ("-c", "--config") else [f"--config={dst}"] + words[i + 1:])
+    else:
+        new = words + ["-c", dst]
+    return dst, new
+
+
+def _exclude_allow_configs(cwd: str) -> None:
+    """List the allowance configs in the repository's info/exclude, so no `git add` picks one up."""
+    rc, path = _git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if rc != 0 or not path:
+        return
+    excl = os.path.join(path.strip(), "info", "exclude")
+    line = ALLOW_CONFIG.format("*")
+    with contextlib.suppress(OSError):
+        have = open(excl, encoding="utf-8").read() if os.path.isfile(excl) else ""
+        if line not in have.split("\n"):
+            os.makedirs(os.path.dirname(excl), exist_ok=True)
+            with open(excl, "a", encoding="utf-8") as fh:
+                fh.write(("" if not have or have.endswith("\n") else "\n") + line + "\n")
+
+
+def allow_lint(command: str, rules: list[str], root: str, gate: str = "lint", written: list[str] | None = None) -> str | None:
+    """The lint gate's command with `rules` allowed, or None when its shape cannot take the allowance.
+    Each allowance config it writes is appended to `written` (the caller deletes them after the run)."""
+    import run_tests
+    prefix_m = EXPORT_PREFIX_RE.match(command)
+    segs = _segments(command)
+    if not segs:
+        return None
+    out: list[list[str]] = []
+    changed = False
+    for tokens in segs:
+        words = _tool_words(tokens)
+        tool = os.path.basename(words[0]) if words else ""
+        lead = tokens[:len(tokens) - len(words)] if tokens[len(tokens) - len(words):] == words else None
+        if tool == "eslint":
+            out.append(tokens + [f for r in rules for f in ("--rule", f"{r}: off")])
+            changed = True
+            continue
+        if tool == "oxlint" and lead is not None:
+            made = oxlint_allow_config(root, words, rules, gate)
+            if made:
+                (written if written is not None else []).append(made[0])
+                out.append(lead + made[1])
+                changed = True
+                continue
+            return None
+        script, d, _rest = run_tests.package_script(tokens, root)
+        inner: list[str] = []
+        if script and not re.search(r"&&|\|\||[;|`$]", script):
+            with contextlib.suppress(ValueError):
+                inner = _tool_words(shlex.split(script))
+        itool = os.path.basename(inner[0]) if inner else ""
+        extra: list[str] = []
+        if itool == "eslint":
+            extra = [f for r in rules for f in ("--rule", f"{r}: off")]
+        elif itool == "oxlint" and not _config_arg(inner):
+            made = oxlint_allow_config(d, inner, rules, gate)
+            if not made:
+                return None
+            (written if written is not None else []).append(made[0])
+            extra = made[1][len(inner):]
+        if not extra:
+            out.append(tokens)
+            continue
+        if os.path.basename(tokens[0]) == "npm" and "--" not in tokens:
+            extra = ["--", *extra]
+        out.append(tokens + extra)
+        changed = True
+    if not changed:
+        return None
+    return (prefix_m.group(0) if prefix_m else "") + " && ".join(shlex.join(t) for t in out)
+
+
+def contract_docs_allowance(root: str, mode: str, gates: list[dict], written: list[str] | None = None) -> bool:
+    """Apply the profile's `contract_docs_lint_allow` to the lint gates while the tree holds contract docs.
+    Prints one CONTRACT-DOCS line (none without a strip_before_push profile). True when it changed a gate."""
+    if mode == "strict":
+        return False
+    try:
+        import repo_profile
+        prof = repo_profile.load(root)
+    except Exception as err:  # noqa: BLE001 - the profile loader reports its own error elsewhere
+        print(f"CONTRACT-DOCS: the profile does not load ({err}); lint gates run with no allowance")
+        return False
+    if prof.get("contract_docs") != "strip_before_push":
+        return False
+    rules = list(prof.get("contract_docs_lint_allow") or [])
+    if mode == "auto":
+        import strip_contract_docs
+        present = strip_contract_docs.docs_present(root)
+        if not present:
+            print("CONTRACT-DOCS: none in the tree" + (" (or unknown)" if present is None else "")
+                  + " — lint gates run with no allowance")
+            return False
+    if not rules:
+        print("CONTRACT-DOCS: present, and the profile names no contract_docs_lint_allow rule — lint gates run as written")
+        return False
+    changed, refused = [], []
+    for g in gates:
+        if infer_kind(g) != "lint":
+            continue
+        new = allow_lint(g["command"], rules, root, g["name"], written)
+        if new:
+            g["command"] = new
+            changed.append(g["name"])
+        else:
+            refused.append(g["name"])
+    print(f"CONTRACT-DOCS: present — {', '.join(rules)} allowed in lint gate(s) {', '.join(changed) or '(none)'} "
+          f"(profile contract_docs_lint_allow); after the strip the gates run again with no allowance")
+    for name in refused:
+        print(f"CONTRACT-DOCS: lint gate {name} cannot take the allowance (its command is not one oxlint/eslint "
+              f"call or a script that is); it runs as written")
+    return bool(changed)
+
+
 def write_build_log(args: argparse.Namespace, root: str, passed: int, failed: int, skipped: int, reused: int) -> None:
     """--build-log: append the one-line result to the dossier's Build log, through dossier_edit's lock."""
     if not args.build_log:
@@ -1348,6 +1520,9 @@ def main(argv: list[str]) -> int:
                     help="--wait: longest block (default 270, or $ASD_WAIT_CAP); exit 6 when the run is still going")
     ap.add_argument("--build-log", metavar="DOSSIER",
                     help="after a gate run, append `GATES: run <green|red> on <sha> — <counts>` to this dossier's Build log")
+    ap.add_argument("--contract-docs", choices=("auto", "allow", "strict"), default="auto",
+                    help="under contract_docs: strip_before_push: allow the profile's contract_docs_lint_allow rules in "
+                         "lint gates while the tree holds contract docs (auto), always (allow) or never (strict)")
     ap.add_argument("--selftest", action="store_true", help="check the checker")
     args = parse_or_usage(ap, argv)
     if args.selftest:
@@ -1395,7 +1570,19 @@ def main(argv: list[str]) -> int:
 
     root = os.path.abspath(args.root)
     gates_sha = hashlib.sha256(gates_text.encode("utf-8")).hexdigest()
-    full = not (args.only or args.affected_since or args.compile_lint_only or args.round_check)
+    allow_files: list[str] = []
+    allowed = False if args.receipt else contract_docs_allowance(root, args.contract_docs, gates, allow_files)
+    try:
+        return _run_selected(args, gates, gates_text, gates_sha, root, allowed)
+    finally:
+        for path in allow_files:
+            with contextlib.suppress(OSError):
+                os.remove(path)
+
+
+def _run_selected(args: argparse.Namespace, gates: list[dict], gates_text: str, gates_sha: str, root: str,
+                  allowed: bool) -> int:
+    full = not (args.only or args.affected_since or args.compile_lint_only or args.round_check or allowed)
     fingerprint = tree_fingerprint(root) if not args.only else None
     rec = matching_receipt(root, gates_sha, fingerprint) if fingerprint and not args.fresh else None
     if args.receipt and not full:
@@ -1700,6 +1887,70 @@ Ran 1 tests across 1 files. [5.00ms]
 """
 
 
+def selftest_contract_docs(check) -> None:
+    with tempfile.TemporaryDirectory() as td:
+        subprocess.run(["git", "init", "-q", td], check=True)
+        with open(os.path.join(td, "package.json"), "w") as fh:
+            json.dump({"scripts": {"lint": "oxlint .", "check": "pnpm lint && pnpm typecheck", "elint": "eslint src"}}, fh)
+        with open(os.path.join(td, ".oxlintrc.json"), "w") as fh:
+            json.dump({"jsPlugins": ["./p.mjs"], "rules": {"envoy/restrict-comments": "error", "no-debugger": "error"},
+                       "overrides": [{"files": ["*.ts"], "rules": {"envoy/restrict-comments": "warn"}}],
+                       "ignorePatterns": [".next/**"]}, fh)
+        rule = ["envoy/restrict-comments"]
+        written: list[str] = []
+        cfg = os.path.join(td, ".oxlintrc.asd-allow-lint.json")
+        check("allow: oxlint gets -c, a copy beside its config with the rule off everywhere",
+              allow_lint("oxlint .", rule, td, "lint", written) == "oxlint . -c " + cfg and written == [cfg]
+              and json.load(open(cfg)) == {"jsPlugins": ["./p.mjs"], "rules": {"envoy/restrict-comments": "off", "no-debugger": "error"},
+                                           "overrides": [{"files": ["*.ts"], "rules": {"envoy/restrict-comments": "off"}}],
+                                           "ignorePatterns": [".next/**"]})
+        excl = os.path.join(td, ".git", "info", "exclude")
+        check("allow: the copy is listed in info/exclude", ".oxlintrc.asd-allow-*.json" in open(excl).read().split("\n"))
+        check("allow: an oxlint -c X copies X and points at the copy",
+              allow_lint("oxlint -c .oxlintrc.json src", rule, td, "l2") == "oxlint -c %s src" % os.path.join(td, ".oxlintrc.asd-allow-l2.json"))
+        check("allow: npx eslint gets --rule off",
+              allow_lint("npx eslint src", rule, td) == "npx eslint src --rule 'envoy/restrict-comments: off'")
+        check("allow: pnpm lint resolves its oxlint script", allow_lint("pnpm lint", rule, td) == "pnpm lint -c " + cfg)
+        check("allow: npm run elint passes the flag after --",
+              allow_lint("npm run elint", rule, td) == "npm run elint -- --rule 'envoy/restrict-comments: off'")
+        check("allow: a chained script cannot take it", allow_lint("pnpm check", rule, td) is None)
+        check("allow: a pipeline cannot take it", allow_lint("oxlint . | tee x", rule, td) is None)
+        check("allow: the export prefix is kept",
+              allow_lint("export CI=1; oxlint .", rule, td) == "export CI=1; oxlint . -c " + os.path.join(td, ".oxlintrc.asd-allow-lint.json"))
+        saved = {k: os.environ.get(k) for k in ("ASD_PROFILE", "ASD_PROFILES_DIR")}
+        try:
+            os.environ["ASD_PROFILES_DIR"] = os.path.join(td, "none")
+            os.environ.pop("ASD_PROFILE", None)
+            gates = [{"name": "lint", "command": "oxlint .", "kind": None}]
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                changed = contract_docs_allowance(td, "auto", gates)
+            check("no profile: nothing changes and nothing is printed",
+                  not changed and gates[0]["command"] == "oxlint ." and buf.getvalue() == "")
+            prof = os.path.join(td, "p.json")
+            with open(prof, "w") as fh:
+                json.dump({"contract_docs": "strip_before_push", "contract_docs_lint_allow": rule}, fh)
+            os.environ["ASD_PROFILE"] = prof
+            gates = [{"name": "lint", "command": "oxlint .", "kind": None},
+                     {"name": "check", "command": "pnpm check", "kind": "lint"},
+                     {"name": "unit", "command": "pnpm test", "kind": "test"}]
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                changed = contract_docs_allowance(td, "allow", gates)
+            said = buf.getvalue()
+            check("allow: lint gates only, the chained one named", changed and gates[0]["command"].endswith("-c " + cfg)
+                  and gates[2]["command"] == "pnpm test" and "lint gate check cannot take" in said)
+            gates = [{"name": "lint", "command": "oxlint .", "kind": None}]
+            with contextlib.redirect_stdout(io.StringIO()):
+                check("strict: never", not contract_docs_allowance(td, "strict", gates) and gates[0]["command"] == "oxlint .")
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+
 def selftest() -> int:
     os.environ["ASD_BUILD_SLOTS"] = "0"  # a self-test never waits on, or takes, a real host build slot
     failures: list[str] = []
@@ -1707,6 +1958,8 @@ def selftest() -> int:
     def check(name: str, ok: bool) -> None:
         if not ok:
             failures.append(name)
+
+    selftest_contract_docs(check)
 
 
     # The failure digest: parsed items first, deduplicated, with file:line, capped with a marker.

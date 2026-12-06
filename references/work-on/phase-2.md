@@ -335,6 +335,12 @@ This is the step everything else depends on.
    script (a docs, schema or dossier checker) ` [kind: check]` when you write
    the list, so the round check runs it; a self-test or script gate runs in the
    round only when its own files changed, so give it ` [paths: glob,glob]`.
+   Under the profile's `contract_docs: strip_before_push`, every gate run
+   before the strip allows the `contract_docs_lint_allow` rules in the lint
+   gates, because the contract's doc comments are in the tree
+   (`CONTRACT-DOCS: present`); write the lint gate as one `oxlint`/`eslint`
+   call, or a script that is one, so it can take the allowance. The strip
+   before the first push ends it (Phase 6).
    **Repository-wide checks are gates whatever the work packages touch.** Read
    every CI job, not only the touched projects' builds and tests: an
    architecture or convention suite, a repository-wide infra plan or validate

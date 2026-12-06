@@ -194,6 +194,15 @@ therefore take the same steps. A step the profile turns off is recorded as
 stops the command. The keys and an example are in
 `references/formats/repo-profile.md`.
 
+One key changes the build itself: `contract_docs: strip_before_push`. The
+contract's doc comments still exist during the build, for the blind agents and
+for arbitration. `scripts/strip_contract_docs.py` removes them before the
+first push, and the Bash guard, `gate_commit.py --push` and
+`fix_deferred_pr.py` refuse a push that still carries them. After the strip,
+the dossier's `## Contract` section is the contract. The lint rules that forbid
+the docs are allowed in the gates only while the docs exist
+(`contract_docs_lint_allow`).
+
 ## The Claude Code surface
 
 The pipeline runs under Claude Code, the only host. Claude Code loads the agent

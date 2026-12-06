@@ -1,0 +1,865 @@
+#!/usr/bin/env python3
+"""Remove the contract's doc comments from a build branch before it is pushed (`contract_docs: strip_before_push`).
+
+A repository whose lint allows no doc comments (Envoy: `envoy/restrict-comments`) still gets a contract-first
+build: the contract's doc comments exist during the build, because the blind test authors and the
+contract-is-referee arbitration read them, and they are removed before anything is pushed. The dossier's
+`## Contract` section stays the permanent copy of the contract. Spec: references/formats/repo-profile.md
+(`contract_docs`), and the push step of references/work-on/phase-6.md and phase-9.md.
+
+    strip_contract_docs.py --root R --dossier ID [--base REF]            strip, in the working tree
+    strip_contract_docs.py --root R --dossier ID [--base REF] --check    exit 1 when the commit still adds one
+    strip_contract_docs.py --root R --all-changed [--check] ...          every changed file, every symbol
+    strip_contract_docs.py --selftest
+
+What is removed: a doc comment that this build added (a line the diff from the base adds; a comment that was
+on the base is never touched) to a symbol on the dossier's contract surface (a member of a surface type
+counts). The doc forms: TypeScript/JavaScript JSDoc `/** ... */` and a run of `//` lines, Rust `///` and
+`/** */`, C# `///`, Python docstrings. What stays:
+- A line the repository's lint allows: lint directives (`eslint-disable ... -- why`, `oxlint-...`),
+  `@ts-expect-error`, `@vitest-environment`, triple-slash references, a JSDoc that is only `@public` or
+  `@internal`, `# noqa`, `# type:`.
+- `@invariant <text>` and `@external-contract <source>: <reason>`: rewritten to the single-line form the lint
+  allows (`// @invariant <text>`; `#` in Python) where the doc comment was. A tag wrapped over several lines
+  is joined into one line.
+- A delimited comment (JSDoc, docstring) that mixes base lines and added lines whose delimiters were added
+  is left as it is and reported `MIXED`: edit it by hand. `--check` fails on it.
+
+The base: `--base REF` (default `origin/<branches.base>` of the repository profile), and the diff is from
+`git merge-base HEAD REF`. `--check` reads the committed `HEAD` (what a push sends), not the working tree;
+`--worktree-check` reads the working tree. The strip is idempotent: a second run removes nothing.
+
+The contract surface: `scripts/contract_surface.py --root R --dossier ID` (JSON `{"files": [...], "symbols":
+[{"file", "name"}]}`) when the plugin has it; otherwise the fallback in `contract_surface()` reads the
+dossier's `## Contract` code blocks: their paths, and the names each block declares. `--all-changed` takes
+every file the diff changes, every symbol.
+
+Importable: `contract_surface(root, dossier)`, `plan(root, surface, base, ref)`, `push_refusal(root)` (the
+guard of `git push`, used by hooks/bash_guard.py, gate_commit.py --push and fix_deferred_pr.py) and
+`docs_present(root)` (read by run_gates.py for the lint allowance). Both of the last two act only when the
+profile says `contract_docs: strip_before_push`, and fail open on any error.
+
+Exit codes: 0 stripped or clean; 1 `--check` found contract docs (or a MIXED block); 2 unusable input.
+No third-party imports.
+"""
+from __future__ import annotations
+
+import argparse
+import difflib
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass, field
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+LANG_BY_EXT = {
+    ".ts": "ts", ".tsx": "ts", ".mts": "ts", ".cts": "ts", ".js": "ts", ".jsx": "ts", ".mjs": "ts", ".cjs": "ts",
+    ".rs": "rust", ".cs": "csharp", ".py": "python",
+}
+TAG_PREFIX = {"ts": "//", "rust": "//", "csharp": "//", "python": "#"}
+
+# A comment text (without its `//`, `///`, `*` or `#`) that the lint allows, so it is never removed or flagged.
+DIRECTIVE = re.compile(
+    r"^(?:(?:eslint|oxlint)-(?:disable|enable)\S*\s|@ts-(?:expect-error|ignore|nocheck)\b|/\s*<reference\b|"
+    r"@vitest-environment\s|prettier-ignore\b|(?:istanbul|c8|v8) ignore\b|biome-ignore\b|turbopackIgnore\b|"
+    r"webpack\w+:|noqa\b|type:\s|pragma\b|#region\b|#endregion\b)")
+JSDOC_DIRECTIVE = re.compile(r"^@(?:public(?:\s.*)?|internal)$")
+TAG = re.compile(r"^@(invariant|external-contract)\b\s*(.*)$")
+
+TS_DECL = re.compile(
+    r"^\s*(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?"
+    r"(?:function\s*\*?|class|interface|type|enum|const\s+enum|const|let|var|namespace|module)\s+([A-Za-z_$][\w$]*)")
+TS_MEMBER = re.compile(
+    r"^\s*(?:(?:public|private|protected|static|readonly|abstract|override|async|declare|get|set|accessor)\s+)*"
+    r"(\*?\s*#?[A-Za-z_$][\w$]*)\s*[?!]?\s*(?:<[^>]*>\s*)?[(:=;,]")
+RUST_DECL = re.compile(
+    r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:(?:async|const|unsafe|default|extern\s+\"[^\"]*\")\s+)*"
+    r"(?:fn|struct|enum|trait|type|const|static|mod|union)\s+([A-Za-z_]\w*)")
+RUST_IMPL = re.compile(r"^\s*(?:unsafe\s+)?impl\b(?:\s*<[^{]*?>)?\s+(?:[\w:<>, ]+\s+for\s+)?([A-Za-z_][\w:]*)")
+RUST_MEMBER = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?([A-Za-z_]\w*)\s*[:,({]")
+CS_TYPE = re.compile(r"\b(?:class|struct|interface|record|enum)\s+([A-Za-z_]\w*)")
+CS_METHOD = re.compile(r"([A-Za-z_]\w*)\s*(?:<[^>()]*>)?\s*\(")
+CS_PROP = re.compile(r"([A-Za-z_]\w*)\s*(?:\{|=>|=|;|,|$)")
+PY_DECL = re.compile(r"^\s*(?:async\s+)?(?:def|class)\s+([A-Za-z_]\w*)")
+NOT_A_NAME = {"if", "for", "while", "switch", "return", "catch", "constructor", "new", "await", "throw", "else",
+              "case", "default", "do", "try", "import", "export", "from", "yield", "typeof", "super", "this"}
+
+
+class Unusable(Exception):
+    """Input this script cannot use: no dossier, no git, an unknown base. Exit 2."""
+
+
+def lang_of(path: str) -> str | None:
+    return LANG_BY_EXT.get(os.path.splitext(path)[1].lower())
+
+
+def git(root: str, *args: str, timeout: int = 30) -> tuple[int, str]:
+    try:
+        p = subprocess.run(["git", "-C", root, *args], capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.SubprocessError) as err:
+        return 1, str(err)
+    return p.returncode, p.stdout if p.returncode == 0 else p.stderr
+
+
+# --------------------------------------------------------------------------------------------- the surface
+
+
+def resolve_dossier(root: str, dossier: str) -> str:
+    if os.path.isfile(dossier):
+        return dossier
+    import driver_common as dc
+    try:
+        found = dc.resolve_dossier(dc.main_checkout(root), dossier, required=True, also=(root,))
+    except dc.Surprise as err:
+        raise Unusable(str(err)) from err
+    return found or ""
+
+
+def decl_name(line: str, lang: str) -> str | None:
+    """The name a declaration line declares, or None for a line that declares nothing."""
+    if lang == "ts":
+        m = TS_DECL.match(line)
+        if m:
+            return m.group(1)
+        m = TS_MEMBER.match(line)
+        if m:
+            name = m.group(1).lstrip("*").strip()
+            return None if name in NOT_A_NAME and name != "constructor" else name
+        return None
+    if lang == "rust":
+        m = RUST_DECL.match(line) or RUST_IMPL.match(line)
+        if m:
+            return m.group(1).split("::")[-1].split("<")[0]
+        m = RUST_MEMBER.match(line)
+        return m.group(1) if m and m.group(1) not in ("let", "use", "return", "match", "if", "else") else None
+    if lang == "csharp":
+        m = CS_TYPE.search(line)
+        if m:
+            return m.group(1)
+        head = line.split("=>")[0]
+        m = CS_METHOD.search(head)
+        if m and m.group(1) not in NOT_A_NAME:
+            return m.group(1)
+        m = CS_PROP.search(line.strip())
+        return m.group(1) if m and m.group(1) not in NOT_A_NAME else None
+    if lang == "python":
+        m = PY_DECL.match(line)
+        return m.group(1) if m else None
+    return None
+
+
+def _fallback_surface(root: str, dossier: str) -> dict:
+    """The dossier's `## Contract` code blocks: their paths, and the names each block declares."""
+    import dossier_edit
+    path = resolve_dossier(root, dossier)
+    with open(path, encoding="utf-8") as fh:
+        lines = fh.read().splitlines()
+    try:
+        blocks = dossier_edit.contract_blocks(lines)
+    except dossier_edit.Refused as err:
+        raise Unusable(f"{path}: {err}") from err
+    files: list[str] = []
+    symbols: list[dict] = []
+    for rel, a, b in blocks:
+        lang = lang_of(rel)
+        if not lang:
+            continue
+        if rel not in files:
+            files.append(rel)
+        for line in lines[a:b]:
+            name = decl_name(line, lang)
+            if name and {"file": rel, "name": name} not in symbols:
+                symbols.append({"file": rel, "name": name})
+    return {"files": files, "symbols": symbols}
+
+
+def contract_surface(root: str, dossier: str) -> dict:
+    """{"files": [...], "symbols": [{"file", "name"}]} of one dossier. The one swap point: the sibling
+    `contract_surface.py` when present, else the fallback reading the dossier's `## Contract` blocks."""
+    script = os.path.join(HERE, "contract_surface.py")
+    if os.path.isfile(script):
+        p = subprocess.run([sys.executable, script, "--root", root, "--dossier", dossier],
+                           capture_output=True, text=True, timeout=120)
+        if p.returncode == 0:
+            try:
+                data = json.loads(p.stdout)
+                if isinstance(data, dict) and isinstance(data.get("files"), list):
+                    data.setdefault("symbols", [])
+                    return data
+            except ValueError:
+                pass
+    return _fallback_surface(root, dossier)
+
+
+def changed_surface(root: str, base: str, ref: str | None) -> dict:
+    """--all-changed: every source file the diff from `base` changes, every symbol."""
+    args = ["diff", "--name-only", "--diff-filter=AMR", base] + ([ref] if ref else [])
+    rc, out = git(root, *args)
+    if rc != 0:
+        raise Unusable(f"git diff against {base} failed: {out.strip()[:200]}")
+    return {"files": [f for f in out.splitlines() if f and lang_of(f)], "symbols": []}
+
+
+# --------------------------------------------------------------------------------------------- the model
+
+
+@dataclass
+class Block:
+    start: int                  # first line (0-based, inclusive)
+    end: int                    # last line (inclusive)
+    kind: str                   # "line" (a run of // or ///), "delimited" (/** */), "docstring"
+    decl: int | None = None     # the declaration line it documents
+    name: str | None = None
+    containers: list[str] = field(default_factory=list)
+
+
+def _indent(line: str) -> int:
+    return len(line) - len(line.lstrip(" \t"))
+
+
+def comment_text(line: str, lang: str) -> str:
+    """A comment line without its markers: `// x`, `/// x`, ` * x`, `/** x */`, `# x`."""
+    s = line.strip()
+    for opener in ("/**", "///", "//!", "//", "/*", "#"):
+        if s.startswith(opener) and not (opener == "#" and lang != "python"):
+            s = s[len(opener):]
+            break
+    else:
+        if s.startswith("*") and not s.startswith("*/"):
+            s = s[1:]
+    if s.endswith("*/"):
+        s = s[:-2]
+    return s.strip().strip('"').strip("'").strip() if lang == "python" else s.strip()
+
+
+def _is_line_comment(line: str, lang: str) -> bool:
+    s = line.lstrip()
+    if lang in ("rust", "csharp"):
+        return s.startswith("///") and not s.startswith("////")
+    if lang == "ts":
+        return s.startswith("//")
+    return False
+
+
+def _skippable(line: str, lang: str) -> bool:
+    """A line between a doc comment and its declaration: a decorator or an attribute."""
+    s = line.strip()
+    if lang in ("ts", "python"):
+        return s.startswith("@")
+    if lang == "rust":
+        return s.startswith("#[")
+    if lang == "csharp":
+        return s.startswith("[") and s.endswith("]")
+    return False
+
+
+def _containers(lines: list[str], decl: int, lang: str) -> list[str]:
+    """The names of the declarations that enclose line `decl`, by indentation (outermost last)."""
+    out: list[str] = []
+    want = _indent(lines[decl])
+    for j in range(decl - 1, -1, -1):
+        line = lines[j]
+        if not line.strip() or _indent(line) >= want:
+            continue
+        name = decl_name(line, lang)
+        if not name:
+            continue  # a brace on its own line, a statement: the header is further up
+        out.append(name)
+        want = _indent(line)
+        if want == 0:
+            break
+    return out
+
+
+def doc_blocks(lines: list[str], lang: str) -> list[Block]:
+    out: list[Block] = []
+    i = 0
+    n = len(lines)
+    while i < n:
+        line = lines[i]
+        s = line.strip()
+        if lang == "python":
+            m = PY_DECL.match(line)
+            if m:
+                j, depth = i, 0
+                while j < n:  # the header may span lines: up to the `:` that closes it
+                    depth += lines[j].count("(") + lines[j].count("[") - lines[j].count(")") - lines[j].count("]")
+                    if depth <= 0 and lines[j].rstrip().endswith(":"):
+                        break
+                    j += 1
+                k = j + 1
+                while k < n and not lines[k].strip():
+                    k += 1
+                if k < n and re.match(r"^\s*[rRbBuU]?(\"\"\"|''')", lines[k]):
+                    quote = re.match(r"^\s*[rRbBuU]?(\"\"\"|''')", lines[k]).group(1)
+                    rest = lines[k].split(quote, 1)[1]
+                    end = k
+                    if quote not in rest:
+                        end = k + 1
+                        while end < n and quote not in lines[end]:
+                            end += 1
+                    out.append(Block(k, min(end, n - 1), "docstring", i, m.group(1), _containers(lines, i, lang)))
+                    i = end + 1
+                    continue
+            i += 1
+            continue
+        if (lang in ("ts", "rust") and s.startswith("/**") and not s.startswith("/**/")):
+            end = i
+            while end < n and "*/" not in (lines[end] if end > i else lines[end][lines[end].index("/**") + 3:]):
+                end += 1
+            block = Block(i, min(end, n - 1), "delimited")
+        elif _is_line_comment(line, lang):
+            end = i
+            while end + 1 < n and _is_line_comment(lines[end + 1], lang) and _indent(lines[end + 1]) == _indent(line):
+                end += 1
+            block = Block(i, end, "line")
+        else:
+            i += 1
+            continue
+        d = block.end + 1
+        while d < n and _skippable(lines[d], lang):
+            d += 1
+        if d < n and lines[d].strip():
+            name = decl_name(lines[d], lang)
+            if name:
+                block.decl, block.name, block.containers = d, name, _containers(lines, d, lang)
+        out.append(block)
+        i = block.end + 1
+    return out
+
+
+def on_surface(block: Block, names: set[str] | None) -> bool:
+    if block.name is None:
+        return False
+    if names is None:  # the file is on the surface with no symbol list: every symbol in it
+        return True
+    candidates = {block.name, *block.containers}
+    return any(re.split(r"::|\.|#", s)[-1] in candidates for s in names)
+
+
+def _kept(text: str, lang: str) -> bool:
+    return bool(DIRECTIVE.match(text))
+
+
+def _tags(lines: list[str], block: Block, lang: str) -> list[str]:
+    """The block's @invariant / @external-contract tags, each joined into one line of the allowed form."""
+    out: list[str] = []
+    texts = [comment_text(lines[k], lang) for k in range(block.start, block.end + 1)]
+    if block.kind == "docstring":
+        first = lines[block.start].strip()
+        texts[0] = re.sub(r"^[rRbBuU]?(\"\"\"|''')", "", first).strip()
+        texts = [re.sub(r"(\"\"\"|''')\s*$", "", t).strip() for t in texts]
+    cur: list[str] | None = None
+    for t in texts + [""]:
+        m = TAG.match(t)
+        if m or not t or t.startswith("@"):
+            if cur:
+                out.append(" ".join(x for x in cur if x))
+            cur = [f"@{m.group(1)}", m.group(2).strip()] if m else None
+        elif cur is not None:
+            cur.append(t)
+    prefix = TAG_PREFIX[lang]
+    return [f"{prefix} {t}" for t in out if len(t.split()) > 1]
+
+
+@dataclass
+class Edit:
+    file: str
+    line: int          # 1-based, for the report
+    name: str
+    removed: list[int]  # 0-based line indexes removed
+    insert: list[str]   # lines inserted at `at` (default: the first removed line)
+    mixed: bool = False
+    at: int | None = None
+
+
+def plan_text(rel: str, text: str, base_text: str | None, names: set[str] | None) -> list[Edit]:
+    """The edits that strip `text` (one file) of the contract docs the diff from `base_text` adds."""
+    lang = lang_of(rel)
+    if not lang:
+        return []
+    lines = text.split("\n")
+    base_lines = base_text.split("\n") if base_text is not None else []
+    added: set[int] = set()
+    for tag, _a1, _a2, b1, b2 in difflib.SequenceMatcher(None, base_lines, lines, autojunk=False).get_opcodes():
+        if tag in ("insert", "replace"):
+            added.update(range(b1, b2))
+    edits: list[Edit] = []
+    for block in doc_blocks(lines, lang):
+        span = range(block.start, block.end + 1)
+        new_lines = [k for k in span if k in added]
+        if not new_lines or not on_surface(block, names):
+            continue
+        texts = {k: comment_text(lines[k], lang) for k in span}
+        if block.kind == "delimited":
+            whole = " ".join(t for t in texts.values() if t).strip()
+            if JSDOC_DIRECTIVE.match(whole):
+                continue
+        ind = re.match(r"[ \t]*", lines[block.start]).group()
+        label = block.name or "?"
+        if block.kind == "line":
+            removed, insert = [], []
+            for k in new_lines:
+                t = texts[k]
+                if TAG.match(t):
+                    if lang == "ts" and not lines[k].lstrip().startswith("///"):
+                        continue  # `// @invariant ...` is already the single-line form the lint allows
+                    removed.append(k)
+                    if len(t.split()) > 1:
+                        insert.append(f"{ind}{TAG_PREFIX[lang]} {t}")
+                elif not _kept(t, lang):
+                    removed.append(k)
+            if removed:
+                edits.append(Edit(rel, block.start + 1, label, removed, insert))
+            continue
+        opener_closer_added = block.start in added and block.end in added
+        if len(new_lines) == len(span):
+            insert = [ind + t for t in _tags(lines, block, lang)]
+            removed = list(span)
+            if block.kind == "docstring":
+                nxt = block.end + 1
+                while nxt < len(lines) and not lines[nxt].strip():
+                    nxt += 1
+                decl_ind = _indent(lines[block.decl]) if block.decl is not None else 0
+                if nxt >= len(lines) or _indent(lines[nxt]) <= decl_ind:
+                    insert = insert + [ind + "pass"]
+            edits.append(Edit(rel, block.start + 1, label, removed, insert))
+        elif not opener_closer_added and block.start not in added and block.end not in added:
+            removed = [k for k in new_lines if not _kept(texts[k], lang)]
+            if removed:
+                tags = [f"{ind}{TAG_PREFIX[lang]} {texts[k]}" for k in removed
+                        if TAG.match(texts[k]) and len(texts[k].split()) > 1]
+                edits.append(Edit(rel, removed[0] + 1, label, removed, tags, at=block.start))
+        else:
+            edits.append(Edit(rel, block.start + 1, label, [], [], mixed=True))
+    return edits
+
+
+def apply_edits(text: str, edits: list[Edit]) -> str:
+    lines = text.split("\n")
+    drop: set[int] = set()
+    inserts: dict[int, list[str]] = {}
+    for e in edits:
+        if e.mixed or not e.removed:
+            continue
+        drop.update(e.removed)
+        inserts.setdefault(min(e.removed) if e.at is None else e.at, []).extend(e.insert)
+    out: list[str] = []
+    for k, line in enumerate(lines):
+        out.extend(inserts.get(k, []))
+        if k not in drop:
+            out.append(line)
+    return "\n".join(out)
+
+
+# --------------------------------------------------------------------------------------------- the runs
+
+
+def default_base(root: str) -> str:
+    try:
+        import repo_profile
+        branch = repo_profile.get(root, "branches.base")
+    except Exception:  # noqa: BLE001 - the profile's own error is reported by its loader elsewhere
+        branch = "development"
+    return f"origin/{branch}"
+
+
+def merge_base(root: str, ref: str) -> str:
+    rc, out = git(root, "merge-base", "HEAD", ref)
+    if rc == 0 and out.strip():
+        return out.strip()
+    rc, out = git(root, "rev-parse", "--verify", ref + "^{commit}")
+    if rc == 0 and out.strip():
+        return out.strip()
+    raise Unusable(f"the base {ref!r} does not resolve in {root}")
+
+
+def show(root: str, ref: str, path: str) -> str | None:
+    rc, out = git(root, "show", f"{ref}:{path}")
+    return out if rc == 0 else None
+
+
+def plan(root: str, surface: dict, base: str, ref: str | None) -> list[Edit]:
+    """Every edit over the surface files. `ref` None reads the working tree, else that commit."""
+    by_file: dict[str, set[str] | None] = {f: None for f in surface.get("files", [])}
+    for s in surface.get("symbols", []):
+        f, name = s.get("file"), s.get("name")
+        if f and name:
+            current = by_file.get(f)
+            by_file[f] = (current or set()) | {name}
+    edits: list[Edit] = []
+    for rel in sorted(by_file):
+        if ref:
+            text = show(root, ref, rel)
+        else:
+            full = os.path.join(root, rel)
+            text = open(full, encoding="utf-8", errors="replace").read() if os.path.isfile(full) else None
+        if text is None:
+            continue
+        edits += plan_text(rel, text, show(root, base, rel), by_file[rel])
+    return edits
+
+
+def strip(root: str, surface: dict, base: str) -> list[Edit]:
+    edits = plan(root, surface, base, None)
+    for rel in sorted({e.file for e in edits if e.removed}):
+        full = os.path.join(root, rel)
+        with open(full, encoding="utf-8") as fh:
+            text = fh.read()
+        new = apply_edits(text, [e for e in edits if e.file == rel])
+        if new != text:
+            with open(full, "w", encoding="utf-8") as fh:
+                fh.write(new)
+    return edits
+
+
+def report(edits: list[Edit], verb: str) -> list[str]:
+    out = []
+    for e in edits:
+        if e.mixed:
+            out.append(f"MIXED {e.file}:{e.line} {e.name} — the comment holds base lines and added delimiters; "
+                       f"left as it is, edit it by hand")
+        else:
+            kept = f", kept {len(e.insert)} line(s) as {', '.join(sorted({l.split()[1] for l in e.insert if len(l.split()) > 1}))}" if e.insert else ""
+            out.append(f"{verb} {e.file}:{e.line} {e.name} — {len(e.removed)} line(s){kept}")
+    return out
+
+
+def surface_for(root: str, dossier: str | None, all_changed: bool, base: str, ref: str | None) -> dict:
+    if dossier:
+        return contract_surface(root, dossier)
+    if all_changed:
+        return changed_surface(root, base, ref)
+    raise Unusable("name the dossier (--dossier ID) or pass --all-changed")
+
+
+def _strip_mode(root: str) -> bool:
+    import repo_profile
+    return repo_profile.get(root, "contract_docs") == "strip_before_push"
+
+
+def _derive_dossier(root: str) -> str | None:
+    try:
+        import driver_common as dc
+        return dc.derive_dossier(dc.main_checkout(root), root)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def push_refusal(root: str) -> str | None:
+    """The reason a push from `root` is refused, or None. Only under `contract_docs: strip_before_push`; the
+    committed HEAD is checked against the profile's base. Fails open: any error allows the push."""
+    try:
+        if not _strip_mode(root):
+            return None
+        base = merge_base(root, default_base(root))
+        dossier = _derive_dossier(root)
+        surface = contract_surface(root, dossier) if dossier else changed_surface(root, base, "HEAD")
+        found = plan(root, surface, base, "HEAD")
+    except Exception:  # noqa: BLE001 - a guard never blocks on its own failure
+        return None
+    if not found:
+        return None
+    first = report(found, "DOC")[:3]
+    cmd = f"python3 {os.path.join(HERE, 'strip_contract_docs.py')} --root {root} " + (
+        f"--dossier {dossier}" if dossier else "--all-changed")
+    return (f"contract-docs guard: this repository's profile says `contract_docs: strip_before_push`, and the "
+            f"commit you push still adds {len(found)} contract doc comment(s): {'; '.join(first)}. Strip them, run "
+            f"the gates with no lint allowance, commit, then push: `{cmd}`. The contract stays in the dossier's "
+            f"`## Contract` section.")
+
+
+def docs_present(root: str) -> bool | None:
+    """Under strip_before_push: True when the working tree still holds contract docs the build added, False
+    when it holds none, None when the profile does not strip or the answer is unknown."""
+    try:
+        if not _strip_mode(root):
+            return None
+        base = merge_base(root, default_base(root))
+        dossier = _derive_dossier(root)
+        surface = contract_surface(root, dossier) if dossier else changed_surface(root, base, None)
+        return bool(plan(root, surface, base, None))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+# --------------------------------------------------------------------------------------------- selftest
+
+TS_BASE = """export function keep(a: number): number {
+  return a
+}
+"""
+
+TS_HEAD = """/**
+ * Adds two numbers. Rounds half-up.
+ * @invariant the result is never NaN
+ *   for finite inputs
+ * @external-contract stripe-api: the amount is in cents
+ * @throws {RangeError} when a is negative
+ */
+export function add(a: number, b: number): number {
+  return a + b
+}
+
+export function keep(a: number): number {
+  return a
+}
+
+/** @public */
+export const VERSION = 1
+
+export class Box {
+  /** The number of items, zero for a new box. */
+  size(): number {
+    return 0
+  }
+
+  // oxlint-disable-next-line no-magic -- the fixture size
+  // The capacity, eight by default.
+  cap = 8
+}
+
+/** A helper outside the contract. */
+export function other(): void {}
+"""
+
+TS_STRIPPED = """// @invariant the result is never NaN for finite inputs
+// @external-contract stripe-api: the amount is in cents
+export function add(a: number, b: number): number {
+  return a + b
+}
+
+export function keep(a: number): number {
+  return a
+}
+
+/** @public */
+export const VERSION = 1
+
+export class Box {
+  size(): number {
+    return 0
+  }
+
+  // oxlint-disable-next-line no-magic -- the fixture size
+  cap = 8
+}
+
+/** A helper outside the contract. */
+export function other(): void {}
+"""
+
+PY_HEAD = '''def f(x):
+    """Rounds half-up.
+
+    @invariant x is never mutated
+    """
+    return x
+
+
+def g():
+    """Only a stub."""
+'''
+
+PY_STRIPPED = '''def f(x):
+    # @invariant x is never mutated
+    return x
+
+
+def g():
+    pass
+'''
+
+RUST_BASE = """/// Pre-existing doc.
+pub fn old() {}
+"""
+
+RUST_HEAD = """/// Pre-existing doc.
+/// A new line on an old doc.
+pub fn old() {}
+
+/// Opens the gate.
+#[must_use]
+pub fn open() -> bool { true }
+"""
+
+RUST_STRIPPED = """/// Pre-existing doc.
+pub fn old() {}
+
+#[must_use]
+pub fn open() -> bool { true }
+"""
+
+
+def selftest() -> int:
+    bad: list[str] = []
+
+    def check(name: str, ok: bool, detail: str = "") -> None:
+        if not ok:
+            bad.append(name)
+            print(f"FAIL  {name}" + (f"\n{detail}" if detail else ""))
+
+    names = {"add", "Box", "keep", "VERSION"}
+    edits = plan_text("a.ts", TS_HEAD, TS_BASE, names)
+    out = apply_edits(TS_HEAD, edits)
+    check("ts: JSDoc and // docs on surface symbols are stripped, tags rewritten, directives kept",
+          out == TS_STRIPPED, out)
+    check("ts: a symbol off the surface keeps its comment", "A helper outside the contract" in out)
+    check("ts: idempotent", plan_text("a.ts", out, TS_BASE, names) == [])
+    check("ts: a pre-existing comment is never touched",
+          plan_text("a.ts", TS_HEAD, TS_HEAD, names) == [])
+    check("ts: a file with no symbol list strips every symbol",
+          "A helper outside" not in apply_edits(TS_HEAD, plan_text("a.ts", TS_HEAD, TS_BASE, None)))
+    py = apply_edits(PY_HEAD, plan_text("m.py", PY_HEAD, None, None))
+    check("python: docstrings stripped, a body left empty gets `pass`, the tag kept", py == PY_STRIPPED, py)
+    rs = apply_edits(RUST_HEAD, plan_text("l.rs", RUST_HEAD, RUST_BASE, {"old", "open"}))
+    check("rust: an added /// line is removed, the base line and the attribute stay", rs == RUST_STRIPPED, rs)
+    cs_head = "public class Box\n{\n    /// <summary>Adds.</summary>\n    public void Add(int x) { }\n}\n"
+    cs = apply_edits(cs_head, plan_text("B.cs", cs_head, "", {"Box"}))
+    check("csharp: a member of a surface class loses its added /// doc", "<summary>" not in cs and "Add(int x)" in cs, cs)
+    mixed_base = "export class A {\n  run(): void {}\n}\n"
+    mixed_head = "/**\n * A runner.\nexport class A {\n  run(): void {}\n}\n"
+    check("an unclosed or odd block never crashes", isinstance(plan_text("x.ts", mixed_head, mixed_base, None), list))
+    jsdoc_base = "/**\n * Old text.\n */\nexport function z(): void {}\n"
+    jsdoc_head = "/**\n * Old text.\n * New contract text.\n */\nexport function z(): void {}\n"
+    z = apply_edits(jsdoc_head, plan_text("z.ts", jsdoc_head, jsdoc_base, {"z"}))
+    check("a line added inside a base JSDoc is removed, the base JSDoc stays", z == jsdoc_base, z)
+    tag_head = "/**\n * Old text.\n * @invariant z never throws\n */\nexport function z(): void {}\n"
+    zt = apply_edits(tag_head, plan_text("z.ts", tag_head, jsdoc_base, {"z"}))
+    check("a tag added inside a base JSDoc moves above it in the single-line form",
+          zt == "// @invariant z never throws\n" + jsdoc_base, zt)
+    mixed2_base = " * Old text.\nexport function y(): void {}\n"
+    mixed2_head = "/**\n * Old text.\n */\nexport function y(): void {}\n"
+    me = plan_text("y.ts", mixed2_head, mixed2_base, {"y"})
+    check("added delimiters around a base line are MIXED, left alone", len(me) == 1 and me[0].mixed)
+
+    with tempfile.TemporaryDirectory() as td:
+        repo = os.path.join(td, "repo")
+        env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+               "GIT_COMMITTER_EMAIL": "t@t", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
+
+        def g(*a: str) -> str:
+            return subprocess.run(["git", "-C", repo, *a], capture_output=True, text=True, env=env, check=True).stdout
+
+        os.makedirs(os.path.join(repo, "src"))
+        os.makedirs(os.path.join(repo, ".discovery", "dossiers"))
+        subprocess.run(["git", "init", "-q", "-b", "main", repo], check=True, env=env)
+        with open(os.path.join(repo, "src", "a.ts"), "w") as fh:
+            fh.write(TS_BASE)
+        g("add", "-A")
+        g("commit", "-q", "--no-gpg-sign", "-m", "base")
+        g("checkout", "-q", "-b", "feat/W-9-x")
+        with open(os.path.join(repo, "src", "a.ts"), "w") as fh:
+            fh.write(TS_HEAD)
+        dossier = os.path.join(repo, ".discovery", "dossiers", "W-9-x.md")
+        with open(dossier, "w") as fh:
+            fh.write("---\nid: W-9\n---\n## Contract\n\n### `src/a.ts`\n\n```ts\n"
+                     "export function add(a: number, b: number): number;\nexport class Box {\n  size(): number;\n}\n```\n\n"
+                     "## Work packages\n")
+        g("add", "src")
+        g("commit", "-q", "--no-gpg-sign", "-m", "build")
+        surface = contract_surface(repo, dossier)
+        check("fallback surface: the block's path and declared names",
+              surface["files"] == ["src/a.ts"] and {"file": "src/a.ts", "name": "add"} in surface["symbols"]
+              and {"file": "src/a.ts", "name": "size"} in surface["symbols"], json.dumps(surface))
+        r = subprocess.run([sys.executable, __file__, "--root", repo, "--dossier", dossier, "--base", "main",
+                            "--check"], capture_output=True, text=True)
+        check("CLI --check on the committed head with docs exits 1", r.returncode == 1, r.stdout + r.stderr)
+        r = subprocess.run([sys.executable, __file__, "--root", repo, "--dossier", dossier, "--base", "main"],
+                           capture_output=True, text=True)
+        check("CLI strip prints what it removed", r.returncode == 0 and "STRIP src/a.ts:1 add" in r.stdout, r.stdout + r.stderr)
+        text = open(os.path.join(repo, "src", "a.ts")).read()
+        check("CLI strip leaves the other symbol's doc (off the dossier surface)", "A helper outside" in text)
+        r = subprocess.run([sys.executable, __file__, "--root", repo, "--dossier", dossier, "--base", "main",
+                            "--worktree-check"], capture_output=True, text=True)
+        check("--worktree-check after the strip is clean", r.returncode == 0, r.stdout + r.stderr)
+        r = subprocess.run([sys.executable, __file__, "--root", repo, "--dossier", dossier, "--base", "main",
+                            "--check"], capture_output=True, text=True)
+        check("--check reads the commit, not the working tree: still 1 before the commit", r.returncode == 1)
+        g("commit", "-q", "--no-gpg-sign", "-am", "strip")
+        r = subprocess.run([sys.executable, __file__, "--root", repo, "--dossier", dossier, "--base", "main",
+                            "--check"], capture_output=True, text=True)
+        check("--check after the strip commit exits 0", r.returncode == 0, r.stdout + r.stderr)
+        r = subprocess.run([sys.executable, __file__, "--root", repo, "--dossier", dossier, "--base", "main"],
+                           capture_output=True, text=True)
+        check("a second strip removes nothing", r.returncode == 0 and "nothing to strip" in r.stdout, r.stdout)
+        # The guard: off without a profile, on with strip_before_push.
+        saved = os.environ.get("ASD_PROFILE")
+        try:
+            os.environ.pop("ASD_PROFILE", None)
+            os.environ["ASD_PROFILES_DIR"] = os.path.join(td, "profiles")
+            g("reset", "-q", "--hard", "HEAD~1")
+            check("no profile: the push guard says nothing", push_refusal(repo) is None)
+            prof = os.path.join(td, "p.json")
+            with open(prof, "w") as fh:
+                json.dump({"contract_docs": "strip_before_push", "branches": {"base": "main", "release": None}}, fh)
+            os.environ["ASD_PROFILE"] = prof
+            g("update-ref", "refs/remotes/origin/main", "main")
+            why = push_refusal(repo) or ""
+            check("strip_before_push: a head with docs is refused, naming the fix",
+                  "contract-docs guard" in why and "--dossier W-9" in why, why)
+            check("docs_present sees the working tree", docs_present(repo) is True)
+            g("reset", "-q", "--hard", "main")
+            check("a head with no added docs passes the guard", push_refusal(repo) is None)
+            check("docs_present: False on a clean tree", docs_present(repo) is False)
+        finally:
+            os.environ.pop("ASD_PROFILES_DIR", None)
+            if saved is None:
+                os.environ.pop("ASD_PROFILE", None)
+            else:
+                os.environ["ASD_PROFILE"] = saved
+    print("selftest: " + ("FAIL" if bad else "ok"))
+    return 1 if bad else 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--root", default=".")
+    ap.add_argument("--dossier", help="dossier ID or path: its contract surface is what is stripped")
+    ap.add_argument("--all-changed", action="store_true", help="every changed source file, every symbol")
+    ap.add_argument("--base", help="the ref the build forked from (default origin/<branches.base>)")
+    ap.add_argument("--check", action="store_true", help="read the committed HEAD; exit 1 when it adds contract docs")
+    ap.add_argument("--worktree-check", action="store_true", help="the same check on the working tree")
+    ap.add_argument("--selftest", action="store_true")
+    a = ap.parse_args(argv)
+    if a.selftest:
+        return selftest()
+    root = os.path.abspath(a.root)
+    try:
+        base = merge_base(root, a.base or default_base(root))
+        ref = "HEAD" if a.check else None
+        surface = surface_for(root, a.dossier, a.all_changed, base, ref)
+        if a.check or a.worktree_check:
+            found = plan(root, surface, base, ref)
+            for line in report(found, "DOC"):
+                print(line)
+            where = "HEAD" if a.check else "the working tree"
+            if found:
+                print(f"CONTRACT-DOCS: FAIL — {where} adds {len(found)} contract doc comment(s) over "
+                      f"{len({e.file for e in found})} file(s); run strip_contract_docs.py and commit")
+                return 1
+            print(f"CONTRACT-DOCS: clean — {where} adds no contract doc comment ({len(surface['files'])} surface file(s))")
+            return 0
+        edits = strip(root, surface, base)
+        for line in report(edits, "STRIP"):
+            print(line)
+        done = [e for e in edits if e.removed]
+        mixed = [e for e in edits if e.mixed]
+        if not edits:
+            print(f"CONTRACT-DOCS: nothing to strip ({len(surface['files'])} surface file(s))")
+        else:
+            print(f"CONTRACT-DOCS: stripped {len(done)} comment(s) in {len({e.file for e in done})} file(s)"
+                  + (f"; {len(mixed)} MIXED left for a hand edit" if mixed else ""))
+        return 1 if mixed else 0
+    except Unusable as err:
+        print(f"strip_contract_docs: UNUSABLE — {err}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
