@@ -73,8 +73,15 @@ This is the step everything else depends on.
    forks from and merges back into:
 
    ```
-   git worktree add ../<repo>-<ID> -b <type>/<JIRA-KEY>-<slug> <baseline>
+   python3 ${PLUGIN_ROOT}/scripts/worktree_cmd.py add --root <main checkout> \
+     --path ../<repo>-<ID> --branch <type>/<JIRA-KEY>-<slug> --start <baseline>
    ```
+
+   It runs `git worktree add`, or the repository's own `worktree.create`
+   command when its profile names one (that command can also set up a
+   database, `.env.local` and ports). It prints the worktree's path: that path
+   is `X`, also when the repository's command put it somewhere else. Never run
+   a bare `git worktree add` for `X`.
 
    `fix/` for a defect, `feat/` for new behaviour, `chore/` for mechanical work.
    The branch keys off the **Jira key**, never the dossier ID; fall back to the
@@ -238,7 +245,7 @@ This is the step everything else depends on.
 
    Detail: `ref_section` with `phase-2-conditional` and the heading "Read the repository's commit hooks before the contract commit, and decide the hook policy". (every run records `hooks=none` or `hooks=<hook> — <policy>` before the fan-out (`--pre-fanout` refuses without it) and `contract_commit=$(git rev-parse HEAD)` right after the contract commit; read it when the repository has commit hooks.)
 
-   Kanban: a dossier with `delivery: kanban` takes `SUITE-RUNNER: ci` on base `development`, no stub or stack run; read `ref_section` `phase-2-conditional`, heading "Kanban delivery", instead of choosing below.
+   Kanban: a dossier with `delivery: kanban` takes `SUITE-RUNNER: ci` on base `<kanban target>` (`branches.py get kanban-target`; `development` without a profile), no stub or stack run; read `ref_section` `phase-2-conditional`, heading "Kanban delivery", instead of choosing below.
 
    **Decide the suite runner by coverage, beside the hook policy.** Inspect
    the target's repository instructions, full-suite entry point and CI

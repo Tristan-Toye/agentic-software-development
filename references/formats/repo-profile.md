@@ -48,14 +48,20 @@ python3 ${PLUGIN_ROOT}/scripts/repo_profile.py where            # the file in fo
 python3 ${PLUGIN_ROOT}/scripts/repo_profile.py check            # validate; one line per problem
 python3 ${PLUGIN_ROOT}/scripts/repo_profile.py get features.adr # one value, JSON
 python3 ${PLUGIN_ROOT}/scripts/repo_profile.py summary          # what the session start shows
+python3 ${PLUGIN_ROOT}/scripts/branches.py show                 # the branches and delivery methods in force
 ```
+
+Scripts never read `branches.*` or `delivery.*` themselves: they ask
+`scripts/branches.py` (base, release, the batch branch and its prefix, the
+targets, the verify methods). Every build worktree is made and removed
+through `scripts/worktree_cmd.py`.
 
 ## Keys
 
 | Key | Values (default first) | Read by |
 |---|---|---|
 | `languages` | `"auto"` or a list of `rust`, `python`, `csharp`, `typescript` | Language detection: visual review, code navigation, stub materialising. A list replaces detection. |
-| `branches.base` | `"development"` | The branch a build forks from and a PR targets when the delivery section does not say otherwise. |
+| `branches.base` | `"development"` | The branch a build forks from and a PR targets when the delivery section does not say otherwise. Plan and research PRs (`merge_docs_prs.py`), the mainline of `/fix-deferred` and the dashboard read it through `scripts/branches.py`. |
 | `branches.release` | `"production"`, or `null` | The release branch, when there is one. |
 | `contract_docs` | `persistent`, `strip_before_push` | `strip_before_push`: the contract's doc comments exist during the build (blind agents and arbitration read them), and they are removed before the branch is pushed. Use it for a repository that allows no doc comments. |
 | `features.adr` | `true` | Phase 8a. The format comes from `adr.format`. |
@@ -77,10 +83,10 @@ python3 ${PLUGIN_ROOT}/scripts/repo_profile.py summary          # what the sessi
 | `nav.structural` | `true` | The code-navigation tools that need no doc comments: outline, find, callers, search, signature. |
 | `nav.contract` | `everywhere`, `surface`, `off` | Contract and doc reads (`code_item` in `contract` or `doc` mode). `surface`: only for the symbols on the dossier's contract surface, because nothing else carries a contract. |
 | `nav.enforce` | `redirect`, `surface`, `off` | When the read guard sends a raw file read to the navigation tools. `surface`: only for files on the contract surface. |
-| `delivery.flows` | `null` or `{"stub": bool, "kanban": bool}` | Which flows the repository allows. `null` keeps the dashboard switch (`~/.agentic/delivery-flows.json`). |
-| `delivery.stub` | `{branch, target, verify}` | How a batch is integrated: the integration branch pattern, its target and how it is verified (`stack-suite`, `proofs`, `ci`). |
-| `delivery.kanban` | `{target, verify}` | How a direct PR is targeted and verified (`ci`, `proofs`). |
-| `worktree.create`, `worktree.remove` | `null` | The repository's own worktree commands. `{path}` and `{branch}` are filled in. `null` means plain `git worktree add` and `remove`. |
+| `delivery.flows` | `null` or `{"stub": bool, "kanban": bool}` | Which flows the repository allows. It wins over the dashboard switch (`delivery_flows.py`, `classify_delivery.py`, `auto_work.py`, the dashboard, which shows "set by profile" and refuses the toggle). `null` keeps the dashboard switch (`~/.agentic/delivery-flows.json`). |
+| `delivery.stub` | `{branch, target, verify}` | How a batch is integrated: the integration branch pattern (`<date>` is today, `<name>` the batch name, `batch-<date>` without one), its target and how it is verified. `stack-suite`: the full stack suite in the VM, the `local-stack` receipt, `land_stub.py` may merge. `proofs`: on the batch head, the local stack, the full suite for the affected code and every member's saved proofs (`proof_run.py`); one bundle goes to each member's ticket and to the batch PR, which stays a draft until then and is then marked ready (never merged). `ci`: CI on the head is the only proof. Read by `stub_target.py`, `merge_dossier.py`, `land_stub.py`, `/stub` and the dashboard. |
+| `delivery.kanban` | `{target, verify}` | How a direct PR is targeted and verified. `ci`: CI is the only proof. `proofs`: the dossier's own proof phase is a proof beside CI. |
+| `worktree.create`, `worktree.remove` | `null` | The repository's own worktree commands, for every build worktree (`scripts/worktree_cmd.py`). They run in the main checkout. `{path}` (the path the pipeline asks for), `{name}` (its last part, `<repo>-<ID>`), `{branch}` and `{main}` are filled in, shell-quoted. A new branch is cut at the pipeline's start point first. The command may put the worktree elsewhere: the helper finds it by its branch. `null` means plain `git worktree add` and `remove`. |
 | `commits.subject` | `key-prefix`, `conventional` | `KEY-1: summary`, or `type(scope): summary`. |
 | `guardrails.blocked_commands` | `[]` | Command patterns that no agent of the pipeline runs (refused by the Bash guard). |
 | `standards` | `{}` | Role to a list of repository files that bind that role, in addition to the plugin's standards. Roles: `orchestrator`, `plan`, `implementer`, `unit-test-author`, `integration-test-author`, `reviewer`, `reviewer:<lens>`, `document-drafter`. A repository standard wins over a plugin standard on the same point. |
@@ -108,7 +114,7 @@ that owns the step still honours it, by the rule above.
   "delivery": { "flows": { "stub": true, "kanban": true },
                 "stub": { "branch": "feature/<name>", "target": "main", "verify": "proofs" },
                 "kanban": { "target": "main", "verify": "proofs" } },
-  "worktree": { "create": "bin/create-worktree.sh {path} {branch}", "remove": "bin/remove-worktree.sh {path}" },
+  "worktree": { "create": "bin/create-worktree.sh {name} {branch}", "remove": "bin/remove-worktree.sh {name} --keep-branch --force" },
   "commits": { "subject": "conventional" },
   "guardrails": { "blocked_commands": ["pnpm db:dump-from-prod*", "bin/dump-prod-org*", "bin/prod-db-ro*"] },
   "standards": { "implementer": ["AGENTS.md"] }

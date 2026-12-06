@@ -74,6 +74,33 @@ real-uncertainty questions, each passing `--kind`, and never an approval
   command's run is what supplies that status. When a ruleset is missing or
   wrong, print the recipe and stop — never work around a ruleset.
 
+## The repository's branches and verify method
+
+The names in this file are the defaults. The repository profile
+(`references/formats/repo-profile.md`) can change them. Read the values in
+force once, at the start:
+
+`python3 ${PLUGIN_ROOT}/scripts/branches.py show --root <main checkout>`
+
+- `development` in this file means `stub-target` (`delivery.stub.target`), the
+  branch the batch merges into. `origin/development` means `origin/<stub-target>`.
+- `stub/<date>` and `stub/*` mean the batch branch pattern `stub-pattern`
+  (`delivery.stub.branch`, such as `feature/<name>`) and its prefix
+  `stub-prefix`. `<date>` in a branch or file name is the part of the batch
+  branch after that prefix.
+- `stub-verify` (`delivery.stub.verify`) is the method that proves the batch.
+  It selects the steps:
+
+| `stub-verify` | The proof (Step 6) | The receipt | The batch PR | Who merges |
+|---|---|---|---|---|
+| `stack-suite` (default) | The full stack suite in the VM, as Step 6 says. | `local-stack`, posted by Step 6. | Ready from Step 3. | The owner, or `land_stub.py` when the owner turned it on. |
+| `proofs` | Step 6P: the local stack, the full suite for the affected code, and every member's saved proofs on the batch head. | None. One combined proof bundle, attached to each member's ticket and to the batch PR. | Draft from Step 3. Step 9 marks it ready when the run is green, so the target's merge queue can take it. | The owner (or the merge queue the owner starts). Never this run, never `land_stub.py`. |
+| `ci` | CI on the head (Step 5) is the full run. Step 6 is recorded `skipped — disabled by repo profile (delivery.stub.verify)`. | None. | Ready from Step 3. | The owner. Never `land_stub.py`. |
+
+With `proofs` or `ci`, no step of this file posts `local-stack`, runs
+`stack_checkout.py`, or reads a ruleset that requires `local-stack`. Each
+mention of the receipt below applies to `stack-suite` only.
+
 ## Gates — before anything
 
 **Repository profile — first, before these gates.** The session start shows
@@ -91,9 +118,13 @@ question:
 
 1. This command **pushes the stub branch when it is missing**, and **opens
    the pull request stub → development**.
-2. It **runs the full stack suite once in the VM** —
+2. With `stack-suite`, it **runs the full stack suite once in the VM** —
    `scripts/run_all_tests.sh --stack` through `run_tests.py --vm` — and
-   **posts the `local-stack` receipt** on that pull request. In a repository
+   **posts the `local-stack` receipt** on that pull request. With `proofs`, it
+   **brings up the local stack, runs the suite and every member's proofs**
+   (Step 6P), **attaches the proof bundle** to each member's ticket and to the
+   pull request, and **marks the pull request ready** when the run is green.
+   With `ci`, CI on the head is the run. In a repository
    with no local stack suite (no `suite_markers` in its stack config, the
    runner's `config/stack-repair.json` or `.agentic/stack-repair.json`), CI
    on the head is the full run: no receipt, and no `ATTENTION:` line for its
@@ -250,8 +281,11 @@ Push the stub when origin lacks it. Open the pull request —
 `Stub <date>: <N> dossiers`, body a short summary per dossier from the
 census, a `## Receipt` section left as `pending`, and a
 `## Fix rounds` section left empty. On resume, edit the existing pull
-request; never open a second one. Ready, not draft — the checks run either
-way, and merging stays the user's.
+request; never open a second one. With `stack-suite` and `ci`: ready, not
+draft — the checks run either way, and merging stays the user's. With
+`proofs`: a draft (`--draft`). A repository whose target has a merge queue
+skips the tests of a draft, and a ready pull request enters the queue: it
+becomes ready only in Step 9, after the proof run is green.
 
 ## Step 3a — Preflight: the cheap checks before CI and the full run
 
@@ -362,6 +396,11 @@ suite failures do.
 
 ## Step 6 — The one full run
 
+With `stub-verify: proofs`, go to Step 6P instead. With `ci`, record
+`skipped — disabled by repo profile (delivery.stub.verify)` in the record and
+go to Step 7: the green CI of Step 5 is the run, and a later head needs green
+CI again (Step 5), not a run of this step.
+
 The integrated verdict, once per head, in the VM, on the guarded path:
 
 1. **The stack checkout**, the persistent checkout for stack work at the
@@ -410,6 +449,49 @@ The integrated verdict, once per head, in the VM, on the guarded path:
    selected run and repeats the full command once, on the head that carries
    every fix. Documentation-only changes do not invalidate it; log the ruling
    either way.
+
+## Step 6P — The proof run (`stub-verify: proofs`)
+
+The integrated verdict, once per head, on the batch head, with no VM and no
+receipt. It needs `scripts/proof_run.py` of this plugin (the proof phase,
+`references/formats/repo-profile.md`, `features.proofs`); `<PROOF>` below is
+that script's absolute path under `${PLUGIN_ROOT}`. When that script is
+missing, or it refuses the `stack`, `replay` or `attach` action (exit 2,
+unknown action), stop: record `PROOF-RUN: stopped — proof_run.py <action> is
+not available`, post it as a note, end Step 9 with `STUB-RESULT: red` and an
+`ATTENTION:` line, and leave the pull request a draft. Never fall back to
+another method.
+
+1. **The proof checkout.** One build worktree of the batch branch, made
+   through the repository's own worktree command:
+   `python3 ${PLUGIN_ROOT}/scripts/worktree_cmd.py add --root <main checkout>
+   --path <parent>/<repo>-<batch slug>-proofs --branch <batch branch> --start
+   origin/<batch branch>`. It prints the path; use that path as `<checkout>`.
+   On a later head, `git -C <checkout> pull --ff-only`. Never check out the
+   main checkout.
+2. **The stack.** `python3 <PROOF> stack up --root
+   <checkout>`.
+3. **The suite.** The repository's full test command for every package the
+   census touched, with its database tests (`AGENTS.md` and the repository
+   standards name it), through the one door:
+   `python3 ${PLUGIN_ROOT}/scripts/run_tests.py --log <file> --workdir
+   <checkout> -- <that command>`. Read the counts and each failure from what it
+   prints.
+4. **The proofs.** For each census dossier:
+   `python3 <PROOF> replay --root <checkout>
+   --dossier <ID> --out <bundle dir>/<ID>`. It re-runs the dossier's saved
+   proofs on this head. A red replay is a failure of that dossier.
+5. **Record.** One line: `PROOF-RUN: green|red — head <sha>, suite <passed>
+   passed <failed> failed, proofs <green>/<total>`. Every skipped test is named,
+   as for a receipt.
+6. **The stack down.** `python3 <PROOF> stack down
+   --root <checkout>`, also after a red run.
+
+A red run enters the Step 8 loop. Step 8 item 5 re-runs the failing tests and
+the failing dossier's replay; item 6 repeats this step once, on the head that
+carries every fix. The bundle that Step 9 attaches is the one of the last
+green run, and it names that head. Documentation-only changes do not
+invalidate it.
 
 ## Step 7 — Audit every dossier against its criteria
 
@@ -466,7 +548,8 @@ reports a green full run:
 6. **The full run, once.** When no failure group of the last full run is
    open and the selected run of the last round is green: Step 4 again (the
    map refresh, so the final head carries current maps), then Step 6 again
-   on that head. The fixes changed product code, so the receipt must
+   on that head (Step 6P with `proofs`; with `ci`, green CI on that head). The
+   fixes changed product code, so the receipt (or the proof run) must
    describe the head that carries all of them before the pull request can be
    called green. A red full run opens the loop again from item 1.
 
@@ -499,6 +582,24 @@ the number of fix rounds and what each fixed; the map refresh (pull request merg
 `/plan D-n` seed, never an unratified write; and the one act left — the
 merge into `development`, which is never yours. Then close the time-logging
 session, if one was opened.
+
+**With `stub-verify: proofs`, when the run ended green:**
+
+1. Attach the bundle of the last green Step 6P run (the directory that holds
+   each member's replay bundle and the suite log) to each member and to the
+   pull request (`<PROOF>` as Step 6P names it): for each census dossier,
+   `python3 <PROOF> attach --root <checkout>
+   --dossier <ID> --bundle <bundle dir> --pr <the pull request URL>`.
+2. Write the report and the `STUB-RESULT` block below.
+3. Mark the pull request ready: `gh pr ready <N>`. This puts it in reach of
+   the target's merge queue. Adding it to the queue and merging it stay the
+   owner's. A red run leaves the pull request a draft.
+4. Remove the proof checkout:
+   `python3 ${PLUGIN_ROOT}/scripts/worktree_cmd.py remove --root <main
+   checkout> --path <checkout>`.
+
+`land_stub.py` merges nothing with `proofs` or `ci`: it records
+`skipped — disabled by repo profile (delivery.stub.verify)`.
 
 Recommend, in the report and never as a step you run: once the stub is merged, the user runs
 `scripts/trust_report.py --root <repo>` to see how far this stub's dossiers can be trusted.
@@ -533,6 +634,9 @@ report and needs none.
 - **One full run per head.** Reuse the verdict until relevant inputs
   change; there are no stability repeats without an observed flake, and an
   observed flake is repeated alone (Step 8), never by a second full run.
+- **The proof matches `stub-verify`.** `stack-suite`: the receipt. `proofs`:
+  the Step 6P run and its bundle. `ci`: green CI. Never another method in
+  place of the one the profile names.
 - **The receipt comes from a full run on the final head, always.** A
   selected run proves a fix round and nothing more: it posts no receipt, and
   no number of green selected runs replaces the full run that follows them.

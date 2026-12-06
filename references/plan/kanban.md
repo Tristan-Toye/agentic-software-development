@@ -6,7 +6,15 @@
 
 A repo can ship a dossier through the **stub** flow (a weekly stub, one full
 stack run) or the **kanban** flow (the PR merges into `development`, CI is its
-only proof, the stack proof waits for the next `/stub`). Kanban is for small,
+only proof, the stack proof waits for the next `/stub`).
+
+The repository profile can rename these and change the proof. Read them with
+`python3 ${PLUGIN_ROOT}/scripts/branches.py show --root ${RUN_ROOT}`: the kanban
+PR merges into `kanban-target`; `kanban-verify: proofs` adds the dossier's own
+proof phase to CI; a stub batch is a `stub-pattern` branch into `stub-target`,
+proven by `stub-verify` (`stack-suite` is the full stack run, `proofs` the
+batch proof run, `ci` CI alone). When the profile sets `delivery.flows`, those
+are the repo's flows and the dashboard switch is read-only. Kanban is for small,
 fast changes: bug fixes, items born from a deferred report. Which flow a dossier
 takes is mechanical, never a feeling.
 

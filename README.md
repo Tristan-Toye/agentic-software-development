@@ -194,6 +194,12 @@ therefore take the same steps. A step the profile turns off is recorded as
 stops the command. The keys and an example are in
 `references/formats/repo-profile.md`.
 
+The branches and the delivery method come from the profile too:
+`scripts/branches.py` names the base and release branches, the batch (stub)
+branch, the targets and how each flow is verified (`stack-suite`, `proofs`,
+`ci`), and `scripts/worktree_cmd.py` makes every build worktree with the
+repository's own command when it has one.
+
 ## The Claude Code surface
 
 The pipeline runs under Claude Code, the only host. Claude Code loads the agent

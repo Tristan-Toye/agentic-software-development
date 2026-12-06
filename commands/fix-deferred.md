@@ -116,7 +116,7 @@ Before any of that, the script settles what is not the owner's to rule on:
 - `COVERED: D-n — W-m (status) cites <ID> D-n` — another dossier already
   carries it. The record says `dossier`; never ask about it.
 - `CHECK: D-n — <signals> — otherwise <direct|ask: reason>` — development
-  changed the anchored lines since the stack base forked from it, or another
+  (the base branch, `branches.py get base`; the line names it) changed the anchored lines since the stack base forked from it, or another
   dossier's `anchors:` name the same file (`anchors <path:line>` within 15
   lines; `anchors the same file, <path:line>` elsewhere in it, its nearest
   line: another caller of the same defect is common). Read that commit or
