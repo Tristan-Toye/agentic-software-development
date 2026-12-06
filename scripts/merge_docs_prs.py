@@ -9,7 +9,7 @@ The dashboard's "Non-code PRs" panel on the repo page and its "Merge all" button
     merge_docs_prs.py --root R merge [--dry-run]
     merge_docs_prs.py --selftest
 
-The base of a PR is one of: `development`, or an OPEN stub (a `stub/*` branch still on origin whose pull request into
+The base of a PR is one of: the base branch (`branches.base` of the repository profile; `development` without one), or an OPEN stub (a `stub/*` branch still on origin whose pull request into
 development has not merged; the rule scripts/stub_target.py uses). A PR into a merged or deleted stub, or into any other
 branch (a feature branch such as W-215's), is left out: it is not this panel's to merge. Each row carries its `base`.
 
@@ -64,8 +64,16 @@ def checks_of(rollup: list) -> str:
     return "green"
 
 
-def dev_files(root: str, branch: str = "development") -> set[str]:
-    """Dossier file paths already on origin/BRANCH (fetches it first)."""
+def base_branch(root: str) -> str:
+    """The branch a plan or research PR targets: the repository profile's `branches.base` (`development` without one)."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import branches
+    return branches.base(root)
+
+
+def dev_files(root: str, branch: str | None = None) -> set[str]:
+    """Dossier file paths already on origin/BRANCH (default: the base branch; fetches it first)."""
+    branch = branch or base_branch(root)
     subprocess.run(["git", "-C", root, "fetch", "-q", "origin", branch], capture_output=True, timeout=120)
     out = subprocess.run(["git", "-C", root, "ls-tree", "--name-only", f"origin/{branch}", ".discovery/dossiers/"],
                          capture_output=True, text=True, timeout=30).stdout
@@ -110,19 +118,23 @@ def rows(root: str, merged_ids: set[str] | None = None) -> tuple[list[dict], str
     prs = [p for p in prs if re.match(r"(plan|docs)/", p.get("headRefName", "")) and not p["headRefName"].startswith("plan/queue-batch-")]  # a batch PR is the queue's own
     # The base: development, or an open stub (still on origin, not merged into development). A PR into anything
     # else (a merged or deleted stub, a feature branch) is left out: it is not ours to merge.
-    stub_bases = {p.get("baseRefName", "") for p in prs if re.match(r"stub/", p.get("baseRefName", ""))}
+    dev = base_branch(root)
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import branches
+    stub_bases = {p.get("baseRefName", "") for p in prs if re.match(r"stub/", p.get("baseRefName", ""))
+                  or p.get("baseRefName", "").startswith(branches.stub_prefix(root))} - {dev}
     live, err = open_stubs(root, stub_bases) if stub_bases else (set(), "")
     if err:
         return [], err
-    prs = sorted([p for p in prs if (p.get("baseRefName") or "development") == "development" or p.get("baseRefName") in live], key=lambda p: p["number"])
-    on_dev = dev_files(root)
-    base_files = {"development": on_dev, **{b: dev_files(root, b) for b in live}}
+    prs = sorted([p for p in prs if (p.get("baseRefName") or dev) == dev or p.get("baseRefName") in live], key=lambda p: p["number"])
+    on_dev = dev_files(root, dev)
+    base_files = {dev: on_dev, **{b: dev_files(root, b) for b in live}}
     ids_of = lambda fs: {m.group(1) for f in fs if (m := ID_RE.match(f))}
     taken = ids_of(on_dev) | (merged_ids or set())   # ids merged in this run count even before the fetch shows them
     seen: dict[str, int] = {}
     out_rows = []
     for p in prs:
-        base = p.get("baseRefName") or "development"
+        base = p.get("baseRefName") or dev
         on_base = base_files[base]
         files = [f.get("path", "") for f in p.get("files") or []]
         code = [f for f in files if not DOC_RE.search(f)]
@@ -133,7 +145,7 @@ def rows(root: str, merged_ids: set[str] | None = None) -> tuple[list[dict], str
         dup = ""
         for i in ids:
             if i in taken:
-                dup = f"{i} is already on development"
+                dup = f"{i} is already on {dev}"
             elif i in ids_of(on_base):
                 dup = f"{i} is already on {base}"
             elif i in seen:

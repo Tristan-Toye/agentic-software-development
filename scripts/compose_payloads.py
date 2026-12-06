@@ -2285,10 +2285,12 @@ def package_worktree(root: str, code: str, branch: str, base: str) -> tuple[str,
     if os.path.exists(path):
         raise Refusal("%s exists and is not a worktree of this repository" % path)
     have = git_out(root, "rev-parse", "--verify", "--quiet", "refs/heads/" + pkg_branch)[0] == 0
-    cmd = ["git", "-C", root, "worktree", "add"] + ([path, pkg_branch] if have else ["-b", pkg_branch, path, base])
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
-    if proc.returncode:
-        raise Refusal("git worktree add %s failed: %s" % (path, (proc.stderr or proc.stdout).strip()[:200]))
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import worktree_cmd   # the repository's worktree.create when its profile names one, else git worktree add
+    try:
+        path = worktree_cmd.add(root, path, pkg_branch, None if have else base)
+    except worktree_cmd.WorktreeError as e:
+        raise Refusal("%s: %s" % (path, e))
     setup = os.path.join(root, ".worktree-setup.sh")
     if os.access(setup, os.X_OK):
         subprocess.run([setup, root, path], capture_output=True, text=True, check=False)

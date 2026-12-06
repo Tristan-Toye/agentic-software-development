@@ -34,6 +34,9 @@ import subprocess
 import sys
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import branches  # noqa: E402  (the batch branch pattern and its target come from the repository profile)
+
 
 def sh(cmd: list[str], cwd: str | None = None, timeout: int = 120) -> tuple[int, str]:
     try:
@@ -55,19 +58,19 @@ def stubs(root: str) -> list[str]:
     wait = float(os.environ.get("ASD_STUB_RETRY_WAIT") or 5)
     out = ""
     for i in range(tries):
-        rc, out = sh(["git", "-C", root, "ls-remote", "--heads", "origin", "stub/*"])
+        rc, out = sh(["git", "-C", root, "ls-remote", "--heads", "origin", branches.stub_prefix(root) + "*"])
         if rc == 0:
             return sorted((l.split("\t")[1].removeprefix("refs/heads/") for l in out.splitlines() if "\t" in l), reverse=True)
         if i + 1 < tries:
             time.sleep(wait * 2 ** i)
-    grc, gout = gh(root, "api", "repos/{owner}/{repo}/git/matching-refs/heads/stub/", "--jq", ".[].ref")
+    grc, gout = gh(root, "api", "repos/{owner}/{repo}/git/matching-refs/heads/" + branches.stub_prefix(root), "--jq", ".[].ref")
     if grc == 0:
         return sorted((l.strip().removeprefix("refs/heads/") for l in gout.splitlines() if l.strip()), reverse=True)
     raise RuntimeError("git ls-remote failed: " + out[:200] + " (gh api: " + gout[:100] + ")")
 
 
 def into_dev(root: str, branch: str) -> str:
-    rc, out = gh(root, "pr", "list", "--head", branch, "--base", "development", "--state", "all", "--json", "state", "-q", '[.[].state] | join(",")')
+    rc, out = gh(root, "pr", "list", "--head", branch, "--base", branches.stub_target(root), "--state", "all", "--json", "state", "-q", '[.[].state] | join(",")')
     if rc != 0:
         raise RuntimeError("gh pr list failed: " + out[:200])
     states = out.split(",") if out else []
@@ -85,15 +88,16 @@ def target(root: str, dry: bool) -> tuple[int, str]:
             integrating = b
     if integrating:
         return 3, f"wait {integrating}"
-    new = day = "stub/" + datetime.date.today().isoformat()
+    new = day = branches.batch_branch(root)   # stub/<today> without a profile
     n = 1
     while into_dev(root, new) and n < 50:   # a stub cut and merged the same day: its name is taken (its PR stays), so the next build would land on a merged stub
         n += 1
         new = f"{day}-{n}"
     if dry:
         return 0, f"cut {new}"
-    sh(["git", "-C", root, "fetch", "-q", "origin", "development"])
-    rc, out = sh(["git", "-C", root, "push", "origin", f"origin/development:refs/heads/{new}"])
+    tgt = branches.stub_target(root)
+    sh(["git", "-C", root, "fetch", "-q", "origin", tgt])
+    rc, out = sh(["git", "-C", root, "push", "origin", f"origin/{tgt}:refs/heads/{new}"])
     if rc != 0 and "already exists" not in out and "rejected" not in out:
         raise RuntimeError(f"could not cut {new}: {out[:200]}")
     if rc == 0:
@@ -203,7 +207,8 @@ st = json.load(open(os.path.join(d, "states.json")))
 if a[:2] == ["pr", "list"]: print(st.get(a[a.index("--head") + 1], "")); sys.exit(0)
 if a[:1] == ["api"]:
     if st.get("_api_down"): sys.stderr.write("gh down\n"); sys.exit(1)
-    print("\n".join("refs/heads/" + k for k in st if k.startswith("stub/"))); sys.exit(0)
+    pre = a[1].split("/heads/", 1)[1]
+    print("\n".join("refs/heads/" + k for k in st if k.startswith(pre))); sys.exit(0)
 sys.exit(3)
 '''
 
@@ -251,6 +256,29 @@ def selftest() -> int:
         except RuntimeError as e:
             ok = "git ls-remote failed" in str(e) and "gh api" in str(e)
         check("both failing: an error (the runner's wait retries it), never a guess", ok)
+    # A main-only repository (profile: base main, batches on feature/<name> into main): the same rules on its names.
+    with tempfile.TemporaryDirectory() as tmp:
+        saved = {k: os.environ.get(k) for k in ("ASD_PROFILE",)}
+        prof = os.path.join(tmp, "p.json")
+        json.dump({"branches": {"base": "main", "release": None},
+                   "delivery": {"stub": {"branch": "feature/<name>", "target": "main", "verify": "proofs"}}}, open(prof, "w"))
+        os.environ["ASD_PROFILE"] = prof
+        try:
+            g = lambda *x, cwd=None: subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *x], cwd=cwd, capture_output=True, text=True)
+            g("init", "-q", "--bare", "-b", "main", os.path.join(tmp, "o.git"))
+            g("clone", "-q", os.path.join(tmp, "o.git"), os.path.join(tmp, "w")); w = os.path.join(tmp, "w")
+            g("commit", "-q", "--allow-empty", "-m", "b", cwd=w); g("push", "-q", "origin", "HEAD:main", "HEAD:stub/2026-11-03", cwd=w)
+            open(os.path.join(tmp, "gh.py"), "w").write(FAKE)
+            os.environ.update(ASD_GH_BIN=f"{sys.executable} {os.path.join(tmp, 'gh.py')}", FAKE_DIR=tmp)
+            json.dump({}, open(os.path.join(tmp, "states.json"), "w"))
+            rc, b = target(w, False)
+            heads = subprocess.run(["git", "-C", w, "ls-remote", "--heads", "origin", "feature/*"], capture_output=True, text=True).stdout
+            check("main-only: a stub/* branch is not a batch there; a feature/batch-<today> is cut from main",
+                  rc == 0 and b == "feature/batch-" + datetime.date.today().isoformat() and b in heads, b + heads)
+            check("main-only: it is then the accepting batch", target(w, True) == (0, b))
+        finally:
+            for k, v in saved.items():
+                os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
     # #631: a blocker whose dossier says `done` but whose branch is not in the base is built, not merged.
     with tempfile.TemporaryDirectory() as tmp:
         g = lambda *x: subprocess.run(["git", "-C", tmp, "-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", *x], capture_output=True, text=True)

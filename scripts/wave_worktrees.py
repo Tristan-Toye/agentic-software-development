@@ -48,8 +48,15 @@ def last_line(text: str) -> str:
 def add_worktree(root: str, path: str, branch: str, base: str) -> tuple[bool, str]:
     if os.path.exists(path):
         return False, "path exists; not touched"
-    rc, out = run(["git", "-C", root, "worktree", "add", path, "-b", branch, base])
-    return rc == 0, last_line(out) if rc else "created"
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import worktree_cmd   # the repository's worktree.create when its profile names one, else git worktree add
+    try:
+        got = worktree_cmd.add(root, path, branch, base)
+    except worktree_cmd.WorktreeError as e:
+        return False, last_line(str(e))
+    except Exception as e:   # a profile that does not load
+        return False, last_line(str(e))
+    return True, "created" if os.path.realpath(got) == os.path.realpath(path) else "created at %s (the repository's worktree.create chose it)" % got
 
 
 def warm(root: str, path: str) -> str:
@@ -86,6 +93,8 @@ def main(argv: list[str]) -> int:
     for spec in args.wt:
         path = os.path.abspath(spec[0])
         ok, msg = add_worktree(args.root, path, spec[1], spec[2] if len(spec) == 3 else default_base)
+        if msg.startswith("created at "):   # the repository's own command put it elsewhere: the line names the real path
+            path = msg[len("created at "):].split(" (", 1)[0]
         print("%s  %s  %s" % ("ADDED " if ok else "FAILED", path, msg))
         if ok:
             made.append(path)

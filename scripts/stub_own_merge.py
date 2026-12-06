@@ -62,10 +62,23 @@ def own_head(head: str, slug: str) -> bool:
     return any(re.fullmatch(p, head or "") for p in pats)
 
 
-def refusals(pr: dict, stub: str) -> list[str]:
-    """Why `pr` may not be merged into `stub` by the run ([] when it may)."""
+def batch_slug(stub: str, root: str = ".") -> str:
+    """The slug of a batch branch: the date of `stub/<date>`, or the part after the repository profile's batch
+    prefix (`feature/<name>` gives `<name>`). "" when STUB is not a batch branch."""
     m = STUB_RE.match(stub)
-    slug = m.group(1) if m else ""
+    if m:
+        return m.group(1)
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import branches
+    try:
+        return branches.batch_slug(root, stub)
+    except Exception:   # a profile that does not load: not a batch branch here; the session start reports the error
+        return ""
+
+
+def refusals(pr: dict, stub: str, root: str = ".") -> list[str]:
+    """Why `pr` may not be merged into `stub` by the run ([] when it may)."""
+    slug = batch_slug(stub, root)
     out = []
     if pr.get("baseRefName") != stub:
         out.append(f"base is {pr.get('baseRefName') or '?'}, not {stub}")
@@ -91,7 +104,7 @@ def refusals(pr: dict, stub: str) -> list[str]:
 
 def merge_own(root: str, number: str) -> int:
     stub = (os.environ.get("ASD_STUB_BRANCH") or "").strip()
-    if not STUB_RE.match(stub):
+    if not batch_slug(stub, root):
         print(f"REFUSED #{number}: not a /stub run session (ASD_STUB_BRANCH is {stub or 'unset'})")
         return 1
     rc, out = gh(root, "pr", "view", number, "--json", FIELDS)
@@ -102,7 +115,7 @@ def merge_own(root: str, number: str) -> int:
     if pr.get("state") == "MERGED" and pr.get("baseRefName") == stub:
         print(f"ALREADY-MERGED #{number}")
         return 0
-    why = refusals(pr, stub)
+    why = refusals(pr, stub, root)
     if why:
         print(f"REFUSED #{number}: " + "; ".join(why))
         return 1

@@ -100,6 +100,12 @@ def parse_ts(s: str) -> float:
     return dt.datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
 
 
+def _batch_prefix(root: str) -> str:
+    """The batch branch prefix of the repository profile (`stub/` without one)."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import branches
+    return branches.stub_prefix(root)
+
 # --- the PRs ---------------------------------------------------------------------------
 
 def list_prs(root: str, since: float | None) -> list[dict]:
@@ -107,7 +113,7 @@ def list_prs(root: str, since: float | None) -> list[dict]:
              "number,title,headRefName,baseRefName,mergedAt,mergeCommit,url")
     prs = []
     for p in json.loads(out or "[]"):
-        if not str(p.get("baseRefName", "")).startswith("stub/") or not p.get("mergedAt"):
+        if not str(p.get("baseRefName", "")).startswith(_batch_prefix(root)) or not p.get("mergedAt"):
             continue
         p["ts"] = parse_ts(p["mergedAt"])
         if since and p["ts"] < since:
@@ -158,7 +164,10 @@ def pr_added_lines(root: str, sha: str) -> dict[str, set[str]]:
 # --- (b) reverts -----------------------------------------------------------------------
 
 def history_refs(root: str) -> list[str]:
-    refs = git(root, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/development", "refs/remotes/origin/stub")
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import branches
+    refs = git(root, "for-each-ref", "--format=%(refname)", f"refs/remotes/origin/{branches.stub_target(root)}",
+               "refs/remotes/origin/" + _batch_prefix(root).rstrip("/"))
     return [r for r in refs.split() if r]
 
 
@@ -220,7 +229,7 @@ def attribution_blocks(text: str) -> list[set[str]]:
 
 
 def record_texts(root: str, repo: str, stub: str) -> list[tuple[str, str]]:
-    sd = stub[len("stub/"):]
+    sd = stub.split("/", 1)[-1]
     out: list[tuple[str, str]] = []
 
     def add(path: str, jsonl: bool = False) -> None:
