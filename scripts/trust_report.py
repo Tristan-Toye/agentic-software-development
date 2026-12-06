@@ -558,7 +558,7 @@ def selftest() -> int:
             W(fname, body); g("add", ".", cwd=w); g("commit", "-q", "-m", f"{branch}: add {fname}", cwd=w)
             g("checkout", "-q", "stub/2026-01-05", cwd=w)
             g("merge", "-q", "--no-ff", "-m", f"Merge pull request #{num} from {branch}", branch, cwd=w)
-            return {"number": num, "title": branch, "headRefName": branch, "baseRefName": "stub/2026-01-05", "mergedAt": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            return {"number": num, "title": branch, "headRefName": branch, "baseRefName": "stub/2026-01-05", "mergedAt": (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
                     "mergeCommit": {"oid": sha()}, "url": f"u/{num}"}
 
         code = "".join(f"let value_number_{i} = compute_something({i});\n" for i in range(6))
