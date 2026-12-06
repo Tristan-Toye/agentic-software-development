@@ -25,7 +25,8 @@ points at:
   (`getAccessibleAtlassianResources` once for the `cloudId`, then
   `getJiraIssue`); read the description and the comments. `linear`:
   `python3 ${PLUGIN_ROOT}/scripts/tracker.py get --root ${RUN_ROOT} --ticket
-  <KEY>`, which prints the title, the state and the description. Record the
+  <KEY>`, which prints the title, the state and the description (under
+  `tracker.via: mcp`: `mcp__linear-server__get_issue` instead). Record the
   key in upper case in the dossier's `ticket:`.
 - **A deferred-issue ID** (`D-3`, from `/deferred`) → find its ledger line:
   the `DEFERRED:` ledger in the `## Build log` of the dossier that captured

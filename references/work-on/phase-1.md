@@ -39,6 +39,15 @@ pass the token yourself.
   the key to the front matter. `tracker.py create` asks nothing itself, so
   never run it before the yes.
 
+### `tracker.via: mcp` (Linear through its MCP tools)
+
+The same steps, with the Linear MCP tools of the session instead of
+`tracker.py`, which exits 3 under this setting and names the call:
+`get` → `mcp__linear-server__get_issue` (id `<KEY>`); `create` →
+`mcp__linear-server__save_issue` (team `tracker.team`, title, the description),
+still only after the owner's yes. A key that does not resolve stops the build,
+as above. No token is read.
+
 ### `tracker.kind: none`
 
 Record `ticket: null` and log

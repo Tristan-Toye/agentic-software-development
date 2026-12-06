@@ -1017,16 +1017,10 @@ def repo_web(root: str) -> str | None:
     return r.stdout.strip() or None if r.returncode == 0 else None
 
 
-def attach(root: str, did: str, bundle: str, pr: str | None = None, dry_run: bool = False,
-           pdir: str | None = None, vrt_text: str | None = None, member: bool = False) -> dict:
-    """Attach one dossier's verified bundle. A batch passes its combined directory (one replay bundle per member,
-    `<dir>/<ID>`) as `bundle` with `member=True`: this dossier's sub-bundle is used, and its PR section is
-    `## Proofs — <ID>`, so every member of the batch keeps its own section on the one pull request."""
+def attach_bundles(root: str, did: str, bundle: str, pdir: str | None, member: bool) -> tuple[str, list]:
+    """The verified bundle to attach and the bundles it shows: the before bundle (when there is one), then it."""
     if member and not os.path.isfile(os.path.join(bundle, "manifest.json")) and os.path.isdir(os.path.join(bundle, did)):
         bundle = os.path.join(bundle, did)
-    prof = profile(root)
-    conf = prof["proofs"]
-    method = conf["attach"]
     home = proofs_dir(root, did, pdir)
     bundle = os.path.abspath(bundle)
     vpath = os.path.join(bundle, "verify.json")
@@ -1042,6 +1036,38 @@ def attach(root: str, did: str, bundle: str, pr: str | None = None, dry_run: boo
         bv = os.path.join(before, "verify.json")
         bundles.append((before, read_json(os.path.join(before, "manifest.json")), read_json(bv) if os.path.isfile(bv) else {}))
     bundles.append((bundle, m, v))
+    return bundle, bundles
+
+
+def upload_list(root: str, did: str, bundle: str, pdir: str | None = None, member: bool = False) -> list[dict]:
+    """`uploads`: the captures `attach` puts on the ticket, for a tracker the session reaches through MCP tools
+    (`tracker.via: mcp`): one {key, path, title, contentType, size} per image or video. The session uploads each one
+    and passes {key: url} back to `attach --ticket-urls`."""
+    import mimetypes
+    bundle, bundles = attach_bundles(root, did, bundle, pdir, member)
+    out = []
+    for d, man, _ in bundles:
+        side = "before" if man.get("phase") == "before" else "after"
+        for f in man.get("files", []):
+            if f.get("kind") in ("image", "video"):
+                path = os.path.join(d, f["file"])
+                out.append({"key": f"{side}/{f['file']}", "path": path, "title": f"proof {side}: {f['file']}",
+                            "contentType": mimetypes.guess_type(path)[0] or "application/octet-stream",
+                            "size": os.path.getsize(path)})
+    return out
+
+
+def attach(root: str, did: str, bundle: str, pr: str | None = None, dry_run: bool = False,
+           pdir: str | None = None, vrt_text: str | None = None, member: bool = False,
+           ticket_urls: dict | None = None) -> dict:
+    """Attach one dossier's verified bundle. A batch passes its combined directory (one replay bundle per member,
+    `<dir>/<ID>`) as `bundle` with `member=True`: this dossier's sub-bundle is used, and its PR section is
+    `## Proofs — <ID>`, so every member of the batch keeps its own section on the one pull request.
+    `ticket_urls` ({"after/<file>": url}, from `uploads` and the session's MCP uploads) replaces the uploads through
+    tracker.py, and the ticket comment is then written to `<bundle>/ticket-comment.md` for the session to post."""
+    prof = profile(root)
+    method = prof["proofs"]["attach"]
+    bundle, bundles = attach_bundles(root, did, bundle, pdir, member)
     text = dossier_text(root, did)
     ticket = ticket_key(text)
     links: dict = {}
@@ -1053,6 +1079,15 @@ def attach(root: str, did: str, bundle: str, pr: str | None = None, dry_run: boo
         ticket_note = "Not uploaded to a ticket: the dossier names no ticket."
     elif dry_run:
         ticket_note = "Dry run: nothing uploaded."
+    elif ticket_urls is not None:
+        for d, man, f in files:
+            side = "before" if man.get("phase") == "before" else "after"
+            url = ticket_urls.get(f"{side}/{f['file']}")
+            if not url:
+                errors.append(f"--ticket-urls has no url for {side}/{f['file']} (run `uploads` for the list)")
+                continue
+            links[(side, f["file"])] = url
+            uploads.append({"file": f["file"], "side": side, "url": url})
     else:
         for d, man, f in files:
             side = "before" if man.get("phase") == "before" else "after"
@@ -1112,7 +1147,14 @@ def attach(root: str, did: str, bundle: str, pr: str | None = None, dry_run: boo
                 errors.append(f"gh pr edit: {r.stderr.strip()[:200]}")
             else:
                 result["pr_updated"] = True
-    if ticket and not dry_run and not errors and uploads:
+    if ticket and not dry_run and not errors and uploads and ticket_urls is not None:
+        cpath = os.path.join(bundle, "ticket-comment.md")
+        with open(cpath, "w", encoding="utf-8") as f:
+            f.write(body.replace(SECTION_MARK + "\n", "") + (f"\nPR: {pr}\n" if pr else ""))
+        result["ticket_comment"] = (f"post with the tracker's MCP tool (Linear: mcp__linear-server__save_comment, "
+                                    f"issueId {ticket}, body = the text of {cpath})")
+        result["ticket_comment_file"] = cpath
+    elif ticket and not dry_run and not errors and uploads:
         with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:
             f.write(body.replace(SECTION_MARK + "\n", "") + (f"\nPR: {pr}\n" if pr else ""))
             note = f.name
@@ -1388,6 +1430,22 @@ if sys.argv[1] == "attach":
             check("attach: tracker exit 3 skips the ticket with the reason and still updates the PR",
                   res["ok"] and not res["uploads"] and "tracker kind none" in res["ticket_note"] and res.get("pr_updated"),
                   json.dumps(res)[:300])
+            ups = upload_list(repo, "W-901", os.path.join(home, "after"))
+            check("uploads: one entry per capture with a key, a content type and a size",
+                  ups and all(u["key"].startswith(("after/", "before/")) and u["size"] > 0 and "/" in u["contentType"]
+                              for u in ups), json.dumps(ups)[:300])
+            n_calls = len(open(calls).read().splitlines()) if os.path.exists(calls) else 0
+            res = attach(repo, "W-901", os.path.join(home, "after"), pr="https://github.com/o/r/pull/5",
+                         ticket_urls={u["key"]: "https://linear/" + u["key"] for u in ups})
+            n_after = len(open(calls).read().splitlines()) if os.path.exists(calls) else 0
+            cfile = res.get("ticket_comment_file") or ""
+            check("attach --ticket-urls: the links come from the map, tracker.py is not called, the comment is a file",
+                  res["ok"] and len(res["uploads"]) == len(ups) and "https://linear/after/" in res["section"]
+                  and n_after == n_calls and os.path.isfile(cfile) and "save_comment" in res["ticket_comment"],
+                  json.dumps({k: v for k, v in res.items() if k != "section"})[:400])
+            res = attach(repo, "W-901", os.path.join(home, "after"), ticket_urls={})
+            check("attach --ticket-urls: a capture without a url is an error, never a silent gap",
+                  not res["ok"] and "has no url" in " ".join(res["errors"]))
             os.environ["ASD_TRACKER_SCRIPT"] = os.path.join(td, "absent.py")
             res = attach(repo, "W-901", os.path.join(home, "after"), dry_run=True)
             check("attach --dry-run uploads nothing", res["ok"] and not res["uploads"])
@@ -1595,6 +1653,12 @@ def main() -> int:
     p.add_argument("--member", action="store_true",
                    help="a batch member: --bundle may be the batch's directory (<dir>/<ID>), and the PR section is "
                         "`## Proofs — <ID>`")
+    p.add_argument("--ticket-urls", help="tracker.via mcp: a JSON file {\"after/<file>\": url, ...} of the uploads "
+                                         "the session made with the MCP tools (the keys `uploads` prints)")
+    p = sub.add_parser("uploads")
+    common(p)
+    p.add_argument("--bundle", required=True)
+    p.add_argument("--member", action="store_true")
     p = sub.add_parser("skip")
     common(p)
     p.add_argument("--log", required=True)
@@ -1641,13 +1705,19 @@ def main() -> int:
             print(json.dumps(res, indent=2))
             return 0 if res["verify"]["ok"] else 1
         elif a.cmd == "attach":
-            res = attach(a.root, a.dossier, a.bundle, a.pr, a.dry_run, a.proofs_dir, a.vrt, a.member)
+            urls = read_json(a.ticket_urls) if a.ticket_urls else None
+            if a.ticket_urls and not isinstance(urls, dict):
+                raise BadInput(f"--ticket-urls {a.ticket_urls} is not a JSON object of key -> url")
+            res = attach(a.root, a.dossier, a.bundle, a.pr, a.dry_run, a.proofs_dir, a.vrt, a.member, urls)
             print(json.dumps({k: v for k, v in res.items() if k != "section"}, indent=2))
             if a.dry_run:
                 print(res["section"])
             elif res["ok"]:
                 log_lines(a.log, [attach_line(res)])
             return 0 if res["ok"] else 1
+        elif a.cmd == "uploads":
+            print(json.dumps(upload_list(a.root, a.dossier, a.bundle, a.proofs_dir, a.member), indent=2))
+            return 0
         elif a.cmd == "skip":
             if not a.reason.strip():
                 raise BadInput("--reason is empty")

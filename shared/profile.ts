@@ -13,7 +13,7 @@ export type Profile = {
   features: Record<string, boolean>
   adr: { format: "asd" | "envoy-bin-adr"; dir: string }
   product_model: { path: string }
-  tracker: { kind: "jira" | "linear" | "none"; require_issue: boolean; team: string | null; token_file: string | null }
+  tracker: { kind: "jira" | "linear" | "none"; via: "api" | "mcp"; require_issue: boolean; team: string | null; token_file: string | null }
   nav: { structural: boolean; contract: "everywhere" | "surface" | "off"; enforce: "redirect" | "surface" | "off" }
   delivery: {
     flows: { stub?: boolean; kanban?: boolean } | null
