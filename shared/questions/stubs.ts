@@ -49,8 +49,9 @@ const ownsHead = (d: { id: string; pr?: string; branch?: string }, p: { number: 
  */
 export function stubMembers(
   stubs: { branch: string; cut: string; refAge?: string; state: Stub["state"]; pr: unknown | null }[],
-  dossiers: { id: string; status: string; pr?: string; branch?: string; live?: boolean; halted?: boolean }[],
+  dossiers: { id: string; status: string; pr?: string; branch?: string; live?: boolean; halted?: boolean; batch?: string }[],
   prsByBase: Record<string, BasePr[]>,
+  batchPattern?: string,
 ): Record<string, StubMember[]> {
   const out: Record<string, StubMember[]> = {}
   const open = openStubs(stubs.map((s) => ({ ...s, refAge: s.refAge ?? "", stage: "", dossiers: [], members: [], pr: s.pr as Pr | null })))
@@ -68,11 +69,18 @@ export function stubMembers(
     }
   }
   const accepting = open.find((s) => s.pr === null) ?? open[0]
-  if (accepting) for (const d of eligible) {
-    if (placed.has(d.id)) continue
+  // A dossier with `batch: X` (and a `<name>` pattern) parks under the accepting branch of its own batch only, never another batch's.
+  const acceptingFor = (d: { batch?: string }) => {
+    if (!d.batch || !batchPattern?.includes("<name>")) return accepting
+    const own = open.filter((s) => inBatch(batchPattern, d.batch!, s.branch))
+    return own.find((s) => s.pr === null) ?? own[0]
+  }
+  for (const d of eligible) {
+    const acc = acceptingFor(d)
+    if (!acc || placed.has(d.id)) continue
     // Without a PR a dossier belongs to the stub only while work on it is under way:
     // a runner that was stopped or failed takes it off until it resumes.
-    if (d.live || (!d.halted && (d.status === "building" || d.status === "review"))) add(accepting.branch, { id: d.id, noPr: true })
+    if (d.live || (!d.halted && (d.status === "building" || d.status === "review"))) add(acc.branch, { id: d.id, noPr: true })
   }
   return out
 }
@@ -194,10 +202,21 @@ async function gh(main: string, args: string[]): Promise<any[] | null> {
 /** The batch branch prefix (`stub/` without a profile) and the branch a batch merges into (`development`), from the
  * repository profile (`delivery.stub.branch`, `delivery.stub.target`). A profile that does not load reads as the defaults
  * here; the session start and the commands report the error. */
-export function batchBranches(main: string): { prefix: string; target: string } {
+export function batchBranches(main: string): { prefix: string; target: string; pattern: string } {
   const r = loadProfile(main)
   const s = ("profile" in r ? r.profile : profileDefaults()).delivery.stub
-  return { prefix: s.branch.split("<")[0], target: s.target }
+  return { prefix: s.branch.split("<")[0], target: s.target, pattern: s.branch }
+}
+/**
+ * Whether `branch` belongs to the batch `name` under the profile's batch pattern: `feature/<name>` is `feature/x`, and a
+ * later cut of the same batch (after its PR merged) is `feature/x-2`. False when the pattern has no `<name>`.
+ * The rule of scripts/stub_target.py (`in_batch`).
+ */
+export function inBatch(pattern: string, name: string, branch: string): boolean {
+  if (!name || !pattern.includes("<name>")) return false
+  const base = pattern.replace("<date>", "").replace("<name>", name)
+  const escaped = base.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+  return branch === base || new RegExp(`^${escaped}-\\d+$`).test(branch)
 }
 const lastFetch = new Map<string, number>()
 export async function fetchStubRefs(main: string, now = Date.now()): Promise<boolean> {
@@ -315,11 +334,11 @@ export async function buildStubsWithRoots(questions: Question[], now = Date.now(
         refAge: date, pr, dossiers, members: [],
       })
     }
-    const dinfo = docs.map((d) => ({ id: d.front.id!, status: d.front.status ?? "", pr: d.front.pr, branch: d.front.branch, live: runnerActive(runnerOf(baseName(main), d.front.id!, buildLog(d.text)).runner), halted: ["stopped", "failed"].includes(runnerOf(baseName(main), d.front.id!, buildLog(d.text)).runner?.state ?? "") }))
+    const dinfo = docs.map((d) => ({ id: d.front.id!, status: d.front.status ?? "", pr: d.front.pr, branch: d.front.branch, batch: d.front.batch?.replace(/\s+#.*$/, "").trim(), live: runnerActive(runnerOf(baseName(main), d.front.id!, buildLog(d.text)).runner), halted: ["stopped", "failed"].includes(runnerOf(baseName(main), d.front.id!, buildLog(d.text)).runner?.state ?? "") }))
     if (stubs.length) {
       const prsByBase: Record<string, BasePr[]> = {}
       for (const s of openStubs(stubs)) prsByBase[s.branch] = await prsBase(main, s.branch)
-      const mem = stubMembers(stubs, dinfo, prsByBase)
+      const mem = stubMembers(stubs, dinfo, prsByBase, batchBranches(main).pattern)
       for (const s of stubs) s.members = mem[s.branch] ?? []
     }
     const outside = outsideStubPrs(openStubs(stubs).map((s) => s.branch), dinfo, await openPrs(main))

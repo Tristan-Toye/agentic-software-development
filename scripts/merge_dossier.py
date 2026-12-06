@@ -348,6 +348,11 @@ def plan(root: str, dossier: str) -> tuple[list[dict], str]:
         if not was or stub_into_dev(root, was) != "merged":
             return [], f"#{chain[0]['number']} goes into {base}, not a stub; only work on a stub is merged here"
         base = was
+    # A dossier of batch X merges into feature/X only (stub_target.py): another batch's branch is never its base.
+    sys.path.insert(0, HERE)
+    import stub_target
+    if not stub_target.batch_allows(root, dossier, base):
+        return [], f"{dossier} belongs to batch {stub_target.batch_of(root, dossier)}; #{chain[0]['number']} goes into {base}, which is another branch. Retarget it onto {branches.batch_branch(root, stub_target.batch_of(root, dossier))} first"
     # A dossier still in flight when its stub was integrated moves to the next stub, but only once its old stub is in
     # development: before that, the next stub lacks the old batch and the retargeted PR would carry it along.
     state = stub_into_dev(root, base)
@@ -355,7 +360,7 @@ def plan(root: str, dossier: str) -> tuple[list[dict], str]:
     if state == "open" and dossier not in picked:
         return [], f"its stub {base} is being integrated into {branches.stub_target(root)}; it moves to the next stub once that merges"
     if state == "merged":
-        nxt, why = accepting_stub(root, base)
+        nxt, why = accepting_stub(root, base, dossier)
         if not nxt:
             return [], why
         rc, out = move_base(root, [p["number"] for p in chain], nxt)
@@ -403,13 +408,15 @@ def stub_into_dev(root: str, stub: str) -> str:
     return "open" if "OPEN" in states else "merged" if "MERGED" in states else ""
 
 
-def accepting_stub(root: str, old: str) -> tuple[str, str]:
-    """The stub new work goes to, by the one rule every flow shares (scripts/stub_target.py): the accepting stub, or a
-    new one cut from development only once no stub is being integrated. It must already hold the integrated `old`."""
+def accepting_stub(root: str, old: str, dossier: str | None = None) -> tuple[str, str]:
+    """The stub new work goes to, by the one rule every flow shares (scripts/stub_target.py `integration_branch`): the
+    accepting stub, or a new one cut from development only once no stub is being integrated. With a `dossier` that has
+    `batch: X` it is that batch's branch alone: another batch's integration never holds it. It must already hold the
+    integrated `old`."""
     sys.path.insert(0, HERE)
-    from stub_target import target
+    from stub_target import integration_branch
     try:
-        rc, b = target(root, False)
+        rc, b = integration_branch(root, dossier)
     except RuntimeError as e:
         return "", str(e)
     if rc == 3:
@@ -425,6 +432,13 @@ def accepting_stub(root: str, old: str) -> tuple[str, str]:
     if not held:
         return "", f"the accepting stub {b} does not hold {old} yet; it takes {branches.stub_target(root)} first (/stub Step 1), then the dossier moves"
     return b, ""
+
+
+def stub_target_batch(root: str, dossier: str | None) -> str:
+    """The batch name of a dossier ("" for none): the key the carry-over groups the leftover PRs by."""
+    sys.path.insert(0, HERE)
+    import stub_target
+    return stub_target.batch_of(root, dossier)
 
 
 def moved_off(root: str, num: int) -> str:
@@ -494,11 +508,16 @@ def carry_over(root: str, stub: str) -> tuple[bool, list[str]]:
             or p.get("baseRefName") == branches.stub_target(root) and moved_off(root, p["number"]) == stub]
     lines, done = [], True
     if left:
-        nxt, why = accepting_stub(root, stub)
-        if not nxt:
-            return False, [why]
+        owner, accepting = dossier_prs(root), {}   # per batch: a dossier of batch X goes to X's accepting branch, the others to the repository's
         prs = json.loads(out or "[]")
         for p in left:
+            did = owner.get(p["number"])
+            key = stub_target_batch(root, did)
+            if key not in accepting:
+                accepting[key] = accepting_stub(root, stub, did)
+            nxt, why = accepting[key]
+            if not nxt:
+                return False, [why]
             rc, out = move_base(root, stacked_on(prs, p["number"]), nxt)
             if rc != 0:
                 done = False; lines.append(f"could not move #{p['number']} to {nxt}: {out[:200]}"); continue
@@ -2382,7 +2401,7 @@ def selftest() -> int:
                 edits.append(f"{a[2]}>{a[4]}"); return 0, ""
             return 1, "unexpected"
         try:
-            globals().update(gh=fake, stub_into_dev=lambda _r, b: "merged" if b == "stub/old" else "", accepting_stub=lambda _r, _o: ("stub/new", ""))
+            globals().update(gh=fake, stub_into_dev=lambda _r, b: "merged" if b == "stub/old" else "", accepting_stub=lambda _r, _o, _d=None: ("stub/new", ""))
             check("moved_off: the automatic retarget names the old stub", moved_off(root, 7) == "stub/old")
             check("moved_off: never moved, nothing", moved_off(root, 8) == "")
             name = repo_name(root)
@@ -2396,12 +2415,12 @@ def selftest() -> int:
             check("carry-over: the stale 'being integrated' record is cleared, any other failure kept",
                   not os.path.exists(os.path.join(rdir, f"{name}.W-1.merge.json")) and os.path.exists(os.path.join(rdir, f"{name}.W-4.merge.json")), str(lines))
             edits.clear()
-            globals().update(accepting_stub=lambda _r, _o: ("", "stub/x is being integrated; the next stub is cut once it merges"))
+            globals().update(accepting_stub=lambda _r, _o, _d=None: ("", "stub/x is being integrated; the next stub is cut once it merges"))
             done, lines = carry_over(root, "stub/old")
             check("carry-over: no accepting stub yet, nothing moved and it is tried again", not done and edits == [] and "being integrated" in lines[0], str((done, lines)))
             done, lines = carry_over(root, "stub/other")
             check("carry-over: a stub not merged yet is tried again", not done and "not merged" in lines[0], str(lines))
-            globals().update(accepting_stub=lambda _r, _o: ("stub/new", ""))
+            globals().update(accepting_stub=lambda _r, _o, _d=None: ("stub/new", ""))
             edits.clear()
             chain, why = plan(root, "W-1")
             check("plan: a dossier GitHub moved to development is taken onto the accepting stub, not refused", why == "" and bool(chain) and chain[0]["baseRefName"] == "stub/new" and "7>stub/new" in edits, str((why, edits)))
@@ -2409,6 +2428,54 @@ def selftest() -> int:
             globals().update(saved)
             if saved_env is None: os.environ.pop("ASD_RUNS_DIR", None)
             else: os.environ["ASD_RUNS_DIR"] = saved_env
+
+    # batches in parallel: a dossier with `batch: X` merges into feature/X only; carry-over and the move after a merged batch follow it
+    with tempfile.TemporaryDirectory() as tmp:
+        root = os.path.join(tmp, "repo"); rdir = os.path.join(tmp, "runs"); dd = os.path.join(root, ".discovery", "dossiers")
+        os.makedirs(rdir); os.makedirs(dd); subprocess.run(["git", "init", "-q", root], check=True)
+        prof = os.path.join(tmp, "p.json")
+        json.dump({"branches": {"base": "main", "release": None},
+                   "delivery": {"stub": {"branch": "feature/<name>", "target": "main", "verify": "proofs"}}}, open(prof, "w"))
+        for n, extra in ((1, "batch: alpha\n"), (2, "batch: beta\n"), (3, "")):
+            open(os.path.join(dd, f"W-{n}-x.md"), "w").write(f"---\nid: W-{n}\nstatus: pr\npr: {10 + n}\n{extra}---\n")
+        saved_env = {k: os.environ.get(k) for k in ("ASD_RUNS_DIR", "ASD_PROFILE")}
+        saved = {k: globals()[k] for k in ("gh", "stub_into_dev", "accepting_stub")}
+        os.environ.update(ASD_RUNS_DIR=rdir, ASD_PROFILE=prof)
+        edits, asked = [], []
+        open_prs = [{"number": 11, "headRefName": "feat/W-1-a", "baseRefName": "feature/alpha"}, {"number": 12, "headRefName": "feat/W-2-b", "baseRefName": "feature/alpha"},
+                    {"number": 13, "headRefName": "feat/W-3-c", "baseRefName": "feature/alpha"}]
+        def fake(_root, *a, **_k):
+            if a[:2] == ("api", "graphql"):
+                return 0, ""
+            if a[:2] == ("pr", "list"):
+                return 0, json.dumps(open_prs)
+            if a[:2] == ("pr", "edit"):
+                edits.append(f"{a[2]}>{a[4]}"); return 0, ""
+            return 1, "unexpected"
+        def accepting(_r, _o, dossier=None):
+            asked.append(dossier)
+            b = {"W-1": "feature/alpha-2", "W-2": "feature/beta"}.get(dossier or "", "feature/zeta")
+            return b, ""
+        try:
+            globals().update(gh=fake, stub_into_dev=lambda _r, b: "merged" if b == "feature/alpha" else "", accepting_stub=accepting)
+            chain, why = plan(root, "W-2")
+            check("batch: a dossier of batch beta is not merged into feature/alpha (another batch's branch)",
+                  chain == [] and "batch beta" in why and "feature/beta" in why and edits == [], str((why, edits)))
+            chain, why = plan(root, "W-1")
+            check("batch: a dossier of batch alpha whose batch branch merged is moved to its own next branch, by its dossier",
+                  why == "" and chain[0]["baseRefName"] == "feature/alpha-2" and "11>feature/alpha-2" in edits and asked == ["W-1"], str((why, edits, asked)))
+            edits.clear(); asked.clear()
+            chain, why = plan(root, "W-3")
+            check("no batch: a dossier is moved to the one accepting branch as before (the dossier is passed, with no batch)",
+                  why == "" and chain[0]["baseRefName"] == "feature/zeta" and asked == ["W-3"] and edits == ["13>feature/zeta"], str((why, edits, asked)))
+            edits.clear(); asked.clear()
+            done, lines = carry_over(root, "feature/alpha")
+            check("carry-over: each leftover PR goes to its dossier's own batch branch, the batchless one to the accepting branch",
+                  done and sorted(edits) == ["11>feature/alpha-2", "12>feature/beta", "13>feature/zeta"] and sorted(x or "" for x in asked) == ["W-1", "W-2", "W-3"], str((done, edits, asked, lines)))
+        finally:
+            globals().update(saved)
+            for k, v in saved_env.items():
+                os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
 
     with tempfile.TemporaryDirectory() as tmp:
         fdir, rdir, root = (os.path.join(tmp, x) for x in ("gh", "runs", "repo"))

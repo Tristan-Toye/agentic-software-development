@@ -7,7 +7,7 @@ import { appendOwner, cut, parseQuestion, readAll, writeSidecar, idForThread, An
 import { channelNameFor, interpretEnvelope, isDuplicate, runSocket, questionBlocks, replyKind } from "../questions/slack.ts"
 import { remindersDue } from "../questions/server.ts"
 import { undecidedDeferred, parseFrontMatter, lastPhase, stagePhase, lastLine, buildLog, pickDossiers, pickDossiersByRepo, questionRepo, viewFor, tailTranscript, transcriptCwd, loadPhaseNames, phaseNameOf, isRunning, answeredBy, repoLabel, parseDeferred, readDeferredRecord, deferredSince, parseReportTable, withReport, withBranchCopies, isBuildBranch, readDossier, activityOf, toolLabel, linkPlannedItems, deferredSources, withOwnerRulings, ownerRulingsFile } from "../questions/runs.ts"
-import { prNumberOf, prFieldNumber, prFieldNumbers, dossiersOnMerges, stubStage, stubState, recordFile, openStubs, stubMembers, outsideStubPrs, fetchStubRefs, stubBranches } from "../questions/stubs.ts"
+import { prNumberOf, prFieldNumber, prFieldNumbers, dossiersOnMerges, stubStage, stubState, recordFile, openStubs, stubMembers, inBatch, outsideStubPrs, fetchStubRefs, stubBranches } from "../questions/stubs.ts"
 import { slackMessageFor, pendingSlack } from "../questions/runslack.ts"
 import { canIntegrate, integrationPhase, integrationStopped, markIntegrating, readIntegrate, readUpdates, readRunner, summaryOf, renderMarkdown, readConversation, readBlocks, checkRule, runnerActive } from "../questions/runstore.ts"
 import { blockedTarget } from "../claude/permission-denied.ts"
@@ -695,6 +695,20 @@ check("timeline: a step line and a counted suite result are on the timeline; a b
     }
     check("stubMembers: no open stub, no members", Object.keys(stubMembers([{ branch: "stub/z", cut: "2026-01-01", state: "merged", pr: {} }], [{ id: "W-3", status: "building" }], {})).length === 0)
   }
+    {
+      // Batches in parallel: `batch: X` parks a dossier under the accepting branch of its own batch only.
+      const pat = "feature/<name>"
+      const sb = [{ branch: "feature/alpha", cut: "2026-11-01", state: "accepting" as const, pr: null }, { branch: "feature/beta", cut: "2026-11-02", state: "accepting" as const, pr: null }, { branch: "feature/alpha-0", cut: "2026-10-01", state: "merged" as const, pr: {} }]
+      const mb = stubMembers(sb, [{ id: "W-1", status: "building", batch: "alpha" }, { id: "W-2", status: "building", batch: "beta" }, { id: "W-3", status: "building" }, { id: "W-4", status: "building", batch: "gamma" }], {}, pat)
+      check("stubMembers: two batches at once, each batched dossier is under its own batch's branch", mb["feature/alpha"]?.map((x) => x.id).join() === "W-1" && mb["feature/beta"]?.some((x) => x.id === "W-2") === true && !mb["feature/alpha"]?.some((x) => x.id === "W-2"), JSON.stringify(mb))
+      check("stubMembers: no batch goes under the accepting branch as before; a batch with no branch yet is not shown", mb["feature/beta"]?.some((x) => x.id === "W-3" && x.noPr) === true && !JSON.stringify(mb).includes("W-4"), JSON.stringify(mb))
+      const nb = stubMembers(sb, [{ id: "W-1", status: "building", batch: "alpha" }], {})
+      check("stubMembers: without the batch pattern, `batch:` is ignored (one accepting branch)", nb["feature/beta"]?.[0]?.id === "W-1", JSON.stringify(nb))
+      const nx = stubMembers([{ branch: "feature/alpha", cut: "2026-11-01", state: "integrating" as const, pr: {} }, { branch: "feature/alpha-2", cut: "2026-11-02", state: "accepting" as const, pr: null }], [{ id: "W-1", status: "building", batch: "alpha" }], {}, pat)
+      check("stubMembers: a later cut of the batch (feature/alpha-2) is the batch's accepting branch", nx["feature/alpha-2"]?.[0]?.id === "W-1" && !nx["feature/alpha"], JSON.stringify(nx))
+      check("inBatch: feature/alpha and feature/alpha-2 are batch alpha, feature/alpha-beta and feature/beta are not; a date pattern has no batch",
+        inBatch(pat, "alpha", "feature/alpha") && inBatch(pat, "alpha", "feature/alpha-2") && !inBatch(pat, "alpha", "feature/alpha-beta") && !inBatch(pat, "alpha", "feature/beta") && !inBatch("stub/<date>", "alpha", "stub/2026-11-03"))
+    }
   const os = openStubs([mkStub("stub/2026-10-24", "merged", "2026-10-24"), mkStub("stub/2026-10-31", "accepting", "2026-10-31"), mkStub("release/W-115", "integrating", "2026-10-29")])
   check("stubs: every stub that is not merged is open, newest first", os.map((x) => x.branch).join("|") === "stub/2026-10-31|release/W-115")
 }

@@ -77,7 +77,9 @@ inline.
 with `blocked_by`, before any worktree or fan-out.** `done` says the blocker
 was built, not that its change is in the code this build forks from. Take the
 base the build forks from (the accepting stub: `stub_target.py --root <repo>
---dry-run`; else `origin/development`), `git fetch` it, and run:
+--dry-run`; else `origin/development`; a dossier with `batch: X` in a profile
+whose batch pattern holds `<name>` has its own base, `feature/X`: add
+`--dossier <ID>`), `git fetch` it, and run:
 
 ```bash
 python3 ${PLUGIN_ROOT}/scripts/stub_target.py --root <this checkout> --blockers <ID> --base <base ref>
@@ -85,7 +87,9 @@ python3 ${PLUGIN_ROOT}/scripts/stub_target.py --root <this checkout> --blockers 
 
 It prints `<id>: met | not done (<status>) | built, not merged (<branch>)` per
 blocker and exits 4 while any is not `met`; it checks the blocker's branch head
-with `git merge-base --is-ancestor <head> <base>` (a deleted branch reads as
+with `git merge-base --is-ancestor <head> <base>` (for a dossier with `batch: X`
+the base is `feature/X`, so a blocker of the same batch is met once its head is
+in that branch; a deleted branch reads as
 merged; a squash-merged blocker whose head is not in the base needs its PR state
 checked by hand). On `built, not merged` start nothing — no worktree, no agent —
 and report it with the three options: **wait** for the blocker's PR to merge,

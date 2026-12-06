@@ -1326,8 +1326,9 @@ def eager_step(repo: str, root: str, facts: dict) -> list[str]:
     if not todo and not held:
         return []
     on_stub: set[str] = set()
+    import stub_target   # a dossier of batch X is on a stub only when the stub is of batch X (the one rule: stub_target.batch_allows)
     for b in stubs:
-        on_stub.update(stub_dossiers(root, b))
+        on_stub.update(d for d in stub_dossiers(root, b) if stub_target.batch_allows(root, d, b))
     for r in held:
         if r["id"].upper() in on_stub and not held_fix_step(repo, root, r):
             note_held(repo, r)   # auto work off or paused, a member, or no run could be started: only say what holds it
@@ -2194,6 +2195,7 @@ def selftest() -> int:
     jira_branch_selftest(check)
     held_fix_selftest(check)
     followup_selftest(check)
+    batch_selftest(check)
     land_dirs_ok = [land_stub.settings_path(), runs_dir()] != real_dirs
     check("the selftest used its own settings and runs directory", land_dirs_ok)
     print("FAILED: " + ", ".join(fails) if fails else "all ok")
@@ -2309,6 +2311,45 @@ def held_fix_selftest(check) -> None:
             for k, v in saved.items():
                 if v is None: os.environ.pop(k, None)
                 else: os.environ[k] = v
+
+
+def batch_selftest(check) -> None:
+    """Batches in parallel: eager merge puts a dossier of `batch: X` on a stub of batch X only; no `batch:` is as before."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root, rdir = os.path.join(tmp, "repo"), os.path.join(tmp, "runs")
+        dd = os.path.join(root, ".discovery", "dossiers")
+        os.makedirs(dd); os.makedirs(rdir)
+        prof = os.path.join(tmp, "p.json")
+        json.dump({"branches": {"base": "main", "release": None},
+                   "delivery": {"stub": {"branch": "feature/<name>", "target": "main", "verify": "proofs"}}}, open(prof, "w"))
+        for n, extra in (("B1", "batch: alpha\n"), ("B2", "batch: beta\n"), ("B3", "")):
+            open(os.path.join(dd, f"{n}-x.md"), "w").write(f"---\nid: {n}\nstatus: pr\n{extra}---\n")
+        keys = ("ASD_RUNS_DIR", "ASD_PROFILE")
+        saved_env = {k: os.environ.get(k) for k in keys}
+        names = ("stub_dossiers", "blocks_eager", "finished_run", "held_by_deferred", "enqueue_merge", "kanban_ids")
+        saved = {k: globals()[k] for k in names}
+        os.environ.update(ASD_RUNS_DIR=rdir, ASD_PROFILE=prof)
+        enq: list[str] = []
+        on = {"feature/alpha": ["B1", "B2", "B3"], "feature/beta": ["B1", "B2"]}   # the open PRs into each batch branch (B1 and B2 are misrouted on one)
+        try:
+            globals().update(stub_dossiers=lambda _r, b: on.get(b, []), blocks_eager=lambda *_a: False, finished_run=lambda _r: True,
+                             held_by_deferred=lambda _r: False, kanban_ids=lambda *_a: set(),
+                             enqueue_merge=lambda _r, d, by="button": (enq.append(d) or (True, "queued")))
+            facts = {"stubs": [{"branch": "feature/alpha", "state": "accepting"}, {"branch": "feature/beta", "state": "accepting"}],
+                     "runs": [{"id": d, "status": "pr", "runner": {"state": "done", "command": "work-on"}} for d in ("B1", "B2", "B3")]}
+            out = eager_step("repo", root, facts)
+            check("batches: eager merge queues a dossier from the stub of its own batch (B1 on alpha, B2 on beta) and a batchless one anywhere (B3)",
+                  sorted(out) == ["B1", "B2", "B3"] and sorted(enq) == ["B1", "B2", "B3"], str((out, enq)))
+            enq.clear(); on.update({"feature/alpha": ["B2"], "feature/beta": ["B1"]})
+            out = eager_step("repo", root, facts)
+            check("batches: a dossier whose PR is on another batch's branch is never queued", out == [] and enq == [], str((out, enq)))
+            enq.clear(); on.update({"feature/alpha": ["B1", "B3"], "feature/beta": ["B2"]})
+            out = eager_step("repo", root, {**facts, "stubs": [{"branch": "feature/beta", "state": "accepting"}]})
+            check("batches: with only beta open, only beta's dossier (and the batchless one on it) is queued", out == ["B2"], str((out, enq)))
+        finally:
+            globals().update(saved)
+            for k, v in saved_env.items():
+                os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
 
 
 def kanban_selftest(check) -> None:

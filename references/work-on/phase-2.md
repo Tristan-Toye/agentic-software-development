@@ -91,7 +91,10 @@ This is the step everything else depends on.
    **Committed mode forks from the target tip, not from `<baseline>`.** The
    dossier reached the target through its own PR, after `baseline_commit`
    was stamped, so a worktree at `<baseline>` has no dossier in it. Run
-   `git fetch origin <target>` and fork from `origin/<target>`; log
+   `git fetch origin <target>` and fork from `origin/<target>` (a dossier with
+   `batch: X` forks from `origin/feature/X` instead, the branch
+   `stub_target.py --root <repo> --dossier <ID>` returns; if that branch lacks
+   the dossier file, copy it in from `origin/<target>` and commit it); log
    `FORK: <target>@<sha>, baseline <baseline>, <N> commits behind`, then run
    the validator on `X`'s copy (`--root <X> --dossier <ID>`) — an anchor the
    target moved is a defect to fix before you write a docstring. Then write
@@ -270,7 +273,12 @@ This is the step everything else depends on.
     Choose **stub** when the repository defers its integrated verdict to a
     weekly release stub: the pull request then merges into the accepting
     stub. Take it from `python3 ${PLUGIN_ROOT}/scripts/stub_target.py --root
-    <repo>`: the newest `stub/<date>` with no pull request into
+    <repo> --dossier <ID>`. A dossier with `batch: X` (profile pattern
+    `feature/<name>`) gets `feature/X` alone: the script uses `origin/feature/X`
+    when it exists, else cuts it from `origin/<target>` and pushes it (the same
+    call twice is safe). Another batch's branch is never taken, and another
+    batch's integration never makes this build wait; exit 3 applies to
+    `feature/X` only. Without `batch:` the rule is: the newest `stub/<date>` with no pull request into
     `development`, or a new one it cuts from `origin/development`, but only
     when no stub is being integrated. Exit 3 (`wait <stub>`) means that stub's
     pull request into development is open: a new stub must start with its

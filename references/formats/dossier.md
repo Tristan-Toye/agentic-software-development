@@ -31,6 +31,11 @@ flow: 2                # the /plan v9 flow wrote it: `## Decisions` present, cri
                        # shapes enforced; absent on older dossiers
 contract_commit: 9c1e0d4   # the stubs commit on `branch:`; /plan Phase 5 sets it,
                        # /work-on Phase 2 cherry-picks it; null when there is none
+batch: product-a       # optional: lowercase words joined by dashes. Names the dossier's feature batch.
+                       # With a profile pattern `delivery.stub.branch: "feature/<name>"` the dossier
+                       # builds on, merges into and plans from `feature/product-a` (never another
+                       # batch's branch); the batch PR into the target is never merged by the
+                       # pipeline. Absent: the one accepting branch, as before.
 delivery: kanban       # optional, stub (absent) | kanban; classify_delivery.py sets it. A kanban
                        # dossier may omit `## Decisions` and has one implementer package
 delivery_gates:        # optional block list, `G2|G3|G4 pass|fail: <evidence>`, the planner's
