@@ -4,6 +4,14 @@
 
 ## Phase 0 — Mode: is `.discovery/` committed?
 
+**Repository profile — first, before the gates.** The session start shows
+the repository profile when the repository has one (`formats/repo-profile.md`).
+When it did not show and you are unsure, run
+`python3 ${PLUGIN_ROOT}/scripts/repo_profile.py summary`. A profile that does
+not load stops the run: show the user the error. Every switch it sets binds
+this run over any phase text that assumes the default, and a step it turns
+off is recorded `skipped — disabled by repo profile (<key>)`, never run.
+
 Right after the time-logging hand-off, before you read `$ARGUMENTS`, settle
 the one fact that decides where this run writes. Run it in the checkout
 `/plan` was started from (`formats/README.md` § "Two modes for `.discovery/`"):
@@ -16,8 +24,9 @@ Its first line is the answer — `mode: local`, `mode: committed` or
 `mode: conflict` — and the lines after it are the checks that mode relies on.
 
 - **`local`** (the default) — `.discovery/` is untracked working state. Keep
-  the **gitignore guarantee**: check `.discovery/` is in the repository's
-  `.gitignore`, and add it if it is absent (`--mode` warns when it is). The
+  the **gitignore guarantee**: check that git ignores `.discovery/`, and when
+  it does not, add it to `.git/info/exclude`, never to the tracked
+  `.gitignore` (`--mode` warns when it is not ignored). The
   dossier never lands in a commit, and the run works in this checkout.
 - **`committed`** — the repository tracks its dossiers, so a dossier is a
   reviewable change like any other. The run writes the dossier in **its own

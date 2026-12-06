@@ -26,7 +26,7 @@ you need it.
 
 **Front matter only, for the overview.** Every `.discovery/dossiers/*.md`
 carries its whole machine state in its YAML front matter — `id`, `title`,
-`status`, `updated`, `jira`, `branch`, `worktree`, `pr`, `blocked_by`, `adrs`.
+`status`, `updated`, `ticket` (`jira` in an older dossier), `branch`, `worktree`, `pr`, `blocked_by`, `adrs`.
 Do not read the bodies to build the table; reading six sections of prose per
 dossier to render one row is exactly the waste this format exists to avoid.
 
@@ -51,7 +51,7 @@ Report these, and omit any section that is empty rather than printing a header
 with nothing under it:
 
 1. **Ready to build** — `status: ready` with every `blocked_by` entry `done`.
-   One line each: `W-014 — <title> — <jira>`. Name the first one as the
+   One line each: `W-014 — <title> — <ticket>`. Name the first one as the
    suggested next `/work-on`.
 2. **In flight** — `status: building` or `review`. One line each with the branch
    and how long since `updated`. Flag anything untouched for more than 24 hours

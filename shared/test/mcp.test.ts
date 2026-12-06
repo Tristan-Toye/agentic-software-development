@@ -166,5 +166,37 @@ check("parse error answered", (await next()).error?.code === -32700)
 proc.stdin.end()
 check("exits on EOF", (await proc.exited) === 0)
 
+// The repository profile's nav switches: one server per profile, all requests at once, every answer read at EOF.
+function serve(profile: object, calls: object[]): any[] {
+  const pf = join(dir, `profile-${Math.random().toString(36).slice(2)}.json`)
+  writeFileSync(pf, JSON.stringify(profile))
+  const msgs = [{ jsonrpc: "2.0", id: 1, method: "tools/list" }, ...calls.map((c, i) => ({ jsonrpc: "2.0", id: i + 2, method: "tools/call", params: c }))]
+  const p = Bun.spawnSync(["bun", "--no-install", join(root, "shared", "claude", "mcp.ts")], {
+    stdin: new TextEncoder().encode(msgs.map((m) => JSON.stringify(m)).join("\n") + "\n"),
+    env: { ...process.env, CLAUDE_PROJECT_DIR: dir, ASD_PROFILE: pf, CODE_NAV_TS: "off" },
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+  return p.stdout.toString().trim().split("\n").map((l) => JSON.parse(l))
+}
+const tsFile = join(root, "shared", "test", "fixtures", "ts-nav", "src", "lib", "math.ts")
+const names = (r: any[]) => r[0].result.tools.map((t: any) => t.name).join()
+const modesOf = (r: any[]) => r[0].result.tools.find((t: any) => t.name === "code_item")?.inputSchema.properties.mode.enum.join()
+
+let r = serve({}, [])
+check("profile defaults: the ten tools, every code_item mode", names(r) === list.map((t: any) => t.name).join() && modesOf(r) === "full,contract,members,doc,signature")
+r = serve({ nav: { structural: false } }, [{ name: "code_item", arguments: { path: tsFile, symbol: "add" } }, { name: "code_outline", arguments: { path: tsFile } }])
+check("nav.structural false: no structural tool, code_item keeps contract and doc", !names(r).includes("code_outline") && !names(r).includes("code_callers") && !names(r).includes("code_replace") && modesOf(r) === "contract,doc")
+check("nav.structural false: code_item defaults to contract", r[1].result.content[0].text.includes("{ … }") && !r[1].result.content[0].text.includes("const t ="))
+check("nav.structural false: a hidden tool is an unknown tool", r[2].error?.code === -32602)
+r = serve({ nav: { contract: "off" } }, [{ name: "code_item", arguments: { path: tsFile, symbol: "add", mode: "contract" } }])
+check("nav.contract off: code_item without contract and doc", modesOf(r) === "full,members,signature" && names(r).includes("code_outline"))
+check("nav.contract off: a contract call is refused by the schema check", r[1].result.isError === true)
+r = serve({ nav: { contract: "surface" } }, [{ name: "code_item", arguments: { path: tsFile, symbol: "add", mode: "contract" } }, { name: "code_item", arguments: { path: tsFile, symbol: "add", mode: "signature" } }])
+const surf = r[0].result.tools.find((t: any) => t.name === "code_item")
+check("nav.contract surface: every mode, and the description says contract reads are surface-only", modesOf(r) === "full,contract,members,doc,signature" && surf.description.includes("contract surface"))
+check("nav.contract surface: off the surface, a clear refusal that is not a tool error", r[1].result.isError === undefined && r[1].result.content[0].text.includes("no contract here") && r[1].result.content[0].text.includes("read the code"))
+check("nav.contract surface: structural modes answer", r[2].result.content[0].text.includes("export function add(a: any, b: any): any"))
+
 console.log(fails.length ? "FAIL " + fails.join(" | ") : "PASS (all cases)")
 process.exit(fails.length ? 1 : 0)

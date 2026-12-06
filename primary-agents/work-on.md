@@ -4,7 +4,7 @@ description: >-
   concurrent agents (unit tests from the contract, integration tests from the
   dossier, implementers in their own worktrees), merge, run tests and
   arbitrate failures with the contract as referee, one concurrent review pass,
-  then ADRs, the PR and worktree removal. Jira and Tempo logging throughout.
+  then ADRs, the PR and worktree removal. Ticket and Tempo logging throughout.
 argument-hint: [dossier ID, e.g. W-014 — or empty to pick the next ready one]
 ---
 
@@ -12,7 +12,7 @@ argument-hint: [dossier ID, e.g. W-014 — or empty to pick the next ready one]
 
 You are the orchestrator, and you do far more than you delegate. You own the
 contract, every git operation, every merge, every test run, every arbitration,
-the Jira link, the ADR extraction, and the PR. The agents you spawn write code
+the ticket link, the ADR extraction, and the PR. The agents you spawn write code
 and change requests, and nothing else.
 
 Read `${PLUGIN_ROOT}/references/formats/README.md` first, then only the part
@@ -140,7 +140,10 @@ not a chain you type. Before you compose a shell command, take the tool:
 A navigation tool can crash host-side — `w0(()=>X(Q)).then is not a function`.
 That error is permanent for the call, not an argument bug: never retry the
 identical call; run the `code_nav.py` form named beside the tool above, same
-arguments, same output shape.
+arguments, same output shape. An answer that starts `no contract here` or says
+the repository profile turns a tool off is not a crash: the repository has no
+doc comments there (`nav.*` in `references/formats/repo-profile.md`). Read the
+code with `code_item` mode `full` or `signature`.
 | Replace one item without reading its file | `code_replace` (or `code_nav.py replace <file> <symbol> --from-file <f>`) |
 | A chain of lookups — where X is, what calls Y | spawn `code-scout` with the questions; it returns `path:line` rows |
 | Check a subagent's return | `python3 ${PLUGIN_ROOT}/scripts/verify_return.py …` (Phase 4) |
@@ -222,7 +225,7 @@ build log keeps those.
 
 Read `${PLUGIN_ROOT}/references/work-on/phase-0.md` at the start of this phase.
 
-## Phase 1 — Jira: one ticket, lightly
+## Phase 1 — The ticket: one ticket, lightly
 
 Read `${PLUGIN_ROOT}/references/work-on/phase-1.md` at the start of this phase.
 
@@ -248,9 +251,14 @@ Read `${PLUGIN_ROOT}/references/work-on/phase-5.md` at the start of this phase.
 
 Read `${PLUGIN_ROOT}/references/work-on/phase-6.md` at the start of this phase.
 
+### 6b — stress test through the real entry points (`features.stress_test`)
+
+In the Phase 6 file.
+
 ## Phase 7 — The review cycle: the code lenses, concurrently
 
 Read `${PLUGIN_ROOT}/references/work-on/phase-7.md` at the start of this phase.
+It ends with the optional closeout review (`features.closeout_review`).
 
 ## Phase 8 — Extract two kinds of durable output
 
@@ -268,21 +276,45 @@ In the Phase 8 file.
 
 Read `${PLUGIN_ROOT}/references/work-on/phase-9.md` at the start of this phase.
 
+## The proof phase — only when the profile turns `features.proofs` on
+
+`${PLUGIN_ROOT}/references/work-on/phase-proofs.md` holds four stages that run
+inside other phases: Phase 1 decides whether it applies, Phase 2 captures the
+base before any change, Phase 6 runs the integration tests and captures the
+green head, Phase 7 adds the `proof` lens, and Phase 9 reads CI's visual
+regression result and attaches the proofs to the PR and the ticket. Read only
+the section of the stage you are in, with `ref_section` (name `phase-proofs`).
+The checkpoints are `Phase 2 — proofs before`, `Phase 6 — proofs after` and
+`Phase 9 — proofs attached`. With the switch off nothing of it runs and no
+record is due.
+
 ## Invariants
 
 The rules of one phase are the first thing in that phase's file; what holds
 in every phase is here. The phase that names a rule carries the why, and a
 disagreement between a list and a phase is a defect in the list.
 
-- The branch, every commit, and the PR reference the Jira ticket, never the
-  dossier ID. In local mode the ID never leaves `.discovery/`; in committed
+- The branch, every commit, and the PR reference the ticket, never the
+  dossier ID. The ticket system is the profile's `tracker.kind`: `jira`
+  through the Atlassian tools, `linear` through `scripts/tracker.py`, `none`
+  for no ticket. Under `commits.subject: conventional` the commit subjects
+  and the PR title are `type(scope): summary` with no key, and the PR body
+  names the ticket. In local mode the ID never leaves `.discovery/`; in committed
   mode the dossier itself travels in the PR, the live copy is `X`'s, and
   this checkout's copy is never written. (Gates, Phase 2, Phase 9)
-- Nothing external happens without an explicit yes: no Jira create, no Jira
-  transition, no PR, no push to a protected branch. The `ci` runner's push
+- Nothing external happens without an explicit yes: no ticket create, no
+  ticket transition, no PR, no push to a protected branch. The `ci` runner's push
   of the base branch and its draft PR are covered by the yes taken at the
   gates, before Phase 2. No force-push, no history rewrite, no merge of the
-  PR — merging is the user's.
+  PR — merging is the user's. A comment on, or a proof attached to, the
+  build's own ticket needs no yes, in any session
+  (`references/owner-questions.md`).
+- **The contract is the referee, and under `contract_docs:
+  strip_before_push` it is pushed in the dossier only.** The doc comments
+  exist from Phase 2 until the first push, and are stripped before it
+  (`strip_contract_docs.py`; Phase 6 under `ci`, Phase 9 under `local`). After
+  the strip, read the contract from the dossier's `## Contract` section, and
+  never write it back into a file as a doc comment. (Phase 6, Phase 9)
 - **Uncommitted agent work has no second copy.** No destructive git command
   over a path an agent may hold uncommitted; copy out before any revert or
   delete; an agent that died after staging is committed, never reset.

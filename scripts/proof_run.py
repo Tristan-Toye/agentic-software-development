@@ -1,0 +1,1673 @@
+#!/usr/bin/env python3
+"""Proofs: bring up the repository's local stack, prove a change with integration tests and GUI captures,
+check the proofs, and attach them to the PR and the ticket.
+
+    proof_run.py applies --root R --dossier ID [--base REV]       does the proof phase apply; is it a GUI dossier
+    proof_run.py stack up|down|url|status --root R                 the local stack, from the profile's commands
+    proof_run.py capture --root R --dossier ID --phase before|after [--steps F] [--out DIR] [--keep-stack]
+    proof_run.py itest   --root R --dossier ID [--tests a,b] [--out DIR] [--with-stack]
+    proof_run.py verify  --root R --dossier ID [--bundle DIR] [--log DOSSIER]
+    proof_run.py vrt     --root R (--local | --pr URL) [--log DOSSIER]
+    proof_run.py replay  --root R --dossier ID --out DIR           rerun the saved proofs on this checkout
+    proof_run.py attach  --root R --dossier ID --bundle DIR [--pr URL] [--log DOSSIER] [--dry-run]
+    proof_run.py skip    --root R --dossier ID --log DOSSIER --reason TEXT [--owner-ruling REF]
+                                       record `PROOFS: skipped — <reason>`: only when there is nothing to prove
+    proof_run.py blocked --log DOSSIER --reason TEXT               record `PROOFS: blocked — <what failed, what was tried>`
+    proof_run.py --selftest
+
+Every command comes from the repository profile (`proofs.*`, references/formats/repo-profile.md); this
+script holds no repository's names. The phase is references/work-on/phase-proofs.md. Where things live:
+
+- `<main checkout>/.discovery/proofs/<ID>/` (`--proofs-dir` replaces it): `steps.json`, the saved proof
+  script (a JSON step list the generic driver `scripts/proof_driver.mjs` runs with Playwright); `itest.json`,
+  the integration tests the proof ran; and the bundles `before/` and `after/`, each a directory of PNG and
+  WebM files with `manifest.json` and, once checked, `verify.json`.
+- `<root>/.agent-staging/proof-stack.json`: the stack this script started (process group, log), so `down`
+  stops only what `up` started.
+
+Exit codes: 0 done, 1 a failure the output names, 2 bad input (a missing profile key, no steps file).
+A one-use login URL is a credential: it travels to the driver in its environment only, and no file, log or
+output line of this script holds it.
+
+No third-party imports: Playwright is the target repository's, run through node.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime
+import fnmatch
+import hashlib
+import http.server
+import json
+import os
+import re
+import selectors
+import shlex
+import shutil
+import signal
+import ssl
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PLUGIN_ROOT = os.path.dirname(HERE)
+sys.path.insert(0, HERE)
+
+import repo_profile  # noqa: E402
+
+DRIVER = os.path.join(HERE, "proof_driver.mjs")
+SECTION_MARK = "<!-- asd-proofs -->"
+URL_RE = re.compile(r"https?://[^\s'\"<>]+")
+FLOW_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
+ACTIONS = {"goto", "click", "fill", "press", "hover", "select", "check", "wait_for", "wait_for_url", "wait",
+           "expect_text", "screenshot", "scroll_to"}
+CRITERION_ENV = re.compile(r"\(owner:\s*([\w./-]+)\s*;\s*env:\s*([\w-]+)\s*\)")
+CRITERION_NUM = re.compile(r"^\s*(\d+)\.\s")
+
+
+class Failure(Exception):
+    """Exit 1: a step failed, and the message says which."""
+
+
+class BadInput(Exception):
+    """Exit 2: the profile or the arguments do not allow the step."""
+
+
+# ---------------------------------------------------------------------------------------------------------
+# the dossier, the profile and the paths
+# ---------------------------------------------------------------------------------------------------------
+
+def profile(root: str) -> dict:
+    try:
+        return repo_profile.load(root)
+    except repo_profile.ProfileError as e:
+        raise BadInput(f"profile error: {e}")
+
+
+def proofs_conf(root: str) -> dict:
+    return profile(root)["proofs"]
+
+
+def find_dossier(root: str, did: str) -> str | None:
+    for base in dict.fromkeys((os.path.abspath(root), repo_profile.main_checkout(root))):
+        d = os.path.join(base, ".discovery", "dossiers")
+        if not os.path.isdir(d):
+            continue
+        for f in sorted(os.listdir(d)):
+            if f.endswith(".md") and (f == did + ".md" or f.startswith(did + "-")):
+                return os.path.join(d, f)
+    return None
+
+
+def dossier_text(root: str, did: str) -> str:
+    path = find_dossier(root, did)
+    if not path:
+        raise BadInput(f"no dossier {did} under .discovery/dossiers/ of {root} or its main checkout")
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
+def front_matter(text: str) -> dict:
+    out: dict = {}
+    if not text.startswith("---"):
+        return out
+    for line in text.split("\n")[1:]:
+        if line.strip() == "---":
+            break
+        m = re.match(r"^([A-Za-z_][\w-]*):\s*(.*?)\s*(?:#.*)?$", line)
+        if m:
+            value = m.group(2).strip().strip("'\"")
+            out[m.group(1)] = None if value in ("", "null", "~") else value
+    return out
+
+
+def ticket_key(text: str) -> str | None:
+    fm = front_matter(text)
+    return fm.get("ticket") or fm.get("jira")
+
+
+def section(text: str, heading: str) -> str:
+    out, inside, fence = [], False, False
+    for line in text.split("\n"):
+        if line.startswith("```"):
+            fence = not fence
+        if not fence and line.startswith("## "):
+            if inside:
+                break
+            inside = line.strip() == heading
+            continue
+        if inside:
+            out.append(line)
+    return "\n".join(out)
+
+
+def criteria(text: str) -> list[dict]:
+    """Each acceptance criterion: number, owner, env, first line."""
+    items: list[dict] = []
+    current: list[str] = []
+
+    def close():
+        if current:
+            joined = " ".join(s.strip() for s in current)
+            n = CRITERION_NUM.match(current[0])
+            m = CRITERION_ENV.search(joined)
+            items.append({"n": n.group(1) if n else str(len(items) + 1), "owner": m.group(1) if m else None,
+                          "env": m.group(2) if m else None, "text": joined[:200]})
+
+    for line in section(text, "## Acceptance criteria").split("\n"):
+        if CRITERION_NUM.match(line):
+            close()
+            current = [line]
+        elif current and line.strip():
+            current.append(line)
+    close()
+    return items
+
+
+def owned_paths(text: str) -> list[str]:
+    try:
+        import driver_common
+        rows = driver_common.parse_package_rows(section(text, "## Work packages"))
+    except Exception:
+        return []
+    return [p for r in rows for p in r.get("owned", [])]
+
+
+def glob_hit(path: str, patterns: list[str]) -> str | None:
+    for pattern in patterns:
+        if fnmatch.fnmatchcase(path, pattern) or fnmatch.fnmatchcase(path, pattern.replace("**/", "")):
+            return pattern
+    return None
+
+
+def proofs_dir(root: str, did: str, override: str | None = None) -> str:
+    if override:
+        return os.path.abspath(override)
+    return os.path.join(repo_profile.main_checkout(root), ".discovery", "proofs", did)
+
+
+def git(root: str, *args: str) -> str:
+    r = subprocess.run(["git", "-C", root, *args], capture_output=True, text=True, timeout=60)
+    if r.returncode != 0:
+        raise Failure(f"git {' '.join(args)}: {r.stderr.strip()[:300]}")
+    return r.stdout.strip()
+
+
+def now() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def write_json(path: str, data) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+        f.write("\n")
+    os.replace(tmp, path)
+
+
+def read_json(path: str):
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def log_lines(dossier: str | None, lines: list[str]) -> None:
+    if not dossier:
+        return
+    import dossier_edit
+    print(dossier_edit.log_or_say(dossier, lines))
+
+
+# ---------------------------------------------------------------------------------------------------------
+# applies
+# ---------------------------------------------------------------------------------------------------------
+
+def applies(root: str, did: str, base: str | None = None) -> dict:
+    """Mechanical: the phase runs when `features.proofs` is on; GUI captures are due when a criterion says
+    `env: gui`, or an owned path (Phase 1/2) or a changed path (`--base`, later phases) matches `proofs.gui.paths`."""
+    prof = profile(root)
+    text = dossier_text(root, did)
+    conf = prof["proofs"]
+    out = {"enabled": bool(prof["features"]["proofs"]), "gui": False, "gui_criteria": [], "gui_paths": [],
+           "itest": bool(conf["integration_tests"]), "ticket": ticket_key(text), "reasons": []}
+    if not out["enabled"]:
+        out["reasons"].append("disabled by repo profile (features.proofs)")
+        return out
+    out["gui_criteria"] = [c["n"] for c in criteria(text) if (c["env"] or "").lower() == "gui"]
+    paths = list(owned_paths(text))
+    if base:
+        try:
+            paths += git(root, "diff", "--name-only", f"{base}...HEAD").split("\n")
+        except Failure as e:
+            out["reasons"].append(f"diff not read: {e}")
+    patterns = conf["gui"]["paths"]
+    out["gui_paths"] = sorted({p for p in paths if p and glob_hit(p, patterns)})
+    out["gui"] = bool(out["gui_criteria"] or out["gui_paths"])
+    if out["gui_criteria"]:
+        out["reasons"].append("criteria tagged env: gui: " + ", ".join(out["gui_criteria"]))
+    if out["gui_paths"]:
+        out["reasons"].append(f"{len(out['gui_paths'])} path(s) match proofs.gui.paths")
+    if not out["gui"]:
+        out["reasons"].append("no criterion tagged env: gui and no path matches proofs.gui.paths")
+    return out
+
+
+# ---------------------------------------------------------------------------------------------------------
+# the stack
+# ---------------------------------------------------------------------------------------------------------
+
+def state_file(root: str) -> str:
+    return os.path.join(os.path.abspath(root), ".agent-staging", "proof-stack.json")
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+EXTRA_TOOL_DIRS = ("~/.local/share/mise/shims", "/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", "~/.local/bin")
+_TOOLCHAIN: dict[str, dict] = {}
+
+
+def base_tool_path() -> str:
+    """The caller's PATH with the usual tool directories appended: a proof never depends on the calling shell
+    having run `brew shellenv` or `mise activate` (an agent's non-interactive shell runs neither)."""
+    parts = [p for p in os.environ.get("PATH", "").split(os.pathsep) if p]
+    for d in EXTRA_TOOL_DIRS:
+        d = os.path.expanduser(d)
+        if os.path.isdir(d) and d not in parts:
+            parts.append(d)
+    return os.pathsep.join(parts)
+
+
+def mise_bin() -> str | None:
+    return shutil.which("mise", path=base_tool_path())
+
+
+def toolchain_env(root: str) -> dict:
+    """os.environ with the checkout's pinned toolchain first on PATH. With mise installed, `mise env` in the
+    checkout gives the exact versions its config pins (Envoy: node and pnpm in mise.toml); the shims, Homebrew
+    and ~/.local/bin follow. Every command a proof runs (stack, login, tests, the driver) gets this env."""
+    key = os.path.abspath(root)
+    if key not in _TOOLCHAIN:
+        env = dict(os.environ, PATH=base_tool_path())
+        mise = mise_bin()
+        if mise:
+            try:
+                r = subprocess.run([mise, "env", "--json"], cwd=key, capture_output=True, text=True, timeout=60, env=env)
+                if r.returncode == 0:
+                    pinned = json.loads(r.stdout).get("PATH")
+                    if pinned:
+                        seen = pinned.split(os.pathsep)
+                        env["PATH"] = os.pathsep.join(seen + [p for p in env["PATH"].split(os.pathsep) if p not in seen])
+            except (OSError, subprocess.TimeoutExpired, ValueError):
+                pass
+        _TOOLCHAIN[key] = env
+    return dict(_TOOLCHAIN[key])
+
+
+def tool(root: str, name: str) -> str | None:
+    return shutil.which(name, path=toolchain_env(root)["PATH"])
+
+
+PW_PROBE = r"""
+const {createRequire} = require('module'); const fs = require('fs'); const os = require('os'); const path = require('path')
+const [from, wantVideo] = [process.argv[1], process.argv[2] === '1']
+const r = createRequire(path.join(from, 'package.json'))
+const out = {playwright: null, cli: null, browser: null, video: null, error: ''}
+let pw
+for (const n of ['playwright', 'playwright-core', '@playwright/test']) {
+  try { pw = r(n); if (pw && pw.chromium) { out.playwright = n; break } } catch {}
+}
+// The CLI by its package directory: a package's `exports` may hide `cli.js` from require.resolve.
+for (const n of [out.playwright, 'playwright', 'playwright-core'].filter(Boolean)) {
+  try { const c = path.join(path.dirname(r.resolve(n + '/package.json')), 'cli.js'); if (fs.existsSync(c)) { out.cli = c; break } } catch {}
+}
+const done = () => { console.log(JSON.stringify(out)); process.exit(0) }
+if (!pw) { out.error = 'no playwright in node_modules from ' + from; done() }
+;(async () => {
+  let b
+  try { b = await pw.chromium.launch() } catch (e1) {
+    try { b = await pw.chromium.launch({channel: 'chrome'}) } catch (e2) { out.browser = false; out.error = String(e1.message || e1).split('\n')[0]; return done() }
+  }
+  out.browser = true
+  if (wantVideo) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'asd-pw-video-'))
+    try { const c = await b.newContext({recordVideo: {dir}}); await c.newPage(); await c.close(); out.video = true }
+    catch (e) { out.video = false; out.error = String(e.message || e).split('\n')[0] }
+    fs.rmSync(dir, {recursive: true, force: true})
+  }
+  await b.close(); done()
+})().catch((e) => { out.error = String(e && e.message || e); done() })
+"""
+
+
+def playwright_probe(root: str, from_dir: str, video: bool) -> dict:
+    node = tool(root, "node")
+    if not node:
+        return {"playwright": None, "browser": None, "video": None, "cli": None,
+                "error": "node is not found (PATH, mise env in the checkout, mise shims, Homebrew)"}
+    r = subprocess.run([node, "-e", PW_PROBE, from_dir, "1" if video else "0"], capture_output=True, text=True,
+                       timeout=300, env=toolchain_env(root))
+    try:
+        return json.loads(r.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return {"playwright": None, "browser": None, "video": None, "cli": None,
+                "error": (r.stderr.strip() or "the probe printed nothing")[:300]}
+
+
+def ensure_playwright(root: str, from_dir: str, video: bool) -> dict:
+    """Make the GUI capture runnable, never skip it for the machine's sake: the repository's Playwright must load,
+    a browser must launch (the downloaded chromium, else the installed Chrome), and a video flow needs Playwright's
+    ffmpeg. A missing browser or ffmpeg is installed with the repository's own Playwright CLI (into Playwright's
+    user cache, never the checkout) and probed again. Anything still missing raises Failure with what was tried."""
+    probe = playwright_probe(root, from_dir, video)
+    tried: list[str] = []
+    if probe.get("playwright") is None:
+        raise Failure(f"GUI capture cannot run: {probe.get('error')}. Install the repository's dependencies "
+                      f"(its Playwright lives under {from_dir}/node_modules)")
+    needs = (["chromium"] if not probe.get("browser") else []) + (["ffmpeg"] if video and not probe.get("video") else [])
+    if needs and probe.get("cli"):
+        for what in needs:
+            r = subprocess.run([tool(root, "node") or "node", probe["cli"], "install", what], capture_output=True,
+                               text=True, timeout=1800, env=toolchain_env(root), cwd=from_dir)
+            tried.append(f"`playwright install {what}` exit {r.returncode}")
+        probe = playwright_probe(root, from_dir, video)
+    missing = (["a browser"] if not probe.get("browser") else []) + (["video recording"] if video and not probe.get("video") else [])
+    if missing:
+        raise Failure(f"GUI capture cannot run: no {' and no '.join(missing)} ({probe.get('error')}); tried: "
+                      f"{', '.join(tried) or 'nothing (no Playwright CLI found)'}")
+    probe["installed"] = tried
+    return probe
+
+
+def shell(root: str, command: str, timeout: int = 120) -> subprocess.CompletedProcess:
+    return subprocess.run(["/bin/bash", "-c", command], cwd=root, capture_output=True, text=True, timeout=timeout,
+                          env=toolchain_env(root))
+
+
+def base_url(root: str, conf: dict) -> str:
+    cmd = conf["stack"]["url"]
+    if not cmd:
+        raise BadInput("proofs.stack.url is not set: the profile names no command that prints the stack's URL")
+    r = shell(root, cmd)
+    found = URL_RE.findall(r.stdout)
+    if r.returncode != 0 or not found:
+        raise Failure(f"proofs.stack.url printed no URL (exit {r.returncode}): {(r.stderr or r.stdout).strip()[:200]}")
+    return found[-1]
+
+
+def reachable(url: str) -> bool:
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False  # a local stack serves a local certificate
+    ctx.verify_mode = ssl.CERT_NONE
+    try:
+        with urllib.request.urlopen(url, timeout=5, context=ctx) as resp:
+            return resp.status < 500
+    except urllib.error.HTTPError as e:
+        return e.code < 500
+    except (urllib.error.URLError, OSError, ValueError):
+        return False
+
+
+def stack_status(root: str) -> dict:
+    path = state_file(root)
+    if not os.path.isfile(path):
+        return {"up": False}
+    st = read_json(path)
+    st["up"] = alive(int(st.get("pid", 0)))
+    return st
+
+
+def tail(path: str, n: int = 15) -> str:
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return "".join(f.readlines()[-n:])
+    except OSError:
+        return ""
+
+
+def stack_up(root: str) -> dict:
+    conf = proofs_conf(root)
+    st = stack_status(root)
+    if st.get("up"):
+        st["started"] = False
+        return st
+    cmd = conf["stack"]["up"]
+    if not cmd:
+        raise BadInput("proofs.stack.up is not set: the profile names no command that starts the local stack")
+    os.makedirs(os.path.dirname(state_file(root)), exist_ok=True)
+    log = os.path.join(os.path.dirname(state_file(root)), "proof-stack.log")
+    with open(log, "w") as out:
+        proc = subprocess.Popen(["/bin/bash", "-c", cmd], cwd=root, stdout=out, stderr=subprocess.STDOUT,
+                                stdin=subprocess.DEVNULL, start_new_session=True, env=toolchain_env(root))
+    st = {"pid": proc.pid, "log": log, "command": cmd, "since": now(), "up": True, "started": True}
+    write_json(state_file(root), {k: v for k, v in st.items() if k not in ("up", "started")})
+    deadline = time.time() + int(conf["stack"]["ready_timeout"])
+    url = None
+    while time.time() < deadline:
+        if proc.poll() is not None:
+            stack_down(root)
+            raise Failure(f"the stack exited ({proc.returncode}) before it was ready; log {log}:\n{tail(log)}")
+        if not conf["stack"]["url"]:
+            if time.time() > deadline - int(conf["stack"]["ready_timeout"]) + 5:
+                break
+        else:
+            try:
+                url = base_url(root, conf)
+                if reachable(url):
+                    break
+            except Failure:
+                pass
+        time.sleep(2)
+    else:
+        stack_down(root)
+        raise Failure(f"the stack was not ready in {conf['stack']['ready_timeout']} s; log {log}:\n{tail(log)}")
+    st["url"] = url
+    seed = seed_check(root, conf)
+    st["seed"] = seed
+    if seed.get("refused"):
+        stack_down(root)
+        raise Failure(seed["refused"])
+    return st
+
+
+def seed_check(root: str, conf: dict) -> dict:
+    """The data the stack was seeded from must be one of `proofs.stack.allowed_dumps` when that list is set."""
+    allowed = conf["stack"]["allowed_dumps"]
+    cmd = conf["stack"]["seed_source"]
+    if not allowed:
+        return {"checked": False, "reason": "proofs.stack.allowed_dumps is empty"}
+    if not cmd:
+        return {"checked": False, "reason": "proofs.stack.seed_source is not set; the seed data is not checked"}
+    r = shell(root, cmd)
+    names = [w for w in r.stdout.split() if w]
+    if r.returncode != 0 or not names:
+        return {"checked": False, "refused": f"proofs.stack.seed_source failed (exit {r.returncode}); the stack is "
+                f"stopped because its data source is unknown"}
+    bad = [n for n in names if n not in allowed]
+    if bad:
+        return {"checked": True, "source": names, "refused": f"the stack was seeded from {', '.join(bad)}, which is "
+                f"not in proofs.stack.allowed_dumps ({', '.join(allowed)}); the stack is stopped"}
+    return {"checked": True, "source": names}
+
+
+def stack_down(root: str) -> dict:
+    conf = proofs_conf(root)
+    out = {"down_command": None, "stopped": False}
+    if conf["stack"]["down"]:
+        r = shell(root, conf["stack"]["down"], timeout=300)
+        out["down_command"] = r.returncode
+    path = state_file(root)
+    if os.path.isfile(path):
+        pid = int(read_json(path).get("pid", 0))
+        if pid and alive(pid):
+            for sig, wait in ((signal.SIGTERM, 15), (signal.SIGKILL, 5)):
+                try:
+                    os.killpg(pid, sig)
+                except (ProcessLookupError, PermissionError):
+                    break
+                end = time.time() + wait
+                while time.time() < end and alive(pid):
+                    time.sleep(0.2)
+                    try:
+                        os.waitpid(pid, os.WNOHANG)
+                    except ChildProcessError:
+                        pass
+                if not alive(pid):
+                    break
+            out["stopped"] = not alive(pid)
+        os.remove(path)
+    return out
+
+
+# ---------------------------------------------------------------------------------------------------------
+# capture
+# ---------------------------------------------------------------------------------------------------------
+
+def load_steps(path: str) -> dict:
+    if not os.path.isfile(path):
+        raise BadInput(f"no proof script at {path}: write the step list first (references/work-on/phase-proofs.md)")
+    try:
+        spec = read_json(path)
+    except ValueError as e:
+        raise BadInput(f"{path}: not valid JSON ({e})")
+    problems = steps_problems(spec)
+    if problems:
+        raise BadInput(f"{path}: " + "; ".join(problems))
+    return spec
+
+
+def steps_problems(spec) -> list[str]:
+    out: list[str] = []
+    if not isinstance(spec, dict) or not isinstance(spec.get("flows"), list) or not spec["flows"]:
+        return ["the step list is an object with a non-empty `flows` list"]
+    names = set()
+    for i, flow in enumerate(spec["flows"], 1):
+        if not isinstance(flow, dict):
+            out.append(f"flow {i} is not an object")
+            continue
+        name = flow.get("name")
+        if not isinstance(name, str) or not FLOW_NAME.match(name):
+            out.append(f"flow {i}: `name` is lower-case letters, digits and dashes")
+        elif name in names:
+            out.append(f"flow {name} is named twice")
+        names.add(name)
+        phases = flow.get("phases", ["before", "after"])
+        if not isinstance(phases, list) or not phases or set(phases) - {"before", "after"}:
+            out.append(f"flow {name}: `phases` is a non-empty list of before, after")
+        before = flow.get("before")
+        if before is not None and not any(isinstance(s, dict) and (s.get("screenshot") == before or (
+                isinstance(s.get("screenshot"), dict) and s["screenshot"].get("name") == before)) for s in flow.get("steps") or []):
+            out.append(f"flow {name}: `before` names no screenshot step")
+        if flow.get("criterion") is None:
+            out.append(f"flow {name}: `criterion` names the acceptance criterion it proves")
+        steps = flow.get("steps")
+        if not isinstance(steps, list) or not steps:
+            out.append(f"flow {name}: `steps` is a non-empty list")
+            continue
+        for j, step in enumerate(steps, 1):
+            if not isinstance(step, dict) or len(step) != 1 or next(iter(step)) not in ACTIONS:
+                out.append(f"flow {name} step {j}: one of {', '.join(sorted(ACTIONS))}")
+    return out
+
+
+def login_process(root: str, conf: dict) -> tuple[str | None, subprocess.Popen | None]:
+    """Start the login command and read its one-use URL; the process stays alive until the driver is done."""
+    cmd = conf["login"]
+    if not cmd:
+        return None, None
+    proc = subprocess.Popen(["/bin/bash", "-c", cmd], cwd=root, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            stdin=subprocess.DEVNULL, text=True, start_new_session=True, env=toolchain_env(root))
+    sel = selectors.DefaultSelector()
+    sel.register(proc.stdout, selectors.EVENT_READ)
+    deadline = time.time() + 120
+    try:
+        while time.time() < deadline:
+            if not sel.select(timeout=1):
+                if proc.poll() is not None:
+                    break
+                continue
+            line = proc.stdout.readline()
+            if not line:
+                break
+            found = URL_RE.search(line)
+            if found:
+                return found.group(0), proc
+    finally:
+        sel.close()
+    stop(proc)
+    raise Failure("proofs.login printed no URL within 120 s")
+
+
+def stop(proc: subprocess.Popen | None) -> None:
+    if proc is None or proc.poll() is not None:
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+        proc.wait(timeout=10)
+    except (ProcessLookupError, PermissionError, subprocess.TimeoutExpired):
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
+def fresh_bundle(out: str) -> None:
+    """An earlier bundle in `out` is replaced whole; a directory that is not a bundle is refused."""
+    if os.path.isdir(out) and os.listdir(out):
+        if not os.path.isfile(os.path.join(out, "manifest.json")):
+            raise BadInput(f"{out} holds files and no manifest.json: name an empty directory or a bundle")
+        for name in os.listdir(out):
+            p = os.path.join(out, name)
+            if os.path.isdir(p):
+                shutil.rmtree(p)
+            else:
+                os.remove(p)
+    os.makedirs(out, exist_ok=True)
+
+
+def capture(root: str, did: str, phase: str, steps: str | None = None, out: str | None = None,
+            keep_stack: bool = False, pdir: str | None = None, driver_env: dict | None = None) -> dict:
+    conf = proofs_conf(root)
+    home = proofs_dir(root, did, pdir)
+    steps = steps or os.path.join(home, "steps.json")
+    spec = load_steps(steps)
+    out = os.path.abspath(out or os.path.join(home, phase))
+    node = tool(root, "node")
+    if not node:
+        raise Failure("node is not found (PATH, `mise env` in the checkout, mise shims, Homebrew): "
+                      "the capture driver runs on node with the repository's Playwright")
+    ensure_playwright(root, os.path.join(os.path.abspath(root), conf["gui"]["playwright_from"]),
+                      any(f.get("video") for f in spec["flows"]))
+    fresh_bundle(out)
+    st = stack_up(root)
+    login_proc = None
+    try:
+        url = st.get("url") or base_url(root, conf)
+        env = dict(toolchain_env(root), **(driver_env or {}))
+        if spec.get("login", True):
+            login_url, login_proc = login_process(root, conf)
+            if login_url:
+                env["ASD_PROOF_LOGIN_URL"] = login_url
+        run_spec = {"base_url": url, "out": out, "viewports": conf["gui"]["viewports"],
+                    "playwright_from": os.path.join(os.path.abspath(root), conf["gui"]["playwright_from"]),
+                    "login": spec.get("login", True), "flows": spec["flows"], "phase": phase}
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+            json.dump(run_spec, f)
+            spec_file = f.name
+        try:
+            r = subprocess.run([node, DRIVER, "--spec", spec_file], cwd=root, env=env, capture_output=True,
+                               text=True, timeout=1800)
+        finally:
+            os.remove(spec_file)
+        try:
+            result = json.loads((r.stdout.strip().split("\n") or ["{}"])[-1])
+        except ValueError:
+            raise Failure(f"the driver printed no result (exit {r.returncode}): {r.stderr.strip()[:300]}")
+        if result.get("fatal"):
+            raise Failure(f"the driver did not run: {result['fatal']}")
+    finally:
+        stop(login_proc)
+        if st.get("started") and not keep_stack:
+            stack_down(root)
+    with open(steps, "rb") as f:
+        steps_sha = hashlib.sha256(f.read()).hexdigest()
+    manifest = {"version": 1, "dossier": did, "phase": phase, "head": git(root, "rev-parse", "HEAD"),
+                "created": now(), "steps_sha256": steps_sha, "viewports": conf["gui"]["viewports"],
+                "files": result.get("files", []), "errors": result.get("errors", []),
+                "page_errors": result.get("page_errors", []), "console_errors": result.get("console_errors", [])}
+    old = os.path.join(out, "manifest.json")
+    write_json(old, manifest)
+    return {"bundle": out, "files": len(manifest["files"]), "errors": manifest["errors"],
+            "page_errors": len(manifest["page_errors"])}
+
+
+# ---------------------------------------------------------------------------------------------------------
+# integration tests
+# ---------------------------------------------------------------------------------------------------------
+
+def default_tests(root: str, did: str) -> list[str]:
+    text = dossier_text(root, did)
+    seen: list[str] = []
+    for c in criteria(text):
+        owner = c["owner"]
+        if owner and owner not in seen and os.path.exists(os.path.join(root, owner)):
+            seen.append(owner)
+    return seen
+
+
+def itest(root: str, did: str, tests: list[str] | None = None, out: str | None = None, with_stack: bool = False,
+          pdir: str | None = None) -> dict:
+    conf = proofs_conf(root)
+    cmd = conf["integration_tests"]
+    if not cmd:
+        raise BadInput("proofs.integration_tests is not set: the profile names no integration-test command")
+    home = proofs_dir(root, did, pdir)
+    tests = tests if tests else default_tests(root, did)
+    if not tests:
+        raise BadInput("no tests to run: pass --tests, or give the criteria `owner:` test files that exist")
+    quoted = " ".join(shlex.quote(t) for t in tests)
+    command = cmd.replace("{tests}", quoted) if "{tests}" in cmd else f"{cmd} {quoted}"
+    out = os.path.abspath(out or os.path.join(home, "after"))
+    os.makedirs(out, exist_ok=True)
+    log = os.path.join(out, "itest.log")
+    st = stack_up(root) if with_stack else {}
+    try:
+        with open(log, "w") as f:
+            started = time.time()
+            r = subprocess.run(["/bin/bash", "-c", command], cwd=root, stdout=f, stderr=subprocess.STDOUT,
+                               timeout=3600, env=toolchain_env(root))
+    finally:
+        if st.get("started"):
+            stack_down(root)
+    record = {"command": command, "tests": tests, "exit": r.returncode, "log": "itest.log",
+              "seconds": round(time.time() - started, 1), "summary": tail(log, 12)[-1500:]}
+    mpath = os.path.join(out, "manifest.json")
+    manifest = read_json(mpath) if os.path.isfile(mpath) else {
+        "version": 1, "dossier": did, "phase": os.path.basename(out), "head": git(root, "rev-parse", "HEAD"),
+        "created": now(), "files": [], "errors": [], "page_errors": [], "console_errors": []}
+    manifest["itest"] = record
+    write_json(mpath, manifest)
+    write_json(os.path.join(home, "itest.json"), {"tests": tests})
+    return {"bundle": out, "exit": r.returncode, "tests": tests, "log": log}
+
+
+# ---------------------------------------------------------------------------------------------------------
+# verify
+# ---------------------------------------------------------------------------------------------------------
+
+def png_size(path: str) -> tuple[int, int] | None:
+    with open(path, "rb") as f:
+        head = f.read(24)
+    if len(head) < 24 or head[:8] != b"\x89PNG\r\n\x1a\n" or head[12:16] != b"IHDR":
+        return None
+    return struct.unpack(">II", head[16:24])
+
+
+def check_video(path: str) -> list[str]:
+    """ffprobe must read a video stream with a duration, and ffmpeg must decode every frame, both silently."""
+    problems: list[str] = []
+    bins = {t: shutil.which(t, path=base_tool_path()) for t in ("ffprobe", "ffmpeg")}
+    for name, found in bins.items():
+        if not found:
+            return [f"{os.path.basename(path)}: {name} is not installed (brew install ffmpeg), so the video is not verified"]
+    r = subprocess.run([bins["ffprobe"], "-v", "error", "-show_streams", "-show_format", path], capture_output=True,
+                       text=True, timeout=120)
+    if r.returncode != 0 or r.stderr.strip():
+        problems.append(f"{os.path.basename(path)}: ffprobe: {(r.stderr.strip() or 'exit %d' % r.returncode)[:200]}")
+    elif "codec_type=video" not in r.stdout:
+        problems.append(f"{os.path.basename(path)}: ffprobe finds no video stream")
+    else:
+        durations = [float(m) for m in re.findall(r"^duration=([0-9.]+)$", r.stdout, re.M)]
+        if not durations or max(durations) <= 0:
+            problems.append(f"{os.path.basename(path)}: ffprobe reads no duration")
+    r = subprocess.run([bins["ffmpeg"], "-v", "error", "-i", path, "-f", "null", "-"], capture_output=True, text=True,
+                       timeout=600)
+    if r.returncode != 0 or r.stderr.strip():
+        problems.append(f"{os.path.basename(path)}: ffmpeg decode: {(r.stderr.strip() or 'exit %d' % r.returncode)[:200]}")
+    return problems
+
+
+def verify(root: str, did: str, bundle: str | None = None, pdir: str | None = None) -> dict:
+    home = proofs_dir(root, did, pdir)
+    bundle = os.path.abspath(bundle or os.path.join(home, "after"))
+    mpath = os.path.join(bundle, "manifest.json")
+    if not os.path.isfile(mpath):
+        raise BadInput(f"no manifest.json in {bundle}")
+    m = read_json(mpath)
+    problems: list[str] = []
+    warnings: list[str] = []
+    widths = {v["name"]: v["width"] for v in m.get("viewports", [])}
+    images = videos = 0
+    for entry in m.get("files", []):
+        path = os.path.join(bundle, entry["file"])
+        if not os.path.isfile(path) or os.path.getsize(path) == 0:
+            problems.append(f"{entry['file']}: missing or empty")
+            continue
+        if entry["kind"] in ("image", "error-image"):
+            size = png_size(path)
+            if not size:
+                problems.append(f"{entry['file']}: not a PNG")
+                continue
+            images += entry["kind"] == "image"
+            want = widths.get(entry.get("viewport"))
+            if want and size[0] % want:
+                problems.append(f"{entry['file']}: {size[0]} px wide, not a multiple of the {entry['viewport']} "
+                                f"viewport's {want} px")
+            if os.path.getsize(path) < 1500:
+                warnings.append(f"{entry['file']}: {os.path.getsize(path)} bytes, possibly a blank page")
+        elif entry["kind"] == "video":
+            videos += 1
+            problems.extend(check_video(path))
+    for e in m.get("errors", []):
+        problems.append(f"flow {e.get('flow')} ({e.get('viewport')}) step {e.get('step')}: {e.get('message')}")
+    for e in m.get("page_errors", []):
+        problems.append(f"uncaught page error in {e.get('flow')} ({e.get('viewport')}): {e.get('message')}")
+    for e in m.get("console_errors", [])[:10]:
+        warnings.append(f"console error in {e.get('flow')} ({e.get('viewport')}): {e.get('message')}")
+    it = m.get("itest")
+    if it is not None and it.get("exit") != 0:
+        problems.append(f"integration tests failed (exit {it.get('exit')}): {it.get('command')}")
+    if m.get("phase") == "after":
+        before = os.path.join(home, "before", "manifest.json")
+        if os.path.isfile(before):
+            have = {(f.get("flow"), f.get("shot"), f.get("viewport")) for f in read_json(before).get("files", [])
+                    if f.get("kind") == "image"}
+            for f in m.get("files", []):
+                if f.get("kind") == "image" and (f.get("flow"), f.get("shot"), f.get("viewport")) not in have:
+                    warnings.append(f"{f['file']}: no before capture of the same flow, shot and viewport")
+        elif any(f.get("kind") == "image" for f in m.get("files", [])):
+            warnings.append("no before bundle: the after captures have nothing to compare with")
+    if not m.get("files") and it is None:
+        problems.append("the bundle holds no capture and no integration-test run")
+    result = {"ok": not problems, "bundle": bundle, "phase": m.get("phase"), "head": m.get("head"),
+              "images": images, "videos": videos, "itest": None if it is None else ("green" if it.get("exit") == 0 else "red"),
+              "problems": problems, "warnings": warnings, "checked": now()}
+    write_json(os.path.join(bundle, "verify.json"), result)
+    return result
+
+
+def verify_line(v: dict) -> str:
+    head = (v.get("head") or "")[:10]
+    what = f"{v['images']} images, {v['videos']} videos, itest {v['itest'] or 'not run'}"
+    if v["ok"]:
+        return f"PROOF-VERIFY: ok on {head} ({v['phase']}) — {what}"
+    return f"PROOF-VERIFY: failed on {head} ({v['phase']}) — {what}; " + "; ".join(v["problems"][:3])
+
+
+# ---------------------------------------------------------------------------------------------------------
+# VRT: the local tag check, and CI's result
+# ---------------------------------------------------------------------------------------------------------
+
+def gh_cmd() -> list[str]:
+    return shlex.split(os.environ.get("ASD_GH") or "gh")
+
+
+def gh(*args: str, timeout: int = 120) -> subprocess.CompletedProcess:
+    return subprocess.run(gh_cmd() + list(args), capture_output=True, text=True, timeout=timeout)
+
+
+def vrt(root: str, local: bool = False, pr: str | None = None) -> tuple[dict, int]:
+    conf = proofs_conf(root)["vrt"]
+    if local:
+        if not conf["local_check"]:
+            return {"local": "skipped — proofs.vrt.local_check is not set"}, 0
+        r = shell(root, conf["local_check"], timeout=900)
+        return {"local": "green" if r.returncode == 0 else "red", "exit": r.returncode,
+                "output": (r.stdout + r.stderr).strip()[-1500:]}, 0 if r.returncode == 0 else 1
+    if not pr:
+        raise BadInput("vrt needs --local or --pr URL")
+    if not conf["ci_check"] and not conf["comment_marker"]:
+        return {"state": "skipped — proofs.vrt.ci_check and comment_marker are not set"}, 0
+    out: dict = {"pr": pr, "check": None, "comment": None}
+    if conf["ci_check"]:
+        r = gh("pr", "checks", pr, "--json", "name,state,link,bucket")
+        if r.returncode not in (0, 8):  # 8: some checks pending
+            return {"error": f"gh pr checks: {r.stderr.strip()[:200]}"}, 1
+        try:
+            checks = json.loads(r.stdout or "[]")
+        except ValueError:
+            return {"error": "gh pr checks printed no JSON"}, 1
+        hits = [c for c in checks if fnmatch.fnmatchcase(c.get("name", ""), conf["ci_check"])]
+        out["check"] = hits[-1] if hits else None
+    if conf["comment_marker"]:
+        r = gh("pr", "view", pr, "--json", "comments")
+        if r.returncode != 0:
+            return {"error": f"gh pr view: {r.stderr.strip()[:200]}"}, 1
+        try:
+            comments = json.loads(r.stdout or "{}").get("comments", [])
+        except ValueError:
+            return {"error": "gh pr view printed no JSON"}, 1
+        bodies = [c.get("body", "") for c in comments if conf["comment_marker"] in c.get("body", "")]
+        if bodies:
+            body = bodies[-1]
+            links = re.findall(r"\]\((https?://[^)\s]+)\)", body) or URL_RE.findall(body)
+            out["comment"] = {"report_url": links[0] if links else None, "excerpt": body[:1500]}
+    bucket = (out["check"] or {}).get("bucket")
+    if out["check"] is None and out["comment"] is None:
+        out["state"] = "absent"
+    elif bucket in ("pending",) or (out["check"] is None and conf["ci_check"]):
+        out["state"] = "pending"
+    elif bucket == "skipping":
+        out["state"] = "skipped"
+    else:
+        out["state"] = "fail" if bucket in ("fail", "cancel") else "pass"
+    return out, 0 if out["state"] in ("pass", "fail", "skipped") else 2
+
+
+def vrt_line(res: dict) -> str:
+    if "local" in res:
+        return f"VRT-LOCAL: {res['local']}"
+    if "state" in res and "pr" not in res:
+        return f"VRT: {res['state']}"
+    url = (res.get("comment") or {}).get("report_url") or (res.get("check") or {}).get("link") or "no report link"
+    name = (res.get("check") or {}).get("name", "no check")
+    return f"VRT: {res['state']} — {name} — {url}"
+
+
+# ---------------------------------------------------------------------------------------------------------
+# replay and attach
+# ---------------------------------------------------------------------------------------------------------
+
+def replay(root: str, did: str, out: str, pdir: str | None = None, driver_env: dict | None = None) -> dict:
+    """The saved proofs of one dossier, run again on this checkout (a combined batch branch): the GUI steps, the
+    integration tests the proof ran, then the checks. The bundle lands in `out` with its manifest."""
+    home = proofs_dir(root, did, pdir)
+    conf = proofs_conf(root)
+    out = os.path.abspath(out)
+    result: dict = {"bundle": out, "dossier": did}
+    ran = False
+    if os.path.isfile(os.path.join(home, "steps.json")):
+        result["capture"] = capture(root, did, "replay", out=out, keep_stack=False, pdir=pdir, driver_env=driver_env)
+        ran = True
+    else:
+        fresh_bundle(out)
+    saved = os.path.join(home, "itest.json")
+    if conf["integration_tests"] and os.path.isfile(saved):
+        result["itest"] = itest(root, did, read_json(saved)["tests"], out=out, pdir=pdir)
+        ran = True
+    if not ran:
+        raise BadInput(f"no saved proof for {did} in {home}: neither steps.json nor itest.json")
+    m = read_json(os.path.join(out, "manifest.json"))
+    m["phase"] = "replay"
+    write_json(os.path.join(out, "manifest.json"), m)
+    result["verify"] = verify(root, did, out, pdir)
+    return result
+
+
+def tracker_script() -> str:
+    return os.environ.get("ASD_TRACKER_SCRIPT") or os.path.join(HERE, "tracker.py")
+
+
+def tracker(root: str, *args: str) -> tuple[int, str]:
+    script = tracker_script()
+    if not os.path.isfile(script):
+        return 3, "scripts/tracker.py is not installed"
+    r = subprocess.run([sys.executable, script, *args, "--root", root], capture_output=True, text=True, timeout=300)
+    return r.returncode, (r.stdout.strip() if r.returncode == 0 else (r.stderr or r.stdout).strip()[:300])
+
+
+def pr_body_with(body: str, section_text: str) -> str:
+    """`body` with the section that has `section_text`'s heading (`## Proofs`, or `## Proofs — <ID>` for one member
+    of a batch) replaced by `section_text`, or with it appended. Other members' sections are kept."""
+    lines = body.split("\n")
+    heading = section_text.split("\n", 1)[0].strip()
+    start = next((i for i, l in enumerate(lines) if l.strip() == heading), None)
+    if start is None:
+        return body.rstrip("\n") + "\n\n" + section_text.rstrip("\n") + "\n"
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+    return "\n".join(lines[:start] + section_text.rstrip("\n").split("\n") + [""] + lines[end:]).rstrip("\n") + "\n"
+
+
+def section_markdown(bundles: list[tuple[str, dict, dict]], links: dict, method: str, ticket: str | None,
+                     ticket_note: str, vrt_text: str | None, member: str | None = None) -> str:
+    out = [f"## Proofs — {member}" if member else "## Proofs", SECTION_MARK, ""]
+    after = next((m for _, m, _ in bundles if m.get("phase") in ("after", "replay")), None) or bundles[-1][1]
+    ver = next((v for _, m, v in bundles if m is after), {})
+    it = after.get("itest")
+    if it:
+        state = "green" if it.get("exit") == 0 else "red"
+        out.append(f"- Integration tests: **{state}** — `{it['command']}` ({len(it.get('tests', []))} test files, "
+                   f"{it.get('seconds')} s), on `{(after.get('head') or '')[:10]}`.")
+    else:
+        out.append("- Integration tests: not part of this proof.")
+    out.append(f"- Checks: {ver.get('images', 0)} screenshots and {ver.get('videos', 0)} videos checked "
+               "(PNG size per viewport; each video read by ffprobe and decoded whole by ffmpeg); "
+               f"{'no problem' if ver.get('ok') else 'problems: ' + '; '.join(ver.get('problems', [])[:3])}.")
+    if vrt_text:
+        out.append(f"- Visual regression (CI): {vrt_text}")
+    where = f"ticket {ticket}" if method == "ticket-links" and ticket else method
+    out.append(f"- Captures: {where}. {ticket_note}".rstrip())
+    rows = {}
+    for _, m, _ in bundles:
+        for f in m.get("files", []):
+            if f.get("kind") not in ("image", "video"):
+                continue
+            key = (str(f.get("criterion")), f.get("flow"), f.get("shot") or "video", f.get("viewport"))
+            rows.setdefault(key, {})["before" if m.get("phase") == "before" else "after"] = f
+    if rows:
+        out += ["", "| Criterion | Flow | Shot | Viewport | Before | After |", "|---|---|---|---|---|---|"]
+        for (crit, flow, shot, vp), pair in sorted(rows.items()):
+            cells = []
+            for side in ("before", "after"):
+                f = pair.get(side)
+                if not f:
+                    cells.append("—")
+                    continue
+                link = links.get((side, f["file"]))
+                cells.append(f"[{f['file']}]({link})" if link else f"`{f['file']}` (not uploaded)")
+            out.append(f"| {crit} | {flow} | {shot} | {vp} | {cells[0]} | {cells[1]} |")
+    return "\n".join(out) + "\n"
+
+
+def repo_web(root: str) -> str | None:
+    r = gh("repo", "view", "--json", "url", "-q", ".url")
+    return r.stdout.strip() or None if r.returncode == 0 else None
+
+
+def attach(root: str, did: str, bundle: str, pr: str | None = None, dry_run: bool = False,
+           pdir: str | None = None, vrt_text: str | None = None, member: bool = False) -> dict:
+    """Attach one dossier's verified bundle. A batch passes its combined directory (one replay bundle per member,
+    `<dir>/<ID>`) as `bundle` with `member=True`: this dossier's sub-bundle is used, and its PR section is
+    `## Proofs — <ID>`, so every member of the batch keeps its own section on the one pull request."""
+    if member and not os.path.isfile(os.path.join(bundle, "manifest.json")) and os.path.isdir(os.path.join(bundle, did)):
+        bundle = os.path.join(bundle, did)
+    prof = profile(root)
+    conf = prof["proofs"]
+    method = conf["attach"]
+    home = proofs_dir(root, did, pdir)
+    bundle = os.path.abspath(bundle)
+    vpath = os.path.join(bundle, "verify.json")
+    if not os.path.isfile(vpath):
+        raise BadInput(f"{bundle} is not verified: run `proof_run.py verify` first")
+    v = read_json(vpath)
+    if not v.get("ok"):
+        raise Failure(f"{bundle} failed its checks; fix the proof before it is attached: " + "; ".join(v["problems"][:3]))
+    bundles = []
+    before = os.path.join(home, "before")
+    m = read_json(os.path.join(bundle, "manifest.json"))
+    if m.get("phase") == "after" and os.path.isfile(os.path.join(before, "manifest.json")) and before != bundle:
+        bv = os.path.join(before, "verify.json")
+        bundles.append((before, read_json(os.path.join(before, "manifest.json")), read_json(bv) if os.path.isfile(bv) else {}))
+    bundles.append((bundle, m, v))
+    text = dossier_text(root, did)
+    ticket = ticket_key(text)
+    links: dict = {}
+    uploads: list[dict] = []
+    ticket_note = ""
+    errors: list[str] = []
+    files = [(d, man, f) for d, man, _ in bundles for f in man.get("files", []) if f.get("kind") in ("image", "video")]
+    if not ticket:
+        ticket_note = "Not uploaded to a ticket: the dossier names no ticket."
+    elif dry_run:
+        ticket_note = "Dry run: nothing uploaded."
+    else:
+        for d, man, f in files:
+            side = "before" if man.get("phase") == "before" else "after"
+            title = f"proof {side}: {f['file']}"
+            rc, out = tracker(root, "attach", "--ticket", ticket, "--file", os.path.join(d, f["file"]), "--title", title)
+            if rc == 3:
+                ticket_note = f"Not uploaded to the ticket: {out or 'the tracker kind has no attachments'}."
+                break
+            if rc != 0:
+                errors.append(f"tracker attach {f['file']}: {out}")
+                continue
+            try:
+                url = json.loads(out)["url"]
+            except (ValueError, KeyError):
+                errors.append(f"tracker attach {f['file']}: no url in {out[:100]}")
+                continue
+            links[(side, f["file"])] = url
+            uploads.append({"file": f["file"], "side": side, "url": url})
+    if method.startswith("commit:"):
+        rel_dir = method[len("commit:"):].strip("/")
+        label = ticket or re.sub(r"[^A-Za-z0-9._-]+", "-", git(root, "rev-parse", "--abbrev-ref", "HEAD"))
+        branch = git(root, "rev-parse", "--abbrev-ref", "HEAD")
+        web = None if dry_run else repo_web(root)
+        added = []
+        for d, man, f in files:
+            side = "before" if man.get("phase") == "before" else "after"
+            rel = f"{rel_dir}/{label}/{side}/{f['file']}"
+            dest = os.path.join(root, rel)
+            if not dry_run:
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                shutil.copyfile(os.path.join(d, f["file"]), dest)
+            added.append(rel)
+            links[(side, f["file"])] = f"{web}/blob/{branch}/{rel}?raw=true" if web else rel
+        if added and not dry_run:
+            git(root, "add", "--", *added)
+            subject = (f"{ticket}: add the proof captures" if ticket and prof["commits"]["subject"] == "key-prefix"
+                       else "docs(proofs): add the proof captures")
+            r = subprocess.run(["git", "-C", root, "commit", "-m", subject, "--", *added], capture_output=True, text=True)
+            if r.returncode != 0:
+                errors.append(f"git commit of the captures: {(r.stderr or r.stdout).strip()[:200]}")
+    body = section_markdown(bundles, links, method, ticket, ticket_note, vrt_text, did if member else None)
+    result = {"method": method, "ticket": ticket, "uploads": uploads, "ticket_note": ticket_note, "errors": errors,
+              "pr": pr, "section": body}
+    if pr and not dry_run and not errors:
+        r = gh("pr", "view", pr, "--json", "body", "-q", ".body")
+        if r.returncode != 0:
+            errors.append(f"gh pr view: {r.stderr.strip()[:200]}")
+        else:
+            with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:
+                f.write(pr_body_with(r.stdout.rstrip("\n"), body))
+                body_file = f.name
+            try:
+                r = gh("pr", "edit", pr, "--body-file", body_file)
+            finally:
+                os.remove(body_file)
+            if r.returncode != 0:
+                errors.append(f"gh pr edit: {r.stderr.strip()[:200]}")
+            else:
+                result["pr_updated"] = True
+    if ticket and not dry_run and not errors and uploads:
+        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:
+            f.write(body.replace(SECTION_MARK + "\n", "") + (f"\nPR: {pr}\n" if pr else ""))
+            note = f.name
+        try:
+            rc, out = tracker(root, "comment", "--ticket", ticket, "--body-file", note)
+        finally:
+            os.remove(note)
+        result["ticket_comment"] = "posted" if rc == 0 else ("skipped: " + out if rc == 3 else "failed: " + out)
+        if rc not in (0, 3):
+            errors.append(f"tracker comment: {out}")
+    result["ok"] = not errors
+    if not dry_run:
+        write_json(os.path.join(bundle, "attach.json"), {k: v for k, v in result.items() if k != "section"})
+    return result
+
+
+def attach_line(res: dict) -> str:
+    n = len(res["uploads"])
+    where = f"{n} files to {res['ticket']}" if n else (res["ticket_note"] or "no ticket upload")
+    pr = f"PR {res['pr']} ## Proofs" if res.get("pr_updated") else "PR body not updated"
+    return f"PROOFS: attached — {where}; {pr} ({res['method']})"
+
+
+# ---------------------------------------------------------------------------------------------------------
+# selftest
+# ---------------------------------------------------------------------------------------------------------
+
+DOSSIER = """---
+id: W-901
+title: Show the saved banner on the settings page
+status: building
+ticket: ENG-12
+---
+
+## Problem
+
+x
+
+## Work packages
+
+| Package | Owned paths | Depends on |
+|---|---|---|
+| P1 settings | `web/src/settings/page.tsx` | — |
+| IT tests | `tests/it_settings.py` | — |
+
+## Acceptance criteria
+
+1. When the owner saves the settings, the page shall show the saved banner. (owner: tests/it_settings.py;
+   env: gui)
+2. The settings API shall store the value. (owner: tests/it_settings.py; env: local)
+
+## Build log
+
+- started
+"""
+
+
+def _fake(path: str, body: str) -> None:
+    with open(path, "w") as f:
+        f.write("#!/bin/bash\n" + body)
+    os.chmod(path, 0o755)
+
+
+def _png(path: str, width: int, height: int = 10) -> None:
+    import zlib
+    raw = b"".join(b"\x00" + bytes(width * 3) for _ in range(height))
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+
+    with open(path, "wb") as f:
+        f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+                + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
+def _playwright_ok(from_dir: str | None) -> str | None:
+    """None when the driver can run here (node, Playwright, a browser, video), after the same preflight a capture
+    runs (it installs a missing browser or ffmpeg); else why the smoke case cannot run."""
+    if not from_dir:
+        return "ASD_PROOF_PLAYWRIGHT_FROM is not set (a directory whose node_modules hold Playwright)"
+    try:
+        ensure_playwright(from_dir, from_dir, True)
+    except Failure as e:
+        return str(e)
+    return None
+
+
+def selftest() -> int:
+    bad: list[str] = []
+
+    def check(name: str, ok: bool, detail: str = "") -> None:
+        if not ok:
+            bad.append(name + (f" — {detail}" if detail else ""))
+
+    body0 = "Intro\n\n## Proofs — W-1\nold one\n\n## Notes\nkeep"
+    b1 = pr_body_with(body0, "## Proofs — W-2\nnew two\n")
+    b2 = pr_body_with(b1, "## Proofs — W-1\nnew one\n")
+    check("batch members keep their own PR sections", "new two" in b2 and "new one" in b2 and "old one" not in b2
+          and "## Notes\nkeep" in b2, b2)
+    check("a single dossier still replaces `## Proofs`",
+          pr_body_with("x\n\n## Proofs\nold\n", "## Proofs\nnew\n").count("## Proofs") == 1)
+    saved = {k: os.environ.get(k) for k in ("ASD_PROFILE", "ASD_PROFILES_DIR", "ASD_GH", "ASD_TRACKER_SCRIPT", "PATH")}
+    with tempfile.TemporaryDirectory() as td:
+        try:
+            td = os.path.realpath(td)
+            repo = os.path.join(td, "repo")
+            os.makedirs(os.path.join(repo, ".discovery", "dossiers"))
+            os.makedirs(os.path.join(repo, "tests"))
+            env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+                   "GIT_COMMITTER_EMAIL": "t@t", "GIT_CONFIG_GLOBAL": "/dev/null"}
+            subprocess.run(["git", "init", "-q", repo], check=True, env=env)
+            for key, val in (("user.name", "t"), ("user.email", "t@t"), ("commit.gpgsign", "false")):
+                subprocess.run(["git", "-C", repo, "config", key, val], check=True)
+            with open(os.path.join(repo, ".discovery", "dossiers", "W-901-saved-banner.md"), "w") as f:
+                f.write(DOSSIER)
+            with open(os.path.join(repo, "tests", "it_settings.py"), "w") as f:
+                f.write("# test\n")
+            with open(os.path.join(repo, ".gitignore"), "w") as f:
+                f.write(".discovery/\n.agent-staging/\n")
+            subprocess.run(["git", "-C", repo, "add", "."], check=True, env=env)
+            subprocess.run(["git", "-C", repo, "commit", "-q", "-m", "init"], check=True, env=env)
+            prof_path = os.path.join(td, "profile.json")
+            os.environ["ASD_PROFILE"] = prof_path
+            with open(prof_path, "w") as f:
+                json.dump({}, f)
+            a = applies(repo, "W-901")
+            check("defaults: the phase is off and says why", a["enabled"] is False and "features.proofs" in a["reasons"][0])
+
+            site = os.path.join(td, "site")
+            os.makedirs(site)
+            with open(os.path.join(site, "index.html"), "w") as f:
+                f.write("<html><body><h1>Settings</h1><button id='save' onclick=\"document.getElementById('msg')"
+                        ".textContent='Saved'\">Save</button><p id='msg'></p></body></html>")
+            port_probe = http.server.ThreadingHTTPServer(("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler)
+            port = port_probe.server_address[1]
+            port_probe.server_close()
+            bindir = os.path.join(td, "bin")
+            os.makedirs(bindir)
+            seed = os.path.join(td, "seed.txt")
+            with open(seed, "w") as f:
+                f.write("demo\n")
+            profile_doc = {"features": {"proofs": True}, "proofs": {
+                "stack": {"up": f"exec {shlex.quote(sys.executable)} -m http.server {port} --bind 127.0.0.1 "
+                                f"--directory {shlex.quote(site)}",
+                          "url": f"echo http://127.0.0.1:{port}/", "ready_timeout": 30,
+                          "seed_source": f"cat {shlex.quote(seed)}", "allowed_dumps": ["demo"]},
+                "login": None,
+                "integration_tests": f"{shlex.quote(sys.executable)} -c 'import sys; print(\"ran\", sys.argv[1:]); "
+                                     "sys.exit(0)' {tests}",
+                "gui": {"paths": ["web/**/*.tsx"]},
+                "vrt": {"local_check": "echo tags ok", "ci_check": "*Visual Regression*", "comment_marker": "<!-- reg-comment -->"}}}
+            with open(prof_path, "w") as f:
+                json.dump(profile_doc, f)
+            a = applies(repo, "W-901")
+            check("applies: an env: gui criterion makes a GUI dossier", a["enabled"] and a["gui"] and a["gui_criteria"] == ["1"])
+            check("applies: an owned path matching proofs.gui.paths is named", a["gui_paths"] == ["web/src/settings/page.tsx"])
+            check("applies: the ticket comes from the front matter", a["ticket"] == "ENG-12")
+
+            st = stack_up(repo)
+            check("stack up: ready, URL read, seed checked", st.get("url", "").startswith("http://127.0.0.1")
+                  and st["seed"].get("checked") and stack_status(repo)["up"], json.dumps(st)[:200])
+            check("stack up twice reuses the running stack", stack_up(repo).get("started") is False)
+            down = stack_down(repo)
+            check("stack down stops what up started", down["stopped"] and not stack_status(repo)["up"])
+            with open(seed, "w") as f:
+                f.write("customer-prod\n")
+            try:
+                stack_up(repo)
+                check("a seed outside allowed_dumps is refused", False)
+            except Failure as e:
+                check("a seed outside allowed_dumps is refused and the stack stopped",
+                      "allowed_dumps" in str(e) and not stack_status(repo)["up"])
+            with open(seed, "w") as f:
+                f.write("demo\n")
+
+            home = proofs_dir(repo, "W-901")
+            check("the proofs live under the main checkout's .discovery", home == os.path.join(repo, ".discovery", "proofs", "W-901"))
+            r = itest(repo, "W-901")
+            man = read_json(os.path.join(home, "after", "manifest.json"))
+            check("itest: the criteria owners run through the profile command", r["exit"] == 0
+                  and man["itest"]["tests"] == ["tests/it_settings.py"] and "ran" in man["itest"]["summary"])
+            check("itest: the tests are saved for a replay", read_json(os.path.join(home, "itest.json"))["tests"] == ["tests/it_settings.py"])
+
+            # verify with a fake ffprobe and ffmpeg, and hand-made PNGs.
+            after = os.path.join(home, "after")
+            _png(os.path.join(after, "save-done-desktop.png"), 1440)
+            _png(os.path.join(after, "save-done-mobile.png"), 391)
+            with open(os.path.join(after, "save-desktop.webm"), "wb") as f:
+                f.write(b"\x1aE\xdf\xa3fake")
+            man["viewports"] = [{"name": "desktop", "width": 1440, "height": 900}, {"name": "mobile", "width": 390, "height": 844}]
+            man["files"] = [{"kind": "image", "file": "save-done-desktop.png", "flow": "save", "shot": "done", "viewport": "desktop", "criterion": 1},
+                            {"kind": "image", "file": "save-done-mobile.png", "flow": "save", "shot": "done", "viewport": "mobile", "criterion": 1},
+                            {"kind": "video", "file": "save-desktop.webm", "flow": "save", "viewport": "desktop", "criterion": 1}]
+            write_json(os.path.join(after, "manifest.json"), man)
+            os.environ["PATH"] = bindir + os.pathsep + os.environ["PATH"]
+            _fake(os.path.join(bindir, "ffprobe"), 'echo "codec_type=video"; echo "duration=2.5"\n')
+            _fake(os.path.join(bindir, "ffmpeg"), "exit 0\n")
+            v = verify(repo, "W-901")
+            check("verify: a PNG of the wrong width is a problem", not v["ok"] and any("391 px" in p for p in v["problems"]), json.dumps(v["problems"]))
+            _png(os.path.join(after, "save-done-mobile.png"), 390)
+            v = verify(repo, "W-901")
+            check("verify: ok with PNGs per viewport and a video that decodes", v["ok"] and v["videos"] == 1 and v["images"] == 2,
+                  json.dumps(v["problems"]))
+            check("verify: no before bundle is a warning", any("no before bundle" in w for w in v["warnings"]))
+            check("verify: the line for the build log", verify_line(v).startswith("PROOF-VERIFY: ok on"))
+            _fake(os.path.join(bindir, "ffmpeg"), "echo 'Invalid data found when processing input' >&2; exit 1\n")
+            v = verify(repo, "W-901")
+            check("verify: a video ffmpeg cannot decode fails", not v["ok"] and any("ffmpeg decode" in p for p in v["problems"]))
+            _fake(os.path.join(bindir, "ffmpeg"), "exit 0\n")
+            _fake(os.path.join(bindir, "ffprobe"), 'echo "codec_type=audio"\n')
+            v = verify(repo, "W-901")
+            check("verify: a file with no video stream fails (no slideshow stands in)", any("no video stream" in p for p in v["problems"]))
+            _fake(os.path.join(bindir, "ffprobe"), 'echo "codec_type=video"; echo "duration=2.5"\n')
+            check("verify: ok again", verify(repo, "W-901")["ok"])
+
+            # vrt: local tag check and CI's result through a fake gh.
+            res, rc = vrt(repo, local=True)
+            check("vrt --local runs the profile's tag check", rc == 0 and res["local"] == "green")
+            gh_log = os.path.join(td, "gh.log")
+            pr_body = os.path.join(td, "pr-body.md")
+            with open(pr_body, "w") as f:
+                f.write("## Summary\n\nx\n\n## Proofs\nold\n\n## Rulings to review\n\ny\n")
+            _fake(os.path.join(bindir, "fakegh"), f"""echo "$@" >> {shlex.quote(gh_log)}
+case "$1 $2" in
+  "pr checks") echo '[{{"name":"📸 Visual Regression","state":"SUCCESS","link":"https://ci/1","bucket":"pass"}}]';;
+  "pr view")
+    if [ "$5" = "comments" ]; then
+      echo '{{"comments":[{{"body":"<!-- reg-comment -->\\n## Visual review\\n1 changed · 0 new\\n[Open slider report](https://vrt.example/abc/index.html)"}}]}}'
+    else cat {shlex.quote(pr_body)}; fi;;
+  "pr edit") cp "$5" {shlex.quote(pr_body)};;
+  "repo view") echo https://github.com/o/r;;
+esac
+""")
+            os.environ["ASD_GH"] = os.path.join(bindir, "fakegh")
+            res, rc = vrt(repo, pr="https://github.com/o/r/pull/5")
+            check("vrt --pr reads the check and the report link", rc == 0 and res["state"] == "pass"
+                  and res["comment"]["report_url"] == "https://vrt.example/abc/index.html", json.dumps(res)[:300])
+            check("vrt line", vrt_line(res) == "VRT: pass — 📸 Visual Regression — https://vrt.example/abc/index.html")
+
+            # attach: a fake tracker, then a tracker that has no attachments, then commit mode.
+            calls = os.path.join(td, "tracker.log")
+            fake_tracker = os.path.join(td, "tracker.py")
+            with open(fake_tracker, "w") as f:
+                f.write(f"""import sys, json
+open({calls!r}, "a").write(" ".join(sys.argv[1:]) + "\\n")
+if sys.argv[1] == "attach":
+    print(json.dumps({{"url": "https://tracker/" + sys.argv[sys.argv.index("--file") + 1].rsplit("/", 1)[1]}}))
+""")
+            os.environ["ASD_TRACKER_SCRIPT"] = fake_tracker
+            os.makedirs(os.path.join(home, "before"))
+            _png(os.path.join(home, "before", "save-done-desktop.png"), 1440)
+            write_json(os.path.join(home, "before", "manifest.json"), {
+                "version": 1, "dossier": "W-901", "phase": "before", "head": "abc", "viewports": man["viewports"],
+                "files": [{"kind": "image", "file": "save-done-desktop.png", "flow": "save", "shot": "done", "viewport": "desktop", "criterion": 1}]})
+            verify(repo, "W-901", os.path.join(home, "before"))
+            verify(repo, "W-901")
+            res = attach(repo, "W-901", os.path.join(home, "after"), pr="https://github.com/o/r/pull/5", vrt_text="pass")
+            with open(pr_body) as f:
+                body = f.read()
+            check("attach: every file of both bundles goes to the ticket", res["ok"] and len(res["uploads"]) == 4,
+                  json.dumps(res.get("errors")))
+            check("attach: the PR's ## Proofs section is replaced, the next section kept",
+                  body.count("## Proofs") == 1 and "old" not in body and "## Rulings to review" in body
+                  and "https://tracker/save-done-desktop.png" in body and SECTION_MARK in body, body)
+            check("attach: before and after share one table row", "| 1 | save | done | desktop | [save-done-desktop.png]"
+                  "(https://tracker/save-done-desktop.png) | [save-done-desktop.png](https://tracker/save-done-desktop.png) |" in body, body)
+            check("attach: the ticket gets one comment", open(calls).read().count("comment --ticket ENG-12") == 1)
+            check("attach: the build-log line", attach_line(res).startswith("PROOFS: attached — 4 files to ENG-12; PR"))
+            check("attach: the dossier id stays out of the PR body", "W-901" not in body and ".discovery" not in body)
+            with open(fake_tracker, "w") as f:
+                f.write("import sys\nprint('tracker kind none', file=sys.stderr)\nsys.exit(3)\n")
+            res = attach(repo, "W-901", os.path.join(home, "after"), pr="https://github.com/o/r/pull/5")
+            check("attach: tracker exit 3 skips the ticket with the reason and still updates the PR",
+                  res["ok"] and not res["uploads"] and "tracker kind none" in res["ticket_note"] and res.get("pr_updated"),
+                  json.dumps(res)[:300])
+            os.environ["ASD_TRACKER_SCRIPT"] = os.path.join(td, "absent.py")
+            res = attach(repo, "W-901", os.path.join(home, "after"), dry_run=True)
+            check("attach --dry-run uploads nothing", res["ok"] and not res["uploads"])
+            profile_doc["proofs"]["attach"] = "commit:docs/proofs"
+            with open(prof_path, "w") as f:
+                json.dump(profile_doc, f)
+            res = attach(repo, "W-901", os.path.join(home, "after"))
+            tracked = git(repo, "ls-files", "docs/proofs")
+            check("attach commit:<dir> commits the captures under the directory",
+                  res["ok"] and "docs/proofs/ENG-12/after/save-done-mobile.png" in tracked
+                  and "docs/proofs/ENG-12/before/save-done-desktop.png" in tracked, tracked + json.dumps(res.get("errors")))
+            check("attach commit:<dir> links the files on the branch",
+                  "https://github.com/o/r/blob/" in res["section"] and "?raw=true" in res["section"])
+            v = read_json(os.path.join(after, "verify.json"))
+            v["ok"] = False
+            v["problems"] = ["x"]
+            write_json(os.path.join(after, "verify.json"), v)
+            try:
+                attach(repo, "W-901", after)
+                check("attach refuses a bundle that failed its checks", False)
+            except Failure:
+                pass
+
+            # steps validation and the capture without a driver
+            check("steps: a flow with no criterion is refused", any("criterion" in p for p in steps_problems(
+                {"flows": [{"name": "a", "steps": [{"goto": "/"}]}]})))
+            check("steps: `before` must name a screenshot step", any("before" in p for p in steps_problems(
+                {"flows": [{"name": "a", "criterion": 1, "before": "x", "steps": [{"goto": "/"}]}]})))
+            check("steps: an unknown phase is refused", any("phases" in p for p in steps_problems(
+                {"flows": [{"name": "a", "criterion": 1, "phases": ["during"], "steps": [{"goto": "/"}]}]})))
+            check("steps: an unknown action is refused", any("step 1" in p for p in steps_problems(
+                {"flows": [{"name": "a", "criterion": 1, "steps": [{"drag": "x"}]}]})))
+            try:
+                capture(repo, "W-901", "before")
+                check("capture without steps.json is bad input", False)
+            except BadInput as e:
+                check("capture without steps.json names the file", "steps.json" in str(e))
+
+            # skip line
+            dossier = find_dossier(repo, "W-901")
+            import dossier_edit
+            dossier_edit.log_or_say(dossier, [skip_line("no GUI and no integration test touch this change")])
+            check("skip writes PROOFS: skipped — <reason>", "PROOFS: skipped — no GUI" in open(dossier).read())
+            why = skip_refusal(repo, "W-901", None)
+            check("skip is refused when the proof applies (GUI or integration tests due)",
+                  why is not None and "blocked" in why, str(why))
+            check("an owner ruling allows the skip", skip_refusal(repo, "W-901", "OWNER-RULING W-901 2026-12-06") is None)
+
+            # The toolchain: `mise env` in the checkout puts its pinned node first, whatever the caller's PATH.
+            pinned = os.path.join(td, "pinned-bin")
+            os.makedirs(pinned)
+            _fake(os.path.join(pinned, "node"), "echo pinned-node\n")
+            _fake(os.path.join(bindir, "mise"), "echo '{\"PATH\": \"%s\"}'\n" % pinned)
+            _TOOLCHAIN.clear()
+            check("toolchain: node comes from `mise env` in the checkout", tool(repo, "node") == os.path.join(pinned, "node"),
+                  str(tool(repo, "node")))
+            check("toolchain: the caller's PATH stays behind the pinned tools",
+                  toolchain_env(repo)["PATH"].split(os.pathsep)[0] == pinned and bindir in toolchain_env(repo)["PATH"])
+            os.remove(os.path.join(bindir, "mise"))
+            _TOOLCHAIN.clear()
+            real_node = tool(repo, "node")
+            if real_node and real_node != os.path.join(pinned, "node"):
+                empty = os.path.join(td, "no-playwright")
+                os.makedirs(empty)
+                try:
+                    ensure_playwright(repo, empty, True)
+                    check("preflight: no Playwright is a failure, never a skip", False)
+                except Failure as e:
+                    check("preflight: no Playwright is a failure, never a skip", "no playwright" in str(e), str(e))
+
+            # The real driver against the static page: only where node, Playwright and a browser are present.
+            why = _playwright_ok(os.environ.get("ASD_PROOF_PLAYWRIGHT_FROM"))
+            if why:
+                print(f"SKIP  playwright smoke: {why}")
+            else:
+                profile_doc["proofs"]["gui"]["playwright_from"] = os.path.relpath(
+                    os.environ["ASD_PROOF_PLAYWRIGHT_FROM"], repo)
+                with open(prof_path, "w") as f:
+                    json.dump(profile_doc, f)
+                write_json(os.path.join(home, "steps.json"), {"login": False, "flows": [{
+                    "name": "save", "criterion": 1, "before": "start", "steps": [
+                        {"goto": "/index.html"}, {"screenshot": "start"}, {"click": "#save"},
+                        {"expect_text": "Saved"}, {"screenshot": "done"}]}]})
+                res = capture(repo, "W-901", "before")
+                m = read_json(os.path.join(res["bundle"], "manifest.json"))
+                shots = sorted(f["file"] for f in m["files"])
+                check("playwright smoke: the before run stops at the flow's before shot", not m["errors"] and shots == [
+                    "save-start-desktop.png", "save-start-mobile.png"], json.dumps(m["errors"]) + str(shots))
+                res = capture(repo, "W-901", "after")
+                m = read_json(os.path.join(res["bundle"], "manifest.json"))
+                shots = sorted(f["file"] for f in m["files"])
+                check("playwright smoke: the after run takes every shot per viewport, no error", not m["errors"] and shots == [
+                    "save-done-desktop.png", "save-done-mobile.png", "save-start-desktop.png", "save-start-mobile.png"],
+                      json.dumps(m["errors"]) + str(shots))
+                check("playwright smoke: the stack is down again", not stack_status(repo)["up"])
+                rep = replay(repo, "W-901", os.path.join(td, "replay"))
+                check("replay: the saved steps and tests run into a new bundle",
+                      read_json(os.path.join(td, "replay", "manifest.json"))["phase"] == "replay"
+                      and rep["itest"]["exit"] == 0 and rep["capture"]["files"] == 4, json.dumps(rep)[:300])
+                write_json(os.path.join(home, "steps.json"), {"login": False, "flows": [{
+                    "name": "timing", "criterion": 1, "video": True, "viewports": ["desktop"], "steps": [
+                        {"goto": "/index.html"}, {"click": "#save"}, {"wait": 300}]}]})
+                res = capture(repo, "W-901", "after")
+                m = read_json(os.path.join(res["bundle"], "manifest.json"))
+                kinds = sorted(f["kind"] for f in m["files"])
+                check("playwright smoke: a video flow saves a video, or names why it could not",
+                      "video" in kinds or any("video" in e["message"] for e in m["errors"]), json.dumps(m)[:300])
+                if "video" in kinds:
+                    vids = [f["file"] for f in m["files"] if f["kind"] == "video"]
+                    print("      video recorded: " + ", ".join(vids))
+                    if shutil.which("ffprobe") and shutil.which("ffmpeg"):
+                        probs = [q for v in vids for q in check_video(os.path.join(res["bundle"], v))]
+                        check("playwright smoke: the recorded video has a stream, a duration and decodes whole",
+                              probs == [], "; ".join(probs))
+                        v = verify(repo, "W-901", res["bundle"])
+                        check("playwright smoke: verify passes the bundle with its real video",
+                              v["ok"] and v["videos"] == len(vids), json.dumps(v)[:300])
+                    else:
+                        print("SKIP  playwright smoke: ffprobe/ffmpeg not on PATH, the recorded video is not decoded")
+        finally:
+            try:
+                stack_down(repo)
+            except Exception:
+                pass
+            for k, val in saved.items():
+                if val is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = val
+    for b in bad:
+        print(f"FAIL  {b}")
+    print("selftest: " + ("FAIL" if bad else "ok"))
+    return 1 if bad else 0
+
+
+def skip_line(reason: str) -> str:
+    return f"PROOFS: skipped — {reason.strip()}"
+
+
+def skip_refusal(root: str, did: str, ruling: str | None) -> str | None:
+    """A skip is for a change with nothing to prove. When `applies` finds GUI or integration proofs due, a proof
+    that cannot run is `blocked` (an owner question), never skipped, unless the owner ruled the skip."""
+    if ruling:
+        return None
+    a = applies(root, did)
+    if a.get("enabled") and (a.get("gui") or a.get("itest")):
+        return ("the proof applies here (" + "; ".join(a.get("reasons") or []) + "): a proof that cannot run is "
+                "`proof_run.py blocked` and an owner question, not a skip. Only an owner ruling "
+                "(--owner-ruling OWNER-RULING-REF) records a skip for it")
+    return None
+
+
+# ---------------------------------------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------------------------------------
+
+def main() -> int:
+    if sys.argv[1:] == ["--selftest"]:
+        return selftest()
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    def common(p, dossier=True):
+        p.add_argument("--root", default=".", help="the checkout the proof runs in")
+        if dossier:
+            p.add_argument("--dossier", required=True, help="the dossier ID, e.g. W-014")
+        p.add_argument("--proofs-dir", help="replaces <main checkout>/.discovery/proofs/<ID>")
+
+    p = sub.add_parser("applies")
+    common(p)
+    p.add_argument("--base", help="also read the paths this branch changed since REV")
+    p = sub.add_parser("stack")
+    p.add_argument("action", choices=("up", "down", "url", "status"))
+    common(p, dossier=False)
+    p = sub.add_parser("capture")
+    common(p)
+    p.add_argument("--phase", required=True, choices=("before", "after"))
+    p.add_argument("--steps")
+    p.add_argument("--out")
+    p.add_argument("--keep-stack", action="store_true")
+    p = sub.add_parser("itest")
+    common(p)
+    p.add_argument("--tests", help="comma list; default: the criteria's owner test files")
+    p.add_argument("--out")
+    p.add_argument("--with-stack", action="store_true")
+    p = sub.add_parser("verify")
+    common(p)
+    p.add_argument("--bundle")
+    p.add_argument("--log", help="the live dossier: write the PROOF-VERIFY: line")
+    p = sub.add_parser("vrt")
+    common(p, dossier=False)
+    p.add_argument("--local", action="store_true")
+    p.add_argument("--pr")
+    p.add_argument("--log")
+    p = sub.add_parser("replay")
+    common(p)
+    p.add_argument("--out", required=True)
+    p = sub.add_parser("attach")
+    common(p)
+    p.add_argument("--bundle", required=True)
+    p.add_argument("--pr")
+    p.add_argument("--vrt", help="the VRT result line to quote in the section")
+    p.add_argument("--log")
+    p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--member", action="store_true",
+                   help="a batch member: --bundle may be the batch's directory (<dir>/<ID>), and the PR section is "
+                        "`## Proofs — <ID>`")
+    p = sub.add_parser("skip")
+    common(p)
+    p.add_argument("--log", required=True)
+    p.add_argument("--reason", required=True)
+    p.add_argument("--owner-ruling", help="the owner's ruling that skips a proof that applies")
+    p = sub.add_parser("blocked")
+    p.add_argument("--log", required=True)
+    p.add_argument("--reason", required=True)
+    a = ap.parse_args()
+    try:
+        if a.cmd == "applies":
+            print(json.dumps(applies(a.root, a.dossier, a.base), indent=2))
+        elif a.cmd == "stack":
+            if a.action == "up":
+                print(json.dumps(stack_up(a.root)))
+            elif a.action == "down":
+                print(json.dumps(stack_down(a.root)))
+            elif a.action == "url":
+                print(base_url(a.root, proofs_conf(a.root)))
+            else:
+                print(json.dumps(stack_status(a.root)))
+        elif a.cmd == "capture":
+            res = capture(a.root, a.dossier, a.phase, a.steps, a.out, a.keep_stack, a.proofs_dir)
+            print(json.dumps(res, indent=2))
+            return 0 if not res["errors"] else 1
+        elif a.cmd == "itest":
+            tests = [t for t in (a.tests or "").split(",") if t]
+            res = itest(a.root, a.dossier, tests, a.out, a.with_stack, a.proofs_dir)
+            print(json.dumps(res, indent=2))
+            return 0 if res["exit"] == 0 else 1
+        elif a.cmd == "verify":
+            res = verify(a.root, a.dossier, a.bundle, a.proofs_dir)
+            print(json.dumps(res, indent=2))
+            log_lines(a.log, [verify_line(res)])
+            return 0 if res["ok"] else 1
+        elif a.cmd == "vrt":
+            res, rc = vrt(a.root, a.local, a.pr)
+            print(json.dumps(res, indent=2))
+            if rc in (0, 1) and "error" not in res:
+                log_lines(a.log, [vrt_line(res)])
+            return rc
+        elif a.cmd == "replay":
+            res = replay(a.root, a.dossier, a.out, a.proofs_dir)
+            print(json.dumps(res, indent=2))
+            return 0 if res["verify"]["ok"] else 1
+        elif a.cmd == "attach":
+            res = attach(a.root, a.dossier, a.bundle, a.pr, a.dry_run, a.proofs_dir, a.vrt, a.member)
+            print(json.dumps({k: v for k, v in res.items() if k != "section"}, indent=2))
+            if a.dry_run:
+                print(res["section"])
+            elif res["ok"]:
+                log_lines(a.log, [attach_line(res)])
+            return 0 if res["ok"] else 1
+        elif a.cmd == "skip":
+            if not a.reason.strip():
+                raise BadInput("--reason is empty")
+            why = skip_refusal(a.root, a.dossier, a.owner_ruling)
+            if why:
+                raise BadInput(why)
+            reason = a.reason.strip() + (f" ({a.owner_ruling})" if a.owner_ruling else "")
+            log_lines(a.log, [skip_line(reason)])
+        elif a.cmd == "blocked":
+            if not a.reason.strip():
+                raise BadInput("--reason is empty")
+            log_lines(a.log, [f"PROOFS: blocked — {a.reason.strip()}"])
+    except BadInput as e:
+        print(f"proof_run: {e}", file=sys.stderr)
+        return 2
+    except (Failure, subprocess.TimeoutExpired) as e:
+        print(f"proof_run: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

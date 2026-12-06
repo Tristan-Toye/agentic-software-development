@@ -31,6 +31,7 @@ prune). Exit 2: a PATH refused, with the reason; nothing of it was touched.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shutil
 import subprocess
@@ -44,6 +45,15 @@ def git(cwd: str, *a: str, check: bool = True) -> str:
     if check and r.returncode != 0:
         raise RuntimeError(f"git {' '.join(a)}: {(r.stderr or r.stdout).strip()}")
     return r.stdout
+
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import worktree_cmd  # noqa: E402
+
+
+def own_command(root: str) -> bool:
+    """True when the repository profile names its own worktree commands (worktree.create / worktree.remove)."""
+    return any(worktree_cmd.commands(root))
 
 
 def worktrees(root: str) -> list[dict]:
@@ -70,7 +80,9 @@ def refusal(root: str, path: str) -> str | None:
     main = os.path.realpath(trees[0]["worktree"])
     if path == main or path == root:
         return "that is the main checkout"
-    if os.path.dirname(path) != os.path.dirname(main):
+    if os.path.dirname(path) != os.path.dirname(main) and not own_command(root):
+        # A repository whose profile names its own worktree.create chooses the place (such as ../worktrees/<name>):
+        # the name rule and the registration below still hold.
         return f"not beside the main checkout ({os.path.dirname(main)})"
     if not os.path.basename(path).startswith(os.path.basename(main) + "-"):
         return f"its name does not start with {os.path.basename(main)}-"
@@ -145,7 +157,16 @@ def remove(root: str, path: str, copy_to: str | None, branch: bool, save_default
             note = f"; uncommitted work saved to {save(real, dest, diff, untracked, direct=True)}"
     head = next((t for t in worktrees(root) if os.path.realpath(t["worktree"]) == real), {})
     br = str(head.get("branch", "")).removeprefix("refs/heads/")
-    git(root, "worktree", "remove", "--force", real)
+    if own_command(root):   # the repository's worktree.remove: it also tears down what its create set up (a DB, ports)
+        try:
+            worktree_cmd.remove(root, real, force=True)
+        except worktree_cmd.WorktreeError as e:
+            # A plain git worktree the pipeline made for itself (a record-only or scratch tree) is not one the
+            # repository's command knows: git removes it, and the line says so.
+            git(root, "worktree", "remove", "--force", real)
+            note += f"; worktree.remove did not take it ({str(e)[:120]}), git removed it"
+    else:
+        git(root, "worktree", "remove", "--force", real)
     git(root, "worktree", "prune")
     if branch and br:
         r = subprocess.run(["git", "-C", root, "branch", "-d", br], capture_output=True, text=True)
@@ -218,6 +239,33 @@ def selftest() -> int:
         git(wt3, "add", "."); git(wt3, "commit", "-qm", "w3 work")
         ok, msg = remove(root, wt3, None, True)
         check("a clean tree is removed; an unmerged branch is kept", ok and not os.path.exists(wt3) and "kept" in msg)
+        # A repository profile with its own worktree commands: the tree lives in ../worktrees/, its remove command runs.
+        prof = os.path.join(t, "profiles")
+        os.makedirs(prof)
+        saved_env = {k: os.environ.get(k) for k in ("ASD_PROFILE", "ASD_PROFILES_DIR")}
+        os.environ.pop("ASD_PROFILE", None)
+        os.environ["ASD_PROFILES_DIR"] = prof
+        try:
+            with open(os.path.join(prof, "repo.json"), "w") as fh:
+                json.dump({"worktree": {"create": "true", "remove": "case {path} in */worktrees/*) touch ../removed-{name} && "
+                                                                  "git worktree remove --force {path};; *) exit 3;; esac"}}, fh)
+            wt4 = os.path.join(t, "worktrees", "repo-W-4")
+            git(root, "worktree", "add", "-q", "-b", "w4", wt4)
+            ok, msg = remove(root, wt4, None, False)
+            check("profile: a tree outside the sibling place is removed through worktree.remove",
+                  ok and not os.path.exists(wt4) and os.path.isfile(os.path.join(t, "removed-repo-W-4")))
+            wt5 = os.path.join(t, "worktrees", "other-W-5")
+            git(root, "worktree", "add", "-q", "-b", "w5", wt5)
+            ok, msg = remove(root, wt5, None, False)
+            check("profile: the <repo>- name rule still holds", not ok and os.path.isdir(wt5))
+            wt6 = os.path.join(t, "repo-W-6-record")
+            git(root, "worktree", "add", "-q", "-b", "w6", wt6)
+            ok, msg = remove(root, wt6, None, False)
+            check("profile: a plain git tree the command does not know is removed by git, and the line says so",
+                  ok and not os.path.exists(wt6) and "git removed it" in msg)
+        finally:
+            for k, v in saved_env.items():
+                os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
     print("all ok" if not fails else f"{fails} failed")
     return 1 if fails else 0
 

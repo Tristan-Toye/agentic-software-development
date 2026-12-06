@@ -4,8 +4,9 @@
 `stub-materialiser` transcribes any contract, but its payload must be pasted —
 and a large contract (a recorded 53 KB, 59 types) cannot be read whole to be
 pasted under the read guard. When the contract's code is signatures with
-documentation comments only (C# and Rust: `;`-terminated members, records,
-interfaces, traits, structs, enums, impl blocks), no agent is needed: every
+documentation comments only (C#, Rust and TypeScript: `;`-terminated
+members, records, interfaces, traits, structs, enums, impl blocks, classes and
+function signatures), no agent is needed: every
 line is copied byte-for-byte and each member that needs one gets a placeholder
 body. The result is exact by construction, and the same `--check` diff that
 guards the agent route guards this one.
@@ -30,19 +31,42 @@ overwrites it whole instead.
 ## The profile: placeholder and hold lines
 
 The body of a stubbed member is the repo's marker, not the script's: the
-language default is Rust `unimplemented!()` and C# `throw new
-NotImplementedException()`. A repo overrides it, and may add hold lines (lines
+language default is Rust `unimplemented!()`, C# `throw new
+NotImplementedException()` and TypeScript `throw new Error("not implemented:
+{name}")`. A repo overrides it, and may add hold lines (lines
 placed before the placeholder, such as `let _ = ({params});`, that keep an
 unused parameter alive so the stub compiles lint-clean), in
 `<root>/.agentic/stubs.json`, one object per language:
 
     {"rust": {"placeholder": "todo!()", "hold_lines": ["let _ = ({params});"]},
-     "csharp": {"placeholder": "throw new NotSupportedException()"}}
+     "csharp": {"placeholder": "throw new NotSupportedException()"},
+     "typescript": {"placeholder": "throw new Error(\"not implemented: {name}\")",
+                    "hold_lines": ["void [{params}]"]}}
 
 `{params}` in a hold line becomes the member's parameter names, comma-joined
-(Rust: `self` left out, a trailing comma so that `({params})` is a tuple). The flags `--placeholder TEXT` and a repeatable
+(Rust: `self` left out, a trailing comma so that `({params})` is a tuple;
+TypeScript: `this` left out, and a hold line naming `{params}` is dropped for a
+member with no parameter). The flags `--placeholder TEXT` and a repeatable
 `--hold-line TEXT` override the file. The placeholder is an expression without
-a closing `;`; a C# hold line is a complete statement.
+a closing `;`; a C# hold line is a complete statement. In TypeScript the
+placeholder and each hold line are complete statements written the way the
+repository's formatter writes them (with or without `;`), and `{name}` in the
+placeholder becomes the member's name.
+
+## TypeScript
+
+A `.ts`/`.tsx`/`.mts`/`.cts` contract is read with comments and strings masked
+and brackets matched. A function signature with no body (`export function
+f(a: A): B` ended by `;` or by the end of its line) at the top level or in a
+`namespace`, and a method, getter, setter or constructor signature in a
+`class`, gain a body: `{`, the hold lines, the placeholder, `}`, indented two
+spaces past the signature. Overloads keep their signatures, and only the last
+of a run of same-named signatures gets the body. `abstract` and `declare`
+members, interfaces, type aliases, enums and every comment stay as written.
+An `export const NAME: T` with no value is a GAP (the profile cannot invent
+the value). An existing TypeScript target is not edited in place: it is a GAP
+unless `--force` writes the stub whole; `--check` and `--verify` run the line
+diff only (there is no TypeScript parser for the member-level diff).
 
 ## Edits to existing members
 
@@ -112,6 +136,7 @@ import code_nav  # noqa: E402  (the Rust, C# and Python parsers live there)
 DEFAULT_PLACEHOLDER = {
     "csharp": "throw new NotImplementedException()",
     "rust": "unimplemented!()",
+    "typescript": 'throw new Error("not implemented: {name}")',
 }
 
 TYPE_DECL = re.compile(
@@ -189,6 +214,13 @@ def param_names(sig: str, lang: str) -> list[str]:
         part = part.strip()
         if not part:
             continue
+        if lang == "typescript":
+            head = re.split(r"[:=]", part, 1)[0].strip()
+            head = re.sub(r"^(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:public|private|protected|readonly|override)\s+)*", "", head)
+            head = head.lstrip(".").rstrip("?").strip()
+            if head != "this" and re.fullmatch(r"[A-Za-z_$][\w$]*", head):
+                names.append(head)
+            continue
         if lang == "rust":
             head = part.split(":", 1)[0].strip() if ":" in part else part
             head = re.sub(r"^(?:&\s*(?:'\w+\s*)?)?(?:mut\s+)?", "", head)
@@ -205,6 +237,8 @@ def param_names(sig: str, lang: str) -> list[str]:
 
 def hold_statements(profile: Profile, sig: str, lang: str) -> list[str]:
     names = ", ".join(param_names(sig, lang))
+    if lang == "typescript" and not names:  # nothing to hold: a `void []` line would only be noise
+        return [h for h in profile.hold_lines if "{params}" not in h]
     if lang == "rust" and names:
         names += ","  # `({params})` is then a tuple, never a parenthesised name
     return [h.replace("{params}", names) for h in profile.hold_lines]
@@ -212,7 +246,7 @@ def hold_statements(profile: Profile, sig: str, lang: str) -> list[str]:
 
 def load_profile(root: str, lang: str, placeholder: str | None, holds: list[str]) -> Profile:
     """The repo profile `<root>/.agentic/stubs.json` for `lang`, overridden by flags."""
-    key = {"cs": "csharp", "rs": "rust"}.get(lang, lang)
+    key = {"cs": "csharp", "rs": "rust", "ts": "typescript"}.get(lang, lang)
     prof = Profile(DEFAULT_PLACEHOLDER[key])
     path = os.path.join(root, ".agentic", "stubs.json")
     if os.path.isfile(path):
@@ -432,12 +466,177 @@ def transform_csharp_gaps(contract: str, profile: Profile | None = None) -> tupl
     return transform_csharp(contract, profile), []
 
 
+# ---------------------------------------------------------------------------
+# The TypeScript profile. The contract is scanned with comments and string
+# contents masked; the only edit is the end of a bodiless function, method or
+# constructor signature, which becomes a body.
+# ---------------------------------------------------------------------------
+
+TS_CONTAINER = re.compile(r"(?:^|[\s;}])(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?"
+                          r"(class|interface|enum|namespace|module)\b(?:\s+[\w$.]+)?[^=]*$")
+TS_FUNCTION = re.compile(r"^(?:@[\w.]+(?:\([^)]*\))?\s+)*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)")
+TS_METHOD = re.compile(r"^(?:@[\w.]+(?:\([^)]*\))?\s+)*(?:(?:public|private|protected|static|override|async|readonly)\s+)*"
+                       r"(?:(?:get|set)\s+)?(\*?\s*#?[A-Za-z_$][\w$]*|\[[^\]]+\])\s*\??\s*(?:<[^()]*>)?\s*\(")
+TS_VALUELESS = re.compile(r"^(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\b(?![^=]*=)")
+TS_LITERAL_BEFORE = ("=", ":", "|", "&", "<", ",", "(", "=>", "?", "[", "extends", "return", "implements", "satisfies", "as")
+TS_CONTINUES = ("|", "&", ".", "=", "?", ":", "{", "extends", "implements", ">", ")", "]", ",")
+
+
+def ts_mask(text: str) -> str:
+    """`text` with comments and string contents replaced by spaces (newlines kept), so every index still lines up."""
+    out = list(text)
+    i, n = 0, len(text)
+
+    def blank(a: int, b: int) -> None:
+        for k in range(a, min(b, n)):
+            if out[k] != "\n":
+                out[k] = " "
+
+    while i < n:
+        c = text[i]
+        if text.startswith("//", i):
+            j = text.find("\n", i)
+            j = n if j < 0 else j
+            blank(i, j)
+            i = j
+        elif text.startswith("/*", i):
+            j = text.find("*/", i + 2)
+            j = n if j < 0 else j + 2
+            blank(i, j)
+            i = j
+        elif c in "'\"`":
+            j = i + 1
+            while j < n and text[j] != c:
+                j += 2 if text[j] == "\\" else 1
+            blank(i + 1, j)
+            i = j + 1
+        else:
+            i += 1
+    return "".join(out)
+
+
+def _ts_pairs(code: str) -> dict[int, int]:
+    pairs: dict[int, int] = {}
+    stack: list[int] = []
+    for i, c in enumerate(code):
+        if c == "{":
+            stack.append(i)
+        elif c == "}" and stack:
+            pairs[stack.pop()] = i
+    return pairs
+
+
+def transform_typescript(contract: str, profile: Profile | None = None) -> tuple[str, list[str]]:
+    """Stub a signature-only TypeScript contract: (stub text, GAP lines)."""
+    profile = profile or Profile(DEFAULT_PLACEHOLDER["typescript"])
+    code = ts_mask(contract)
+    pairs = _ts_pairs(code)
+    edits: list[tuple[int, int, str]] = []
+    gaps: list[str] = []
+
+    def body(sig: str, name: str, ind: str) -> str:
+        lines = hold_statements(profile, sig, "typescript") + [profile.placeholder.replace("{name}", name)]
+        return " {\n%s\n%s}" % ("\n".join("%s  %s" % (ind, ln) for ln in lines), ind)
+
+    def scan(start: int, end: int, ctx: str) -> None:
+        group: list[tuple[str, int, int, int]] = []  # (name, stmt start, sig end, terminator end)
+
+        def flush() -> None:
+            if group:
+                name, a, sig_end, term_end = group[-1]
+                first = a + len(code[a:sig_end]) - len(code[a:sig_end].lstrip())
+                ind = re.match(r"[ \t]*", contract[contract.rfind("\n", 0, first) + 1:]).group()
+                edits.append((sig_end, term_end, body(contract[first:sig_end], name, ind)))
+            group.clear()
+
+        def statement(a: int, b: int, term_end: int) -> None:
+            text = code[a:b].strip()
+            if not text:
+                return
+            m = None
+            if ctx in ("top", "ns"):
+                m = TS_FUNCTION.match(text)
+                v = TS_VALUELESS.match(text)
+                if not m and v and not re.search(r"\bdeclare\b", text):
+                    gaps.append("GAP: %s — an exported const with no value; the profile cannot invent one" % v.group(1))
+                    line_a = contract.rfind("\n", 0, a + len(code[a:b]) - len(code[a:b].lstrip())) + 1
+                    edits.append((line_a, min(term_end + 1, len(contract)) if contract[term_end:term_end + 1] == "\n" else term_end, ""))
+            elif ctx == "class" and not re.search(r"\b(?:abstract|declare)\b", text.split("(")[0]):
+                m = TS_METHOD.match(text)
+                if m and "=" in text.split("(")[0]:
+                    m = None
+            if not m:
+                flush()
+                return
+            name = m.group(1).lstrip("*").strip()
+            if group and group[-1][0] != name:
+                flush()
+            sig_end = b
+            while sig_end > a and contract[sig_end - 1] in " \t":
+                sig_end -= 1
+            group.append((name, a, sig_end, term_end))
+
+        i, stmt, depth = start, start, 0
+        while i < end:
+            c = code[i]
+            if c in "([":
+                depth += 1
+            elif c in ")]":
+                depth -= 1
+            elif c == "<" and depth >= 0:
+                depth += 1
+            elif c == ">" and code[i - 1:i] != "=" and depth > 0:
+                depth -= 1
+            elif c == "{" and depth == 0 and i in pairs:
+                close = pairs[i]
+                head = code[stmt:i].strip()
+                kind = TS_CONTAINER.search(head) if head else None
+                if kind and not head.endswith(TS_LITERAL_BEFORE):
+                    flush()
+                    if kind.group(1) == "class":
+                        scan(i + 1, close, "class")
+                    elif kind.group(1) in ("namespace", "module"):
+                        scan(i + 1, close, "ns")
+                    stmt = i = close + 1
+                    continue
+                if head and not head.endswith(TS_LITERAL_BEFORE):
+                    # a body already written: an implementation, so the signatures above it are its overloads
+                    fm = TS_FUNCTION.match(head) if ctx != "class" else TS_METHOD.match(head)
+                    if fm and group and group[-1][0] == fm.group(1).lstrip("*").strip():
+                        group.clear()
+                    flush()
+                    stmt = i = close + 1
+                    continue
+                i = close + 1
+                continue
+            elif c == ";" and depth == 0:
+                statement(stmt, i, i + 1)
+                stmt = i + 1
+            elif c == "\n" and depth == 0 and code[stmt:i].strip():
+                rest = code[i + 1:end].lstrip()
+                if not rest.startswith(TS_CONTINUES) and not code[stmt:i].rstrip().endswith(TS_LITERAL_BEFORE + ("{",)):
+                    statement(stmt, i, i)
+                    stmt = i + 1
+            i += 1
+        statement(stmt, end, end)
+        flush()
+
+    scan(0, len(contract), "top")
+    out = contract
+    for a, b, repl in sorted(edits, reverse=True):
+        out = out[:a] + repl + out[b:]
+    return out, gaps
+
+
 LANGS = {
     "csharp": transform_csharp_gaps,
     "cs": transform_csharp_gaps,
     "rust": transform_rust,
     "rs": transform_rust,
+    "typescript": transform_typescript,
+    "ts": transform_typescript,
 }
+TS_EXTS = {".ts", ".tsx", ".mts", ".cts"}
 
 
 def lang_for(contract_paths: list[str]) -> str:
@@ -446,8 +645,10 @@ def lang_for(contract_paths: list[str]) -> str:
         return "csharp"
     if exts <= {".rs"}:
         return "rust"
+    if exts <= TS_EXTS:
+        return "typescript"
     raise Refusal(
-        "no language profile for %s (C# .cs and Rust .rs only; one language per call) "
+        "no language profile for %s (C# .cs, Rust .rs and TypeScript .ts/.tsx only; one language per call) "
         "— use stub-materialiser"
         % ", ".join(sorted(exts))
     )
@@ -699,7 +900,9 @@ def line_defects(contract: str, stub: str, skip_lines: set[str] = frozenset()) -
             continue
         if line in stub_lines:
             continue
-        if line.rstrip().endswith(MEMBER_END) and "(" in line:
+        if line.rstrip() + " {" in stub_lines:  # a signature ended by its line (no `;`) that gained a body
+            continue
+        if line.rstrip().endswith(MEMBER_END) and ("(" in line or line.lstrip().startswith(")")):
             prefix = line.rstrip()[: line.rfind(MEMBER_END)].rstrip()
             if any(sl.startswith(prefix) for sl in stub_lines):
                 continue
@@ -724,6 +927,10 @@ def gap_names(gaps: list[str]) -> set[str]:
 
 def all_defects(lang: str, contract: str, target: str, gaps: list[str] = ()) -> list[str]:  # type: ignore[assignment]
     """Line diff plus the member-level diff (C# and Rust), minus the GAP members."""
+    if lang in ("typescript", "ts"):
+        names = gap_names(list(gaps))
+        return line_defects(contract, target, {ln.strip() for ln in contract.split("\n")
+                                               if any(re.search(r"\b%s\b" % re.escape(n), ln) for n in names)})
     names = gap_names(list(gaps))
     skip_lines: set[str] = set()
     try:
@@ -898,6 +1105,11 @@ def main(argv: list[str] | None = None) -> int:
             contract = contracts[cpath]
             stub, gaps = LANGS[lang](contract, profile)
             final = stub
+            if os.path.isfile(target) and not args.force and lang == "typescript":
+                print("GAP: %s — an existing TypeScript file is not edited in place; --force writes the stub whole, "
+                      "or the stub-materialiser agent edits it; the file is untouched" % target)
+                all_gaps.append("GAP: %s" % target)
+                continue
             if os.path.isfile(target) and not args.force:
                 existing = read(target)
                 try:
@@ -1073,6 +1285,121 @@ impl Thing {
     }
 }
 """
+
+
+TS_CONTRACT = """/** The cart's error codes. */
+export type CartError = "empty" | "over_limit"
+
+/**
+ * Totals the cart in cents.
+ * @throws {RangeError} when a price is negative
+ */
+export function total(items: readonly Item[], opts?: { currency: string }): number
+
+/** Overloads keep their signatures. */
+export function parse(input: string): Cart;
+export function parse(input: Buffer): Cart;
+
+export interface Item {
+  price: number
+}
+
+export class Cart {
+  /** Opens an empty cart. */
+  constructor(private readonly owner: string)
+
+  /** Adds one item; returns the new count. */
+  add(item: Item): number
+
+  get size(): number;
+
+  abstract flush(): void;
+
+  /** A property, not a method. */
+  readonly ids: string[] = []
+}
+
+export const LIMIT: number
+"""
+
+TS_STUB = """/** The cart's error codes. */
+export type CartError = "empty" | "over_limit"
+
+/**
+ * Totals the cart in cents.
+ * @throws {RangeError} when a price is negative
+ */
+export function total(items: readonly Item[], opts?: { currency: string }): number {
+  void [items, opts]
+  throw new Error("not implemented: total")
+}
+
+/** Overloads keep their signatures. */
+export function parse(input: string): Cart;
+export function parse(input: Buffer): Cart {
+  void [input]
+  throw new Error("not implemented: parse")
+}
+
+export interface Item {
+  price: number
+}
+
+export class Cart {
+  /** Opens an empty cart. */
+  constructor(private readonly owner: string) {
+    void [owner]
+    throw new Error("not implemented: constructor")
+  }
+
+  /** Adds one item; returns the new count. */
+  add(item: Item): number {
+    void [item]
+    throw new Error("not implemented: add")
+  }
+
+  get size(): number {
+    throw new Error("not implemented: size")
+  }
+
+  abstract flush(): void;
+
+  /** A property, not a method. */
+  readonly ids: string[] = []
+}
+
+"""
+
+
+def selftest_typescript(check) -> None:
+    prof = Profile(DEFAULT_PLACEHOLDER["typescript"], ["void [{params}]"])
+    stub, gaps = transform_typescript(TS_CONTRACT, prof)
+    check("typescript: bodies, overloads, abstract and properties as specified", stub == TS_STUB)
+    check("typescript: a const with no value is a GAP", gaps == [
+        "GAP: LIMIT — an exported const with no value; the profile cannot invent one"])
+    check("typescript: line diff is clean", all_defects("typescript", TS_CONTRACT, stub, gaps) == [])
+    check("typescript: parameter names drop this, ?, defaults and destructuring",
+          param_names("f(this: X, a?: number, { b }: O, ...rest: T[], c = 1)", "typescript") == ["a", "rest", "c"])
+    plain, _ = transform_typescript("export function f(a: number): number;\n")
+    check("typescript: the default placeholder names the member",
+          plain == 'export function f(a: number): number {\n  throw new Error("not implemented: f")\n}\n')
+    multi, _ = transform_typescript("export function g(\n  a: number,\n): Promise<\n  string\n>\n")
+    check("typescript: a signature over several lines ends at its last line",
+          multi.endswith('>\n {\n  throw new Error("not implemented: g")\n}\n') is False and
+          multi.endswith('> {\n  throw new Error("not implemented: g")\n}\n'))
+    check("typescript: a contract with a body already is left alone",
+          transform_typescript("export function h(): void {\n  return\n}\n")[0] == "export function h(): void {\n  return\n}\n")
+    with tempfile.TemporaryDirectory() as tmp:
+        os.makedirs(os.path.join(tmp, ".agentic"))
+        with open(os.path.join(tmp, ".agentic", "stubs.json"), "w") as fh:
+            fh.write('{"typescript": {"placeholder": "throw new NotImplemented(\\"{name}\\")"}}')
+        with open(os.path.join(tmp, "c.ts"), "w") as fh:
+            fh.write("export function f(a: number): number\n")
+        rc = _quiet_main(["--root", tmp, "--contract-paths", "c.ts", "--owned", "out.ts", "--check"])
+        check("typescript: the stubs.json entry is read", rc == 0 and 'throw new NotImplemented("f")' in read(os.path.join(tmp, "out.ts")))
+        rc = _quiet_main(["--root", tmp, "--contract-paths", "c.ts", "--owned", "out.ts"])
+        check("typescript: an existing target is a GAP, untouched", rc == 3)
+        check("typescript: --verify on the stub passes", _quiet_main(["--verify", "--root", tmp, "--contract-paths", "c.ts", "--owned", "out.ts"]) == 0)
 
 
 def selftest_rust_and_edits(check) -> None:
@@ -1408,6 +1735,7 @@ public class PlanWriter
         )
 
     selftest_rust_and_edits(check)
+    selftest_typescript(check)
 
     for item in failures:
         print("SELFTEST FAIL  " + item)

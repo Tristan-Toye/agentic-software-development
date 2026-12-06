@@ -50,9 +50,9 @@ surfaced.
 - **Extract selectively.** Zero ADRs is a correct outcome for a defect fixed as
   specified, a rename, or mechanical work. An ADR per dossier means you filled a
   template instead of extracting a decision.
-- Write one when a boundary moved, a contract won over a real alternative, a
-  performance trade-off was accepted, a convention was set, or a constraint was
-  found that future work must respect.
+- **Write one only when the decision passes all three gates** of
+  `references/formats/adr.md`: hard to reverse, surprising without context, and
+  the result of a real trade-off. One gate missing → no ADR.
 - **When ADRs are due, `document-drafter` drafts them** (`MODE: adr`): you
   select the decisions and their evidence, give it `TARGET_PATHS` under
   `docs/adr/` in `X`, and it writes those files itself in the validated
@@ -88,7 +88,7 @@ surfaced.
 - Write `## Consequences` for the agent who will read it: state the constraint a
   future change must respect, not a summary of the work.
 - Claim each ADR number with `claim_id.py --kind ADR --for <dossier ID>`
-  (`formats/evidence-and-ids.md` §4; mint atomically only when it exits 1) and set `jira` to the ticket (never the dossier ID — an
+  (`formats/evidence-and-ids.md` §4; mint atomically only when it exits 1) and set `jira` to the ticket key (never the dossier ID — an
   ADR is read by people who never open a dossier, and in local mode the
   dossier is not even in the repository). A claimed number is final; a number minted here is provisional
   until the Phase 9 sync, where `--finalize-ids` settles a collision with a
@@ -100,12 +100,39 @@ surfaced.
   with `--write-index`, validate once more, and record the ADR IDs in the
   dossier's `adrs` front matter field (committed mode: `X`'s copy, committed
   with the ADRs below).
-- **Commit the ADRs on `X` — never the index.** Commit them with the Jira key
-  prefix. Regenerate the index locally
+- **Commit the ADRs on `X` — never the index.** Commit them with the ticket key
+  prefix (under `commits.subject: conventional`: `docs(adr): <title>`). Regenerate the index locally
   to validate, then `git restore docs/adr/index.md` before committing: CI
   owns the index on the target branch, so a committed index would collide
   with every concurrent branch. The ADRs ship inside the PR, so the humans
   who review the code review the decision record with it.
+
+#### Profile `adr.format: envoy-bin-adr` — the repository's own ADR tool
+
+The profile can name a repository that keeps ADRs with its own tool
+(`references/formats/adr.md`, "The repository's own ADR tool"). The
+selection above holds. These steps replace the ADR-number, amendment and
+index steps of the list above:
+
+- **Create each ADR with the tool:** `bin/adr new "<title>"` in `X`. It
+  prints the path, `<adr.dir>/<YYYYMMDDHHMM>-<slug>.md`, with the scaffold.
+  The timestamp is the id. Do not run `claim_id.py`; there is no number to
+  claim and no collision to settle at Phase 9.
+- **The drafter fills the scaffold.** Give `document-drafter` that path as
+  `TARGET_PATHS` and `ADR_FORMAT: envoy-bin-adr`. It replaces the three
+  scaffold comments and keeps the H1, the Status line and the Date line.
+- **Amend by a new record, never by an edit.** A published ADR (one on the
+  target branch) is never rewritten. A decision that changes one runs
+  `bin/adr supersede <id> "<new title>"`; a decision that adds to one runs
+  `bin/adr link <id-a> <id-b> "<relation>"` from the new record. An ADR this
+  branch created and has not published yet may still be edited.
+- **Validate, then the index.** Run `python3 ${PLUGIN_ROOT}/scripts/validate_pipeline.py
+  --base origin/<target>` in `X`: it checks the ADRs this branch added under
+  `adr.dir` and leaves the older records alone. Then `bin/adr index`, and
+  commit the ADRs and `INDEX.md` together. Nothing regenerates the index on
+  the target, so the branch commits it (`--write-index` and the
+  `git restore` of the list above do not apply).
+- Record the ADR file names (without `.md`) in the dossier's `adrs` field.
 
 ADRs are the part of a build that outlives the machine it ran on, and the
 reason `/plan` checks `index.md` before it investigates anything. Dossiers
@@ -146,7 +173,17 @@ and the rule — before anything merges. The humans already reviewing the code
 are the ratifiers, and the record of their yes is the PR itself, so a rule
 never waits on a conversation that may never happen.
 
-**Where it goes.** The repo's own rules file, committed with the ADRs. Look
+**Where it goes, with a `knowledge` directory.** When the profile names one
+(`references/formats/repo-knowledge.md`), a lesson about this repository is
+knowledge: write it as a fact bullet with its `Source:` into the area file
+whose `paths:` cover it, or a new area file when none fits, and end it with the
+`Why:` trail below. Then also correct every fact an agent reported this run as
+`KNOWLEDGE-STALE:` (check the code first; a report can be wrong). Both ride the
+PR under `## Pending ratification`, like a rule. The rest of this step (the
+bar, check or rule text, graduation) applies unchanged, and the rules file
+below is not used.
+
+**Where it goes, without one.** The repo's own rules file, committed with the ADRs. Look
 for one first (`docs/adr/RULES.md`, a rules section in `CLAUDE.md`, an
 existing conventions doc). If the repo has none, **take `docs/adr/RULES.md` without asking and log
 `PROVISIONAL-RULING:` for the location** — next to the ADRs it is
@@ -154,7 +191,8 @@ extracted alongside — and record the answer in the dossier's front matter so
 later runs on this repo do not ask again. Never create the file silently, and
 never write to the plugin's `skills/standards/`.
 
-**Write it minimal, and in this repo's language.** One rule is:
+**Write it minimal, and in this repo's language**, per
+`references/writing-for-agents.md`. One rule is:
 
 ```
 ### <rule, imperative, one line>
@@ -190,7 +228,11 @@ today makes the next contract in this repo sharper, shipped in the PR where
 the humans reviewing the code see the rule it bought.
 
 **Then route each new or updated rule: check or rule text.** A rule a machine can
-enforce should not sit in the file for agents to re-learn. For each rule you
+enforce should not sit in the file for agents to re-learn. A mechanical
+violation (a fixed pattern a script, lint or test could detect: a banned API,
+an import shape, a file location) becomes a deterministic check, never prose.
+A judgement call (cross-file consistency, fit with the surrounding design)
+becomes a rule in the rules file. For each rule you
 drafted or rewrote above, answer in this order and stop at the first yes:
 
 1. **Checkable in this repo?** A grep or lint rule, a clippy or analyzer config, or

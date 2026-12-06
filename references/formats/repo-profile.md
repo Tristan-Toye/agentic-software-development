@@ -1,0 +1,238 @@
+# The repository profile
+
+One JSON file per repository that switches the pipeline's features on and off
+and names the repository's own conventions. Every command, hook, script and
+the dashboard read it through one loader, so a manual session and a runner
+session in the same repository take the same steps.
+
+- **Loader:** `scripts/repo_profile.py` (Python, the source of truth) and
+  `shared/profile.ts` (bun; it runs the Python loader and caches the result).
+- **Defaults:** `config/profile-defaults.json`. That file is the pipeline's
+  behaviour without a profile, so a repository with no profile file runs as
+  before.
+- **In front of every session:** the SessionStart hook
+  `shared/claude/profile-context.ts` puts the settings that differ from the
+  defaults into the session's context at startup, resume, clear and
+  compaction. A profile that does not load is shown as an error, and the
+  commands refuse to start until it is fixed.
+
+## Where the file lives
+
+First hit wins:
+
+| | Path | Use it when |
+|---|---|---|
+| 1 | `ASD_PROFILE=<path>` | A test or a one-off run. |
+| 2 | `<main checkout>/.agentic/profile.json` | The repository keeps its pipeline config beside its code. |
+| 3 | `~/.agentic/profiles/<repo>.json` | The pipeline stays on this machine and the repository holds no trace of it. `ASD_PROFILES_DIR` replaces the directory. |
+
+`<repo>` and `<main checkout>` come from `git rev-parse --git-common-dir`, so
+every worktree of a repository reads the same profile, wherever the worktree
+is.
+
+## Rules
+
+- **Deep merge over the defaults.** A profile names only what differs.
+  `standards` is replaced whole, never merged.
+- **An unknown key or a bad value is an error.** The pipeline never falls back
+  to the defaults in silence. For example, a profile that says "strip the
+  contract docs" and is ignored would ship the docs.
+- **A step a switch turns off is recorded, never run.** The record is
+  `skipped — disabled by repo profile (<key>)`, in the place the step would
+  write its own record (a front-matter field, a build-log line, a report).
+- **Keys starting with `$`, and `comment`, are ignored**, so a profile can
+  carry its own notes.
+
+```bash
+python3 ${PLUGIN_ROOT}/scripts/repo_profile.py where            # the file in force, or `defaults`
+python3 ${PLUGIN_ROOT}/scripts/repo_profile.py check            # validate; one line per problem
+python3 ${PLUGIN_ROOT}/scripts/repo_profile.py get features.adr # one value, JSON
+python3 ${PLUGIN_ROOT}/scripts/repo_profile.py summary          # what the session start shows
+python3 ${PLUGIN_ROOT}/scripts/branches.py show                 # the branches and delivery methods in force
+```
+
+Scripts never read `branches.*` or `delivery.*` themselves: they ask
+`scripts/branches.py` (base, release, the batch branch and its prefix, the
+targets, the verify methods). Every build worktree is made and removed
+through `scripts/worktree_cmd.py`.
+
+## Keys
+
+| Key | Values (default first) | Read by |
+|---|---|---|
+| `languages` | `"auto"` or a list of `rust`, `python`, `csharp`, `typescript` | Language detection: visual review, code navigation, stub materialising. A list replaces detection. The read guard sends raw reads of `.ts`/`.js` files to the navigation tools only when the list names `typescript`. A list that names `typescript` also makes `run_tests.py` add Vitest's JSON reporter to a Vitest command. |
+| `branches.base` | `"development"` | The branch a build forks from and a PR targets when the delivery section does not say otherwise. Plan and research PRs (`merge_docs_prs.py`), the mainline of `/fix-deferred` and the dashboard read it through `scripts/branches.py`. |
+| `branches.release` | `"production"`, or `null` | The release branch, when there is one. |
+| `contract_docs` | `persistent`, `strip_before_push` | `strip_before_push`: the contract's doc comments exist during the build (blind agents and arbitration read them), and `scripts/strip_contract_docs.py` removes them before the first push. Use it for a repository that allows no doc comments. See "Contract docs that are stripped before the push" below. |
+| `features.adr` | `true` | Phase 8a. The format comes from `adr.format`. |
+| `features.visual_review` | `true` | The Phase 3 visual review (`vr_prepare.py`). |
+| `features.architecture_diagrams` | `true` | The Phase 9 diagram gate and the `/stub` map refresh. |
+| `features.learned_rules` | `true` | Phase 8b. |
+| `features.product_model` | `true` | The `/plan` product model (`product_model.path`). |
+| `features.time_logging` | `true` | The time-logging gate (`references/time-logging.md`). |
+| `features.deferred` | `true` | The deferred report after a build. |
+| `features.product_summary` | `true` | The runner's product summary after a build. |
+| `features.proofs` | `false` | The proof phase (`references/work-on/phase-proofs.md`): integration-test and GUI proofs, checked, attached to the PR and the ticket. |
+| `features.stress_test` | `false` | `/work-on` Phase 6b: scenarios run through the real entry points after a green Phase 6. |
+| `features.closeout_review` | `false` | The closeout review after Phase 7: one review by a reviewer of another model family. Needs `closeout_review.command`. |
+| `closeout_review.command` | `null` | The command that runs the closeout reviewer (prompt on standard input, findings on standard output). |
+| `adr.format` | `asd`, `envoy-bin-adr` | `asd`: `references/formats/adr.md`. `envoy-bin-adr`: the repository's `bin/adr` tool and its format (`references/formats/adr.md`, "The repository's own ADR tool"); `validate_pipeline.py` checks the ADRs a branch adds in that format. |
+| `adr.dir` | `"docs/adr"` | Where ADRs live. |
+| `product_model.path` | `"docs/product/model.md"` | The product model `/plan` reads. |
+| `tracker.kind` | `jira`, `linear`, `none` | The ticket system of Phase 1, Phase 9 and `/plan`. `linear` goes through `scripts/tracker.py` (`check`, `get`, `comment`, `attach`, `create`); `jira` keeps the Atlassian tools; `none` skips the ticket steps. The dossier keeps the key in `ticket:` (`jira:` in an older dossier). |
+| `tracker.require_issue` | `false` | `true`: a build does not start without a ticket. |
+| `tracker.team` | `null` | The team key, such as `ENG`. |
+| `tracker.token_file` | `null` | A file that holds the API token. The token is read at call time, never put in the environment, a command line or a log. |
+| `nav.structural` | `true` | The code-navigation tools that need no doc comments: `code_outline`, `code_find`, `code_callers`, `code_search`, `code_replace`, and `code_item` in `full`, `signature` and `members` mode. `false` removes them from the tool list, and `code_nav.py` refuses them (exit 3). |
+| `nav.contract` | `everywhere`, `surface`, `off` | Contract and doc reads (`code_item` in `contract` or `doc` mode). `surface`: only for the symbols on the contract surface of the dossier being built, because nothing else carries a contract; elsewhere the answer is `no contract here: …; read the code`. `off`: the two modes leave the tool list. |
+| `nav.enforce` | `redirect`, `surface`, `off` | When the read guard sends a raw read of a source file (a `sed -n` window, a wide or repeated Read window, a whole read of a large file) to the navigation tools. `surface`: only for files on the contract surface, and to `code_item` mode `contract`. `off`: never. Markdown and dossier reads keep their refusals in every mode. |
+| `delivery.flows` | `null` or `{"stub": bool, "kanban": bool}` | Which flows the repository allows. It wins over the dashboard switch (`delivery_flows.py`, `classify_delivery.py`, `auto_work.py`, the dashboard, which shows "set by profile" and refuses the toggle). `null` keeps the dashboard switch (`~/.agentic/delivery-flows.json`). |
+| `delivery.stub` | `{branch, target, verify}` | How a batch is integrated: the integration branch pattern (`<date>` is today, `<name>` the batch name, `batch-<date>` without one), its target and how it is verified. `stack-suite`: the full stack suite in the VM, the `local-stack` receipt, `land_stub.py` may merge. `proofs`: on the batch head, the local stack, the full suite for the affected code and every member's saved proofs (`proof_run.py`); one bundle goes to each member's ticket and to the batch PR, which stays a draft until then and is then marked ready (never merged). `ci`: CI on the head is the only proof. Read by `stub_target.py`, `merge_dossier.py`, `land_stub.py`, `/stub` and the dashboard. |
+| `delivery.kanban` | `{target, verify}` | How a direct PR is targeted and verified. `ci`: CI is the only proof. `proofs`: the dossier's own proof phase is a proof beside CI. |
+| `worktree.create`, `worktree.remove` | `null` | The repository's own worktree commands, for every build worktree (`scripts/worktree_cmd.py`). They run in the main checkout. `{path}` (the path the pipeline asks for), `{name}` (its last part, `<repo>-<ID>`), `{branch}` and `{main}` are filled in, shell-quoted. A new branch is cut at the pipeline's start point first. The command may put the worktree elsewhere: the helper finds it by its branch. `null` means plain `git worktree add` and `remove`. |
+| `worktree.create_package` | `null` | The command for an implementer's package worktree (`scripts/worktree_cmd.py add --kind package`), same fields. `null` uses `worktree.create`. Set it when the repository command does work a package does not need, such as a database per worktree. |
+| `commits.subject` | `key-prefix`, `conventional` | `KEY-1: summary`, or `type(scope): summary` with the key in the PR body only. Read by `compose_payloads.py` (the implementer's `COMMIT_SUBJECT`), `plan_mechanics.py` (the contract and plan commits, the plan PR title) and `fix_deferred_prep.py`. |
+| `guardrails.blocked_commands` | `[]` | Glob patterns of commands that no agent of the pipeline runs. `scripts/hooks/bash_guard.py` refuses a Bash call when one stage of it matches, in any repository with a profile file: after wrappers (`env`, `time`), a `./` or leading directories, `pnpm\|npm\|yarn run` and `pnpm -C <dir>` are taken off, and `bash -c '<text>'` is judged too. A broken profile blocks nothing. |
+| `proofs.stack.up` | `null` | The command that starts the local stack (run in the background in its own process group, from the checkout). |
+| `proofs.stack.url` | `null` | A command that prints the stack's base URL; the stack is ready when that URL answers. |
+| `proofs.stack.down` | `null` | A command that stops the stack. The process group `up` started is stopped in any case. |
+| `proofs.stack.ready_timeout` | `600` | Seconds `up` waits for the URL to answer. |
+| `proofs.stack.seed_source` | `null` | A command that prints the name of the data the stack was seeded from. |
+| `proofs.stack.allowed_dumps` | `[]` | The seed data a proof may run on. When set, `up` stops a stack whose `seed_source` names other data. |
+| `proofs.login` | `null` | A command that prints a one-use login URL and stays alive until it is used. The URL is a credential: only the driver's environment holds it. |
+| `proofs.integration_tests` | `null` | The integration-test command; `{tests}` is replaced by the test files (the criteria's owners by default). |
+| `proofs.gui.paths` | `[]` | Globs. A dossier whose owned or changed paths match one is a GUI dossier, and so is one with a criterion tagged `env: gui`. |
+| `proofs.gui.viewports` | desktop 1440×900, mobile 390×844 | `[{name, width, height}]`: each GUI flow is captured at each one. |
+| `proofs.gui.playwright_from` | `"."` | The directory, relative to the checkout, whose `node_modules` hold Playwright. |
+| `proofs.data_check` | `block`, `warn` | The severity of a customer-data finding of the `proof` lens. `warn` for a stack that runs on demo data only. |
+| `proofs.attach` | `ticket-links`, `commit:<dir>` | How the PR shows the captures: links to the ticket attachments, or the captures committed under `<dir>` on the branch. |
+| `proofs.vrt.local_check` | `null` | A cheap local visual-test check (for example, every story carries its tag). The full visual-regression suite runs in CI only. |
+| `proofs.vrt.ci_check` | `null` | A glob of the CI check that runs the visual-regression suite. |
+| `proofs.vrt.comment_marker` | `null` | The text that marks CI's visual-regression comment on the PR; its first link is the report. |
+| `standards` | `{}` | Role to a list of repository files that bind that role, in addition to the plugin's standards. Roles: `orchestrator`, `plan`, `implementer`, `unit-test-author`, `integration-test-author`, `reviewer` (every lens), `reviewer:<lens>`, `document-drafter`. `compose_payloads.py` passes them as the role's `REPO_STANDARDS` field (a staged copy for a test author). A repository standard wins over a pack and the plugin core on the same point; it loosens a core security or isolation rule only through an ADR or an arbitration. |
+| `packs.enable` | `[]` | Technology packs (`skills/standards/packs/`) to load although no manifest declares them. The pack's `diff:` globs still apply. |
+| `packs.disable` | `[]` | Packs never to load, also when a manifest declares them. |
+| `packs.override` | `{}` | Pack to a list of repository files that replace it: the pack does not load, and the files join `REPO_STANDARDS` of each role the pack would reach. Replaced whole, never merged. |
+| `glossary` | `null` | The repository's glossary file (`formats/glossary.md`). It fills `VOCABULARY` for the test authors (a staged copy), the implementer and the style lens. |
+| `knowledge` | `null` | The directory of the repository's knowledge files (`formats/repo-knowledge.md`): facts about this repository, apart from the instructions. Each area file loads for the roles and the change paths its front matter names, as the role's `REPO_KNOWLEDGE` field (a staged copy for a test author). With `features.learned_rules`, Phase 8b writes the build's repository lessons there instead of a rules file. |
+
+A key in this table that no script reads yet is a declared switch. The phase
+that owns the step still honours it, by the rule above.
+
+## The contract surface
+
+`nav.contract: surface` and `nav.enforce: surface` ask
+`scripts/contract_surface.py` whether a file or a member is on the contract
+surface:
+
+```bash
+python3 ${PLUGIN_ROOT}/scripts/contract_surface.py --root <X> [--dossier <ID>] [--declared]
+python3 ${PLUGIN_ROOT}/scripts/contract_surface.py on --path <file> [--symbol <name>]
+```
+
+- **Members.** Each `### <path>` code block under the dossier's `## Contract`
+  names one file and its members. A member is on the surface when the file in
+  the checkout has it with a doc comment. A file is on the surface when one
+  of its members is. So the surface is empty before Phase 2 writes the stubs,
+  and empty again after `contract_docs: strip_before_push` removes the docs.
+  `--declared` prints what the dossier declares, with no file check.
+- **The dossier.** First hit wins, the same in a runner session and a manual
+  session: `--dossier`; `ASD_DOSSIER=<ID>` (set it by hand when the rules
+  below cannot find the dossier); `ASD_RUN_KEY` (the runner sets
+  `<repo>.<ID>` in every stage); then the build worktree: the one ID its
+  staged payloads name, else the one ID in its branch name that has a dossier
+  file. No dossier gives an empty surface. The dossier is read from the
+  checkout first (the worktree copy is the live one), then from the main
+  checkout.
+## Contract docs that are stripped before the push
+
+`contract_docs: strip_before_push` is for a repository whose lint forbids doc
+comments. The contract-first build still needs them: the blind test authors
+and the implementers read the stubs' doc comments, and Phase 6 arbitrates with
+them. So the docs exist during the build, and nothing that is pushed carries
+them. The dossier's `## Contract` section is the permanent copy of the
+contract.
+
+The life of the docs in one build:
+
+| When | What runs | The docs |
+|---|---|---|
+| Phase 2 to the end of Phase 5 | The contract commit, the fan-out, the merges. Every gate run (`run_gates.py`) skips the lint gates (`SKIP <gate> — deferred`) and prints `CONTRACT-DOCS: present`. Lint would only report the docs. | In the stubs and in the merged files. |
+| Before the first push | `strip_contract_docs.py --root X --dossier <ID>`, then the round check (`run_gates.py --round`), whose lint gates run for the first time (`CONTRACT-DOCS: none in the tree`), then a commit `strip contract docs` through the hooks, then the push. Log `CONTRACT-DOCS: stripped <N> comment(s) on <sha>`. | Removed from the tree. |
+| Every gate run after the strip | The lint gates run as written. A comment an implementer added anywhere fails them, as the repository's CI would. | None. |
+| After the strip | Arbitration, fix rounds, review, the PR. The contract comes from the dossier's `## Contract` section, and a ruling quotes it. Payloads take it as they already do after the merge: from that section, or a test author's from the contract commit (`compose_payloads.py --contract-ref`). A row-3 contract fix goes into the dossier and the payloads, never into a file. | Only in the dossier, and in the commits before the strip. |
+
+The first push is in Phase 6 under the `ci` and `stub` suite runners (the push
+that opens the draft PR), and in Phase 9 under `local`. Each later push is
+guarded, so a fix that adds a doc comment again cannot ship it:
+
+- **The Bash guard** (`scripts/hooks/bash_guard.py`) refuses an agent's `git
+  push` while the committed head adds a contract doc comment. It needs no
+  `.discovery/`.
+- **`gate_commit.py --push`** and **`fix_deferred_pr.py`** refuse the push
+  the same way, before they call git.
+- All three call `strip_contract_docs.push_refusal`, and all three fail open:
+  an error never blocks a push.
+
+The other scripts that push (`merge_dossier.py`, `ci_recover.py`,
+`stub_sync_pr.py`, `map_refresh_pr.py`, `land_stub.py`) push merges or
+records of branches that were already guarded, so they are not changed.
+
+What the strip removes: a doc comment that the diff from the base adds, on a
+symbol of the contract surface (`contract_surface.py`, or the dossier's
+`## Contract` blocks when that script is not installed). A comment that was on
+the base is never touched. It keeps lint directives, a JSDoc that is only
+`@public` or `@internal`, and `@invariant` and `@external-contract` tags, which
+it rewrites to the single-line form the lint allows (`// @invariant <text>`).
+`--check` reads the committed head and exits 1 when it still adds one; a
+second strip removes nothing.
+
+A run that pushes with no dossier (a repair, a hand edit) is checked against
+every file the branch changes. The commits before the strip still hold the
+docs. A squash merge drops them from the target branch; a merge commit keeps
+them in its history.
+
+
+## Example: a TypeScript repository with no doc comments, kept local
+
+`~/.agentic/profiles/envoy.json`:
+
+```json
+{
+  "comment": "Envoy: TS/Next.js monorepo, main + merge queue, Linear ENG, no code comments",
+  "languages": ["typescript"],
+  "branches": { "base": "main", "release": null },
+  "contract_docs": "strip_before_push",
+  "features": { "visual_review": false, "architecture_diagrams": false, "learned_rules": true,
+                "time_logging": false, "proofs": true },
+  "adr": { "format": "envoy-bin-adr", "dir": "docs/adrs" },
+  "product_model": { "path": "GLOSSARY.md" },
+  "tracker": { "kind": "linear", "require_issue": true, "team": "ENG",
+               "token_file": "~/.t3/userdata/secrets/issue-tracker-bGluZWFy-token.bin" },
+  "nav": { "contract": "surface", "enforce": "surface" },
+  "delivery": { "flows": { "stub": true, "kanban": true },
+                "stub": { "branch": "feature/<name>", "target": "main", "verify": "proofs" },
+                "kanban": { "target": "main", "verify": "proofs" } },
+  "worktree": { "create": "bin/create-worktree.sh {name} {branch}", "remove": "bin/remove-worktree.sh {name} --keep-branch --force" },
+  "commits": { "subject": "conventional" },
+  "guardrails": { "blocked_commands": ["pnpm db:dump-from-prod*", "bin/dump-prod-org*", "bin/prod-db-ro*"] },
+  "proofs": { "stack": { "up": "pnpm docker && pnpm dev", "url": "bin/worktree-browser --print-url",
+                         "allowed_dumps": ["envoy-demo"] },
+              "login": "pnpm local:login --print-url",
+              "integration_tests": "pnpm test:db {tests}",
+              "gui": { "paths": ["apps/web/app/**/*.tsx", "apps/web/components/**/*.tsx", "apps/web/hooks/**/*.ts", "apps/web/**/*.css", "packages/ui/**/*.tsx"], "playwright_from": "apps/web" },
+              "data_check": "warn", "attach": "ticket-links",
+              "vrt": { "local_check": "pnpm storybook:check-vrt-tags", "ci_check": "*Visual Regression*",
+                       "comment_marker": "<!-- reg-comment -->" } },
+  "packs": { "enable": ["authz"] },
+  "glossary": "GLOSSARY.md",
+  "knowledge": "docs/agent-knowledge"
+}
+```
+
+The plugin's packs carry the instructions, so the example names no
+repository skill under `standards` and overrides no pack. What is true about
+the repository (its routes, limits, commands and local conventions) lives in
+`knowledge`, apart from the instructions. `packs.override` is for a repository
+whose own instruction file must replace a pack whole; on a point where a
+repository file and a pack disagree, the repository wins.

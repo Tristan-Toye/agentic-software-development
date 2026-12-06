@@ -120,6 +120,8 @@ Modes never mix inside one run.
 | `evidence-and-ids.md` | § 3 — evidence labels; § 4 — ID minting |
 | `writing.md` | § 5 — ASD-STE100, the validator's prose subset |
 | `product-model.md` | § 6 — the product model `docs/product/model.md`: concepts, scenarios, product rules |
+| `glossary.md` | The project glossary: one term per entry, its avoided synonyms, how `VOCABULARY` carries it |
+| `repo-knowledge.md` | Facts about the target repository, apart from the instructions: the area files, their front matter, how `REPO_KNOWLEDGE` carries them, how they stay true |
 
 A section reference elsewhere in this repo now names the file that carries
 that section — e.g. `formats/dossier.md` §1, `formats/evidence-and-ids.md`

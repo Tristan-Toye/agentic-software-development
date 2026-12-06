@@ -16,6 +16,12 @@
   yourself — you have read the implementation, so you are the wrong party, and
   every CR on a test file is its author's work, cosmetic ones included.
 
+- **Under `contract_docs: strip_before_push`, nothing pushed carries the
+  contract's doc comments.** Strip them before the first push (below). After
+  the strip, the contract is the dossier's `## Contract` section: read it
+  there, compose payloads from it, and quote it in a ruling. The files carry
+  no contract docs any more.
+
 - **One verdict, one run.** The suite runner is decided at the contract
   commit (`SUITE-RUNNER:`), and every full-suite verdict from Phase 6 on
   comes from that runner's coverage-complete run on the relevant inputs.
@@ -53,10 +59,24 @@ the slice it points to; a green or fully listed failure needs no `grep`, `tail`
 or `cat` of the log, and no second run.
 
 **The verdict comes from the runner `SUITE-RUNNER:` names (Phase 2), once
-per head, never twice.** Under `ci`: sync first (below), push `X`'s branch
+per head, never twice.** Under `ci`: sync first (below). Under the profile's
+`contract_docs: strip_before_push`, strip before the first push, in this
+order: `python3 ${PLUGIN_ROOT}/scripts/strip_contract_docs.py --root <X>
+--dossier <ID>` (it prints each comment it removes, and the `@invariant` and
+`@external-contract` lines it keeps); the ROUND CHECK (`run_gates.py ... --round
+--affected-since <sha of the last round's head>`: its lint gates, deferred
+until now, run for the first time and print `CONTRACT-DOCS: none in the tree`;
+fix what they find before the commit); commit the strip
+through the hooks; log `CONTRACT-DOCS: stripped <N> comment(s) on
+<sha>`. A `MIXED` line is a comment that holds base lines: edit it by hand,
+then run the strip again. The guards refuse a push that still carries the
+docs (`references/formats/repo-profile.md`, "Contract docs that are stripped
+before the push"). Then push `X`'s branch
 (`git push -u origin <branch>`; committed mode commits the dossier first),
 open the draft PR on the first push — `gh pr create --draft --title
-"<JIRA-KEY>: <title>" --body "build in progress; description follows"`, or
+"<TICKET-KEY>: <title>" --body "build in progress; description follows"`
+(under the profile's `commits.subject: conventional` the title is
+`type(scope): <summary>` and the body names the ticket), or
 the host's equivalent; on a host with no CLI the push alone triggers a
 pipeline whose branch pattern matches — and wait for the run in one call:
 `python3 ${PLUGIN_ROOT}/scripts/wait_ci.py --pr <N> --log <live dossier>` (under the
@@ -117,13 +137,14 @@ payload (`FAILURES:` lists every failing test with its output; one
 
 For each failure, decide who was wrong. **The contract is the referee**, and the
 rule is mechanical so you cannot drift toward whichever side is easier to
-change:
+change. Under `contract_docs: strip_before_push`, once the docs are stripped,
+the referee is the dossier's `## Contract` section, not the files:
 
 | The failure shows | Who is wrong | What you do |
 |---|---|---|
 | The test asserts something the contract does not promise | **the test** | Re-spawn the test author (once per package, carrying every test of the round it must correct) with a corrected payload by the Phase 4 mechanic: it reads the file, then rewrites it whole with one `Write`. Never edit the test yourself — you have read the implementation, so you are exactly the wrong party to fix a test. **A re-spawn of a pre-existing test's author** — its hoisted expected value is assertion-bearing, so you may not edit it — carries `FAILURES:` (the failing output, verbatim) and `CORRECTION:` (the ordered edits: read the whole file, then `Write` it back with exactly those changes, nothing else) instead of folding the fix into `DELIVERY_CHANGE` (`references/payloads/integration-test-author.md`). Compose it again with the script: `.agent-staging/sealed-paths.txt` is rewritten, and the integration author's hook keeps refusing the implementation files the merge filled. |
 | The implementation does not do what the contract promises | **the implementation** | Re-spawn the implementer for that package once in `MODE: fix`, with every failure of the round in that package, working in `X` directly — its own worktree is gone (Phase 5) and the tests are committed, so blindness no longer applies. The failure output travels as `FAILURES:` in the payload (`references/payloads/implementer.md`); `CRS:` carries any review change requests still open for it, or is omitted. **It runs alone in `X`**: never concurrently with a test author editing uncommitted files there — commit the author's work first, or wait for it. The recorded fix implementer saw the test file change under its `TEST_COMMAND`, reverted it with `git checkout --`, and destroyed a whole uncommitted fix round. |
-| The contract is ambiguous enough to justify both readings | **you** | Before rewriting a sentence on a member that delegates to a third-party library, read the library at the pinned version and cite `lib=<path>:<line>@<version>` on the `ARBITRATION:` line; a rewrite with no library line is not a ruling. Fix the contract (and `PROMISE_CHECKLIST`, if a unit promise is involved) in the files and the dossier, commit on `X`, re-spawn the affected test author onto its file (Phase 4), and re-spawn **both** sides. |
+| The contract is ambiguous enough to justify both readings | **you** | Before rewriting a sentence on a member that delegates to a third-party library, read the library at the pinned version and cite `lib=<path>:<line>@<version>` on the `ARBITRATION:` line; a rewrite with no library line is not a ruling. Fix the contract (and `PROMISE_CHECKLIST`, if a unit promise is involved) in the files and the dossier (after a strip: in the dossier only, never as a doc comment in a file), commit on `X`, re-spawn the affected test author onto its file (Phase 4), and re-spawn **both** sides. |
 | The test fails on harness noise — a compile error, a missing fixture, an import | nobody | Fix the harness yourself. It is mechanical. |
 | The failure reproduces on the **target branch at the merge-base**, untouched by this build | nobody — **upstream** | Prove it first (below), then fix it on your branch to keep green, log `UPSTREAM:` with the proof, and say in the PR description that the fix belongs upstream independently of this change. |
 | The failure is **intermittent** — `FLAKY` in a repeat run, or a red that a rerun of the same head turns green | **unknown until the mechanism is found** | Find the race (below), then rule on the mechanism: rows 1–3, or row 5 with a repeated proof. Never "nobody", and never a rerun until green. |
@@ -153,6 +174,11 @@ A ruling that decides something a future agent must know (a contract choice, a
 trade-off accepted) is also written as a decision record, the source Phase 8
 reads for ADRs: `python3 scripts/build_records.py decision add <ID> --decision
 '...' --alternatives '...' --why '...' --evidence '...' --phase 6`.
+
+**Proofs, once the suite is first green.** When the profile turns
+`features.proofs` on and `PROOFS-PLAN:` does not say skipped: `ref_section` with
+`phase-proofs` and the heading "Phase 6 — after: prove the green head". The
+integration-test proof, the after capture and its check land before the review.
 
 Marked files also get `flake_loop.py` (repeated, throttled runs of their tests). Detail: `ref_section` with `phase-6-conditional` and the heading "Investigate flake risk before mutation checks and review". (once the verdict is green; it sets `status: review`.)
 
@@ -197,3 +223,63 @@ question wearing an arbitration costume.
 Detail: `ref_section` with `phase-6-conditional` and the heading "Mutation check: default on, scale it honestly". (the moment the suite first goes green.)
 
 **Each local or VM round in one call.** When the round's verdict comes from a local or VM run (not `ci`), run it through `test_round.py`, from the build worktree X (`<ID>` is the bare dossier ID, e.g. `W-014`; `<N>` the round number): `python3 "${PLUGIN_ROOT}/scripts/test_round.py" --dossier <ID> --worktree <X> --round <N> [--gates <gates file>] [--run-tests-arg=<run_tests.py flag> ...] --log <live dossier> -- <the suite command>`; a VM round passes `run_tests.py`'s VM flag through `--run-tests-arg`, its value joined with `=`. It runs the gates and the suite once (through `run_gates.py` and `run_tests.py`, so the `SUITE:` line still lands in the build log), and prints per-failure evidence: file, package, kind hint, first line, and whether the same file failed in an earlier round (the repeat-fingerprint above). It never rules: arbitrating each failure stays yours. Exit 0 green, 1 failures (evidence printed), 2 a surprise: a suite that exits non-zero with no parseable failure, or a missing flag. On 2, read its `stopped at` line and run the round by hand with `run_gates.py` and `run_tests.py` as above. Copy the command whole.
+
+## Phase 6b — Stress test through the real entry points
+
+**Optional, behind `features.stress_test` (default `false`).** When the switch
+is off, log `STRESS: skipped — disabled by repo profile (features.stress_test)`
+and go to Phase 7. When it is on, run this step once: after the verdict is
+green and the mutation check is done, before Phase 7.
+
+The suite proves the contract at its seams. A stress test proves the change
+through the entry point a user reaches: the CLI, the HTTP route, the UI flow
+or the job. A direct call to a function, a helper or a mock is not a
+scenario; use a query, a log or a file only to prove a durable effect.
+
+**Design: one pass, before any run.** Read the diff from the merge-base and
+write the scenario list yourself. Two to four scenarios is usual; one deep
+scenario is better than three shallow ones. Take a category only when the
+diff gives a reason:
+
+- boundary inputs: empty, maximum size, malformed, unusual encoding;
+- concurrency: the same action from two callers at once, ordering, idempotency;
+- failure injection: a dependency down, a timeout, a partial write;
+- permission edges: the wrong user, a missing role, an expired credential;
+- large volumes: many records, a long history, a large payload;
+- restart and replay: an interrupt mid-action, a restart, the same request again.
+
+Each scenario has an `id`, the change it covers (`path:line`), the entry point
+and why it is the strictest one available, the preconditions, test data with
+a unique run name, numbered actions with the observable result each one
+expects, the durable-state check, the cleanup, and `concurrent: yes|no` (shared
+state says no). Write the list to `.agent-staging/stress/scenarios.md` and log
+`STRESS-PLAN: <n> scenarios — <ids>`. The expected results are fixed now: a
+run may adapt a selector or an identifier, never an expected result.
+
+**Run each scenario as written.** Use local, test or sandbox state only, never
+production. A scenario whose target is unclear, or whose cleanup can touch
+data it did not make, is `BLOCKED`, not guessed. Start every `concurrent: yes`
+scenario at the same time (one background shell command each); run the others
+one after another. A concurrency or repeat action runs as written, never as
+one sequential call. Clean up what the run made, and keep the evidence of a
+failure.
+
+Log one line per scenario:
+`STRESS: <id> PASS|FAIL|BLOCKED — <entry point> — <command>; <output excerpt>; <path:line>`.
+
+- `PASS` only when the run observed every expected result and no unexpected
+  error. A response, an exit 0 or a file that exists is not a PASS by itself.
+- `FAIL` when the observed behaviour contradicts an expected result.
+- `BLOCKED` when the environment, a credential, data or authority stops the
+  run. A `BLOCKED` is never counted as a `PASS`: it is a coverage gap, and the
+  PR description names it.
+
+**A `FAIL` is a failure of this phase's arbitration.** Rule it by the six-row
+table, with the contract as referee: an expected result the contract does not
+promise is the scenario's error (log `STRESS: <id> withdrawn — <why>`); a
+broken promise is row 2, and the scenario and its evidence travel as
+`FAILURES:`; a case the contract leaves open is row 3. The round counts
+against the arbitration budget and the repeat-fingerprint. On the fixed head,
+run the round check and the runner's verdict, then run each failed scenario
+once more. Then call `phase_checkpoint` with `Phase 6b — stress test`, the
+`STRESS:` lines as `log`, and `NEXT: Phase 7`.

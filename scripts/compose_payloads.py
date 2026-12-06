@@ -27,7 +27,9 @@ Mechanical, always derived, never a placeholder: WORKTREE_DIR, BRANCH, MODE
 (default `build`), CONTRACT (+ CONTRACT_HASH), OWNED_PATHS (with a stub-location
 aid appended: `member -> path:line`, the member's declaration in a contract
 file the package owns), PACKAGE,
-CRITERIA, STANDARDS, JIRA_KEY, DOSSIER (the integration author's excerpt, or
+CRITERIA, STANDARDS, TICKET_KEY (JIRA_KEY is its old name; `--set JIRA_KEY=` still
+works), COMMIT_SUBJECT (with no ticket key, or always under the profile's
+`commits.subject: conventional`), DOSSIER (the integration author's excerpt, or
 the reviewer's build-log-free copy, generated and written under
 `.agent-staging/` by this script — never the live dossier itself),
 TEST_COMMAND/HOOKS (from the flags; an implementer MODE=fix gets `run_gates.py`
@@ -39,7 +41,11 @@ stricter list than CI's; only `--set TEST_COMMAND=` replaces it whole; a
 -- bash -c '<cmd>'`, so it runs once and the implementer greps the log),
 MAX_SINGLE_EDIT, CITATION and NAMING
 (fixed process conventions, from the skeletons, overridable with --set),
-ROUND (default 1); ARBITRATIONS is always a fill.
+ROUND (default 1); ARBITRATIONS is always a fill. The layered standards
+(skills/standards/packs/README.md) are mechanical too: STANDARDS (the core; a
+staged slice for a test author), PACKS and REPO_STANDARDS (only when not
+empty) and VOCABULARY from the profile's `glossary`; `--standards-for ROLE`
+prints the same layers for a payload this script does not compose.
 
 Judgement, `@@FILL_<FIELD>@@` unless given with --set: PROMISE_CHECKLIST,
 TEST_PATHS, TEST_FRAMEWORK, CONVENTIONS, VOCABULARY, FIXTURES, STYLE_PATHS /
@@ -204,6 +210,7 @@ cc = _load("check_crs")      # sections(), fields(): the change-request document
 dc = _load("driver_common")   # parse_package_rows(): the one work-packages table parser (#589)
 pwh = _load("payload_hash")   # the one CONTRACT_HASH recipe, shared with verify_return.py
 sdg = _load("support_digest")  # SUPPORT_DIGEST: signatures + doc comments of the readable support code
+rp = _load("repo_profile")    # the repository profile: commits.subject
 
 MARKER = "# compose_payloads.py: generated payload — re-run with --force to overwrite by hand"
 
@@ -227,7 +234,7 @@ def read_text(path: str) -> str:
 
 
 def front_matter(text: str) -> dict[str, str]:
-    """Scalar front-matter fields (id, jira, branch, worktree, ...). List
+    """Scalar front-matter fields (id, ticket, branch, worktree, ...). List
     fields (adrs, anchors, blocked_by) are skipped — nothing here needs them."""
     try:
         fm_lines, _body = de.split_front_matter(text)
@@ -770,20 +777,16 @@ PROPERTY_SCAN_SKIP = {".git", "node_modules", "target", "bin", "obj", ".venv", "
                       "dist", "build", ".agent-staging", ".discovery", "vendor"}
 
 
-def property_library(root: str, max_depth: int = 3) -> str:
-    """PROPERTY_LIBRARY: every property-testing library the repository's own
-    manifests declare (root and up to `max_depth` directories down), with the
-    manifest that declares it — or the explicit `none declared` sentence, so
-    the author can tell "no library" from "nobody looked" and writes example
-    tests only."""
-    import fnmatch
-
+def manifest_matches(root: str, specs, max_depth: int = 3) -> dict[str, str]:
+    """The one manifest scan (PROPERTY_LIBRARY and the technology packs): for each
+    `(name, basename globs, regex)` in `specs`, the first manifest at the root or up to
+    `max_depth` directories down whose text matches, as {name: manifest path relative to root}."""
     found: dict[str, str] = {}
     root = os.path.abspath(root)
     for here, dirs, files in os.walk(root):
         depth = here[len(root):].count(os.sep)
         dirs[:] = sorted(d for d in dirs if d not in PROPERTY_SCAN_SKIP and depth < max_depth)
-        for name, patterns, rx in PROPERTY_LIBRARIES:
+        for name, patterns, rx in specs:
             if name in found:
                 continue
             for f in sorted(files):
@@ -797,10 +800,427 @@ def property_library(root: str, max_depth: int = 3) -> str:
                 if rx.search(text):
                     found[name] = os.path.relpath(os.path.join(here, f), root)
                     break
+    return found
+
+
+def property_library(root: str, max_depth: int = 3) -> str:
+    """PROPERTY_LIBRARY: every property-testing library the repository's own
+    manifests declare (root and up to `max_depth` directories down), with the
+    manifest that declares it — or the explicit `none declared` sentence, so
+    the author can tell "no library" from "nobody looked" and writes example
+    tests only."""
+    found = manifest_matches(root, PROPERTY_LIBRARIES, max_depth)
     if not found:
         return ("none declared (no property-testing library in the repository's "
                 "manifests): write example tests only, and never add a dependency")
     return "; ".join("%s (declared in %s)" % (n, p) for n, p in found.items())
+
+
+# ---------------------------------------------------------------------------
+# Layered standards (skills/standards/packs/README.md). Layer 1 is the plugin core
+# (STANDARDS), layer 2 the technology packs a repository's manifests and the change's
+# scope select (PACKS), layer 3 the repository's own files from the profile's
+# `standards` (REPO_STANDARDS). The profile is read through repo_profile.load, never
+# looked up here. With no profile and no pack that applies, a payload carries only
+# STANDARDS, as before.
+# ---------------------------------------------------------------------------
+
+rp = _load("repo_profile")
+PACK_ROLES = ("implementer", "unit-test-author", "integration-test-author", "plan", "reviewer")
+TEST_AUTHOR_ROLES = ("unit-test-author", "integration-test-author")
+PRECEDENCE_LINE = ("Precedence, highest first: ARBITRATIONS > CONTEXT_DOCS (the repository's ADRs) > "
+                   "REPO_STANDARDS and REPO_KNOWLEDGE > PACKS > STANDARDS (the plugin core) > RULES. A repository rule may "
+                   "tighten a core security or isolation rule; it loosens one only through an ADR or an "
+                   "arbitration. Set a pack rule aside for a repository rule in one line: "
+                   "`PACK-SET-ASIDE: <pack> <rule id> — <repo file>: <why>`.")
+
+
+def _fm_items(raw: str) -> list[str]:
+    raw = raw.strip()
+    if raw.startswith("[") and raw.endswith("]"):
+        return [x.strip().strip("\"'") for x in raw[1:-1].split(",") if x.strip()]
+    return [raw] if raw else []
+
+
+def _join_flow_lists(head: str) -> str:
+    """Front matter as a formatter such as Prettier writes it: a `[a, b]` list that does not
+    fit on its line is broken over several lines (`key:` then `  [`, one item per line, `  ]`).
+    Joins each such list back onto its key's line, so the line parser reads both shapes."""
+    out: list[str] = []
+    buf: list[str] | None = None
+    for line in head.splitlines():
+        s = line.strip()
+        if buf is not None:
+            buf.append(s)
+            if s.startswith("]"):
+                out[-1] = out[-1].rstrip() + " " + " ".join(buf).replace("[ ", "[").replace(", ]", "]").replace(",]", "]")
+                buf = None
+            continue
+        if s.startswith("[") and not s.endswith("]") and out and re.match(r"^[a-z]+:\s*$", out[-1]):
+            buf = [s]
+            continue
+        if s.startswith("[") and s.endswith("]") and out and re.match(r"^[a-z]+:\s*$", out[-1]):
+            out[-1] = out[-1].rstrip() + " " + s
+            continue
+        out.append(line)
+    return "\n".join(out)
+
+
+def parse_pack(text: str, name: str) -> dict:
+    """A pack file's front matter (pack, summary, detect, diff, roles) and its body.
+    Refuses a pack whose front matter does not follow skills/standards/packs/README.md."""
+    if not text.startswith("---\n") or "\n---\n" not in text[4:]:
+        raise Refusal("pack %s: no front matter" % name)
+    head, body = text[4:].split("\n---\n", 1)
+    head = _join_flow_lists(head)
+    meta: dict[str, object] = {}
+    key = None
+    for line in head.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        item = re.match(r"^\s+-\s+(.*)$", line)
+        if item and key in ("detect", "diff", "roles"):
+            value = item.group(1).strip()
+            if key != "detect" and len(value) > 1 and value[0] == value[-1] and value[0] in "\"'":
+                value = value[1:-1]
+            meta[key].append(value)  # type: ignore[union-attr]
+            continue
+        kv = re.match(r"^([a-z]+):\s*(.*)$", line)
+        if not kv:
+            raise Refusal("pack %s: front-matter line %r is not `key: value`" % (name, line))
+        key, value = kv.group(1), kv.group(2)
+        meta[key] = _fm_items(value) if key in ("detect", "diff", "roles") else value.strip()
+    if meta.get("pack") != name:
+        raise Refusal("pack %s: `pack:` is %r, not the file name" % (name, meta.get("pack")))
+    detect = []
+    for spec in meta.get("detect", []):  # type: ignore[union-attr]
+        if " :: " not in spec:
+            raise Refusal("pack %s: detect line %r is not `<manifest glob> :: <regex>`" % (name, spec))
+        glob, rx = spec.split(" :: ", 1)
+        try:
+            detect.append((name, tuple(g.strip() for g in glob.split(",")), re.compile(rx.strip(), re.M)))
+        except re.error as err:
+            raise Refusal("pack %s: detect regex %r: %s" % (name, rx, err))
+    roles = list(meta.get("roles", []))  # type: ignore[arg-type]
+    bad = [r for r in roles if r.split(":", 1)[0] not in PACK_ROLES]
+    if not roles or bad:
+        raise Refusal("pack %s: roles %s; a role is one of %s or reviewer:<lens>"
+                      % (name, bad or "missing", ", ".join(PACK_ROLES)))
+    return {"name": name, "summary": meta.get("summary", ""), "detect": detect,
+            "diff": meta["diff"] if "diff" in meta else None, "roles": roles, "body": body.strip("\n")}
+
+
+def load_packs(plugin_root: str) -> list[dict]:
+    packs_dir = os.path.join(plugin_root, "skills", "standards", "packs")
+    if not os.path.isdir(packs_dir):
+        return []
+    out = []
+    for f in sorted(os.listdir(packs_dir)):
+        if f.endswith(".md") and f != "README.md":
+            pack = parse_pack(read_text(os.path.join(packs_dir, f)), f[:-3])
+            pack["path"] = os.path.join(packs_dir, f)
+            out.append(pack)
+    return out
+
+
+def role_takes(pack_roles: list[str], role: str) -> bool:
+    """`reviewer` in a pack reaches every lens; `plan` also reaches the plan lens; the
+    orchestrator, who writes the contract, reads every pack that applies."""
+    if role == "orchestrator":
+        return True
+    lens_of = role.split(":", 1)[1] if role.startswith("reviewer:") else None
+    for r in pack_roles:
+        if r == role or (lens_of and r == "reviewer") or (lens_of == "plan" and r == "plan"):
+            return True
+    return False
+
+
+def _path_hits(path: str, globs: list[str], root: str) -> bool:
+    p = path.strip().strip("`").strip()
+    while p.startswith("./"):
+        p = p[2:]
+    if os.path.isabs(p):
+        p = os.path.relpath(p, root)
+    p = p.rstrip("/")
+
+    def hit(candidate: str) -> bool:
+        return any(fnmatch.fnmatch(candidate, g) or (g.startswith("**/") and fnmatch.fnmatch(candidate, g[3:]))
+                   for g in globs)
+    if hit(p) or hit(p + "/"):
+        return True
+    full = os.path.join(root, p)
+    if os.path.isdir(full):  # an owned directory: any file under it
+        seen = 0
+        for here, dirs, files in os.walk(full):
+            dirs[:] = [d for d in dirs if d not in PROPERTY_SCAN_SKIP]
+            for f in files:
+                seen += 1
+                if hit(os.path.relpath(os.path.join(here, f), root)):
+                    return True
+                if seen > 5000:
+                    return False
+    return False
+
+
+def scope_paths(ctx: dict) -> list[str]:
+    """The change's scope for a pack's `diff:` globs: the --package row's owned paths (else
+    every work-package row's), the contract paths, and a TEST_PATHS given with --set."""
+    args, text = ctx["args"], ctx["dossier_text"]
+    rows = [find_package_row(text, args.package)] if getattr(args, "package", None) else work_packages(text)
+    out = [p.strip().strip("`") for row in rows if len(row) > 1 for p in row[1].split(",") if p.strip()]
+    out += list(getattr(args, "contract_paths", None) or [])
+    out += [p for p in LIST_SPLIT.split(ctx["sets"].get("TEST_PATHS", "")) if p and not is_placeholder(p)]
+    return out
+
+
+LIST_SPLIT = re.compile(r"[,\s]+")
+
+
+def load_profile(root: str) -> dict:
+    try:
+        return rp.load(root)
+    except rp.ProfileError as err:
+        raise Refusal("repo profile: %s (repo_profile.py check)" % err)
+
+
+def select_standards(root: str, plugin_root: str, role: str, scope: list[str], profile: dict) -> dict:
+    """The layered standards of one role: {"packs": [pack, ...], "repo": [abs path, ...],
+    "why": {pack name: reason}}. A pack applies when the profile enables it or a manifest
+    matches its `detect:`, the profile does not disable it, its `roles:` take this role and
+    its `diff:` (when it has one) matches a scope path. An overridden pack is replaced by
+    its repository files, which join REPO_STANDARDS."""
+    conf = profile.get("packs", {})
+    enabled, disabled = set(conf.get("enable", [])), set(conf.get("disable", []))
+    overrides = conf.get("override", {})
+    packs = load_packs(plugin_root)
+    detected = manifest_matches(root, [spec for p in packs for spec in p["detect"]])
+    chosen, repo_files, why = [], [], {}
+    for pack in packs:
+        name = pack["name"]
+        if name in disabled or not role_takes(pack["roles"], role):
+            continue
+        if name not in enabled and name not in detected:
+            continue
+        if pack["diff"] is not None and not any(_path_hits(s, pack["diff"], root) for s in scope):
+            continue
+        if name in overrides:
+            repo_files += overrides[name]
+            why[name] = "replaced by the repository's own file (packs.override)"
+            continue
+        why[name] = "enabled by the profile" if name in enabled else "declared in %s" % detected[name]
+        chosen.append(pack)
+    lens_role = role.split(":", 1)[0]
+    std = profile.get("standards", {})
+    named = list(std.get(role, [])) + (list(std.get(lens_role, [])) if lens_role != role else [])
+    out_repo: list[str] = []
+    for rel in named + repo_files:
+        path = rel if os.path.isabs(rel) else os.path.join(root, rel)
+        if not os.path.isfile(path):
+            raise Refusal("repo profile: standards file %s (for %s) does not exist under %s" % (rel, role, root))
+        if path not in out_repo:
+            out_repo.append(path)
+    return {"packs": chosen, "repo": out_repo, "why": why}
+
+
+
+# ---------------------------------------------------------------------------
+# Repository knowledge (references/formats/repo-knowledge.md): facts about the
+# repository, kept apart from the instructions above. The profile's `knowledge` names a
+# directory of area files; a file loads for a role its `roles:` take, when its `paths:`
+# (none: every change) match a scope path. It fills REPO_KNOWLEDGE.
+# ---------------------------------------------------------------------------
+
+def parse_knowledge(text: str, name: str) -> dict:
+    """An area file's front matter (area, summary, paths, roles) and its body. Refuses a file
+    whose front matter does not follow references/formats/repo-knowledge.md."""
+    what = "knowledge file %s.md" % name
+    if not text.startswith("---\n") or "\n---\n" not in text[4:]:
+        raise Refusal("%s: no front matter" % what)
+    head, body = text[4:].split("\n---\n", 1)
+    head = _join_flow_lists(head)
+    meta: dict[str, object] = {}
+    key = None
+    for line in head.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        item = re.match(r"^\s+-\s+(.*)$", line)
+        if item and key in ("paths", "roles"):
+            value = item.group(1).strip()
+            if len(value) > 1 and value[0] == value[-1] and value[0] in "\"'":
+                value = value[1:-1]
+            meta[key].append(value)  # type: ignore[union-attr]
+            continue
+        kv = re.match(r"^([a-z]+):\s*(.*)$", line)
+        if not kv or kv.group(1) not in ("area", "summary", "paths", "roles"):
+            raise Refusal("%s: front-matter line %r is not one of area, summary, paths, roles" % (what, line))
+        key, value = kv.group(1), kv.group(2)
+        meta[key] = _fm_items(value) if key in ("paths", "roles") else value.strip()
+    if meta.get("area") != name:
+        raise Refusal("%s: `area:` is %r, not the file name" % (what, meta.get("area")))
+    roles = list(meta.get("roles", []))  # type: ignore[arg-type]
+    bad = [r for r in roles if r.split(":", 1)[0] not in PACK_ROLES]
+    if not roles or bad:
+        raise Refusal("%s: roles %s; a role is one of %s or reviewer:<lens>"
+                      % (what, bad or "missing", ", ".join(PACK_ROLES)))
+    paths = meta.get("paths")
+    if paths is not None and not paths:
+        raise Refusal("%s: `paths:` is empty; leave the key out for a file that applies to every change" % what)
+    return {"name": name, "summary": meta.get("summary", ""), "paths": paths, "roles": roles,
+            "body": body.strip("\n")}
+
+
+def knowledge_dir(root: str, profile: dict) -> str | None:
+    rel = profile.get("knowledge")
+    if not rel:
+        return None
+    path = rel if os.path.isabs(rel) else os.path.join(root, rel)
+    if not os.path.isdir(path):
+        raise Refusal("repo profile: knowledge directory %s does not exist under %s" % (rel, root))
+    return path
+
+
+def select_knowledge(root: str, role: str, scope: list[str], profile: dict) -> list[dict]:
+    """The area files one role reads for this change: [{"path", "name", "why", "body"}]."""
+    kdir = knowledge_dir(root, profile)
+    if kdir is None:
+        return []
+    out = []
+    for f in sorted(os.listdir(kdir)):
+        if not f.endswith(".md") or f == "README.md":
+            continue
+        path = os.path.join(kdir, f)
+        area = parse_knowledge(read_text(path), f[:-3])
+        if not role_takes(area["roles"], role):
+            continue
+        if area["paths"] is None:
+            why = "every change"
+        else:
+            hit = next((s for s in scope if _path_hits(s, area["paths"], root)), None)
+            if hit is None:
+                continue
+            why = "the change touches %s" % hit.strip().strip("`")
+        out.append({"path": path, "name": area["name"], "why": why, "body": area["body"]})
+    return out
+
+def core_test_slice(core_text: str) -> str:
+    """The test authors' slice of the core: `## How they apply`, the citable rules whose ID
+    starts with 4 (the test rules) and the `### Tests` part of `## Plugin rules`."""
+    parts = []
+    how = section_body(core_text, "## How they apply", drop_heading=False) if "\n## How they apply" in core_text else ""
+    if how:
+        parts.append(how.strip("\n"))
+    lines = core_text.splitlines()
+    table, in_cite = [], False
+    for line in lines:
+        if line.startswith("## "):
+            in_cite = line.startswith("## Citable rules")
+            continue
+        if in_cite and line.startswith("|") and (line.startswith("| ID") or line.startswith("|---")
+                                                  or re.match(r"^\|\s*4\d{3}", line)):
+            table.append(line)
+    if len(table) > 2:
+        parts.append("## Citable rules (tests)\n\n" + "\n".join(table))
+    tests, on = [], False
+    for line in lines:
+        if line.startswith("### Tests"):
+            on = True
+        elif on and (line.startswith("## ") or line.startswith("### ")):
+            break
+        if on:
+            tests.append(line)
+    if tests:
+        parts.append("\n".join(tests).strip("\n"))
+    return "\n\n".join(parts)
+
+
+def stage_text(root: str, name: str, text: str) -> str:
+    staging = os.path.join(root, ".agent-staging")
+    os.makedirs(staging, exist_ok=True)
+    path = os.path.join(staging, name)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    return path
+
+
+def add_standards(ctx: dict, fields: dict, role: str, staged: bool) -> None:
+    """Fill STANDARDS, PACKS, REPO_STANDARDS, REPO_KNOWLEDGE and VOCABULARY for one role.
+
+    An agent that reads freely (implementer, reviewer) gets paths: STANDARDS stays the core
+    file, PACKS and REPO_STANDARDS are added only when not empty. A test author reads only
+    `.agent-staging/` and test files, so it gets staged copies: STANDARDS is its slice of the
+    core plus its packs, REPO_STANDARDS the repository files' text. VOCABULARY is the profile's
+    `glossary` (staged for a test author), unless --set gives it. REPO_KNOWLEDGE is the
+    profile's `knowledge` area files that reach this role and change: paths, or one staged
+    copy for a test author."""
+    root, plugin_root, sets = ctx["root"], ctx["plugin_root"], ctx["sets"]
+    profile = load_profile(root)
+    scope = scope_paths(ctx)
+    sel = select_standards(root, plugin_root, role, scope, profile)
+    knowledge = select_knowledge(root, role, scope, profile)
+    core = os.path.join(plugin_root, "skills", "standards", "engineering-standards.md")
+    tag = role.replace(":", "-")
+    if staged:
+        text = ["# Standards for the %s" % role, "",
+                "Staged by compose_payloads.py from the plugin core (layer 1) and the technology packs "
+                "(layer 2) that apply to this change. %s" % PRECEDENCE_LINE, "",
+                "<!-- core: %s -->" % core, core_test_slice(read_text(core))]
+        for pack in sel["packs"]:
+            text += ["", "<!-- pack: %s (%s) -->" % (pack["path"], sel["why"][pack["name"]]), pack["body"]]
+        fields["STANDARDS"] = Field("STANDARDS", stage_text(root, "standards-%s.md" % tag, "\n".join(text) + "\n"))
+        if sel["repo"]:
+            repo = ["# Repository standards for the %s" % role, "",
+                    "The repository's own rules (layer 3). They win over STANDARDS on the same point. %s"
+                    % PRECEDENCE_LINE]
+            for path in sel["repo"]:
+                repo += ["", "<!-- repo: %s -->" % os.path.relpath(path, root), read_text(path).strip("\n")]
+            fields["REPO_STANDARDS"] = Field("REPO_STANDARDS",
+                                             stage_text(root, "repo-standards-%s.md" % tag, "\n".join(repo) + "\n"))
+        if knowledge:
+            kn = ["# Repository knowledge for the %s" % role, "",
+                  "Facts about this repository (references/formats/repo-knowledge.md), staged by "
+                  "compose_payloads.py. A fact the code contradicts is reported, never followed: "
+                  "`KNOWLEDGE-STALE: <file> <fact> — <what the code shows>`."]
+            for k in knowledge:
+                kn += ["", "<!-- knowledge: %s (%s) -->" % (os.path.relpath(k["path"], root), k["why"]), k["body"]]
+            fields["REPO_KNOWLEDGE"] = Field("REPO_KNOWLEDGE",
+                                             stage_text(root, "repo-knowledge-%s.md" % tag, "\n".join(kn) + "\n"))
+    else:
+        fields["STANDARDS"] = Field("STANDARDS", core)
+        if sel["packs"]:
+            fields["PACKS"] = Field("PACKS", "\n".join(p["path"] for p in sel["packs"]), block=True)
+        if sel["repo"]:
+            fields["REPO_STANDARDS"] = Field("REPO_STANDARDS", "\n".join(sel["repo"]), block=True)
+        if knowledge:
+            fields["REPO_KNOWLEDGE"] = Field("REPO_KNOWLEDGE", "\n".join(k["path"] for k in knowledge), block=True)
+    glossary = profile.get("glossary")
+    wants_vocab = role in TEST_AUTHOR_ROLES or role in ("implementer", "reviewer:style")
+    if glossary and wants_vocab and "VOCABULARY" not in sets:
+        gpath = glossary if os.path.isabs(glossary) else os.path.join(root, glossary)
+        if not os.path.isfile(gpath):
+            raise Refusal("repo profile: glossary %s does not exist under %s" % (glossary, root))
+        if staged:
+            gpath = stage_text(root, "glossary.md", read_text(gpath))
+            fields["VOCABULARY"] = Field("VOCABULARY", "the terms of the project glossary, %s; a term it "
+                                         "lacks takes the contract's own word" % gpath)
+        else:
+            fields["VOCABULARY"] = Field("VOCABULARY", gpath)
+
+
+def standards_report(root: str, plugin_root: str, role: str, scope: list[str]) -> str:
+    """`--standards-for ROLE`: the layered standards one role reads, one line each (for /plan,
+    the orchestrator's own reads and the hand-written document-drafter payload)."""
+    profile = load_profile(root)
+    sel = select_standards(root, plugin_root, role, scope, profile)
+    lines = ["core: %s" % os.path.join(plugin_root, "skills", "standards", "engineering-standards.md"),
+             "core: %s" % os.path.join(plugin_root, "references", "design-principles.md")]
+    lines += ["pack: %s — %s" % (p["path"], sel["why"][p["name"]]) for p in sel["packs"]]
+    lines += ["pack-replaced: %s — %s" % (n, w) for n, w in sel["why"].items() if "replaced" in w]
+    lines += ["repo: %s" % p for p in sel["repo"]]
+    lines += ["knowledge: %s — %s" % (k["path"], k["why"]) for k in select_knowledge(root, role, scope, profile)]
+    if profile.get("glossary"):
+        lines.append("glossary: %s" % os.path.join(root, profile["glossary"]))
+    lines.append("precedence: " + PRECEDENCE_LINE)
+    return "\n".join(lines) + "\n"
 
 
 def ci_environment(root: str) -> str | None:
@@ -831,6 +1251,31 @@ def checked_out_branch(root: str) -> str:
 
 NO_KEY_SUBJECT = ("a conventional-commit subject with no ticket key and no dossier ID: `feat: <what>`, "
                   "`fix: <what>` or `chore: <what>`; the dossier ID is local and never appears in a commit")
+# The profile's `commits.subject: conventional`: the subject never carries the key; the PR body names it.
+CONVENTIONAL_SUBJECT = ("a Conventional Commits subject, `type(scope): summary` (type one of feat, fix, refactor, "
+                        "test, docs, chore, perf, build, ci), with no ticket key and no dossier ID in the subject; "
+                        "the PR body names the ticket")
+
+
+def ticket_key(fm: dict[str, str]) -> str | None:
+    """The dossier's ticket key: `ticket:`, or `jira:` in a dossier written before the rename. None when absent;
+    a `null`/`none`/`~` value comes back as written, so the caller decides what no ticket means."""
+    for key in ("ticket", "jira"):
+        if key in fm:
+            return fm[key]
+    return None
+
+
+def no_ticket(value: str | None) -> bool:
+    return value is not None and value.strip().lower() in ("null", "none", "~")
+
+
+def commit_subject_form(root: str) -> str:
+    """`key-prefix` (the default) or `conventional`, from the repository profile."""
+    try:
+        return rp.get(root, "commits.subject")
+    except (rp.ProfileError, KeyError) as err:
+        raise Refusal("the repository profile does not load: %s" % err)
 
 
 def compose_implementer(ctx: dict) -> list[Field]:
@@ -847,7 +1292,9 @@ def compose_implementer(ctx: dict) -> list[Field]:
     CRITERIA: mechanical, the whole `## Acceptance criteria` section verbatim
     (build mode only — fix mode is scoped by CRS/FAILURES instead). In fix mode
     CONTRACT is the dossier's `## Contract` (the files hold the merged code).
-    STANDARDS/JIRA_KEY: mechanical, from --plugin-root and the dossier.
+    STANDARDS/TICKET_KEY: mechanical, from --plugin-root and the dossier's
+    `ticket:` (or the old `jira:`). COMMIT_SUBJECT: mechanical, with no ticket
+    key, or always under the profile's `commits.subject: conventional`.
     TEST_COMMAND/HOOKS: mechanical when the flag is given (MODE fix without
     --test-command: `run_gates.py` over the run's gates file, see
     `gates_test_command`), else judgement
@@ -944,15 +1391,23 @@ def compose_implementer(ctx: dict) -> list[Field]:
     if commit_env:
         # #458: the hook runs toolchain binaries; the agent's shell may not have them on PATH
         fields["COMMIT_ENV"] = Field("COMMIT_ENV", "\n".join(commit_env), block=True)
-    fields["STANDARDS"] = Field("STANDARDS", os.path.join(
-        ctx["plugin_root"], "skills", "standards", "engineering-standards.md"))
-    jira = fm.get("jira", placeholder("JIRA_KEY", "the dossier's jira: front-matter field"))
-    if jira.strip().lower() in ("null", "none", "~"):
+    add_standards(ctx, fields, "implementer", staged=False)
+    key = ticket_key(fm)
+    if key is None:
+        key = placeholder("TICKET_KEY", "the dossier's ticket: front-matter field")
+    conventional = commit_subject_form(root) == "conventional"
+    if no_ticket(key):
         # #431: no ticket by the owner's ruling; the subject form is stated, never left to a fallback
-        fields["JIRA_KEY"] = Field("JIRA_KEY", "none")
-        fields["COMMIT_SUBJECT"] = Field("COMMIT_SUBJECT", NO_KEY_SUBJECT)
+        fields["TICKET_KEY"] = Field("TICKET_KEY", "none")
+        fields["COMMIT_SUBJECT"] = Field("COMMIT_SUBJECT", CONVENTIONAL_SUBJECT if conventional else NO_KEY_SUBJECT)
     else:
-        fields["JIRA_KEY"] = Field("JIRA_KEY", jira)
+        fields["TICKET_KEY"] = Field("TICKET_KEY", key)
+        if conventional:
+            fields["COMMIT_SUBJECT"] = Field("COMMIT_SUBJECT", CONVENTIONAL_SUBJECT)
+    if "JIRA_KEY" in sets:
+        # the old field name: an override under it sets TICKET_KEY, so one payload never carries both
+        sets = dict(sets)
+        sets.setdefault("TICKET_KEY", sets.pop("JIRA_KEY"))
 
     apply_overrides(fields, sets, blocks={"CRS", "CR_EXCERPTS", "FAILURES", "SHARED_IDIOM", "VERIFY_EMBEDDED", "HOOKS", "CONTRACT"})
     if "FAILURES" in fields and not is_placeholder(fields["FAILURES"].value) \
@@ -970,7 +1425,8 @@ def compose_implementer(ctx: dict) -> list[Field]:
     order = (["WORKTREE_DIR", "BRANCH", "MODE", "CONTRACT"]
              + (["PACKAGE", "SHARED_IDIOM", "OWNED_PATHS", "CRITERIA"] if mode == "build"
                 else ["CRS", "CR_EXCERPTS", "FAILURES", "OWNED_PATHS"])
-             + ["TEST_COMMAND", "HOOKS", "COMMIT_ENV", "VERIFY_EMBEDDED", "STANDARDS", "JIRA_KEY", "COMMIT_SUBJECT"])
+             + ["TEST_COMMAND", "HOOKS", "COMMIT_ENV", "VERIFY_EMBEDDED", "STANDARDS", "PACKS", "REPO_STANDARDS", "REPO_KNOWLEDGE", "VOCABULARY",
+                "TICKET_KEY", "COMMIT_SUBJECT"])
     return ordered(fields, order)
 
 
@@ -1281,6 +1737,7 @@ def compose_unit_test_author(ctx: dict) -> list[Field]:
     }
     fields["STYLE_SAMPLE"] = Field("STYLE_SAMPLE", placeholder(
         "STYLE_SAMPLE", "one existing test from this repo, pasted verbatim"), block=True)
+    add_standards(ctx, fields, "unit-test-author", staged=True)
 
     apply_overrides(fields, sets, blocks={
         "CONTRACT", "PROMISE_CHECKLIST", "CONVENTIONS", "FIXTURES", "STYLE_SAMPLE",
@@ -1299,7 +1756,7 @@ def compose_unit_test_author(ctx: dict) -> list[Field]:
     order = ["CONTRACT", "PROMISE_CHECKLIST", "TEST_PATHS", "TEST_FRAMEWORK",
              "MAX_SINGLE_EDIT", "CITATION", "CONVENTIONS",
              "STYLE_PATHS", "STYLE_SAMPLE", "SUPPORT_PATHS", "SUPPORT",
-             "NAMING", "TEST_FORM_RULES", "PROPERTY_LIBRARY", "VOCABULARY", "FIXTURES",
+             "NAMING", "STANDARDS", "REPO_STANDARDS", "REPO_KNOWLEDGE", "TEST_FORM_RULES", "PROPERTY_LIBRARY", "VOCABULARY", "FIXTURES",
              "SHARED_IDIOM", "SEAM_FACTS", "DELIVERY_CHANGE", "FAILURES", "CORRECTION", "CENSUS",
              "BASELINE_COUNTS_FROM", "CONTRACT_HASH"]
     return ordered(fields, order)
@@ -1445,10 +1902,10 @@ def compose_integration_test_author(ctx: dict) -> list[Field]:
     staging = os.path.join(root, ".agent-staging")
     os.makedirs(staging, exist_ok=True)
     excerpt_path = os.path.join(staging, "%s.excerpt.md" % dossier_id)
-    jira = fm.get("jira", "")
+    jira = ticket_key(fm) or ""
     excerpt_text_ = excerpt(dossier_text, ("## Problem", "## Approach", "## Acceptance criteria"))
     # #197: the dossier id is local and gitignored; a test that cites it leaks
-    # a planning id into the repo. The Jira key replaces it, or it is dropped.
+    # a planning id into the repo. The ticket key replaces it, or it is dropped.
     excerpt_text_ = re.sub(re.escape(dossier_id), jira, excerpt_text_)
     with open(excerpt_path, "w", encoding="utf-8") as fh:
         fh.write(excerpt_text_)
@@ -1478,7 +1935,7 @@ def compose_integration_test_author(ctx: dict) -> list[Field]:
         "STYLE_SAMPLE": Field("STYLE_SAMPLE", placeholder(
             "STYLE_SAMPLE", "one existing integration test, pasted verbatim"), block=True),
         "CITATION": Field("CITATION", CITATION_DEFAULT + "\n" + (
-            "Where a file names its ticket, cite the Jira key `%s`; never a planning id." % jira
+            "Where a file names its ticket, cite the ticket key `%s`; never a planning id." % jira
             if jira else "Never cite a planning id (a dossier id) in a test file."), block=True),
         "TEST_FORM_RULES": Field("TEST_FORM_RULES", test_form_rules(root), block=True),
         "CI_ENVIRONMENT": Field("CI_ENVIRONMENT", ci_environment(root) or placeholder(
@@ -1494,6 +1951,7 @@ def compose_integration_test_author(ctx: dict) -> list[Field]:
     }
     if support_digest:
         fields["SUPPORT_DIGEST"] = Field("SUPPORT_DIGEST", support_digest)
+    add_standards(ctx, fields, "integration-test-author", staged=True)
     checklist = integration_checklist(ctx, dossier_id)
     if checklist:
         fields["PROMISE_CHECKLIST"] = Field("PROMISE_CHECKLIST", checklist, block=True)
@@ -1509,7 +1967,8 @@ def compose_integration_test_author(ctx: dict) -> list[Field]:
             "BASELINE_COUNTS_FROM", "the sha the FAILURES counts were taken at, or "
             "`pre-change tree re-run` — never an earlier phase's numbers"))
     order = ["WORKTREE_DIR", "DOSSIER", "CONTRACT", "PROMISE_CHECKLIST", "TEST_PATHS",
-             "TEST_FRAMEWORK", "CITATION", "HARNESS", "CI_ENVIRONMENT", "TEST_FORM_RULES",
+             "TEST_FRAMEWORK", "CITATION", "HARNESS", "CI_ENVIRONMENT", "STANDARDS", "REPO_STANDARDS", "REPO_KNOWLEDGE",
+             "VOCABULARY", "TEST_FORM_RULES",
              "STYLE_SAMPLE", "SUPPORT_DIGEST", "SUPPORT_PATHS", "SUPPORT",
              "BOUNDARIES", "SHARED_IDIOM", "SEAM_FACTS", "DELIVERY_CHANGE", "FAILURES", "CORRECTION", "CENSUS",
              "CONTRACT_HASH"]
@@ -1569,14 +2028,12 @@ def compose_reviewer(ctx: dict) -> list[Field]:
     only the orchestrator makes; @@FILL unless --set."""
     root, dossier_text, args, sets = ctx["root"], ctx["dossier_text"], ctx["args"], ctx["sets"]
     lens = sets.get("LENS")
-    if lens not in ("plan", "style", "architecture", "performance", "correctness", "tests"):
-        raise Refusal("reviewer needs --set LENS=plan|style|architecture|performance|correctness|tests")
+    if lens not in ("plan", "style", "architecture", "performance", "correctness", "tests", "proof"):
+        raise Refusal("reviewer needs --set LENS=plan|style|architecture|performance|correctness|tests|proof")
 
     fields: dict[str, Field] = {
         "LENS": Field("LENS", lens),
         "WORKTREE_DIR": Field("WORKTREE_DIR", root),
-        "STANDARDS": Field("STANDARDS", os.path.join(
-            ctx["plugin_root"], "skills", "standards", "engineering-standards.md")),
         "ROUND": Field("ROUND", sets.get("ROUND", "1")),
         # The lens's own instructions live in a file, so a spawn carries only its lens.
         "LENS_DOC": Field("LENS_DOC", os.path.join(
@@ -1593,6 +2050,23 @@ def compose_reviewer(ctx: dict) -> list[Field]:
         fields["CRITERIA"] = Field("CRITERIA", section_body(dossier_text, "## Acceptance criteria"), block=True)
         fields["CONTEXT_DOCS"] = Field("CONTEXT_DOCS", placeholder(
             "CONTEXT_DOCS", "the ADR(s) this plan should be checked against, if any"))
+    elif lens == "proof":
+        # The proof lens sees captures and criteria, never the code or the change
+        # (references/reviewer-lenses/proof.md). DATA_CHECK is the profile's level.
+        fields["CRITERIA"] = Field("CRITERIA", section_body(dossier_text, "## Acceptance criteria"), block=True)
+        fields["CAPTURES"] = Field("CAPTURES", sets.get("CAPTURES") or placeholder(
+            "CAPTURES", "the after bundle's manifest.json (proof_run.py capture --phase after)"))
+        if sets.get("BEFORE"):
+            fields["BEFORE"] = Field("BEFORE", sets["BEFORE"])
+        level = sets.get("DATA_CHECK")
+        if not level:
+            try:
+                sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+                import repo_profile
+                level = repo_profile.load(root)["proofs"]["data_check"]
+            except Exception as err:  # a broken profile stops the session start; here it is a refusal
+                raise Refusal("proof lens: the repository profile does not load: %s" % err)
+        fields["DATA_CHECK"] = Field("DATA_CHECK", level)
     else:
         contract_text = dossier_contract(dossier_text, args, "a reviewer's code lens")
         scope_hint = ("the test files this build added or changed, each with its "
@@ -1673,12 +2147,13 @@ def compose_reviewer(ctx: dict) -> list[Field]:
         fields["ARBITRATIONS"] = Field("ARBITRATIONS", placeholder(
             "ARBITRATIONS", "every Phase 6 ruling so far, one per line, or `none`"), block=True)
 
+    add_standards(ctx, fields, "reviewer:%s" % lens, staged=False)
     apply_overrides(fields, sets, blocks={
         "DOSSIER", "CRITERIA", "SCOPE", "CONTRACT", "RUN_EVIDENCE", "RULES",
-        "ARBITRATIONS", "PRIOR_CRS", "SIGNALS",
+        "ARBITRATIONS", "PRIOR_CRS", "SIGNALS", "PACKS", "REPO_STANDARDS", "REPO_KNOWLEDGE",
     })
     order = ["LENS", "LENS_DOC", "DOSSIER", "DIFF", "WORKTREE_DIR", "SCOPE", "CONTRACT", "RUN_EVIDENCE",
-             "CRITERIA", "STANDARDS", "RULES", "SIGNALS", "CONTEXT_MAP", "CONTEXT_DOCS", "ARBITRATIONS",
+             "CRITERIA", "STANDARDS", "PACKS", "REPO_STANDARDS", "REPO_KNOWLEDGE", "VOCABULARY", "RULES", "SIGNALS", "CONTEXT_MAP", "CONTEXT_DOCS", "ARBITRATIONS",
              "PRIOR_CRS", "ROUND"]
     return ordered(fields, order)
 
@@ -2285,10 +2760,12 @@ def package_worktree(root: str, code: str, branch: str, base: str) -> tuple[str,
     if os.path.exists(path):
         raise Refusal("%s exists and is not a worktree of this repository" % path)
     have = git_out(root, "rev-parse", "--verify", "--quiet", "refs/heads/" + pkg_branch)[0] == 0
-    cmd = ["git", "-C", root, "worktree", "add"] + ([path, pkg_branch] if have else ["-b", pkg_branch, path, base])
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
-    if proc.returncode:
-        raise Refusal("git worktree add %s failed: %s" % (path, (proc.stderr or proc.stdout).strip()[:200]))
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import worktree_cmd   # the repository's worktree.create when its profile names one, else git worktree add
+    try:
+        path = worktree_cmd.add(root, path, pkg_branch, None if have else base, kind="package")
+    except worktree_cmd.WorktreeError as e:
+        raise Refusal("%s: %s" % (path, e))
     setup = os.path.join(root, ".worktree-setup.sh")
     if os.access(setup, os.X_OK):
         subprocess.run([setup, root, path], capture_output=True, text=True, check=False)
@@ -2516,6 +2993,10 @@ def main(argv: list[str]) -> int:
                              "every other argument given here (--dossier, --root, --host, --manifest, ...) applies to all lines, "
                              "a line's own value wins. Every line runs; exit 1 when any was refused")
     parser.add_argument("--verbose", action="store_true", help="print every filled field name and the manifest line (default: one summary line)")
+    parser.add_argument("--standards-for", metavar="ROLE",
+                        help="print the layered standards ROLE reads (core, packs, repository files, glossary) for the "
+                             "change in --dossier (or the whole repository without one) and exit; roles as in "
+                             "skills/standards/packs/README.md, e.g. plan, implementer, reviewer:style, document-drafter")
     parser.add_argument("--selftest", action="store_true")
     args = parser.parse_args(argv)
 
@@ -2533,6 +3014,19 @@ def main(argv: list[str]) -> int:
     if args.emit_prompt:
         try:
             sys.stdout.write(emit_prompt(args.emit_prompt))
+        except Refusal as err:
+            print("compose_payloads: REFUSED — %s" % err, file=sys.stderr)
+            return 1
+        return 0
+    if args.standards_for:
+        if not args.root:
+            parser.error("--standards-for needs --root")
+        root = os.path.abspath(args.root)
+        args.contract_paths = [p for p in args.contract_paths.split(",") if p]
+        try:
+            text = read_text(args.dossier) if args.dossier else ""
+            scope = scope_paths({"args": args, "dossier_text": text, "sets": {}}) if text else ["."]
+            sys.stdout.write(standards_report(root, os.path.abspath(args.plugin_root), args.standards_for, scope))
         except Refusal as err:
             print("compose_payloads: REFUSED — %s" % err, file=sys.stderr)
             return 1
@@ -2660,7 +3154,7 @@ PLACEHOLDER_FILL = {
     "HOOKS": "none",
     "CI_ENVIRONMENT": "none",
     "OWNED_PATHS": "src/flush.py",
-    "JIRA_KEY": "PROJ-142",
+    "TICKET_KEY": "PROJ-142",
     "PROMISE_CHECKLIST": "flush — return meaning: with 3 items queued, assert the "
                           "return value equals 3",
     "TEST_FRAMEWORK": "pytest; plain assert; run with `pytest tests/unit -q`",
@@ -2788,6 +3282,292 @@ def selftest_blind_inputs(failures: list[str]) -> None:
         check("#404: the integration author reads at the ref too", rc == 0 and "SECRETBODY" not in _t)
 
 
+CORE_FIXTURE = """# core fixture
+
+## How they apply
+
+- They bind generation and review.
+
+## Citable rules
+
+| ID | Priority | Rule |
+|---|---|---|
+| 1002 | critical | Never select star. |
+| 4001 | must | Tests are deterministic. |
+
+## Plugin rules
+
+| ID | Priority | Rule |
+|---|---|---|
+| ASD 1 | must | Expected failures are values. |
+
+### Tests
+
+| ID | Priority | Rule |
+|---|---|---|
+| ASD 9 | must | Replay the committed migrations. |
+
+## Security
+
+- secure fixture line
+"""
+
+PACK_FIXTURES = {
+    "uipack": "---\npack: uipack\nsummary: ui\ndetect:\n  - package.json :: \"react\"\\s*:\ndiff:\n  - \"**/*.tsx\"\n"
+              "roles: [implementer, unit-test-author, reviewer:style]\n---\n\n# UI\n\n- **UI 1.** ui rule body.\n",
+    "pypack": "---\npack: pypack\nsummary: py\ndetect:\n  - pyproject.toml, requirements*.txt :: ^\\s*sqlx\\b\ndiff:\n  - \"src/**\"\n"
+              "roles: [reviewer, integration-test-author, unit-test-author]\n---\n\n# PY\n\n- **PY 1.** py rule body.\n",
+    "optin": "---\npack: optin\nsummary: opt-in only\ndetect: []\nroles: [implementer, plan]\n---\n\n# OPT\n\n- **OPT 1.** opt rule.\n",
+}
+
+
+def selftest_standards(failures: list[str]) -> None:
+    """The layered standards: pack parsing, detection, diff gating, role slicing, the profile's
+    enable/disable/override, REPO_STANDARDS, the test authors' staged STANDARDS, the glossary,
+    and the repository knowledge (REPO_KNOWLEDGE)."""
+    import contextlib
+    import io
+
+    def check(name: str, ok: bool, detail: str = "") -> None:
+        if not ok:
+            failures.append("standards: %s%s" % (name, (": " + str(detail)[:600]) if detail else ""))
+
+    # The shipped packs: each parses, stays short, names its own file, and names no one company's repo.
+    real_root = os.path.dirname(SCRIPTS_DIR)
+    try:
+        shipped = load_packs(real_root)
+        check("the plugin ships packs", len(shipped) >= 5, [p["name"] for p in shipped])
+        for pack in shipped:
+            n = read_text(pack["path"]).count("\n")
+            check("pack %s is at most 80 lines" % pack["name"], n <= 80, n)
+            check("pack %s has a summary" % pack["name"], bool(pack["summary"]))
+    except Refusal as err:
+        check("every shipped pack parses", False, err)
+    for rel in ("skills/standards/engineering-standards.md", "skills/standards/packs"):
+        full = os.path.join(real_root, rel)
+        files = [full] if os.path.isfile(full) else [os.path.join(full, f) for f in os.listdir(full)]
+        for f in files:
+            check("%s names no source repository" % os.path.relpath(f, real_root),
+                  "envoy" not in read_text(f).lower())
+    try:
+        parse_pack("---\npack: x\nroles: [wizard]\n---\nbody", "x")
+        check("a pack with an unknown role is refused", False)
+    except Refusal as err:
+        check("a pack with an unknown role names it", "wizard" in str(err), err)
+
+    saved_env = {k: os.environ.get(k) for k in ("ASD_PROFILE", "ASD_PROFILES_DIR")}
+    saved_dir = rp.PACKS_DIR
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            plugin = os.path.join(tmp, "plugin")
+            packs_dir = os.path.join(plugin, "skills", "standards", "packs")
+            os.makedirs(packs_dir)
+            with open(os.path.join(plugin, "skills", "standards", "engineering-standards.md"), "w") as fh:
+                fh.write(CORE_FIXTURE)
+            for name, text in PACK_FIXTURES.items():
+                with open(os.path.join(packs_dir, name + ".md"), "w") as fh:
+                    fh.write(text)
+            os.makedirs(os.path.join(plugin, "references", "reviewer-lenses"))
+            for lens_name in ("style", "architecture"):
+                with open(os.path.join(plugin, "references", "reviewer-lenses", lens_name + ".md"), "w") as fh:
+                    fh.write("## LENS: %s\n" % lens_name)
+            rp.PACKS_DIR = packs_dir
+            os.environ.pop("ASD_PROFILE", None)
+            os.environ["ASD_PROFILES_DIR"] = os.path.join(tmp, "no-profiles")
+            root = os.path.join(tmp, "repo")
+            for d in ("web", "src", "docs", "tests"):
+                os.makedirs(os.path.join(root, d))
+            with open(os.path.join(root, "web", "package.json"), "w") as fh:
+                fh.write('{"dependencies": {"react": "19"}}')
+            for rel, text in (("src/flush.py", CONTRACT_FIXTURE), ("web/App.tsx", "export {}\n"),
+                              ("docs/ui.md", "# repo UI rules\n- REPO UI 1.\n"),
+                              ("docs/review.md", "# repo review rules\n"), ("GLOSSARY.md", "# Glossary\n**Drain**: ...\n")):
+                with open(os.path.join(root, rel), "w") as fh:
+                    fh.write(text)
+            dossier = os.path.join(root, "W-014.md")
+            with open(dossier, "w") as fh:
+                fh.write(DOSSIER_FIXTURE.replace("| P2 reload guard | src/reload.py | P1 |",
+                                                 "| P2 reload guard | src/reload.py | P1 |\n| P3 panel | web/ | — |"))
+            no_profile = rp.load(root)
+
+            def sel(role, scope, profile=None):
+                return select_standards(root, plugin, role, scope, profile or no_profile)
+
+            names = lambda r: [p["name"] for p in r["packs"]]
+            check("detected and in scope: the ui pack reaches the implementer",
+                  names(sel("implementer", ["web/App.tsx"])) == ["uipack"], names(sel("implementer", ["web/App.tsx"])))
+            check("diff gating: a backend-only scope does not load the ui pack",
+                  names(sel("implementer", ["src/flush.py"])) == [])
+            check("an owned directory matches the files under it", names(sel("implementer", ["web/"])) == ["uipack"])
+            check("roles: the architecture lens takes no style-only pack",
+                  names(sel("reviewer:architecture", ["web/App.tsx"])) == [])
+            check("roles: reviewer:style takes it", names(sel("reviewer:style", ["web/App.tsx"])) == ["uipack"])
+            check("not detected: the py pack stays out", names(sel("reviewer:architecture", ["src/flush.py"])) == [])
+            with open(os.path.join(root, "requirements-dev.txt"), "w") as fh:
+                fh.write("sqlx==1\n")
+            check("a second manifest glob detects the py pack, for every lens",
+                  names(sel("reviewer:correctness", ["src/flush.py"])) == ["pypack"])
+            check("no detect line: an opt-in pack stays out without the profile",
+                  names(sel("implementer", ["src/flush.py"])) == [])
+
+            prof_path = os.path.join(tmp, "profile.json")
+
+            def with_profile(doc):
+                with open(prof_path, "w") as fh:
+                    json.dump(doc, fh)
+                os.environ["ASD_PROFILE"] = prof_path
+                return rp.load(root)
+
+            prof = with_profile({"packs": {"enable": ["optin"], "disable": ["pypack"],
+                                           "override": {"uipack": ["docs/ui.md"]}},
+                                 "standards": {"reviewer": ["docs/review.md"], "reviewer:style": ["docs/ui.md"]},
+                                 "glossary": "GLOSSARY.md"})
+            check("profile enable: the opt-in pack loads, for plan too",
+                  names(sel("implementer", ["src/flush.py"], prof)) == ["optin"]
+                  and names(sel("reviewer:plan", [], prof)) == ["optin"])
+            check("profile disable: the detected py pack is gone",
+                  names(sel("reviewer:correctness", ["src/flush.py"], prof)) == [])
+            r = sel("implementer", ["web/App.tsx"], prof)
+            check("profile override: the repo file replaces the pack",
+                  "uipack" not in names(r) and r["repo"] == [os.path.join(root, "docs", "ui.md")], r["repo"])
+            r = sel("reviewer:style", ["web/App.tsx"], prof)
+            check("REPO_STANDARDS: lens role first, then every lens, override once",
+                  r["repo"] == [os.path.join(root, "docs", "ui.md"), os.path.join(root, "docs", "review.md")], r["repo"])
+            bad = with_profile({"standards": {"implementer": ["docs/missing.md"]}})
+            try:
+                sel("implementer", [], bad)
+                check("a missing repo standard is refused", False)
+            except Refusal as err:
+                check("a missing repo standard is named", "docs/missing.md" in str(err), err)
+
+            # End to end, through main(): the payload fields each role gets.
+            def compose_to(name, argv):
+                out_path = os.path.join(root, ".agent-staging", "payloads", name)
+                out_io, err_io = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(out_io), contextlib.redirect_stderr(err_io):
+                    rc = main(argv + ["--dossier", dossier, "--root", root, "--out", out_path,
+                                      "--plugin-root", plugin, "--force"])
+                return rc, (read_text(out_path) if rc == 0 else out_io.getvalue() + err_io.getvalue())
+
+            os.environ.pop("ASD_PROFILE", None)
+            rc, text = compose_to("impl-none.md", ["--kind", "implementer", "--package", "P1", "--contract-paths",
+                                                   "src/flush.py", "--test-command", "pytest -q", "--hooks", "none"])
+            check("no profile, no pack in scope: the implementer payload carries STANDARDS only",
+                  rc == 0 and "STANDARDS: %s" % os.path.join(plugin, "skills", "standards", "engineering-standards.md") in text
+                  and "PACKS" not in text and "REPO_STANDARDS" not in text and "VOCABULARY" not in text, text)
+            rc, text = compose_to("impl-ui.md", ["--kind", "implementer", "--package", "P3", "--contract-paths",
+                                                 "src/flush.py", "--test-command", "pytest -q", "--hooks", "none"])
+            check("a package that owns UI paths gets the ui pack in PACKS",
+                  rc == 0 and "PACKS: |" in text and os.path.join(packs_dir, "uipack.md") in text, text)
+            rc, text = compose_to("ut.md", ["--kind", "unit-test-author", "--contract-paths", "src/flush.py"])
+            staged = os.path.join(root, ".agent-staging", "standards-unit-test-author.md")
+            check("the unit author gets a staged STANDARDS", rc == 0 and "STANDARDS: %s" % staged in text, text)
+            slice_text = read_text(staged) if os.path.isfile(staged) else ""
+            check("the unit author's slice: how they apply, the 4xxx rows, the Tests part, its packs",
+                  "They bind generation" in slice_text and "| 4001 |" in slice_text and "ASD 9" in slice_text
+                  and "PY 1" in slice_text and "Precedence" in slice_text, slice_text)
+            check("the unit author's slice leaves out the rest of the core",
+                  "| 1002 |" not in slice_text and "ASD 1 |" not in slice_text and "secure fixture" not in slice_text,
+                  slice_text)
+            rc, text = compose_to("it.md", ["--kind", "integration-test-author", "--contract-paths", "src/flush.py"])
+            check("the integration author gets a staged STANDARDS too", rc == 0 and
+                  "STANDARDS: %s" % os.path.join(root, ".agent-staging", "standards-integration-test-author.md") in text, text)
+            with_profile({"standards": {"unit-test-author": ["docs/review.md"]}, "glossary": "GLOSSARY.md"})
+            rc, text = compose_to("ut2.md", ["--kind", "unit-test-author", "--contract-paths", "src/flush.py"])
+            repo_staged = os.path.join(root, ".agent-staging", "repo-standards-unit-test-author.md")
+            check("the unit author's REPO_STANDARDS is a staged copy",
+                  rc == 0 and "REPO_STANDARDS: %s" % repo_staged in text
+                  and "repo review rules" in (read_text(repo_staged) if os.path.isfile(repo_staged) else ""), text)
+            check("the glossary fills the unit author's VOCABULARY from a staged copy",
+                  "VOCABULARY: the terms of the project glossary, %s" % os.path.join(root, ".agent-staging", "glossary.md")
+                  in text and "@@FILL_VOCABULARY@@" not in text, text)
+            rc, text = compose_to("ut3.md", ["--kind", "unit-test-author", "--contract-paths", "src/flush.py",
+                                             "--set", "VOCABULARY=drain, batch"])
+            check("--set VOCABULARY wins over the glossary", rc == 0 and "VOCABULARY: drain, batch" in text, text)
+            rc, text = compose_to("rv-style.md", ["--kind", "reviewer", "--set", "LENS=style"])
+            check("the style lens gets the glossary path as VOCABULARY",
+                  rc == 0 and "VOCABULARY: %s" % os.path.join(root, "GLOSSARY.md") in text, text)
+            rc, text = compose_to("rv-arch.md", ["--kind", "reviewer", "--set", "LENS=architecture"])
+            check("the architecture lens gets no VOCABULARY", rc == 0 and "VOCABULARY" not in text, text)
+            with open(prof_path, "w") as fh:
+                json.dump({"packs": {"enable": ["nope"]}}, fh)
+            os.environ["ASD_PROFILE"] = prof_path
+            rc, text = compose_to("bad.md", ["--kind", "reviewer", "--set", "LENS=style"])
+            check("a profile that does not load refuses the compose", rc == 1 and "repo profile" in text, text)
+            # Repository knowledge: area files gated by paths and roles, apart from the standards.
+            kdir = os.path.join(root, "docs", "agent-knowledge")
+            os.makedirs(kdir)
+            for name, text in (
+                    ("overview", "---\narea: overview\nsummary: commands\nroles: [implementer, reviewer, "
+                                 "unit-test-author]\n---\n\n# Overview\n\n- **Dev.** `make dev`. Source: `Makefile`.\n"),
+                    ("web-ui", "---\narea: web-ui\nsummary: ui\npaths:\n  - \"web/**\"\nroles: [implementer, "
+                               "reviewer:style]\n---\n\n# Web\n\n- **Shell.** Pages live in `web/`. Source: `web/App.tsx`.\n"),
+                    ("README", "# index, never loaded\n")):
+                with open(os.path.join(kdir, name + ".md"), "w") as fh:
+                    fh.write(text)
+            kprof = with_profile({"knowledge": "docs/agent-knowledge"})
+            kn = lambda role, scope: [(k["name"], k["why"]) for k in select_knowledge(root, role, scope, kprof)]
+            check("knowledge: a file with no paths loads for every change",
+                  kn("implementer", ["src/flush.py"]) == [("overview", "every change")], kn("implementer", ["src/flush.py"]))
+            check("knowledge: paths gate an area file, and the reason names the hit",
+                  kn("implementer", ["web/App.tsx"]) == [("overview", "every change"),
+                                                          ("web-ui", "the change touches web/App.tsx")],
+                  kn("implementer", ["web/App.tsx"]))
+            check("knowledge: roles slice it (`reviewer` reaches every lens, a lens only its own)",
+                  [n for n, _ in kn("reviewer:architecture", ["web/App.tsx"])] == ["overview"]
+                  and [n for n, _ in kn("reviewer:style", ["web/App.tsx"])] == ["overview", "web-ui"])
+            check("knowledge: the integration author takes no file whose roles leave it out",
+                  kn("integration-test-author", ["web/App.tsx"]) == [])
+            rc, text = compose_to("impl-kn.md", ["--kind", "implementer", "--package", "P3", "--contract-paths",
+                                                 "src/flush.py", "--test-command", "pytest -q", "--hooks", "none"])
+            check("knowledge: the implementer gets REPO_KNOWLEDGE paths, apart from REPO_STANDARDS",
+                  rc == 0 and "REPO_KNOWLEDGE: |" in text and os.path.join(kdir, "web-ui.md") in text
+                  and "REPO_STANDARDS" not in text and "README.md" not in text, text)
+            rc, text = compose_to("ut-kn.md", ["--kind", "unit-test-author", "--contract-paths", "src/flush.py"])
+            kstaged = os.path.join(root, ".agent-staging", "repo-knowledge-unit-test-author.md")
+            ktext = read_text(kstaged) if os.path.isfile(kstaged) else ""
+            check("knowledge: the unit author gets one staged copy with the stale-fact line",
+                  rc == 0 and "REPO_KNOWLEDGE: %s" % kstaged in text and "`make dev`" in ktext
+                  and "KNOWLEDGE-STALE:" in ktext and "Shell." not in ktext, ktext or text)
+            check("knowledge: --standards-for lists the area files",
+                  "knowledge: %s — every change" % os.path.join(kdir, "overview.md")
+                  in standards_report(root, plugin, "implementer", []))
+            wrapped = ("---\narea: x\npaths:\n  - \"web/**\"\nroles:\n  [\n    implementer,\n    reviewer:tests,\n  ]\n"
+                       "---\n\n# X\n\n- **A.** b. Source: `web/App.tsx`.\n")
+            try:
+                got = parse_knowledge(wrapped, "x")
+                check("knowledge: a list a formatter broke over several lines parses",
+                      got["roles"] == ["implementer", "reviewer:tests"] and got["paths"] == ["web/**"], got)
+            except Refusal as err:
+                check("knowledge: a list a formatter broke over several lines parses", False, err)
+            for bad_text, why in (("---\narea: other\nroles: [implementer]\n---\nx", "not the file name"),
+                                  ("---\narea: x\nroles: [wizard]\n---\nx", "wizard"),
+                                  ("---\narea: x\npaths: []\nroles: [plan]\n---\nx", "leave the key out"),
+                                  ("---\narea: x\ndetect: []\nroles: [plan]\n---\nx", "not one of"),
+                                  ("# no front matter", "no front matter")):
+                try:
+                    parse_knowledge(bad_text, "x")
+                    check("knowledge: a bad file is refused (%s)" % why, False)
+                except Refusal as err:
+                    check("knowledge: a bad file is refused (%s)" % why, why in str(err), err)
+            try:
+                select_knowledge(root, "implementer", [], with_profile({"knowledge": "docs/missing"}))
+                check("knowledge: a missing directory is refused", False)
+            except Refusal as err:
+                check("knowledge: a missing directory is named", "docs/missing" in str(err), err)
+            os.environ.pop("ASD_PROFILE", None)
+            report = standards_report(root, plugin, "plan", [])
+            check("--standards-for lists the core and the precedence", "core: " in report and "precedence:" in report,
+                  report)
+    finally:
+        rp.PACKS_DIR = saved_dir
+        for k, v in saved_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
 def selftest() -> int:
     import contextlib
     import io
@@ -2822,7 +3602,7 @@ def selftest() -> int:
                   "w", encoding="utf-8") as fh:
             fh.write("# engineering standards fixture\n")
         os.makedirs(os.path.join(plugin_root, "references", "reviewer-lenses"), exist_ok=True)
-        for lens_name in ("plan", "style", "architecture", "performance", "correctness", "tests"):
+        for lens_name in ("plan", "style", "architecture", "performance", "correctness", "tests", "proof"):
             with open(os.path.join(plugin_root, "references", "reviewer-lenses", lens_name + ".md"),
                       "w", encoding="utf-8") as fh:
                 fh.write("## LENS: %s\n" % lens_name)
@@ -2852,7 +3632,7 @@ def selftest() -> int:
         batch_file = os.path.join(tmp, "batch.txt")
         with open(batch_file, "w", encoding="utf-8") as fh:
             fh.write("# wave 1\n--kind implementer --package P1 --out %s/B1.md\n"
-                     "--kind implementer --package P1 --out %s/B2.md --set 'JIRA_KEY=PROJ-142'  # same package twice\n"
+                     "--kind implementer --package P1 --out %s/B2.md --set 'TICKET_KEY=PROJ-142'  # same package twice\n"
                      "--kind implementer --package NOPE --out %s/B3.md\n" % (batch_dir, batch_dir, batch_dir))
         out_io, err_io = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out_io), contextlib.redirect_stderr(err_io):
@@ -2877,7 +3657,7 @@ def selftest() -> int:
               ("WORKTREE_DIR: %s-P1\n" % root) in wt_text and "-P1-P1" not in wt_text, out_w)
         check("implementer BRANCH carries the -p1 suffix",
               "BRANCH: fix/PROJ-142-flush-coalescing-p1" in impl_text)
-        check("implementer JIRA_KEY verbatim from the dossier", "JIRA_KEY: PROJ-142" in impl_text)
+        check("implementer TICKET_KEY verbatim from the dossier's old jira: field", "TICKET_KEY: PROJ-142" in impl_text)
         check("implementer PACKAGE verbatim from the table row",
               "PACKAGE: P1 flush coalescing" in impl_text)
         check("implementer OWNED_PATHS carries the stub-location aid",
@@ -3045,7 +3825,7 @@ def selftest() -> int:
         import io, contextlib
         base_impl = ["implementer", "--host", "claude", "--package", "P1", "--contract-paths", "src/flush.py", "--hooks", "none"]
         check("integration-test-author payload carries CITATION with the Jira key (#185, #197)",
-              "CITATION: |" in it_text and "cite the Jira key `PROJ-142`" in it_text)
+              "CITATION: |" in it_text and "cite the ticket key `PROJ-142`" in it_text)
         id_dossier = os.path.join(root, "W-014-idleak.md")
         with open(id_dossier, "w", encoding="utf-8") as fh:
             fh.write(DOSSIER_FIXTURE.replace("## Approach\n", "## Approach\nSee W-014 for the history.\n", 1))
@@ -3574,8 +4354,15 @@ def selftest() -> int:
         check("a blind lens gets the same context map and the dossier copy, and never a DIFF",
               rc == 0 and parsed_field(rvs_text, "CONTEXT_MAP") == parsed_field(rvc_text, "CONTEXT_MAP")
               and parsed_field(rvs_text, "DOSSIER").strip().endswith(".review-copy.md") and "DIFF" not in rvs_text, out)
+        rc, rvp_path, out = run_with(dossier2_path, "RVp.md", ["reviewer", "--host", "claude", "--set", "LENS=proof",
+                                                               "--set", "DATA_CHECK=warn"])
+        rvp_text = read_text(rvp_path) if rc == 0 else ""
+        check("the proof lens gets criteria and captures, never the contract, the scope or a diff",
+              rc == 0 and parsed_field(rvp_text, "DATA_CHECK").strip() == "warn"
+              and "@@FILL" in parsed_field(rvp_text, "CAPTURES")
+              and all(f not in rvp_text for f in ("DIFF:", "SCOPE:", "CONTRACT:")), out)
         rc, _p, out = run_with(dossier2_path, "RVx.md", ["reviewer", "--host", "claude", "--set", "LENS=flaky"])
-        check("an unknown lens is refused", rc == 1 and "LENS=plan|style|architecture|performance|correctness|tests" in out, out)
+        check("an unknown lens is refused", rc == 1 and "LENS=plan|style|architecture|performance|correctness|tests|proof" in out, out)
         rc, r2_path, out = run_with(dossier2_path, "RVr2.md", ["reviewer", "--host", "claude", "--set", "LENS=architecture",
                                                                "--set", "ROUND=2", "--set", "PRIOR_CRS=CR-1: split the cache",
                                                                "--review-base", "HEAD"])
@@ -3905,11 +4692,43 @@ def selftest() -> int:
         rc, nj_path, out = run_with(nojira, "NJ.md", ["implementer", "--host", "claude", "--hooks", "none",
                                                       "--test-command", "pytest -q", "--package", "P1", "--contract-paths", "src/flush.py"])
         nj_text = read_text(nj_path) if rc == 0 else ""
-        check("#431: a dossier with no Jira key gets JIRA_KEY none and a COMMIT_SUBJECT rule",
-              "JIRA_KEY: none\n" in nj_text and "COMMIT_SUBJECT:" in nj_text and "feat: <what>" in nj_text, out)
+        check("#431: a dossier with no ticket key gets TICKET_KEY none and a COMMIT_SUBJECT rule",
+              "TICKET_KEY: none\n" in nj_text and "COMMIT_SUBJECT:" in nj_text and "feat: <what>" in nj_text, out)
         rc, jk_path, out = run_with(dossier_path, "JK.md", ["implementer", "--host", "claude", "--hooks", "none",
                                                             "--test-command", "pytest -q", "--package", "P1", "--contract-paths", "src/flush.py"])
-        check("#431: a dossier with a Jira key carries no COMMIT_SUBJECT", rc == 0 and "COMMIT_SUBJECT" not in read_text(jk_path), out)
+        check("#431: a dossier with a ticket key carries no COMMIT_SUBJECT", rc == 0 and "COMMIT_SUBJECT" not in read_text(jk_path), out)
+
+        # --- the ticket: field (Linear or Jira) wins over the old jira: field; the old --set name still works ---
+        tk = os.path.join(root, "W-014-ticket.md")
+        with open(tk, "w", encoding="utf-8") as fh:
+            fh.write(read_text(dossier_path).replace("jira: PROJ-142", "ticket: ENG-77"))
+        rc, tk_path, out = run_with(tk, "TK.md", ["implementer", "--host", "claude", "--hooks", "none",
+                                                 "--test-command", "pytest -q", "--package", "P1", "--contract-paths", "src/flush.py"])
+        tk_text = read_text(tk_path) if rc == 0 else ""
+        check("ticket: ENG-77 reaches TICKET_KEY", "TICKET_KEY: ENG-77\n" in tk_text and "JIRA_KEY" not in tk_text, out)
+        rc, sj_path, out = run_with(dossier_path, "SJ.md", ["implementer", "--host", "claude", "--hooks", "none",
+                                                            "--test-command", "pytest -q", "--package", "P1",
+                                                            "--contract-paths", "src/flush.py", "--set", "JIRA_KEY=OLD-9"])
+        sj_text = read_text(sj_path) if rc == 0 else ""
+        check("--set JIRA_KEY= (the old name) sets TICKET_KEY, never both",
+              "TICKET_KEY: OLD-9\n" in sj_text and "JIRA_KEY" not in sj_text, out)
+        # --- commits.subject: conventional -> COMMIT_SUBJECT on every implementer payload, key or none ---
+        prof = os.path.join(root, "conventional-profile.json")
+        with open(prof, "w", encoding="utf-8") as fh:
+            json.dump({"commits": {"subject": "conventional"}}, fh)
+        old_prof = os.environ.get("ASD_PROFILE")
+        os.environ["ASD_PROFILE"] = prof
+        try:
+            rc, cv_path, out = run_with(tk, "CV.md", ["implementer", "--host", "claude", "--hooks", "none",
+                                                     "--test-command", "pytest -q", "--package", "P1", "--contract-paths", "src/flush.py"])
+        finally:
+            if old_prof is None:
+                os.environ.pop("ASD_PROFILE", None)
+            else:
+                os.environ["ASD_PROFILE"] = old_prof
+        cv_text = read_text(cv_path) if rc == 0 else ""
+        check("commits.subject conventional: a keyed dossier still gets the type(scope) COMMIT_SUBJECT",
+              "TICKET_KEY: ENG-77\n" in cv_text and "type(scope): summary" in cv_text, out)
 
         # --- #458: the run's --path-prepend / --env-script reach the commit step as COMMIT_ENV ---
         rc, ce_path, out = run_with(dossier_path, "CE.md", ["implementer", "--host", "claude", "--hooks", "the hook runs cargo fmt",
@@ -3944,6 +4763,7 @@ def selftest() -> int:
         check("#460: check_payload accepts the sealed payload's sentinel", "PAYLOAD-END" not in out2, out2)
 
     selftest_blind_inputs(failures)
+    selftest_standards(failures)
 
     for item in failures:
         print("SELFTEST FAIL  %s" % item)

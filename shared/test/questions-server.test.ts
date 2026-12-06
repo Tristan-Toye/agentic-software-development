@@ -381,6 +381,7 @@ writeFileSync(join(repoB, ".discovery", "dossiers", "W-7-seven.md"), dossier("bu
 writeFileSync(join(repoA, ".discovery", "dossiers", "W-8-eight.md"), "---\nid: W-8\ntitle: Eight\nstatus: planned\n---\nno log\n")
 const fm = parseFrontMatter(dossier("building", "x\n"))
 check("runs: front matter scalars", fm.id === "W-7" && fm.title === "Seven" && fm.status === "building" && fm.jira === "W-7" && fm.updated === "2026-11-02")
+check("runs: the ticket: field reads beside the old jira:", parseFrontMatter("---\nid: W-9\nticket: ENG-12\n---\n").ticket === "ENG-12")
 check("runs: last phase match wins, else empty", lastPhase("- Phase 1 closed\nPHASE 4a: wave\nPhase 4 done") === "4" && lastPhase("nothing") === "")
 check("runs: last non-empty line, 160 chars", lastLine(buildLog(dossier("x", "- a\n- " + "z".repeat(200) + "\n\n"))).length === 160 && lastLine(buildLog(dossier("x", "- a\n- b\n\n"))) === "b")
 check("runs: a wrapped last entry is joined, a trailing fence skipped", lastLine(buildLog(dossier("x", "- a\n- Phase 6 closed: suite\n  green on abc\n"))) === "Phase 6 closed: suite green on abc" && lastLine(buildLog(dossier("x", "- a\n### Round 1\n```text\nCR-1\n```\n"))) === "Round 1")
@@ -1218,6 +1219,28 @@ try {
   check("flows: other repos' entries survive a write, no tmp file stays", JSON.parse(readFileSync(fl, "utf8")).keep.kanban === true && readdirSync(dir).every((n) => !n.endsWith(".tmp")) && flowViews(["r", "z"]).length === 2)
   writeFileSync(fl, "{torn")
   check("flows: an unreadable file reads as the defaults and is never overwritten", flowsOf("r").stub && !setFlow("r", "kanban", true).ok && readFileSync(fl, "utf8") === "{torn")
+  {
+    // The repository profile's delivery.flows wins over the file: the view says so and a toggle is refused.
+    const pd = mkdtempSync(join(tmpdir(), "flowprof-")), proot = join(pd, "envoy"), pp = join(pd, "p.json"), pn = join(pd, "n.json"), prevP = process.env.ASD_PROFILE, prevD = process.env.ASD_PROFILES_DIR
+    delete process.env.ASD_PROFILE
+    process.env.ASD_PROFILES_DIR = join(pd, "none")
+    Bun.spawnSync(["git", "init", "-q", "-b", "main", proot])
+    writeFileSync(fl, JSON.stringify({ envoy: { stub: true, kanban: false } }))
+    const plain = flowViews([{ repo: "envoy", root: proot }])[0]
+    writeFileSync(pp, JSON.stringify({ delivery: { flows: { stub: true, kanban: true } } }))
+    process.env.ASD_PROFILE = pp
+    const v = flowViews([{ repo: "envoy", root: proot }])[0], refused = setFlow("envoy", "kanban", false, fl, proot)
+    check("flows: without delivery.flows the file decides (source file)", plain.source === "file" && plain.kanban === false)
+    check("flows: the profile's delivery.flows wins, the view says set by profile", v.source === "profile" && v.stub && v.kanban, JSON.stringify(v))
+    check("flows: a toggle for a profile-set repository is refused and the file is untouched", !refused.ok && /repository profile/.test(refused.error!) && JSON.parse(readFileSync(fl, "utf8")).envoy.kanban === false)
+    writeFileSync(pn, JSON.stringify({ delivery: { flows: null } }))
+    process.env.ASD_PROFILE = pn
+    const nul = flowViews([{ repo: "envoy", root: proot }])[0]
+    check("flows: delivery.flows null keeps the file", nul.source === "file" && nul.kanban === false, JSON.stringify(nul))
+    if (prevP === undefined) delete process.env.ASD_PROFILE; else process.env.ASD_PROFILE = prevP
+    if (prevD === undefined) delete process.env.ASD_PROFILES_DIR; else process.env.ASD_PROFILES_DIR = prevD
+    writeFileSync(fl, "{torn")
+  }
   if (prev === undefined) delete process.env.ASD_DELIVERY_FLOWS; else process.env.ASD_DELIVERY_FLOWS = prev
   {
     const td = mkdtempSync(join(tmpdir(), "trust-")), now = Date.parse("2026-11-26T12:00:00Z")

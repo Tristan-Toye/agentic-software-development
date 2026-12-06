@@ -45,6 +45,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import driver_common as dc  # noqa: E402
+import repo_profile  # noqa: E402
 from dossier_pr import is_canonical as pr_is_canonical, normalize_repo as normalize_pr_repo  # noqa: E402
 
 # --------------------------------------------------------------------------
@@ -91,7 +92,7 @@ DOSSIER_KEYS = [
     "anchors",
     "baseline_commit",
     "planning_repo",
-    "jira",
+    "ticket",
     "branch",
     "worktree",
     "pr",
@@ -106,13 +107,15 @@ DOSSIER_OPTIONAL_KEYS = ["planning_repo", "flow", "contract_commit", "delivery",
 # `delivery:` names the flow a dossier ships through (absent = stub); `delivery_gates:` is the planner's block
 # list of one `G2|G3|G4 pass|fail: <evidence>` line per gate that classify_delivery.py cannot count itself.
 DELIVERY_VALUES = ("stub", "kanban")
+# `ticket:` (a Jira or Linear key, or null) replaced `jira:`; a file written before the rename still validates.
+TICKET_ALIASES = {"ticket": ("ticket", "jira")}
 DELIVERY_GATE_RE = re.compile(r"G[234] (?:pass|fail): \S.*")
 ADR_KEYS = [
     "id",
     "title",
     "status",
     "date",
-    "jira",
+    "ticket",
     "anchors",
     "supersedes",
     "superseded_by",
@@ -571,7 +574,7 @@ def check_ste(where: str, text: str, rep: Report) -> None:
 
 def check_keys(where: str, fm: dict, required: list[str], rep: Report) -> None:
     for k in required:
-        if k not in fm:
+        if not any(a in fm for a in TICKET_ALIASES.get(k, (k,))):
             rep.defect(where, f"front matter is missing '{k}'")
 
 
@@ -1538,6 +1541,53 @@ def check_visual_review(where: str, path: Path, fm: dict, log: str, status: str,
         rep.defect(where, problem)
 
 
+PROOFS_LINE = re.compile(r"^\W*PROOFS:\s*(.*)$", re.M)
+
+
+def proofs_enabled(root: Path) -> bool | None:
+    """`features.proofs` of the repository profile at `root`; None when the profile does not load."""
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import repo_profile
+        return repo_profile.feature(str(root), "proofs")
+    except Exception:
+        return None
+
+
+def proofs_problem(log: str) -> str | None:
+    """What is wrong with the build log's `PROOFS:` record, None when the last one is acceptable."""
+    found = PROOFS_LINE.findall(log)
+    if not found:
+        return ("no `PROOFS:` line in ## Build log; the proof phase (references/work-on/phase-proofs.md) writes "
+                "`PROOFS: attached — ...` (`proof_run.py attach --log`) or `PROOFS: skipped — <reason>` "
+                "(`proof_run.py skip`) before status pr")
+    last = found[-1].strip()
+    if last.startswith("attached"):
+        return None
+    m = re.match(r"skipped\s*[—-]+\s*(\S.*)$", last)
+    if m:
+        return None
+    if last.startswith("blocked"):
+        return (f"the proof is blocked ({last[:120]}): the PR waits until the proof runs and `PROOFS: attached` is "
+                "logged, or the owner rules a skip (`proof_run.py skip --owner-ruling`)")
+    return f"the last `PROOFS:` line is neither `attached — ...` nor `skipped — <reason>`: {last[:80]}"
+
+
+def check_proofs(where: str, path: Path, log: str, status: str, rep: Report) -> None:
+    """A dossier at status pr or done, in a repository whose profile turns `features.proofs` on, carries its record."""
+    if status not in {"pr", "done"}:
+        return
+    root = path.resolve().parents[2]
+    enabled = proofs_enabled(root)
+    if enabled is None:
+        rep.warn(where, "the repository profile does not load, so the PROOFS: gate was not checked")
+        return
+    if enabled:
+        problem = proofs_problem(log)
+        if problem:
+            rep.defect(where, problem)
+
+
 def check_build_log(where: str, text: str, status: str, rep: Report, path: Path | None = None,
                     fm: dict | None = None, contract: str = "") -> None:
     """The gates read facts: the checklist artefact, the deferred record, the `Lesson:` trailers.
@@ -1547,6 +1597,7 @@ def check_build_log(where: str, text: str, status: str, rep: Report, path: Path 
     check_checklist(where, path, fm, contract, text, status, rep)
     check_deferred_record(where, path, fm, text, status, rep)
     check_visual_review(where, path, fm, text, status, rep)
+    check_proofs(where, path, text, status, rep)
 
 
 def check_contract_id(where: str, dossier_id: str, contract: str, rep: Report) -> None:
@@ -1559,7 +1610,7 @@ def check_contract_id(where: str, dossier_id: str, contract: str, rep: Report) -
     for i, line in enumerate(contract.splitlines(), 1):
         if pat.search(line):
             rep.defect(where, f"line {i} names the dossier's own id {dossier_id}; the contract is copied into source "
-                       "files, so the id would reach the contract commit. Describe the behaviour, or cite the Jira key")
+                       "files, so the id would reach the contract commit. Describe the behaviour, or cite the ticket key")
             return
 
 
@@ -1804,6 +1855,79 @@ def validate_adr(path: Path, repo_root: Path) -> Report:
         if name in sec:
             check_ste(f"{where} {name}", sec[name], rep)
     return rep
+
+
+# --------------------------------------------------------------------------
+# ADR, the repository's own format (profile `adr.format: envoy-bin-adr`)
+# --------------------------------------------------------------------------
+
+# `bin/adr new "<title>"` writes `<adr.dir>/<YYYYMMDDHHMM>-<slug>.md`: an H1 `# <ts> — <title>`, a `- **Status:**`
+# and a `- **Date:**` line, then Context / Decision / Consequences. No front matter and no Alternatives section:
+# rejected options go inside Decision. Spec: references/formats/adr.md, "The repository's own ADR tool".
+ENVOY_ADR_NAME = re.compile(r"^(\d{12})-[a-z0-9]+(?:-[a-z0-9]+)*\.md$")
+ENVOY_ADR_SECTIONS = ["## Context", "## Decision", "## Consequences"]
+ENVOY_ADR_STATUSES = ("Proposed", "Accepted", "Superseded", "Deprecated", "Rejected")
+ENVOY_ADR_SKIP_FILES = {"INDEX.md", "README.md"}
+
+
+def adr_settings(root: Path) -> tuple[str, Path]:
+    """(`adr.format`, the ADR directory) from the repository profile. Raises repo_profile.ProfileError."""
+    prof = repo_profile.load(str(root))
+    return prof["adr"]["format"], root / prof["adr"]["dir"]
+
+
+def validate_envoy_adr(path: Path, repo_root: Path) -> Report:
+    """One ADR in the `bin/adr` format. The pipeline runs it on the ADRs a branch adds: a published record is
+    never rewritten, so the older, free-form records are not held to the scaffold."""
+    rep = Report()
+    where = path.name
+    text = path.read_text()
+    m = ENVOY_ADR_NAME.match(path.name)
+    if not m:
+        rep.defect(where, "the file name is not `<YYYYMMDDHHMM>-<slug>.md`; create the ADR with `bin/adr new`")
+    if text.startswith("---\n"):
+        rep.defect(where, "the ADR has front matter; the `bin/adr` format has none")
+    h1 = re.search(r"^# (.+)$", text, re.M)
+    ts = m.group(1) if m else None
+    if not h1 or not ts or not re.match(rf"{ts} [—–-] \S", h1.group(1)):
+        rep.defect(where, f"the H1 is not `# {ts or '<timestamp>'} — <title>`")
+    status = re.search(r"^- \*\*Status:\*\*\s*(\S+)", text, re.M)
+    if not status or status.group(1).strip("*`") not in ENVOY_ADR_STATUSES:
+        rep.defect(where, f"no `- **Status:** <{' | '.join(ENVOY_ADR_STATUSES)}>` line")
+    if not re.search(r"^- \*\*Date:\*\*\s*\d{4}-\d{2}-\d{2}\b", text, re.M):
+        rep.defect(where, "no `- **Date:** YYYY-MM-DD` line")
+    body = text
+    found = heading_order(body)
+    if "## Alternatives" in found:
+        rep.defect(where, "an `## Alternatives` section; the rejected options go inside `## Decision`")
+    core = [h for h in found if h in ENVOY_ADR_SECTIONS]
+    if core != ENVOY_ADR_SECTIONS:
+        missing = [h for h in ENVOY_ADR_SECTIONS if h not in found]
+        rep.defect(where, f"missing section(s): {', '.join(missing)}" if missing
+                   else f"sections are out of order; expected {' -> '.join(ENVOY_ADR_SECTIONS)}")
+    if "<!--" in text:
+        rep.defect(where, "a scaffold comment of `bin/adr new` is still in the file; replace it with the content")
+    sec = sections(body)
+    if "## Decision" in sec and not prose_lines(sec["## Decision"]):
+        rep.defect(f"{where} ## Decision", "section is empty")
+    if "## Consequences" in sec and len(sec["## Consequences"].strip()) < 40:
+        rep.warn(f"{where} ## Consequences", "very short; state the constraint a future change must respect, "
+                 "not a summary of the work")
+    return rep
+
+
+def envoy_adr_targets(root: Path, adr_dir: Path, base: str | None) -> list[Path]:
+    """The ADRs this branch added under `adr_dir` (relative to `base`); every record when there is no base."""
+    if not adr_dir.exists():
+        return []
+    rel_dir = adr_dir.relative_to(root).as_posix()
+    if base:
+        try:
+            own = own_added(root, base, branch_tip(root), rel_dir)
+            return [root / r for r in sorted(own) if Path(r).name not in ENVOY_ADR_SKIP_FILES and r.endswith(".md")]
+        except RuntimeError:
+            pass
+    return [p for p in sorted(adr_dir.glob("[0-9]*.md")) if p.name not in ENVOY_ADR_SKIP_FILES]
 
 
 # --------------------------------------------------------------------------
@@ -2284,7 +2408,14 @@ def run_finalize(root: Path, base: str) -> int:
     id_map: dict[str, str] = {}
 
     adr_dir = root / "docs" / "adr"
-    if adr_dir.exists():
+    try:
+        adr_format = adr_settings(root)[0]
+    except repo_profile.ProfileError as exc:
+        print(f"DEFECT  {exc}")
+        return 1
+    if adr_format != "asd":
+        print("finalize: ADR ids skipped — disabled by repo profile (adr.format); the timestamp of bin/adr is the id")
+    elif adr_dir.exists():
         by_id = collect_adr_ids(adr_dir)
         rel_by_id = {
             aid: [f"docs/adr/{p.name}" for p in files] for aid, files in by_id.items()
@@ -2531,6 +2662,86 @@ Accepted.
 
 - None.
 """
+
+
+ENVOY_GOOD_ADR = """# 202612061200 — Keep the ticket layer behind one tracker script
+
+- **Status:** Proposed
+- **Date:** 2026-12-06
+
+## Context
+
+The pipeline talks to two ticket systems, and each one has its own API.
+
+## Decision
+
+Use one script per call site. Rejected: a client per phase, because each phase would carry its own auth.
+
+## Consequences
+
+A new ticket system adds one backend to the script and changes no phase prose at all.
+"""
+
+
+def selftest_envoy_adr() -> bool:
+    """The `bin/adr` ADR format and the `ticket:` field: the profile switches the ADR checks, the defaults keep them."""
+    ok = True
+
+    def check(name: str, cond: bool, detail: str = "") -> None:
+        nonlocal ok
+        print(f"{'PASS' if cond else 'FAIL'} — {name}" + (f": {detail}" if detail and not cond else ""))
+        ok = ok and cond
+
+    print("\n--- selftest: adr.format envoy-bin-adr, and the ticket: field ---")
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        adrs = root / "docs" / "adrs"
+        adrs.mkdir(parents=True)
+        good = adrs / "202612061200-keep-the-ticket-layer-behind-one-tracker-script.md"
+        good.write_text(ENVOY_GOOD_ADR)
+        check("a bin/adr ADR with the three sections is clean", not validate_envoy_adr(good, root).defects,
+              str(validate_envoy_adr(good, root).defects))
+        bad = adrs / "202612061201-bad.md"
+        bad.write_text("---\nid: ADR-0001\n---\n# Bad\n\n## Context\n\n<!-- Situation -->\n\n## Decision\n\nx\n\n"
+                       "## Alternatives\n\n- y\n")
+        d = validate_envoy_adr(bad, root).defects
+        for want in ("front matter", "H1", "Status", "Date", "Alternatives", "Consequences", "scaffold comment"):
+            check(f"a bad bin/adr ADR is caught: {want}", any(want in x for x in d), str(d))
+        (adrs / "INDEX.md").write_text("# ADR Index\n")
+        prof = root / "envoy.json"
+        prof.write_text(json.dumps({"adr": {"format": "envoy-bin-adr", "dir": "docs/adrs"}}))
+        old = os.environ.get("ASD_PROFILE")
+        os.environ["ASD_PROFILE"] = str(prof)
+        try:
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc_index = main(["--root", tmp, "--write-index"])
+            check("--write-index is skipped under envoy-bin-adr and writes nothing",
+                  rc_index == 0 and "disabled by repo profile (adr.format)" in out.getvalue()
+                  and (adrs / "INDEX.md").read_text() == "# ADR Index\n" and not (root / "docs" / "adr").exists(),
+                  out.getvalue())
+            bad.unlink()
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc_all = main(["--root", tmp, "--all"])
+            check("--all checks the bin/adr ADRs in adr.dir, not docs/adr", rc_all == 0 and "1 ADR(s)" in out.getvalue(),
+                  out.getvalue())
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc_one = main(["--root", tmp, "--adr", "202612061200"])
+            check("--adr takes the bin/adr timestamp", rc_one == 0 and "1 ADR(s)" in out.getvalue(), out.getvalue())
+        finally:
+            if old is None:
+                os.environ.pop("ASD_PROFILE", None)
+            else:
+                os.environ["ASD_PROFILE"] = old
+
+    for label, fm, want in (("ticket: ENG-12", {"ticket": "ENG-12"}, False), ("the old jira: PROJ-1", {"jira": "PROJ-1"}, False),
+                            ("neither ticket: nor jira:", {}, True)):
+        r = Report()
+        check_keys("W-1", fm, ["ticket"], r)
+        check(f"dossier front matter with {label}", bool(r.defects) == want, str(r.defects))
+    return ok
 
 
 def selftest_finalize() -> bool:
@@ -3193,6 +3404,8 @@ def selftest() -> int:
         diagram_ok = selftest_diagram_gate()
         mode_ok = selftest_mode()
         blockers_ok = selftest_blocker_removal()
+        proofs_ok = selftest_proofs()
+        envoy_adr_ok = selftest_envoy_adr()
         return (
             rc
             if (
@@ -3216,6 +3429,8 @@ def selftest() -> int:
                 and diagram_ok
                 and mode_ok
                 and blockers_ok
+                and proofs_ok
+                and envoy_adr_ok
             )
             else 1
         )
@@ -4411,6 +4626,47 @@ def selftest_visual_review() -> bool:
     return ok
 
 
+def selftest_proofs() -> bool:
+    """The PROOFS: gate: only with features.proofs on, only at status pr or done."""
+    ok = True
+
+    def case(name: str, cond: bool) -> None:
+        nonlocal ok
+        print(("PASS  " if cond else "FAIL  ") + "proofs: " + name)
+        ok = ok and cond
+
+    case("no line is a problem", proofs_problem("- started\n") is not None)
+    case("attached passes", proofs_problem("- PROOFS: attached — 4 files to ENG-1; PR x ## Proofs (ticket-links)\n") is None)
+    case("skipped with a reason passes", proofs_problem("- PROOFS: skipped — no GUI and no integration test\n") is None)
+    case("skipped without a reason fails", proofs_problem("- PROOFS: skipped —\n") is not None)
+    case("blocked fails, naming the way out", "owner rules a skip" in (proofs_problem("- PROOFS: blocked — node\n") or ""))
+    case("the last line decides", proofs_problem("- PROOFS: attached — x\n- PROOFS: failed — y\n") is not None)
+    saved = os.environ.get("ASD_PROFILE")
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / ".discovery" / "dossiers").mkdir(parents=True)
+        dossier = root / ".discovery" / "dossiers" / "W-9-x.md"
+        prof = root / "profile.json"
+        try:
+            os.environ["ASD_PROFILE"] = str(prof)
+            prof.write_text(json.dumps({"features": {"proofs": True}}))
+            for status, log, want in (("pr", "- started\n", 1), ("review", "- started\n", 0),
+                                      ("done", "- PROOFS: skipped — backend only\n", 0)):
+                rep = Report()
+                check_proofs("x", dossier, log, status, rep)
+                case(f"proofs on, status {status}: {want} defect(s)", len(rep.defects) == want)
+            prof.write_text(json.dumps({}))
+            rep = Report()
+            check_proofs("x", dossier, "- started\n", "pr", rep)
+            case("proofs off (the default): no defect", not rep.defects)
+        finally:
+            if saved is None:
+                os.environ.pop("ASD_PROFILE", None)
+            else:
+                os.environ["ASD_PROFILE"] = saved
+    return ok
+
+
 def selftest_census_gates() -> bool:
     """#647 / #643: the post-sync census warning and the row-3 library evidence shape."""
     sync = "- SYNC: merged production@abc1234 mid-run, 0 conflicts\n"
@@ -5469,7 +5725,7 @@ def selftest_diagram_gate() -> bool:
     return not fails
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -5563,14 +5819,19 @@ def main() -> int:
         action="store_true",
         help="check this script against a reference pair",
     )
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     if args.selftest:
         return selftest()
 
     root = Path(args.root).resolve()
     dossier_dir = root / ".discovery" / "dossiers"
-    adr_dir = root / "docs" / "adr"
+    try:
+        adr_format, adr_dir = adr_settings(root)
+    except repo_profile.ProfileError as exc:
+        print(f"DEFECT  {exc}")
+        return 1
+    envoy_adr = adr_format == "envoy-bin-adr"
 
     if args.mode:
         return run_mode(root)
@@ -5591,6 +5852,9 @@ def main() -> int:
     if args.normalize_pr:
         return normalize_pr_repo(str(root))
 
+    if args.write_index and envoy_adr:
+        print("--write-index skipped — disabled by repo profile (adr.format); run `bin/adr index` instead")
+        return 0
     if args.write_index:
         adr_dir.mkdir(parents=True, exist_ok=True)
         (adr_dir / "index.md").write_text(render_index(adr_rows(adr_dir)))
@@ -5635,13 +5899,18 @@ def main() -> int:
         return 1
     if args.adr:
         num = args.adr.replace("ADR-", "")
-        targets_a = sorted(adr_dir.glob(f"{num}-*.md"))
+        if envoy_adr:
+            num = Path(args.adr).name.removesuffix(".md")
+            targets_a = sorted(adr_dir.glob(f"{num}*.md"))
+        else:
+            targets_a = sorted(adr_dir.glob(f"{num}-*.md"))
         if not targets_a:
             print(f"DEFECT  no ADR matches '{args.adr}' in {adr_dir}")
             return 1
     if args.all or (not args.dossier and not args.adr):
         targets_d = sorted(dossier_dir.glob("*.md")) if dossier_dir.exists() else []
-        targets_a = adr_targets(adr_dir)
+        targets_a = (envoy_adr_targets(root, adr_dir, args.base or default_base(root)) if envoy_adr
+                     else adr_targets(adr_dir))
         if not targets_d and not targets_a:
             print(f"nothing to check under {dossier_dir} or {adr_dir}")
             return 0
@@ -5650,8 +5919,8 @@ def main() -> int:
         rep.merge(validate_dossier(p, root, Path(args.worktree).resolve() if args.worktree else None))
     check_blocker_removals(root, targets_d, args.base or default_base(root), rep)
     for p in targets_a:
-        rep.merge(validate_adr(p, root))
-    if adr_dir.exists() and (args.all or args.adr or not args.dossier):
+        rep.merge(validate_envoy_adr(p, root) if envoy_adr else validate_adr(p, root))
+    if adr_dir.exists() and not envoy_adr and (args.all or args.adr or not args.dossier):
         check_index(adr_dir, rep)
     if dossier_dir.exists() and (args.all or not (args.dossier or args.adr)):
         check_dossier_ids(dossier_dir, rep)

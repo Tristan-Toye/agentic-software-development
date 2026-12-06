@@ -26,6 +26,26 @@
    `merge=union` driver, so they merge clean locally and finalize renumbers
    what the union left duplicated.
 
+   **Profile `adr.format: envoy-bin-adr`: the repository's own ADR tool owns
+   the ids and the index.** The timestamp of `bin/adr` is the id, so there is
+   nothing to renumber: `--finalize-ids` prints `ADR ids skipped — disabled
+   by repo profile (adr.format)` and still settles the LRN ids. Do not run
+   `claim_id.py` or `git restore` on an index. Nothing regenerates the index
+   on the target, so the branch commits it itself, after the merge:
+
+   ```bash
+   python3 "${PLUGIN_ROOT}/scripts/validate_pipeline.py" \
+     --finalize-ids --base origin/<target>
+   python3 "${PLUGIN_ROOT}/scripts/validate_pipeline.py" --base origin/<target>
+   bin/adr index
+   git add <adr.dir>/INDEX.md && git commit -m "docs(adr): regenerate the ADR index"
+   ```
+
+   Commit only when `bin/adr index` changed the file. A conflict on
+   `INDEX.md` at the merge is resolved by running `bin/adr index` on the
+   merged tree, never by hand. With `features.adr: false` the index step is
+   `skipped — disabled by repo profile (features.adr)`.
+
    **Review every `updated dossier` line the finalizer prints before you
    commit** — read the diff (`git diff --stat`, or `git_state.py --full`) for each
    one it names. It rewrites only dossiers this branch added or modified; a
@@ -126,7 +146,7 @@
    Detail: `ref_section` with `phase-9-conditional` and the heading "New diagrams: create the stems the dossier lists". (when the dossier's `Diagrams new:` line lists a stem.)
 
 2. **Get the final verdict on the head the PR will carry** and keep the
-    evidence — it goes in the PR description and in the Jira comment. Under
+    evidence — it goes in the PR description and in the ticket comment. Under
     `ci` the run is CI's on the pushed final head: push, wait, and keep the
     run URL and the counts read from its log; there is no local run beside
     it. Under `local`, use the recorded full `SUITE-COMMAND` when relevant
@@ -166,7 +186,10 @@
    changed` — grouped by theme, with the non-obvious choices explained and the
    verification stated. When Phase 8b drafted a rule, add a `## Pending
    ratification` section carrying the rule text, why, and its trail. Reference
-   the **Jira ticket**. **In local mode scrub the dossier ID and every
+   the **ticket** (its key, and its URL under `tracker.kind: linear`). The
+   PR title is `<TICKET-KEY>: <title>`; under the profile's `commits.subject:
+   conventional` it is `type(scope): summary`, and the key goes in the body
+   only. **In local mode scrub the dossier ID and every
    `.discovery/` path** — they are local and gitignored. In committed mode
    the dossier is inside this PR, so the description may name it; the
    worktree names are scrubbed in both modes. When `## Build log` holds any
@@ -178,12 +201,27 @@
    Under `ci` the branch is already on the remote and the draft PR already
    open from Phase 6: set the description as its body (`gh pr edit
    --body-file <draft>`) and mark it ready (`gh pr ready`). Under `local`,
-   open it programmatically now when the host supports it. **On Bitbucket
+   open it programmatically now when the host supports it. Under the
+   profile's `contract_docs: strip_before_push` this is the first push:
+   strip the contract docs first, exactly as Phase 6 says for `ci` (strip,
+   the round check, whose deferred lint gates now run, commit, log `CONTRACT-DOCS:
+   stripped ...`).
+   Under `ci` the strip was done in Phase 6, and the guards refuse a push
+   that carries the docs again. **On Bitbucket
    it does not**: push the branch, then hand the user
    the create-PR link and the description as the body, and **ask for the
    PR URL back**. Set `status: pr` while you wait — a run that ends here is
    resumable from exactly this point. Committed mode: commit the dossier
    before the push, so the PR opens with the build record in it.
+   **A stacked PR** (this build on an open plan PR, or a `/fix-deferred` PR
+   on this one) keeps the stack's order. The foundation PR sits at the
+   bottom and merges first. An upper layer stays a draft until the layer
+   below it merges or is marked ready: the merge queue refuses a stack with
+   a draft in it. Move a stack onto a new base with the stack tool
+   (`gh stack rebase`, or `git rebase --update-refs`), never one branch at a
+   time by hand; a sync of one branch with its base stays a merge (step 1).
+   Never flatten a stack into one PR, or retarget an upper layer to the
+   target, to make it merge.
    **Under `local`, wait for the PR's own CI before step 5** when the host
    runs CI on it: `python3 ${PLUGIN_ROOT}/scripts/wait_ci.py --pr <N> --log <dossier>`
    (under the runner: end the turn with `RUNNER: WAITING ci:<N>` and read the
@@ -205,6 +243,12 @@
    log and the PR description, and go on; the stub integration (`/stub`) owns
    cross-dossier red. Only a red check inside this change's own files stays a
    fix-it item (above).
+   **Proofs, before `status: pr`.** When the profile turns `features.proofs`
+   on: `ref_section` with `phase-proofs` and the heading "Phase 9 — the VRT
+   result and the attachment". CI's visual-regression result is ruled, the
+   proofs go to the PR's `## Proofs` section and to the ticket, and the build
+   log gets its `PROOFS:` line. The validator refuses `status: pr` without it.
+   The ticket comment of step 6 then names the proofs too.
 5. **Record the URL and remove the worktree.** Once the URL is in hand, write it
    to the front matter as `pr: [<url>]` (the canonical form: a list of full PR URLs, `dossier_edit.py set <dossier> pr=<url>` writes it) and set `status: done`. Committed mode: commit that
    final state on `X` and push it — the branch is yours, the PR picks the
@@ -226,14 +270,23 @@
    main checkout.** The branch stays on the remote; the PR is the
    user's from here.
    **Do not wait for the merge and do not track it.** Review comments on the PR
-   are new work, and they get a **fresh worktree** — a new `/work-on` run on this
-   dossier, or a new dossier. Never reopen the worktree that produced the PR.
+   are new work, and they get a **fresh worktree** — `/fix-pr-comments` for the
+   unresolved review threads, a new `/work-on` run on this dossier, or a new
+   dossier. Never reopen the worktree that produced the PR.
 
    Detail: `ref_section` with `phase-9-conditional` and the heading "Post-merge cleanup, and the rule that a cleanup never stashes another run's state". (only when the user reports the merge and asks for it, or `/after-merge` starts it; never as part of this run.)
 
- 6. **Comment on the Jira ticket** one time: what changed, the review rounds, the
+ 6. **Comment on the ticket** one time: what changed, the review rounds, the
    test result, and the PR URL. Narrative only, no duration — Tempo holds the
-   time. Transition the ticket only if the user confirms.
+   time. Transition the ticket only if the user confirms. By `tracker.kind`:
+   `jira` → the Atlassian tools (`addCommentToJiraIssue`); `linear` → write
+   the comment to a file and run `python3 ${PLUGIN_ROOT}/scripts/tracker.py
+   comment --root <X> --ticket <KEY> --body-file <file>` (exit 1: log the
+   message and give the comment text in the report; the PR stands);
+   `none`, or no ticket → `skipped — disabled by repo profile (tracker.kind)`
+   or `skipped — no ticket`. A proof file the run made (`features.proofs`)
+   goes on the ticket with `tracker.py attach --root <X> --ticket <KEY>
+   --file <path> --title <title>`, and the comment links what it printed.
 7. **Finalize the Tempo session** (`references/time-logging.md`) and report the
    block. If finalize refuses — below the floor, or across a day boundary — say
    so and let the user hand-log. Never invent a duration.

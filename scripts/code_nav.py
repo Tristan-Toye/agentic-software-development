@@ -26,15 +26,31 @@ Rust is parsed with a small tokenizer (line and nested block comments, string,
 raw string, byte string, char literal vs lifetime), so brace matching and the end
 of an item are exact, not regex guesses. C# gets the same kind of scanner (comments, verbatim, interpolated and raw strings and
 preprocessor lines masked; types and members found by bracket pairing). Python goes
-through `ast`. Markdown is
+through `ast`. TypeScript and JavaScript (.ts .tsx .mts .cts .js .jsx .mjs .cjs) go
+through the target repository's own TypeScript compiler (scripts/ts_nav.mjs, run with
+bun or node) when a node_modules/typescript with the JavaScript API lies between the
+file and the repository root; otherwise through a scanner (comments, strings,
+templates and regex literals masked; a statement without `;` ends at a line break
+before a new declaration), and the output then ends with a `note:` line that says
+so. Overloads are one item; a getter and a setter of one name are `X.name:get` and
+`X.name:set`; an exported arrow function is a `function`; JSDoc is the doc comment.
+CODE_NAV_TS=<typescript.js> picks the compiler, CODE_NAV_TS=off forces the scanner,
+CODE_NAV_JS=<command> picks the runtime. Markdown is
 split on headings, fences respected.
+
+The repository profile (scripts/repo_profile.py, `nav.*`) turns parts off:
+`nav.structural: false` refuses outline, find, callers, search, replace and item in
+full, signature and members mode; `nav.contract` (`everywhere`, `surface`, `off`)
+governs item in contract and doc mode, `surface` asking scripts/contract_surface.py
+whether the symbol is on the contract surface of the dossier being built. A refusal
+exits 3 with a message that says what to read instead.
 
 # Usage
 
     code_nav.py outline FILE                        every item: lines, kind, name, first doc line
     code_nav.py item FILE SYMBOL [--mode M]         one item; M = full|contract|doc|signature
     code_nav.py find SYMBOL [--root DIR] [--kind K] [--limit 40]
-                                                    where SYMBOL is defined, across .rs, .py and .cs
+                                                    where SYMBOL is defined, across .rs, .py, .cs and TypeScript/JavaScript
     code_nav.py callers SYMBOL [--root DIR] [--path FILE] [--limit 40] [--timeout 20] [--no-ra]
                                                     the call sites of a function: path:line, enclosing item, exact|inferred
     code_nav.py search "KEYWORDS" [--root DIR] [--kind K] [--limit 40]
@@ -61,7 +77,10 @@ still parse, and is written atomically (tempfile + os.replace).
 For Rust it asks rust-analyzer first (rows `exact`, hard time limit --timeout for the whole attempt,
 server start included); when it is absent, fails or times out it says so on stderr and falls back
 to a name search over the tree (`name(`, `.name(`, `::name(`, `name::<`; comments and string
-literals skipped; rows `inferred`: a same-named function elsewhere is listed too). Python and C#
+literals skipped; rows `inferred`: a same-named function elsewhere is listed too). TypeScript asks
+the compiler's LanguageService (the incoming calls of the definition, from the tsconfig nearest the
+defining file, path aliases included; rows `exact`; files outside that project get the name search),
+within --timeout; without the compiler it is the name search. Python and C#
 always use the name search (Python through `ast`, so only real calls count). The environment
 variable CODE_NAV_NO_RA=1 (or --no-ra) skips rust-analyzer.
 
@@ -72,9 +91,11 @@ Every output is cut at --max-chars (default 12000) with a
 `(truncated: N more chars — narrow the request)` tail.
 
 Exit codes: 0 done; 1 symbol or section not found / ambiguous; 2 unusable input
-(unknown file type, unreadable or unparsable file, bad arguments).
+(unknown file type, unreadable or unparsable file, bad arguments, a profile that does
+not load); 3 refused by the repository profile.
 
-No third-party imports: this runs wherever python3 (3.10+) does.
+No third-party imports: this runs wherever python3 (3.10+) does (TypeScript through the
+compiler also needs bun or node and the target repository's own typescript).
 """
 
 from __future__ import annotations
@@ -96,7 +117,7 @@ from typing import Any
 
 DEFAULT_MAX = 12000
 # .claude/ holds Claude Code worktrees: stale copies of the same tree.
-SKIP_DIRS = {"target", ".git", "node_modules", ".venv", "__pycache__", ".claude", ".agent-staging"}
+SKIP_DIRS = {"target", ".git", "node_modules", ".venv", "__pycache__", ".claude", ".agent-staging", ".next", ".turbo"}
 MAX_FILE_BYTES = 3_000_000
 
 
@@ -938,6 +959,855 @@ def parse_python(text: str) -> list[Item]:
     return collect(tree.body, "")
 
 
+# ---------------------------------------------------------------- TypeScript and JavaScript
+#
+# Two parsers, one item model. With `typescript` resolvable from the file (a node_modules between the file and the
+# repository root that holds the compiler's JavaScript API) and bun or node on PATH, scripts/ts_nav.mjs parses
+# with the compiler, and `callers` asks its LanguageService (call hierarchy, the tsconfig nearest the defining file,
+# path aliases included). Otherwise the scanner below runs and every output says so (TS_NOTE). JSDoc `/** */` is the
+# doc comment and the contract.
+
+TS_EXTS = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
+TS_ENV = "CODE_NAV_TS"  # a typescript.js to use for every file (tests); `off` = never the compiler, the scanner only
+JS_ENV = "CODE_NAV_JS"  # the JavaScript runtime command (default: bun, else node)
+TS_HELPER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ts_nav.mjs")
+TS_FN_KINDS = ("function", "method", "constructor")
+TS_NOTES: set[str] = set()  # the scanner fallback, said once at the end of the output
+_REGEX_PREV = set("(,=:[!&|?{;+-*%<>~^")
+_REGEX_KW = {"return", "typeof", "case", "do", "else", "in", "of", "new", "delete", "void", "throw", "yield", "await", "instanceof"}
+_TS_STMT_START = re.compile(r"(?:export|import|function|class|interface|type|enum|const|let|var|declare|abstract|async|namespace|module|default)\b|@")
+_TS_CONT = set("=,(:[{|&+-*/?.<!%^~")  # a line ending in one of these goes on (`=>` too; a closing `>` does not)
+_TS_NEXT_CONT = re.compile(r"[.?:|&+\-*/=<>,(\[`%^]|(?:as|satisfies|in|instanceof|extends|keyof)\b")
+_TS_TYPE_PREV = set(":|&<,(=?[")
+_TS_STMT_MODS = {"export", "default", "declare", "abstract", "async"}
+_TS_MEMBER_MODS = {"public", "private", "protected", "static", "readonly", "abstract", "override", "declare", "accessor", "async"}
+_TS_IDENT = re.compile(r"[A-Za-z_$][\w$]*")
+
+
+def ts_mask(src: str) -> tuple[str, list[tuple[int, int]]]:
+    """The source with comments, string, template and regex literal contents blanked (newlines and length kept),
+    plus every `/** */` doc comment as (start, end). A quote with no closing quote on its line is text (JSX), not a
+    string; a `/` starts a regex literal only where an operand is expected."""
+    n = len(src)
+    out = list(src)
+    docs: list[tuple[int, int]] = []
+
+    def blank(a: int, b: int) -> None:
+        for k in range(a, b):
+            if out[k] != "\n":
+                out[k] = " "
+
+    def line_no(i: int) -> int:
+        return src.count("\n", 0, i) + 1
+
+    def quote_end(j: int) -> int:
+        """Past the closing quote of the string that opens at j, or -1 when the line ends first."""
+        q, k = src[j], j + 1
+        while k < n:
+            c = src[k]
+            if c == "\\":
+                k += 2
+                continue
+            if c == q:
+                return k + 1
+            if c == "\n":
+                return -1
+            k += 1
+        return -1
+
+    def tmpl_end(j: int) -> int:
+        while j < n:
+            c = src[j]
+            if c == "\\":
+                j += 2
+                continue
+            if c == "`":
+                return j + 1
+            if src.startswith("${", j):
+                j = expr_end(j + 2)
+                continue
+            j += 1
+        raise ParseError(f"unterminated template literal near line {line_no(min(j, n - 1))}")
+
+    def regex_end(i: int, prev: int) -> int:
+        """Past the regex literal (flags included) that starts at the `/` at i, or -1 when it is a division or a
+        JSX closing tag. `prev` is the last significant character before it."""
+        p = src[prev] if prev >= 0 else ""
+        word = ""
+        if p and (p.isalnum() or p in "_$"):
+            k = prev
+            while k >= 0 and (src[k].isalnum() or src[k] in "_$"):
+                k -= 1
+            word = src[k + 1:prev + 1]
+        if p == "<" and prev == i - 1 or not (prev < 0 or p in _REGEX_PREV or word in _REGEX_KW):
+            return -1
+        k, cls = i + 1, False
+        while k < n and src[k] != "\n":
+            ch = src[k]
+            if ch == "\\":
+                k += 2
+                continue
+            if ch == "[":
+                cls = True
+            elif ch == "]":
+                cls = False
+            elif ch == "/" and not cls:
+                break
+            k += 1
+        if k >= n or src[k] != "/":
+            return -1
+        k += 1
+        while k < n and src[k].isalpha():
+            k += 1
+        return k
+
+    def expr_end(j: int) -> int:
+        depth = 0
+        prev = j - 1
+        while j < n:
+            c = src[j]
+            if c == "/" and not src.startswith("//", j) and not src.startswith("/*", j):
+                e = regex_end(j, prev)
+                if e > 0:
+                    prev, j = e - 1, e
+                    continue
+            if not c.isspace():
+                prev = j
+            if c in "'\"":
+                e = quote_end(j)
+                j = e if e > 0 else j + 1
+                continue
+            if c == "`":
+                j = tmpl_end(j + 1)
+                continue
+            if src.startswith("//", j):
+                e = src.find("\n", j)
+                j = n if e < 0 else e
+                continue
+            if src.startswith("/*", j):
+                e = src.find("*/", j + 2)
+                j = n if e < 0 else e + 2
+                continue
+            if c == "{":
+                depth += 1
+            elif c == "}":
+                if depth == 0:
+                    return j + 1
+                depth -= 1
+            j += 1
+        raise ParseError(f"unterminated template expression near line {line_no(min(j, n - 1))}")
+
+    prev = -1  # last significant code character
+    i = 0
+    if src.startswith("#!"):
+        i = src.find("\n")
+        i = n if i < 0 else i
+        blank(0, i)
+    while i < n:
+        c = src[i]
+        if c == "/" and src.startswith("//", i):
+            j = src.find("\n", i)
+            j = n if j < 0 else j
+            blank(i, j)
+            i = j
+            continue
+        if c == "/" and src.startswith("/*", i):
+            j = src.find("*/", i + 2)
+            if j < 0:
+                raise ParseError(f"unterminated block comment at line {line_no(i)}")
+            j += 2
+            if src.startswith("/**", i) and not src.startswith("/***", i) and src[i:j] != "/**/":
+                docs.append((i, j))
+            blank(i, j)
+            i = j
+            continue
+        if c in "'\"":
+            j = quote_end(i)
+            if j < 0:  # JSX text such as `it's`
+                prev = i
+                i += 1
+                continue
+            blank(i + 1, j - 1)
+            prev = j - 1
+            i = j
+            continue
+        if c == "`":
+            j = tmpl_end(i + 1)
+            blank(i + 1, j - 1)
+            prev = j - 1
+            i = j
+            continue
+        if c == "/":
+            k = regex_end(i, prev)
+            if k > 0:
+                blank(i, k)
+                out[k - 1] = "0"  # an operand: a regex at a line end does not continue the statement
+                prev = k - 1
+                i = k
+                continue
+        if not c.isspace():
+            prev = i
+        i += 1
+    return "".join(out), docs
+
+
+def jsdoc_first(text: str, spans: list[tuple[int, int]]) -> str:
+    for a, b in spans:
+        for ln in text[a:b].split("\n"):
+            ln = re.sub(r"^\s*(?:/\*\*|\*(?!/))?\s?", "", ln)
+            ln = re.sub(r"\*/\s*$", "", ln).strip()
+            if ln:
+                return re.sub(r"\s+", " ", ln)[:100]
+    return ""
+
+
+def ts_merge_overloads(items: list[Item]) -> list[Item]:
+    """Bodiless overload signatures and the implementation after them are one item; a getter and a setter of one
+    name become `X.name:get` / `X.name:set`. The compiler path (ts_nav.mjs) applies the same rule."""
+    out: list[Item] = []
+    open_overload = False
+    for it in items:
+        prev = out[-1] if out else None
+        if prev is not None and open_overload and prev.qname == it.qname and it.kind in TS_FN_KINDS:
+            prev.end, prev.sig_end, prev.open = it.end, it.sig_end, it.open
+            prev.docs = prev.docs + it.docs
+            prev.end_line = it.end_line
+            open_overload = it.open is None and it.sig_end >= it.end
+            continue
+        open_overload = it.kind in TS_FN_KINDS and it.open is None and it.sig_end >= it.end
+        out.append(it)
+    count: dict[str, int] = {}
+    for it in out:
+        if it.kind in ("get", "set"):
+            count[it.qname] = count.get(it.qname, 0) + 1
+    for it in out:
+        if it.kind in ("get", "set") and count[it.qname] > 1:
+            it.qname = f"{it.qname}:{it.kind}"
+            it.aliases.append(it.qname)
+    return out
+
+
+class TsParser:
+    """The self-contained TypeScript/JavaScript scanner: functions, classes and their members, interfaces and their
+    members, types, enums, namespaces, `const`/`let`/`var` (an arrow function or function expression makes a
+    `function`), re-exports and default exports, with their `/** */` docs. A statement without `;` ends at a line
+    break before a line that starts a new declaration. Angle brackets are counted only in declaration headers, so a
+    brace in a generic or a return type is never taken for a body."""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.S = Source(text)
+        self.code, self.doc_spans = ts_mask(text)
+        self.pairs = pair_brackets(self.code)
+
+    def ws(self, p: int, end: int) -> int:
+        while p < end and self.code[p].isspace():
+            p += 1
+        return p
+
+    def rtrim(self, p: int) -> int:
+        while p > 0 and self.code[p - 1].isspace():
+            p -= 1
+        return p
+
+    def boundary(self, q: int, end: int, member: bool) -> bool:
+        """True when the line break at q ends the statement (or member) before it."""
+        nxt = self.ws(q, end)
+        if nxt >= end:
+            return True
+        before = self.rtrim(q)
+        last = self.code[before - 1] if before > 0 else ""
+        if (last in _TS_CONT or self.code.startswith("=>", before - 2)) and not self.code.startswith("++", before - 2) \
+                and not self.code.startswith("--", before - 2):
+            return False
+        ch = self.code[nxt]
+        if ch == "}":
+            return True
+        if member:
+            return ch.isalpha() or ch in "_$#@['\"*"
+        return not _TS_NEXT_CONT.match(self.code, nxt) or self.code.startswith("++", nxt) or self.code.startswith("--", nxt)
+
+    def stmt_end(self, q: int, end: int, member: bool | str = False) -> int:
+        """Past the end of the statement (or member) from q. `member == "iface"`: an interface or type-literal member,
+        which a `,` outside angle brackets ends too."""
+        code, angle = self.code, 0
+        while q < end:
+            ch = code[q]
+            if ch in "([{":
+                q = self.pairs[q] + 1
+                continue
+            if member == "iface" and ch == "<":
+                angle += 1
+            elif member == "iface" and ch == ">" and angle and code[q - 1] != "=":
+                angle -= 1
+            if ch == ";" or (member == "iface" and ch == "," and not angle):
+                return q + 1
+            if ch == "\n" and self.boundary(q, end, member):
+                return self.rtrim(q)
+            q += 1
+        return self.rtrim(end)
+
+    def find_body(self, q: int, end: int, member: bool | str, arrow_ok: bool) -> tuple[int, str]:
+        """(position, '{' | ';' | 'nl' | 'end') of what ends a declaration header from q."""
+        code, angle = self.code, 0
+        while q < end:
+            ch = code[q]
+            if ch == "<":
+                angle += 1
+            elif ch == ">" and code[q - 1] != "=" and angle:
+                angle -= 1
+            elif ch in "([":
+                q = self.pairs[q] + 1
+                continue
+            elif ch == "{":
+                b = self.rtrim(q)
+                p = code[b - 1] if b else ""
+                arrow = p == ">" and b >= 2 and code[b - 2] == "="
+                if angle or (p in _TS_TYPE_PREV and not arrow) or (arrow and not arrow_ok) or re.search(r"\b(?:keyof|typeof|as|is|in)\Z", code[max(0, b - 8):b]):
+                    q = self.pairs[q] + 1
+                    continue
+                return q, "{"
+            elif ch == ";" or (member == "iface" and ch == "," and not angle):
+                return q, ";"
+            elif ch == "}":
+                return q, "end"
+            elif ch == "\n" and not angle and self.boundary(q, end, member):
+                return q, "nl"
+            q += 1
+        return end, "end"
+
+    def make(self, kind: str, name: str, prefix: str, attr: int, prev_end: int, sig_start: int, sig_end: int,
+             end: int, open_: int | None) -> Item:
+        spans = [(s, e) for (s, e) in self.doc_spans if prev_end <= s < attr]
+        head = min([attr] + [s for s, _ in spans])
+        it = Item("typescript", kind, name, prefix + name, head=head, attr=attr, sig_start=sig_start,
+                  sig_end=sig_end, end=end, open=open_, docs=spans)
+        it.doc_first = jsdoc_first(self.text, spans)
+        it.start_line, it.end_line = self.S.line(head), self.S.line(max(end - 1, head))
+        return it
+
+    def decorators(self, p: int, end: int) -> int:
+        code = self.code
+        while p < end and code[p] == "@":
+            m = re.compile(r"@[\w$.]+").match(code, p)
+            if not m:
+                break
+            p = self.ws(m.end(), end)
+            if p < end and code[p] == "(":
+                p = self.ws(self.pairs[p] + 1, end)
+        return p
+
+    def arrow(self, q: int, end: int, member: bool = False) -> tuple[int, int, int | None] | None:
+        """For an initializer at q: (sig_end, item_end, open) when it is an arrow function or a function expression."""
+        code = self.code
+        q = self.ws(q, end)
+        while code.startswith("(", q) and q in self.pairs and not re.match(r"\s*=>", code[self.pairs[q] + 1:self.pairs[q] + 40]) \
+                and re.match(r"\(\s*(?:async\b|function\b|\()", code[q:q + 40]):
+            if re.match(r"\s*[(.`]", code[self.pairs[q] + 1:self.pairs[q] + 40]):
+                return None  # called at once (an IIFE): the value is its result, not a function
+            q = self.ws(q + 1, end)  # a parenthesised function
+        m = _TS_IDENT.match(code, q)
+        if m and m.group() == "async":
+            q = self.ws(m.end(), end)
+            m = _TS_IDENT.match(code, q)
+        if m and m.group() == "function":
+            pos, term = self.find_body(m.end(), end, False, False)
+            if term != "{":
+                return None
+            close = self.pairs[pos] + 1
+            return self.rtrim(pos), self.stmt_end(close, end, member), pos
+        if q < end and code[q] == "<":
+            depth = 0
+            while q < end:
+                depth += {"<": 1, ">": -1}.get(code[q], 0)
+                q += 1
+                if depth == 0:
+                    break
+            q = self.ws(q, end)
+        if q < end and code[q] == "(":
+            q = self.ws(self.pairs[q] + 1, end)
+        elif m and m.group() not in ("function",) and q == m.start():
+            q = self.ws(m.end(), end)
+        else:
+            return None
+        if q < end and code[q] == ":":  # the return type, through `=>` at depth 0
+            k = q + 1
+            while k < end and not code.startswith("=>", k):
+                if code[k] in "([{":
+                    k = self.pairs[k] + 1
+                    continue
+                if code[k] in ";\n" and code[k] == ";":
+                    return None
+                k += 1
+            q = k
+        if not code.startswith("=>", q):
+            return None
+        body = self.ws(q + 2, end)
+        if body < end and code[body] == "{":
+            close = self.pairs[body] + 1
+            return self.rtrim(body), self.stmt_end(close, end, member), body
+        return q + 2, self.stmt_end(body, end, member), None
+
+    def declarators(self, q: int, end: int) -> list[tuple[str, int, int]]:
+        """(name, start, end) of each declarator of `const a = 1, b = 2` from the first name at q."""
+        code, out, angle, init, start = self.code, [], 0, False, q
+        while q <= end:
+            ch = code[q] if q < end else ","
+            if q < end and ch in "([{":
+                q = self.pairs[q] + 1
+                continue
+            if ch == "=" and not code.startswith("=>", q) and not code.startswith("==", q):
+                init = True
+            elif ch == "<" and (not init or (code[q - 1].isalnum() or code[q - 1] in "_$")):
+                angle += 1  # a type annotation, or generic arguments (`satisfies Record<K, V>`, `f<A, B>()`)
+            elif ch == ">" and angle and code[q - 1] != "=":
+                angle -= 1
+            elif ch == "," and not angle:
+                m = _TS_IDENT.match(code, start)
+                stop = self.rtrim(q)
+                if stop > start and code[stop - 1] == ";":
+                    stop -= 1
+                if m:
+                    out.append((m.group(), start, stop))
+                start, init = self.ws(q + 1, end), False
+            q += 1
+        return out
+
+    def parse(self, start: int, end: int, prefix: str) -> list[Item]:
+        code = self.code
+        items: list[Item] = []
+        prev_end = start
+        p = self.ws(start, end)
+        while p < end:
+            if code[p] == ";":
+                prev_end = p + 1
+                p = self.ws(p + 1, end)
+                continue
+            attr = p
+            p = self.decorators(p, end)
+            sig_start = p
+            words: list[str] = []
+            q = p
+            after_default = -1
+            while True:
+                m = _TS_IDENT.match(code, q)
+                if not m or m.group() not in _TS_STMT_MODS:
+                    break
+                if m.group() in ("async", "abstract") and not re.match(r"\s+(?:function|class)\b", code[m.end():m.end() + 20]):
+                    break  # `async` of an arrow function, not a modifier
+                words.append(m.group())
+                q = self.ws(m.end(), end)
+                if m.group() == "default":
+                    after_default = q
+            m = _TS_IDENT.match(code, q)
+            kw = m.group() if m else ""
+            kw_end = m.end() if m else q
+            item_end = 0
+            new: list[Item] = []
+            if "export" in words and "default" not in words and (code[q:q + 1] in ("{", "*") or (kw == "type" and code[self.ws(kw_end, end):self.ws(kw_end, end) + 1] in ("{", "*"))):
+                item_end = self.stmt_end(q, end)
+                inner = q if code[q] in "{*" else self.ws(kw_end, end)
+                if code[inner] == "{":
+                    for part in code[inner + 1:self.pairs[inner]].split(","):
+                        names = _TS_IDENT.findall(part)
+                        names = [x for x in names if x != "type"]
+                        if names:
+                            new.append(self.make("re-export", names[-1], prefix, attr, prev_end, sig_start, item_end, item_end, None))
+                else:
+                    ns = re.match(r"\*\s*as\s+([\w$]+)", code[inner:item_end])
+                    src = re.search(r"\bfrom\s*(['\"].*?['\"])", self.text[inner:item_end])
+                    name = ns.group(1) if ns else "*" + (f" from {src.group(1)}" if src else "")
+                    new.append(self.make("re-export", name, prefix, attr, prev_end, sig_start, item_end, item_end, None))
+            elif "export" in words and code[q:q + 1] == "=" or ("default" in words and kw not in ("function", "class", "interface", "enum")):
+                q2 = self.ws(q + 1, end) if code[q:q + 1] == "=" else after_default
+                fn = self.arrow(q2, end)
+                if fn:
+                    sig_end, item_end, open_ = fn
+                    new.append(self.make("function", "default", prefix, attr, prev_end, sig_start, sig_end, item_end, open_))
+                else:
+                    item_end = self.stmt_end(q2, end)
+                    new.append(self.make("default", "default", prefix, attr, prev_end, sig_start, item_end, item_end, None))
+            elif kw == "function":
+                q2 = self.ws(kw_end, end)
+                if code[q2:q2 + 1] == "*":
+                    q2 = self.ws(q2 + 1, end)
+                nm = _TS_IDENT.match(code, q2)
+                name = nm.group() if nm else "default"
+                pos, term = self.find_body(nm.end() if nm else q2, end, False, False)
+                if term == "{":
+                    item_end = self.pairs[pos] + 1
+                    new.append(self.make("function", name, prefix, attr, prev_end, sig_start, self.rtrim(pos), item_end, pos))
+                else:
+                    item_end = pos + 1 if term == ";" else self.rtrim(pos)
+                    new.append(self.make("function", name, prefix, attr, prev_end, sig_start, item_end, item_end, None))
+            elif kw in ("class", "interface") or (kw == "enum") or (kw == "const" and _TS_IDENT.match(code, self.ws(kw_end, end)) and _TS_IDENT.match(code, self.ws(kw_end, end)).group() == "enum"):
+                if kw == "const":
+                    kw_end = self.ws(kw_end, end) + 4
+                    kw = "enum"
+                nm = _TS_IDENT.match(code, self.ws(kw_end, end))
+                name = nm.group() if nm and nm.group() not in ("extends", "implements") else "default"
+                pos, term = self.find_body(nm.end() if nm else kw_end, end, False, False)
+                if term != "{":
+                    raise ParseError(f"{kw} {name} without a body at line {self.S.line(sig_start)}")
+                item_end = self.pairs[pos] + 1
+                it = self.make(kw, name, prefix, attr, prev_end, sig_start, self.rtrim(pos), item_end, pos)
+                if kw != "enum":
+                    it.children = self.members(pos + 1, self.pairs[pos], it.qname + ".", iface=kw == "interface")
+                new.append(it)
+            elif kw in ("namespace", "module", "global") and (kw == "global" or re.match(r"\s+[\w$'\"]", code[kw_end:kw_end + 2]) or code[self.ws(kw_end, end)] in "'\""):
+                pos, term = self.find_body(kw_end, end, False, False)
+                raw = re.sub(r"\s+", "", self.text[kw_end:self.rtrim(pos)]) if kw != "global" else "global"
+                name = raw.strip("'\"") or kw
+                if term == "{":
+                    item_end = self.pairs[pos] + 1
+                    it = self.make("namespace", name, prefix, attr, prev_end, sig_start, self.rtrim(pos), item_end, pos)
+                    it.children = self.parse(pos + 1, self.pairs[pos], it.qname + ".")
+                else:
+                    item_end = pos + 1 if term == ";" else self.rtrim(pos)
+                    it = self.make("namespace", name, prefix, attr, prev_end, sig_start, item_end, item_end, None)
+                new.append(it)
+            elif kw == "type" and re.match(r"\s+[A-Za-z_$][\w$]*\s*(?:<|=)", code[kw_end:kw_end + 200]):
+                nm = _TS_IDENT.match(code, self.ws(kw_end, end))
+                item_end = self.stmt_end(nm.end(), end)
+                new.append(self.make("type", nm.group(), prefix, attr, prev_end, sig_start, item_end, item_end, None))
+            elif kw in ("const", "let", "var"):
+                nm = _TS_IDENT.match(code, self.ws(kw_end, end))
+                if not nm:
+                    item_end = self.stmt_end(kw_end, end)
+                else:
+                    q2 = self.ws(nm.end(), end)
+                    if "\n" in code[nm.end():q2] and code[q2:q2 + 1] not in (":", "=", "!"):
+                        q2 = nm.end()  # `let x` alone on its line
+                    if code[q2:q2 + 1] == "!":
+                        q2 = self.ws(q2 + 1, end)
+                    if code[q2:q2 + 1] == ":":  # a type annotation, through `=` at depth 0
+                        k = q2 + 1
+                        while k < end and code[k] not in "=;" or (k < end and code.startswith("=>", k)):
+                            if code[k] in "([{":
+                                k = self.pairs[k] + 1
+                                continue
+                            if code[k] == "\n" and self.boundary(k, end, False):
+                                break
+                            k += 1
+                        q2 = k
+                    fn = self.arrow(q2 + 1, end) if code[q2:q2 + 1] == "=" else None
+                    if fn:
+                        sig_end, item_end, open_ = fn
+                        new.append(self.make("function", nm.group(), prefix, attr, prev_end, sig_start, sig_end, item_end, open_))
+                    else:
+                        item_end = self.stmt_end(q2, end)
+                        decls = self.declarators(nm.start(), item_end)
+                        if len(decls) == 1:
+                            new.append(self.make(kw, nm.group(), prefix, attr, prev_end, sig_start, item_end, item_end, None))
+                        for name, a_, b_ in decls if len(decls) > 1 else []:
+                            new.append(self.make(kw, name, prefix, attr, prev_end, a_, b_, b_, None))
+            else:
+                item_end = self.stmt_end(q, end)
+                if item_end <= p:
+                    item_end = p + 1
+            items.extend(new)
+            prev_end = item_end
+            p = self.ws(item_end, end)
+        return ts_merge_overloads(items)
+
+    def members(self, start: int, end: int, prefix: str, iface: bool = False) -> list[Item]:
+        """The members of a class or interface body."""
+        code = self.code
+        mem: bool | str = "iface" if iface else True
+        items: list[Item] = []
+        prev_end = start
+        p = self.ws(start, end)
+        while p < end:
+            if code[p] in ";,":
+                prev_end = p + 1
+                p = self.ws(p + 1, end)
+                continue
+            attr = p
+            p = self.decorators(p, end)
+            sig_start = p
+            kind = ""
+            while True:
+                m = _TS_IDENT.match(code, p)
+                if not m:
+                    break
+                nxt = self.ws(m.end(), end)
+                follows = nxt < end and (code[nxt].isalpha() or code[nxt] in "_$#['\"*")
+                if m.group() in _TS_MEMBER_MODS and follows:
+                    p = nxt
+                    continue
+                if m.group() in ("get", "set") and follows:
+                    kind = m.group()
+                    p = nxt
+                break
+            if code[p:p + 1] == "*":
+                p = self.ws(p + 1, end)
+            if code[p:p + 1] == "[":
+                inner = code[p + 1:self.pairs[p]]
+                if re.match(r"\s*[\w$]+\s*:", inner):
+                    item_end = self.stmt_end(p, end, member=mem)
+                    items.append(self.make("index", "[index]", prefix, attr, prev_end, sig_start, item_end, item_end, None))
+                    prev_end, p = item_end, self.ws(item_end, end)
+                    continue
+                name = re.sub(r"\s+", "", self.text[p:self.pairs[p] + 1])
+                q = self.pairs[p] + 1
+            elif code[p:p + 1] in ("(", "<") or (code.startswith("new", p) and code[self.ws(p + 3, end):self.ws(p + 3, end) + 1] in "(<"):
+                name, q, kind = "()", p if code[p] in "(<" else p + 3, "call"
+            elif code[p:p + 1] in "'\"":
+                close = self.text.index(code[p], p + 1)
+                name, q = self.text[p + 1:close], close + 1
+            else:
+                m = re.compile(r"#?[\w$]+").match(code, p)
+                if not m:
+                    item_end = self.stmt_end(p, end, member=mem)
+                    prev_end, p = item_end, self.ws(max(item_end, p + 1), end)
+                    continue
+                name, q = m.group(), m.end()
+            q = self.ws(q, end)
+            if code[q:q + 1] in "?!":
+                q = self.ws(q + 1, end)
+            if code[q:q + 1] in ("(", "<"):
+                kind = kind or ("constructor" if name == "constructor" else "method")
+                pos, term = self.find_body(q, end, mem, False)
+                if term == "{":
+                    item_end = self.pairs[pos] + 1
+                    it = self.make(kind if kind != "call" else "call", name, prefix, attr, prev_end, sig_start, self.rtrim(pos), item_end, pos)
+                else:
+                    item_end = pos + 1 if term == ";" else self.rtrim(pos)
+                    if term == "end":
+                        item_end = self.rtrim(pos)
+                    it = self.make(kind, name, prefix, attr, prev_end, sig_start, item_end, item_end, None)
+            else:
+                fn = None
+                if code[q:q + 1] == ":":
+                    k = q + 1
+                    while k < end and code[k] not in "=;,}" or (k < end and code.startswith("=>", k)):
+                        if code[k] in "([{":
+                            k = self.pairs[k] + 1
+                            continue
+                        if code[k] == "\n" and self.boundary(k, end, mem):
+                            break
+                        k += 1
+                    q = k
+                if code[q:q + 1] == "=" and not code.startswith("=>", q):
+                    fn = self.arrow(q + 1, end, True)
+                if fn:
+                    sig_end, item_end, open_ = fn
+                    it = self.make("method", name, prefix, attr, prev_end, sig_start, sig_end, item_end, open_)
+                else:
+                    item_end = self.stmt_end(q, end, member=mem)
+                    it = self.make("property", name, prefix, attr, prev_end, sig_start, item_end, item_end, None)
+            items.append(it)
+            prev_end = item_end
+            p = self.ws(max(item_end, p + 1), end)
+        return ts_merge_overloads(items)
+
+
+def _ts_runtime() -> list[str] | None:
+    override = os.environ.get(JS_ENV)
+    if override:
+        return shlex.split(override)
+    for exe in ("bun", "node"):
+        found = shutil.which(exe)
+        if found:
+            return [found]
+    return None
+
+
+def _repo_top(path: str) -> str:
+    d = os.path.dirname(os.path.abspath(path))
+    while True:
+        if os.path.exists(os.path.join(d, ".git")):
+            return d
+        up = os.path.dirname(d)
+        if up == d:
+            return d
+        d = up
+
+
+def ts_module_for(path: str) -> tuple[str | None, str]:
+    """(typescript.js, '') for the compiler that serves `path`, or (None, why not). Searched: CODE_NAV_TS, then
+    `node_modules/typescript` in every directory from the file's up to the repository root, then the root's pnpm
+    store (`node_modules/.pnpm/node_modules/typescript`, then the newest `node_modules/.pnpm/typescript@*`). A
+    typescript without a JavaScript API (7.x, the native compiler) does not count."""
+    env = os.environ.get(TS_ENV, "")
+    if env == "off":
+        return None, f"{TS_ENV}=off"
+    if env:
+        return (env, "") if os.path.isfile(env) else (None, f"{TS_ENV}={env} is not a file")
+    top = _repo_top(path)
+    d = os.path.dirname(os.path.abspath(path))
+    cands = []
+    while True:
+        cands.append(os.path.join(d, "node_modules", "typescript", "lib", "typescript.js"))
+        if d == top or os.path.dirname(d) == d:
+            break
+        d = os.path.dirname(d)
+    cands.append(os.path.join(top, "node_modules", ".pnpm", "node_modules", "typescript", "lib", "typescript.js"))
+    store = os.path.join(top, "node_modules", ".pnpm")
+    try:  # pnpm's store at the root: the newest typescript there that still has the JavaScript API
+        vers = [n for n in os.listdir(store) if n.startswith("typescript@")]
+    except OSError:
+        vers = []
+    key = lambda n: [int(x) if x.isdigit() else 0 for x in re.split(r"[.@_-]", n.split("@", 1)[1])[:3]]  # noqa: E731
+    cands += [os.path.join(store, n, "node_modules", "typescript", "lib", "typescript.js") for n in sorted(vers, key=key, reverse=True)]
+    for c in cands:
+        if os.path.isfile(c):
+            return c, ""
+    return None, f"no typescript with a JavaScript API in a node_modules between {os.path.dirname(os.path.abspath(path))} and {top}"
+
+
+def ts_call(req: dict, timeout: float) -> dict:
+    """Run scripts/ts_nav.mjs with one request; raises Unusable on any failure (the caller falls back)."""
+    import json
+    import subprocess
+    rt = _ts_runtime()
+    if rt is None:
+        raise Unusable("neither bun nor node is on PATH")
+    try:
+        p = subprocess.run(rt + [TS_HELPER], input=json.dumps(req), capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        raise Unusable(f"the TypeScript compiler timed out after {timeout:g} s") from exc
+    except OSError as exc:
+        raise Unusable(f"cannot start {rt[0]}: {exc}") from exc
+    if p.returncode != 0:
+        raise Unusable(f"ts_nav.mjs failed: {(p.stderr or p.stdout).strip()[-300:]}")
+    try:
+        return json.loads(p.stdout)
+    except ValueError as exc:
+        raise Unusable("ts_nav.mjs printed no JSON") from exc
+
+
+class _Utf16:
+    """UTF-16 offsets (the compiler's) to Python string indexes."""
+
+    def __init__(self, text: str) -> None:
+        self.wide = [i for i, ch in enumerate(text) if ord(ch) > 0xFFFF]
+
+    def __call__(self, off: int | None) -> int | None:
+        if off is None or not self.wide:
+            return off
+        idx, k = off, 0
+        while k < len(self.wide) and self.wide[k] < idx:
+            k += 1
+            idx = off - k
+        return idx
+
+
+def ts_items_from(data: list[dict], text: str) -> list[Item]:
+    S = Source(text)
+    conv = _Utf16(text)
+
+    def build(d: dict) -> Item:
+        it = Item("typescript", d["kind"], d["name"], d["qname"], head=conv(d["head"]), attr=conv(d["attr"]),
+                  sig_start=conv(d["sig_start"]), sig_end=conv(d["sig_end"]), end=conv(d["end"]), open=conv(d["open"]),
+                  docs=[(conv(a), conv(b)) for a, b in d["docs"]], aliases=list(d.get("aliases", [])))
+        it.doc_first = jsdoc_first(text, it.docs)
+        it.start_line, it.end_line = S.line(it.head), S.line(max(it.end - 1, it.head))
+        it.children = [build(c) for c in d.get("children", [])]
+        return it
+
+    return [build(d) for d in data]
+
+
+_TS_CACHE: dict[str, list[dict]] = {}  # path -> the compiler's items, filled by ts_prime
+_TS_STAMP: dict[str, tuple[int, int]] = {}  # path -> (mtime_ns, size) the items were parsed at
+
+
+def _stamp(fp: str) -> tuple[int, int]:
+    try:
+        st = os.stat(fp)
+        return st.st_mtime_ns, st.st_size
+    except OSError:
+        return 0, -1
+
+
+def _cached(fp: str) -> bool:
+    if fp in _TS_CACHE and _TS_STAMP.get(fp) != _stamp(fp):
+        del _TS_CACHE[fp]
+    return fp in _TS_CACHE
+
+
+def _store(fp: str, items: list[dict]) -> None:
+    _TS_CACHE[fp] = items
+    _TS_STAMP[fp] = _stamp(fp)
+
+
+def ts_prime(paths) -> None:
+    """Parse many TypeScript files with the compiler in one call per typescript module (find, search and callers
+    open many files); files with no compiler are left to the scanner."""
+    groups: dict[str, list[str]] = {}
+    for fp in paths:
+        if not fp.lower().endswith(TS_EXTS) or _cached(os.path.abspath(fp)):
+            continue
+        mod, _ = ts_module_for(fp)
+        if mod:
+            groups.setdefault(mod, []).append(os.path.abspath(fp))
+    for mod, files in groups.items():
+        try:
+            res = ts_call({"op": "parse", "ts": mod, "files": files}, timeout=60 + len(files) / 20)
+        except Unusable:
+            continue
+        for fp, r in res.get("files", {}).items():
+            if "items" in r:
+                _store(fp, r["items"])
+
+
+def parse_ts(path: str, text: str) -> tuple[Source, list[Item]]:
+    """The compiler's items when typescript serves the file, else the scanner's (and a note)."""
+    absf = os.path.abspath(path)
+    if not _cached(absf):
+        mod, why = ts_module_for(path)
+        if mod:
+            try:
+                res = ts_call({"op": "parse", "ts": mod, "files": [absf]}, timeout=60)
+                r = res.get("files", {}).get(absf, {})
+                if "items" in r:
+                    _store(absf, r["items"])
+                else:
+                    why = r.get("error", "the compiler returned nothing")
+            except Unusable as exc:
+                why = str(exc)
+        if absf not in _TS_CACHE:
+            TS_NOTES.add(why)
+            p = TsParser(text)
+            return p.S, p.parse(0, len(text), "")
+    return Source(text), ts_items_from(_TS_CACHE[absf], text)
+
+
+def ts_syntax_errors(path: str, text: str) -> list[str]:
+    """Syntax errors of a TypeScript text: the compiler's when it serves the file, else the scanner's."""
+    mod, _ = ts_module_for(path)
+    if mod:
+        try:
+            return ts_call({"op": "check", "ts": mod, "file": os.path.abspath(path), "text": text}, timeout=60).get("errors", [])
+        except Unusable:
+            pass
+    try:
+        TsParser(text).parse(0, len(text), "")
+    except ParseError as exc:
+        return [str(exc)]
+    return []
+
+
+def contract_ts(it: Item, S: Source) -> str:
+    """A class, namespace: header + each member's docs and signature; a function, method or accessor: docs +
+    signature(s) with a block body as `{ … }` and an expression body as `…`. Interfaces, types, enums, consts and
+    properties stay whole."""
+    text, ls = S.text, S.head_start
+    if it.open is not None and it.kind in ("class", "namespace"):
+        indent = S.indent_of(it.head)
+        head = text[ls(it.head):it.sig_end] + " {"
+        if not it.children:
+            return head + " }"
+        return "\n".join([head] + [contract(ch, S) for ch in it.children] + [indent + "}"])
+    if it.kind in ("function", "method", "constructor", "get", "set", "call"):
+        if it.open is not None:
+            return text[ls(it.head):it.sig_end] + " { … }"
+        if it.sig_end < it.end and text[it.sig_end:it.end].strip(" ;\n") != "":
+            return text[ls(it.head):it.sig_end] + " …"
+    return text[ls(it.head):it.end]
+
+
 # ---------------------------------------------------------------- Markdown
 
 HEADING_RE = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$")
@@ -996,9 +1866,10 @@ def parse_markdown(text: str) -> list[Item]:
 
 def load(path: str) -> tuple[str, Source, list[Item]]:
     ext = os.path.splitext(path)[1].lower()
-    lang = {".rs": "rust", ".py": "python", ".cs": "csharp", ".md": "md", ".markdown": "md"}.get(ext)
+    lang = {".rs": "rust", ".py": "python", ".cs": "csharp", ".md": "md", ".markdown": "md",
+            **{e: "typescript" for e in TS_EXTS}}.get(ext)
     if lang is None:
-        raise Unusable(f"unsupported file type {ext or '(none)'!r} for {path} (supported: .rs .py .cs .md)")
+        raise Unusable(f"unsupported file type {ext or '(none)'!r} for {path} (supported: .rs .py .cs {' '.join(TS_EXTS)} .md)")
     try:
         with open(path, encoding="utf-8-sig", newline="") as fh:
             text = fh.read()
@@ -1012,6 +1883,9 @@ def load(path: str) -> tuple[str, Source, list[Item]]:
     if lang == "csharp":
         cs = CSharpParser(text)
         return lang, cs.S, cs.parse(0, len(text), "")
+    if lang == "typescript":
+        S, items = parse_ts(path, text)
+        return lang, S, items
     return lang, Source(text), parse_markdown(text)
 
 
@@ -1079,6 +1953,8 @@ def contract(it: Item, S: Source) -> str:
         return "\n".join(parts)
     if it.lang == "csharp":
         return contract_csharp(it, S)
+    if it.lang == "typescript":
+        return contract_ts(it, S)
     if it.kind in ("impl", "trait", "mod") and it.open is not None:
         indent = S.indent_of(it.head)
         head = text[ls(it.head):it.sig_end] + " {"
@@ -1111,10 +1987,58 @@ def contract_csharp(it: Item, S: Source) -> str:
     return text[ls(it.head):it.end]
 
 
+# ---------------------------------------------------------------- the repository profile
+#
+# `nav.structural` (outline, find, callers, search, replace; item in full, signature and members mode) and
+# `nav.contract` (item in contract and doc mode: everywhere, surface, off) come from the repository profile of the
+# file or root asked about (scripts/repo_profile.py). Refusals exit 3. With no profile file the defaults apply:
+# everything on, as before the profile existed.
+
+EXIT_PROFILE = 3
+CONTRACT_MODES = ("contract", "doc")
+
+
+class ProfileRefusal(Exception):
+    """A request the repository profile turns off: exit 3."""
+
+
+def nav_profile(where: str) -> dict:
+    """The `nav` section of the profile that governs `where` (a file or a directory)."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import repo_profile  # noqa: E402
+    d = where if os.path.isdir(where) else os.path.dirname(os.path.abspath(where)) or "."
+    try:
+        return repo_profile.load(d)["nav"]
+    except repo_profile.ProfileError as exc:
+        raise Unusable(f"the repository profile does not load: {exc}") from exc
+
+
+def gate_structural(where: str, what: str) -> None:
+    if not nav_profile(where)["structural"]:
+        raise ProfileRefusal(f"{what} is off in this repository (repository profile: nav.structural is false)")
+
+
+def gate_contract(path: str, symbol: str, mode: str) -> None:
+    policy = nav_profile(path)["contract"]
+    if policy == "off":
+        raise ProfileRefusal(f"no contract here: this repository's profile turns contract reads off (nav.contract: off); "
+                             f"read the code: code_item mode full or signature for {symbol}")
+    if policy == "surface":
+        import contract_surface  # noqa: E402  (imports this module; loaded only here)
+        r = contract_surface.on_surface(path, symbol)
+        if not r["on"]:
+            where = f"the contract surface of {r['dossier']}" if r["dossier"] else "a build's contract surface (no dossier is being built here)"
+            raise ProfileRefusal(f"no contract here: this repository keeps no doc comments outside the build's contract "
+                                 f"surface, and {symbol} in {path} is not on {where} (nav.contract: surface); read the "
+                                 f"code: code_item mode full or signature")
+
+
 # ---------------------------------------------------------------- commands
 
 
 def cmd_outline(a: argparse.Namespace) -> int:
+    if not a.file.lower().endswith((".md", ".markdown")):
+        gate_structural(a.file, "code_outline")
     lang, S, items = load(a.file)
     if not items:
         emit(f"{a.file}: no items found", a.max_chars)
@@ -1144,7 +2068,11 @@ def run_each(names: list[str], one) -> int:
     for i, name in enumerate(names):
         if i:
             sys.stdout.write("\n")
-        worst = max(worst, one(name))
+        try:
+            worst = max(worst, one(name))
+        except ProfileRefusal as exc:
+            sys.stdout.write(f"{name}: {exc}\n")
+            worst = max(worst, EXIT_PROFILE)
     return worst
 
 
@@ -1169,6 +2097,10 @@ def cmd_item(a: argparse.Namespace) -> int:
     lang, S, items = load(a.file)
     if lang == "md":
         return cmd_section(argparse.Namespace(file=a.file, heading=a.symbol, list=False, max_chars=a.max_chars))
+    if a.mode in CONTRACT_MODES:
+        gate_contract(a.file, a.symbol, a.mode)
+    else:
+        gate_structural(a.file, f"code_item mode {a.mode}")
     flat = flatten(items)
     cands = candidates(flat, a.symbol)
     if not cands:
@@ -1190,43 +2122,43 @@ def kind_matches(kind: str, wanted: str | None) -> bool:
         return True
     if kind == wanted:
         return True
-    return wanted in ("fn", "def", "method") and kind in ("def", "async def", "fn", "method", "ctor", "operator")
+    return wanted in ("fn", "def", "method", "function") and kind in ("def", "async def", "fn", "method", "ctor", "operator", "function", "constructor")
 
 
 def cmd_find(a: argparse.Namespace) -> int:
     if not os.path.isdir(a.root):
         err(f"--root {a.root} is not a directory")
         return 2
+    gate_structural(a.root, "code_find")
     last = (re.findall(r"[A-Za-z_]\w*", a.symbol) or [a.symbol])[-1]
     hits: list[tuple[int, str, int, str]] = []
     skipped = 0
-    for dirpath, dirs, files in os.walk(a.root):
-        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
-        for fn in sorted(files):
-            if not fn.endswith((".rs", ".py", ".cs")):
+    pool = []
+    for fp in walk_sources(a.root):
+        try:
+            with open(fp, encoding="utf-8") as fh:
+                if last in fh.read():
+                    pool.append(fp)
+        except (OSError, UnicodeDecodeError):
+            skipped += 1
+    ts_prime(pool)
+    for fp in pool:
+        try:
+            _, _, items = load(fp)
+        except (OSError, UnicodeDecodeError, Unusable):
+            skipped += 1
+            continue
+        for it, _ in flatten(items):
+            if not kind_matches(it.kind, a.kind):
                 continue
-            fp = os.path.normpath(os.path.join(dirpath, fn))
-            try:
-                if os.path.getsize(fp) > MAX_FILE_BYTES:
-                    continue
-                with open(fp, encoding="utf-8") as fh:
-                    if last not in fh.read():
-                        continue
-                _, _, items = load(fp)
-            except (OSError, UnicodeDecodeError, Unusable):
-                skipped += 1
+            if a.symbol == it.qname or a.symbol in it.aliases or (it.kind == "impl" and it.type_name == a.symbol):
+                tier = 0
+            elif it.qname.endswith("::" + a.symbol) or it.qname.endswith("." + a.symbol):
+                tier = 1
+            else:
                 continue
-            for it, _ in flatten(items):
-                if not kind_matches(it.kind, a.kind):
-                    continue
-                if a.symbol == it.qname or a.symbol in it.aliases or (it.kind == "impl" and it.type_name == a.symbol):
-                    tier = 0
-                elif it.qname.endswith("::" + a.symbol) or it.qname.endswith("." + a.symbol):
-                    tier = 1
-                else:
-                    continue
-                doc = f"  — {it.doc_first}" if it.doc_first else ""
-                hits.append((tier, fp, it.start_line, f"{fp}:{it.start_line}  {it.kind}  {it.qname}{doc}"))
+            doc = f"  — {it.doc_first}" if it.doc_first else ""
+            hits.append((tier, fp, it.start_line, f"{fp}:{it.start_line}  {it.kind}  {it.qname}{doc}"))
     if skipped:
         err(f"skipped {skipped} unreadable or unparsable file(s)")
     if not hits:
@@ -1242,15 +2174,15 @@ def cmd_find(a: argparse.Namespace) -> int:
 
 # ---------------------------------------------------------------- callers and search
 
-SOURCE_EXTS = (".rs", ".py", ".cs")
-LANG_OF_EXT = {".rs": "rust", ".py": "python", ".cs": "csharp"}
+SOURCE_EXTS = (".rs", ".py", ".cs") + TS_EXTS
+LANG_OF_EXT = {".rs": "rust", ".py": "python", ".cs": "csharp", **{e: "typescript" for e in TS_EXTS}}
 ROW_TEXT_MAX = 160
 RA_CMD_ENV = "CODE_NAV_RA_CMD"  # a command line replacing `rust-analyzer` (the selftest points it at a fake server)
 NO_RA_ENV = "CODE_NAV_NO_RA"  # set (non-empty): never start rust-analyzer, same as --no-ra
 
 
 def walk_sources(root: str):
-    """Every .rs/.py/.cs file under `root` (SKIP_DIRS and oversized files left out), sorted, as normalised paths."""
+    """Every .rs/.py/.cs/TypeScript/JavaScript file under `root` (SKIP_DIRS and oversized files left out), sorted, as normalised paths."""
     for dirpath, dirs, files in os.walk(root):
         dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
         for fn in sorted(files):
@@ -1322,11 +2254,14 @@ def python_call_lines(text: str, last: str) -> set[int]:
 
 def masked_call_lines(text: str, lang: str, last: str, items: list[Item], S: Source) -> set[int]:
     """Lines where `last(` or `last::<` occur in code (comments and string contents masked), minus each definition's own name."""
-    masked = rust_mask(text)[0] if lang == "rust" else csharp_mask(text)[0]
+    masked = rust_mask(text)[0] if lang == "rust" else ts_mask(text)[0] if lang == "typescript" else csharp_mask(text)[0]
     pat = re.compile(r"(?<![A-Za-z0-9_])" + re.escape(last) + r"\s*(?:\(|::\s*<)")
     own: set[int] = set()
     for it, _ in flatten(items):
         if it.name == last and kind_matches(it.kind, "fn"):
+            if lang == "typescript":  # overloads: every signature of the merged item names it
+                own.update(m.start() for m in pat.finditer(masked, it.sig_start, max(it.sig_end, it.sig_start)))
+                continue
             m = pat.search(masked, it.sig_start, max(it.sig_end, it.sig_start))
             if m:
                 own.add(m.start())
@@ -1338,6 +2273,17 @@ def name_search(files, last: str, langs: set[str]) -> tuple[dict[tuple[str, int]
     sites: dict[tuple[str, int], str] = {}
     skipped = 0
     word = re.compile(r"(?<![A-Za-z0-9_])" + re.escape(last) + r"(?![A-Za-z0-9_])")
+    files = list(files)
+    pool = []
+    for fp in files:
+        if LANG_OF_EXT[os.path.splitext(fp)[1].lower()] == "typescript" and "typescript" in langs:
+            try:
+                with open(fp, encoding="utf-8") as fh:
+                    if word.search(fh.read()):
+                        pool.append(fp)
+            except (OSError, UnicodeDecodeError):
+                pass
+    ts_prime(pool)
     for fp in files:
         lang = LANG_OF_EXT[os.path.splitext(fp)[1].lower()]
         if lang not in langs:
@@ -1398,10 +2344,33 @@ def ra_callers(defs: list[tuple[str, Item, Source]], root: str, timeout: float, 
     return sites, ""
 
 
+def ts_callers(defs: list[tuple[str, Item, Source]], timeout: float) -> tuple[list[tuple[str, int]] | None, set[str], str]:
+    """Call sites (path, line) from the TypeScript LanguageService's incoming calls of every definition (the tsconfig
+    nearest the defining file, its path aliases included), the files that project covers, or (None, {}, reason)."""
+    sites: list[tuple[str, int]] = []
+    covered: set[str] = set()
+    for fp, it, S in defs:
+        mod, why = ts_module_for(fp)
+        if not mod:
+            return None, set(), why
+        m = re.search(r"(?<![\w$])" + re.escape(it.name) + r"(?![\w$])", S.text[it.sig_start:it.sig_end])
+        off = it.sig_start + (m.start() if m else 0)
+        pos = off + sum(1 for ch in S.text[:off] if ord(ch) > 0xFFFF)
+        try:
+            res = ts_call({"op": "callers", "ts": mod, "file": os.path.abspath(fp), "pos": pos}, timeout=timeout)
+        except Unusable as exc:
+            return None, set(), str(exc)
+        covered.update(os.path.normpath(f) for f in res.get("files", []))
+        for site in res.get("sites", []):
+            sites.append((site["file"], int(site["line"])))
+    return sites, covered, ""
+
+
 def cmd_callers(a: argparse.Namespace) -> int:
     if not os.path.isdir(a.root):
         err(f"--root {a.root} is not a directory")
         return 2
+    gate_structural(a.root, "code_callers")
     if a.path and not os.path.isfile(a.path):
         err(f"--path {a.path} is not a file")
         return 2
@@ -1423,7 +2392,22 @@ def cmd_callers(a: argparse.Namespace) -> int:
             for fp, ln in exact:
                 found[(fp, ln)] = ("", "exact")
             langs.discard("rust")
-    sites, skipped = name_search(files, last, langs)
+    ts_defs = [d for d in defs if LANG_OF_EXT.get(os.path.splitext(d[0])[1].lower()) == "typescript"]
+    ns_files = files
+    if ts_defs:
+        exact, covered, reason = ts_callers(ts_defs, a.timeout)
+        if exact is None:
+            err(f"TypeScript compiler unavailable ({reason}): name search, rows marked inferred")
+        else:
+            absroot = os.path.abspath(a.root)
+            for fp, ln in exact:
+                rel = os.path.relpath(os.path.abspath(fp), absroot)
+                if not rel.startswith(".."):
+                    found[(os.path.normpath(os.path.join(a.root, rel)), ln)] = ("", "exact")
+            # files outside the project the compiler loaded still get the name search
+            ns_files = [f for f in files if LANG_OF_EXT[os.path.splitext(f)[1].lower()] != "typescript"
+                        or os.path.normpath(os.path.abspath(f)) not in covered]
+    sites, skipped = name_search(ns_files, last, langs)
     if skipped:
         err(f"skipped {skipped} unreadable or unparsable file(s)")
     for key, who in sites.items():
@@ -1470,18 +2454,25 @@ def cmd_search(a: argparse.Namespace) -> int:
     if not os.path.isdir(a.root):
         err(f"--root {a.root} is not a directory")
         return 2
+    gate_structural(a.root, "code_search")
     words = [w.lower() for w in a.keywords.split()]
     if not words:
         err("search needs at least one keyword")
         return 2
     hits: list[tuple[int, int, str, int, str]] = []
     skipped = 0
+    pool = []
     for fp in walk_sources(a.root):
         try:
             with open(fp, encoding="utf-8") as fh:
                 low = fh.read().lower()
-            if not all(w in low for w in words):
-                continue
+            if all(w in low for w in words):
+                pool.append(fp)
+        except (OSError, UnicodeDecodeError):
+            skipped += 1
+    ts_prime(pool)
+    for fp in pool:
+        try:
             _, S, items = load(fp)
         except (OSError, UnicodeDecodeError, Unusable):
             skipped += 1
@@ -1560,9 +2551,10 @@ def write_atomic(path: str, text: str) -> None:
 
 
 def cmd_replace(a: argparse.Namespace) -> int:
+    gate_structural(a.file, "code_replace")
     lang, S, items = load(a.file)
     if lang == "md":
-        err("replace works on .rs, .py and .cs files")
+        err("replace works on source files (.rs, .py, .cs, TypeScript, JavaScript), not markdown")
         return 2
     try:
         with open(a.from_file, encoding="utf-8", newline="") as fh:
@@ -1597,6 +2589,10 @@ def cmd_replace(a: argparse.Namespace) -> int:
             ast.parse(new)
         elif lang == "csharp":
             CSharpParser(new).parse(0, len(new), "")
+        elif lang == "typescript":
+            bad = ts_syntax_errors(a.file, new)
+            if bad:
+                raise ParseError("; ".join(bad[:3]))
         else:
             RustParser(new)
     except (SyntaxError, ParseError) as exc:
@@ -2203,11 +3199,144 @@ def selftest() -> int:
                     os.environ.pop(k, None)
                 else:
                     os.environ[k] = v
+    saved = {k: os.environ.pop(k, None) for k in ("ASD_PROFILE", "ASD_PROFILES_DIR", "ASD_DOSSIER", "ASD_RUN_KEY", TS_ENV)}
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            os.environ["ASD_PROFILES_DIR"] = os.path.join(tmp, "no-profiles")
+            ts_selftest(check, run, L, tmp, saved.get(TS_ENV))
+    finally:
+        for k, v in saved.items():
+            os.environ.pop(k, None)
+            if v is not None:
+                os.environ[k] = v
     if fails:
         sys.stderr.write("selftest FAILED:\n" + "\n".join(f"  - {f}" for f in fails) + "\n")
         return 1
     print("selftest ok")
     return 0
+
+
+TS_FIXTURE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "shared", "test", "fixtures", "ts-nav")
+
+
+def ts_selftest(check, run, L, tmp: str, compiler: str | None) -> None:
+    """TypeScript and JavaScript on the fixture project shared/test/fixtures/ts-nav (tsconfig with a `@/*` path
+    alias, overloads, classes, arrow-function exports, re-exports, .tsx, .mts, .js), the scanner always, the compiler
+    when CODE_NAV_TS names a typescript.js at the start of the selftest; and the repository-profile gates."""
+    root = os.path.join(tmp, "ts-nav")
+    shutil.copytree(TS_FIXTURE, root)
+    math_ts = os.path.join(root, "src", "lib", "math.ts")
+    text = open(math_ts, encoding="utf-8").read()
+    os.environ[TS_ENV] = "off"
+    _TS_CACHE.clear()
+
+    code, out, _ = run("outline", math_ts)
+    check(code == 0 and f"{L(text, '/** Adds two')}-{L(text, 'return /[{}]+/') + 1}  function add  — Adds two numbers, or joins two strings." in out,
+          "ts: overloads and the implementation are one item; regex and template braces do not confuse")
+    check(f"{L(text, '/** Shape of')}-{L(text, 'return { id: x.id') + 1}  function shape" in out, "ts: a brace in a generic or the return type is not the body")
+    check("function double  — Doubles a number." in out and "function parseConfig  — Parses a config file." in out,
+          "ts: an exported arrow function is a function")
+    check("  property Calc.sum  — The total so far." in out and "  constructor Calc.constructor" in out
+          and "  method Calc.plus" in out and "  get Calc.total:get" in out and "  set Calc.total:set" in out
+          and "  method Calc.reset  — Resets to zero." in out and "  method Calc.of" in out, "ts: class members")
+    check("interface RunOptions" in out and "  method RunOptions.onItem" in out and "type Key" in out and "enum Color" in out
+          and "  function Tools.trim  — Trims both ends." in out and "function main" in out, "ts: interface, type, enum, namespace, default export")
+    check(out.rstrip().split("\n")[-1].startswith("note: TypeScript read by code_nav's own scanner"), "ts: the scanner fallback is said in the output")
+    code, out, _ = run("item", math_ts, "add", "--mode", "contract")
+    check(code == 0 and out.count("export function add(") == 3 and "{ … }" in out and "const t" not in out and "The string form." in out,
+          "ts: contract of an overloaded function: every signature with its JSDoc, the body elided")
+    code, out, _ = run("item", math_ts, "Calc", "--mode", "contract")
+    check(code == 0 and "plus(n: number): this { … }" in out and "reset = (): void => { … }" in out and "this.sum = start" not in out
+          and "/** Adds `n` and returns this calculator. */" in out, "ts: class contract")
+    code, out, _ = run("item", math_ts, "double | Calc.total:get", "--mode", "contract")
+    check(code == 0 and "export const double = (n: number): number => …" in out and "get total(): number { … }" in out,
+          "ts: expression-bodied arrow contract; an accessor by its :get name")
+    code, out, _ = run("item", math_ts, "parseConfig", "--mode", "signature")
+    check(code == 0 and out.split("\n")[1] == "export const parseConfig = async (path: string): Promise<Record<string, unknown>> =>", "ts: signature")
+    code, out, _ = run("item", math_ts, "RunOptions.timeout", "--mode", "doc")
+    check(code == 0 and "Seconds before the run stops." in out, "ts: doc of an interface member")
+    code, out, _ = run("outline", os.path.join(root, "src", "components", "Button.tsx"))
+    check(code == 0 and "function Button  — A button that shows its label." in out and "function Page  — The page." in out
+          and "type Props" in out, "tsx: JSX text with an apostrophe, arrow component, default export function")
+    code, out, _ = run("outline", os.path.join(root, "src", "lib", "index.ts"))
+    check(code == 0 and "re-export add" in out and "re-export Calculator" in out and "re-export RunOptions" in out
+          and 're-export * from "./util.mjs"' in out and "re-export util" in out, "ts: re-exports")
+    code, out, _ = run("outline", os.path.join(root, "src", "legacy.js"))
+    check(code == 0 and "function greet  — Greets someone." in out and "function shout" in out, "js: function and function expression")
+    code, out, _ = run("find", "clamp", "--root", root)
+    check(code == 0 and "util.mts:1  function  clamp  — Clamps" in out, "find reaches .mts")
+    code, out, _ = run("find", "add", "--root", root)
+    check(code == 0 and "math.ts:4  function  add" in out and "index.ts:1  re-export  add" in out, "find: the definition and the re-export")
+    code, out, _ = run("search", "config empty", "--root", root)
+    check(code == 0 and "function  parseConfig" in out, "search reads JSDoc")
+    code, out, er = run("callers", "add", "--root", root, "--path", math_ts)
+    use_ts = open(os.path.join(root, "src", "use.ts"), encoding="utf-8").read()
+    rows = [x for x in out.splitlines() if "[inferred]" in x]
+    check(code == 0 and len(rows) == 4 and f"use.ts:{L(use_ts, 'return add(2, 3)')}  useIt  [inferred]" in out
+          and "Button.tsx:9  Button  [inferred]" in out and "TypeScript compiler unavailable" in er,
+          "ts callers by name search: overload signatures, comment and string left out")
+    repl = os.path.join(tmp, "dbl.txt")
+    with open(repl, "w", encoding="utf-8") as fh:
+        fh.write("export const double = (n: number): number => n + n")
+    code, out, _ = run("replace", math_ts, "double", "--from-file", repl)
+    check(code == 0 and "n + n" in open(math_ts, encoding="utf-8").read() and "/** Doubles a number. */" in open(math_ts, encoding="utf-8").read(),
+          "ts replace keeps the JSDoc")
+    with open(repl, "w", encoding="utf-8") as fh:
+        fh.write("export const double = (n: number => {")
+    before = open(math_ts, encoding="utf-8").read()
+    code, _, _ = run("replace", math_ts, "double", "--from-file", repl)
+    check(code == 2 and open(math_ts, encoding="utf-8").read() == before, "ts replace refuses a result that does not parse")
+
+    if compiler and os.path.isfile(compiler):
+        os.environ[TS_ENV] = compiler
+        for fp in walk_sources(root):
+            _TS_CACHE.clear()
+            os.environ[TS_ENV] = "off"
+            _, scan, _ = run("outline", fp)
+            os.environ[TS_ENV] = compiler
+            _, comp, _ = run("outline", fp)
+            check(comp.strip() and "note:" not in comp and comp == "\n".join(scan.splitlines()[:-1]) + "\n",
+                  f"ts: scanner and compiler outlines agree on {os.path.relpath(fp, root)}")
+        code, out, er = run("callers", "add", "--root", root, "--path", math_ts)
+        check(code == 0 and "Button.tsx:9  Button  [exact]" in out and "useIt  [exact]" in out and "[inferred]" not in out
+              and not er, "ts callers by the LanguageService: through the `@/` path alias, rows exact")
+    else:
+        print("code_nav selftest: TypeScript compiler checks skipped (set CODE_NAV_TS to a typescript/lib/typescript.js to run them)")
+
+    # --- repository profile gates (refusals exit 3)
+    os.environ[TS_ENV] = "off"
+    prof = os.path.join(tmp, "profile.json")
+    os.environ["ASD_PROFILE"] = prof
+    try:
+        with open(prof, "w") as fh:
+            fh.write('{"nav": {"contract": "off"}}')
+        code, _, er = run("item", math_ts, "add", "--mode", "contract")
+        check(code == EXIT_PROFILE and "no contract here" in er and "nav.contract: off" in er, "profile: contract off refuses contract mode")
+        code, out, _ = run("item", math_ts, "add", "--mode", "full")
+        check(code == 0 and "const t" in out, "profile: contract off leaves full mode")
+        code, out, _ = run("item", math_ts, "add | Calc", "--mode", "doc")
+        check(code == EXIT_PROFILE and out.count("no contract here") == 2, "profile: a refusal per symbol in a multi-symbol call")
+        with open(prof, "w") as fh:
+            fh.write('{"nav": {"contract": "surface"}}')
+        code, _, er = run("item", math_ts, "add", "--mode", "contract")
+        check(code == EXIT_PROFILE and "outside the build's contract surface" in er and "read the code" in er,
+              "profile: contract surface refuses a symbol outside the surface (no dossier here)")
+        with open(prof, "w") as fh:
+            fh.write('{"nav": {"structural": false}}')
+        code, _, er = run("outline", math_ts)
+        check(code == EXIT_PROFILE and "nav.structural is false" in er, "profile: structural off refuses outline")
+        code, _, _ = run("find", "add", "--root", root)
+        check(code == EXIT_PROFILE, "profile: structural off refuses find")
+        code, out, _ = run("item", math_ts, "add", "--mode", "contract")
+        check(code == 0 and "{ … }" in out, "profile: structural off leaves contract mode")
+        code, _, _ = run("outline", os.path.join(os.path.dirname(TS_FIXTURE), "..", "..", "..", "README.md"))
+        check(code == 0, "profile: markdown outline is not code navigation")
+        with open(prof, "w") as fh:
+            fh.write('{"nav": {"contract": "sometimes"}}')
+        code, _, er = run("item", math_ts, "add", "--mode", "contract")
+        check(code == 2 and "profile does not load" in er, "profile: a bad profile is unusable input, never a silent default")
+    finally:
+        os.environ.pop("ASD_PROFILE", None)
 
 
 # ---------------------------------------------------------------- main
@@ -2235,7 +3364,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--root", default=".")
     p.add_argument("--path", help="the file that defines it, when the name is ambiguous")
     p.add_argument("--limit", type=int, default=40)
-    p.add_argument("--timeout", type=float, default=20.0, help="seconds for the whole rust-analyzer attempt, server start included")
+    p.add_argument("--timeout", type=float, default=20.0, help="seconds for the whole rust-analyzer (or TypeScript compiler) attempt, server start included")
     p.add_argument("--no-ra", action="store_true", help="skip rust-analyzer: name search only")
     p = sub.add_parser("search", parents=[common], help="keywords in item names and doc comments")
     p.add_argument("keywords")
@@ -2274,6 +3403,14 @@ def main(argv: list[str] | None = None) -> int:
     except Unusable as exc:
         err(str(exc))
         return 2
+    except ProfileRefusal as exc:
+        err(str(exc))
+        return EXIT_PROFILE
+    finally:
+        if TS_NOTES:
+            sys.stdout.write("note: TypeScript read by code_nav's own scanner, not the compiler ("
+                             + "; ".join(sorted(TS_NOTES))[:300] + "); a construct the scanner does not know can be missing\n")
+            TS_NOTES.clear()
 
 
 if __name__ == "__main__":

@@ -7,7 +7,8 @@ import { join } from "node:path"
 import { DEFAULTS, configLoader, protectRegexes } from "../config"
 import { MAX_SUMMARY_CHARS, nextLine, nudgeEvery, phaseNumber, reminderText, summaryText, validateCheckpoint } from "../checkpoint"
 import { BLIND_READ_DIRS, BLIND_READ_FILES, blindRead } from "../blind-read"
-import { readGuard } from "../read-guard"
+import { DEFAULT_NAV, readGuard, windowReason, type NavPolicy } from "../read-guard"
+import { navTools } from "../tools"
 import { TOOLS, describeTool, inputSchema } from "../tools"
 
 const fails: string[] = []
@@ -91,6 +92,38 @@ check("nav: yaml and toml are not its business", nav("sed -n 5,9p /w/deploy/x.ya
 check("nav: protected phase files pass", nav("sed -n 1,5p /w/references/work-on/phase-4.md") === undefined)
 check("nav: tail -f follows a log", nav("tail -f /w/run.md") === undefined)
 check("nav: off when nav_redirect is false", readGuard({ kind: "bash", command: "sed -n 1,9p a.rs" }, tmp, { ...DEFAULTS, nav_redirect: false }, "/pipe") === undefined)
+
+// ---- read guard under the profile's nav.enforce ----------------------------------------
+const bigTs = join(tmp, "big.ts")
+writeFileSync(bigTs, "export const a = 1\n".repeat(3000))
+const bigMd = join(tmp, "big.md")
+writeFileSync(bigMd, "# h\n\ntext\n".repeat(3000))
+const asked: string[] = []
+const pol = (p: Partial<NavPolicy>) => () => ({ ...DEFAULT_NAV, ...p, onSurface: (f: string) => (asked.push(f), p.onSurface ? p.onSurface(f) : true) })
+const gp = (call: any, p?: () => NavPolicy) => readGuard(call, tmp, DEFAULTS, "/pipe", undefined, p)
+check("enforce default: a TypeScript window is not redirected (languages auto)", gp({ kind: "bash", command: `sed -n 1,9p ${bigTs}` }) === undefined)
+check("enforce default: the policy is never asked for a Rust window", gp({ kind: "bash", command: `sed -n 1,9p ${big}` })?.includes("code_item") === true)
+check("enforce redirect + typescript: a TypeScript window is redirected", gp({ kind: "bash", command: `sed -n 1,9p ${bigTs}` }, pol({ typescript: true }))?.includes("code_item") === true)
+check("enforce off: a source window passes", gp({ kind: "bash", command: `sed -n 1,9p ${big}` }, pol({ enforce: "off" })) === undefined)
+check("enforce off: a whole big source read passes", gp({ kind: "read", path: big }, pol({ enforce: "off" })) === undefined)
+check("enforce off: markdown keeps its refusal", gp({ kind: "bash", command: `sed -n 1,9p ${bigMd}` }, pol({ enforce: "off" }))?.includes("doc_section") === true)
+check("enforce off: a big markdown read keeps its refusal", gp({ kind: "read", path: bigMd }, pol({ enforce: "off" }))?.includes("doc_section") === true)
+check("enforce surface: a file off the surface passes", gp({ kind: "read", path: bigTs }, pol({ enforce: "surface", typescript: true, onSurface: () => false })) === undefined)
+const onSurf = gp({ kind: "read", path: bigTs }, pol({ enforce: "surface", typescript: true, onSurface: () => true }))
+check("enforce surface: a file on the surface goes to code_item mode contract", onSurf?.includes("contract surface") === true && onSurf?.includes("mode contract") === true)
+check("enforce surface: a bash window on the surface too", gp({ kind: "bash", command: `head -50 ${bigTs}` }, pol({ enforce: "surface", typescript: true }))?.includes("mode contract") === true)
+asked.length = 0
+gp({ kind: "read", path: small }, pol({ enforce: "surface" }))
+gp({ kind: "bash", command: "grep -rn foo src/" }, pol({ enforce: "surface" }))
+check("enforce surface: the surface is asked only when a refusal would fire", asked.length === 0)
+check("window: off the surface, a wide window passes", windowReason(bigTs, 500, 0, pol({ enforce: "surface", typescript: true, onSurface: () => false }), tmp) === undefined)
+check("window: on the surface, a wide window names contract mode", windowReason(bigTs, 500, 0, pol({ enforce: "surface", typescript: true }), tmp)?.includes("mode contract") === true)
+check("window: default policy, unchanged for Rust", windowReason(big, 500, 0)?.includes("code_outline") === true && windowReason(bigTs, 500, 0) === undefined)
+
+// ---- tools under the profile's nav switches ----------------------------------------------
+check("navTools: the defaults give the list unchanged", navTools({ structural: true, contract: "everywhere" }) === TOOLS && navTools(undefined) === TOOLS)
+const both = navTools({ structural: false, contract: "off" }).map((t) => t.name)
+check("navTools: structural and contract off drop every code tool", !both.includes("code_item") && !both.includes("code_outline") && both.includes("doc_section") && both.includes("phase_checkpoint"))
 
 // ---- checkpoint --------------------------------------------------------------------
 check("checkpoint: phase number", phaseNumber("Phase 4 — wave 1") === 4 && phaseNumber("stubs") === undefined)

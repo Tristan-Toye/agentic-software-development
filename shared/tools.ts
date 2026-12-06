@@ -9,8 +9,11 @@ import { MAX_SUMMARY_CHARS, TOOL as CHECKPOINT } from "./checkpoint"
 // live here once. phase_checkpoint has no execute: the MCP server handles it.
 //
 // The code_* tools wrap scripts/code_nav.py, which parses Rust (tokenizer-exact brace
-// matching), C# (masked-source brace scanner), Python (ast) and Markdown (headings, fences respected) and returns one item
-// or one section, bounded in size. They hold no state and persist nothing.
+// matching), C# (masked-source brace scanner), Python (ast), TypeScript and JavaScript (the target repo's own
+// TypeScript compiler when it is installed, else a masked-source scanner) and Markdown (headings, fences respected)
+// and returns one item or one section, bounded in size. They hold no state and persist nothing. The repository
+// profile (`nav.*`) chooses which of them a repository offers: navTools() below, and code_nav.py refuses the same
+// requests itself (exit 3), so the script fallback behaves like the tools.
 
 export type Host = "claude"
 
@@ -45,6 +48,8 @@ function run(args: string[], cwd: string): string {
   const out = proc.stdout.toString()
   if (proc.exitCode === 0) return out
   const err = proc.stderr.toString().trim()
+  // Exit 3: the repository profile turns this request off. An answer, not a tool failure.
+  if (proc.exitCode === 3) return `${err}${out ? `\n${out}` : ""}`
   return `code_nav failed (exit ${proc.exitCode}): ${err}${out ? `\n${out}` : ""}`
 }
 
@@ -71,8 +76,9 @@ export const TOOLS: ToolDef[] = [
   {
     name: "code_outline",
     description:
-      "Use instead of reading a whole Rust (.rs), Python (.py), C# (.cs) or Markdown (.md) file to learn what is in it: " +
-      "returns every item (mod, fn, struct, enum, trait, impl, const, class, def; headings for markdown) with its " +
+      "Use instead of reading a whole Rust (.rs), Python (.py), C# (.cs), TypeScript/JavaScript (.ts .tsx .mts .cts .js .jsx .mjs .cjs) " +
+      "or Markdown (.md) file to learn what is in it: returns every item (mod, fn, struct, enum, trait, impl, const, class, def, " +
+      "function, interface, type, namespace, re-export; headings for markdown) with its " +
       "1-based line range, kind, qualified name and first doc line, nested items indented. Then fetch only what " +
       "you need with code_item or doc_section. Output is bounded, never the file's bytes.",
     params: [{ name: "path", type: "string", description: "file to outline; absolute or relative to the working directory" }],
@@ -81,7 +87,7 @@ export const TOOLS: ToolDef[] = [
   {
     name: "code_item",
     description:
-      "Use instead of sed -n line windows, whole-file reads or grep chains to read ONE Rust, Python or C# item. " +
+      "Use instead of sed -n line windows, whole-file reads or grep chains to read ONE Rust, Python, C#, TypeScript or JavaScript item. " +
       "SYMBOL is a qualified name (`Type::method`, `module::fn`, `Class.method`) or a bare name when unique " +
       "(an ambiguous one lists the candidates). mode: `contract` = docs + attributes + signature with bodies " +
       "elided (impl/trait/class: each member's docs + signature; struct/enum: the whole declaration) — the cheap " +
@@ -91,7 +97,7 @@ export const TOOLS: ToolDef[] = [
       "Several items in one call: separate the symbols with ` | ` (`Config::load | Config::save`). Prints a " +
       "path:start-end header per item.",
     params: [
-      { name: "path", type: "string", description: "a .rs, .py or .cs file" },
+      { name: "path", type: "string", description: "a .rs, .py, .cs, .ts, .tsx, .js (or other TypeScript/JavaScript) file" },
       { name: "symbol", type: "string", description: "qualified or bare item name, e.g. `RunConfig::from_values`; several as `A | B`" },
       { name: "mode", type: "string", optional: true, enum: ["full", "contract", "members", "doc", "signature"], description: "default full" },
     ],
@@ -100,9 +106,9 @@ export const TOOLS: ToolDef[] = [
   {
     name: "code_find",
     description:
-      "Use instead of grep/glob chains to find where a Rust, Python or C# symbol is DEFINED across a tree: one row " +
+      "Use instead of grep/glob chains to find where a Rust, Python, C#, TypeScript or JavaScript symbol is DEFINED across a tree: one row " +
       "per definition, `path:line  kind  qualified_name  — first doc line`, exact name matches first, then " +
-      "suffix matches (`new` finds every `X::new`). Skips target/, .git/, node_modules/, .venv/. Not for " +
+      "suffix matches (`new` finds every `X::new`). Skips target/, .git/, node_modules/, .venv/, .next/. Not for " +
       "finding usages or text: use grep for that.",
     params: [
       { name: "symbol", type: "string", description: "name to find, bare or qualified" },
@@ -118,9 +124,10 @@ export const TOOLS: ToolDef[] = [
   {
     name: "code_callers",
     description:
-      "Use instead of grep chains to find the CALL SITES of a Rust, Python or C# function or method: one row per " +
+      "Use instead of grep chains to find the CALL SITES of a Rust, Python, C#, TypeScript or JavaScript function or method: one row per " +
       "call site, `path:line  enclosing_item  [exact|inferred]  — source line`, sorted by path and line. Rust asks " +
-      "rust-analyzer first (rows `exact`, hard time limit, then falls back); otherwise, and for Python and C#, " +
+      "rust-analyzer first, TypeScript the repo's own compiler (the tsconfig nearest the definition, path aliases " +
+      "included) (rows `exact`, hard time limit, then falls back); otherwise, and for Python and C#, " +
       "rows come from a name search (`inferred`: they may include same-named functions of other types; comments " +
       "and string literals are skipped). Skips target/, .git/, node_modules/, .venv/. Pass `path` (the defining " +
       "file) when the name is ambiguous.",
@@ -141,7 +148,7 @@ export const TOOLS: ToolDef[] = [
     name: "code_search",
     description:
       "Use instead of grep chains to find the item that STATES a behaviour: a keyword search over the names and " +
-      "the documentation comments of Rust, Python and C# items, never over bodies. Every keyword must occur in the " +
+      "the documentation comments (JSDoc for TypeScript) of Rust, Python, C#, TypeScript and JavaScript items, never over bodies. Every keyword must occur in the " +
       "item's name or doc text (case-insensitive); items with the keywords in the name rank first. One row per " +
       "item, `path:line  kind  qualified_name  — the first doc line holding a keyword`. Use it to find the contract " +
       "member whose documentation says what happens in a case, then read it with code_item (mode contract).",
@@ -221,14 +228,14 @@ export const TOOLS: ToolDef[] = [
   {
     name: "code_replace",
     description:
-      "Use instead of an edit that needs the old text pasted or the whole file read: replace ONE Rust, Python or C# " +
+      "Use instead of an edit that needs the old text pasted or the whole file read: replace ONE Rust, Python, C#, TypeScript or JavaScript " +
       "item, found by symbol, with `content`. By default the span runs from the item's first attribute (or " +
       "signature) through its end and the doc comment above it is kept; with_docs=true replaces the doc " +
       "comment too. Content without leading indentation is indented like the item. Refuses an ambiguous or " +
       "missing symbol and a result that no longer parses; the file is then untouched. Returns " +
       "`replaced path:start-end (N lines -> M lines)`.",
     params: [
-      { name: "path", type: "string", description: "a .rs, .py or .cs file" },
+      { name: "path", type: "string", description: "a .rs, .py, .cs or TypeScript/JavaScript file" },
       { name: "symbol", type: "string", description: "qualified or bare item name" },
       { name: "content", type: "string", description: "the new text of the item" },
       { name: "with_docs", type: "boolean", optional: true, description: "also replace the doc comment; default false" },
@@ -299,6 +306,46 @@ export const TOOLS: ToolDef[] = [
 ]
 
 export const toolByName = (name: string) => TOOLS.find((t) => t.name === name)
+
+// ---- the repository profile's choice of navigation tools ------------------------------
+//
+// nav.structural: the tools that need no doc comments (code_outline, code_find, code_callers, code_search,
+// code_replace, and code_item in full, signature and members mode). nav.contract: code_item in contract and doc mode,
+// `everywhere`, `surface` (only symbols on the contract surface of the dossier being built; code_nav.py checks) or
+// `off`. The defaults (true, everywhere) give the full list unchanged.
+
+export type NavSwitches = { structural: boolean; contract: "everywhere" | "surface" | "off" }
+export const STRUCTURAL_TOOLS = new Set(["code_outline", "code_find", "code_callers", "code_search", "code_replace"])
+export const CONTRACT_MODES = ["contract", "doc"]
+
+const SURFACE_NOTE =
+  " In this repository code is not documented: `contract` and `doc` answer only for the symbols on the contract surface of the " +
+  "dossier being built (the members the dossier's ## Contract names, while they carry their doc comments); elsewhere they refuse " +
+  "and you read the code with `full` or `signature`."
+
+/** The tool list a repository with these switches offers. */
+export function navTools(nav: NavSwitches | undefined): ToolDef[] {
+  if (!nav || (nav.structural && nav.contract === "everywhere")) return TOOLS
+  const out: ToolDef[] = []
+  for (const def of TOOLS) {
+    if (STRUCTURAL_TOOLS.has(def.name) && !nav.structural) continue
+    if (def.name !== "code_item") {
+      out.push(def)
+      continue
+    }
+    const modes = ["full", "contract", "members", "doc", "signature"].filter((m) =>
+      CONTRACT_MODES.includes(m) ? nav.contract !== "off" : nav.structural,
+    )
+    if (modes.length === 0) continue
+    out.push({
+      ...def,
+      description: def.description + (nav.contract === "surface" ? SURFACE_NOTE : "") + (modes.length < 5 ? ` Modes in this repository: ${modes.join(", ")}.` : ""),
+      params: def.params.map((p) => (p.name === "mode" ? { ...p, enum: modes, description: `default ${modes.includes("full") ? "full" : modes[0]}` } : p)),
+      execute: (args, ctx) => def.execute!({ ...args, mode: args.mode ?? (modes.includes("full") ? "full" : modes[0]) }, ctx),
+    })
+  }
+  return out
+}
 
 // The description a host shows the model: the shared text plus that host's sentence.
 export function describeTool(def: ToolDef, host: Host): string {

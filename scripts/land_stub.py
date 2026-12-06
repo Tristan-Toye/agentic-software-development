@@ -37,6 +37,11 @@ reached `/stub`, in a repository that opted in, is looked at again until its pul
    A dossier that was still in flight moves to the next stub, so it holds nothing back.
 7. The head changes none of the guarded paths (default `scripts/local_stack_status.py`, where the waivers live).
 
+Only the `stack-suite` verify method (`delivery.stub.verify` of the repository profile, the default) lands here. With
+`proofs` or `ci` the batch's pull request goes into a target with its own merge queue: /stub marks it ready, and the
+merge stays the owner's. `land` then records `skipped — disabled by repo profile (delivery.stub.verify)` and merges
+nothing. The target is `delivery.stub.target` (`development` without a profile).
+
 Anything else, or anything unreadable, leaves the pull request for the owner. The merge is
 `gh pr merge --merge --match-head-commit <head>`, so a push after these checks makes GitHub refuse it.
 
@@ -65,6 +70,7 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from merge_dossier import append_line, gh, git, now, read_json, repo_name, run_live, runs_dir, write_json  # noqa: E402
 import stack_repair  # noqa: E402
+import branches  # noqa: E402
 
 DEFAULT_CONTEXT = "local-stack"
 DEFAULT_GUARDED = ["scripts/local_stack_status.py"]
@@ -214,7 +220,7 @@ def assess(root: str, repo: str, branch: str, finished: list[str], cfg: dict) ->
         return "waiting", {}, ["the /stub run is still going"]
     if run.get("command") != "stub" or run.get("state") != "done":
         return "waiting", {}, [f"the /stub run ended {run.get('state') or 'never started'}, not done"]
-    rc, out = gh(root, "pr", "list", "--head", branch, "--base", "development", "--state", "all", "--limit", "5",
+    rc, out = gh(root, "pr", "list", "--head", branch, "--base", branches.stub_target(root), "--state", "all", "--limit", "5",
                  "--json", "number,state,isDraft,mergeable,mergeStateStatus,headRefOid,body,statusCheckRollup")
     if rc != 0:
         return "waiting", {}, ["gh pr list failed: " + out[:160]]
@@ -226,7 +232,7 @@ def assess(root: str, repo: str, branch: str, finished: list[str], cfg: dict) ->
         return "merged", next(p for p in prs if p.get("state") == "MERGED"), []
     pr = next((p for p in prs if p.get("state") == "OPEN"), None)
     if not pr:
-        return "waiting", {}, ["the stub has no open pull request into development"]
+        return "waiting", {}, [f"the stub has no open pull request into {branches.stub_target(root)}"]
     head = pr.get("headRefOid") or ""
     reasons = []
     if pr.get("isDraft"):
@@ -250,8 +256,9 @@ def assess(root: str, repo: str, branch: str, finished: list[str], cfg: dict) ->
         own = own_open_prs(json.loads(out or "[]"), finished)
         if own:
             reasons.append("still open into the stub: " + ", ".join(own))
-    git(root, "fetch", "-q", "origin", "development", branch)
-    rc, out = git(root, "diff", "--name-only", f"origin/development...{head}")
+    target = branches.stub_target(root)
+    git(root, "fetch", "-q", "origin", target, branch)
+    rc, out = git(root, "diff", "--name-only", f"origin/{target}...{head}")
     if rc != 0:
         reasons.append("could not read what the head changes: " + out[:160])
     else:
@@ -269,6 +276,17 @@ def land(root: str, branch: str, finished: list[str] | None = None, dry: bool = 
     integrate_path = os.path.join(runs_dir(), key + ".integrate.json")
     if finished is None:
         finished = (read_json(integrate_path, {}) or {}).get("finished") or []
+    try:
+        verify = branches.stub_verify(root)
+    except Exception as e:   # a profile that does not load: merge nothing, say why
+        print(f"land_stub: {branch}: profile error: {e}")
+        return 1
+    if verify != "stack-suite":
+        why = "skipped — disabled by repo profile (delivery.stub.verify)"
+        if not dry:
+            write_json(state_path, {"state": "skipped", "reasons": [why, f"verify is {verify}: /stub marks the PR ready, the merge is the owner's"], "ts": now()})
+        print(f"land_stub: {branch}: {why}")
+        return 0
     verdict, pr, reasons = assess(root, repo, branch, finished, cfg)
     if dry:
         print(f"land_stub: {verdict}" + ("".join("\n  - " + r for r in reasons)))
@@ -474,6 +492,14 @@ def selftest() -> int:
         setup(); rc, st = run_land(); check("held: the stub changes a guarded path", rc == 1 and "a.txt" in " ".join(st["reasons"]), st)
         all_[repo].pop("guarded_paths"); write_json(settings_path(), all_)
 
+        prof = os.path.join(tmp, "profile.json"); json.dump({"delivery": {"stub": {"verify": "proofs"}}}, open(prof, "w"))
+        prev_p = os.environ.get("ASD_PROFILE"); os.environ["ASD_PROFILE"] = prof
+        try:
+            setup(); rc, st = run_land()
+            check("verify proofs: nothing is merged, the step is recorded as skipped by the profile",
+                  rc == 0 and st["state"] == "skipped" and "delivery.stub.verify" in st["reasons"][0] and "pr merge" not in calls(), st)
+        finally:
+            os.environ.pop("ASD_PROFILE", None) if prev_p is None else os.environ.__setitem__("ASD_PROFILE", prev_p)
         setup(state="MERGED"); rc, st = run_land()
         check("merged by the owner: recorded, no merge call", rc == 0 and st["state"] == "merged" and "pr merge" not in calls(), st)
         setup(); open(os.path.join(tmp, "refuse"), "w").write("1"); rc, st = run_land()

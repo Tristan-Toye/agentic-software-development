@@ -22,7 +22,8 @@ commits touch only `.discovery/` and `.gitignore`; a conflict there is the
 target's older copy of this dossier — keep the plan branch's side. Log
 `PLAN-STACK: cherry-picked <n> plan commit(s) <shas> from <plan-branch>`
 and name the plan PR in this build's PR body ("stacked on #<n>: merge it
-first, or with this one"). The plan PR and this branch then carry the same
+first, or with this one"). The plan PR is the stack's foundation, at the
+bottom; `phase-9.md` step 4 holds the stack rules. The plan PR and this branch then carry the same
 dossier change, which merges cleanly into development whichever lands
 first. The live copy is `X`'s from here, as above.
 
@@ -33,13 +34,17 @@ there. Reuse it — never materialise a second time. Keep the branch name
 the dossier records (do not derive a new one):
 
 - **Local mode:** the branch is in this checkout with the stubs commit on
-  top. Check it out as `X`: `git worktree add ../<repo>-<ID> <branch>`.
+  top. Check it out as `X`: `python3 ${PLUGIN_ROOT}/scripts/worktree_cmd.py add
+  --root <main checkout> --path ../<repo>-<ID> --branch <branch>` (it prints
+  the path of `X`).
 - **Committed mode:** the plan PR pushed the branch. Fork from the target
   and bring in the stubs commit (after the plan commits, when stacked):
 
   ```
   git fetch origin <target> <branch>
-  git worktree add ../<repo>-<ID> -B <branch> origin/<target>
+  git branch -f <branch> origin/<target>
+  python3 ${PLUGIN_ROOT}/scripts/worktree_cmd.py add --root <main checkout> \
+    --path ../<repo>-<ID> --branch <branch>      # prints the path of X
   git -C <X> cherry-pick -x <contract_commit>
   ```
 
@@ -142,13 +147,21 @@ only second call is `--wait <id>` again after an exit 6.
 
 ### Kanban delivery
 
-A dossier with front matter `delivery: kanban` ships through `development` with CI as its only proof; the
+A dossier with front matter `delivery: kanban` ships through the kanban target with CI as its only proof; the
 integrated stack proof waits for the next `/stub` run (which lists this PR as a suspect). The rest of the flow
 is unchanged: contract commit, fan-out, merge, review, ADRs, PR.
 
-- **Base.** Fork `X` from `origin/development`; never run `stub_target.py`. Phase 6 opens the draft PR with
-  `--base development` and Phase 9 syncs `origin/development` (`<target>` = `development`).
-- **Runner.** Record `SUITE-RUNNER: ci — <workflow file>, <trigger>; base development (kanban delivery); push and
+`<kanban target>` below is `python3 ${PLUGIN_ROOT}/scripts/branches.py get kanban-target --root <main checkout>`
+(`delivery.kanban.target` of the repository profile; `development` without one).
+
+- **Base.** Fork `X` from `origin/<kanban target>`; never run `stub_target.py`. Phase 6 opens the draft PR with
+  `--base <kanban target>` and Phase 9 syncs `origin/<kanban target>` (`<target>` = `<kanban target>`).
+- **Proof.** `branches.py get kanban-verify`: `ci` (the default) means CI is the only proof. `proofs` means the
+  dossier's own proof phase (`features.proofs`: the integration-test and GUI proofs, attached to the PR and the
+  ticket) is a proof beside CI: run it as for any build, and the PR is ready for review only when both are green.
+  A repository whose target has a merge queue skips the tests of a draft PR: the PR leaves draft at Phase 9, as
+  for any build, and the merge stays the owner's.
+- **Runner.** Record `SUITE-RUNNER: ci — <workflow file>, <trigger>; base <kanban target> (kanban delivery); push and
   draft PR: yes` whatever the CI coverage is, and `SUITE-COMMAND:` as the focused command the dossier's criteria
   own. Take no stack lease, run no `--stack` or `--vm` suite, record no `STACK-ENV:` run: a criterion that needs the
   live stack is a reclassification (below), not a skip.

@@ -256,6 +256,8 @@ FIELDS: dict[str, dict[str, set[str]]] = {
             "SHARED_IDIOM", "SEAM_FACTS", "STYLE_PATHS", "STYLE_SAMPLE", "SUPPORT_PATHS",
             "SUPPORT", "DELIVERY_CHANGE", "FAILURES", "CORRECTION", "CENSUS",
             "BASELINE_COUNTS_FROM", "TEST_FORM_RULES", "PROPERTY_LIBRARY",
+            # the layered standards, staged under .agent-staging/ (skills/standards/packs/README.md)
+            "STANDARDS", "REPO_STANDARDS", "REPO_KNOWLEDGE",
         },
     },
     "integration-test-author": {
@@ -273,17 +275,22 @@ FIELDS: dict[str, dict[str, set[str]]] = {
             "SHARED_IDIOM", "SEAM_FACTS", "DELIVERY_CHANGE", "PROMISE_CHECKLIST",
             "SUPPORT_PATHS", "SUPPORT", "FAILURES", "CORRECTION", "CENSUS",
             "BASELINE_COUNTS_FROM", "CITATION", "CI_ENVIRONMENT", "TEST_FORM_RULES",
-            "PROPERTY_LIBRARY", "SUPPORT_DIGEST",
+            "PROPERTY_LIBRARY", "SUPPORT_DIGEST", "STANDARDS", "REPO_STANDARDS", "REPO_KNOWLEDGE", "VOCABULARY",
         },
     },
     "implementer": {
         "required": {
             "WORKTREE_DIR", "BRANCH", "MODE", "CONTRACT", "OWNED_PATHS",
-            "TEST_COMMAND", "STANDARDS", "JIRA_KEY", "HOOKS",
+            "TEST_COMMAND", "STANDARDS", "HOOKS",
         },
+        # TICKET_KEY is the ticket field (Jira or Linear); JIRA_KEY is its old name, still read
+        # from a payload composed before the rename. GROUPS requires one of the two.
         "optional": {
             "PACKAGE", "CRITERIA", "CRS", "CR_EXCERPTS", "FAILURES", "SHARED_IDIOM",
             "VERIFY_EMBEDDED", "BASELINE_COUNTS_FROM", "COMMIT_ENV", "COMMIT_SUBJECT",
+            # layers 2 and 3 of the standards, and the profile's glossary
+            "PACKS", "REPO_STANDARDS", "REPO_KNOWLEDGE", "VOCABULARY",
+            "TICKET_KEY", "JIRA_KEY",
         },
     },
     "reviewer": {
@@ -293,8 +300,12 @@ FIELDS: dict[str, dict[str, set[str]]] = {
             "CONTEXT_DOCS", "ARBITRATIONS", "PRIOR_CRS", "RULES", "SIGNALS",
             # the code lenses' context map, and the correctness lens's diff file
             "CONTEXT_MAP", "DIFF",
+            # LENS: proof — the captures, the base captures and the customer-data level
+            "CAPTURES", "BEFORE", "DATA_CHECK",
             # LENS: plan, the /plan Phase 7 product-coherence review
             "PRODUCT_MODEL", "ADR_INDEX", "RELATED_DOSSIERS", "READER",
+            # layers 2 and 3 of the standards, and the profile's glossary (style lens)
+            "PACKS", "REPO_STANDARDS", "REPO_KNOWLEDGE", "VOCABULARY",
         },
     },
     "contract-reviewer": {
@@ -311,7 +322,7 @@ FIELDS: dict[str, dict[str, set[str]]] = {
     },
     "document-drafter": {
         "required": {"MODE", "FORMAT", "TARGET_PATHS", "SCRUB"},
-        "optional": {"DECISIONS", "DOSSIER-EXCERPTS"},
+        "optional": {"DECISIONS", "DOSSIER-EXCERPTS", "ADR_FORMAT"},
     },
     # sub-agents/diagram-author.md "Payload". DIAGRAMS_NEW is `none` when the dossier
     # has no `Diagrams new:` line; ERRORS only travels on a repair attempt.
@@ -327,6 +338,7 @@ FIELDS: dict[str, dict[str, set[str]]] = {
 # kind -> groups where at least one field is required, unconditionally.
 GROUPS: dict[str, list[set[str]]] = {
     "unit-test-author": [{"STYLE_PATHS", "STYLE_SAMPLE"}],
+    "implementer": [{"TICKET_KEY", "JIRA_KEY"}],
 }
 
 # The pasted CONTRACT names each file: compose_payloads.py puts a `# path:` line
@@ -539,6 +551,8 @@ CONDITIONAL: dict[tuple[str, str, str], tuple[set[str], list[set[str]]]] = {
     ("reviewer", "LENS", "tests"): (
         {"SCOPE", "CONTRACT", "RUN_EVIDENCE", "CRITERIA", "CONTEXT_DOCS", "ARBITRATIONS",
          "RULES"}, []),
+    # The proof lens judges captures against criteria; the code and the change stay out of it.
+    ("reviewer", "LENS", "proof"): ({"CRITERIA", "CAPTURES", "DATA_CHECK"}, []),
     ("document-drafter", "MODE", "adr"): ({"DECISIONS"}, []),
     ("document-drafter", "MODE", "pr"): ({"DOSSIER-EXCERPTS"}, []),
 }
@@ -705,7 +719,7 @@ def missing_tool_findings(present: list[str], kind: str | None,
 LIST_SEPARATOR = re.compile(r"[,\s]+")
 PATH_VALUED_FIELDS = (
     "TEST_PATHS", "STYLE_PATHS", "SUPPORT_PATHS", "SUPPORT_DIGEST", "WORKTREE_DIR", "DOSSIER",
-    "STANDARDS", "CONTEXT_DOCS", "TARGET_PATHS",
+    "STANDARDS", "PACKS", "REPO_STANDARDS", "REPO_KNOWLEDGE", "CONTEXT_DOCS", "TARGET_PATHS",
     "REPO", "WORK_DIR", "OUT_DIR", "SCRIPTS_DIR",
 )
 NOT_A_PATH_VALUE = re.compile(r"^(|none|null|n/a)$", re.IGNORECASE)
@@ -1539,10 +1553,11 @@ def excerpt_findings(lines: list[str], kind: str | None,
         print("check_payload: cannot read %s" % err, file=sys.stderr)
         raise SystemExit(2)
     defects: list[str] = []
-    # compose_payloads.py swaps the dossier id for the Jira key in the excerpt
-    # (#197); the live dossier is compared the same way.
+    # compose_payloads.py swaps the dossier id for the ticket key in the excerpt
+    # (#197); the live dossier is compared the same way. `ticket:` wins, `jira:` is the old name.
     fm_id = re.search(r"^id:\s*(\S+)\s*$", live_text, re.M)
-    fm_jira = re.search(r"^jira:\s*(\S+)\s*$", live_text, re.M)
+    fm_jira = (re.search(r"^ticket:\s*(\S+)\s*$", live_text, re.M)
+               or re.search(r"^jira:\s*(\S+)\s*$", live_text, re.M))
     if fm_id:
         live_text = re.sub(re.escape(fm_id.group(1)), fm_jira.group(1) if fm_jira else "", live_text)
     for heading in EXCERPT_SECTIONS:
@@ -1966,6 +1981,14 @@ def lint(lines: list[str], kind: str | None, worktree: str | None,
                 "after any merge or sync lands on the branch, an earlier phase's "
                 "counts are stale by construction."
             )
+        if kind == "reviewer" and field_value(lines, "LENS") == "proof":
+            for name in ("DIFF", "SCOPE", "CONTRACT", "RUN_EVIDENCE"):
+                if name in present:
+                    defects.append(
+                        "%s is in a proof-lens payload. The proof lens judges the captures against the "
+                        "criteria and never sees the code or the change (references/reviewer-lenses/proof.md)."
+                        % name
+                    )
         for disc in ("MODE", "LENS"):
             wanted = {v for (k, d, v) in CONDITIONAL if k == kind and d == disc}
             if wanted and disc in present and field_value(lines, disc) not in wanted:
@@ -2816,6 +2839,13 @@ def _selftest_cases() -> int:
     case("reviewer correctness clean",
          correctness + "DOSSIER: {REAL}/tests/unit/test_retry.py\nDIFF: {REAL}/tests/unit/test_retry.py\n"
          "CONTEXT_MAP: {REAL}/tests/unit/test_retry.py\n", "reviewer", False)
+    proof = ("LENS: proof\nWORKTREE_DIR: {REAL}\nSTANDARDS: {REAL}/tests/unit/test_retry.py\nROUND: 1\n"
+             "CRITERIA: |\n  1. x (owner: t.py; env: gui)\nCAPTURES: {REAL}/tests/unit/test_retry.py\nDATA_CHECK: warn\n")
+    case("reviewer proof clean", proof, "reviewer", False)
+    case("the proof lens needs its captures", proof.replace("CAPTURES: {REAL}/tests/unit/test_retry.py\n", ""),
+         "reviewer", True, "CAPTURES is missing")
+    case("the proof lens never gets the diff", proof + "DIFF: {REAL}/tests/unit/test_retry.py\n",
+         "reviewer", True, "never sees the code")
     case("reviewer style needs rules",
          style.replace("RULES: |\n  #### Resource Management\n  Prefer `with` over manual close.\n", ""),
          "reviewer", True, "RULES is missing")

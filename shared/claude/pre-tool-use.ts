@@ -5,7 +5,8 @@
 // documented PreToolUse JSON. Fails open.
 import { BLIND_AGENT, INTEGRATION_AGENT, blindRead, isNavTool, navBodyGuard, sealedGrep, sealedRead } from "../blind-read"
 import { configLoader } from "../config"
-import { bigGuardOn, phaseFileOf, phaseRereadReason, readGuard, windowReason, type ReadGuardCall } from "../read-guard"
+import { onContractSurface, loadProfile } from "../profile"
+import { DEFAULT_NAV, bigGuardOn, phaseFileOf, phaseRereadReason, readGuard, windowReason, type NavPolicy, type ReadGuardCall } from "../read-guard"
 import { agentTypeOf, configPath, isOrchestrator, loadState, log, pipelineRoot, readInput, runHook, saveState } from "./common"
 
 const deny = (reason: string) => ({
@@ -60,17 +61,29 @@ await runHook(async () => {
   if (!isOrchestrator(input)) return undefined
   const cfg = configLoader(configPath())()
   const cwd = input.cwd ?? process.cwd()
-  let reason = readGuard(call, cwd, cfg, pipelineRoot())
-  if (!reason && call.kind === "read" && bigGuardOn()) reason = statefulRead(input.session_id, call, cwd)
+  const nav = navPolicy(cwd)
+  let reason = readGuard(call, cwd, cfg, pipelineRoot(), undefined, nav)
+  if (!reason && call.kind === "read" && bigGuardOn()) reason = statefulRead(input.session_id, call, cwd, nav)
   if (!reason) return undefined
   log("refused", input.session_id, `work-on ${input.tool_name}: ${reason}`)
   return deny(`context-guard: ${reason}`)
 })
 
+// nav.enforce and languages of the repository profile, read only when a source-file refusal is about to fire. A
+// profile that does not load keeps the default guard (the session-start hook reports the error).
+function navPolicy(cwd: string): () => NavPolicy {
+  return () => {
+    const r = loadProfile(cwd)
+    if (!("profile" in r)) return DEFAULT_NAV
+    const langs = r.profile.languages
+    return { enforce: r.profile.nav.enforce, typescript: Array.isArray(langs) && langs.includes("typescript"), onSurface: (f) => onContractSurface(f) }
+  }
+}
+
 // The refusals that need memory: a 4th window on one file, a second whole read of a phase file.
 // Counts live in the session state and are reset by a compaction (session-start.ts); a refused
 // call repeated verbatim goes through, so a file the nav tools cannot parse is never stuck.
-function statefulRead(session: string, call: Extract<ReadGuardCall, { kind: "read" }>, cwd: string): string | undefined {
+function statefulRead(session: string, call: Extract<ReadGuardCall, { kind: "read" }>, cwd: string, nav: () => NavPolicy): string | undefined {
   const file = call.path
   if (!file) return undefined
   const state = loadState(session)
@@ -86,7 +99,7 @@ function statefulRead(session: string, call: Extract<ReadGuardCall, { kind: "rea
   const windowed = call.limit !== undefined || (call.offset !== undefined && call.offset > 1)
   if (windowed) {
     const prior = state.windows?.[file] ?? 0
-    const why = windowReason(file, call.limit, prior)
+    const why = windowReason(file, call.limit, prior, nav, cwd)
     if (why) return refuse(why)
     saveState(session, { ...state, windows: { ...state.windows, [file]: prior + 1 } })
     return undefined
