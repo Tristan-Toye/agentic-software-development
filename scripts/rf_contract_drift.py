@@ -311,10 +311,10 @@ impl Keep {
 }
 ```
 
-### New: `src/other.ts`
+### New: `src/other.go`
 
-```ts
-export function f(): void;
+```go
+func F() {}
 ```
 
 ### New: `src/nofile.rs`
@@ -360,7 +360,7 @@ def selftest() -> int:
         check("signature-drift", by["show"]["status"] == "signature-drift", by["show"])
         check("missing member", by["Keep::gone"]["status"] == "missing", by["Keep::gone"])
         check("missing file", by["lost"]["status"] == "missing" and "no file" in by["lost"]["detail"], by["lost"])
-        check("unparsed language says why", by["src/other.ts"]["status"] == "unparsed" and ".ts" in by["src/other.ts"]["detail"], by["src/other.ts"])
+        check("unparsed language says why", by["src/other.go"]["status"] == "unparsed" and ".go" in by["src/other.go"]["detail"], by["src/other.go"])
         lines, summary = render(rows, 30)
         check("the summary", summary == "CONTRACT-DRIFT: 8 members — 3 identical, 1 doc-drift, 1 signature-drift, 2 missing, 1 unparsed", summary)
         check("a drift line", any(l.startswith("src/lib.rs:1  add  doc-drift — Returns early on zero.") for l in lines), lines)
