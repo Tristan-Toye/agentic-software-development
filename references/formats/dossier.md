@@ -17,7 +17,9 @@ updated: 2026-08-10
 anchors:               # path:line evidence the plan depends on
   - src/flush.py:41
 baseline_commit: 3f2611f   # HEAD when the anchors were last checked
-jira: PROJ-142         # null when no ticket exists
+ticket: PROJ-142       # the Jira or Linear key (profile tracker.kind); null when no
+                       # ticket exists. A dossier written before the rename has
+                       # `jira:`; every reader takes it the same way
 branch: fix/PROJ-142-flush-coalescing
 worktree: ../repo-W-014
 pr: null               # null until a PR exists, then a list of full PR URLs, bottom of a stack

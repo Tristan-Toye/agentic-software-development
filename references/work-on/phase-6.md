@@ -73,7 +73,9 @@ docs (`references/formats/repo-profile.md`, "Contract docs that are stripped
 before the push"). Then push `X`'s branch
 (`git push -u origin <branch>`; committed mode commits the dossier first),
 open the draft PR on the first push — `gh pr create --draft --title
-"<JIRA-KEY>: <title>" --body "build in progress; description follows"`, or
+"<TICKET-KEY>: <title>" --body "build in progress; description follows"`
+(under the profile's `commits.subject: conventional` the title is
+`type(scope): <summary>` and the body names the ticket), or
 the host's equivalent; on a host with no CLI the push alone triggers a
 pipeline whose branch pattern matches — and wait for the run in one call:
 `python3 ${PLUGIN_ROOT}/scripts/wait_ci.py --pr <N> --log <live dossier>` (under the

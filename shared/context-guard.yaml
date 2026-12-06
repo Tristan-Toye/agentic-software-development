@@ -54,7 +54,9 @@ max_read_bytes: 20000
 # code_item (modes contract, members, doc; several symbols as `A | B`), code_outline,
 # doc_section (several headings as `a | b`) and dossier_edit.py section. Each such read was
 # a turn of its own: the recorded Claude runs spent ~500 of ~1,180 orchestrator Bash calls
-# on them. Read with offset and limit stays allowed as the fallback.
+# on them. Read with offset and limit stays allowed as the fallback. For SOURCE files the
+# repository profile's nav.enforce narrows this further (redirect: as here; surface: only files
+# on the contract surface of the build; off: never); markdown and dossiers are unaffected.
 nav_redirect: true
 # A whole-file cat/head/tail of a file this small is allowed.
 nav_small_bytes: 4000

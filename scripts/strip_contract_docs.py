@@ -183,7 +183,9 @@ def contract_surface(root: str, dossier: str) -> dict:
     `contract_surface.py` when present, else the fallback reading the dossier's `## Contract` blocks."""
     script = os.path.join(HERE, "contract_surface.py")
     if os.path.isfile(script):
-        p = subprocess.run([sys.executable, script, "--root", root, "--dossier", dossier],
+        # --declared: the members the dossier declares, whether or not they carry a doc comment in the working
+        # tree right now (`--check` reads the committed head, not the working tree).
+        p = subprocess.run([sys.executable, script, "--root", root, "--dossier", dossier, "--declared"],
                            capture_output=True, text=True, timeout=120)
         if p.returncode == 0:
             try:

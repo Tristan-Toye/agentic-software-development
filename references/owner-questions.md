@@ -150,7 +150,7 @@ only what needs the owner's judgement:
   you cannot attribute, evidence that the dossier is wrong or obsolete, a
   conflict between review lenses.
 - **Actions outside the run's standing authority** (below): merging, a push
-  to a protected branch, a force-push or history rewrite, a Jira create or
+  to a protected branch, a force-push or history rewrite, a ticket create or
   transition, deleting anything not the run's own, finalizing time logs,
   anything touching a repository the owner does not own.
 
@@ -173,6 +173,12 @@ standing authority for:**
   the owner's): open it and record its number;
 - a repository rule written from this build (Phase 8b): commit it on the
   dossier's branch; the owner ratifies it by reviewing and merging the PR.
+
+**Every run, runner or manual, has standing authority for the build's own
+ticket** (the dossier's `ticket:`): its one comment when the PR opens, and
+the proof files attached to it (`tracker.py comment`, `tracker.py attach`,
+`proof_run.py attach`). Never ask for these. Creating a ticket and moving one
+to another state stay questions.
 
 **A red CI check outside the change is never a question.** The session
 decides it by this policy and records it (the full text is in

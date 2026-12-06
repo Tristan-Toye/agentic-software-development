@@ -26,6 +26,26 @@
    `merge=union` driver, so they merge clean locally and finalize renumbers
    what the union left duplicated.
 
+   **Profile `adr.format: envoy-bin-adr`: the repository's own ADR tool owns
+   the ids and the index.** The timestamp of `bin/adr` is the id, so there is
+   nothing to renumber: `--finalize-ids` prints `ADR ids skipped — disabled
+   by repo profile (adr.format)` and still settles the LRN ids. Do not run
+   `claim_id.py` or `git restore` on an index. Nothing regenerates the index
+   on the target, so the branch commits it itself, after the merge:
+
+   ```bash
+   python3 "${PLUGIN_ROOT}/scripts/validate_pipeline.py" \
+     --finalize-ids --base origin/<target>
+   python3 "${PLUGIN_ROOT}/scripts/validate_pipeline.py" --base origin/<target>
+   bin/adr index
+   git add <adr.dir>/INDEX.md && git commit -m "docs(adr): regenerate the ADR index"
+   ```
+
+   Commit only when `bin/adr index` changed the file. A conflict on
+   `INDEX.md` at the merge is resolved by running `bin/adr index` on the
+   merged tree, never by hand. With `features.adr: false` the index step is
+   `skipped — disabled by repo profile (features.adr)`.
+
    **Review every `updated dossier` line the finalizer prints before you
    commit** — read the diff (`git diff --stat`, or `git_state.py --full`) for each
    one it names. It rewrites only dossiers this branch added or modified; a
@@ -126,7 +146,7 @@
    Detail: `ref_section` with `phase-9-conditional` and the heading "New diagrams: create the stems the dossier lists". (when the dossier's `Diagrams new:` line lists a stem.)
 
 2. **Get the final verdict on the head the PR will carry** and keep the
-    evidence — it goes in the PR description and in the Jira comment. Under
+    evidence — it goes in the PR description and in the ticket comment. Under
     `ci` the run is CI's on the pushed final head: push, wait, and keep the
     run URL and the counts read from its log; there is no local run beside
     it. Under `local`, use the recorded full `SUITE-COMMAND` when relevant
@@ -166,7 +186,10 @@
    changed` — grouped by theme, with the non-obvious choices explained and the
    verification stated. When Phase 8b drafted a rule, add a `## Pending
    ratification` section carrying the rule text, why, and its trail. Reference
-   the **Jira ticket**. **In local mode scrub the dossier ID and every
+   the **ticket** (its key, and its URL under `tracker.kind: linear`). The
+   PR title is `<TICKET-KEY>: <title>`; under the profile's `commits.subject:
+   conventional` it is `type(scope): summary`, and the key goes in the body
+   only. **In local mode scrub the dossier ID and every
    `.discovery/` path** — they are local and gitignored. In committed mode
    the dossier is inside this PR, so the description may name it; the
    worktree names are scrubbed in both modes. When `## Build log` holds any
@@ -237,9 +260,17 @@
 
    Detail: `ref_section` with `phase-9-conditional` and the heading "Post-merge cleanup, and the rule that a cleanup never stashes another run's state". (only when the user reports the merge and asks for it, or `/after-merge` starts it; never as part of this run.)
 
- 6. **Comment on the Jira ticket** one time: what changed, the review rounds, the
+ 6. **Comment on the ticket** one time: what changed, the review rounds, the
    test result, and the PR URL. Narrative only, no duration — Tempo holds the
-   time. Transition the ticket only if the user confirms.
+   time. Transition the ticket only if the user confirms. By `tracker.kind`:
+   `jira` → the Atlassian tools (`addCommentToJiraIssue`); `linear` → write
+   the comment to a file and run `python3 ${PLUGIN_ROOT}/scripts/tracker.py
+   comment --root <X> --ticket <KEY> --body-file <file>` (exit 1: log the
+   message and give the comment text in the report; the PR stands);
+   `none`, or no ticket → `skipped — disabled by repo profile (tracker.kind)`
+   or `skipped — no ticket`. A proof file the run made (`features.proofs`)
+   goes on the ticket with `tracker.py attach --root <X> --ticket <KEY>
+   --file <path> --title <title>`, and the comment links what it printed.
 7. **Finalize the Tempo session** (`references/time-logging.md`) and report the
    block. If finalize refuses — below the floor, or across a day boundary — say
    so and let the user hand-log. Never invent a duration.
