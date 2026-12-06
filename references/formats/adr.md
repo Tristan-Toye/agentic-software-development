@@ -10,11 +10,22 @@ agent writes code in this repository. A build may produce zero ADRs, one, or
 several. A dossier is not entitled to an ADR, and an ADR per dossier is a sign
 the extraction step was skipped and a template was filled instead.
 
-Write an ADR when: a boundary moved, a contract was chosen over a real
-alternative, a performance trade-off was accepted, a convention was set, or a
-constraint was discovered that future work must respect. Do not write one for:
-a bug fixed as specified, a rename, a mechanical change, or a decision already
-recorded in an existing ADR — amend that ADR's `## Consequences` instead.
+Write an ADR only when the decision passes all three gates:
+
+1. **Hard to reverse** — a later change of mind costs real work: a migration,
+   a broken caller, a contract change.
+2. **Surprising without context** — a future reader of the code asks "why is
+   it like this?" and the code does not answer.
+3. **The result of a real trade-off** — there was a rejected alternative that
+   a reader might pick, and a specific reason it lost.
+
+One gate missing → no ADR. Easy to reverse: the next change reverses it. Not
+surprising: nobody asks. No real alternative: there is nothing to record. Put
+the reason in a code comment or a commit message, or record nothing. Typical
+passes: a boundary moved, a technology with lock-in, a deliberate deviation
+from the obvious path, a constraint the code does not show. A decision already
+recorded in an existing ADR gets no new one — amend that ADR's
+`## Consequences` instead.
 
 ## The index contract — why titles are what they are
 

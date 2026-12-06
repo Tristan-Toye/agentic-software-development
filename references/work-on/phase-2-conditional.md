@@ -22,7 +22,8 @@ commits touch only `.discovery/` and `.gitignore`; a conflict there is the
 target's older copy of this dossier — keep the plan branch's side. Log
 `PLAN-STACK: cherry-picked <n> plan commit(s) <shas> from <plan-branch>`
 and name the plan PR in this build's PR body ("stacked on #<n>: merge it
-first, or with this one"). The plan PR and this branch then carry the same
+first, or with this one"). The plan PR is the stack's foundation, at the
+bottom; `phase-9.md` step 4 holds the stack rules. The plan PR and this branch then carry the same
 dossier change, which merges cleanly into development whichever lands
 first. The live copy is `X`'s from here, as above.
 

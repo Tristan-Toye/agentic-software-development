@@ -11,7 +11,15 @@ Will the shape of this age well?
 - **Extensibility for plausible change** — where is the next change, and would
   it need shotgun edits? Flag the hard-coded variant that wants an interface and
   the switch that will grow. Speculative generality is a flag in the other
-  direction; do not request a seam for a change nobody has asked for.
+  direction; do not request a seam for a change nobody has asked for. A seam
+  is the place where behaviour can change without an edit at that place. One
+  adapter behind it is a hypothetical seam, two make a real one: flag a new
+  interface with one implementation and no second case in evidence.
+- **Depth** — does each new module hide much behaviour behind a small
+  interface? Apply the deletion test: delete the module in thought. If its
+  complexity spreads into the callers, the module earns its place. If the
+  complexity vanishes, it was a pass-through. Flag the shallow module whose
+  interface is nearly as large as its body.
 - **Duplicated knowledge** — two places that must change together.
 - **Explicit contracts** — is the promise in the signature, or in a comment and
   a convention?
@@ -35,6 +43,9 @@ Will the shape of this age well?
   the failure path does not release. Where the contract names the error, the
   silent path is a `DEFECT`; where it is silent, a CR that keeps the return
   value and adds the cause or the report, or a contract objection.
+  An expected failure is a typed value and a fault throws (`ASD 1` and
+  `ASD 2` in `STANDARDS`). Flag an exception used for
+  an expected outcome, and a returned value for a broken invariant.
 - **Logging an operator can act on** — an `error` or `warn` line names what
   failed, the input or resource it failed on, and the error itself, as
   structured fields where the repo logs that way; the level matches what an
@@ -42,7 +53,10 @@ Will the shape of this age well?
   a per-item loop at `info`); one failure is logged once, where it is handled,
   not at every layer it passes; `println!`/`print` is not a log in library
   code; and no secret, token or credential reaches a log, an error, or a panic
-  message. Logging CRs keep behaviour fixed by definition: the suite does not
+  message. Every line of one request or job carries its correlation ID, bound
+  once at the entry point. A site that recovers logs the decision it took, not
+  only the error. User content (message bodies, prompts, free text) and
+  unbounded values stay out of the message and out of `info`. Logging CRs keep behaviour fixed by definition: the suite does not
   assert log lines unless `CONTRACT` says it does.
 
 **Every architecture CR must state, or it is a note and not a CR:**

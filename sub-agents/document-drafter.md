@@ -51,7 +51,8 @@ map, not by your judgment.
 
 When your prompt is `PAYLOAD_FILE: <path>` (with `PAYLOAD_SHA256`), read that file whole before anything else: it is your payload, with the fields below.
 
-- `MODE` — `adr` or `pr`.
+- `MODE` — `adr` or `pr`. A MODE that writes a rule or other text an agent
+  reads follows `references/writing-for-agents.md`.
 - `DECISIONS` — in `adr` mode: the decisions to record, each with its
   evidence already selected by the orchestrator. They come from the decision
   record `.discovery/decisions/<ID>.yaml` (entries of `decision`,

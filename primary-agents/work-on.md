@@ -248,9 +248,14 @@ Read `${PLUGIN_ROOT}/references/work-on/phase-5.md` at the start of this phase.
 
 Read `${PLUGIN_ROOT}/references/work-on/phase-6.md` at the start of this phase.
 
+### 6b — stress test through the real entry points (`features.stress_test`)
+
+In the Phase 6 file.
+
 ## Phase 7 — The review cycle: the code lenses, concurrently
 
 Read `${PLUGIN_ROOT}/references/work-on/phase-7.md` at the start of this phase.
+It ends with the optional closeout review (`features.closeout_review`).
 
 ## Phase 8 — Extract two kinds of durable output
 

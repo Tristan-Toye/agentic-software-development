@@ -18,6 +18,8 @@ well-named private method?**
   documentation form, and does it match the promise in `CONTRACT`? A docstring
   that drifted from the contract is a CR.
 - **Naming** — does a name say what the thing is, in the project's vocabulary?
+  When the payload carries `VOCABULARY` (the project glossary), names follow
+  it: a synonym the glossary lists under "avoid" is a CR.
 
 Respect the surrounding idiom. In a file of 10-line functions a 60-line
 addition is a flag; in a procedural codebase, imposing your granularity on one

@@ -50,9 +50,9 @@ surfaced.
 - **Extract selectively.** Zero ADRs is a correct outcome for a defect fixed as
   specified, a rename, or mechanical work. An ADR per dossier means you filled a
   template instead of extracting a decision.
-- Write one when a boundary moved, a contract won over a real alternative, a
-  performance trade-off was accepted, a convention was set, or a constraint was
-  found that future work must respect.
+- **Write one only when the decision passes all three gates** of
+  `references/formats/adr.md`: hard to reverse, surprising without context, and
+  the result of a real trade-off. One gate missing → no ADR.
 - **When ADRs are due, `document-drafter` drafts them** (`MODE: adr`): you
   select the decisions and their evidence, give it `TARGET_PATHS` under
   `docs/adr/` in `X`, and it writes those files itself in the validated
@@ -154,7 +154,8 @@ extracted alongside — and record the answer in the dossier's front matter so
 later runs on this repo do not ask again. Never create the file silently, and
 never write to the plugin's `skills/standards/`.
 
-**Write it minimal, and in this repo's language.** One rule is:
+**Write it minimal, and in this repo's language**, per
+`references/writing-for-agents.md`. One rule is:
 
 ```
 ### <rule, imperative, one line>
@@ -190,7 +191,11 @@ today makes the next contract in this repo sharper, shipped in the PR where
 the humans reviewing the code see the rule it bought.
 
 **Then route each new or updated rule: check or rule text.** A rule a machine can
-enforce should not sit in the file for agents to re-learn. For each rule you
+enforce should not sit in the file for agents to re-learn. A mechanical
+violation (a fixed pattern a script, lint or test could detect: a banned API,
+an import shape, a file location) becomes a deterministic check, never prose.
+A judgement call (cross-file consistency, fit with the surrounding design)
+becomes a rule in the rules file. For each rule you
 drafted or rewrote above, answer in this order and stop at the first yes:
 
 1. **Checkable in this repo?** A grep or lint rule, a clippy or analyzer config, or

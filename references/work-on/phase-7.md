@@ -96,7 +96,7 @@ Detail: `ref_section` with `phase-7-conditional` and the heading "Resolve RULES 
   **one-line-per-CR ledger**, appended to `## Build log` through the round's checkpoint `log` — one line per change request, in this form:
 
   ```
-  - r1 <lens>: CR-<lens>-<n> <one-line requirement> — <path:line> [cat: <slug>] — accepted | demoted (<missing evidence>)
+  - r1 <lens>: CR-<lens>-<n> <one-line requirement> — <path:line> [cat: <slug>] — accepted <blocker|follow-up|escalate> | demoted (<missing evidence>)
   ```
 
   `<slug>` is a short lower-case kebab-case name for the kind of finding (the CR's `Rule`,
@@ -124,6 +124,20 @@ Detail: `ref_section` with `phase-7-conditional` and the heading "Resolve RULES 
   sides with your recommendation (`--kind design`), keep working on what does
   not depend on it, and record the ruling as an arbitration. Pass every accumulated arbitration into later spawns so no
   reviewer re-litigates a settled question.
+- **Triage every accepted CR into one class**, on its ledger line, before the
+  fix round:
+  - **blocker**: this change breaks the invariant the CR names, inside this
+    dossier's packages, and a fix keeps the contract. This round fixes it.
+    Only blockers reach the fix doc: `--drop` the other classes too.
+  - **follow-up**: real, but it belongs to another owner, bug class or
+    hardening track. No fix now: log `NOTICED: <path:line> — <kind> — <CR
+    id> <issue>`, and Phase 9 makes it a deferred item. The CR is closed.
+  - **escalate**: the CR shows that the plan or the contract is wrong (a new
+    public member, a changed promise, a storage, protocol, security or
+    migration decision). Stop the loop for that CR. A contract that is only
+    silent, with a low-impact fix, is your row-3 arbitration and a contract
+    amendment; anything more goes to the owner as one question (`--kind
+    design`). Keep fixing what does not depend on it.
 Detail: `ref_section` with `phase-7-conditional` and the heading "Spawn the implementer in MODE: fix with the merged change requests". (routing, payloads and the fix-round limits.)
 Detail: `ref_section` with `phase-7-conditional` and the heading "One fix spawn per package per round, with the place to start". (every fix round: one spawn per package, the CR excerpts.)
 Detail: `ref_section` with `phase-7-conditional` and the heading "The style lens may start early, beside the Phase 6 suite run". (the cheap lens runs with Phase 6.)
@@ -169,11 +183,53 @@ SHA, the open CRs per lens with their ledger ids, the rounds spent against the
 budget, and which lenses the next round re-spawns. The next round reads the
 CRs from the ledger, not from this round's transcript.
 
-**Exit condition:** every lens at zero open CRs.
-**Budget: 2 fix rounds.** After the second, when one more fix round is your recommendation, take it once
-and log it; if that round fails too, put the round history and the unresolved
-tensions to the owner as one question (`--kind uncertainty`).
+**Exit condition:** every lens at zero open CRs. A follow-up closes with its
+`NOTICED:` line, an escalation with its ruling.
+**Budget: 2 fix rounds.** A CR still open after the second is never patched a
+third time by default. Re-triage each one explicitly, one ledger line each:
+`- r<k> <lens>: CR-<lens>-<n> retriaged <blocker|follow-up|escalate> — <why>`.
+Take one more fix round only when every CR in it is still a blocker and the
+round is your recommendation; log it. If that round fails too, put the round
+history and the unresolved tensions to the owner as one question (`--kind
+uncertainty`).
 
 **The reviewers know there is one pass** — their prompt says so, and this budget
 is why. A reviewer that expects another sweep holds back marginal findings, and
 there is no sweep to hold them for.
+
+### Closeout review — a second model family, once
+
+**Optional, behind `features.closeout_review` (default `false`).** When the
+switch is off, log `CLOSEOUT: skipped — disabled by repo profile
+(features.closeout_review)`. The profile refuses the switch without a
+`closeout_review.command`. Never put a reviewer command in a payload or a
+script: the profile names it.
+
+Every lens comes from one model family, so the lenses share its blind spots. A
+reviewer from another family reads the same change with different ones. Run
+it once, when the exit condition holds, on the final head, before Phase 8.
+
+- **Input.** Write `.agent-staging/closeout/prompt.md`: the intended behaviour
+  (the dossier's problem, one paragraph), the dossier's `## Contract`, and the
+  diff from the baseline to the final head. Send tracked source only, never a
+  credential or an environment file. Tell the reviewer that it sees only the
+  diff, so an absent caller or import is not a finding.
+- **The ask.** Report only defects that break behaviour, the contract or a
+  safety boundary; no style. One line per finding, `FINDING: <path:line> —
+  <issue> — <the input or sequence that shows it>`, or the line `NO FINDINGS`.
+- **Run.** From `X`, pipe the prompt into `closeout_review.command` on standard
+  input and write its standard output to `.agent-staging/closeout/reply.txt`.
+  Change nothing in `X` while it runs: an edit makes the review stale. A run
+  with no result after 10 minutes is stuck: stop its child process and run it
+  once more.
+- **Parse.** Read only the `FINDING:` lines and `NO FINDINGS`. A reply with
+  neither, or a second failed run, is `CLOSEOUT: failed — <reason>`; that
+  never blocks the build.
+
+The reply is advice, not a verdict. Check each finding against the real code
+first, then triage it with the CR classes above; reject a speculative risk, an
+unrealistic edge case or style. One ledger line per finding:
+`- closeout: CL-<n> <issue> — <path:line> — <blocker|follow-up|escalate> |
+rejected (<one-line reason>)`. Blockers go to one fix round, as above, and
+the round check and the runner's verdict close it. Do not run the reviewer a
+second time.

@@ -184,6 +184,15 @@
    PR URL back**. Set `status: pr` while you wait — a run that ends here is
    resumable from exactly this point. Committed mode: commit the dossier
    before the push, so the PR opens with the build record in it.
+   **A stacked PR** (this build on an open plan PR, or a `/fix-deferred` PR
+   on this one) keeps the stack's order. The foundation PR sits at the
+   bottom and merges first. An upper layer stays a draft until the layer
+   below it merges or is marked ready: the merge queue refuses a stack with
+   a draft in it. Move a stack onto a new base with the stack tool
+   (`gh stack rebase`, or `git rebase --update-refs`), never one branch at a
+   time by hand; a sync of one branch with its base stays a merge (step 1).
+   Never flatten a stack into one PR, or retarget an upper layer to the
+   target, to make it merge.
    **Under `local`, wait for the PR's own CI before step 5** when the host
    runs CI on it: `python3 ${PLUGIN_ROOT}/scripts/wait_ci.py --pr <N> --log <dossier>`
    (under the runner: end the turn with `RUNNER: WAITING ci:<N>` and read the
@@ -226,8 +235,9 @@
    main checkout.** The branch stays on the remote; the PR is the
    user's from here.
    **Do not wait for the merge and do not track it.** Review comments on the PR
-   are new work, and they get a **fresh worktree** — a new `/work-on` run on this
-   dossier, or a new dossier. Never reopen the worktree that produced the PR.
+   are new work, and they get a **fresh worktree** — `/fix-pr-comments` for the
+   unresolved review threads, a new `/work-on` run on this dossier, or a new
+   dossier. Never reopen the worktree that produced the PR.
 
    Detail: `ref_section` with `phase-9-conditional` and the heading "Post-merge cleanup, and the rule that a cleanup never stashes another run's state". (only when the user reports the merge and asks for it, or `/after-merge` starts it; never as part of this run.)
 

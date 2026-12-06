@@ -68,6 +68,7 @@ whichever side is easier to change.
 | **`/overview-dossiers`** | Status of every dossier from front matter alone, plus the pipeline health signals worth acting on. Read-only toward pipeline state; also renders `.discovery/analysis/open-work.html`, a self-contained page the pipeline dashboard embeds and refreshes; `--worktrees` overlays the live copies from sibling worktrees when `.discovery/` is committed. | 0 |
 | **`/deferred`** | The deferred-issues report for a finished change: every product-code issue the session knew about and did not tackle, with an ID, evidence and a proposed fix. Recall, not audit; `/plan D-n` seeds a dossier from a line. | 0 |
 | **`/fix-deferred <ID>`** | Fixes a finished dossier's deferred issues in one stacked PR: direct, test-first fixes through the implementer and reviewer flow for items that stay inside one package and carry no contract change, a `/plan <ID> D-n` seed for every item that deserves its own dossier. Started from the dashboard's "Fix all deferred" button or `work-on <ID> --command fix-deferred`. |
+| **`/fix-pr-comments <PR>`** | After a PR is open: fetches its unresolved review threads, fixes each kept one through the implementer and reviewer flow with one commit per thread, replies with the commit and resolves the thread. Never merges. | 1 implementer + 1 (`reviewer`) per round |
 | **`/pattern-sweep [repo]`** | Interactive only (refuses in a runner or headless session). Sweeps one repository for bad habits agents copy (swallowed errors, `unwrap` in production paths, sleeps in tests, copied helpers, magic numbers, TODO clusters, duplicated config parsing, mixed error types, dead flags, long files, drift), counts occurrences, spread and recency, and prints a ranked list of proposed `/plan` items with evidence, fix shape and size. Never starts `/plan`. Records the run; the dashboard's repo page shows when it last ran (alarm when never or over 30 days). Skill: `skills/pattern-sweep/`. | 0 |
 
 ## The agents
@@ -125,8 +126,9 @@ four lenses given the same checklist file the same CR four times.
 
 Two things to know before trusting it:
 
-- **`RULES` ranks last**, below `ARBITRATIONS`, `CONTEXT_DOCS` and
-  `STANDARDS`. It knows the file's language and nothing about the repo.
+- **`RULES` ranks last**, below `ARBITRATIONS`, `CONTEXT_DOCS`,
+  `REPO_STANDARDS`, `PACKS` and `STANDARDS`. It knows the file's language and
+  nothing about the repo.
 - **`exclude_reason: unsupported_ext` is not a verdict.** `ocr` carries a
   fixed language list; a repository whose product is `.md`, `.sql`, `.tf` or
   `.proto` sees its whole change excluded. Phase 7 makes the orchestrator
@@ -177,6 +179,19 @@ as its own work item, so the next repo starts with the lesson.
 Both file kinds use **ASD-STE100** (Simplified Technical English) — one term per
 concept, active voice, simple tenses, 25-word sentences. Prose an agent reads one
 time and gets right.
+
+## Layered standards
+
+What binds the code comes in three layers, and each payload carries them in
+its own field: the plugin **core** (`STANDARDS`:
+`skills/standards/engineering-standards.md`, with the design principles and
+the reviewer lenses), the **technology packs** that the repository's manifests
+and the change's paths select (`PACKS`: `skills/standards/packs/`), and the
+**repository's own standards** that its profile names per role
+(`REPO_STANDARDS`). A blind test author gets its slice as staged copies. On a
+point where two layers disagree the repository wins; a core security or
+isolation rule loosens only through an ADR or an arbitration. The pack format
+and the full order: `skills/standards/packs/README.md`.
 
 ## The repository profile
 

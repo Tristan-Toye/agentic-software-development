@@ -197,3 +197,63 @@ question wearing an arbitration costume.
 Detail: `ref_section` with `phase-6-conditional` and the heading "Mutation check: default on, scale it honestly". (the moment the suite first goes green.)
 
 **Each local or VM round in one call.** When the round's verdict comes from a local or VM run (not `ci`), run it through `test_round.py`, from the build worktree X (`<ID>` is the bare dossier ID, e.g. `W-014`; `<N>` the round number): `python3 "${PLUGIN_ROOT}/scripts/test_round.py" --dossier <ID> --worktree <X> --round <N> [--gates <gates file>] [--run-tests-arg=<run_tests.py flag> ...] --log <live dossier> -- <the suite command>`; a VM round passes `run_tests.py`'s VM flag through `--run-tests-arg`, its value joined with `=`. It runs the gates and the suite once (through `run_gates.py` and `run_tests.py`, so the `SUITE:` line still lands in the build log), and prints per-failure evidence: file, package, kind hint, first line, and whether the same file failed in an earlier round (the repeat-fingerprint above). It never rules: arbitrating each failure stays yours. Exit 0 green, 1 failures (evidence printed), 2 a surprise: a suite that exits non-zero with no parseable failure, or a missing flag. On 2, read its `stopped at` line and run the round by hand with `run_gates.py` and `run_tests.py` as above. Copy the command whole.
+
+## Phase 6b — Stress test through the real entry points
+
+**Optional, behind `features.stress_test` (default `false`).** When the switch
+is off, log `STRESS: skipped — disabled by repo profile (features.stress_test)`
+and go to Phase 7. When it is on, run this step once: after the verdict is
+green and the mutation check is done, before Phase 7.
+
+The suite proves the contract at its seams. A stress test proves the change
+through the entry point a user reaches: the CLI, the HTTP route, the UI flow
+or the job. A direct call to a function, a helper or a mock is not a
+scenario; use a query, a log or a file only to prove a durable effect.
+
+**Design: one pass, before any run.** Read the diff from the merge-base and
+write the scenario list yourself. Two to four scenarios is usual; one deep
+scenario is better than three shallow ones. Take a category only when the
+diff gives a reason:
+
+- boundary inputs: empty, maximum size, malformed, unusual encoding;
+- concurrency: the same action from two callers at once, ordering, idempotency;
+- failure injection: a dependency down, a timeout, a partial write;
+- permission edges: the wrong user, a missing role, an expired credential;
+- large volumes: many records, a long history, a large payload;
+- restart and replay: an interrupt mid-action, a restart, the same request again.
+
+Each scenario has an `id`, the change it covers (`path:line`), the entry point
+and why it is the strictest one available, the preconditions, test data with
+a unique run name, numbered actions with the observable result each one
+expects, the durable-state check, the cleanup, and `concurrent: yes|no` (shared
+state says no). Write the list to `.agent-staging/stress/scenarios.md` and log
+`STRESS-PLAN: <n> scenarios — <ids>`. The expected results are fixed now: a
+run may adapt a selector or an identifier, never an expected result.
+
+**Run each scenario as written.** Use local, test or sandbox state only, never
+production. A scenario whose target is unclear, or whose cleanup can touch
+data it did not make, is `BLOCKED`, not guessed. Start every `concurrent: yes`
+scenario at the same time (one background shell command each); run the others
+one after another. A concurrency or repeat action runs as written, never as
+one sequential call. Clean up what the run made, and keep the evidence of a
+failure.
+
+Log one line per scenario:
+`STRESS: <id> PASS|FAIL|BLOCKED — <entry point> — <command>; <output excerpt>; <path:line>`.
+
+- `PASS` only when the run observed every expected result and no unexpected
+  error. A response, an exit 0 or a file that exists is not a PASS by itself.
+- `FAIL` when the observed behaviour contradicts an expected result.
+- `BLOCKED` when the environment, a credential, data or authority stops the
+  run. A `BLOCKED` is never counted as a `PASS`: it is a coverage gap, and the
+  PR description names it.
+
+**A `FAIL` is a failure of this phase's arbitration.** Rule it by the six-row
+table, with the contract as referee: an expected result the contract does not
+promise is the scenario's error (log `STRESS: <id> withdrawn — <why>`); a
+broken promise is row 2, and the scenario and its evidence travel as
+`FAILURES:`; a case the contract leaves open is row 3. The round counts
+against the arbitration budget and the repeat-fingerprint. On the fixed head,
+run the round check and the runner's verdict, then run each failed scenario
+once more. Then call `phase_checkpoint` with `Phase 6b — stress test`, the
+`STRESS:` lines as `log`, and `NEXT: Phase 7`.
