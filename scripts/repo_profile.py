@@ -1,0 +1,386 @@
+#!/usr/bin/env python3
+"""The repository profile: one file that switches the pipeline's features on and off for one repository.
+
+    repo_profile.py show     [--root R]          the effective profile as JSON (defaults + the profile file)
+    repo_profile.py get KEY  [--root R]          one value by dotted key (`features.adr`), JSON-encoded
+    repo_profile.py where    [--root R]          the profile file in force, or `defaults` when none
+    repo_profile.py check    [--root R | --file F]  validate; exit 1 and one line per problem
+    repo_profile.py summary  [--root R]          the lines a session reads at its start (empty when no file)
+    repo_profile.py --selftest
+
+A command, a hook, a script and the dashboard all read the profile through this module (Python) or
+`shared/profile.ts` (bun); both apply the same rules, so a manual session and a runner session behave the
+same way. Spec: references/formats/repo-profile.md.
+
+Where the profile comes from, first hit wins:
+  1. `ASD_PROFILE` — a path to a profile file.
+  2. `<main checkout>/.agentic/profile.json` — a repository that keeps its profile beside its code.
+  3. `~/.agentic/profiles/<repo>.json` — a profile kept on this machine only (`ASD_PROFILES_DIR` replaces the
+     directory). `<repo>` is the main checkout's directory name, so every worktree of the repo reads the same file.
+The file is deep-merged over `config/profile-defaults.json`, which is the pipeline's behaviour without a profile.
+An unknown key or a bad value is an error, never a silent default: a profile that says "strip the contract
+docs" and is ignored ships the docs. Importable: `load(root) -> dict`, `get(root, key)`, `feature(root, name)`.
+"""
+from __future__ import annotations
+
+import argparse
+import copy
+import json
+import os
+import subprocess
+import sys
+import tempfile
+
+PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DEFAULTS_FILE = os.path.join(PLUGIN_ROOT, "config", "profile-defaults.json")
+
+LANGUAGES = ("rust", "python", "csharp", "typescript")
+ROLES = ("orchestrator", "plan", "implementer", "unit-test-author", "integration-test-author", "reviewer",
+         "reviewer:plan", "reviewer:style", "reviewer:architecture", "reviewer:performance",
+         "reviewer:correctness", "reviewer:tests", "document-drafter")
+
+# Every key a profile may set, with its check. A dict value is a nested section; a tuple is an enum;
+# a type is an isinstance check; a callable returns an error text or None.
+
+def _NULL_STR(v):
+    return None if v is None or isinstance(v, str) else "is a string or null"
+
+
+def _flows(v):
+    if v is None:
+        return None
+    if not isinstance(v, dict) or set(v) - {"stub", "kanban"} or not all(isinstance(x, bool) for x in v.values()):
+        return "is null or {\"stub\": bool, \"kanban\": bool}"
+    if not any(v.values()):
+        return "turns both flows off; one must stay on"
+    return None
+
+
+def _languages(v):
+    if v == "auto":
+        return None
+    if isinstance(v, list) and v and all(x in LANGUAGES for x in v):
+        return None
+    return f"is \"auto\" or a non-empty list of {', '.join(LANGUAGES)}"
+
+
+def _str_list(v):
+    return None if isinstance(v, list) and all(isinstance(x, str) and x for x in v) else "is a list of strings"
+
+
+def _standards(v):
+    if not isinstance(v, dict):
+        return "is an object of role -> list of paths"
+    for role, paths in v.items():
+        if role not in ROLES:
+            return f"names role {role!r}; roles are {', '.join(ROLES)}"
+        if _str_list(paths):
+            return f"[{role!r}] is not a list of paths"
+    return None
+
+
+SCHEMA = {
+    "version": (1,),
+    "languages": _languages,
+    "branches": {"base": str, "release": _NULL_STR},
+    "contract_docs": ("persistent", "strip_before_push"),
+    "features": {k: bool for k in ("adr", "visual_review", "architecture_diagrams", "learned_rules",
+                                   "product_model", "time_logging", "deferred", "product_summary", "proofs")},
+    "adr": {"format": ("asd", "envoy-bin-adr"), "dir": str},
+    "product_model": {"path": str},
+    "tracker": {"kind": ("jira", "linear", "none"), "require_issue": bool, "team": _NULL_STR, "token_file": _NULL_STR},
+    "nav": {"structural": bool, "contract": ("everywhere", "surface", "off"), "enforce": ("redirect", "surface", "off")},
+    "delivery": {
+        "flows": _flows,
+        "stub": {"branch": str, "target": str, "verify": ("stack-suite", "proofs", "ci")},
+        "kanban": {"target": str, "verify": ("ci", "proofs")},
+    },
+    "worktree": {"create": _NULL_STR, "remove": _NULL_STR},
+    "commits": {"subject": ("key-prefix", "conventional")},
+    "guardrails": {"blocked_commands": _str_list},
+    "standards": _standards,
+}
+
+
+class ProfileError(ValueError):
+    pass
+
+
+def _check(value, spec, path: str, out: list) -> None:
+    if isinstance(spec, dict):
+        if not isinstance(value, dict):
+            out.append(f"{path or 'profile'}: is not an object")
+            return
+        for k, v in value.items():
+            key = f"{path}.{k}" if path else k
+            if k.startswith("$") or k == "comment":
+                continue
+            if k not in spec:
+                out.append(f"{key}: unknown key (known: {', '.join(spec)})")
+                continue
+            _check(v, spec[k], key, out)
+    elif isinstance(spec, tuple):
+        if value not in spec:
+            out.append(f"{path}: {value!r} is not one of {', '.join(repr(s) for s in spec)}")
+    elif isinstance(spec, type):
+        if not isinstance(value, spec):
+            out.append(f"{path}: {value!r} has the wrong type")
+    elif callable(spec):
+        err = spec(value)
+        if err:
+            out.append(f"{path}: {err}")
+
+
+def validate(profile: dict) -> list[str]:
+    out: list[str] = []
+    _check(profile, SCHEMA, "", out)
+    return out
+
+
+def _merge(base: dict, over: dict) -> dict:
+    out = copy.deepcopy(base)
+    for k, v in over.items():
+        if k.startswith("$") or k == "comment":
+            continue
+        if isinstance(v, dict) and isinstance(out.get(k), dict) and k not in ("standards",):
+            out[k] = _merge(out[k], v)
+        else:
+            out[k] = copy.deepcopy(v)
+    return out
+
+
+def defaults() -> dict:
+    with open(DEFAULTS_FILE, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def main_checkout(root: str) -> str:
+    """The main checkout of `root`; a worktree resolves to the repository it belongs to."""
+    root = os.path.realpath(root)
+    try:
+        p = subprocess.run(["git", "-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                           capture_output=True, text=True, timeout=20)
+        common = p.stdout.strip()
+        if p.returncode == 0 and os.path.basename(common) == ".git":
+            return os.path.dirname(common)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return root
+
+
+def profiles_dir() -> str:
+    return os.environ.get("ASD_PROFILES_DIR") or os.path.expanduser("~/.agentic/profiles")
+
+
+def where(root: str) -> str | None:
+    """The profile file in force for `root`, or None when the defaults apply."""
+    env = os.environ.get("ASD_PROFILE")
+    if env:
+        return env
+    main = main_checkout(root)
+    for path in (os.path.join(main, ".agentic", "profile.json"),
+                 os.path.join(profiles_dir(), os.path.basename(main) + ".json")):
+        if os.path.isfile(path):
+            return path
+    return None
+
+
+def read_file(path: str) -> dict:
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except OSError as e:
+        raise ProfileError(f"{path}: cannot read ({e.strerror})") from e
+    except ValueError as e:
+        raise ProfileError(f"{path}: not valid JSON ({e})") from e
+    if not isinstance(data, dict):
+        raise ProfileError(f"{path}: the profile is not a JSON object")
+    return data
+
+
+def load(root: str = ".") -> dict:
+    """The effective profile of `root`. Raises ProfileError on a file that does not validate."""
+    path = where(root)
+    base = defaults()
+    if not path:
+        return base
+    merged = _merge(base, read_file(path))
+    problems = validate(merged)
+    if problems:
+        raise ProfileError(f"{path}: " + "; ".join(problems))
+    return merged
+
+
+def get(root: str, key: str):
+    node = load(root)
+    for part in key.split("."):
+        if not isinstance(node, dict) or part not in node:
+            raise KeyError(key)
+        node = node[part]
+    return node
+
+
+def feature(root: str, name: str) -> bool:
+    return bool(load(root)["features"].get(name, False))
+
+
+def summary(root: str) -> str:
+    """What a session in this repository reads first: only what differs from the defaults. Empty without a file."""
+    path = where(root)
+    if not path:
+        return ""
+    prof, base = load(root), defaults()
+    lines = [f"## Repository profile ({path})", "",
+             "The agentic-software-development pipeline reads this profile in every session, runner or manual. "
+             "A switch below overrides any phase text that assumes the default; a step a switch turns off is "
+             "recorded `skipped — disabled by repo profile (<key>)`, never run. Full profile: "
+             "`python3 ${CLAUDE_PLUGIN_ROOT}/scripts/repo_profile.py show`.", ""]
+
+    def walk(node, ref, prefix):
+        for k, v in node.items():
+            key = f"{prefix}.{k}" if prefix else k
+            if isinstance(v, dict) and isinstance(ref.get(k), dict) and k != "standards":
+                walk(v, ref[k], key)
+            elif v != ref.get(k):
+                lines.append(f"- `{key}`: {json.dumps(v)}")
+
+    walk(prof, base, "")
+    if len(lines) == 4:
+        lines.append("- (no setting differs from the defaults)")
+    return "\n".join(lines) + "\n"
+
+
+def selftest() -> int:
+    bad: list[str] = []
+
+    def check(name: str, ok: bool) -> None:
+        if not ok:
+            bad.append(name)
+
+    saved = {k: os.environ.get(k) for k in ("ASD_PROFILE", "ASD_PROFILES_DIR")}
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            os.environ.pop("ASD_PROFILE", None)
+            os.environ["ASD_PROFILES_DIR"] = os.path.join(td, "profiles")
+            repo = os.path.join(td, "myrepo")
+            os.makedirs(repo)
+            subprocess.run(["git", "init", "-q", repo], check=True)
+            check("defaults validate", validate(defaults()) == [])
+            check("no file: defaults, where is None", load(repo) == defaults() and where(repo) is None)
+            check("no file: summary is empty", summary(repo) == "")
+            os.makedirs(profiles_dir())
+            home = os.path.join(profiles_dir(), "myrepo.json")
+            with open(home, "w") as f:
+                json.dump({"contract_docs": "strip_before_push", "features": {"visual_review": False},
+                           "tracker": {"kind": "linear", "team": "ENG"}, "comment": "local profile"}, f)
+            p = load(repo)
+            check("machine profile is found by repo name", where(repo) == home)
+            check("deep merge keeps sibling defaults", p["features"]["adr"] is True and p["features"]["visual_review"] is False)
+            check("tracker merged", p["tracker"] == {"kind": "linear", "require_issue": False, "team": "ENG", "token_file": None})
+            check("feature()", feature(repo, "visual_review") is False and feature(repo, "adr") is True)
+            check("get() dotted", get(repo, "tracker.kind") == "linear")
+            s = summary(repo)
+            check("summary lists only the differences", "`contract_docs`" in s and "`features.visual_review`" in s
+                  and "`features.adr`" not in s)
+            subprocess.run(["git", "-C", repo, "commit", "-q", "--allow-empty", "-m", "x"], check=True,
+                           env={**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+                                "GIT_COMMITTER_EMAIL": "t@t", "GIT_CONFIG_GLOBAL": "/dev/null"})
+            wt = os.path.join(td, "elsewhere", "wt")
+            subprocess.run(["git", "-C", repo, "worktree", "add", "-q", wt], check=True)
+            check("a worktree reads its main repo's profile", where(wt) == home)
+            os.makedirs(os.path.join(repo, ".agentic"))
+            inrepo = os.path.join(repo, ".agentic", "profile.json")
+            with open(inrepo, "w") as f:
+                json.dump({"features": {"adr": False}}, f)
+            check("in-repo file wins over the machine file", os.path.realpath(where(wt) or "") == os.path.realpath(inrepo) and feature(wt, "adr") is False)
+            with open(inrepo, "w") as f:
+                json.dump({"featurs": {"adr": False}}, f)
+            try:
+                load(repo)
+                check("unknown key is refused", False)
+            except ProfileError as e:
+                check("unknown key is named", "featurs" in str(e))
+            for bad_doc, frag in ((
+                    {"contract_docs": "maybe"}, "contract_docs"), ({"features": {"adr": "yes"}}, "features.adr"),
+                    ({"delivery": {"flows": {"stub": False, "kanban": False}}}, "both flows off"),
+                    ({"standards": {"wizard": ["x.md"]}}, "wizard"), ({"languages": ["cobol"]}, "languages"),
+                    ({"tracker": {"kind": "trello"}}, "tracker.kind")):
+                with open(inrepo, "w") as f:
+                    json.dump(bad_doc, f)
+                try:
+                    load(repo)
+                    check(f"refused: {bad_doc}", False)
+                except ProfileError as e:
+                    check(f"refusal names {frag}", frag in str(e))
+            with open(inrepo, "w") as f:
+                f.write("{nope")
+            try:
+                load(repo)
+                check("bad JSON is refused", False)
+            except ProfileError as e:
+                check("bad JSON names the file", inrepo in str(e))
+            os.environ["ASD_PROFILE"] = home
+            check("ASD_PROFILE wins", where(repo) == home)
+            r = subprocess.run([sys.executable, os.path.abspath(__file__), "get", "contract_docs", "--root", repo],
+                               capture_output=True, text=True, env=os.environ)
+            check("CLI get prints JSON", r.returncode == 0 and json.loads(r.stdout) == "strip_before_push")
+            r = subprocess.run([sys.executable, os.path.abspath(__file__), "check", "--file", inrepo],
+                               capture_output=True, text=True, env=os.environ)
+            check("CLI check on bad file exits 1", r.returncode == 1)
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    for b in bad:
+        print(f"FAIL  {b}")
+    print("selftest: " + ("FAIL" if bad else "ok"))
+    return 1 if bad else 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("action", nargs="?", choices=("show", "get", "where", "check", "summary"))
+    ap.add_argument("key", nargs="?")
+    ap.add_argument("--root", default=".")
+    ap.add_argument("--file", help="check: validate this file instead of the one in force")
+    ap.add_argument("--selftest", action="store_true")
+    a = ap.parse_args()
+    if a.selftest:
+        return selftest()
+    if not a.action:
+        ap.error("an action is required")
+    try:
+        if a.action == "where":
+            print(where(a.root) or "defaults")
+        elif a.action == "check":
+            path = a.file or where(a.root)
+            if not path:
+                print("ok: no profile file, the defaults apply")
+                return 0
+            problems = validate(_merge(defaults(), read_file(path)))
+            for p in problems:
+                print(f"{path}: {p}")
+            if problems:
+                return 1
+            print(f"ok: {path}")
+        elif a.action == "show":
+            print(json.dumps(load(a.root), indent=2))
+        elif a.action == "summary":
+            sys.stdout.write(summary(a.root))
+        elif a.action == "get":
+            if not a.key:
+                ap.error("get needs a KEY")
+            print(json.dumps(get(a.root, a.key)))
+    except ProfileError as e:
+        print(f"profile error: {e}", file=sys.stderr)
+        return 1
+    except KeyError as e:
+        print(f"no such key: {e.args[0]}", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

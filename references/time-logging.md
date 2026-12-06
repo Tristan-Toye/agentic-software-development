@@ -11,6 +11,11 @@ whole contract; the commands do not restate them.
 
 ## 1. It is the first action of the command — always
 
+**Unless the repository profile turns it off.** When
+`repo_profile.py get features.time_logging` prints `false`
+(`formats/repo-profile.md`), skip this file entirely, ask nothing, and log
+`TIME-LOGGING: skipped — disabled by repo profile (features.time_logging)`.
+
 Before any command-specific work (before Phase 0, before selecting a
 dossier), the orchestrator's **first step** is to invoke the
 DevKit **`time-logging` skill** (e.g. `twipe-devkit-dev:time-logging`). That

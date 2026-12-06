@@ -178,6 +178,22 @@ Both file kinds use **ASD-STE100** (Simplified Technical English) — one term p
 concept, active voice, simple tenses, 25-word sentences. Prose an agent reads one
 time and gets right.
 
+## The repository profile
+
+A repository that differs from the defaults says so in **one** file, read by
+every command, hook, script and the dashboard through `scripts/repo_profile.py`
+(and `shared/profile.ts`, which runs it). The defaults are
+`config/profile-defaults.json`, so a repository without a profile runs as
+before. The file is either `<repo>/.agentic/profile.json` or, to keep the
+repository free of pipeline files, `~/.agentic/profiles/<repo>.json`.
+
+A SessionStart hook puts the profile in front of every main session, at
+startup and after a compaction. A manual session and a runner session
+therefore take the same steps. A step the profile turns off is recorded as
+`skipped — disabled by repo profile (<key>)`; a profile that does not load
+stops the command. The keys and an example are in
+`references/formats/repo-profile.md`.
+
 ## The Claude Code surface
 
 The pipeline runs under Claude Code, the only host. Claude Code loads the agent

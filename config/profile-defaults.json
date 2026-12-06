@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "languages": "auto",
+  "branches": {
+    "base": "development",
+    "release": "production"
+  },
+  "contract_docs": "persistent",
+  "features": {
+    "adr": true,
+    "visual_review": true,
+    "architecture_diagrams": true,
+    "learned_rules": true,
+    "product_model": true,
+    "time_logging": true,
+    "deferred": true,
+    "product_summary": true,
+    "proofs": false
+  },
+  "adr": {
+    "format": "asd",
+    "dir": "docs/adr"
+  },
+  "product_model": {
+    "path": "docs/product/model.md"
+  },
+  "tracker": {
+    "kind": "jira",
+    "require_issue": false,
+    "team": null,
+    "token_file": null
+  },
+  "nav": {
+    "structural": true,
+    "contract": "everywhere",
+    "enforce": "redirect"
+  },
+  "delivery": {
+    "flows": null,
+    "stub": {
+      "branch": "stub/<date>",
+      "target": "development",
+      "verify": "stack-suite"
+    },
+    "kanban": {
+      "target": "development",
+      "verify": "ci"
+    }
+  },
+  "worktree": {
+    "create": null,
+    "remove": null
+  },
+  "commits": {
+    "subject": "key-prefix"
+  },
+  "guardrails": {
+    "blocked_commands": []
+  },
+  "standards": {}
+}

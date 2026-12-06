@@ -76,6 +76,14 @@ real-uncertainty questions, each passing `--kind`, and never an approval
 
 ## Gates — before anything
 
+**Repository profile — first, before these gates.** The session start shows
+the repository profile when the repository has one (`formats/repo-profile.md`).
+When it did not show and you are unsure, run
+`python3 ${PLUGIN_ROOT}/scripts/repo_profile.py summary`. A profile that does
+not load stops the run: show the user the error. Every switch it sets binds
+this run over any phase text that assumes the default, and a step it turns
+off is recorded `skipped — disabled by repo profile (<key>)`, never run.
+
 Follow `${PLUGIN_ROOT}/references/time-logging.md` for the time-logging
 gate; one session covers this run. Starting this command is the yes for
 all of the following: post them as the first note and go on, never as a

@@ -122,6 +122,24 @@ def run(step: str, cmd: list, cwd: str | None = None, timeout: int = 900) -> str
     return r.stdout
 
 
+def profile_language(repo: str, head: str, forced: str | None = None) -> tuple[str | None, str, list]:
+    """`detect_language`, after the repository profile (references/formats/repo-profile.md): a profile that turns
+    `features.visual_review` off, or names its languages and none of them is one the review reads, is unsupported
+    with that reason; a profile's first readable language wins over detection."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import repo_profile
+    prof = repo_profile.load(repo)
+    if not prof["features"]["visual_review"]:
+        return None, "disabled by repo profile (features.visual_review)", []
+    named = prof["languages"]
+    if not forced and named != "auto":
+        readable = [lang for lang in named if lang in ("rust", "csharp", "python")]
+        if not readable:
+            return None, "the repo profile names %s; the visual review reads Rust, Python and C#" % ", ".join(named), named
+        forced = readable[0]
+    return detect_language(repo, head, forced)
+
+
 def touched_functions(repo: str, base: str, head: str, dossier_id: str, extra: list, lang: str = "rust") -> list:
     """Function names the contract touches, sorted, without duplicates."""
     names = set(extra)
@@ -252,7 +270,7 @@ def prepare(repo: str, dossier_id: str, base: str, head: str, scripts: str,
             raise Failed("scripts", "%s is not there (VR-02 ships vr_diff.py)" % p, 2)
     for rev in (base, head):
         run("rev", ["git", "rev-parse", "--verify", "--quiet", rev + "^{commit}"], cwd=repo)
-    lang, reason, found = detect_language(repo, head, lang)
+    lang, reason, found = profile_language(repo, head, lang)
     if lang is None:
         raise Unsupported(reason, found)
     if lang != "rust":
@@ -521,6 +539,23 @@ def selftest() -> int:
                 _git(rp, "commit", "-q", "-m", "step")
                 revs.append(subprocess.run(["git", "rev-parse", "HEAD"], cwd=rp, capture_output=True, text=True).stdout.strip())
             check("detect: %s repo" % lang, detect_language(rp, "HEAD")[0] == lang)
+            if lang == "python":
+                pf = os.path.join(rp, "..", "profile-%s.json" % lang)
+                saved_profile = os.environ.get("ASD_PROFILE")
+                try:
+                    os.environ["ASD_PROFILE"] = pf
+                    with open(pf, "w") as f:
+                        json.dump({"features": {"visual_review": False}}, f)
+                    check("profile: visual_review off is unsupported", profile_language(rp, "HEAD")[0] is None
+                          and "features.visual_review" in profile_language(rp, "HEAD")[1])
+                    with open(pf, "w") as f:
+                        json.dump({"languages": ["typescript"]}, f)
+                    check("profile: a TS-only repo with a .py file is unsupported", profile_language(rp, "HEAD")[0] is None)
+                finally:
+                    if saved_profile is None:
+                        os.environ.pop("ASD_PROFILE", None)
+                    else:
+                        os.environ["ASD_PROFILE"] = saved_profile
             check("touched (%s): the added function" % lang, fn_name in touched_functions(rp, revs[0], "HEAD", "W-9", [], lang))
             s3 = prepare(rp, "W-9", revs[0], "HEAD", HERE, [], "1,2", 60)
             check("prepare (%s): ok, language and layers" % lang, s3["ok"] and s3["language"] == lang and s3["crates"] == "all")
