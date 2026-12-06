@@ -173,6 +173,7 @@ SCHEMA = {
     "standards": _standards,
     "packs": {"enable": _pack_list, "disable": _pack_list, "override": _pack_override},
     "glossary": _NULL_STR,
+    "repo_skills": ("load", "off"),
     "knowledge": _NULL_STR,
     "closeout_review": {"command": _NULL_STR},
 }

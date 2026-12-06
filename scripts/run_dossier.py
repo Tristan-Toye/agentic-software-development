@@ -901,6 +901,39 @@ def repo_rulings(repo: str) -> list[str]:
 
 
 
+def repo_skill_names(root: str) -> list[str]:
+    """The target repository's own Claude Code skills: the `name:` of each `.claude/skills/*/SKILL.md` (a symlinked
+    skills directory is followed), else the directory name. Sorted, so the --settings prefix is stable."""
+    base = os.path.join(root, ".claude", "skills")
+    names: set[str] = set()
+    for path in glob.glob(os.path.join(base, "*", "SKILL.md")):
+        name = os.path.basename(os.path.dirname(path))
+        try:
+            with open(path, encoding="utf-8") as fh:
+                head = fh.read(2000)
+            m = re.search(r"^name:\s*([\w.:-]+)\s*$", head.split("\n---", 1)[0], re.M) if head.startswith("---") else None
+            if m:
+                name = m.group(1)
+        except OSError:
+            pass
+        names.add(name)
+    return sorted(names)
+
+
+def repo_skills_off(root: str) -> dict[str, str]:
+    """skillOverrides that switch the target repository's own skills off in a runner session, when its profile sets
+    `repo_skills: off` (the plugin's standards carry the instructions; the repository's facts reach agents as
+    REPO_KNOWLEDGE). {} otherwise, or when the profile does not load."""
+    try:
+        sys.path.insert(0, HERE)
+        import repo_profile
+        if repo_profile.get(root, "repo_skills") != "off":
+            return {}
+    except Exception:  # noqa: BLE001 — no profile, or one that does not load: the session is unchanged
+        return {}
+    return {n: "off" for n in repo_skill_names(root)}
+
+
 def lean_on(name: str) -> bool:
     """A lean runner session's opt-out `name` (CLAUDEMD, GIT, MEMORY, CONTEXT7) is on unless ASD_RUNNER_LEAN is 0 or
     ASD_RUNNER_LEAN_<NAME> is 0."""
@@ -1820,11 +1853,15 @@ class Runner:
         # The keep-alive resume ping is claude_cmd() + --resume, so everything that shapes the prefix is built here only.
         lean = (os.environ.get("ASD_RUNNER_LEAN") or "1").strip() != "0"
         rules = repo_rulings(main_repo_name(self.root)) + (STUB_OWN_MERGE_ALLOW if self.command == "stub" else [])
-        if lean or rules:
+        skills_off = repo_skills_off(self.root)
+        if lean or rules or skills_off:
             st = json.loads(lean_settings(self.root)) if lean else {}
             if rules:   # the owner's standing rulings for this repo; the deny list is passed with them and outranks them
                 st["permissions"] = {"allow": rules, "deny": RULING_DENY}
-            cmd += ["--settings", lean_settings(self.root) if lean and not rules else json.dumps(st, separators=(",", ":"))]
+            if skills_off:   # profile `repo_skills: off`: the repository's own skills are not offered in the session
+                st["skillOverrides"] = {**st.get("skillOverrides", {}), **skills_off}
+            cmd += ["--settings", lean_settings(self.root) if lean and not rules and not skills_off
+                    else json.dumps(st, separators=(",", ":"))]
         if lean:
             cmd += ["--disallowedTools", ",".join(LEAN_DISALLOWED)]
         win = compact_window(model)
@@ -6748,6 +6785,35 @@ def selftest() -> int:
         check("lean on (the default): --settings turns context-mode off and lists the bundled skills by name only",
               sj["enabledPlugins"] == {"context-mode@context-mode": False, LEAN_PLUGIN_CONTEXT7: False} and sj["skillOverrides"]["verify"] == "name-only"
               and not any(v == "off" for v in sj["skillOverrides"].values()))
+        # profile `repo_skills: off`: the repository's own skills are switched off in the session
+        sk_dir = os.path.join(rk.root, ".claude", "skills", "dir-name")
+        os.makedirs(sk_dir, exist_ok=True)
+        with open(os.path.join(sk_dir, "SKILL.md"), "w") as fh:
+            fh.write("---\nname: repo-ship\ndescription: x\n---\nbody\n")
+        sk_prof = os.path.join(rk.root, "..", "skills-profile.json")
+        saved_prof = os.environ.get("ASD_PROFILE")
+        try:
+            os.environ.pop("ASD_PROFILE", None)
+            os.environ["ASD_PROFILES_DIR"] = os.path.join(rk.root, "..", "no-profiles")
+            none_sj = json.loads((lambda a: a[a.index("--settings") + 1])(argv_of(ASD_RUNNER_LEAN=None)))
+            check("repo_skills: no profile, the repository's skills are left alone",
+                  "repo-ship" not in none_sj.get("skillOverrides", {}))
+            with open(sk_prof, "w") as fh:
+                json.dump({"repo_skills": "off"}, fh)
+            os.environ["ASD_PROFILE"] = sk_prof
+            on = argv_of(ASD_RUNNER_LEAN=None)
+            osj = json.loads(on[on.index("--settings") + 1])
+            check("repo_skills off: the skill (by its front-matter name) is off, the bundled ones stay name-only",
+                  osj["skillOverrides"].get("repo-ship") == "off" and osj["skillOverrides"].get("verify") == "name-only"
+                  and "dir-name" not in osj["skillOverrides"])
+            off = argv_of(ASD_RUNNER_LEAN="0")
+            check("repo_skills off: also without the lean flags",
+                  "--settings" in off and json.loads(off[off.index("--settings") + 1])["skillOverrides"] == {"repo-ship": "off"})
+        finally:
+            if saved_prof is None: os.environ.pop("ASD_PROFILE", None)
+            else: os.environ["ASD_PROFILE"] = saved_prof
+            os.environ.pop("ASD_PROFILES_DIR", None)
+            shutil.rmtree(os.path.join(rk.root, ".claude"), ignore_errors=True)
         dis = lean[lean.index("--disallowedTools") + 1].split(",")
         check("lean on: tools the pipeline never calls are disallowed; the ones it uses are not",
               {"CronCreate", "NotebookEdit", "EnterWorktree"} <= set(dis) and not {"Workflow", "Monitor", "SendMessage", "LSP", "ToolSearch", "Skill", "Task", "WebFetch"} & set(dis)

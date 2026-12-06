@@ -114,6 +114,7 @@ through `scripts/worktree_cmd.py`.
 | `packs.disable` | `[]` | Packs never to load, also when a manifest declares them. |
 | `packs.override` | `{}` | Pack to a list of repository files that replace it: the pack does not load, and the files join `REPO_STANDARDS` of each role the pack would reach. Replaced whole, never merged. |
 | `glossary` | `null` | The repository's glossary file (`formats/glossary.md`). It fills `VOCABULARY` for the test authors (a staged copy), the implementer and the style lens. |
+| `repo_skills` | `load` | `off` switches the repository's own Claude Code skills (`.claude/skills/*/SKILL.md`) off in every runner session, through `skillOverrides` in `--settings`. Use it when the plugin's standards carry the instructions and the repository's facts live in `knowledge`. An interactive session the owner starts is not touched. |
 | `knowledge` | `null` | The directory of the repository's knowledge files (`formats/repo-knowledge.md`): facts about this repository, apart from the instructions. Each area file loads for the roles and the change paths its front matter names, as the role's `REPO_KNOWLEDGE` field (a staged copy for a test author). With `features.learned_rules`, Phase 8b writes the build's repository lessons there instead of a rules file. |
 
 A key in this table that no script reads yet is a declared switch. The phase
@@ -226,7 +227,8 @@ them in its history.
                        "comment_marker": "<!-- reg-comment -->" } },
   "packs": { "enable": ["authz"] },
   "glossary": "GLOSSARY.md",
-  "knowledge": "docs/agent-knowledge"
+  "knowledge": "docs/agent-knowledge",
+  "repo_skills": "off"
 }
 ```
 
