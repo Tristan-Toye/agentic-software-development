@@ -58,8 +58,9 @@ python3 ${PLUGIN_ROOT}/scripts/ask_owner.py ask --root <R> --dossier <ID> --kind
   --recommend A --blocks "Phase 1: every build in this repository has a ticket"
 ```
 
-A ticket write is outside the standing authority, so this is a question even
-when the answer looks sure. Answer A runs `tracker.py create` as above. A
+Creating a ticket is outside the standing authority, so this is a question
+even when the answer looks sure. (A comment on, or a file attached to, the
+build's own ticket is inside it: `references/owner-questions.md`.) Answer A runs `tracker.py create` as above. A
 key from the owner is checked with `tracker.py get`. A `ticket: null` is not allowed here: `null` means no
 ticket, and the profile says every build has one.
 

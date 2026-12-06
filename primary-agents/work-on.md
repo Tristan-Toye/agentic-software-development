@@ -286,7 +286,9 @@ disagreement between a list and a phase is a defect in the list.
   ticket transition, no PR, no push to a protected branch. The `ci` runner's push
   of the base branch and its draft PR are covered by the yes taken at the
   gates, before Phase 2. No force-push, no history rewrite, no merge of the
-  PR — merging is the user's.
+  PR — merging is the user's. A comment on, or a proof attached to, the
+  build's own ticket needs no yes, in any session
+  (`references/owner-questions.md`).
 - **Uncommitted agent work has no second copy.** No destructive git command
   over a path an agent may hold uncommitted; copy out before any revert or
   delete; an agent that died after staging is committed, never reset.
