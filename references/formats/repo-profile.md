@@ -219,7 +219,7 @@ them in its history.
                          "allowed_dumps": ["envoy-demo"] },
               "login": "pnpm local:login --print-url",
               "integration_tests": "pnpm test:db {tests}",
-              "gui": { "paths": ["apps/web/src/**/*.tsx", "apps/web/src/**/*.css"], "playwright_from": "apps/web" },
+              "gui": { "paths": ["apps/web/app/**/*.tsx", "apps/web/components/**/*.tsx", "apps/web/hooks/**/*.ts", "apps/web/**/*.css", "packages/ui/**/*.tsx"], "playwright_from": "apps/web" },
               "data_check": "warn", "attach": "ticket-links",
               "vrt": { "local_check": "pnpm storybook:check-vrt-tags", "ci_check": "*Visual Regression*",
                        "comment_marker": "<!-- reg-comment -->" } },
