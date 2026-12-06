@@ -140,7 +140,10 @@ not a chain you type. Before you compose a shell command, take the tool:
 A navigation tool can crash host-side — `w0(()=>X(Q)).then is not a function`.
 That error is permanent for the call, not an argument bug: never retry the
 identical call; run the `code_nav.py` form named beside the tool above, same
-arguments, same output shape.
+arguments, same output shape. An answer that starts `no contract here` or says
+the repository profile turns a tool off is not a crash: the repository has no
+doc comments there (`nav.*` in `references/formats/repo-profile.md`). Read the
+code with `code_item` mode `full` or `signature`.
 | Replace one item without reading its file | `code_replace` (or `code_nav.py replace <file> <symbol> --from-file <f>`) |
 | A chain of lookups — where X is, what calls Y | spawn `code-scout` with the questions; it returns `path:line` rows |
 | Check a subagent's return | `python3 ${PLUGIN_ROOT}/scripts/verify_return.py …` (Phase 4) |

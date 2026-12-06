@@ -454,5 +454,22 @@ check("log: nudges (two call-count, two pressure, one call-count in the pressure
 check("log: restores (the rules case adds one)", count("restored") === 3 + restores)
 check("log: checkpoints recorded (the interactive one, and the runner stage's two: a runner stage is an orchestrator now)", count("recorded") === 3)
 
+// ---- the read guard under the repository profile's nav.enforce (after the log counts above)
+function preWith(profile: object, over: object) {
+  const pf = join(tmp, `nav-profile-${Math.random().toString(36).slice(2)}.json`)
+  writeFileSync(pf, JSON.stringify(profile))
+  const p = Bun.spawnSync(["bun", "--no-install", join(root, "shared", "claude", "pre-tool-use.ts")], {
+    stdin: new TextEncoder().encode(pre({ session_id: "s-nav", ...over })),
+    env: { ...env, ASD_PROFILE: pf },
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+  return p.stdout.toString().trim()
+}
+check("profile nav.enforce redirect: a big source read is denied as before", preWith({ nav: { enforce: "redirect" } }, { tool_input: { file_path: big } }).includes("code_outline"))
+check("profile nav.enforce off: a big source read passes", preWith({ nav: { enforce: "off" } }, { tool_input: { file_path: big } }) === "")
+check("profile nav.enforce off: a dossier read is still sent to dossier_edit", preWith({ nav: { enforce: "off" } }, {}).includes("dossier_edit.py section"))
+check("profile nav.enforce surface: a file with no dossier being built passes", preWith({ nav: { enforce: "surface" } }, { tool_name: "Bash", tool_input: { command: `sed -n 1,9p ${big}` } }) === "")
+
 console.log(fails.length ? "FAIL " + fails.join(" | ") : "PASS (all cases)")
 process.exit(fails.length ? 1 : 0)
