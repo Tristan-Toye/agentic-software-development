@@ -1,12 +1,12 @@
 ---
 description: >-
-  Turn any description (Jira key, bug report, stack trace, feature idea) into
+  Turn any description (ticket key, bug report, stack trace, feature idea) into
   a buildable dossier: problem with anchored evidence, approach, CONTRACT,
   disjoint work packages, falsifiable acceptance criteria. You investigate and
   write it yourself; the owner approves the frame and the one-way doors, and
   a contract reviewer and a coherence reviewer check it before /work-on. The
   only command that writes `status: ready`.
-argument-hint: <Jira key | file path | free-form description>
+argument-hint: <ticket key (Jira or Linear) | file path | free-form description>
 ---
 
 # /plan — a description in, a buildable dossier out
@@ -155,8 +155,8 @@ Read `${PLUGIN_ROOT}/references/plan/phase-8.md` at the start of this phase. Its
 - `.discovery/` runs in one of two modes, settled at Phase 0 and never mixed
   inside one run: local writes this checkout and commits nothing to the base
   branch; committed writes a plan worktree and lands through a PR.
-- Nothing external happens without the user's explicit yes — no Jira create, no
-  Jira transition, no push, no PR (committed mode asks once, at Phase 8), no
+- Nothing external happens without the user's explicit yes — no ticket create, no
+  ticket transition, no push, no PR (committed mode asks once, at Phase 8), no
   command that writes outside the repository.
 - ASD-STE100 binds every word you write in the dossier (`formats/writing.md` §5).
 

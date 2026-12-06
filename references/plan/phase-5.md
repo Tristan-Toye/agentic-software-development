@@ -44,8 +44,10 @@ an owner choice) goes to the owner, as `ask_owner.py ask --kind design` or
 ### 2. Materialise the stubs on the build branch
 
 Name the branch now, by the rule `/work-on` Phase 2 uses:
-`<type>/<JIRA-KEY>-<slug>` (`fix/` for a defect, `feat/` for new behaviour,
+`<type>/<TICKET-KEY>-<slug>` (`fix/` for a defect, `feat/` for new behaviour,
 `chore/` for mechanical work; the dossier ID only when no ticket exists).
+A Linear key may be lower case in the branch (`feat/eng-123-<slug>`), as
+Linear names its own branches; every reader matches the key without case.
 Write it as the dossier's `branch:`. It is the dossier's final build branch:
 `/work-on` builds on it under this name, so nothing is renamed later.
 
@@ -72,8 +74,9 @@ contract defect: fix the contract and materialise again.
 
 Read the repository's commit hooks first (`/work-on` Phase 2, step 4): the
 stubs compile, so a compiling hook passes; revert anything an auto-fixer wrote
-into a stub. Then commit the stubs alone on the branch, with the Jira key and
-no dossier ID, and record the facts, in one call:
+into a stub. Then commit the stubs alone on the branch, with the ticket key and
+no dossier ID (under the profile's `commits.subject: conventional` the
+script writes `chore(contract): <title>` and no key), and record the facts, in one call:
 
 ```bash
 python3 ${PLUGIN_ROOT}/scripts/plan_mechanics.py contract-commit --root ${RUN_ROOT} \
