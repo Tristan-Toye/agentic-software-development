@@ -129,11 +129,14 @@ def surface(root: str, dossier: str | None = None, declared_only: bool = False) 
     if not dossier:
         return out
     top = dc.toplevel(root) or root
-    try:
-        dfile = dc.resolve_dossier(top, dossier, required=False, also=(dc.main_checkout(top),))
-    except dc.Surprise as exc:
-        out["source"] += f"; {exc}"
-        return out
+    if os.path.isfile(dossier):   # a dossier file path is as good as its ID
+        dfile = os.path.abspath(dossier)
+    else:
+        try:
+            dfile = dc.resolve_dossier(top, dossier, required=False, also=(dc.main_checkout(top),))
+        except dc.Surprise as exc:
+            out["source"] += f"; {exc}"
+            return out
     if not dfile:
         out["source"] += f"; no dossier file for {dossier}"
         return out

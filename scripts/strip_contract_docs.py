@@ -190,7 +190,7 @@ def contract_surface(root: str, dossier: str) -> dict:
         if p.returncode == 0:
             try:
                 data = json.loads(p.stdout)
-                if isinstance(data, dict) and isinstance(data.get("files"), list):
+                if isinstance(data, dict) and isinstance(data.get("files"), list) and data["files"]:
                     data.setdefault("symbols", [])
                     return data
             except ValueError:
@@ -768,7 +768,9 @@ def selftest() -> int:
         surface = contract_surface(repo, dossier)
         check("fallback surface: the block's path and declared names",
               surface["files"] == ["src/a.ts"] and {"file": "src/a.ts", "name": "add"} in surface["symbols"]
-              and {"file": "src/a.ts", "name": "size"} in surface["symbols"], json.dumps(surface))
+              and ({"file": "src/a.ts", "name": "size"} in surface["symbols"]          # the fallback's bare name
+                   or {"file": "src/a.ts", "name": "Box.size"} in surface["symbols"]),  # contract_surface.py's qname
+              json.dumps(surface))
         r = subprocess.run([sys.executable, __file__, "--root", repo, "--dossier", dossier, "--base", "main",
                             "--check"], capture_output=True, text=True)
         check("CLI --check on the committed head with docs exits 1", r.returncode == 1, r.stdout + r.stderr)
