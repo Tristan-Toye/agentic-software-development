@@ -1,13 +1,12 @@
 ---
 name: reviewer
 description: >-
-  The one reviewer, with seven lenses chosen by the `LENS` field: `plan` (a
-  dossier before any code), `style`, `architecture`, `performance`,
-  `correctness` (the merged implementation, run concurrently), `tests`
-  (flake risk of the new tests) and `proof` (the proof phase's screenshots
-  against the criteria, with no code at all). Has no write tools; returns a
-  change-request document. Blind to the diff and history, except
-  `correctness`, which is handed the diff.
+  The one reviewer, with seven lenses chosen by `LENS`: `plan` (a dossier
+  before code), `style`, `architecture`, `performance`, `correctness` (the
+  merged implementation, run concurrently), `tests` (flake risk of new tests)
+  and `proof` (proof screenshots against the criteria, no code). No write
+  tools; returns a change-request document. Blind to the diff and history,
+  except `correctness`, which is handed the diff.
 tools: Read, Grep, Glob, mcp__plugin_agentic-software-development_nav__code_outline, mcp__plugin_agentic-software-development_nav__code_item, mcp__plugin_agentic-software-development_nav__code_find, mcp__plugin_agentic-software-development_nav__code_callers, mcp__plugin_agentic-software-development_nav__code_search, mcp__plugin_agentic-software-development_nav__doc_section, mcp__plugin_agentic-software-development_nav__arch_find
 model: sonnet
 effort: high
