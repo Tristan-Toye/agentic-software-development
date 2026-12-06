@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Create and remove a build worktree the way the repository says: its own commands, or plain git.
 
-    worktree_cmd.py add    --root R --path P --branch B [--start REF]   prints the worktree's path
+    worktree_cmd.py add    --root R --path P --branch B [--start REF] [--kind build|package]   prints the path
     worktree_cmd.py remove --root R --path P [--force]
     worktree_cmd.py --selftest
 
@@ -49,10 +49,13 @@ def _last(text: str) -> str:
     return lines[-1].strip() if lines else ""
 
 
-def commands(root: str) -> tuple[str | None, str | None]:
-    """(create, remove) templates of the repository profile; (None, None) for plain git."""
+def commands(root: str, kind: str = "build") -> tuple[str | None, str | None]:
+    """(create, remove) templates of the repository profile; (None, None) for plain git. `kind="package"` takes
+    `worktree.create_package` when the profile sets it (an implementer's package worktree needs no database, for
+    example), else `worktree.create`."""
     w = repo_profile.load(root)["worktree"]
-    return w.get("create"), w.get("remove")
+    create = (w.get("create_package") or w.get("create")) if kind == "package" else w.get("create")
+    return create, w.get("remove")
 
 
 def _fill(template: str, **fields: str) -> str:
@@ -90,9 +93,11 @@ def branch_of(root: str, path: str) -> str:
     return ""
 
 
-def add(root: str, path: str, branch: str, start: str | None = None) -> str:
-    """Create the worktree of BRANCH (cut at START when it is new). Returns the worktree's real path."""
-    create, _ = commands(root)
+def add(root: str, path: str, branch: str, start: str | None = None, kind: str = "build") -> str:
+    """Create the worktree of BRANCH (cut at START when it is new). Returns the worktree's real path.
+    `kind` is "build" (the integration worktree X, a fix-deferred or proof checkout) or "package" (one
+    implementer's worktree)."""
+    create, _ = commands(root, kind)
     main = repo_profile.main_checkout(root)
     exists = _git(root, "rev-parse", "--verify", "-q", f"refs/heads/{branch}")[0] == 0
     if not create:
@@ -195,6 +200,14 @@ def selftest() -> int:
             check("profile: remove through the command", not os.path.exists(want) and worktree_of(e, "feat/W-2-y") is None)
             check("profile: the branch stays", _git(e, "rev-parse", "--verify", "-q", "feat/W-2-y")[0] == 0)
             with open(os.path.join(td, "profiles", "envoy.json"), "w") as f:
+                json.dump({"worktree": {"create": "bin/create.sh {name} {branch}", "create_package": "false",
+                                        "remove": "bin/remove.sh {name} --force"}}, f)
+            check("profile: a package worktree takes create_package", commands(e, "package")[0] == "false"
+                  and commands(e)[0] == "bin/create.sh {name} {branch}")
+            with open(os.path.join(td, "profiles", "envoy.json"), "w") as f:
+                json.dump({"worktree": {"create": "bin/create.sh {name} {branch}", "remove": None}}, f)
+            check("profile: without create_package a package uses create", commands(e, "package")[0] == commands(e)[0])
+            with open(os.path.join(td, "profiles", "envoy.json"), "w") as f:
                 json.dump({"worktree": {"create": "false", "remove": None}}, f)
             try:
                 add(e, os.path.join(td, "envoy-W-3"), "feat/W-3")
@@ -223,6 +236,7 @@ def main() -> int:
     ap.add_argument("--path")
     ap.add_argument("--branch")
     ap.add_argument("--start")
+    ap.add_argument("--kind", choices=("build", "package"), default="build")
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--selftest", action="store_true")
     a = ap.parse_args()
@@ -232,7 +246,7 @@ def main() -> int:
         ap.error("add needs --path and --branch; remove needs --path")
     try:
         if a.action == "add":
-            print(add(a.root, a.path, a.branch, a.start))
+            print(add(a.root, a.path, a.branch, a.start, a.kind))
         else:
             remove(a.root, a.path, a.force)
             print(f"removed {a.path}")

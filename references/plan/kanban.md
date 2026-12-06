@@ -54,6 +54,11 @@ truthfully (`ci` only for a test CI runs), and write G4 as the criteria-to-test
 facts. G3 stays your judgement: the script cannot read SQL, it only names any
 migration file among the owned paths in the evidence.
 
+One exception: when the repo profile sets `delivery.kanban.verify: proofs`,
+each kanban build runs its own stack in the proof phase, so a stack criterion
+does not fail G4. The script keeps your line and names the stack criteria in
+the evidence, for the proof phase to cover.
+
 ### Phase 8 — classify, show it on the final card
 
 Run it once the packages and criteria are final, before the final card:

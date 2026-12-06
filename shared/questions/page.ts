@@ -1526,7 +1526,7 @@ function header(r, mode, fbAnchors) {
   if (ac) cs.unshift(ac); else if (r.runner && r.runner.state !== 'done') cs.push(runChip(r.runner));
   const st = ac ? '' : stageText(r); if (st) cs.push(chip(st, 'neutral'));
   if (r.session && r.session.context) cs.push(h('span', { title: 'Tokens in the orchestrator\'s context right now. It compacts at 200k, so this falls back after each compaction and each new stage.' }, [chip('context ' + kfmt(r.session.context) + ' / 200k', 'neutral')]));
-  if (r.pr) cs.push(prChip(r.pr)); if (r.jira && r.jira !== 'null') cs.push(chip(r.jira, 'neutral'));
+  if (r.pr) cs.push(prChip(r.pr)); if (r.ticket && r.ticket !== 'null') cs.push(chip(r.ticket, 'neutral'));
   nq.forEach(q => cs.push(h('button', { class: 'chip warn chipbtn', type: 'button', 'data-act': 'pane-go', 'data-pane': 'needs', title: 'Answer it in the Needs you now strip below' }, ['? open question'])));
   const acts = [];
   if (mode === 'run') acts.push(h('a', { class: 'btn', href: hrefItem(r.repo, r.id) + '/dossier' }, ['View dossier']));

@@ -131,6 +131,14 @@ parsed with the parsers above, or its last lines when nothing parses. The
 digest then lists every SKIP with its reason (a skip is coverage the run did
 not give) and, when `<log>` minus `.log` plus `.durations.tsv` exists with
 `<seconds>\t<verdict>\t<suite>` rows, the slowest steps and their sum.
+vitest: the JSON reporter's file when the run wrote one (see "Vitest" below), else
+the default reporter's summary — `Test Files  1 failed | 3 passed (4)` and `Tests  2
+failed | 10 passed | 1 skipped (13)`, summed when one log holds several runs (shards,
+projects run one by one) — with each `FAIL  [|project|] file > suite > test` block of
+the `Failed Tests` and `Failed Suites` sections (a suite that failed to load is one
+failure) and the `Errors  N errors` line. A vitest run that printed its `RUN  v<N>` banner
+but no summary (a crash before any test ran: a config, a global setup, a missing
+module) is one failure, `vitest: no test ran`, with its first error lines.
 skip banners: `--skip-banner REGEX` (repeatable; the stack config's `skip_banner`
 joins it when the preflight drops the env script) names the line a test prints
 when it returns early for want of the environment. The runner counts such a
@@ -138,6 +146,26 @@ test as passed; the digest moves each matching line from `passed` to
 `skipped N (NOT VERIFIED, not passed)`, and `--expect green` refuses the proof.
 generic fallback (only when nothing above matched): lines containing
 `FAIL`, `FAILED`, or `Error`.
+
+# Vitest
+
+A command that runs Vitest is recognised by its words: `vitest`, `npx|pnpm|yarn|bunx
+vitest`, `pnpm exec vitest`, or a `pnpm|npm|yarn [run] <script>` (with `-C DIR` or
+`--dir DIR`) whose package.json script names vitest — followed through up to three
+scripts, so `pnpm test <spec>`, `pnpm test:unit` and `pnpm test:db` in a monorepo whose
+root script is `pnpm -C apps/web test` are all recognised. When the repository
+profile's `languages` names `typescript` (or with `--vitest-json on`), a
+recognised run gets
+`--reporter=default --reporter=json --outputFile.json=LOG.vitest.json` appended
+(`--` first for npm), so the log keeps the readable output and the verdict comes from
+the JSON file: totals, every failing test with its first message line and location,
+and a suite that failed to load. No JSON file (the run crashed first, or the script
+did not pass the flags on) falls back to the text parser. Not added: with no
+profile or `languages: "auto"` (the command runs as written, as before), under `--vm`
+(the file would be on the VM), when the command already names a `--reporter`, or with
+`--vitest-json off`. A script that does not name vitest (Envoy's `pnpm test:affected`,
+a node script) runs as written and is parsed from its text. `--proof-name` reads the
+JSON's per-test results, or the text's `✓`/`×` lines and `FAIL` headers.
 
 When nothing parses at all, the digest is the last `--lines` lines of the
 log instead. Every printed line is cut at `--line-chars` characters (with a
@@ -313,6 +341,10 @@ def outcomes(log_text: str, names: list[str]) -> dict[str, str | None]:
     # `  Failed Ns.Class.Test [12 ms]` / `  Passed ...`; the time is not part of the name.
     lines += [(m[1], "ok" if m[0].lower() == "passed" else "FAILED")
               for m in re.findall(r"^[ \t]*(failed|passed|Failed|Passed) (\S+) [(\[][^)\]]*[)\]][ \t]*$", log_text, re.M)]
+    # vitest: `✓ file > suite > name 3ms` / `× ...` in a verbose list, and a `FAIL  [|project|] file > ... > name` header.
+    lines += [(m[1], "ok" if m[0] == "✓" else "FAILED")
+              for m in re.findall(r"^[ \t]*(✓|×|✗)[ \t]+(.+?)(?:[ \t]+\d+(?:\.\d+)?m?s)?[ \t]*$", log_text, re.M)]
+    lines += [(m, "FAILED") for m in re.findall(r"^[ \t]*FAIL[ \t]+(?:\|[^|\n]+\|[ \t]+)?(\S[^\n]*? > [^\n]*?)[ \t]*$", log_text, re.M)]
     # Shell suites: `FAIL: <label> — why`, `ok: <label>`, `PASS: <label>`, or `<label> FAIL: why`. The label is
     # free text, so a name must stand alone in it (`G1` is not `G10`).
     shell = []
@@ -619,6 +651,190 @@ def suite_notes(text: str, root: str | None, max_items: int) -> list[str]:
     return out
 
 
+VITEST_FILES_RE = re.compile(r"^\s*Test Files\s+(.+?)\s*$", re.M)
+VITEST_TESTS_RE = re.compile(r"^\s*Tests\s+(.+?)\s*$", re.M)
+VITEST_ERRORS_RE = re.compile(r"^\s*Errors\s+(\d+) errors?\b", re.M)
+VITEST_BANNER_RE = re.compile(r"^\s*RUN\s+v\d+\.\d+", re.M)
+VITEST_FAIL_HEAD_RE = re.compile(r"^\s*FAIL\s+(?:\|[^|]+\|\s+)?(\S.*?)\s*$")
+VITEST_SEPARATOR_RE = re.compile(r"^\s*⎯{3,}")
+VITEST_CODE_FRAME_RE = re.compile(r"^\s*(?:\d+\|| +\|)")
+
+
+def _vitest_counts(summary: str) -> dict[str, int]:
+    return {k: int(v) for v, k in re.findall(r"(\d+) (passed|failed|skipped|todo)", summary)}
+
+
+def parse_vitest(text: str) -> tuple[Totals, list[Failure], bool]:
+    """Vitest's default reporter: the summary lines, the `Failed Tests` / `Failed Suites` blocks, and a run
+    that printed its banner and no summary (a crash before any test ran)."""
+    text = ANSI_RE.sub("", text)
+    tests = VITEST_TESTS_RE.findall(text)
+    files = VITEST_FILES_RE.findall(text)
+    banner = VITEST_BANNER_RE.search(text)
+    if not files and not banner:
+        return Totals(), [], False
+    totals = Totals()
+    for line in tests:
+        c = _vitest_counts(line)
+        totals.passed += c.get("passed", 0)
+        totals.failed += c.get("failed", 0)
+        totals.ignored += c.get("skipped", 0) + c.get("todo", 0)
+    lines = text.splitlines()
+    failures: list[Failure] = []
+    i = 0
+    while i < len(lines):
+        m = VITEST_FAIL_HEAD_RE.match(lines[i])
+        if not m:
+            i += 1
+            continue
+        name = re.sub(r"\s+\[ .* \]$", "", m.group(1))
+        detail: list[str] = []
+        j = i + 1
+        while j < len(lines) and not VITEST_SEPARATOR_RE.match(lines[j]) and not VITEST_FAIL_HEAD_RE.match(lines[j]) \
+                and not VITEST_FILES_RE.match(lines[j]):
+            line = lines[j].strip()
+            if line and not VITEST_CODE_FRAME_RE.match(lines[j]):
+                loc = re.match(r"^❯\s+(\S+:\d+(?::\d+)?)", line)
+                detail.append(f"at {loc.group(1)}" if loc else line)
+            j += 1
+        first = next((d for d in detail if not d.startswith("at ")), "")
+        where = next((d for d in detail if d.startswith("at ")), "")
+        rest = [d for d in detail if d not in (first, where)]
+        failures.append(Failure(name, [d for d in (first, where) if d] + rest))
+        i = j
+    errors = sum(int(n) for n in VITEST_ERRORS_RE.findall(text))
+    if errors:
+        section = re.search(r"Unhandled Errors?\s*⎯+\s*\n(.*?)(?:\n\s*⎯{3,}|\n\s*Test Files|\Z)", text, re.S)
+        detail = [l.strip() for l in (section.group(1).splitlines() if section else []) if l.strip()][:6]
+        failures.append(Failure(f"vitest: {errors} unhandled error(s)", detail))
+    if not files:
+        errs = [l.strip() for l in lines if re.match(r"^\s*(?:\w*Error\b|Startup Error|✗|×|failed to load)", l.strip())]
+        failures.append(Failure("vitest: no test ran (no summary)", errs[:6] or [l.strip() for l in lines if l.strip()][-6:]))
+    return totals, failures, True
+
+
+def parse_vitest_json(data: dict, root: str | None = None) -> tuple[Totals, list[Failure], list[tuple[str, str]]]:
+    """The Vitest JSON reporter's file: (totals, failures, [(test full name, ok|FAILED)])."""
+    totals = Totals(passed=int(data.get("numPassedTests") or 0), failed=int(data.get("numFailedTests") or 0),
+                    ignored=int(data.get("numPendingTests") or 0) + int(data.get("numTodoTests") or 0))
+    failures: list[Failure] = []
+    results: list[tuple[str, str]] = []
+    for suite in data.get("testResults") or []:
+        path = str(suite.get("name") or "?")
+        if root and os.path.isabs(path):
+            with contextlib.suppress(ValueError):
+                path = os.path.relpath(path, root)
+        asserts = suite.get("assertionResults") or []
+        if suite.get("status") == "failed" and not asserts:
+            msg = [l.strip() for l in str(suite.get("message") or "").splitlines() if l.strip()]
+            failures.append(Failure(f"{path} (failed to load)", msg[:6]))
+            totals.failed += 1
+        for a in asserts:
+            name = " > ".join([path, *[str(t) for t in a.get("ancestorTitles") or []], str(a.get("title") or "")])
+            status = a.get("status")
+            if status in ("passed", "failed"):
+                results.append((name, "ok" if status == "passed" else "FAILED"))
+            if status != "failed":
+                continue
+            msg = [l for l in "\n".join(str(x) for x in a.get("failureMessages") or []).splitlines() if l.strip()]
+            first = msg[0].strip() if msg else ""
+            loc = next((re.search(r"(\S+:\d+:\d+)\)?\s*$", l) for l in msg[1:]
+                        if l.strip().startswith("at ") and "node_modules" not in l), None)
+            failures.append(Failure(name, [d for d in (first, f"at {loc.group(1)}" if loc else "") if d]))
+    return totals, failures, results
+
+
+def read_vitest_json(path: str | None) -> dict | None:
+    if not path or not os.path.isfile(path):
+        return None
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) and "testResults" in data else None
+
+
+def package_script(tokens: list[str], cwd: str) -> tuple[str | None, str, list[str]]:
+    """(the package.json script text, its directory, the arguments after the script name) of a
+    `pnpm|npm|yarn [-C DIR|--dir DIR|--prefix DIR] [run] NAME ...` command; (None, cwd, []) otherwise."""
+    if not tokens or os.path.basename(tokens[0]) not in ("pnpm", "npm", "yarn"):
+        return None, cwd, []
+    i, d = 1, cwd
+    while i < len(tokens) and tokens[i].startswith("-"):
+        t = tokens[i]
+        if t in ("-C", "--dir", "--prefix", "--cwd") and i + 1 < len(tokens):
+            d, i = os.path.join(d, tokens[i + 1]), i + 2
+        elif re.match(r"^--(?:dir|prefix|cwd)=", t):
+            d, i = os.path.join(d, t.split("=", 1)[1]), i + 1
+        else:
+            return None, cwd, []  # --filter, -r: a workspace fan-out this resolver does not follow
+    if i < len(tokens) and tokens[i] == "run":
+        i += 1
+    if i >= len(tokens) or tokens[i] in ("exec", "dlx", "x", "install", "add"):
+        return None, cwd, []
+    try:
+        with open(os.path.join(d, "package.json"), encoding="utf-8") as fh:
+            scripts = json.load(fh).get("scripts") or {}
+    except (OSError, ValueError, AttributeError):
+        return None, cwd, []
+    script = scripts.get(tokens[i])
+    return (script if isinstance(script, str) else None), d, tokens[i + 1:]
+
+
+def _strip_runner_words(tokens: list[str]) -> list[str]:
+    while tokens and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[0]):
+        tokens = tokens[1:]
+    if tokens and os.path.basename(tokens[0]) in ("env", "time", "rtk"):
+        return _strip_runner_words(tokens[1:])
+    if tokens and tokens[0] in ("npx", "bunx", "pnpx"):
+        return [t for t in tokens[1:] if not t.startswith("-")][:1] + tokens[2:]
+    if tokens[:2] in (["pnpm", "exec"], ["yarn", "exec"], ["npm", "exec"], ["pnpm", "dlx"]):
+        return tokens[2:]
+    if tokens[:2] in (["pnpm", "vitest"], ["yarn", "vitest"]):
+        return tokens[1:]
+    return tokens
+
+
+def is_vitest(command: list[str], cwd: str, depth: int = 0) -> bool:
+    """True when the command runs Vitest: the binary itself, or a package script that names it."""
+    words = _strip_runner_words(list(command))
+    if not words:
+        return False
+    if os.path.basename(words[0]) == "vitest":
+        return True
+    script, d, _ = package_script(words, cwd)
+    if not script:
+        return False
+    if re.search(r"\bvitest\b", script):
+        return True
+    if depth >= 2 or re.search(r"&&|\|\||[;|`$]", script):
+        return False
+    try:
+        return is_vitest(shlex.split(script), d, depth + 1)
+    except ValueError:
+        return False
+
+
+def profile_names_typescript(root: str) -> bool:
+    """True when the repository profile's `languages` list names typescript (the JSON reporter's switch)."""
+    try:
+        import repo_profile
+        langs = repo_profile.get(root, "languages")
+    except Exception:  # noqa: BLE001 - no usable profile: run the command as written
+        return False
+    return isinstance(langs, list) and "typescript" in langs
+
+
+def vitest_json_args(command: list[str], json_path: str) -> list[str]:
+    """The command with the JSON reporter added beside the default one."""
+    extra = ["--reporter=default", "--reporter=json", f"--outputFile.json={json_path}"]
+    words = _strip_runner_words(list(command))
+    if words and os.path.basename(words[0]) == "npm" and "--" not in command:
+        extra = ["--", *extra]
+    return list(command) + extra
+
+
 def parse_generic(text: str) -> tuple[Totals, list[Failure], bool]:
     # MSBuild's summary prints `0 Error(s)` / `0 Warning(s)` on a green build: a count, not a failure.
     zero_count = re.compile(r"^\s*0 (?:Error|Warning)\(s\)\s*$")
@@ -637,6 +853,7 @@ PARSERS: list[tuple[str, "callable[[str], tuple[Totals, list[Failure], bool]]"]]
     ("nextest", parse_nextest),
     ("pytest", parse_pytest),
     ("bun", parse_bun),
+    ("vitest", parse_vitest),
     ("dotnet", parse_dotnet),
     ("bats/tap", parse_bats),
     ("suites", parse_suites),
@@ -662,13 +879,22 @@ def failure_headline(fl: Failure) -> str:
     return " | ".join(detail[:2])
 
 
-def parse_log(text: str) -> tuple[str, Totals, list[Failure]]:
+def parse_log(text: str, vitest_json: str | None = None, root: str | None = None) -> tuple[str, Totals, list[Failure]]:
     """Auto-detect and combine every specific parser that finds something;
-    fall back to the generic FAIL/Error scan only when none of them did."""
+    fall back to the generic FAIL/Error scan only when none of them did. With
+    `vitest_json` (the JSON reporter's file, when the run wrote one) Vitest's
+    verdict comes from that file instead of the text."""
     totals = Totals()
     failures: list[Failure] = []
     matched: list[str] = []
+    data = read_vitest_json(vitest_json)
+    if data is not None:
+        t, f, _ = parse_vitest_json(data, root)
+        matched.append("vitest-json")
+        totals, failures = t, list(f)
     for name, fn in PARSERS:
+        if name == "vitest" and data is not None:
+            continue
         t, f, ok = fn(text)
         if ok:
             matched.append(name)
@@ -811,7 +1037,7 @@ def digest_of(path: str, args: argparse.Namespace) -> tuple[str, int]:
     """(digest text, failure count) of a log on disk, no run."""
     with open(path, encoding="utf-8", errors="replace") as fh:
         text = fh.read()
-    parser, totals, failures = parse_log(text)
+    parser, totals, failures = parse_log(text, path + ".vitest.json", run_root(args))
     totals = apply_banners(totals, text, args.skip_banner)
     body = format_body(parser, totals, failures, args.max_failures, args.lines, args.line_chars, text, run_root(args))
     head = f"digest of {path} ({len(text)} chars)"
@@ -838,9 +1064,30 @@ def suite_line(sha: str, base: str | None, totals: "Totals", rc: int, log_path: 
             f"{totals.failed} failed, {totals.ignored + totals.skipped} skipped, {verdict}; {log_path}")
 
 
+def vitest_results(json_path: str | None, root: str | None) -> str:
+    """The JSON reporter's per-test results as `✓ name` / `× name` lines, for --expect to judge."""
+    data = read_vitest_json(json_path)
+    if data is None:
+        return ""
+    _, _, results = parse_vitest_json(data, root)
+    return "\n".join(f"{'✓' if st == 'ok' else '×'} {name}" for name, st in results)
+
+
+def _drop(path: str | None) -> None:
+    if path:
+        with contextlib.suppress(OSError):
+            os.remove(path)
+
+
 def single_run(args: argparse.Namespace, argv: list[str], display: str, log_path: str) -> int:
+    vjson = getattr(args, "vitest_json_path", None)
+    _drop(vjson)
     rc, wall, log_text = execute(argv, log_path, args.cwd if not args.vm else None, args.vm, args.vm_pidfile)
-    parser, totals, failures = parse_log(log_text)
+    parser, totals, failures = parse_log(log_text, vjson, run_root(args) or os.getcwd())
+    if vjson:
+        log_text_for_proof = log_text + "\n" + vitest_results(vjson, run_root(args) or os.getcwd())
+    else:
+        log_text_for_proof = log_text
     totals = apply_banners(totals, log_text, args.skip_banner)
     out = format_digest(display, rc, wall, log_path, parser, totals, failures,
                         args.max_failures, args.lines, args.line_chars, log_text, run_root(args))
@@ -849,7 +1096,7 @@ def single_run(args: argparse.Namespace, argv: list[str], display: str, log_path
         out += f"\nNOT RUN (matched no test): {', '.join(missing)}"
         rc = rc or 3
     if args.expect:
-        held, line = proof(log_text, args.test or args.proof_name, args.expect, args.skip_banner)
+        held, line = proof(log_text_for_proof, args.test or args.proof_name, args.expect, args.skip_banner)
         out += "\n" + line
         rc = 0 if held else 4
     if args.build_log:
@@ -870,8 +1117,10 @@ def repeat_run(args: argparse.Namespace, argv: list[str], display: str, log_path
     failed_runs = 0
     for k in range(1, n + 1):
         run_log = f"{log_path}.run{k}"
+        vjson = getattr(args, "vitest_json_path", None)
+        _drop(vjson)
         rc, wall, text = execute(argv, run_log, args.cwd if not args.vm else None, args.vm, args.vm_pidfile)
-        parser, totals, failures = parse_log(text)
+        parser, totals, failures = parse_log(text, vjson, run_root(args) or os.getcwd())
         bad = rc != 0 or bool(failures)
         out.append(f"RUN {k}/{n} {'fail' if bad else 'pass'}  exit {rc}  {wall:.1f}s")
         if bad:
@@ -1055,6 +1304,14 @@ def run(args: argparse.Namespace, own_args: list[str]) -> int:
             print(f"run_tests: {err}", file=sys.stderr)
             return 2
 
+    log_path = args.log or default_log_path(args.command)
+    args.vitest_json_path = None
+    if (args.vitest_json != "off" and not args.vm and not any(w.startswith("--reporter") for w in command)
+            and is_vitest(command, args.cwd or os.getcwd())
+            and (args.vitest_json == "on" or profile_names_typescript(args.cwd or os.getcwd()))):
+        args.vitest_json_path = log_path + ".vitest.json"
+        command = vitest_json_args(command, args.vitest_json_path)
+
     args.vm_pidfile = vm_pidfile() if args.vm else None
     if not args.print_cmd and not args.detach:
         env_script, command = stack_env_preflight(args, command)
@@ -1064,7 +1321,6 @@ def run(args: argparse.Namespace, own_args: list[str]) -> int:
     if args.print_cmd:
         print(display)
         return 0
-    log_path = args.log or default_log_path(args.command)
     if args.detach:
         return detach(args, own_args, args.command, log_path)
     if args.repeat and args.repeat > 1:
@@ -1120,6 +1376,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--digest", metavar="LOG", help="print the digest of an existing log; run nothing")
     ap.add_argument("--skip-banner", action="append", default=[], metavar="REGEX", help="a line a test prints when it returned early for want of the environment (also the stack config's `skip_banner`); each match moves one test from passed to `skipped N`, and --expect green refuses on it")
     ap.add_argument("--print-cmd", action="store_true", help="print the full paste-safe command; run nothing")
+    ap.add_argument("--vitest-json", choices=("auto", "on", "off"), default="auto",
+                    help="add Vitest's JSON reporter (LOG.vitest.json) to a recognised vitest command: auto when the "
+                         "profile's languages names typescript, on always, off never")
     ap.add_argument("--detached-child", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--selftest", action="store_true", help="check the checker")
     args = ap.parse_args(own_args)
@@ -1359,6 +1618,203 @@ failures:
 
 test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 """
+
+VITEST_PASS = """
+ RUN  v3.2.4 /repo/apps/web
+
+ \u2713 |unit| lib/money.spec.ts (12 tests) 8ms
+ \u2713 |unit| lib/date.spec.ts (4 tests | 1 skipped) 3ms
+
+ Test Files  2 passed (2)
+      Tests  15 passed | 1 skipped (16)
+   Start at  10:11:12
+   Duration  1.20s (transform 120ms, setup 0ms, collect 300ms, tests 11ms)
+"""
+
+VITEST_FAIL = """
+ RUN  v3.2.4 /repo/apps/web
+
+ \u276f |unit| lib/money.spec.ts (12 tests | 2 failed | 1 skipped) 9ms
+   \u2713 money > formats cents 1ms
+   \u00d7 money > rounds half-up 3ms
+     \u2192 expected '1.01' to be '1.02' // Object.is equality
+   \u00d7 money > refuses NaN 1ms
+ \u2713 |unit| lib/date.spec.ts (4 tests) 3ms
+
+\u23af\u23af\u23af\u23af\u23af\u23af\u23af Failed Suites 1 \u23af\u23af\u23af\u23af\u23af\u23af\u23af
+
+ FAIL  |db| lib/repo.db.spec.ts [ lib/repo.db.spec.ts ]
+Error: connect ECONNREFUSED 127.0.0.1:5432
+ \u276f test/global-setup.ts:10:3
+
+\u23af\u23af\u23af\u23af\u23af\u23af\u23af Failed Tests 2 \u23af\u23af\u23af\u23af\u23af\u23af\u23af
+
+ FAIL  |unit| lib/money.spec.ts > money > rounds half-up
+AssertionError: expected '1.01' to be '1.02' // Object.is equality
+
+Expected: "1.02"
+Received: "1.01"
+
+ \u276f lib/money.spec.ts:14:30
+     12|   it("rounds half-up", () => {
+     13|     const v = format(1.015)
+     14|     expect(v).toBe("1.02")
+       |                              ^
+     15|   })
+
+\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af[1/2]\u23af
+
+ FAIL  |unit| lib/money.spec.ts > money > refuses NaN
+AssertionError: expected [Function] to throw an error
+ \u276f lib/money.spec.ts:20:5
+
+\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af[2/2]\u23af
+
+ Test Files  2 failed | 1 passed (3)
+      Tests  2 failed | 13 passed | 1 skipped (16)
+   Start at  10:11:12
+   Duration  1.30s
+"""
+
+VITEST_CRASH = """
+ RUN  v3.2.4 /repo/apps/web
+
+Error: Cannot find module '/repo/apps/web/test/env-setup.ts'
+    at ModuleLoader.resolve (node:internal/modules/esm/loader:1)
+ ELIFECYCLE  Test failed. See above for more details.
+"""
+
+VITEST_SHARDS = """
+ RUN  v3.2.4 /repo/apps/web --shard=1/2
+
+ Test Files  3 passed (3)
+      Tests  20 passed (20)
+
+ RUN  v3.2.4 /repo/apps/web --shard=2/2
+
+ \u276f |unit| lib/x.spec.ts (3 tests | 1 failed) 4ms
+
+\u23af\u23af\u23af\u23af\u23af\u23af\u23af Failed Tests 1 \u23af\u23af\u23af\u23af\u23af\u23af\u23af
+
+ FAIL  |unit| lib/x.spec.ts > x > works
+TypeError: x is not a function
+ \u276f lib/x.spec.ts:3:9
+
+ Test Files  1 failed | 2 passed (3)
+      Tests  1 failed | 18 passed | 2 todo (21)
+"""
+
+VITEST_JSON = {
+    "numTotalTestSuites": 3, "numFailedTestSuites": 1, "numPassedTests": 13, "numFailedTests": 1,
+    "numPendingTests": 1, "numTodoTests": 1, "success": False,
+    "testResults": [
+        {"name": "/repo/apps/web/lib/money.spec.ts", "status": "failed", "message": "",
+         "assertionResults": [
+             {"ancestorTitles": ["money"], "title": "formats cents", "fullName": "money formats cents", "status": "passed",
+              "failureMessages": []},
+             {"ancestorTitles": ["money"], "title": "rounds half-up", "fullName": "money rounds half-up",
+              "status": "failed", "failureMessages": [
+                  "AssertionError: expected '1.01' to be '1.02' // Object.is equality\n"
+                  "    at /repo/node_modules/vitest/dist/x.js:1:1\n"
+                  "    at /repo/apps/web/lib/money.spec.ts:14:30"]}]},
+        {"name": "/repo/apps/web/lib/repo.db.spec.ts", "status": "failed",
+         "message": "Error: connect ECONNREFUSED 127.0.0.1:5432\n    at global-setup.ts:10:3", "assertionResults": []},
+    ],
+}
+
+
+def selftest_vitest(check) -> None:
+    parser, totals, fails = parse_log(VITEST_PASS)
+    check("vitest pass: totals", parser == "vitest" and totals == Totals(passed=15, failed=0, ignored=1) and not fails)
+    parser, totals, fails = parse_log(VITEST_FAIL)
+    names = [f.name for f in fails]
+    check("vitest fail: totals", totals == Totals(passed=13, failed=2, ignored=1))
+    check("vitest fail: each failing test named without its project label",
+          "lib/money.spec.ts > money > rounds half-up" in names and "lib/money.spec.ts > money > refuses NaN" in names)
+    check("vitest fail: a suite that failed to load is a failure", "lib/repo.db.spec.ts" in names)
+    head = failure_headline(next(f for f in fails if f.name.endswith("rounds half-up")))
+    check("vitest fail: first message and location, no code frame",
+          "AssertionError: expected '1.01'" in head and "at lib/money.spec.ts:14:30" in head
+          and not any("12|" in d for f in fails for d in f.detail))
+    parser, totals, fails = parse_log(VITEST_CRASH)
+    check("vitest crash before any test: one failure with the error",
+          parser == "vitest" and len(fails) == 1 and fails[0].name.startswith("vitest: no test ran")
+          and any("Cannot find module" in d for d in fails[0].detail))
+    parser, totals, fails = parse_log(VITEST_SHARDS)
+    check("vitest shards: summaries summed", totals == Totals(passed=38, failed=1, ignored=2)
+          and [f.name for f in fails] == ["lib/x.spec.ts > x > works"])
+    t, f, results = parse_vitest_json(VITEST_JSON, "/repo/apps/web")
+    check("vitest json: totals, a load failure counted", t == Totals(passed=13, failed=2, ignored=2))
+    check("vitest json: failure named by path and titles, location outside node_modules",
+          f[0].name == "lib/money.spec.ts > money > rounds half-up" and f[0].detail[-1] == "at /repo/apps/web/lib/money.spec.ts:14:30")
+    check("vitest json: the suite that failed to load", f[1].name == "lib/repo.db.spec.ts (failed to load)"
+          and "ECONNREFUSED" in f[1].detail[0])
+    check("vitest json: per-test results", ("lib/money.spec.ts > money > formats cents", "ok") in results)
+    out = outcomes(VITEST_FAIL, ["refuses NaN", "formats cents", "never ran"])
+    check("vitest outcomes from the text", out == {"refuses NaN": "failed", "formats cents": "ok", "never ran": None})
+    with tempfile.TemporaryDirectory() as td:
+        jpath = os.path.join(td, "run.log.vitest.json")
+        with open(jpath, "w") as fh:
+            json.dump(VITEST_JSON, fh)
+        parser, totals, fails = parse_log(VITEST_CRASH, jpath, "/repo/apps/web")
+        check("the JSON file wins over the text", parser == "vitest-json" and totals.failed == 2 and len(fails) == 2)
+        check("proof lines from the JSON", "\u2713 lib/money.spec.ts > money > formats cents" in vitest_results(jpath, "/repo/apps/web"))
+        web = os.path.join(td, "apps", "web")
+        os.makedirs(web)
+        with open(os.path.join(td, "package.json"), "w") as fh:
+            json.dump({"scripts": {"test": "pnpm -C apps/web test", "test:unit": "pnpm -C apps/web test --project unit",
+                                   "test:affected": "node bin/test-affected.mjs", "lint": "oxlint ."}}, fh)
+        with open(os.path.join(web, "package.json"), "w") as fh:
+            json.dump({"scripts": {"test": "../../bin/vitest.sh run"}}, fh)
+        check("recognised: pnpm test <spec> through two scripts", is_vitest(["pnpm", "test", "lib/a.spec.ts"], td))
+        check("recognised: pnpm test:unit", is_vitest(["pnpm", "test:unit"], td))
+        check("recognised: pnpm -C apps/web test", is_vitest(["pnpm", "-C", "apps/web", "test"], td))
+        check("recognised: pnpm vitest, pnpm exec vitest, npx vitest, a bare vitest",
+              all(is_vitest(c, td) for c in (["pnpm", "vitest", "run"], ["pnpm", "exec", "vitest", "run"],
+                                              ["npx", "vitest", "run"], ["CI=1", "vitest", "run"])))
+        check("not recognised: a node script, a lint, cargo",
+              not any(is_vitest(c, td) for c in (["pnpm", "test:affected"], ["pnpm", "lint"], ["cargo", "test"])))
+        check("the JSON reporter is added beside the default",
+              vitest_json_args(["pnpm", "test", "a.spec.ts"], "/t/x.json")[-3:] ==
+              ["--reporter=default", "--reporter=json", "--outputFile.json=/t/x.json"])
+        check("npm gets `--` before the reporter flags", vitest_json_args(["npm", "test"], "/t/x.json")[2] == "--")
+        fake = os.path.join(td, "fake-vitest")
+        with open(fake, "w") as fh:
+            fh.write("#!/bin/sh\nfor a in \"$@\"; do case $a in --outputFile.json=*) cp %s \"${a#--outputFile.json=}\";; esac; done\n"
+                     "echo ' RUN  v3.2.4 /x'; exit 1\n" % shlex.quote(jpath))
+        os.chmod(fake, 0o755)
+        os.symlink(fake, os.path.join(td, "vitest"))
+        buf = io.StringIO()
+        log = os.path.join(td, "v.log")
+        with contextlib.redirect_stdout(buf):
+            rc = main(["--log", log, "--cwd", td, "--proof-name", "formats cents", "--expect", "green",
+                       "--vitest-json", "on", "--", os.path.join(td, "vitest"), "run"])
+        said = buf.getvalue()
+        check("a vitest run reads its JSON file: totals and the proof", "(vitest-json)" in said and "failed 2" in said
+              and "PROOF: green as expected" in said and rc == 0)
+        saved = {k: os.environ.get(k) for k in ("ASD_PROFILE", "ASD_PROFILES_DIR")}
+        try:
+            os.environ.pop("ASD_PROFILE", None)
+            os.environ["ASD_PROFILES_DIR"] = os.path.join(td, "no-profiles")
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                main(["--print-cmd", "--cwd", td, "--", os.path.join(td, "vitest"), "run"])
+            check("no profile: the vitest command runs as written", "--reporter" not in buf.getvalue())
+            prof = os.path.join(td, "p.json")
+            with open(prof, "w") as fh:
+                json.dump({"languages": ["typescript"]}, fh)
+            os.environ["ASD_PROFILE"] = prof
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                main(["--print-cmd", "--cwd", td, "--", os.path.join(td, "vitest"), "run"])
+            check("languages [typescript]: the JSON reporter is added", "--reporter=json" in buf.getvalue())
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
 
 def selftest() -> int:
     os.environ["ASD_BUILD_SLOTS"] = "0"  # a self-test never waits on, or takes, a real host build slot
@@ -1807,6 +2263,7 @@ test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; 
                 os.environ.pop(k, None)
             else:
                 os.environ[k] = v
+    selftest_vitest(check)
     print(f"selftest: {len(failures_list)} failure(s)" + "".join(f"\n  FAILED: {n}" for n in failures_list))
     return 1 if failures_list else 0
 

@@ -214,7 +214,7 @@ def kanban_ids(root: str) -> set[str]:
 
 
 def dossier_prs(root: str) -> dict[int, str]:
-    """{PR number: dossier id} from the `pr:` front matter of the dossiers in ROOT. A dossier with no Jira key builds on a
+    """{PR number: dossier id} from the `pr:` front matter of the dossiers in ROOT. A dossier with no ticket key builds on a
     branch named after its title (feat/engine-stop-rules), which names no id: its recorded PR is the only link."""
     out: dict[int, str] = {}
     for f in sorted(glob.glob(os.path.join(root, ".discovery", "dossiers", "*.md"))):
@@ -238,7 +238,8 @@ def dossier_prs(root: str) -> dict[int, str]:
 
 def dossier_ids(root: str) -> set[str]:
     """The ids of every dossier file in ROOT (`.discovery/dossiers/*.md` front matter). A branch name names a dossier only
-    when its id is in here: a Jira key (feat/LABS-138-control-plane) is a branch's label, not a dossier."""
+    when its id is in here: a ticket key (Jira feat/LABS-138-control-plane, Linear feat/eng-123-slug) is a branch's label,
+    not a dossier."""
     out: set[str] = set()
     for f in sorted(glob.glob(os.path.join(root, ".discovery", "dossiers", "*.md"))):
         try:
@@ -255,7 +256,8 @@ def dossier_ids(root: str) -> set[str]:
 
 def pr_dossier(p: dict, owned: dict | None, known: set[str] | None) -> str | None:
     """The dossier a PR belongs to: the id its `pr:` record gives (OWNED) first; else the id its branch name carries, but
-    only a KNOWN dossier id (None = not checked, for callers that have no dossier index). Never a bare Jira key."""
+    only a KNOWN dossier id (None = not checked, for callers that have no dossier index). Never a bare ticket key (Jira or
+    Linear; the match is case-blind, so a lowercase Linear branch name `eng-123` reads as ENG-123)."""
     o = (owned or {}).get(p.get("number"))
     if o:
         return o.upper()
@@ -2275,6 +2277,14 @@ def selftest() -> int:
         check("integrate: without the pr: record the stacked fix/W-009-deferred still gives W-009", [i for i, _ in ids9b] == ["W-009"], str(ids9b))
         ids9c, _ = stub_stacks([P(97, "feat/LABS-138-control-plane", stub9)], stub9, {}, {"LABS-138"})
         check("integrate: a Jira key that IS a dossier id still names its dossier", [i for i, _ in ids9c] == ["LABS-138"], str(ids9c))
+        # A Linear key has the same shape, and Linear's own branch names are lowercase (feat/eng-123-slug).
+        lin = [P(97, "feat/eng-123-control-plane", stub9), P(99, "fix/W-009-deferred", "feat/eng-123-control-plane")]
+        ids9d, _ = stub_stacks(lin, stub9, own9, known9)
+        check("integrate: a lowercase Linear-key branch with a pr: record selects W-009, never ENG-123", [i for i, _ in ids9d] == ["W-009"], str(ids9d))
+        ids9e, _ = stub_stacks([P(97, "feat/eng-123-control-plane", stub9)], stub9, {}, {"ENG-123"})
+        check("integrate: a lowercase Linear key that IS a dossier id names its dossier", [i for i, _ in ids9e] == ["ENG-123"], str(ids9e))
+        c9d, why9d = chain_of(lin, "ENG-123")
+        check("chain: asked for by a Linear key, the lowercase branch and the PR stacked on it are one chain", [p["number"] for p in c9d] == [97, 99], why9d)
         c9, why9 = chain_of(lay, "W-009", own9)
         check("chain: W-009 is #97 then #99 and never the stub's PR #101", [p["number"] for p in c9] == [97, 99], f"{c9} {why9}")
         c9, why9 = chain_of(lay, "LABS-138", own9)

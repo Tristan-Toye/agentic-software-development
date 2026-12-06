@@ -109,6 +109,26 @@ ARBITRATIONS: |
 ROUND: 1
 ```
 
+`LENS: proof` — only in a repository whose profile turns `features.proofs`
+on, once the after bundle passed its checks (`references/work-on/phase-proofs.md`).
+It gets the captures and the criteria and nothing of the code: no `SCOPE`, no
+`CONTRACT`, no `RUN_EVIDENCE`, no `DIFF` (`check_payload.py` refuses each of
+them). `compose_payloads.py --kind reviewer --set LENS=proof` fills `CRITERIA`
+and `DATA_CHECK` (the profile's `proofs.data_check`); `CAPTURES` and `BEFORE`
+come with `--set`:
+
+```
+LENS: proof
+WORKTREE_DIR: /abs/path/repo-W-014
+CRITERIA: |
+  <the acceptance criteria, verbatim>
+CAPTURES: /abs/path/repo/.discovery/proofs/W-014/after/manifest.json
+BEFORE: /abs/path/repo/.discovery/proofs/W-014/before/manifest.json   # when a before bundle exists
+DATA_CHECK: block              # or `warn`, from proofs.data_check
+STANDARDS: ${PLUGIN_ROOT}/skills/standards/engineering-standards.md
+ROUND: 1
+```
+
 On a re-review, add `PRIOR_CRS` with that lens's **own** change requests from the
 previous round — never another lens's. The reviewer answers `CR-n: resolved` or
 `CR-n: not resolved — <what is still wrong>`, and opens no new subject.

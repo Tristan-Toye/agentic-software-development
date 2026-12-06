@@ -87,4 +87,62 @@ them: state the constraint a future change must respect, not a summary of the
 work. `Any new caller must go through Drain(); direct writes to the store
 bypass the coalescing` is useful. `This improves performance` is not.
 
+## The repository's own ADR tool — profile `adr.format: envoy-bin-adr`
+
+Some repositories keep ADRs with their own tool. The repository profile
+(`references/formats/repo-profile.md`) names it: `adr.format:
+envoy-bin-adr`, and `adr.dir` (for example `docs/adrs`). Then the tool's
+format replaces the format above. The selection rules above stay: extract
+selectively, one ADR per decision, and a title that states the subject and
+the decision.
+
+| | The plugin's format (`asd`) | The repository's tool (`envoy-bin-adr`) |
+|---|---|---|
+| File | `docs/adr/NNNN-<slug>.md` | `<adr.dir>/<YYYYMMDDHHMM>-<slug>.md` |
+| Id | `ADR-NNNN`, claimed with `claim_id.py` | the timestamp, from `bin/adr new` |
+| Header | YAML front matter | an H1 `# <timestamp> — <title>`, then `- **Status:** Proposed` and `- **Date:** YYYY-MM-DD` lines; no front matter |
+| Sections | Context, Decision, Consequences, Alternatives | Context, Decision, Consequences; each rejected option goes inside `## Decision` |
+| A change to a decision | amend `## Consequences` | a new record: `bin/adr supersede <id> "<title>"`, or `bin/adr link <id-a> <id-b> "<relation>"` |
+| Index | `index.md`, never committed; CI owns it | `INDEX.md`, written by `bin/adr index`; the branch commits it |
+
+The file `bin/adr new "<title>"` writes:
+
+```markdown
+# 202612061200 — Keep the ticket layer behind one tracker script
+
+- **Status:** Proposed
+- **Date:** 2026-12-06
+
+## Context
+
+<!-- Situation, problem, forces at play. -->
+
+## Decision
+
+<!-- What we decided and why over the alternatives. -->
+
+## Consequences
+
+<!-- Trade-offs, follow-ups, what this makes easier/harder. -->
+```
+
+Rules for this format:
+
+- **Create with the tool, never by hand.** The tool sets the timestamp, the
+  slug and the date. `bin/adr supersede` and `bin/adr link` write the links
+  in both records.
+- **A published ADR is never rewritten.** A decision that changes one gets a
+  new record that supersedes it. Only an ADR this branch created and has not
+  published may still be edited.
+- **Replace every scaffold comment.** The validator rejects a file that still
+  holds one.
+- **The ticket key goes in the body, never a dossier ID**, the same as for
+  the plugin's format.
+
+`validate_pipeline.py` checks the ADRs a branch added under `adr.dir`: the
+file name, no front matter, the H1, the Status and Date lines, the three
+sections in order, no `## Alternatives`, no scaffold comment. The older
+records are not checked. `--write-index` and the ADR part of
+`--finalize-ids` are `skipped — disabled by repo profile (adr.format)`.
+
 ---

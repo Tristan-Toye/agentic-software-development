@@ -88,6 +88,7 @@ import branches  # noqa: E402
 import worktree_cmd  # noqa: E402
 import dossier_edit  # noqa: E402
 import dossier_pr  # noqa: E402
+import repo_profile  # noqa: E402
 
 CLOSED = ("fixed", "wontfix", "dossier")
 LOC_RE = re.compile(r"([\w./+-]+\.\w+):(\d+)")
@@ -505,8 +506,14 @@ def commit_log(wt: str, did: str, what: str, sign: bool = False) -> tuple[bool, 
     jira = ""
     d = find_dossier(wt, did)
     if d:
-        jira = front(open(d, encoding="utf-8").read()).get("jira", "")
-    prefix = f"{jira} " if jira and jira.lower() not in ("null", "none", "~") else ""
+        fm = front(open(d, encoding="utf-8").read())
+        jira = fm.get("ticket") or fm.get("jira", "")   # `ticket:` (Jira or Linear); `jira:` is its old name
+    try:
+        conventional = repo_profile.get(wt, "commits.subject") == "conventional"
+    except (repo_profile.ProfileError, KeyError) as e:
+        return False, f"the repository profile does not load: {e}"
+    # commits.subject conventional: the subject never carries the key; the PR body names it
+    prefix = f"{jira} " if jira and jira.lower() not in ("null", "none", "~") and not conventional else ""
     cmd = [sys.executable, os.path.join(HERE, "gate_commit.py"), "--root", wt, "--paths", ",".join(paths),
            "-m", f"{prefix}chore({did}): {what}"]
     if signing(wt, sign):

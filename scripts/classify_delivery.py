@@ -112,6 +112,15 @@ def stack_needs(body: str, root: str) -> list[str]:
     return out
 
 
+def kanban_proves_stack(root: str) -> bool:
+    """True when the repo profile verifies a direct PR with the proof phase, which runs the stack per build."""
+    try:
+        import repo_profile
+        return repo_profile.get(root, "delivery.kanban.verify") == "proofs"
+    except Exception:
+        return False
+
+
 def migrations(rows: list[tuple[str, list[str]]]) -> list[str]:
     return sorted({p for _, ps in rows for p in ps if MIGRATION_RE.search(p)})
 
@@ -150,7 +159,10 @@ def gates(fm: dict, body: str, root: str) -> dict[str, tuple[bool, str]]:
     if mig:
         out["G3"] = (out["G3"][0], out["G3"][1] + f" [migration file(s) in owned paths: {', '.join(mig)}]")
     need = stack_needs(body, root)
-    if need:
+    if need and kanban_proves_stack(root):
+        out["G4"] = (out["G4"][0], out["G4"][1] + " [stack criteria are proved by the kanban proof phase"
+                     " (repo profile delivery.kanban.verify: proofs): " + "; ".join(need[:4]) + "]")
+    elif need:
         shown = "; ".join(need[:4]) + (f"; and {len(need) - 4} more" if len(need) > 4 else "")
         out["G4"] = (False, f"mechanical: {shown}. The stack proof waits for /stub (planner said: {out['G4'][1]})")
     bad = []
@@ -305,6 +317,25 @@ def selftest() -> int:
         r = subprocess.run([sys.executable, os.path.abspath(__file__), "--dossier", two, "--root", root, "--write"],
                            capture_output=True, text=True, env=os.environ)
         check("stub verdict writes nothing when delivery is absent", r.returncode == 0 and "delivery:" not in open(two).read().split("---")[1])
+        stk = os.path.join(dd, "W-090-stack.md")
+        open(stk, "w").write(f"---\nid: W-090\nstatus: ready\n{gl}---\n\n## Problem\nx\n\n"
+                             f"## Work packages\n\n| Package | Owned paths | Depends on |\n|---|---|---|\n{pk}\n"
+                             "## Acceptance criteria\n1. page renders (owner: tests/e2e.spec.ts; env: stack)\n")
+        prof = os.path.join(td, "prof.json")
+        saved = os.environ.get("ASD_PROFILE")
+        try:
+            json.dump({}, open(prof, "w"))
+            os.environ["ASD_PROFILE"] = prof
+            fm_s, body_s = parse(stk)
+            check("stack criterion fails G4 when kanban verifies with ci", not gates(fm_s, body_s, root)["G4"][0])
+            json.dump({"delivery": {"kanban": {"target": "main", "verify": "proofs"}}}, open(prof, "w"))
+            g4 = gates(fm_s, body_s, root)["G4"]
+            check("stack criterion keeps G4 when kanban verifies with proofs", g4[0] and "proof phase" in g4[1])
+        finally:
+            if saved is None:
+                os.environ.pop("ASD_PROFILE", None)
+            else:
+                os.environ["ASD_PROFILE"] = saved
         g = lambda *x: subprocess.run(["git", "-C", root, "-c", "user.name=t", "-c", "user.email=t@t", *x],
                                       capture_output=True, text=True, check=True)
         g("init", "-q", "-b", "development")

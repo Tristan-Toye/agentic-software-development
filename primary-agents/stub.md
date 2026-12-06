@@ -454,8 +454,7 @@ The integrated verdict, once per head, in the VM, on the guarded path:
 
 The integrated verdict, once per head, on the batch head, with no VM and no
 receipt. It needs `scripts/proof_run.py` of this plugin (the proof phase,
-`references/formats/repo-profile.md`, `features.proofs`); `<PROOF>` below is
-that script's absolute path under `${PLUGIN_ROOT}`. When that script is
+`references/formats/repo-profile.md`, `features.proofs`). When that script is
 missing, or it refuses the `stack`, `replay` or `attach` action (exit 2,
 unknown action), stop: record `PROOF-RUN: stopped — proof_run.py <action> is
 not available`, post it as a note, end Step 9 with `STUB-RESULT: red` and an
@@ -469,7 +468,7 @@ another method.
    origin/<batch branch>`. It prints the path; use that path as `<checkout>`.
    On a later head, `git -C <checkout> pull --ff-only`. Never check out the
    main checkout.
-2. **The stack.** `python3 <PROOF> stack up --root
+2. **The stack.** `python3 ${PLUGIN_ROOT}/scripts/proof_run.py stack up --root
    <checkout>`.
 3. **The suite.** The repository's full test command for every package the
    census touched, with its database tests (`AGENTS.md` and the repository
@@ -478,13 +477,13 @@ another method.
    <checkout> -- <that command>`. Read the counts and each failure from what it
    prints.
 4. **The proofs.** For each census dossier:
-   `python3 <PROOF> replay --root <checkout>
+   `python3 ${PLUGIN_ROOT}/scripts/proof_run.py replay --root <checkout>
    --dossier <ID> --out <bundle dir>/<ID>`. It re-runs the dossier's saved
    proofs on this head. A red replay is a failure of that dossier.
 5. **Record.** One line: `PROOF-RUN: green|red — head <sha>, suite <passed>
    passed <failed> failed, proofs <green>/<total>`. Every skipped test is named,
    as for a receipt.
-6. **The stack down.** `python3 <PROOF> stack down
+6. **The stack down.** `python3 ${PLUGIN_ROOT}/scripts/proof_run.py stack down
    --root <checkout>`, also after a red run.
 
 A red run enters the Step 8 loop. Step 8 item 5 re-runs the failing tests and
@@ -533,7 +532,10 @@ reports a green full run:
    `fix/<ID>-stub<date>-<round>`, pull request into the stub, the five
    checks through `wait_ci.py`, then **you merge it** with
    `stub_own_merge.py <pr>` — the yes from the
-   gates covers exactly this merge and nothing else.
+   gates covers exactly this merge and nothing else. Under the profile's
+   `contract_docs: strip_before_push` a fix carries no contract doc comment:
+   the guards refuse its push until `strip_contract_docs.py --root <WT>
+   --dossier <ID>` has run and the strip is committed.
 4. **Review the fix.** One `reviewer` round, `style` and `architecture`,
    on the fix diff; its change requests go back to the same implementer.
    A fix pull request does not merge past an unresolved change request.
@@ -587,9 +589,12 @@ session, if one was opened.
 
 1. Attach the bundle of the last green Step 6P run (the directory that holds
    each member's replay bundle and the suite log) to each member and to the
-   pull request (`<PROOF>` as Step 6P names it): for each census dossier,
-   `python3 <PROOF> attach --root <checkout>
-   --dossier <ID> --bundle <bundle dir> --pr <the pull request URL>`.
+   pull request (`scripts/proof_run.py`): for each census dossier,
+   `python3 ${PLUGIN_ROOT}/scripts/proof_run.py attach --root <checkout>
+   --dossier <ID> --bundle <bundle dir> --member --pr <the pull request URL>`.
+   `--member` takes that dossier's replay bundle (`<bundle dir>/<ID>`) and
+   writes its own `## Proofs — <ID>` section, so the members do not overwrite
+   each other on the one pull request.
 2. Write the report and the `STUB-RESULT` block below.
 3. Mark the pull request ready: `gh pr ready <N>`. This puts it in reach of
    the target's merge queue. Adding it to the queue and merging it stay the

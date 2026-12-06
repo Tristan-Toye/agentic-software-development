@@ -51,7 +51,7 @@ def add_worktree(root: str, path: str, branch: str, base: str) -> tuple[bool, st
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import worktree_cmd   # the repository's worktree.create when its profile names one, else git worktree add
     try:
-        got = worktree_cmd.add(root, path, branch, base)
+        got = worktree_cmd.add(root, path, branch, base, kind="package")
     except worktree_cmd.WorktreeError as e:
         return False, last_line(str(e))
     except Exception as e:   # a profile that does not load

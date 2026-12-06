@@ -100,6 +100,11 @@ This is the step everything else depends on.
 
    Detail: `ref_section` with `phase-2-conditional` and the heading "Making X when stacked on a plan PR, or when the plan already committed the stubs". (when `plan-branch=` is in `$ARGUMENTS`, or the dossier has `flow: 2` with `contract_commit` set.)
 
+   **The before capture, now.** When `## Build log` holds `PROOFS-PLAN: gui yes`,
+   capture the base in `X` before the contract commit: `ref_section` with
+   `phase-proofs` and the heading "Phase 2 — before: capture the base". This is
+   the last moment the base is in `X`.
+
 2. **Write the contract into real files.** You write the docstrings that every
    downstream agent builds against, so **read the contract-craft rules first** —
    every run, before you type a documentation comment:
@@ -342,6 +347,12 @@ This is the step everything else depends on.
    script (a docs, schema or dossier checker) ` [kind: check]` when you write
    the list, so the round check runs it; a self-test or script gate runs in the
    round only when its own files changed, so give it ` [paths: glob,glob]`.
+   Under the profile's `contract_docs: strip_before_push`, every gate run
+   before the strip allows the `contract_docs_lint_allow` rules in the lint
+   gates, because the contract's doc comments are in the tree
+   (`CONTRACT-DOCS: present`); write the lint gate as one `oxlint`/`eslint`
+   call, or a script that is one, so it can take the allowance. The strip
+   before the first push ends it (Phase 6).
    **Repository-wide checks are gates whatever the work packages touch.** Read
    every CI job, not only the touched projects' builds and tests: an
    architecture or convention suite, a repository-wide infra plan or validate

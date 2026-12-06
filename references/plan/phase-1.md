@@ -19,9 +19,14 @@ frame card is batched into Phase 3").
 `$ARGUMENTS` is a description of any kind. Classify it and gather what it
 points at:
 
-- **A Jira key** (`PROJ-142`) → fetch it with the Atlassian Rovo tools
+- **A ticket key** (`PROJ-142`, `ENG-123`, or a lowercase `eng-123`) → fetch
+  it from the ticket system the repository profile names (`tracker.kind`).
+  `jira` (the default): the Atlassian Rovo tools
   (`getAccessibleAtlassianResources` once for the `cloudId`, then
-  `getJiraIssue`). Read the description and the comments. Record the key.
+  `getJiraIssue`); read the description and the comments. `linear`:
+  `python3 ${PLUGIN_ROOT}/scripts/tracker.py get --root ${RUN_ROOT} --ticket
+  <KEY>`, which prints the title, the state and the description. Record the
+  key in upper case in the dossier's `ticket:`.
 - **A deferred-issue ID** (`D-3`, from `/deferred`) → find its ledger line:
   the `DEFERRED:` ledger in the `## Build log` of the dossier that captured
   it, or `.discovery/deferred-ledger.md` when no dossier covers it. The line
@@ -84,7 +89,7 @@ git fetch origin <base>
 git worktree add ../<repo>-plan-<KEY> -b plan/<KEY> origin/<base>
 ```
 
-`<KEY>` is the Jira key when one exists, else the slug — never a dossier ID,
+`<KEY>` is the ticket key when one exists, else the slug — never a dossier ID,
 which is not minted yet. A `<base>` with no remote forks from the local
 branch instead; say so. This worktree is `${RUN_ROOT}` from here. In local
 mode this step does not exist.
