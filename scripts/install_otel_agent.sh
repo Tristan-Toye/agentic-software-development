@@ -1,6 +1,7 @@
 #!/bin/bash
-# Install, or remove, the LaunchAgent dev.tristan.asd-otel that keeps
-# scripts/otel_receiver.py running (references/runner.md, "Telemetry").
+# Install, or remove, the service that keeps scripts/otel_receiver.py running
+# (references/runner.md, "Telemetry"): on macOS the LaunchAgent
+# dev.tristan.asd-otel, on Linux the systemd user unit asd-otel.service.
 # While it runs, the runner's sessions export their events to it; removing it
 # turns the export off again.
 #
@@ -14,6 +15,9 @@ PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 LOG="$HOME/Library/Logs/asd-otel.log"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DOMAIN="gui/$(id -u)"
+UNIT=asd-otel.service
+UNIT_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$UNIT"
+OS="${ASD_SETUP_OS:-$(uname -s)}"
 PORT=4318
 DRY=0
 UNINSTALL=0
@@ -27,6 +31,13 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+if [ "$UNINSTALL" = 1 ] && [ "$OS" = Linux ]; then
+  systemctl --user disable --now "$UNIT" 2>/dev/null || true
+  rm -f "$UNIT_FILE"
+  systemctl --user daemon-reload 2>/dev/null || true
+  echo "removed $UNIT"
+  exit 0
+fi
 if [ "$UNINSTALL" = 1 ]; then
   launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
   rm -f "$PLIST"
@@ -39,6 +50,36 @@ PYTHON="$(command -v python3 || true)"
 if [ -z "$PYTHON" ]; then
   echo "python3 not found on PATH" >&2
   exit 1
+fi
+
+render_unit() {
+cat <<UNIT_EOF
+[Unit]
+Description=agentic-software-development telemetry receiver (scripts/otel_receiver.py)
+
+[Service]
+ExecStart=$PYTHON $REPO/scripts/otel_receiver.py serve
+WorkingDirectory=$REPO
+Environment=ASD_OTEL_PORT=$PORT
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+UNIT_EOF
+}
+
+if [ "$OS" = Linux ]; then
+  if [ "$DRY" = 1 ]; then render_unit; exit 0; fi
+  mkdir -p "$(dirname "$UNIT_FILE")"
+  render_unit > "$UNIT_FILE"
+  systemctl --user daemon-reload
+  systemctl --user enable "$UNIT"
+  systemctl --user restart "$UNIT"
+  echo "installed $UNIT"
+  echo "check:  curl -s http://127.0.0.1:$PORT/health"
+  echo "log:    journalctl --user -u $UNIT"
+  exit 0
 fi
 
 render() {

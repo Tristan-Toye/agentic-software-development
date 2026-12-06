@@ -18,9 +18,10 @@ it may settle without asking is in "The ask policy" below.
   the store, notifies (macOS notification, the repo's Slack channel), serves the page on
   `http://127.0.0.1:7317`, and appends the owner's messages from the page and
   from Slack.
-- `scripts/install_questions_agent.sh`: installs the LaunchAgent
-  `dev.tristan.asd-questions`, which starts the server at login and keeps it
-  running.
+- `scripts/install_questions_agent.sh`: installs the service that starts the
+  server at login and keeps it running: on macOS the LaunchAgent
+  `dev.tristan.asd-questions`, on Linux the systemd user unit
+  `asd-questions.service`. `scripts/setup_host.py` calls it.
 
 ## The store
 

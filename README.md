@@ -58,6 +58,123 @@ enough to justify both readings, the *orchestrator* was wrong and fixes the
 contract. The rule is mechanical, so a failing test cannot be resolved by
 whichever side is easier to change.
 
+## Setting up on a new host
+
+One command takes a fresh macOS or Linux machine from a clone to a working
+plugin, dashboard and runner. Nothing here needs a file from another machine.
+`~/.agentic/` (run history, questions) starts empty and fills itself.
+
+```sh
+git clone <this repository> && cd agentic-software-development
+python3 scripts/setup_host.py --repo <main checkout of a target repository>
+python3 scripts/setup_host.py doctor --repo <the same path>
+```
+
+The command is safe to repeat: each step first checks, and a step that is
+already done prints `ok` and changes nothing. `doctor` runs only the checks,
+writes nothing, and exits 1 when a step is missing. `--only <step>` runs one
+step. `--repo` repeats for several target repositories.
+
+### What you do yourself, before the command
+
+The setup never starts a login and never calls `sudo`. These three are yours:
+
+| You do | Why |
+|---|---|
+| Install Claude Code and log in once (`claude`) | everything; the runner starts `claude -p` for each stage |
+| Install `git`, `curl`, `python3` (3.11 or later) and the GitHub CLI `gh` | the setup names each one that is absent and stops |
+| `gh auth login` | branches, pull requests, CI results |
+
+On macOS the setup installs bun with Homebrew, so Homebrew must be there.
+
+### What the command does
+
+| Step | Does | `doctor` says `missing` when |
+|---|---|---|
+| `tools` | Installs `bun`: on macOS `brew install oven-sh/bun/bun`; on Linux the release pinned in `config/host-tools.json`, downloaded over HTTPS, its sha256 compared with the pinned one before it is unpacked, placed under `~/.local/share/asd/tools/bun/<version>/` and linked as `~/.local/bin/bun`. Installs the `gh` extension `stack`. No remote script is piped into a shell. | a tool is absent, `gh` is not logged in, or the extension is absent |
+| `plugin` | `claude plugin marketplace add <source>` and `claude plugin install agentic-software-development@agentic-software-development`. The source is the GitHub repository of the clone's `origin`; `--marketplace` gives another one (a path or a git URL). | the marketplace or the plugin is not in `claude plugin list` |
+| `rules` | Copies `config/claude/CLAUDE.md` (the global rules: pull first, look up library documentation, use the language server, the sub-agent model policy) to `~/.claude/CLAUDE.md`. An existing file is never changed. | `~/.claude/CLAUDE.md` is absent |
+| `dashboard` | Installs the service that keeps `shared/questions/server.ts` running: on macOS the LaunchAgent `dev.tristan.asd-questions`, on Linux the systemd user unit `asd-questions.service`. `--slack-user <Slack member id>` is optional. | the service file is absent, or nothing answers on port 7317 |
+| `repos` | Adds each `--repo` to `~/.agentic/active-repos.json`. | a `--repo` is not in the file |
+| `accounts` | Writes `~/.agentic/accounts.json` with the one login `main` when the file is absent. | the file is absent |
+| `telemetry` | With `--otel` only: the service that keeps `scripts/otel_receiver.py` running (LaunchAgent `dev.tristan.asd-otel` or systemd user unit `asd-otel.service`, port 4318). | with `--otel`: the service file is absent or the port is silent |
+
+The global rules file ends with `@RTK.md`. `rtk` and its `RTK.md` are not
+installed here: a target repository that uses `rtk` installs it (for NightWatch
+its setup step `claude` does). Without `RTK.md` the line does nothing.
+
+The manifest sets no version: the commit is the version, so every merge into
+`production` is an update, and `claude plugin update` takes it. The install
+brings the commands, the agents, the skills, the hooks (`hooks/hooks.json`) and
+the two MCP servers (`nav` and `runs`, both started with `bun`). Start a new
+Claude Code session afterwards. No `npm install`, no `pip install`, no build
+step.
+
+A target repository can need more (a VM, docker, its own tools). That is the
+target's setup, not this one: for NightWatch it is the section "Setting up a
+development host" of that repository's `README.md`, also one command with a
+`doctor` mode. Run that one first when the target installs `gh` or `bun` itself.
+
+### The dashboard
+
+It is one bun process. It listens on `http://127.0.0.1:7317`
+(`ASD_QUESTIONS_PORT` changes the port) and keeps its state under `~/.agentic/`.
+
+| | macOS | Linux |
+|---|---|---|
+| Status | `launchctl print gui/$(id -u)/dev.tristan.asd-questions` | `systemctl --user status asd-questions.service` |
+| Log | `~/Library/Logs/asd-questions.log` | `journalctl --user -u asd-questions.service` |
+| Remove | `bash scripts/install_questions_agent.sh --uninstall` | the same command |
+
+On Linux a user unit stops when you log out unless lingering is on. To keep the
+dashboard running on a machine nobody is logged in to, run
+`sudo loginctl enable-linger $USER` once yourself; the setup never does.
+
+Slack is optional. Without the two macOS keychain items `asd-slack-bot` and
+`asd-slack-app` the log says `slack disabled` and the dashboard works as
+before. On Linux three things are absent today: Slack (the tokens are read
+from the macOS keychain), desktop notifications (`osascript`) and keep-awake
+(`caffeinate`). Nothing else depends on them.
+
+### More than one Claude login
+
+One login needs nothing more: the runner uses `~/.claude`. For a second login
+that the runner switches to at a usage limit:
+
+```sh
+bash scripts/setup_claude_account.sh <name>     # makes ~/.claude-<name>, shares settings, plugins and hooks by symlink
+CLAUDE_CONFIG_DIR=~/.claude-<name> claude       # then /login in that session
+bash scripts/setup_claude_account.sh --list
+```
+
+### Optional parts
+
+- **Per-repository files.** None is required. A target repository can carry
+  `.agentic/stack-repair.json`, `.agentic/stub-preflight.json`,
+  `.agentic/stubs.json`, `.agentic/reclaim.sh` and `.agentic/ci-recover.json`;
+  the table under "Reference" says what each one does.
+- **Automatic work** is off by default: `python3 scripts/auto_work.py --status --root <repo>`.
+
+### Check that it works
+
+`python3 scripts/setup_host.py doctor --repo <path>` must exit 0. For the parts
+it does not cover:
+
+```sh
+python3 scripts/check_docs.py                        # the manifest and the flow documents
+python3 scripts/run_dossier.py --selftest            # the runner
+bun --no-install shared/test/mcp.test.ts             # the MCP server under bun
+```
+
+Then, in a Claude Code session inside a target repository, `/overview-dossiers`
+must answer, and the tools named `mcp__plugin_agentic-software-development_nav__*`
+must be listed.
+
+### Moving bun to a new version
+
+Change `version` and both `sha256` values in `config/host-tools.json` from the
+release's `SHASUMS256.txt`. The setup refuses an archive whose sum differs.
+
 ## The commands
 
 | Command | Does | Spawns |
@@ -369,8 +486,8 @@ Tests: `bun --no-install shared/test/<name>.test.ts` (shared modules, the hooks,
 `scripts/ask_owner.py`, goes on with what is not blocked, and waits in the
 background only when nothing else can proceed. The owner answers on
 `http://127.0.0.1:7317` or in a Slack DM thread; the local server
-(`shared/questions/server.ts`) sends the notifications. Install it with
-`scripts/install_questions_agent.sh --slack-user U…`. The contract is
+(`shared/questions/server.ts`) sends the notifications. `scripts/setup_host.py` installs it as a service
+("Setting up on a new host"). The contract is
 `references/owner-questions.md`. `scripts/run_dossier.py` runs a dossier headless, one process per stage, waits on those questions without spending tokens, and writes the run's updates; see `references/runner.md`.
 
 **Claude Code only: two dynamic workflows** (`workflows/`, run through the
@@ -474,9 +591,10 @@ are in `ledger/token-spend.md`.
 | `scripts/disk_guard.py` | Keeps the disk from filling: `status` shows free space and the build output nobody uses, `reclaim` removes it (idle worktrees first, a queued, waiting or paused run's own worktree before the main checkout, never a running run's own worktree). `reclaim` also prunes a Docker VM engine (Colima profile, Lima instance) that is low on its own disk: dangling images, then build cache, never a tagged image, volume or container. `sweep` runs each repo's `.agentic/reclaim.sh` hourly for finished runs' worktrees (a VM's build directories). The runner and the dashboard call it. See `references/runner.md` ("Disk space"). |
 | `scripts/run_dossier.py` | The dossier runner: one headless `claude` process per stage of `/work-on`, owner questions awaited through `ask_owner.py wait`, `status` and `stop`, updates in `~/.agentic/runs`. See `references/runner.md`. |
 | `scripts/setup_claude_account.sh` | Adds a second Claude login in its own `CLAUDE_CONFIG_DIR` (settings, plugins and hooks shared by symlink) and registers it in `~/.agentic/accounts.json`, so the runner switches accounts when one hits its usage limit. |
-| `scripts/install_questions_agent.sh` | Installs or removes (`--uninstall`) the `dev.tristan.asd-questions` LaunchAgent that runs `shared/questions/server.ts`; needs `--slack-user U…`, `--dry-run` prints the plist. |
+| `scripts/setup_host.py` | One command that sets this plugin up on a macOS or Linux host, safe to repeat: steps `tools`, `plugin`, `rules`, `dashboard`, `repos`, `accounts`, `telemetry` ("Setting up on a new host"); `doctor` only checks, `--only STEP` runs one, `--selftest`. The pinned bun release is `config/host-tools.json`; the global rules template is `config/claude/CLAUDE.md`. |
+| `scripts/install_questions_agent.sh` | Installs or removes (`--uninstall`) the service that runs `shared/questions/server.ts`: the LaunchAgent `dev.tristan.asd-questions` on macOS, the systemd user unit `asd-questions.service` on Linux; `--slack-user U…` is optional, `--dry-run` prints the plist or the unit. |
 | `scripts/otel_receiver.py` | A local OpenTelemetry receiver for runner sessions: `serve` accepts Claude Code's events (OTLP `http/json`, port 4318) and appends one JSON line each to `~/.agentic/telemetry/<run key>.jsonl`; `report <run key>` prints tokens, cost, requests and errors per agent; `env <run key>` prints the variables a session needs. The runner turns the export on when the receiver answers. Standard library only; `--selftest` checks it. See `references/runner.md`, "Telemetry". |
-| `scripts/install_otel_agent.sh` | Installs or removes (`--uninstall`) the `dev.tristan.asd-otel` LaunchAgent that runs `scripts/otel_receiver.py serve`; `--port N`, `--dry-run` prints the plist. |
+| `scripts/install_otel_agent.sh` | Installs or removes (`--uninstall`) the service that runs `scripts/otel_receiver.py serve`: the LaunchAgent `dev.tristan.asd-otel` on macOS, the systemd user unit `asd-otel.service` on Linux; `--port N`, `--dry-run` prints the plist or the unit. |
 | `scripts/trust_report.py` | How far a dossier PR can be trusted after it merged into a weekly stub: per stub and dossier, the fixes `/stub` attributed to it, the reverts (explicit, plus a labelled same-lines fix-up heuristic) and the bugs found after the merge, with a score, totals and a trend. Writes `~/.agentic/trust-report/<repo>.json`, which the dashboard shows as "Trust report: last run N days ago". Run it after each stub lands. `--selftest` checks the checker. |
 
 ## Why the validator matters more than it looks
