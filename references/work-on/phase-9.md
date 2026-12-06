@@ -204,7 +204,7 @@
    open it programmatically now when the host supports it. Under the
    profile's `contract_docs: strip_before_push` this is the first push:
    strip the contract docs first, exactly as Phase 6 says for `ci` (strip,
-   the round check with no lint allowance, commit, log `CONTRACT-DOCS:
+   the round check, whose deferred lint gates now run, commit, log `CONTRACT-DOCS:
    stripped ...`).
    Under `ci` the strip was done in Phase 6, and the guards refuse a push
    that carries the docs again. **On Bitbucket

@@ -145,7 +145,6 @@ SCHEMA = {
     "languages": _languages,
     "branches": {"base": str, "release": _NULL_STR},
     "contract_docs": ("persistent", "strip_before_push"),
-    "contract_docs_lint_allow": _str_list,
     "features": {k: bool for k in ("adr", "visual_review", "architecture_diagrams", "learned_rules",
                                    "product_model", "time_logging", "deferred", "product_summary", "proofs",
                                    "stress_test", "closeout_review")},
@@ -444,15 +443,11 @@ def selftest() -> int:
                 check("bad JSON names the file", inrepo in str(e))
             with open(inrepo, "w") as f:
                 json.dump({"contract_docs_lint_allow": ["envoy/restrict-comments"]}, f)
-            check("contract_docs_lint_allow: a list of rule ids", get(repo, "contract_docs_lint_allow") == ["envoy/restrict-comments"])
-            check("contract_docs_lint_allow: the default is no allowance", defaults()["contract_docs_lint_allow"] == [])
-            with open(inrepo, "w") as f:
-                json.dump({"contract_docs_lint_allow": "envoy/restrict-comments"}, f)
             try:
                 load(repo)
-                check("contract_docs_lint_allow: a string is refused", False)
+                check("contract_docs_lint_allow (retired: lint is deferred) is refused", False)
             except ProfileError as e:
-                check("contract_docs_lint_allow: the refusal names the key", "contract_docs_lint_allow" in str(e))
+                check("the retired key's refusal names it", "contract_docs_lint_allow" in str(e))
             os.environ["ASD_PROFILE"] = home
             check("ASD_PROFILE wins", where(repo) == home)
             r = subprocess.run([sys.executable, os.path.abspath(__file__), "get", "contract_docs", "--root", repo],

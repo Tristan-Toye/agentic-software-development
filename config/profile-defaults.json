@@ -6,7 +6,6 @@
     "release": "production"
   },
   "contract_docs": "persistent",
-  "contract_docs_lint_allow": [],
   "features": {
     "adr": true,
     "visual_review": true,

@@ -36,7 +36,7 @@ every file the diff changes, every symbol.
 
 Importable: `contract_surface(root, dossier)`, `plan(root, surface, base, ref)`, `push_refusal(root)` (the
 guard of `git push`, used by hooks/bash_guard.py, gate_commit.py --push and fix_deferred_pr.py) and
-`docs_present(root)` (read by run_gates.py for the lint allowance). Both of the last two act only when the
+`docs_present(root)` (read by run_gates.py to defer the lint gates). Both of the last two act only when the
 profile says `contract_docs: strip_before_push`, and fail open on any error.
 
 Exit codes: 0 stripped or clean; 1 `--check` found contract docs (or a MIXED block); 2 unusable input.
@@ -572,7 +572,7 @@ def push_refusal(root: str) -> str | None:
         f"--dossier {dossier}" if dossier else "--all-changed")
     return (f"contract-docs guard: this repository's profile says `contract_docs: strip_before_push`, and the "
             f"commit you push still adds {len(found)} contract doc comment(s): {'; '.join(first)}. Strip them, run "
-            f"the gates with no lint allowance, commit, then push: `{cmd}`. The contract stays in the dossier's "
+            f"the gates (lint runs now), commit, then push: `{cmd}`. The contract stays in the dossier's "
             f"`## Contract` section.")
 
 

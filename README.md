@@ -242,9 +242,9 @@ contract's doc comments still exist during the build, for the blind agents and
 for arbitration. `scripts/strip_contract_docs.py` removes them before the
 first push, and the Bash guard, `gate_commit.py --push` and
 `fix_deferred_pr.py` refuse a push that still carries them. After the strip,
-the dossier's `## Contract` section is the contract. The lint rules that forbid
-the docs are allowed in the gates only while the docs exist
-(`contract_docs_lint_allow`).
+the dossier's `## Contract` section is the contract. While the docs exist the
+lint gates are deferred: they run on the stripped tree before the push, and in
+CI.
 
 **Proofs.** With `features.proofs` on, `/work-on` proves a change on the
 repository's own local stack before the PR: it captures the GUI flows of the

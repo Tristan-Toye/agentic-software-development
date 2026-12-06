@@ -64,7 +64,6 @@ through `scripts/worktree_cmd.py`.
 | `branches.base` | `"development"` | The branch a build forks from and a PR targets when the delivery section does not say otherwise. Plan and research PRs (`merge_docs_prs.py`), the mainline of `/fix-deferred` and the dashboard read it through `scripts/branches.py`. |
 | `branches.release` | `"production"`, or `null` | The release branch, when there is one. |
 | `contract_docs` | `persistent`, `strip_before_push` | `strip_before_push`: the contract's doc comments exist during the build (blind agents and arbitration read them), and `scripts/strip_contract_docs.py` removes them before the first push. Use it for a repository that allows no doc comments. See "Contract docs that are stripped before the push" below. |
-| `contract_docs_lint_allow` | `[]`, or a list of lint rule ids | Under `strip_before_push`: the lint rules that forbid the contract's doc comments (Envoy: `["envoy/restrict-comments"]`). `run_gates.py` allows them in the lint gates while the tree holds contract docs, and never after the strip. |
 | `features.adr` | `true` | Phase 8a. The format comes from `adr.format`. |
 | `features.visual_review` | `true` | The Phase 3 visual review (`vr_prepare.py`). |
 | `features.architecture_diagrams` | `true` | The Phase 9 diagram gate and the `/stub` map refresh. |
@@ -157,9 +156,9 @@ The life of the docs in one build:
 
 | When | What runs | The docs |
 |---|---|---|
-| Phase 2 to the end of Phase 5 | The contract commit, the fan-out, the merges. Every gate run (`run_gates.py`) allows the `contract_docs_lint_allow` rules in the lint gates and prints `CONTRACT-DOCS: present`. | In the stubs and in the merged files. |
-| Before the first push | `strip_contract_docs.py --root X --dossier <ID>`, then the round check (`run_gates.py --round`), whose lint gates now run with no allowance (`CONTRACT-DOCS: none in the tree`), then a commit `strip contract docs` through the hooks, then the push. Log `CONTRACT-DOCS: stripped <N> comment(s) on <sha>`. | Removed from the tree. |
-| Every gate run after the strip | The lint gates run with no allowance. A comment an implementer added anywhere fails them, as the repository's CI would. | None. |
+| Phase 2 to the end of Phase 5 | The contract commit, the fan-out, the merges. Every gate run (`run_gates.py`) skips the lint gates (`SKIP <gate> — deferred`) and prints `CONTRACT-DOCS: present`. Lint would only report the docs. | In the stubs and in the merged files. |
+| Before the first push | `strip_contract_docs.py --root X --dossier <ID>`, then the round check (`run_gates.py --round`), whose lint gates run for the first time (`CONTRACT-DOCS: none in the tree`), then a commit `strip contract docs` through the hooks, then the push. Log `CONTRACT-DOCS: stripped <N> comment(s) on <sha>`. | Removed from the tree. |
+| Every gate run after the strip | The lint gates run as written. A comment an implementer added anywhere fails them, as the repository's CI would. | None. |
 | After the strip | Arbitration, fix rounds, review, the PR. The contract comes from the dossier's `## Contract` section, and a ruling quotes it. Payloads take it as they already do after the merge: from that section, or a test author's from the contract commit (`compose_payloads.py --contract-ref`). A row-3 contract fix goes into the dossier and the payloads, never into a file. | Only in the dossier, and in the commits before the strip. |
 
 The first push is in Phase 6 under the `ci` and `stub` suite runners (the push
@@ -203,7 +202,6 @@ them in its history.
   "languages": ["typescript"],
   "branches": { "base": "main", "release": null },
   "contract_docs": "strip_before_push",
-  "contract_docs_lint_allow": ["envoy/restrict-comments"],
   "features": { "visual_review": false, "architecture_diagrams": false, "learned_rules": false,
                 "time_logging": false, "proofs": true },
   "adr": { "format": "envoy-bin-adr", "dir": "docs/adrs" },

@@ -64,8 +64,9 @@ per head, never twice.** Under `ci`: sync first (below). Under the profile's
 order: `python3 ${PLUGIN_ROOT}/scripts/strip_contract_docs.py --root <X>
 --dossier <ID>` (it prints each comment it removes, and the `@invariant` and
 `@external-contract` lines it keeps); the ROUND CHECK (`run_gates.py ... --round
---affected-since <sha of the last round's head>`: its lint gates now run with
-no allowance and print `CONTRACT-DOCS: none in the tree`); commit the strip
+--affected-since <sha of the last round's head>`: its lint gates, deferred
+until now, run for the first time and print `CONTRACT-DOCS: none in the tree`;
+fix what they find before the commit); commit the strip
 through the hooks; log `CONTRACT-DOCS: stripped <N> comment(s) on
 <sha>`. A `MIXED` line is a comment that holds base lines: edit it by hand,
 then run the strip again. The guards refuse a push that still carries the
