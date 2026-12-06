@@ -296,7 +296,7 @@ disagreement between a list and a phase is a defect in the list.
 
 - The branch, every commit, and the PR reference the ticket, never the
   dossier ID. The ticket system is the profile's `tracker.kind`: `jira`
-  through the Atlassian tools, `linear` through `scripts/tracker.py`, `none`
+  through the Atlassian tools, `linear` through `scripts/tracker.py` (or the Linear MCP tools under `tracker.via: mcp`), `none`
   for no ticket. Under `commits.subject: conventional` the commit subjects
   and the PR title are `type(scope): summary` with no key, and the PR body
   names the ticket. In local mode the ID never leaves `.discovery/`; in committed

@@ -150,7 +150,8 @@ SCHEMA = {
                                    "stress_test", "closeout_review")},
     "adr": {"format": ("asd", "envoy-bin-adr"), "dir": str},
     "product_model": {"path": str},
-    "tracker": {"kind": ("jira", "linear", "none"), "require_issue": bool, "team": _NULL_STR, "token_file": _NULL_STR},
+    "tracker": {"kind": ("jira", "linear", "none"), "via": ("api", "mcp"), "require_issue": bool, "team": _NULL_STR,
+                "token_file": _NULL_STR},
     "nav": {"structural": bool, "contract": ("everywhere", "surface", "off"), "enforce": ("redirect", "surface", "off")},
     "delivery": {
         "flows": _flows,
@@ -365,7 +366,7 @@ def selftest() -> int:
             p = load(repo)
             check("machine profile is found by repo name", where(repo) == home)
             check("deep merge keeps sibling defaults", p["features"]["adr"] is True and p["features"]["visual_review"] is False)
-            check("tracker merged", p["tracker"] == {"kind": "linear", "require_issue": False, "team": "ENG", "token_file": None})
+            check("tracker merged", p["tracker"] == {"kind": "linear", "via": "api", "require_issue": False, "team": "ENG", "token_file": None})
             check("feature()", feature(repo, "visual_review") is False and feature(repo, "adr") is True)
             check("proofs default: off, two viewports, ticket links, block",
                   p["features"]["proofs"] is False and [v["width"] for v in p["proofs"]["gui"]["viewports"]] == [1440, 390]
@@ -420,6 +421,7 @@ def selftest() -> int:
                     ({"delivery": {"flows": {"stub": False, "kanban": False}}}, "both flows off"),
                     ({"standards": {"wizard": ["x.md"]}}, "wizard"), ({"languages": ["cobol"]}, "languages"),
                     ({"tracker": {"kind": "trello"}}, "tracker.kind"),
+                    ({"tracker": {"via": "rest"}}, "tracker.via"),
                     ({"packs": {"enable": ["no-such-pack"]}}, "no-such-pack"),
                     ({"packs": {"override": {"no-such-pack": ["x.md"]}}}, "no-such-pack"),
                     ({"features": {"closeout_review": True}}, "closeout_review.command"),

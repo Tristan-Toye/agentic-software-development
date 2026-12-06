@@ -13,7 +13,8 @@ Exit status: 0 done, 1 an error (the message names it, never the token), 2 a usa
 
 `create` asks nothing itself. The caller gets the owner's yes first (references/owner-questions.md).
 
-Backends (profile `tracker.kind`):
+Backends (profile `tracker.kind`; with `tracker.via: mcp` a `linear` repository exits 3 for every action and the
+message names the Linear MCP call that replaces it, because a script cannot call an MCP tool):
   linear  The Linear GraphQL API (`ASD_LINEAR_API_URL` replaces https://api.linear.app/graphql, for tests).
           A file upload is three steps: the `fileUpload` mutation returns a signed URL and its headers, a PUT
           sends the bytes there, and the asset URL goes on the issue: an image or a video is embedded in a
@@ -215,12 +216,26 @@ class Linear:
         return {"key": r["issue"]["identifier"], "url": r["issue"].get("url") or ""}
 
 
-def backend(root: str):
+LINEAR_MCP = {
+    "check": "call mcp__linear-server__get_team with the profile's tracker.team; a result means the MCP is reachable",
+    "get": "call mcp__linear-server__get_issue with id <KEY>",
+    "comment": "call mcp__linear-server__save_comment with issueId <KEY> and the body file's text as body",
+    "attach": ("call mcp__linear-server__prepare_attachment_upload (issue <KEY>, filename, contentType, size), "
+               "PUT the file's bytes to the uploadUrl it returns with its headers (curl -X PUT --data-binary @<file>), "
+               "then mcp__linear-server__create_attachment_from_upload (issue <KEY>, assetUrl, title)"),
+    "create": "call mcp__linear-server__save_issue with team <tracker.team>, title and the body file's text as description",
+}
+
+
+def backend(root: str, cmd: str = "check"):
     try:
         t = repo_profile.load(root)["tracker"]
     except repo_profile.ProfileError as err:
         raise TrackerError(f"the repository profile does not load: {err}") from None
     kind = t.get("kind")
+    if kind == "linear" and t.get("via") == "mcp":
+        raise Unsupported(f"tracker.via is mcp: Linear goes through the Linear MCP tools in the session, not this "
+                          f"script. For {cmd}: {LINEAR_MCP[cmd]}")
     if kind == "linear":
         return Linear(read_token(t.get("token_file")), t.get("team"))
     if kind == "jira":
@@ -268,7 +283,7 @@ def main(argv: list[str] | None = None) -> int:
         ap.print_help(sys.stderr)
         return EXIT_USAGE
     try:
-        b = backend(args.root)
+        b = backend(args.root, args.cmd)
         if args.cmd == "check":
             out = b.check()
         elif args.cmd == "get":
@@ -459,6 +474,14 @@ def selftest() -> int:
             profile(kind="jira")
             rc, _, e = run("get", "--ticket", "PROJ-1")
             check("jira: exit 3, the Atlassian MCP tools stay in the prose", rc == 3 and "Atlassian MCP" in e, e)
+            profile(kind="linear", via="mcp", team="ENG")
+            calls = len(seen)
+            rc, _, e = run("attach", "--ticket", "ENG-7", "--file", png, "--title", "t")
+            check("linear via mcp: exit 3 before any call, and the message names the MCP calls for the action",
+                  rc == 3 and "prepare_attachment_upload" in e and "create_attachment_from_upload" in e
+                  and len(seen) == calls, e)
+            rc, _, e = run("get", "--ticket", "ENG-7")
+            check("linear via mcp: get names get_issue", rc == 3 and "mcp__linear-server__get_issue" in e, e)
             profile(kind="none")
             rc, _, e = run("attach", "--ticket", "X-1", "--file", png, "--title", "t")
             check("none: exit 3", rc == 3 and "no ticket system" in e, e)

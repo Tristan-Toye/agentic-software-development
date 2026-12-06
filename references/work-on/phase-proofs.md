@@ -219,6 +219,18 @@ After the PR exists and its CI has run (Phase 9, step 4), before `status: pr`:
      `<dir>/<ticket>/before|after/`, and the section links them there. Push the
      commit with the branch.
 
+   Under `tracker.via: mcp` a script cannot reach the tracker, so the session
+   uploads: `proof_run.py uploads --root <X> --dossier <ID> --bundle <after bundle>`
+   prints one `{key, path, title, contentType, size}` per capture. For each:
+   `mcp__linear-server__prepare_attachment_upload` (issue, filename, contentType,
+   size), a `curl -X PUT --data-binary @<path>` to the upload URL with the
+   headers it returned, then `mcp__linear-server__create_attachment_from_upload`
+   (issue, assetUrl, title). Write `{key: url}` to a JSON file and run `attach`
+   with `--ticket-urls <file>`: the PR section links those URLs, and `attach`
+   writes the ticket comment to `ticket-comment.md` in the bundle, which you
+   post with `mcp__linear-server__save_comment`. A capture missing from the
+   file fails `attach`.
+
    A tracker with no attachments (`tracker.py` exit 3, or no ticket) is
    recorded in the section as the reason, and the PR section still lands.
    `attach` writes `PROOFS: attached — ...`. The validator refuses `status: pr`

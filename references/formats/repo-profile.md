@@ -80,6 +80,7 @@ through `scripts/worktree_cmd.py`.
 | `adr.dir` | `"docs/adr"` | Where ADRs live. |
 | `product_model.path` | `"docs/product/model.md"` | The product model `/plan` reads. |
 | `tracker.kind` | `jira`, `linear`, `none` | The ticket system of Phase 1, Phase 9 and `/plan`. `linear` goes through `scripts/tracker.py` (`check`, `get`, `comment`, `attach`, `create`); `jira` keeps the Atlassian tools; `none` skips the ticket steps. The dossier keeps the key in `ticket:` (`jira:` in an older dossier). |
+| `tracker.via` | `api`, `mcp` | How a `linear` tracker is reached. `api`: `scripts/tracker.py` with the token of `tracker.token_file` or the keychain item `asd-linear`. `mcp`: the session's Linear MCP tools (`mcp__linear-server__*`), no token; `tracker.py` exits 3 and names the MCP call for each action, and proof uploads go through `proof_run.py uploads` and `attach --ticket-urls` (`references/work-on/phase-proofs.md`). |
 | `tracker.require_issue` | `false` | `true`: a build does not start without a ticket. |
 | `tracker.team` | `null` | The team key, such as `ENG`. |
 | `tracker.token_file` | `null` | A file that holds the API token. The token is read at call time, never put in the environment, a command line or a log. |
@@ -208,8 +209,7 @@ them in its history.
                 "time_logging": false, "proofs": true },
   "adr": { "format": "envoy-bin-adr", "dir": "docs/adrs" },
   "product_model": { "path": "GLOSSARY.md" },
-  "tracker": { "kind": "linear", "require_issue": true, "team": "ENG",
-               "token_file": "~/.t3/userdata/secrets/issue-tracker-bGluZWFy-token.bin" },
+  "tracker": { "kind": "linear", "via": "mcp", "require_issue": true, "team": "ENG" },
   "nav": { "contract": "surface", "enforce": "surface" },
   "delivery": { "flows": { "stub": true, "kanban": true },
                 "stub": { "branch": "feature/<name>", "target": "main", "verify": "proofs" },

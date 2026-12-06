@@ -28,6 +28,7 @@
   },
   "tracker": {
     "kind": "jira",
+    "via": "api",
     "require_issue": false,
     "team": null,
     "token_file": null

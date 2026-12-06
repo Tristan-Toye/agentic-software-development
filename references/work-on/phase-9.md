@@ -287,6 +287,8 @@
    or `skipped — no ticket`. A proof file the run made (`features.proofs`)
    goes on the ticket with `tracker.py attach --root <X> --ticket <KEY>
    --file <path> --title <title>`, and the comment links what it printed.
+   Under `tracker.via: mcp` post the comment with `mcp__linear-server__save_comment`
+   (issueId `<KEY>`, the text as body) instead; `tracker.py` exits 3 there.
 7. **Finalize the Tempo session** (`references/time-logging.md`) and report the
    block. If finalize refuses — below the floor, or across a day boundary — say
    so and let the user hand-log. Never invent a duration.
