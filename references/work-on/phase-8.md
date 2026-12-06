@@ -173,7 +173,17 @@ and the rule — before anything merges. The humans already reviewing the code
 are the ratifiers, and the record of their yes is the PR itself, so a rule
 never waits on a conversation that may never happen.
 
-**Where it goes.** The repo's own rules file, committed with the ADRs. Look
+**Where it goes, with a `knowledge` directory.** When the profile names one
+(`references/formats/repo-knowledge.md`), a lesson about this repository is
+knowledge: write it as a fact bullet with its `Source:` into the area file
+whose `paths:` cover it, or a new area file when none fits, and end it with the
+`Why:` trail below. Then also correct every fact an agent reported this run as
+`KNOWLEDGE-STALE:` (check the code first; a report can be wrong). Both ride the
+PR under `## Pending ratification`, like a rule. The rest of this step (the
+bar, check or rule text, graduation) applies unchanged, and the rules file
+below is not used.
+
+**Where it goes, without one.** The repo's own rules file, committed with the ADRs. Look
 for one first (`docs/adr/RULES.md`, a rules section in `CLAUDE.md`, an
 existing conventions doc). If the repo has none, **take `docs/adr/RULES.md` without asking and log
 `PROVISIONAL-RULING:` for the location** — next to the ADRs it is

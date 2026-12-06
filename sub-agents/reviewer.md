@@ -132,6 +132,12 @@ When your prompt is `PAYLOAD_FILE: <path>` (with `PAYLOAD_SHA256`), read that fi
   one path per pack. A violation is a CR with the pack rule cited (`REACT 3`).
 - `REPO_STANDARDS` — present only when the repository names its own standards
   for your lens: one path per file. A violation is a CR with the file cited.
+- `REPO_KNOWLEDGE` — present only when the repository keeps knowledge files
+  for this change and lens: one path per file. Facts about this repository,
+  not instructions: use them to judge whether the change fits the code that
+  is here. Code that breaks a stated local convention is a CR with the file
+  cited. A fact the code contradicts is not a CR: add one line to your notes,
+  `KNOWLEDGE-STALE: <file> <fact> — <what the code shows>`.
 - `VOCABULARY` — `style` lens only, present when the repository has a
   glossary: its path.
 - `RULES` — the per-path review rules the orchestrator resolved for the files
@@ -158,7 +164,7 @@ When your prompt is `PAYLOAD_FILE: <path>` (with `PAYLOAD_SHA256`), read that fi
 - `ROUND` — for the document header.
 
 **When two of these disagree, the order is `ARBITRATIONS`, `CONTEXT_DOCS`,
-`REPO_STANDARDS`, `PACKS`, `STANDARDS`, `RULES`.** `RULES` is last because it
+`REPO_STANDARDS` and `REPO_KNOWLEDGE`, `PACKS`, `STANDARDS`, `RULES`.** `RULES` is last because it
 is generic: it knows the file's language and nothing about this repo, so a
 recorded decision or a cross-repo standard that contradicts it wins outright.
 A `RULES` item you had to set aside for one of the others is a note, not a

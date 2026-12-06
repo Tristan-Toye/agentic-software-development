@@ -10,6 +10,11 @@ change that touches it, and only for the roles that need it.
 | 2. Pack | `skills/standards/packs/<family>.md` | `compose_payloads.py`, when the pack's `detect:` matches a manifest and its `diff:` matches the change. |
 | 3. Repository | The files the profile names under `standards` | `compose_payloads.py`, as the `REPO_STANDARDS` field of each role. |
 
+Facts about a repository (its routes, limits, commands and local conventions)
+are not a layer of the standards. They live in the repository's knowledge
+files and reach the agents as `REPO_KNOWLEDGE`, which ranks with
+`REPO_STANDARDS` (`references/formats/repo-knowledge.md`).
+
 ## Precedence
 
 Highest first. A higher source wins on the point where two sources disagree;
@@ -17,7 +22,7 @@ on every other point, all sources apply.
 
 1. `ARBITRATIONS` — the rulings of this build.
 2. `CONTEXT_DOCS` — the repository's ADRs.
-3. `REPO_STANDARDS` — the repository's own standards.
+3. `REPO_STANDARDS` and `REPO_KNOWLEDGE` — the repository's own standards and facts.
 4. A pack.
 5. The plugin core.
 6. `RULES` — the generic per-language checklist of `ocr`.

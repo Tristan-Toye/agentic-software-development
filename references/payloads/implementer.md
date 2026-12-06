@@ -53,6 +53,9 @@ PACKS: |
 REPO_STANDARDS: |
   <only when the profile's `standards` names files for this role: one absolute
    path per file>
+REPO_KNOWLEDGE: |
+  <only when the profile's `knowledge` has area files for this role and change:
+   one absolute path per file (references/formats/repo-knowledge.md)>
 VOCABULARY: <only with the profile's `glossary`: its absolute path>
 TICKET_KEY: PROJ-142      # the dossier's ticket: (Jira or Linear); the old name JIRA_KEY still reads
 COMMIT_SUBJECT: <when TICKET_KEY is none, or always under the profile's commits.subject:
@@ -129,6 +132,9 @@ PACKS: |
 REPO_STANDARDS: |
   <only when the profile's `standards` names files for this role: one absolute
    path per file>
+REPO_KNOWLEDGE: |
+  <only when the profile's `knowledge` has area files for this role and change:
+   one absolute path per file (references/formats/repo-knowledge.md)>
 VOCABULARY: <only with the profile's `glossary`: its absolute path>
 TICKET_KEY: PROJ-142
 ```

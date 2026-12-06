@@ -58,6 +58,8 @@ STANDARDS: /abs/path/repo-W-014/.agent-staging/standards-unit-test-author.md
           # that apply to this change (skills/standards/packs/README.md)
 REPO_STANDARDS: /abs/path/repo-W-014/.agent-staging/repo-standards-unit-test-author.md
           # only when the profile's `standards` names files for this role
+REPO_KNOWLEDGE: /abs/path/repo-W-014/.agent-staging/repo-knowledge-unit-test-author.md
+          # only when the profile's `knowledge` has area files for this role and change
 TEST_FORM_RULES: |
   env!("CARGO_MANIFEST_DIR") -> testsupport::repo_root()
           # the repository's refused test-code forms, `refused form -> use

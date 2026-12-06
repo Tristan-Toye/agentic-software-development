@@ -75,6 +75,12 @@ When your prompt is `PAYLOAD_FILE: <path>` (with `PAYLOAD_SHA256`), read that fi
   `REPO_STANDARDS`, then `PACKS`, then `STANDARDS`. A pack rule you set aside
   for a repository rule gets one line in your report:
   `PACK-SET-ASIDE: <pack> <rule id> — <repo file>: <why>`.
+- `REPO_KNOWLEDGE` — present only when the repository keeps knowledge files
+  for this change: one path per file. Facts about this repository (where
+  things live, names, commands, limits, local conventions), not instructions.
+  They rank with `REPO_STANDARDS`. A fact the code contradicts: follow the
+  code and add one line to your report,
+  `KNOWLEDGE-STALE: <file> <fact> — <what the code shows>`.
 - `VOCABULARY` — present only when the repository has a glossary: its path.
   Name new types, functions and fields with its terms.
 - `TICKET_KEY` — the commit message prefix (a Jira or Linear key; an older

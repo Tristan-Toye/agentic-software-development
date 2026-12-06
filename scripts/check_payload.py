@@ -257,7 +257,7 @@ FIELDS: dict[str, dict[str, set[str]]] = {
             "SUPPORT", "DELIVERY_CHANGE", "FAILURES", "CORRECTION", "CENSUS",
             "BASELINE_COUNTS_FROM", "TEST_FORM_RULES", "PROPERTY_LIBRARY",
             # the layered standards, staged under .agent-staging/ (skills/standards/packs/README.md)
-            "STANDARDS", "REPO_STANDARDS",
+            "STANDARDS", "REPO_STANDARDS", "REPO_KNOWLEDGE",
         },
     },
     "integration-test-author": {
@@ -275,7 +275,7 @@ FIELDS: dict[str, dict[str, set[str]]] = {
             "SHARED_IDIOM", "SEAM_FACTS", "DELIVERY_CHANGE", "PROMISE_CHECKLIST",
             "SUPPORT_PATHS", "SUPPORT", "FAILURES", "CORRECTION", "CENSUS",
             "BASELINE_COUNTS_FROM", "CITATION", "CI_ENVIRONMENT", "TEST_FORM_RULES",
-            "PROPERTY_LIBRARY", "SUPPORT_DIGEST", "STANDARDS", "REPO_STANDARDS", "VOCABULARY",
+            "PROPERTY_LIBRARY", "SUPPORT_DIGEST", "STANDARDS", "REPO_STANDARDS", "REPO_KNOWLEDGE", "VOCABULARY",
         },
     },
     "implementer": {
@@ -289,7 +289,7 @@ FIELDS: dict[str, dict[str, set[str]]] = {
             "PACKAGE", "CRITERIA", "CRS", "CR_EXCERPTS", "FAILURES", "SHARED_IDIOM",
             "VERIFY_EMBEDDED", "BASELINE_COUNTS_FROM", "COMMIT_ENV", "COMMIT_SUBJECT",
             # layers 2 and 3 of the standards, and the profile's glossary
-            "PACKS", "REPO_STANDARDS", "VOCABULARY",
+            "PACKS", "REPO_STANDARDS", "REPO_KNOWLEDGE", "VOCABULARY",
             "TICKET_KEY", "JIRA_KEY",
         },
     },
@@ -305,7 +305,7 @@ FIELDS: dict[str, dict[str, set[str]]] = {
             # LENS: plan, the /plan Phase 7 product-coherence review
             "PRODUCT_MODEL", "ADR_INDEX", "RELATED_DOSSIERS", "READER",
             # layers 2 and 3 of the standards, and the profile's glossary (style lens)
-            "PACKS", "REPO_STANDARDS", "VOCABULARY",
+            "PACKS", "REPO_STANDARDS", "REPO_KNOWLEDGE", "VOCABULARY",
         },
     },
     "contract-reviewer": {
@@ -719,7 +719,7 @@ def missing_tool_findings(present: list[str], kind: str | None,
 LIST_SEPARATOR = re.compile(r"[,\s]+")
 PATH_VALUED_FIELDS = (
     "TEST_PATHS", "STYLE_PATHS", "SUPPORT_PATHS", "SUPPORT_DIGEST", "WORKTREE_DIR", "DOSSIER",
-    "STANDARDS", "PACKS", "REPO_STANDARDS", "CONTEXT_DOCS", "TARGET_PATHS",
+    "STANDARDS", "PACKS", "REPO_STANDARDS", "REPO_KNOWLEDGE", "CONTEXT_DOCS", "TARGET_PATHS",
     "REPO", "WORK_DIR", "OUT_DIR", "SCRIPTS_DIR",
 )
 NOT_A_PATH_VALUE = re.compile(r"^(|none|null|n/a)$", re.IGNORECASE)

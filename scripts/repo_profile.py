@@ -173,6 +173,7 @@ SCHEMA = {
     "standards": _standards,
     "packs": {"enable": _pack_list, "disable": _pack_list, "override": _pack_override},
     "glossary": _NULL_STR,
+    "knowledge": _NULL_STR,
     "closeout_review": {"command": _NULL_STR},
 }
 
@@ -422,6 +423,7 @@ def selftest() -> int:
                     ({"packs": {"override": {"no-such-pack": ["x.md"]}}}, "no-such-pack"),
                     ({"features": {"closeout_review": True}}, "closeout_review.command"),
                     ({"glossary": 3}, "glossary"),
+                    ({"knowledge": ["docs"]}, "knowledge"),
                     ({"proofs": {"data_check": "maybe"}}, "proofs.data_check"),
                     ({"proofs": {"attach": "commit:../x"}}, "proofs.attach"),
                     ({"proofs": {"gui": {"viewports": [{"name": "d", "width": 0, "height": 9}]}}}, "proofs.gui.viewports"),

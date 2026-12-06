@@ -193,6 +193,14 @@ point where two layers disagree the repository wins; a core security or
 isolation rule loosens only through an ADR or an arbitration. The pack format
 and the full order: `skills/standards/packs/README.md`.
 
+Instructions and facts stay apart. The standards say how to work, for any
+repository. What is true about one repository (where things live, its routes,
+limits, commands and local conventions) lives in that repository's
+**knowledge** files, a directory the profile names, and reaches each role as
+`REPO_KNOWLEDGE`: only the area files whose paths the change touches. Phase 8b
+writes a build's repository lessons there and corrects the facts agents report
+stale. The format: `references/formats/repo-knowledge.md`.
+
 ## The repository profile
 
 A repository that differs from the defaults says so in **one** file, read by

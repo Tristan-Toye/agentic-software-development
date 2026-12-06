@@ -829,7 +829,7 @@ rp = _load("repo_profile")
 PACK_ROLES = ("implementer", "unit-test-author", "integration-test-author", "plan", "reviewer")
 TEST_AUTHOR_ROLES = ("unit-test-author", "integration-test-author")
 PRECEDENCE_LINE = ("Precedence, highest first: ARBITRATIONS > CONTEXT_DOCS (the repository's ADRs) > "
-                   "REPO_STANDARDS > PACKS > STANDARDS (the plugin core) > RULES. A repository rule may "
+                   "REPO_STANDARDS and REPO_KNOWLEDGE > PACKS > STANDARDS (the plugin core) > RULES. A repository rule may "
                    "tighten a core security or isolation rule; it loosens one only through an ADR or an "
                    "arbitration. Set a pack rule aside for a repository rule in one line: "
                    "`PACK-SET-ASIDE: <pack> <rule id> — <repo file>: <why>`.")
@@ -997,6 +997,85 @@ def select_standards(root: str, plugin_root: str, role: str, scope: list[str], p
     return {"packs": chosen, "repo": out_repo, "why": why}
 
 
+
+# ---------------------------------------------------------------------------
+# Repository knowledge (references/formats/repo-knowledge.md): facts about the
+# repository, kept apart from the instructions above. The profile's `knowledge` names a
+# directory of area files; a file loads for a role its `roles:` take, when its `paths:`
+# (none: every change) match a scope path. It fills REPO_KNOWLEDGE.
+# ---------------------------------------------------------------------------
+
+def parse_knowledge(text: str, name: str) -> dict:
+    """An area file's front matter (area, summary, paths, roles) and its body. Refuses a file
+    whose front matter does not follow references/formats/repo-knowledge.md."""
+    what = "knowledge file %s.md" % name
+    if not text.startswith("---\n") or "\n---\n" not in text[4:]:
+        raise Refusal("%s: no front matter" % what)
+    head, body = text[4:].split("\n---\n", 1)
+    meta: dict[str, object] = {}
+    key = None
+    for line in head.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        item = re.match(r"^\s+-\s+(.*)$", line)
+        if item and key in ("paths", "roles"):
+            value = item.group(1).strip()
+            if len(value) > 1 and value[0] == value[-1] and value[0] in "\"'":
+                value = value[1:-1]
+            meta[key].append(value)  # type: ignore[union-attr]
+            continue
+        kv = re.match(r"^([a-z]+):\s*(.*)$", line)
+        if not kv or kv.group(1) not in ("area", "summary", "paths", "roles"):
+            raise Refusal("%s: front-matter line %r is not one of area, summary, paths, roles" % (what, line))
+        key, value = kv.group(1), kv.group(2)
+        meta[key] = _fm_items(value) if key in ("paths", "roles") else value.strip()
+    if meta.get("area") != name:
+        raise Refusal("%s: `area:` is %r, not the file name" % (what, meta.get("area")))
+    roles = list(meta.get("roles", []))  # type: ignore[arg-type]
+    bad = [r for r in roles if r.split(":", 1)[0] not in PACK_ROLES]
+    if not roles or bad:
+        raise Refusal("%s: roles %s; a role is one of %s or reviewer:<lens>"
+                      % (what, bad or "missing", ", ".join(PACK_ROLES)))
+    paths = meta.get("paths")
+    if paths is not None and not paths:
+        raise Refusal("%s: `paths:` is empty; leave the key out for a file that applies to every change" % what)
+    return {"name": name, "summary": meta.get("summary", ""), "paths": paths, "roles": roles,
+            "body": body.strip("\n")}
+
+
+def knowledge_dir(root: str, profile: dict) -> str | None:
+    rel = profile.get("knowledge")
+    if not rel:
+        return None
+    path = rel if os.path.isabs(rel) else os.path.join(root, rel)
+    if not os.path.isdir(path):
+        raise Refusal("repo profile: knowledge directory %s does not exist under %s" % (rel, root))
+    return path
+
+
+def select_knowledge(root: str, role: str, scope: list[str], profile: dict) -> list[dict]:
+    """The area files one role reads for this change: [{"path", "name", "why", "body"}]."""
+    kdir = knowledge_dir(root, profile)
+    if kdir is None:
+        return []
+    out = []
+    for f in sorted(os.listdir(kdir)):
+        if not f.endswith(".md") or f == "README.md":
+            continue
+        path = os.path.join(kdir, f)
+        area = parse_knowledge(read_text(path), f[:-3])
+        if not role_takes(area["roles"], role):
+            continue
+        if area["paths"] is None:
+            why = "every change"
+        else:
+            hit = next((s for s in scope if _path_hits(s, area["paths"], root)), None)
+            if hit is None:
+                continue
+            why = "the change touches %s" % hit.strip().strip("`")
+        out.append({"path": path, "name": area["name"], "why": why, "body": area["body"]})
+    return out
+
 def core_test_slice(core_text: str) -> str:
     """The test authors' slice of the core: `## How they apply`, the citable rules whose ID
     starts with 4 (the test rules) and the `### Tests` part of `## Plugin rules`."""
@@ -1038,16 +1117,20 @@ def stage_text(root: str, name: str, text: str) -> str:
 
 
 def add_standards(ctx: dict, fields: dict, role: str, staged: bool) -> None:
-    """Fill STANDARDS, PACKS, REPO_STANDARDS and VOCABULARY for one role.
+    """Fill STANDARDS, PACKS, REPO_STANDARDS, REPO_KNOWLEDGE and VOCABULARY for one role.
 
     An agent that reads freely (implementer, reviewer) gets paths: STANDARDS stays the core
     file, PACKS and REPO_STANDARDS are added only when not empty. A test author reads only
     `.agent-staging/` and test files, so it gets staged copies: STANDARDS is its slice of the
     core plus its packs, REPO_STANDARDS the repository files' text. VOCABULARY is the profile's
-    `glossary` (staged for a test author), unless --set gives it."""
+    `glossary` (staged for a test author), unless --set gives it. REPO_KNOWLEDGE is the
+    profile's `knowledge` area files that reach this role and change: paths, or one staged
+    copy for a test author."""
     root, plugin_root, sets = ctx["root"], ctx["plugin_root"], ctx["sets"]
     profile = load_profile(root)
-    sel = select_standards(root, plugin_root, role, scope_paths(ctx), profile)
+    scope = scope_paths(ctx)
+    sel = select_standards(root, plugin_root, role, scope, profile)
+    knowledge = select_knowledge(root, role, scope, profile)
     core = os.path.join(plugin_root, "skills", "standards", "engineering-standards.md")
     tag = role.replace(":", "-")
     if staged:
@@ -1066,12 +1149,23 @@ def add_standards(ctx: dict, fields: dict, role: str, staged: bool) -> None:
                 repo += ["", "<!-- repo: %s -->" % os.path.relpath(path, root), read_text(path).strip("\n")]
             fields["REPO_STANDARDS"] = Field("REPO_STANDARDS",
                                              stage_text(root, "repo-standards-%s.md" % tag, "\n".join(repo) + "\n"))
+        if knowledge:
+            kn = ["# Repository knowledge for the %s" % role, "",
+                  "Facts about this repository (references/formats/repo-knowledge.md), staged by "
+                  "compose_payloads.py. A fact the code contradicts is reported, never followed: "
+                  "`KNOWLEDGE-STALE: <file> <fact> — <what the code shows>`."]
+            for k in knowledge:
+                kn += ["", "<!-- knowledge: %s (%s) -->" % (os.path.relpath(k["path"], root), k["why"]), k["body"]]
+            fields["REPO_KNOWLEDGE"] = Field("REPO_KNOWLEDGE",
+                                             stage_text(root, "repo-knowledge-%s.md" % tag, "\n".join(kn) + "\n"))
     else:
         fields["STANDARDS"] = Field("STANDARDS", core)
         if sel["packs"]:
             fields["PACKS"] = Field("PACKS", "\n".join(p["path"] for p in sel["packs"]), block=True)
         if sel["repo"]:
             fields["REPO_STANDARDS"] = Field("REPO_STANDARDS", "\n".join(sel["repo"]), block=True)
+        if knowledge:
+            fields["REPO_KNOWLEDGE"] = Field("REPO_KNOWLEDGE", "\n".join(k["path"] for k in knowledge), block=True)
     glossary = profile.get("glossary")
     wants_vocab = role in TEST_AUTHOR_ROLES or role in ("implementer", "reviewer:style")
     if glossary and wants_vocab and "VOCABULARY" not in sets:
@@ -1096,6 +1190,7 @@ def standards_report(root: str, plugin_root: str, role: str, scope: list[str]) -
     lines += ["pack: %s — %s" % (p["path"], sel["why"][p["name"]]) for p in sel["packs"]]
     lines += ["pack-replaced: %s — %s" % (n, w) for n, w in sel["why"].items() if "replaced" in w]
     lines += ["repo: %s" % p for p in sel["repo"]]
+    lines += ["knowledge: %s — %s" % (k["path"], k["why"]) for k in select_knowledge(root, role, scope, profile)]
     if profile.get("glossary"):
         lines.append("glossary: %s" % os.path.join(root, profile["glossary"]))
     lines.append("precedence: " + PRECEDENCE_LINE)
@@ -1304,7 +1399,7 @@ def compose_implementer(ctx: dict) -> list[Field]:
     order = (["WORKTREE_DIR", "BRANCH", "MODE", "CONTRACT"]
              + (["PACKAGE", "SHARED_IDIOM", "OWNED_PATHS", "CRITERIA"] if mode == "build"
                 else ["CRS", "CR_EXCERPTS", "FAILURES", "OWNED_PATHS"])
-             + ["TEST_COMMAND", "HOOKS", "COMMIT_ENV", "VERIFY_EMBEDDED", "STANDARDS", "PACKS", "REPO_STANDARDS", "VOCABULARY",
+             + ["TEST_COMMAND", "HOOKS", "COMMIT_ENV", "VERIFY_EMBEDDED", "STANDARDS", "PACKS", "REPO_STANDARDS", "REPO_KNOWLEDGE", "VOCABULARY",
                 "TICKET_KEY", "COMMIT_SUBJECT"])
     return ordered(fields, order)
 
@@ -1635,7 +1730,7 @@ def compose_unit_test_author(ctx: dict) -> list[Field]:
     order = ["CONTRACT", "PROMISE_CHECKLIST", "TEST_PATHS", "TEST_FRAMEWORK",
              "MAX_SINGLE_EDIT", "CITATION", "CONVENTIONS",
              "STYLE_PATHS", "STYLE_SAMPLE", "SUPPORT_PATHS", "SUPPORT",
-             "NAMING", "STANDARDS", "REPO_STANDARDS", "TEST_FORM_RULES", "PROPERTY_LIBRARY", "VOCABULARY", "FIXTURES",
+             "NAMING", "STANDARDS", "REPO_STANDARDS", "REPO_KNOWLEDGE", "TEST_FORM_RULES", "PROPERTY_LIBRARY", "VOCABULARY", "FIXTURES",
              "SHARED_IDIOM", "SEAM_FACTS", "DELIVERY_CHANGE", "FAILURES", "CORRECTION", "CENSUS",
              "BASELINE_COUNTS_FROM", "CONTRACT_HASH"]
     return ordered(fields, order)
@@ -1846,7 +1941,7 @@ def compose_integration_test_author(ctx: dict) -> list[Field]:
             "BASELINE_COUNTS_FROM", "the sha the FAILURES counts were taken at, or "
             "`pre-change tree re-run` — never an earlier phase's numbers"))
     order = ["WORKTREE_DIR", "DOSSIER", "CONTRACT", "PROMISE_CHECKLIST", "TEST_PATHS",
-             "TEST_FRAMEWORK", "CITATION", "HARNESS", "CI_ENVIRONMENT", "STANDARDS", "REPO_STANDARDS",
+             "TEST_FRAMEWORK", "CITATION", "HARNESS", "CI_ENVIRONMENT", "STANDARDS", "REPO_STANDARDS", "REPO_KNOWLEDGE",
              "VOCABULARY", "TEST_FORM_RULES",
              "STYLE_SAMPLE", "SUPPORT_DIGEST", "SUPPORT_PATHS", "SUPPORT",
              "BOUNDARIES", "SHARED_IDIOM", "SEAM_FACTS", "DELIVERY_CHANGE", "FAILURES", "CORRECTION", "CENSUS",
@@ -2029,10 +2124,10 @@ def compose_reviewer(ctx: dict) -> list[Field]:
     add_standards(ctx, fields, "reviewer:%s" % lens, staged=False)
     apply_overrides(fields, sets, blocks={
         "DOSSIER", "CRITERIA", "SCOPE", "CONTRACT", "RUN_EVIDENCE", "RULES",
-        "ARBITRATIONS", "PRIOR_CRS", "SIGNALS", "PACKS", "REPO_STANDARDS",
+        "ARBITRATIONS", "PRIOR_CRS", "SIGNALS", "PACKS", "REPO_STANDARDS", "REPO_KNOWLEDGE",
     })
     order = ["LENS", "LENS_DOC", "DOSSIER", "DIFF", "WORKTREE_DIR", "SCOPE", "CONTRACT", "RUN_EVIDENCE",
-             "CRITERIA", "STANDARDS", "PACKS", "REPO_STANDARDS", "VOCABULARY", "RULES", "SIGNALS", "CONTEXT_MAP", "CONTEXT_DOCS", "ARBITRATIONS",
+             "CRITERIA", "STANDARDS", "PACKS", "REPO_STANDARDS", "REPO_KNOWLEDGE", "VOCABULARY", "RULES", "SIGNALS", "CONTEXT_MAP", "CONTEXT_DOCS", "ARBITRATIONS",
              "PRIOR_CRS", "ROUND"]
     return ordered(fields, order)
 
@@ -3202,7 +3297,8 @@ PACK_FIXTURES = {
 
 def selftest_standards(failures: list[str]) -> None:
     """The layered standards: pack parsing, detection, diff gating, role slicing, the profile's
-    enable/disable/override, REPO_STANDARDS, the test authors' staged STANDARDS, the glossary."""
+    enable/disable/override, REPO_STANDARDS, the test authors' staged STANDARDS, the glossary,
+    and the repository knowledge (REPO_KNOWLEDGE)."""
     import contextlib
     import io
 
@@ -3372,6 +3468,59 @@ def selftest_standards(failures: list[str]) -> None:
             os.environ["ASD_PROFILE"] = prof_path
             rc, text = compose_to("bad.md", ["--kind", "reviewer", "--set", "LENS=style"])
             check("a profile that does not load refuses the compose", rc == 1 and "repo profile" in text, text)
+            # Repository knowledge: area files gated by paths and roles, apart from the standards.
+            kdir = os.path.join(root, "docs", "agent-knowledge")
+            os.makedirs(kdir)
+            for name, text in (
+                    ("overview", "---\narea: overview\nsummary: commands\nroles: [implementer, reviewer, "
+                                 "unit-test-author]\n---\n\n# Overview\n\n- **Dev.** `make dev`. Source: `Makefile`.\n"),
+                    ("web-ui", "---\narea: web-ui\nsummary: ui\npaths:\n  - \"web/**\"\nroles: [implementer, "
+                               "reviewer:style]\n---\n\n# Web\n\n- **Shell.** Pages live in `web/`. Source: `web/App.tsx`.\n"),
+                    ("README", "# index, never loaded\n")):
+                with open(os.path.join(kdir, name + ".md"), "w") as fh:
+                    fh.write(text)
+            kprof = with_profile({"knowledge": "docs/agent-knowledge"})
+            kn = lambda role, scope: [(k["name"], k["why"]) for k in select_knowledge(root, role, scope, kprof)]
+            check("knowledge: a file with no paths loads for every change",
+                  kn("implementer", ["src/flush.py"]) == [("overview", "every change")], kn("implementer", ["src/flush.py"]))
+            check("knowledge: paths gate an area file, and the reason names the hit",
+                  kn("implementer", ["web/App.tsx"]) == [("overview", "every change"),
+                                                          ("web-ui", "the change touches web/App.tsx")],
+                  kn("implementer", ["web/App.tsx"]))
+            check("knowledge: roles slice it (`reviewer` reaches every lens, a lens only its own)",
+                  [n for n, _ in kn("reviewer:architecture", ["web/App.tsx"])] == ["overview"]
+                  and [n for n, _ in kn("reviewer:style", ["web/App.tsx"])] == ["overview", "web-ui"])
+            check("knowledge: the integration author takes no file whose roles leave it out",
+                  kn("integration-test-author", ["web/App.tsx"]) == [])
+            rc, text = compose_to("impl-kn.md", ["--kind", "implementer", "--package", "P3", "--contract-paths",
+                                                 "src/flush.py", "--test-command", "pytest -q", "--hooks", "none"])
+            check("knowledge: the implementer gets REPO_KNOWLEDGE paths, apart from REPO_STANDARDS",
+                  rc == 0 and "REPO_KNOWLEDGE: |" in text and os.path.join(kdir, "web-ui.md") in text
+                  and "REPO_STANDARDS" not in text and "README.md" not in text, text)
+            rc, text = compose_to("ut-kn.md", ["--kind", "unit-test-author", "--contract-paths", "src/flush.py"])
+            kstaged = os.path.join(root, ".agent-staging", "repo-knowledge-unit-test-author.md")
+            ktext = read_text(kstaged) if os.path.isfile(kstaged) else ""
+            check("knowledge: the unit author gets one staged copy with the stale-fact line",
+                  rc == 0 and "REPO_KNOWLEDGE: %s" % kstaged in text and "`make dev`" in ktext
+                  and "KNOWLEDGE-STALE:" in ktext and "Shell." not in ktext, ktext or text)
+            check("knowledge: --standards-for lists the area files",
+                  "knowledge: %s — every change" % os.path.join(kdir, "overview.md")
+                  in standards_report(root, plugin, "implementer", []))
+            for bad_text, why in (("---\narea: other\nroles: [implementer]\n---\nx", "not the file name"),
+                                  ("---\narea: x\nroles: [wizard]\n---\nx", "wizard"),
+                                  ("---\narea: x\npaths: []\nroles: [plan]\n---\nx", "leave the key out"),
+                                  ("---\narea: x\ndetect: []\nroles: [plan]\n---\nx", "not one of"),
+                                  ("# no front matter", "no front matter")):
+                try:
+                    parse_knowledge(bad_text, "x")
+                    check("knowledge: a bad file is refused (%s)" % why, False)
+                except Refusal as err:
+                    check("knowledge: a bad file is refused (%s)" % why, why in str(err), err)
+            try:
+                select_knowledge(root, "implementer", [], with_profile({"knowledge": "docs/missing"}))
+                check("knowledge: a missing directory is refused", False)
+            except Refusal as err:
+                check("knowledge: a missing directory is named", "docs/missing" in str(err), err)
             os.environ.pop("ASD_PROFILE", None)
             report = standards_report(root, plugin, "plan", [])
             check("--standards-for lists the core and the precedence", "core: " in report and "precedence:" in report,

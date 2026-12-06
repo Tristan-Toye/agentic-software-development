@@ -35,6 +35,7 @@ export type Profile = {
   standards: Record<string, string[]>
   packs: { enable: string[]; disable: string[]; override: Record<string, string[]> }
   glossary: string | null
+  knowledge: string | null
   closeout_review: { command: string | null }
 }
 

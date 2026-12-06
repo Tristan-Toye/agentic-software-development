@@ -114,6 +114,7 @@ through `scripts/worktree_cmd.py`.
 | `packs.disable` | `[]` | Packs never to load, also when a manifest declares them. |
 | `packs.override` | `{}` | Pack to a list of repository files that replace it: the pack does not load, and the files join `REPO_STANDARDS` of each role the pack would reach. Replaced whole, never merged. |
 | `glossary` | `null` | The repository's glossary file (`formats/glossary.md`). It fills `VOCABULARY` for the test authors (a staged copy), the implementer and the style lens. |
+| `knowledge` | `null` | The directory of the repository's knowledge files (`formats/repo-knowledge.md`): facts about this repository, apart from the instructions. Each area file loads for the roles and the change paths its front matter names, as the role's `REPO_KNOWLEDGE` field (a staged copy for a test author). With `features.learned_rules`, Phase 8b writes the build's repository lessons there instead of a rules file. |
 
 A key in this table that no script reads yet is a declared switch. The phase
 that owns the step still honours it, by the rule above.
@@ -202,7 +203,7 @@ them in its history.
   "languages": ["typescript"],
   "branches": { "base": "main", "release": null },
   "contract_docs": "strip_before_push",
-  "features": { "visual_review": false, "architecture_diagrams": false, "learned_rules": false,
+  "features": { "visual_review": false, "architecture_diagrams": false, "learned_rules": true,
                 "time_logging": false, "proofs": true },
   "adr": { "format": "envoy-bin-adr", "dir": "docs/adrs" },
   "product_model": { "path": "GLOSSARY.md" },
@@ -223,20 +224,15 @@ them in its history.
               "data_check": "warn", "attach": "ticket-links",
               "vrt": { "local_check": "pnpm storybook:check-vrt-tags", "ci_check": "*Visual Regression*",
                        "comment_marker": "<!-- reg-comment -->" } },
-  "standards": {
-    "implementer": ["AGENTS.md", "agents/skills/error-handling/SKILL.md"],
-    "unit-test-author": ["agents/skills/writing-tests/SKILL.md"],
-    "reviewer": ["AGENTS.md"],
-    "reviewer:architecture": ["agents/skills/codebase-design/SKILL.md"]
-  },
-  "packs": { "enable": ["authz"],
-             "override": { "react": ["agents/skills/react-effects/SKILL.md"],
-                           "authz": ["agents/skills/rbac/SKILL.md"] } },
-  "glossary": "GLOSSARY.md"
+  "packs": { "enable": ["authz"] },
+  "glossary": "GLOSSARY.md",
+  "knowledge": "docs/agent-knowledge"
 }
 ```
 
-`packs.override` sends the repository's own skill wherever the pack would go,
-because the repository's skill is the source the pack was written from. A pack
-with no override still loads beside the repository's files; on a point where
-they disagree, the repository wins.
+The plugin's packs carry the instructions, so the example names no
+repository skill under `standards` and overrides no pack. What is true about
+the repository (its routes, limits, commands and local conventions) lives in
+`knowledge`, apart from the instructions. `packs.override` is for a repository
+whose own instruction file must replace a pack whole; on a point where a
+repository file and a pack disagree, the repository wins.
