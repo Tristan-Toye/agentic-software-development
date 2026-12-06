@@ -70,6 +70,13 @@ TEST_FORM_RULES: |
           # `none declared`) for a repository that declares forms.
 STYLE_SAMPLE: |
   <one existing integration test, verbatim>
+STANDARDS: /abs/path/repo-W-014/.agent-staging/standards-integration-test-author.md
+          # written by compose_payloads.py: the core's test rules and the packs
+          # that apply to this change (skills/standards/packs/README.md)
+REPO_STANDARDS: /abs/path/repo-W-014/.agent-staging/repo-standards-integration-test-author.md
+          # only when the profile's `standards` names files for this role
+REPO_KNOWLEDGE: /abs/path/repo-W-014/.agent-staging/repo-knowledge-integration-test-author.md
+          # only when the profile's `knowledge` has area files for this role and change
 SUPPORT_DIGEST: /abs/path/repo-W-014/.agent-staging/support-digest.md
           # written by compose_payloads.py (support_digest.py), never by hand: the
           # signatures and doc comments of the test support the author may read,

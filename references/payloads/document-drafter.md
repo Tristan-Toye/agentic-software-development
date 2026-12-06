@@ -16,6 +16,24 @@ SCRUB: W-014, .discovery, repo-W-014
 PAYLOAD-END: <the payload file's stem> <8-hex hash>   # written by --seal, never by hand
 ```
 
+Profile `adr.format: envoy-bin-adr`: run `bin/adr new "<title>"` in `X`
+first; its printed path is the target, and the drafter fills that scaffold.
+
+```
+MODE: adr
+ADR_FORMAT: envoy-bin-adr
+DECISIONS: |
+  - decision: <one sentence, the orchestrator's words>
+    alternatives: <each rejected option and the one reason it lost>
+    evidence: |
+      <verbatim quote + path:line, selected by the orchestrator>
+FORMAT: |
+  <"The repository's own ADR tool" from references/formats/adr.md, pasted verbatim>
+TARGET_PATHS: /abs/path/repo-ENG-12/docs/adrs/202612061200-keep-one-tracker.md
+SCRUB: W-014, .discovery, repo-ENG-12
+PAYLOAD-END: <the payload file's stem> <8-hex hash>   # written by --seal, never by hand
+```
+
 `MODE: pr`:
 
 ```

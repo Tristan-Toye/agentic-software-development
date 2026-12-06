@@ -5,7 +5,8 @@
     classify_delivery.py --landed --root R --since REF [--until REF]
     classify_delivery.py --selftest
 
-The repo's flows come from delivery_flows.py (name = basename of R's main checkout). Only stub on: stub. Only
+The repo's flows come from delivery_flows.py: the repository profile's `delivery.flows` when set, else the
+dashboard file (name = basename of R's main checkout). Only stub on: stub. Only
 kanban on: kanban, no gates. Both on: kanban only when every gate passes, one evidence line each:
 
     G1 exactly one implementer package   counted from `## Work packages` (the UT and IT test rows do not count)
@@ -27,7 +28,7 @@ failed gate, or in a repo with kanban off, is refused (exit 1). `--write` sets `
 (a stub verdict on a dossier with no `delivery:` writes nothing: absent means stub). Prints the gate lines and
 `DELIVERY: <verdict>`; exit 0, or 1 refused, 2 unusable input.
 
-`--landed` lists the kanban pull requests merged into `--until` (default `origin/development`) after `--since` (the
+`--landed` lists the kanban pull requests merged into `--until` (default `origin/<kanban target>`, `origin/development` without a profile) after `--since` (the
 stub's cut point): one `#<pr> <dossier> <title>` line each, found by matching the first-parent merge commits'
 `#<pr>` against the `pr:` of dossiers with `delivery: kanban`. /stub names them as extra suspects (stub.md).
 """
@@ -111,6 +112,15 @@ def stack_needs(body: str, root: str) -> list[str]:
     return out
 
 
+def kanban_proves_stack(root: str) -> bool:
+    """True when the repo profile verifies a direct PR with the proof phase, which runs the stack per build."""
+    try:
+        import repo_profile
+        return repo_profile.get(root, "delivery.kanban.verify") == "proofs"
+    except Exception:
+        return False
+
+
 def migrations(rows: list[tuple[str, list[str]]]) -> list[str]:
     return sorted({p for _, ps in rows for p in ps if MIGRATION_RE.search(p)})
 
@@ -149,7 +159,10 @@ def gates(fm: dict, body: str, root: str) -> dict[str, tuple[bool, str]]:
     if mig:
         out["G3"] = (out["G3"][0], out["G3"][1] + f" [migration file(s) in owned paths: {', '.join(mig)}]")
     need = stack_needs(body, root)
-    if need:
+    if need and kanban_proves_stack(root):
+        out["G4"] = (out["G4"][0], out["G4"][1] + " [stack criteria are proved by the kanban proof phase"
+                     " (repo profile delivery.kanban.verify: proofs): " + "; ".join(need[:4]) + "]")
+    elif need:
         shown = "; ".join(need[:4]) + (f"; and {len(need) - 4} more" if len(need) > 4 else "")
         out["G4"] = (False, f"mechanical: {shown}. The stack proof waits for /stub (planner said: {out['G4'][1]})")
     bad = []
@@ -165,7 +178,7 @@ def gates(fm: dict, body: str, root: str) -> dict[str, tuple[bool, str]]:
 
 def classify(dossier: str, root: str, override: str | None = None) -> tuple[str, list[str], str | None]:
     """(verdict, evidence lines, refusal or None)."""
-    flows = delivery_flows.flows_of(delivery_flows.repo_name(root))
+    flows = delivery_flows.flows_for(root)   # the repository profile's delivery.flows first, then the dashboard file
     fm, body = parse(dossier)
     lines: list[str] = []
     if flows["stub"] and not flows["kanban"]:
@@ -201,8 +214,9 @@ def write(dossier: str, verdict: str) -> str:
     return (r.stdout + r.stderr).strip() or f"delivery: {verdict}"
 
 
-def landed(root: str, since: str, until: str = "origin/development") -> list[str]:
+def landed(root: str, since: str, until: str | None = None) -> list[str]:
     """`#<pr> <dossier id> <title>` for each kanban PR merged in since..until (first-parent merges, oldest first)."""
+    until = until or "origin/" + delivery_flows.branches_kanban_target(root)
     import re
     r = subprocess.run(["git", "-C", root, "log", "--first-parent", "--reverse", "--format=%s", f"{since}..{until}"],
                        capture_output=True, text=True)
@@ -303,6 +317,25 @@ def selftest() -> int:
         r = subprocess.run([sys.executable, os.path.abspath(__file__), "--dossier", two, "--root", root, "--write"],
                            capture_output=True, text=True, env=os.environ)
         check("stub verdict writes nothing when delivery is absent", r.returncode == 0 and "delivery:" not in open(two).read().split("---")[1])
+        stk = os.path.join(dd, "W-090-stack.md")
+        open(stk, "w").write(f"---\nid: W-090\nstatus: ready\n{gl}---\n\n## Problem\nx\n\n"
+                             f"## Work packages\n\n| Package | Owned paths | Depends on |\n|---|---|---|\n{pk}\n"
+                             "## Acceptance criteria\n1. page renders (owner: tests/e2e.spec.ts; env: stack)\n")
+        prof = os.path.join(td, "prof.json")
+        saved = os.environ.get("ASD_PROFILE")
+        try:
+            json.dump({}, open(prof, "w"))
+            os.environ["ASD_PROFILE"] = prof
+            fm_s, body_s = parse(stk)
+            check("stack criterion fails G4 when kanban verifies with ci", not gates(fm_s, body_s, root)["G4"][0])
+            json.dump({"delivery": {"kanban": {"target": "main", "verify": "proofs"}}}, open(prof, "w"))
+            g4 = gates(fm_s, body_s, root)["G4"]
+            check("stack criterion keeps G4 when kanban verifies with proofs", g4[0] and "proof phase" in g4[1])
+        finally:
+            if saved is None:
+                os.environ.pop("ASD_PROFILE", None)
+            else:
+                os.environ["ASD_PROFILE"] = saved
         g = lambda *x: subprocess.run(["git", "-C", root, "-c", "user.name=t", "-c", "user.email=t@t", *x],
                                       capture_output=True, text=True, check=True)
         g("init", "-q", "-b", "development")
@@ -327,7 +360,7 @@ def main() -> int:
     ap.add_argument("--write", action="store_true")
     ap.add_argument("--landed", action="store_true")
     ap.add_argument("--since")
-    ap.add_argument("--until", default="origin/development")
+    ap.add_argument("--until", default=None, help="default: origin/<the profile's kanban target>")
     ap.add_argument("--selftest", action="store_true")
     a = ap.parse_args()
     if a.selftest:

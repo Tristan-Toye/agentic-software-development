@@ -50,9 +50,49 @@ function bigFileReason(file: string, size: { bytes: number; lines: number }): st
   return `${file} is ${size.bytes} bytes, ${size.lines} lines; reading it whole costs the context of every later step: ${how}, or read with offset and limit.`
 }
 
+// ---- the navigation policy of the repository profile ------------------------------------
+//
+// `nav.enforce` (references/formats/repo-profile.md) decides when a raw read of a SOURCE file is sent to the
+// navigation tools: `redirect` always (the behaviour before the profile), `surface` only for a file on the contract
+// surface of the dossier being built (scripts/contract_surface.py), and then to code_item mode contract, `off` never.
+// Markdown and dossier reads are not code navigation and keep their refusals in every mode. TypeScript and
+// JavaScript files join the redirect only when the profile's `languages` names typescript, so a repository with no
+// profile sees exactly the old set of extensions. The hook passes a function: the profile is read only when a
+// refusal is about to fire.
+
+export type NavEnforce = "redirect" | "surface" | "off"
+export type NavPolicy = { enforce: NavEnforce; typescript: boolean; onSurface: (file: string) => boolean }
+export const DEFAULT_NAV: NavPolicy = { enforce: "redirect", typescript: false, onSurface: () => true }
+type NavSource = (() => NavPolicy) | undefined
+
+const TS_EXT = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]
+const isMd = (file: string) => extname(file).toLowerCase() === ".md"
+
+function lazy(src: NavSource): () => NavPolicy {
+  let p: NavPolicy | undefined
+  return () => (p ??= src ? src() : DEFAULT_NAV)
+}
+
+/** undefined: no refusal for this source file under the policy; "redirect": the usual text; "contract": the
+ *  surface text (code_item mode contract). Markdown is never governed here. */
+function enforceFor(file: string, nav: () => NavPolicy, cwd: string): "redirect" | "contract" | undefined {
+  if (isMd(file)) return "redirect"
+  const p = nav()
+  if (p.enforce === "off") return undefined
+  if (p.enforce === "redirect") return "redirect"
+  return p.onSurface(isAbsolute(file) ? file : resolve(cwd, file)) ? "contract" : undefined
+}
+
+const CONTRACT_HOW =
+  "it is on the contract surface of this build: read its contract with code_item mode contract (several symbols at once: `A | B`), or code_outline for the file's map"
+
 // ---- Bash reading windows on source and markdown ---------------------------------------
 
 const NAV_EXT = new Set([".rs", ".py", ".cs", ".md"])
+const navExt = (file: string, nav: () => NavPolicy) => {
+  const ext = extname(file).toLowerCase()
+  return NAV_EXT.has(ext) || (TS_EXT.includes(ext) && nav().typescript)
+}
 
 // A command line cut into simple commands at unquoted `&&`, `||`, `;`, `|` and newlines,
 // each cut into words with its quotes removed. Approximate shell, enough to see what runs.
@@ -112,7 +152,7 @@ function program(words: string[]): { name: string; args: string[] } {
 }
 
 // The files a command reads: its arguments, less redirection targets (`> f`, `>>f`, `2> f`).
-function navFiles(args: string[]): string[] {
+function navFiles(args: string[], nav: () => NavPolicy): string[] {
   const out: string[] = []
   for (let i = 0; i < args.length; i++) {
     const a = args[i]
@@ -121,14 +161,15 @@ function navFiles(args: string[]): string[] {
       continue
     }
     if (/^\d*>/.test(a) || a.startsWith("<")) continue
-    if (!a.startsWith("-") && NAV_EXT.has(extname(a).toLowerCase())) out.push(a)
+    if (!a.startsWith("-") && navExt(a, nav)) out.push(a)
   }
   return out
 }
 const writesHeredoc = (args: string[]) => args.some((a) => a.startsWith("<<"))
 
-function navReason(file: string, how: string, pipelineRoot: string): string {
+function navReason(file: string, how: string, pipelineRoot: string, mode: "redirect" | "contract" = "redirect"): string {
   const ext = extname(file).toLowerCase()
+  if (mode === "contract") return `${how} ${file} is a read through Bash: ${CONTRACT_HOW}.`
   const use = DOSSIER_RE.test(file)
     ? `python3 ${pipelineRoot}/scripts/dossier_edit.py section <dossier> '<heading>'`
     : ext === ".md"
@@ -137,32 +178,45 @@ function navReason(file: string, how: string, pipelineRoot: string): string {
   return `${how} ${file} is a read through Bash, one turn per window: use ${use}. Read with offset and limit stays allowed when those cannot parse the file.`
 }
 
+const READERS = new Set(["sed", "awk", "cat", "head", "tail", "less", "bat", "grep", "rg", "ugrep"])
+
 // The refusal for a Bash command that reads a window of a source or markdown file, or undefined.
-function navRedirect(command: string, cwd: string, cfg: Config, pipelineRoot: string): string | undefined {
+function navRedirect(command: string, cwd: string, cfg: Config, pipelineRoot: string, nav: () => NavPolicy): string | undefined {
   for (const words of simpleCommands(command)) {
     const { name, args } = program(words)
-    const files = navFiles(args)
+    if (!READERS.has(name)) continue // before navFiles: a .ts argument would read the profile
+    const files = navFiles(args, nav)
     if (files.length === 0) continue
     const file = files[0]
     if (protectRegexes(cfg).some((re) => re.test(file))) continue
-    if (name === "sed" && args.includes("-n")) return navReason(file, "sed -n on", pipelineRoot)
-    if (name === "awk" && args.some((a) => /\bNR\s*[<>=]/.test(a))) return navReason(file, "awk NR on", pipelineRoot)
-    if (name === "cat" || name === "head" || name === "tail" || name === "less" || name === "bat") {
+    let why: string | undefined
+    if (name === "sed" && args.includes("-n")) why = "sed -n on"
+    else if (name === "awk" && args.some((a) => /\bNR\s*[<>=]/.test(a))) why = "awk NR on"
+    else if (name === "cat" || name === "head" || name === "tail" || name === "less" || name === "bat") {
       if (writesHeredoc(args)) continue
       if (name === "tail" && args.some((a) => a === "-f" || a === "-F")) continue
       const size = sizeOf(file, cwd)
       if (size && size.bytes <= cfg.nav_small_bytes) continue
-      return navReason(file, `${name} of`, pipelineRoot)
-    }
-    if (name === "grep" || name === "rg" || name === "ugrep") {
+      why = `${name} of`
+    } else if (name === "grep" || name === "rg" || name === "ugrep") {
       const context = args
         .map((a) => /^-(?:[ABC]|-(?:after|before)?-?context=?)(\d*)$/.exec(a) ?? /^-[ABC](\d+)$/.exec(a))
         .map((m, i) => (m ? Number(m[1] || args[i + 1]) : 0))
-      if (Math.max(0, ...context.filter(Number.isFinite)) >= cfg.nav_grep_context)
-        return navReason(file, `${name} with a context window on`, pipelineRoot)
+      if (Math.max(0, ...context.filter(Number.isFinite)) >= cfg.nav_grep_context) why = `${name} with a context window on`
     }
+    if (!why) continue
+    const mode = enforceFor(file, nav, cwd)
+    if (mode) return navReason(file, why, pipelineRoot, mode)
   }
   return undefined
+}
+
+// A whole read of a big file: a source file follows nav.enforce; any other file is refused for its size alone.
+function bigReason(file: string, size: { bytes: number; lines: number }, nav: () => NavPolicy, cwd: string): string | undefined {
+  if (!SOURCE_EXT.has(extname(file).toLowerCase())) return bigFileReason(file, size)
+  const mode = enforceFor(file, nav, cwd)
+  if (!mode) return undefined
+  return mode === "contract" ? `${file} is ${size.bytes} bytes, ${size.lines} lines; ${CONTRACT_HOW}, or read with offset and limit.` : bigFileReason(file, size)
 }
 
 // Agents that read their staged inputs whole: the reviewer gets its payload, lens file, dossier copy, diff file and
@@ -181,7 +235,8 @@ function readsWhole(agent: string | undefined, file: string, cwd: string): boole
 
 // `cwd` resolves relative paths; `pipelineRoot` is the pipeline repo the refusal's script
 // paths point into; `agent` is the guarded agent's name where the host knows it.
-export function readGuard(call: ReadGuardCall, cwd: string, cfg: Config, pipelineRoot: string, agent?: string): string | undefined {
+export function readGuard(call: ReadGuardCall, cwd: string, cfg: Config, pipelineRoot: string, agent?: string, navPolicy?: () => NavPolicy): string | undefined {
+  const nav = lazy(navPolicy)
   if (call.kind === "read") {
     const file = call.path
     if (!file || call.limit !== undefined) return undefined
@@ -190,21 +245,21 @@ export function readGuard(call: ReadGuardCall, cwd: string, cfg: Config, pipelin
     if (DOSSIER_RE.test(file))
       return `read a dossier by section: python3 ${pipelineRoot}/scripts/dossier_edit.py section <dossier> '<heading>' — or read with offset/limit`
     const size = sizeOf(file, cwd)
-    if (size && size.bytes > cfg.max_read_bytes) return bigFileReason(file, size)
+    if (size && size.bytes > cfg.max_read_bytes) return bigReason(file, size, nav, cwd)
     return undefined
   }
   const command = call.command
   if (LIMACTL_CARGO_RE.test(command) && !command.includes("run_tests.py"))
     return `use python3 ${pipelineRoot}/scripts/run_tests.py --vm nightwatch --workdir <X> --env-script deploy/host/test-env.sh -- <command>`
   if (cfg.nav_redirect) {
-    const nav = navRedirect(command, cwd, cfg, pipelineRoot)
-    if (nav) return nav
+    const why = navRedirect(command, cwd, cfg, pipelineRoot, nav)
+    if (why) return why
   }
   const cat = CAT_RE.exec(command)
   if (cat) {
     const file = cat[1].replace(/^["']|["']$/g, "")
     const size = sizeOf(file, cwd)
-    if (size && size.bytes > cfg.max_read_bytes) return bigFileReason(file, size)
+    if (size && size.bytes > cfg.max_read_bytes) return bigReason(file, size, nav, cwd)
   }
   return undefined
 }
@@ -223,18 +278,26 @@ export const MAX_WINDOW_LINES = 200
 export const MAX_WINDOWS_PER_FILE = 3
 const PHASE_FILE_RE = /\/references\/work-on\/(phase-\d+)\.md$/
 
-/** The source and markdown files code_outline / code_item / doc_section can parse. */
-export const parseable = (file: string) => NAV_EXT.has(extname(file).toLowerCase())
+/** The source and markdown files code_outline / code_item / doc_section can parse (TypeScript and JavaScript when
+ *  the profile names typescript). */
+export const parseable = (file: string, navPolicy?: () => NavPolicy) => navExt(file, lazy(navPolicy))
 
 /** The refusal for a Read window: wider than MAX_WINDOW_LINES on a parseable file, or the
  *  window after MAX_WINDOWS_PER_FILE earlier ones on the same file; undefined to allow.
  *  A dossier is not here (readGuard sends it to dossier_edit.py section). */
-export function windowReason(file: string, limit: number | undefined, priorWindows: number): string | undefined {
-  if (!file || limit === undefined || !parseable(file) || DOSSIER_RE.test(file)) return undefined
+export function windowReason(file: string, limit: number | undefined, priorWindows: number, navPolicy?: () => NavPolicy, cwd = process.cwd()): string | undefined {
+  const nav = lazy(navPolicy)
+  if (!file || limit === undefined || DOSSIER_RE.test(file)) return undefined
+  if (limit <= MAX_WINDOW_LINES && priorWindows < MAX_WINDOWS_PER_FILE) return undefined
+  if (!parseable(file, nav)) return undefined
+  const mode = enforceFor(file, nav, cwd)
+  if (!mode) return undefined
   const how =
     extname(file).toLowerCase() === ".md"
       ? "doc_section (several headings at once: `heading A | heading B`)"
-      : "code_outline for the map, then one code_item call naming every item (`A | B::c`)"
+      : mode === "contract"
+        ? "code_item mode contract (the file is on the contract surface of this build), code_outline for the map"
+        : "code_outline for the map, then one code_item call naming every item (`A | B::c`)"
   if (limit > MAX_WINDOW_LINES)
     return `a ${limit}-line window of ${file} is a read of the file by another name: use ${how}, or read at most ${MAX_WINDOW_LINES} lines. Repeat the identical call if the file cannot be parsed.`
   if (priorWindows >= MAX_WINDOWS_PER_FILE)

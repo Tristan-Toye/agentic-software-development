@@ -7,7 +7,7 @@ import { PAGE } from "./page.ts"
 import { addRuling, readRulings, removeRuling } from "./rulings.ts"
 import { sweepOf } from "./patternsweep.ts"
 import { buildLog, getRuns, ownerRulingsFile, PHASE_NAMES, questionRepo, readDossier, readDossierAsync, shRun, undecidedDeferred, type Run } from "./runs.ts"
-import { getStubs, openWorkHtml, recordFile, refreshAfterControl } from "./stubs.ts"
+import { batchBranches, getStubs, openWorkHtml, recordFile, refreshAfterControl } from "./stubs.ts"
 import { canIntegrate, checkRule, dossierPage, integrationPhase, integrationStopped, markIntegrating, readBlocks, readConversation, readIntegrate, readRunner, readRunnerAsync, readUpdates, readUpdatesAsync, readUpdatesSig, renderMarkdown, readViewCache, runnerActive, runsDir, writeViewCache } from "./runstore.ts"
 import { changeGen, emitChange, subscribe } from "./events.ts"
 import { groupByPhase, logEntries, mergeTimeline, nowPanel, parseRecord, splitSections } from "./timeline.ts"
@@ -38,7 +38,7 @@ import { readAccounts, readAccountsAsync, usageDir } from "./accounts.ts"
 import { mergeDetectorEnabled, nextMerges, readMergeSeen, writeMergeSeen, type MergedPr } from "./merges.ts"
 import { sh } from "./runs.ts"
 import { enableScanWorker } from "./scanpool.ts"
-import { flowViewsAsync, setFlow } from "./deliveryflows.ts"
+import { flowsFile, flowViewsAsync, setFlow } from "./deliveryflows.ts"
 import { trustViews } from "./trustreport.ts"
 import { argvFor, buildFacts, factsOnAsync, markMerged, runAutoWork, tickAutoWork, viewsFor, viewsForAsync } from "./autowork.ts"
 import { logBlock } from "../claude/permission-denied.ts"
@@ -802,13 +802,14 @@ export async function handle(req: Request): Promise<Response> {
     return json({ ok: r.ok, output: r.output }, r.ok ? 200 : 409)
   }
   if (req.method === "GET" && path === "/api/trust-report") return json({ repos: trustViews((await viewsForAsync((await getRunsA()).runs)).map((v) => v.repo)) })
-  if (req.method === "GET" && path === "/api/delivery-flows") return json({ repos: await flowViewsAsync((await viewsForAsync((await getRunsA()).runs)).map((v) => v.repo)) })
+  if (req.method === "GET" && path === "/api/delivery-flows") return json({ repos: await flowViewsAsync((await viewsForAsync((await getRunsA()).runs)).map((v) => ({ repo: v.repo, root: v.root }))) })
   if (req.method === "POST" && path === "/api/delivery-flows") {
     const origin = req.headers.get("origin")
     if (origin && origin !== `http://${host}`) return json({ error: "bad origin" }, 403)
     const b = await req.json().catch(() => ({})) as { repo?: string; flow?: string; on?: boolean }
-    if (!(await viewsForAsync((await getRunsA(true)).runs)).some((x) => x.repo === b.repo)) return json({ error: "no such repository" }, 404)
-    const r = setFlow(String(b.repo), String(b.flow), b.on === true)
+    const fv = (await viewsForAsync((await getRunsA(true)).runs)).find((x) => x.repo === b.repo)
+    if (!fv) return json({ error: "no such repository" }, 404)
+    const r = setFlow(String(b.repo), String(b.flow), b.on === true, flowsFile(), fv.root)
     if (r.ok) emitChange("runs")
     return json(r, r.ok ? 200 : 409)
   }
@@ -818,7 +819,8 @@ export async function handle(req: Request): Promise<Response> {
     const b = await req.json().catch(() => ({})) as { repo?: string; branch?: string; action?: string }
     const rs = (await getStubsA(true)).repos.find((r) => r.repo === b.repo)
     const stub = rs?.stubs.find((x) => x.branch === b.branch)
-    if (!rs || !stub || !/^(stub|release)\/[\w.-]+$/.test(stub.branch)) return json({ error: "no such stub" }, 404)
+    const pre = rs ? batchBranches(rs.main).prefix : "stub/"
+    if (!rs || !stub || !(/^(stub|release)\/[\w.-]+$/.test(stub.branch) || (stub.branch.startsWith(pre) && /^[\w.-]+$/.test(stub.branch.slice(pre.length))))) return json({ error: "no such stub" }, 404)
     const slug = stub.branch.replace(/\//g, "-")
     if (b.action === "integrate") {
       // One integrate per stub: a press while one runs (readIntegrate reads "merging" only for a live pid) starts nothing. The
@@ -1377,7 +1379,8 @@ async function main(): Promise<void> {
       return { ...s, canIntegrate: canIntegrate(s.state, readIntegrate(key), readRunner(key)) }
     }) }))
     for (const r of stubs) for (const x of r.stubs) if (x.state === "merged" && markMerged(`${r.repo}.${x.branch.replace(/\//g, "-")}`)) emitChange("stubs")
-    const onFacts = new Set((await Promise.all([...new Set(runs.map((r) => r.repo))].map(async (r) => ((await factsOnAsync(r)) ? r : null)))).filter((r): r is string => r !== null))
+    const rootOf = new Map(runs.map((r) => [r.repo, r.main ?? r.root] as const))
+    const onFacts = new Set((await Promise.all([...new Set(runs.map((r) => r.repo))].map(async (r) => ((await factsOnAsync(r, undefined, undefined, rootOf.get(r))) ? r : null)))).filter((r): r is string => r !== null))
     tickAutoWork(buildFacts(runs, stubs, (r) => onFacts.has(r)))
   } catch { /* the next tick tries again */ } }
   setTimeout(reviveQueues, 5_000)

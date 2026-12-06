@@ -124,6 +124,20 @@ when their own files changed); and the named test gates. Every other gate is rep
 `skipped: not part of the round check`, a gate of unknown kind included. It never reads or writes
 the whole-list receipt. The full mode (no `--round`) stays for /stub.
 
+# Contract docs and lint: --contract-docs auto|defer|strict
+
+A repository whose profile says `contract_docs: strip_before_push` forbids the contract's doc comments in
+its lint (Envoy: `envoy/restrict-comments`), yet they exist during the build and are stripped before the
+first push (`strip_contract_docs.py`). While the working tree still holds contract docs this build added
+(`strip_contract_docs.docs_present()`), `auto` (the default) does not run the lint gates: each is
+reported `SKIP <gate> — deferred: contract docs in the tree; lint runs after the strip`, and the run
+prints `CONTRACT-DOCS: present — lint gate(s) deferred to after the strip: ...`. Lint runs on the stripped
+tree: the round check before the first push, and CI. Once the tree holds none, the gates run as written
+and print `CONTRACT-DOCS: none in the tree`. `defer` skips the lint gates without asking; `strict` never
+skips them. A run that deferred a gate never writes the whole-list receipt, so a later `--receipt` never
+takes it for a full run. Without a profile, or with `contract_docs: persistent`, nothing changes and
+nothing is printed.
+
 # Long runs: --detach, then --wait
 
 `--detach` starts the same run (every other flag kept) in its own session,
@@ -1294,6 +1308,32 @@ def parse_or_usage(ap: argparse.ArgumentParser, argv: list[str]) -> argparse.Nam
     return args
 
 
+def contract_docs_deferral(root: str, mode: str, gates: list[dict]) -> dict[str, str]:
+    """Lint gates to skip while the tree holds contract docs (name -> reason), under strip_before_push.
+    Prints one CONTRACT-DOCS line (none without a strip_before_push profile)."""
+    if mode == "strict":
+        return {}
+    try:
+        import repo_profile
+        prof = repo_profile.load(root)
+    except Exception as err:  # noqa: BLE001 - the profile loader reports its own error elsewhere
+        print(f"CONTRACT-DOCS: the profile does not load ({err}); lint gates run as written")
+        return {}
+    if prof.get("contract_docs") != "strip_before_push":
+        return {}
+    if mode == "auto":
+        import strip_contract_docs
+        present = strip_contract_docs.docs_present(root)
+        if not present:
+            print("CONTRACT-DOCS: none in the tree" + (" (or unknown)" if present is None else "")
+                  + " — lint gates run as written")
+            return {}
+    names = [g["name"] for g in gates if infer_kind(g) == "lint"]
+    print(f"CONTRACT-DOCS: present — lint gate(s) deferred to after the strip: {', '.join(names) or '(none)'} "
+          f"(profile contract_docs: strip_before_push); they run on the stripped tree before the push, and in CI")
+    return {n: "deferred: contract docs in the tree; lint runs after the strip" for n in names}
+
+
 def write_build_log(args: argparse.Namespace, root: str, passed: int, failed: int, skipped: int, reused: int) -> None:
     """--build-log: append the one-line result to the dossier's Build log, through dossier_edit's lock."""
     if not args.build_log:
@@ -1348,6 +1388,9 @@ def main(argv: list[str]) -> int:
                     help="--wait: longest block (default 270, or $ASD_WAIT_CAP); exit 6 when the run is still going")
     ap.add_argument("--build-log", metavar="DOSSIER",
                     help="after a gate run, append `GATES: run <green|red> on <sha> — <counts>` to this dossier's Build log")
+    ap.add_argument("--contract-docs", choices=("auto", "defer", "strict"), default="auto",
+                    help="under contract_docs: strip_before_push: skip the lint gates while the tree holds contract "
+                         "docs (auto), always (defer) or never (strict); lint runs after the strip and in CI")
     ap.add_argument("--selftest", action="store_true", help="check the checker")
     args = parse_or_usage(ap, argv)
     if args.selftest:
@@ -1395,7 +1438,13 @@ def main(argv: list[str]) -> int:
 
     root = os.path.abspath(args.root)
     gates_sha = hashlib.sha256(gates_text.encode("utf-8")).hexdigest()
-    full = not (args.only or args.affected_since or args.compile_lint_only or args.round_check)
+    deferred = {} if args.receipt else contract_docs_deferral(root, args.contract_docs, gates)
+    return _run_selected(args, gates, gates_text, gates_sha, root, deferred)
+
+
+def _run_selected(args: argparse.Namespace, gates: list[dict], gates_text: str, gates_sha: str, root: str,
+                  deferred: dict[str, str]) -> int:
+    full = not (args.only or args.affected_since or args.compile_lint_only or args.round_check or deferred)
     fingerprint = tree_fingerprint(root) if not args.only else None
     rec = matching_receipt(root, gates_sha, fingerprint) if fingerprint and not args.fresh else None
     if args.receipt and not full:
@@ -1415,7 +1464,7 @@ def main(argv: list[str]) -> int:
         return 0
 
     # Selection: which gates this call leaves out, each with a printed reason (never silent).
-    skip_reason: dict[str, str] = {}
+    skip_reason: dict[str, str] = dict(deferred)
     if args.compile_lint_only:
         cl_skips, unknown_kind = select_contract(gates)
         skip_reason.update(cl_skips)
@@ -1700,6 +1749,49 @@ Ran 1 tests across 1 files. [5.00ms]
 """
 
 
+def selftest_contract_docs(check) -> None:
+    with tempfile.TemporaryDirectory() as td:
+        subprocess.run(["git", "init", "-q", td], check=True)
+        saved = {k: os.environ.get(k) for k in ("ASD_PROFILE", "ASD_PROFILES_DIR")}
+        try:
+            os.environ["ASD_PROFILES_DIR"] = os.path.join(td, "none")
+            os.environ.pop("ASD_PROFILE", None)
+            gates = [{"name": "lint", "command": "oxlint .", "kind": None},
+                     {"name": "check", "command": "pnpm check", "kind": "lint"},
+                     {"name": "unit", "command": "pnpm test", "kind": "test"}]
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                got = contract_docs_deferral(td, "defer", gates)
+            check("no profile: nothing deferred and nothing printed", got == {} and buf.getvalue() == "")
+            prof = os.path.join(td, "p.json")
+            with open(prof, "w") as fh:
+                json.dump({"contract_docs": "strip_before_push"}, fh)
+            os.environ["ASD_PROFILE"] = prof
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                got = contract_docs_deferral(td, "defer", gates)
+            check("defer: every lint gate, no other gate", sorted(got) == ["check", "lint"]
+                  and "after the strip" in got["lint"] and "deferred to after the strip: lint, check" in buf.getvalue())
+            check("defer: the commands are untouched", gates[0]["command"] == "oxlint ." and gates[1]["command"] == "pnpm check")
+            with contextlib.redirect_stdout(io.StringIO()):
+                check("strict: never", contract_docs_deferral(td, "strict", gates) == {})
+                check("auto: no contract docs in the tree, nothing deferred", contract_docs_deferral(td, "auto", gates) == {})
+            gf = os.path.join(td, "gates.txt")
+            with open(gf, "w") as fh:
+                fh.write("lint: exit 3\nunit: true\n")
+            r = subprocess.run([sys.executable, os.path.abspath(__file__), gf, "--root", td,
+                                "--contract-docs", "defer", "--log-dir", os.path.join(td, "logs")],
+                               capture_output=True, text=True, env={**os.environ, "ASD_BUILD_SLOTS": "0"})
+            check("defer run: the failing lint gate is skipped, the run is green",
+                  r.returncode == 0 and "SKIP lint — deferred" in r.stdout and "PASS unit" in r.stdout)
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+
 def selftest() -> int:
     os.environ["ASD_BUILD_SLOTS"] = "0"  # a self-test never waits on, or takes, a real host build slot
     failures: list[str] = []
@@ -1707,6 +1799,8 @@ def selftest() -> int:
     def check(name: str, ok: bool) -> None:
         if not ok:
             failures.append(name)
+
+    selftest_contract_docs(check)
 
 
     # The failure digest: parsed items first, deduplicated, with file:line, capped with a marker.

@@ -65,7 +65,7 @@ that holds a heading of the section's own level or higher.
 implementation detail; amend `## Contract` by hand, public members only). Before that it
 rebuilds each `### <path>` code block under `## Contract` from
 that file under `--root` (signatures, doc comments and constants, bodies as
-`…`; the extraction is code_nav.py's, .rs, .py and .cs), writes the dossier, then
+`…`; the extraction is code_nav.py's: .rs, .py, .cs and TypeScript/JavaScript), writes the dossier, then
 re-extracts both sides by symbol and compares each member's whole text. It
 never checks that a chunk is "in" the file: a truncated member is a different
 text. Any missing, truncated or extra member is listed and exits 1.
@@ -238,7 +238,13 @@ def live_branches(top: str, did: "re.Pattern[str]") -> list[str]:
     """Branches on origin named for the dossier and merged into neither development nor a stub, newest first."""
     refs = _git(top, "for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "refs/remotes/origin")
     names = [r[len("origin/"):] for r in refs.splitlines() if r.startswith("origin/")]
-    bases = [f"origin/{n}" for n in names if n == "development" or n.startswith("stub/")]
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import branches   # the base and the batch prefix of the repository profile (development and stub/ without one)
+    try:
+        base, prefix = branches.base(top), branches.stub_prefix(top)
+    except Exception:   # a profile that does not load: the defaults, the session start reports the error
+        base, prefix = "development", "stub/"
+    bases = [f"origin/{n}" for n in names if n in (base, "development") or n.startswith(("stub/", prefix))]
     out = []
     for n in names:
         if NOT_BUILD.search(n) or not did.search(n):
@@ -810,8 +816,10 @@ def _py_constants(nav, text: str, S) -> list:
 
 
 def contract_members(path: str, text: str, is_block: bool = False):
-    """(top-level items in file order, Source, nav) for a .rs/.py/.cs text; raises
-    Refused for any other language, naming the supported ones."""
+    """(top-level items in file order, Source, nav) for a .rs/.py/.cs/TypeScript text; raises
+    Refused for any other language, naming the supported ones. TypeScript (and JavaScript) always goes
+    through code_nav's scanner, never the compiler: the block side is in contract form (`{ … }`), not
+    on disk, and both sides must be read by the same parser for the member-by-member comparison."""
     nav = _nav()
     ext = os.path.splitext(path)[1].lower()
     try:
@@ -827,9 +835,12 @@ def contract_members(path: str, text: str, is_block: bool = False):
             S = nav.Source(text)
             items = nav.parse_python(text) + _py_constants(nav, text, S)
             return sorted(items, key=lambda i: i.head), S, nav
+        if ext in nav.TS_EXTS:
+            parser = nav.TsParser(text)
+            return parser.parse(0, len(text), ""), parser.S, nav
     except nav.Unusable as err:
         raise Refused(f"{path}: cannot parse: {err}")
-    raise Refused(f"{path}: sync-contract reads .rs, .py and .cs (code_nav's parsers); "
+    raise Refused(f"{path}: sync-contract reads .rs, .py, .cs and {', '.join(nav.TS_EXTS)} (code_nav's parsers); "
                   f"{ext or 'this file type'} is not supported — hand-write that block")
 
 
@@ -1108,7 +1119,7 @@ def contract_blocks(lines: list[str]) -> list[tuple[str, int, int]]:
     return out
 
 
-SOURCE_EXTS = (".rs", ".py", ".cs")
+SOURCE_EXTS = (".rs", ".py", ".cs", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")  # code_nav.TS_EXTS
 
 
 def _non_source(lines: list[str], path: str, a: int) -> str | None:
@@ -1672,15 +1683,35 @@ def selftest() -> int:
           '        /// <summary>Area by h.</summary>\n        public double Area(int w, int h) => w * h;\n\n'
           '        /// <summary>Nested.</summary>\n        public struct Inner\n        {\n            public int V;\n        }\n    }\n\n'
           '    /// <summary>A point.</summary>\n    public record Point(int X, int Y);\n}\n')
+    TS = ('import { x } from "./x"\n\n/** The retry limit. */\nexport const MAX_RETRIES = 3\n\n'
+          '/**\n * Flushes the queue.\n * @invariant never drops an item\n */\n'
+          'export async function flush(q: Queue): Promise<number> {\n  return q.size\n}\n\n'
+          'export const double = (n: number): number => n * 2\n\n'
+          '/** A queue. */\nexport interface Queue {\n  size: number\n}\n\n'
+          'export class Worker {\n  /** How many ran. */\n  private count = 0\n'
+          '  /** Runs one job. */\n  async run(job: Job): Promise<void> {\n    this.count += 1\n  }\n}\n')
     DOS = ("## Contract\n\n### Definitions\n\n- **t** — x\n\n### `src/m.py`\n\n```python\nstale\n```\n\n"
-           "### src/lib.rs\n\n```rust\nstale\n```\n\n### src/Shape.cs\n\n```csharp\nstale\n```\n\n## Build log\n\n- first\n")
+           "### src/lib.rs\n\n```rust\nstale\n```\n\n### src/Shape.cs\n\n```csharp\nstale\n```\n\n"
+           "### src/flush.ts\n\n```ts\nstale\n```\n\n## Build log\n\n- first\n")
     with tempfile.TemporaryDirectory() as td:
         os.makedirs(os.path.join(td, "src"))
-        for name, body in (("m.py", PY), ("lib.rs", RS), ("Shape.cs", CS)):
+        for name, body in (("m.py", PY), ("lib.rs", RS), ("Shape.cs", CS), ("flush.ts", TS)):
             with open(os.path.join(td, "src", name), "w", encoding="utf-8") as fh:
                 fh.write(body)
         new, notes, problems = sync_contract(DOS, td)
-        check("sync-contract rebuilds all three blocks and verifies clean", len(notes) == 3 and problems == [])
+        check("SOURCE_EXTS covers every extension code_nav parses as TypeScript",
+              set(_nav().TS_EXTS) <= set(SOURCE_EXTS))
+        check("sync-contract rebuilds all four blocks and verifies clean",
+              notes == ["rebuilt `src/m.py`", "rebuilt `src/lib.rs`", "rebuilt `src/Shape.cs`", "rebuilt `src/flush.ts`"]
+              and problems == [])
+        check("sync-contract: a TypeScript block keeps docs and signatures, drops bodies and imports",
+              "export async function flush(q: Queue): Promise<number> { … }" in new and "@invariant never drops" in new
+              and "export const double = (n: number): number => …" in new and "async run(job: Job): Promise<void> { … }" in new
+              and "this.count += 1" not in new and 'import { x }' not in new)
+        ts_block = new.split("### src/flush.ts\n\n```ts\n", 1)[1].split("```", 1)[0]
+        cut = ts_block.replace("  async run(job: Job): Promise<void> { … }\n", "")
+        check("verify: a TypeScript member missing from the block is reported",
+              any("Worker.run" in b for b in verify_block("src/flush.ts", cut, TS)))
         try:
             sync_contract(DOS.replace("- first\n", "- first\n- MERGE P1 merged at abc1234\n"), td)
             check("sync-contract refuses after a MERGE line (#535)", False)

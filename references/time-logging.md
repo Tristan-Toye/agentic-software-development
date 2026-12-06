@@ -11,6 +11,11 @@ whole contract; the commands do not restate them.
 
 ## 1. It is the first action of the command — always
 
+**Unless the repository profile turns it off.** When
+`repo_profile.py get features.time_logging` prints `false`
+(`formats/repo-profile.md`), skip this file entirely, ask nothing, and log
+`TIME-LOGGING: skipped — disabled by repo profile (features.time_logging)`.
+
 Before any command-specific work (before Phase 0, before selecting a
 dossier), the orchestrator's **first step** is to invoke the
 DevKit **`time-logging` skill** (e.g. `twipe-devkit-dev:time-logging`). That
@@ -86,7 +91,7 @@ fair-share model attributes overlapping wall-clock across them. So:
 ticket the moment the session opens. Reconcile that with each command's phase
 order:
 
-- If the dossier already has a ticket (the `jira` field in its front matter),
+- If the dossier already has a ticket (the `ticket` field in its front matter, or `jira` in an older one),
   use it.
 - If none exists yet, **settle the ticket first** — with the user's approval,
   via the Rovo flow in the `time-logging` skill — before opening the session.

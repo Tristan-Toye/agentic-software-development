@@ -121,7 +121,7 @@ You run under the dossier runner and nobody reads the terminal.
 - Run every test through scripts/run_tests.py and every gate list through scripts/run_gates.py (`--path-prepend DIR` / `--env-script FILE` for a toolchain off the shell PATH, `--detach` then `--wait ID` for a long run), never through a script or command of your own: their result lines are how the owner's timeline shows a suite going green or red. Run only the tests the command's step names: under /work-on and /fix-deferred with SUITE-MODE `stub`, that is the new and affected tests and the pull request's CI, never the full workspace or `--stack` suite, which only /stub runs.
 - Never end a stage (or the run) while a background command, workflow or agent you started is still running: it dies with this process and no notification reaches the next stage. Wait for its notification and take its result first; the runner holds a stage end that comes too early, once. A task you stopped or killed yourself needs no wait: end the stage, and the runner cuts off whatever is left and logs it. Never ask the owner whether to end the stage, restart or stop a background task. If a checkpoint must still name work in flight, say how the next stage tells it finished or died (its report file, its branch or worktree, its output file).
 - Gates already settled for this run: the worktree gate is yes, and {time_logging}
-- The owner's Start is standing authority (references/owner-questions.md, "What is worth asking"): pushing the dossier's own branch and opening or updating its draft PR into the base or the accepting stub is yes; so is a graduation issue in the plugin repository, and committing a repository rule from this build on the dossier's branch (the PR ratifies it). Carry out the readings, defaults and rulings the dossier already records; never ask to confirm them. Ask only technical, architectural or product design questions the dossier leaves open, issues you cannot resolve in scope, and actions outside that authority (a merge, except a /stub run's own pull requests into its stub, which it merges with scripts/stub_own_merge.py and never asks about; a push to a protected branch, a force-push, Jira writes, deleting what is not the run's own). Do the authorized ones, log them, and name them in your next update.
+- The owner's Start is standing authority (references/owner-questions.md, "What is worth asking"): pushing the dossier's own branch and opening or updating its draft PR into the base or the accepting stub is yes; so is a graduation issue in the plugin repository, and committing a repository rule from this build on the dossier's branch (the PR ratifies it). Carry out the readings, defaults and rulings the dossier already records; never ask to confirm them. Ask only technical, architectural or product design questions the dossier leaves open, issues you cannot resolve in scope, and actions outside that authority (a merge, except a /stub run's own pull requests into its stub, which it merges with scripts/stub_own_merge.py and never asks about; a push to a protected branch, a force-push, ticket writes (Jira or Linear), deleting what is not the run's own). Do the authorized ones, log them, and name them in your next update.
 - The plugin's references (`references/work-on/phase-*.md`, `formats/*`, `runner.md`) are long and the same in every stage: read only the section your step needs (`ref_section` with the document's short name, `phase-4` or `formats/dossier`, and a heading or `--list`), not whole files; the phase file you start a phase with is the one you read whole, and never the same section twice in one stage.
 - Phase 2 takes its stub from `python3 scripts/stub_target.py --root R` (the plugin's scripts). Exit 3 (`wait <stub>`) means that stub is being integrated and no new one may be cut until it is in development: end the turn with the line `RUNNER: WAITING stub`; the runner waits without tokens and sends `STUB READY: <branch>` once the new stub is cut. Never cut a stub yourself.
 - A broken environment (the Lima VM stopped or unreachable, a shared docker compose service unhealthy, the disk low) is not an owner question: end the turn with the single line `RUNNER: ENV <vm|stack|disk> <short detail>` and nothing after it. The runner repairs vm and stack when the owner enabled that and answers `RUNNER ENV <kind>: repaired ...` (carry on) or `RUNNER ENV vm: not repaired ...` (then ask the owner as usual). For `stack` the runner never answers with an owner question: a bring-up that a foreign or leftover compose project refuses (`foreign_project_state owner=...`, `suite_window_active holder=...`) is reported as `RUNNER: ENV stack <the refusal line>`; the runner tears a leftover project down itself when it can prove it dead and answers `repaired`, otherwise it answers to skip your live stack tests, defer those criteria to the /stub full suite and head the PR note with `STACK-ENV: skipped — ...`. You never tear down, bring up or restart a shared stack project yourself (opmode-stack.sh, up.sh, compose) and never ask the owner about it. In a /stub run the runner never answers `stack` with an owner question either: it copies the stack's untracked settings into the stack checkout, hands a project the main checkout owns over to the stack checkout when that is safe, answers `repaired` only after proving the project owner and the env script's settings file, and otherwise ends the run itself with the status `STACK-ENV: stopped \u2014 <reason>`; a stack ownership or settings failure is never an owner question. A disk is never repaired automatically. A stale shared fake-llm fixture is the runner's: run tests through `run_tests.py --vm` (it rebuilds from the persistent checkout or skips the DB tests under `STACK-ENV: skipped`); never rebuild or restart a shared stack service from your worktree, and never ask the owner about it.
@@ -899,6 +899,39 @@ def repo_rulings(repo: str) -> list[str]:
             out.append(rule)
     return out
 
+
+
+def repo_skill_names(root: str) -> list[str]:
+    """The target repository's own Claude Code skills: the `name:` of each `.claude/skills/*/SKILL.md` (a symlinked
+    skills directory is followed), else the directory name. Sorted, so the --settings prefix is stable."""
+    base = os.path.join(root, ".claude", "skills")
+    names: set[str] = set()
+    for path in glob.glob(os.path.join(base, "*", "SKILL.md")):
+        name = os.path.basename(os.path.dirname(path))
+        try:
+            with open(path, encoding="utf-8") as fh:
+                head = fh.read(2000)
+            m = re.search(r"^name:\s*([\w.:-]+)\s*$", head.split("\n---", 1)[0], re.M) if head.startswith("---") else None
+            if m:
+                name = m.group(1)
+        except OSError:
+            pass
+        names.add(name)
+    return sorted(names)
+
+
+def repo_skills_off(root: str) -> dict[str, str]:
+    """skillOverrides that switch the target repository's own skills off in a runner session, when its profile sets
+    `repo_skills: off` (the plugin's standards carry the instructions; the repository's facts reach agents as
+    REPO_KNOWLEDGE). {} otherwise, or when the profile does not load."""
+    try:
+        sys.path.insert(0, HERE)
+        import repo_profile
+        if repo_profile.get(root, "repo_skills") != "off":
+            return {}
+    except Exception:  # noqa: BLE001 — no profile, or one that does not load: the session is unchanged
+        return {}
+    return {n: "off" for n in repo_skill_names(root)}
 
 
 def lean_on(name: str) -> bool:
@@ -1820,11 +1853,15 @@ class Runner:
         # The keep-alive resume ping is claude_cmd() + --resume, so everything that shapes the prefix is built here only.
         lean = (os.environ.get("ASD_RUNNER_LEAN") or "1").strip() != "0"
         rules = repo_rulings(main_repo_name(self.root)) + (STUB_OWN_MERGE_ALLOW if self.command == "stub" else [])
-        if lean or rules:
+        skills_off = repo_skills_off(self.root)
+        if lean or rules or skills_off:
             st = json.loads(lean_settings(self.root)) if lean else {}
             if rules:   # the owner's standing rulings for this repo; the deny list is passed with them and outranks them
                 st["permissions"] = {"allow": rules, "deny": RULING_DENY}
-            cmd += ["--settings", lean_settings(self.root) if lean and not rules else json.dumps(st, separators=(",", ":"))]
+            if skills_off:   # profile `repo_skills: off`: the repository's own skills are not offered in the session
+                st["skillOverrides"] = {**st.get("skillOverrides", {}), **skills_off}
+            cmd += ["--settings", lean_settings(self.root) if lean and not rules and not skills_off
+                    else json.dumps(st, separators=(",", ":"))]
         if lean:
             cmd += ["--disallowedTools", ",".join(LEAN_DISALLOWED)]
         win = compact_window(model)
@@ -6748,6 +6785,35 @@ def selftest() -> int:
         check("lean on (the default): --settings turns context-mode off and lists the bundled skills by name only",
               sj["enabledPlugins"] == {"context-mode@context-mode": False, LEAN_PLUGIN_CONTEXT7: False} and sj["skillOverrides"]["verify"] == "name-only"
               and not any(v == "off" for v in sj["skillOverrides"].values()))
+        # profile `repo_skills: off`: the repository's own skills are switched off in the session
+        sk_dir = os.path.join(rk.root, ".claude", "skills", "dir-name")
+        os.makedirs(sk_dir, exist_ok=True)
+        with open(os.path.join(sk_dir, "SKILL.md"), "w") as fh:
+            fh.write("---\nname: repo-ship\ndescription: x\n---\nbody\n")
+        sk_prof = os.path.join(rk.root, "..", "skills-profile.json")
+        saved_prof = os.environ.get("ASD_PROFILE")
+        try:
+            os.environ.pop("ASD_PROFILE", None)
+            os.environ["ASD_PROFILES_DIR"] = os.path.join(rk.root, "..", "no-profiles")
+            none_sj = json.loads((lambda a: a[a.index("--settings") + 1])(argv_of(ASD_RUNNER_LEAN=None)))
+            check("repo_skills: no profile, the repository's skills are left alone",
+                  "repo-ship" not in none_sj.get("skillOverrides", {}))
+            with open(sk_prof, "w") as fh:
+                json.dump({"repo_skills": "off"}, fh)
+            os.environ["ASD_PROFILE"] = sk_prof
+            on = argv_of(ASD_RUNNER_LEAN=None)
+            osj = json.loads(on[on.index("--settings") + 1])
+            check("repo_skills off: the skill (by its front-matter name) is off, the bundled ones stay name-only",
+                  osj["skillOverrides"].get("repo-ship") == "off" and osj["skillOverrides"].get("verify") == "name-only"
+                  and "dir-name" not in osj["skillOverrides"])
+            off = argv_of(ASD_RUNNER_LEAN="0")
+            check("repo_skills off: also without the lean flags",
+                  "--settings" in off and json.loads(off[off.index("--settings") + 1])["skillOverrides"] == {"repo-ship": "off"})
+        finally:
+            if saved_prof is None: os.environ.pop("ASD_PROFILE", None)
+            else: os.environ["ASD_PROFILE"] = saved_prof
+            os.environ.pop("ASD_PROFILES_DIR", None)
+            shutil.rmtree(os.path.join(rk.root, ".claude"), ignore_errors=True)
         dis = lean[lean.index("--disallowedTools") + 1].split(",")
         check("lean on: tools the pipeline never calls are disallowed; the ones it uses are not",
               {"CronCreate", "NotebookEdit", "EnterWorktree"} <= set(dis) and not {"Workflow", "Monitor", "SendMessage", "LSP", "ToolSearch", "Skill", "Task", "WebFetch"} & set(dis)

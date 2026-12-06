@@ -47,8 +47,19 @@ VERIFY_EMBEDDED: |
    script's real write line and marker. Omit when no owned path has that
    shape.>
 STANDARDS: ${PLUGIN_ROOT}/skills/standards/engineering-standards.md
-JIRA_KEY: PROJ-142
-COMMIT_SUBJECT: <only when JIRA_KEY is none: the subject form, e.g. `feat: <what>`>
+PACKS: |
+  <only when a technology pack applies: one absolute path per pack, written by
+   compose_payloads.py (skills/standards/packs/README.md)>
+REPO_STANDARDS: |
+  <only when the profile's `standards` names files for this role: one absolute
+   path per file>
+REPO_KNOWLEDGE: |
+  <only when the profile's `knowledge` has area files for this role and change:
+   one absolute path per file (references/formats/repo-knowledge.md)>
+VOCABULARY: <only with the profile's `glossary`: its absolute path>
+TICKET_KEY: PROJ-142      # the dossier's ticket: (Jira or Linear); the old name JIRA_KEY still reads
+COMMIT_SUBJECT: <when TICKET_KEY is none, or always under the profile's commits.subject:
+   conventional: the subject form, e.g. `feat: <what>` or `type(scope): summary`>
 # the report must end with a TOUCHED_BEYOND section (see the field rules)
 ```
 
@@ -115,7 +126,17 @@ VERIFY_EMBEDDED: |
    heredoc itself: the fix round is the recorded escape, where re-indented
    except clauses passed bash -n and killed every invocation at parse time>
 STANDARDS: ${PLUGIN_ROOT}/skills/standards/engineering-standards.md
-JIRA_KEY: PROJ-142
+PACKS: |
+  <only when a technology pack applies: one absolute path per pack, written by
+   compose_payloads.py (skills/standards/packs/README.md)>
+REPO_STANDARDS: |
+  <only when the profile's `standards` names files for this role: one absolute
+   path per file>
+REPO_KNOWLEDGE: |
+  <only when the profile's `knowledge` has area files for this role and change:
+   one absolute path per file (references/formats/repo-knowledge.md)>
+VOCABULARY: <only with the profile's `glossary`: its absolute path>
+TICKET_KEY: PROJ-142
 ```
 
 In `fix` mode the suite is the invariant, not a collateral-damage check: a red
@@ -207,9 +228,13 @@ job.
   `COMMIT_ENV` run before `git commit`; it is an environment, not a bypass,
   and the hook still runs and may still refuse. `check_payload.py` warns on a
   toolchain `HOOKS` with no `COMMIT_ENV`.
-- **`JIRA_KEY: none` comes with `COMMIT_SUBJECT` (#431).** With no ticket by
+- **`TICKET_KEY: none` comes with `COMMIT_SUBJECT` (#431).** With no ticket by
   the owner's ruling the subject is a conventional-commit line with no key
-  and never the dossier ID; `verify_return.py --dossier-id ID` flags a new
+  and never the dossier ID. The repository profile's `commits.subject:
+  conventional` puts `COMMIT_SUBJECT` (`type(scope): summary`, no key) on
+  every implementer payload, with a key or without; the PR body names the
+  ticket. `TICKET_KEY` was `JIRA_KEY`: `check_payload.py` accepts either
+  name, and `compose_payloads.py --set JIRA_KEY=` sets `TICKET_KEY`; `verify_return.py --dossier-id ID` flags a new
   commit whose subject carries it as `COMMIT-ID-LEAK`.
 - **`HOOKS` is always present, `none` allowed, and the agent's rule under it
   changes only for `EXPECTED_HOOK_OUTPUTS`**: stop and report on a refusal,

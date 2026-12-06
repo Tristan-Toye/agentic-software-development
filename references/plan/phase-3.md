@@ -114,6 +114,18 @@ exist`. For principle 7, use the `STANDARD:` lines of the findings file: `fits`
 → recommend it over a mechanism of your own; `awkward` → do not recommend it,
 and the row's Why names it and says what does not fit.
 
+### Design it twice (optional)
+
+Use this step for a module whose interface is the main risk of the plan. It is
+not a gate. Sketch two radically different interfaces for the module, or give
+the same brief to two sub-agents with different constraints (for example,
+"at most three entry points" and "make the most common call trivial"). Each
+sketch states the interface, one caller's use of it, and what it hides.
+Compare the two on depth (behaviour per unit of interface) and on how simple
+the callers become. Pick one, or merge the best parts. Record the result as a
+decision row: the Choice is the interface, and the Why names the other sketch
+and the one reason it lost.
+
 ### Premises: check before you ask
 
 The owner must never have to find out, in the discussion, that a row rested

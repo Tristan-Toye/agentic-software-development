@@ -1,0 +1,251 @@
+<!-- /work-on, the proof phase. It runs only in a repository whose profile turns
+     `features.proofs` on. It has no phase number of its own: it is four stages
+     inside Phases 1, 2, 6, 7 and 9. Read the section for the stage you are in
+     with `ref_section` (name `phase-proofs`), never the whole file ahead of its
+     stage. The rules that hold in every phase stay in primary-agents/work-on.md. -->
+<!-- Reads: Acceptance criteria, Work packages -->
+
+## The proof phase — prove the change on the running stack
+
+A green suite proves the code. The proof phase proves the change to a person:
+it starts the repository's own local stack, runs the integration tests that
+own the criteria, and, for a change a user can see, takes screenshots of the
+same flows before and after the change. A reviewer lens checks the captures
+against the criteria, and the captures go to the PR and to the ticket.
+
+The phase runs only when the repository profile turns `features.proofs` on
+(`references/formats/repo-profile.md`). With the switch off, none of its steps
+runs and no record is due. Every command it runs is a profile key; the one
+script is `scripts/proof_run.py`, and a manual session and a runner session run
+it the same way.
+
+### Rules that hold in this phase
+
+- **The before capture is taken from the base, before any change lands.** It
+  is the only time the base is in `X`, so a second checkout is never needed
+  later. A missed before capture is not recovered from another checkout: the
+  after capture goes out alone, and the PR section says so.
+- **The proof script is saved.** The GUI steps live in
+  `.discovery/proofs/<ID>/steps.json` and the integration tests in
+  `.discovery/proofs/<ID>/itest.json`, so a combined batch branch can replay
+  them (`proof_run.py replay`).
+- **No proof is published unchecked.** `proof_run.py verify` passes, then the
+  `proof` lens passes, then `proof_run.py attach` runs. `attach` refuses a
+  bundle whose checks failed.
+- **A video is a real recording.** `verify` reads each video with
+  `ffprobe -v error -show_streams -show_format` and decodes it whole with
+  `ffmpeg -v error -i <file> -f null -`. A video that fails is recorded again,
+  never replaced by a slideshow of screenshots.
+- **The stack runs on seed data only.** When `proofs.stack.allowed_dumps` is
+  set, `stack up` reads `proofs.stack.seed_source` and stops the stack when it
+  names other data. The commands that `guardrails.blocked_commands` names
+  (production dumps, a production database) are refused by the Bash guard in
+  every session.
+- **A login link is a credential.** `proof_run.py` gives it to the driver in
+  the environment only; never copy it into a step list, a note, a log line or
+  a capture.
+- **Never edit a test to make a proof pass.** A red integration test here is
+  a Phase 6 failure, ruled by the Phase 6 table.
+
+### Phase 1 — does the proof phase apply
+
+Run `python3 ${PLUGIN_ROOT}/scripts/proof_run.py applies --root <main checkout> --dossier <ID>`.
+It is mechanical. It prints `enabled`, `gui` and `itest`:
+
+- `gui` is true when a criterion carries `env: gui`, or when a path of
+  `## Work packages` matches a glob of `proofs.gui.paths`. Later, with
+  `--base <baseline>`, the paths the branch changed count too.
+- `itest` is true when the profile names `proofs.integration_tests`.
+
+Log `PROOFS-PLAN: gui <yes|no> (<reasons>), itest <yes|no>`. With neither,
+log `PROOFS: skipped — no GUI path, no env: gui criterion and no integration-test command`
+(`proof_run.py skip --root <X> --dossier <ID> --log <dossier> --reason '...'`) and the phase is done.
+
+### Phase 2 — before: capture the base
+
+Only when `PROOFS-PLAN` says `gui yes`. Do it right after `X` exists and
+before the contract commit: the stubs fail loudly, so a page that calls a
+stubbed member shows an error instead of the base.
+
+1. **Write the proof script**, `.discovery/proofs/<ID>/steps.json`, one flow
+   per GUI criterion (format below). A flow walks the path a person takes to
+   see the criterion. At the base the new element does not exist, so the flow
+   names its `before` shot: the before run stops there. A flow for a page the
+   change adds takes `"phases": ["after"]`.
+2. **Capture.** `python3 ${PLUGIN_ROOT}/scripts/proof_run.py capture --root <X> --dossier <ID> --phase before`.
+   It starts the stack when it is not running (`proofs.stack.up`), waits until
+   the URL of `proofs.stack.url` answers, checks the seed data, logs in with
+   `proofs.login` when the profile names it, runs each flow at each viewport of
+   `proofs.gui.viewports` (desktop 1440 and mobile 390 by default), writes
+   `.discovery/proofs/<ID>/before/` with `manifest.json`, and stops the stack
+   it started.
+3. **Check it.** `proof_run.py verify --root <X> --dossier <ID> --bundle <the before bundle> --log <live dossier>`.
+   A failed flow at the base is a proof-script defect: fix the step list and
+   capture again. Exit 2 (`proofs.stack.up` or `proofs.stack.url` not set) is
+   a profile gap: log `PROOFS-BEFORE: not taken — <reason>` and go on.
+
+Checkpoint as `Phase 2 — proofs before` when it took more than a few calls.
+
+**The step list.** `steps.json` is JSON:
+
+```json
+{
+  "login": true,
+  "flows": [
+    {
+      "name": "settings-saved-banner",
+      "criterion": 3,
+      "before": "form",
+      "video": false,
+      "steps": [
+        {"goto": "/settings"},
+        {"wait_for": "role=heading[name='Settings']"},
+        {"screenshot": "form"},
+        {"click": "role=button[name='Save']"},
+        {"expect_text": "Settings saved"},
+        {"screenshot": "saved"}
+      ]
+    }
+  ]
+}
+```
+
+Each step has one action: `goto` (a path on the stack's URL), `click`,
+`fill` (`[selector, text]`), `press` (`[selector, key]`), `hover`, `select`
+(`[selector, value]`), `check`, `scroll_to`, `wait_for` (a selector becomes
+visible), `wait_for_url`, `expect_text`, `wait` (milliseconds, at most 10 000)
+and `screenshot` (a name, or `{"name": ..., "full_page": false}`). Selectors
+are Playwright selectors. A flow takes `"viewports": ["desktop"]` to run on
+some viewports only, and `"video": true` for behaviour that depends on time
+(an animation, streaming, a drag, a hover menu): the driver then records the
+flow. A flow with no `screenshot` step gets one at its end. Files are named
+`<flow>-<shot>-<viewport>.png` and `<flow>-<viewport>.webm`.
+
+The driver is `scripts/proof_driver.mjs`. It runs on node with the
+repository's own Playwright, resolved from `proofs.gui.playwright_from`; it
+needs no browser tool of the session, so a runner session (`claude -p`) takes
+the same captures as a manual one.
+
+The tools never depend on the calling shell. Every command a proof runs (the
+stack, the login, the tests, the driver) gets the checkout's pinned toolchain:
+`mise env` in the checkout when mise is installed, then mise's shims,
+Homebrew and `~/.local/bin` behind the caller's PATH. Before a capture,
+`proof_run.py` checks that the repository's Playwright loads, that a browser
+launches (Playwright's chromium, else the installed Chrome) and, for a video
+flow, that a video records. A missing browser or video encoder is installed
+with the repository's own Playwright CLI (`playwright install chromium|ffmpeg`,
+into Playwright's user cache, never the checkout) and checked again.
+
+### Phase 6 — after: prove the green head
+
+When the suite is first green (Phase 6), before the review:
+
+1. **Integration tests.** When `PROOFS-PLAN` says `itest yes`:
+   `proof_run.py itest --root <X> --dossier <ID> [--tests a,b] [--with-stack]`.
+   The default tests are the `owner:` files of the criteria. The run goes to
+   the after bundle with its log and exit code, and the test list is saved for
+   a replay. `--with-stack` starts the stack first and stops it after, for
+   tests that need it. A red run is a Phase 6 failure: rule it by the Phase 6
+   table, then run it again.
+2. **GUI.** When `PROOFS-PLAN` says `gui yes` (or `applies --base <baseline>`
+   now says so): finish the step list. You may add steps after a flow's
+   `before` shot, now that the new elements have names; never change the steps
+   up to it, so the before and after show the same path. Then
+   `proof_run.py capture --root <X> --dossier <ID> --phase after`.
+3. **Check.** `proof_run.py verify --root <X> --dossier <ID> --log <live dossier>`
+   writes `PROOF-VERIFY:`. Every problem it lists is fixed before the review:
+   a step that failed, a page error, a PNG of the wrong width, a video that
+   ffprobe or ffmpeg refuses, a red integration run. A missing before capture
+   is a warning, not a problem.
+4. **The cheap VRT check.** `proof_run.py vrt --root <X> --local --log <live dossier>`
+   runs `proofs.vrt.local_check` (for example, a check that every story
+   carries its visual-test tag). The full visual-regression suite never runs
+   locally; CI runs it (Phase 9).
+
+Checkpoint as `Phase 6 — proofs after`.
+
+### Phase 7 — the proof lens
+
+In the first review round, spawn the `proof` lens beside the code lenses, in
+the same message, when the after bundle has a capture:
+
+```
+python3 ${PLUGIN_ROOT}/scripts/compose_payloads.py --kind reviewer --dossier <live dossier> --root <X> \
+  --out <X>/.agent-staging/payloads/RV-proof.md --set LENS=proof \
+  --set CAPTURES=<after bundle>/manifest.json --set BEFORE=<before bundle>/manifest.json
+```
+
+Lint it and paste it as the spawn prompt like every other lens
+(`compose_payloads.py --emit-prompt <final>`).
+
+It gets the captures and the criteria, never the code or the diff
+(`references/reviewer-lenses/proof.md`). Log one line per finding:
+`PROOF-REVIEW: PROOF-<n> <kind> — <capture> — <one line> — <blocking|warn>`.
+Route each blocking finding:
+
+| Kind | Who acts |
+|---|---|
+| `wrong-behaviour`, `regression`, `broken-ui`, `error-overlay` | The implementation: a Phase 7 fix round (`implementer MODE: fix`), the finding as its change request. Capture and check again after the fix. |
+| `missing-proof`, `capture-defect` | You: fix the step list, capture and check again. |
+| `customer-data` | Nothing is uploaded. Find where the data came from (the seed, a fixture), remove it, capture and check again. |
+
+A `warn` finding goes into the PR section's text. The lens is done when it
+returns `PASS`, or when every finding left is `warn`. Re-spawn it only on new
+captures, with `ROUND` raised.
+
+### Phase 9 — the VRT result and the attachment
+
+After the PR exists and its CI has run (Phase 9, step 4), before `status: pr`:
+
+1. **CI's visual-regression result**, when the profile names
+   `proofs.vrt.ci_check` or `proofs.vrt.comment_marker`:
+   `proof_run.py vrt --root <X> --pr <URL> --log <live dossier>`. It prints the
+   check's state, the report link and the comment's text, and logs `VRT:`.
+   Exit 2 means the result is not there yet: wait for CI as Phase 9 says, then
+   run it again. A CI job that skips a draft PR reports nothing until the PR is
+   ready. Then rule every changed snapshot: intended, when the dossier's
+   criteria or `## Approach` say the change alters it, or an unintended
+   regression. Log `VRT-RULING: <snapshot> — intended (<criterion>) | regression`.
+   A regression blocks: it goes back to Phase 7 as a `regression` finding.
+2. **Attach.** `proof_run.py attach --root <X> --dossier <ID> --bundle <after bundle> --pr <URL> --vrt '<the VRT: line text>' --log <live dossier>`.
+   It uploads every capture of the before and after bundles to the ticket
+   (the `ticket:` front-matter field, or `jira:` in an older dossier) through
+   `scripts/tracker.py attach`, writes or replaces the PR body's `## Proofs`
+   section, and comments on the ticket once with the same summary. The PR
+   section depends on `proofs.attach`:
+   - `ticket-links`: the section links each capture's ticket attachment. GitHub
+     has no API that uploads an image to a PR.
+   - `commit:<dir>`: the captures are committed on the branch under
+     `<dir>/<ticket>/before|after/`, and the section links them there. Push the
+     commit with the branch.
+
+   A tracker with no attachments (`tracker.py` exit 3, or no ticket) is
+   recorded in the section as the reason, and the PR section still lands.
+   `attach` writes `PROOFS: attached — ...`. The validator refuses `status: pr`
+   in a proofs-enabled repository without a `PROOFS:` line.
+
+Checkpoint as `Phase 9 — proofs attached`.
+
+### Skipping
+
+A skip is only for a change with nothing to prove (Phase 1: no GUI and no
+integration tests). `proof_run.py skip` refuses anything else.
+
+When a proof that applies cannot run, after the script's own repair (above)
+and the stack repair, it is blocked, never skipped: log
+`PROOFS: blocked — <what failed and what was tried>` with `proof_run.py
+blocked --log <live dossier> --reason '...'`, and ask the owner
+(`references/owner-questions.md`) with the error. The validator keeps the
+dossier from `status: pr` while the last line is `blocked`. Fix the cause and
+run the phase again; only the owner's ruling turns it into a skip:
+`proof_run.py skip --root <X> --dossier <ID> --log <live dossier> --reason '...'
+--owner-ruling 'OWNER-RULING <ID> <date>'`, which also goes in the PR
+description.
+
+### Replaying on a batch branch
+
+`proof_run.py replay --root <checkout> --dossier <ID> --out <dir>` runs a
+dossier's saved step list and integration tests again on the checkout it is
+given (a combined batch branch), checks the result like `verify`, and writes
+the bundle with its `manifest.json` to `<dir>`. `proof_run.py attach` with that
+bundle attaches it like any other.

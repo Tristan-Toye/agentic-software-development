@@ -66,6 +66,12 @@ Check, in this order:
    stands. Its premise is still checked. The fix for a missing premise line is
    the line itself, written by the plan from the code; say so in the change
    request, and never ask for a new owner card for it.
+10. **Module depth.** For each new module in `## Contract` and
+   `## Work packages`: does it pass the deletion test? If its complexity
+   vanishes when you delete it, it is a pass-through: ask for a merge into its
+   caller. A module whose interface is nearly as large as its body is shallow.
+   A new interface needs two real cases (for example, the production adapter
+   and a test adapter); one case is a hypothetical seam.
 
 ### Product coherence — when `PRODUCT_MODEL` is in your payload
 
@@ -111,7 +117,7 @@ OWNER-LOAD: <CONFIRM rows> + <OWNER-QUESTIONs> + <PROMOTEs> = <n>
 ```
 
 - **BLOCKING** — a product or architecture defect that makes the plan wrong
-  (a failed check 1–9 that changes what is built is BLOCKING). Not for text
+  (a failed check 1–10 that changes what is built is BLOCKING). Not for text
   consistency.
 - **OWNER-QUESTION** — at most 3; only what the owner alone can decide. Never
   repeat a register CONFIRM; cite its ID instead.
@@ -119,7 +125,7 @@ OWNER-LOAD: <CONFIRM rows> + <OWNER-QUESTIONs> + <PROMOTEs> = <n>
   one-way trigger AND the owner would notice the outcome.
 - **P5** — a mechanical issue: criterion against contract, a missing contract
   block, front matter, the ADR list, an unreachable criterion, an anchor that
-  does not hold (a failed check 1–9 the planner fixes without changing what is
+  does not hold (a failed check 1–10 the planner fixes without changing what is
   built).
 - **NOTE** — everything else.
 

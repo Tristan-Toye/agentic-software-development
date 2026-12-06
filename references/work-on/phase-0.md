@@ -4,6 +4,14 @@
 
 ## Phase 0 — Select the dossier and route the run
 
+**Repository profile — first, before the gates.** The session start shows
+the repository profile when the repository has one (`formats/repo-profile.md`).
+When it did not show and you are unsure, run
+`python3 ${PLUGIN_ROOT}/scripts/repo_profile.py summary`. A profile that does
+not load stops the run: show the user the error. Every switch it sets binds
+this run over any phase text that assumes the default, and a step it turns
+off is recorded `skipped — disabled by repo profile (<key>)`, never run.
+
 **Gates — before anything else.** Follow
 `${PLUGIN_ROOT}/references/time-logging.md` for the time-logging gate.
 This command creates worktrees by design, so state that plainly and get the

@@ -13,6 +13,15 @@ WORKTREE_DIR: /abs/path/repo            # ${RUN_ROOT}: the main checkout in
 CRITERIA: |
   <the acceptance criteria, verbatim>
 STANDARDS: ${PLUGIN_ROOT}/skills/standards/engineering-standards.md
+PACKS: |
+  <only when a technology pack applies: one absolute path per pack, written by
+   compose_payloads.py (skills/standards/packs/README.md)>
+REPO_STANDARDS: |
+  <only when the profile's `standards` names files for this role: one absolute
+   path per file>
+REPO_KNOWLEDGE: |
+  <only when the profile's `knowledge` has area files for this role and change:
+   one absolute path per file (references/formats/repo-knowledge.md)>
 CONTEXT_DOCS: /abs/path/repo/docs/adr/0003-session-store.md
 PRODUCT_MODEL: /abs/path/repo/docs/product/model.md   # or `none`
 ADR_INDEX: /abs/path/repo/docs/adr/index.md
@@ -53,6 +62,15 @@ RUN_EVIDENCE: |
 CRITERIA: |
   <the acceptance criteria, for context>
 STANDARDS: ${PLUGIN_ROOT}/skills/standards/engineering-standards.md
+PACKS: |
+  <only when a technology pack applies: one absolute path per pack, written by
+   compose_payloads.py (skills/standards/packs/README.md)>
+REPO_STANDARDS: |
+  <only when the profile's `standards` names files for this role: one absolute
+   path per file>
+REPO_KNOWLEDGE: |
+  <only when the profile's `knowledge` has area files for this role and change:
+   one absolute path per file (references/formats/repo-knowledge.md)>
 RULES: |
   # ocr delegate rule, narrowed to this lens. `none` when nothing resolved.
   #### Performance
@@ -102,10 +120,39 @@ RUN_EVIDENCE: |
 CRITERIA: |
   <the acceptance criteria, for context>
 STANDARDS: ${PLUGIN_ROOT}/skills/standards/engineering-standards.md
+PACKS: |
+  <only when a technology pack applies: one absolute path per pack, written by
+   compose_payloads.py (skills/standards/packs/README.md)>
+REPO_STANDARDS: |
+  <only when the profile's `standards` names files for this role: one absolute
+   path per file>
+REPO_KNOWLEDGE: |
+  <only when the profile's `knowledge` has area files for this role and change:
+   one absolute path per file (references/formats/repo-knowledge.md)>
 RULES: none
 CONTEXT_DOCS: none
 ARBITRATIONS: |
   none
+ROUND: 1
+```
+
+`LENS: proof` — only in a repository whose profile turns `features.proofs`
+on, once the after bundle passed its checks (`references/work-on/phase-proofs.md`).
+It gets the captures and the criteria and nothing of the code: no `SCOPE`, no
+`CONTRACT`, no `RUN_EVIDENCE`, no `DIFF` (`check_payload.py` refuses each of
+them). `compose_payloads.py --kind reviewer --set LENS=proof` fills `CRITERIA`
+and `DATA_CHECK` (the profile's `proofs.data_check`); `CAPTURES` and `BEFORE`
+come with `--set`:
+
+```
+LENS: proof
+WORKTREE_DIR: /abs/path/repo-W-014
+CRITERIA: |
+  <the acceptance criteria, verbatim>
+CAPTURES: /abs/path/repo/.discovery/proofs/W-014/after/manifest.json
+BEFORE: /abs/path/repo/.discovery/proofs/W-014/before/manifest.json   # when a before bundle exists
+DATA_CHECK: block              # or `warn`, from proofs.data_check
+STANDARDS: ${PLUGIN_ROOT}/skills/standards/engineering-standards.md
 ROUND: 1
 ```
 
@@ -150,8 +197,8 @@ PRIOR_CRS: |
   prevent. **The orchestrator narrows it per lens before it is a payload
   field**, and a rule that belongs to no lens is dropped, not distributed.
   It is a checklist, not a licence: a rule still becomes a CR only with that
-  lens's evidence, and it loses to `STANDARDS`, `CONTEXT_DOCS` and
-  `ARBITRATIONS` whenever they disagree. `RULES: none` is a valid field and
+  lens's evidence, and it loses to `STANDARDS`, `PACKS`, `REPO_STANDARDS`,
+  `CONTEXT_DOCS` and `ARBITRATIONS` whenever they disagree. `RULES: none` is a valid field and
   the right one when nothing resolved or `ocr` was unavailable — the field
   stays present so a lens can tell "no rules" from "forgotten".
 - **`CONTRACT` comes from the dossier's `## Contract`, never from the contract

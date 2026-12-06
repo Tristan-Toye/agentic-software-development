@@ -144,7 +144,7 @@ def dossier_from_text(text: str, name: str) -> dict:
         "status": str(fm.get("status") or "planned"),
         "created": fm.get("created"),
         "updated": fm.get("updated"),
-        "jira": fm.get("jira"),
+        "jira": fm.get("ticket") or fm.get("jira"),
         "branch": fm.get("branch"),
         "worktree": fm.get("worktree"),
         "pr": fm.get("pr"),

@@ -1,0 +1,110 @@
+{
+  "version": 1,
+  "languages": "auto",
+  "branches": {
+    "base": "development",
+    "release": "production"
+  },
+  "contract_docs": "persistent",
+  "features": {
+    "adr": true,
+    "visual_review": true,
+    "architecture_diagrams": true,
+    "learned_rules": true,
+    "product_model": true,
+    "time_logging": true,
+    "deferred": true,
+    "product_summary": true,
+    "proofs": false,
+    "stress_test": false,
+    "closeout_review": false
+  },
+  "adr": {
+    "format": "asd",
+    "dir": "docs/adr"
+  },
+  "product_model": {
+    "path": "docs/product/model.md"
+  },
+  "tracker": {
+    "kind": "jira",
+    "require_issue": false,
+    "team": null,
+    "token_file": null
+  },
+  "nav": {
+    "structural": true,
+    "contract": "everywhere",
+    "enforce": "redirect"
+  },
+  "delivery": {
+    "flows": null,
+    "stub": {
+      "branch": "stub/<date>",
+      "target": "development",
+      "verify": "stack-suite"
+    },
+    "kanban": {
+      "target": "development",
+      "verify": "ci"
+    }
+  },
+  "worktree": {
+    "create": null,
+    "create_package": null,
+    "remove": null
+  },
+  "commits": {
+    "subject": "key-prefix"
+  },
+  "guardrails": {
+    "blocked_commands": []
+  },
+  "proofs": {
+    "stack": {
+      "up": null,
+      "url": null,
+      "down": null,
+      "ready_timeout": 600,
+      "seed_source": null,
+      "allowed_dumps": []
+    },
+    "login": null,
+    "integration_tests": null,
+    "gui": {
+      "paths": [],
+      "viewports": [
+        {
+          "name": "desktop",
+          "width": 1440,
+          "height": 900
+        },
+        {
+          "name": "mobile",
+          "width": 390,
+          "height": 844
+        }
+      ],
+      "playwright_from": "."
+    },
+    "data_check": "block",
+    "attach": "ticket-links",
+    "vrt": {
+      "local_check": null,
+      "ci_check": null,
+      "comment_marker": null
+    }
+  },
+  "standards": {},
+  "packs": {
+    "enable": [],
+    "disable": [],
+    "override": {}
+  },
+  "glossary": null,
+  "repo_skills": "load",
+  "knowledge": null,
+  "closeout_review": {
+    "command": null
+  }
+}

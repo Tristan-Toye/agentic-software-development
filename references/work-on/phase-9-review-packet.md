@@ -29,6 +29,22 @@ list of `{"kind": "invariant" | "pre-mortem", "text", "anchor", "check"}` before
 the run. An `anchor` is a `path:line` that exists or `test:<name>` found in the
 tree; anything else is kept as `speculative`.
 
+**Complexity delta (producer: manual until scripted).** The orchestrator computes it in
+the same turn, on the same head, from `git diff --numstat <BASE>...HEAD` and a grep of
+the added and removed lines:
+
+- **LOC, split by kind.** Runtime lines (executable code) added and removed. Declarative
+  lines added and removed, one count each for config, schema, types, tests and docs. A
+  file counts by its path and extension.
+- **Net concepts.** New exported names, types, modules and config keys, minus the
+  removed ones, each listed by name.
+
+Write one `COMPLEXITY: runtime +a/-r; config, schema, types, tests, docs +/- each;
+concepts +n/-m (net k): <names>` line in `## Build log` and in the PR description's
+`## What changed`. The reviewer reads it against the change's claim. Declarative growth
+alone is not complexity. A change that claims to simplify but adds net concepts gets a
+question: what does each new concept buy?
+
 Schemas: `references/visual-review/review-packet-<name>.schema.json`. A skipped
 producer (no graph, a language the extractor does not cover, no git range) still
 writes its file with `skipped`; read the receipt line, do not retry, and go on.

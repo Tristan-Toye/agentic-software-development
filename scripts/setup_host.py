@@ -12,7 +12,9 @@ Steps, in this order (README.md, "Setting up on a new host"):
                bun is installed (macOS: Homebrew; Linux: the pinned release of
                config/host-tools.json, sha256 checked before it is unpacked);
                the gh login is checked; the gh extension `stack` is installed
-    plugin     the marketplace and the plugin, through `claude plugin`
+    plugin     the marketplace and the plugin, through `claude plugin`; the plugin
+               is installed at user scope, so every --repo gets it (an install
+               for one other project, or a disabled one, does not count)
     rules      config/claude/CLAUDE.md becomes <claude dir>/CLAUDE.md when that
                file is absent; an existing file is never changed
     dashboard  the service that keeps the dashboard running (launchd on macOS,
@@ -206,9 +208,20 @@ def plugin_check(opt) -> str | None:
     markets = claude_json(opt, "marketplace", "list")
     if not any(isinstance(m, dict) and m.get("name") == PLUGIN for m in markets or []):
         return "marketplace"
-    plugins = claude_json(opt, "list")
-    if not any(isinstance(p, dict) and p.get("id") == PLUGIN_ID for p in plugins or []):
+    plugins = [p for p in claude_json(opt, "list") or [] if isinstance(p, dict) and p.get("id") == PLUGIN_ID]
+    if not plugins:
         return "plugin"
+    if any(p.get("scope") == "user" and p.get("enabled") is not False for p in plugins):
+        return None
+    # No user-scope install: each --repo needs its own enabled project or local install.
+    covered = {os.path.realpath(p["projectPath"]) for p in plugins
+               if p.get("enabled") is not False and isinstance(p.get("projectPath"), str)}
+    if not opt.repo:
+        return None if covered else "plugin (installed for no project; install at user scope)"
+    for r in opt.repo:
+        if os.path.realpath(r) not in covered:
+            where = ", ".join(sorted(covered)) or "nowhere enabled"
+            return f"plugin (not installed for {r}; installed for {where})"
     return None
 
 
@@ -226,8 +239,8 @@ def plugin_apply(opt) -> None:
         r = run(["claude", "plugin", "marketplace", "add", opt.marketplace or default_marketplace()], env=env)
         if r.returncode != 0:
             raise Missing("claude plugin marketplace add failed: " + (r.stdout + r.stderr).strip()[-300:])
-    if plugin_check(opt) == "plugin":
-        r = run(["claude", "plugin", "install", PLUGIN_ID], env=env)
+    if (plugin_check(opt) or "").startswith("plugin"):
+        r = run(["claude", "plugin", "install", PLUGIN_ID, "--scope", "user"], env=env)
         if r.returncode != 0:
             raise Missing("claude plugin install failed: " + (r.stdout + r.stderr).strip()[-300:])
 
@@ -473,7 +486,10 @@ if name == "claude":
         print(json.dumps([{"name": "agentic-software-development"}] if flag("market") else [])); sys.exit(0)
     if a[:3] == ["plugin", "marketplace", "add"]: touch("market"); sys.exit(0)
     if a[:2] == ["plugin", "list"]:
-        print(json.dumps([{"id": "agentic-software-development@agentic-software-development"}] if flag("plugin") else [])); sys.exit(0)
+        out = []
+        if flag("plugin"): out.append({"id": "agentic-software-development@agentic-software-development", "scope": "user", "enabled": True})
+        if flag("plugin-other"): out.append({"id": "agentic-software-development@agentic-software-development", "scope": "local", "enabled": True, "projectPath": "/elsewhere"})
+        print(json.dumps(out)); sys.exit(0)
     if a[:2] == ["plugin", "install"]: touch("plugin"); sys.exit(0)
 if name == "curl":
     import shutil
@@ -573,7 +589,8 @@ def selftest() -> int:
                "Linux gets the systemd user unit of the dashboard")
         expect(any(c.startswith("systemctl --user enable asd-questions.service") for c in calls(st)), "the unit is enabled")
         expect(any(c == "claude plugin marketplace add owner/repo" for c in calls(st))
-               and any(c == f"claude plugin install {PLUGIN_ID}" for c in calls(st)), "the marketplace and the plugin are installed through claude")
+               and any(c == f"claude plugin install {PLUGIN_ID} --scope user" for c in calls(st)),
+               "the marketplace and the plugin (at user scope) are installed through claude")
         expect((h / ".claude" / "CLAUDE.md").read_text() == (REPO / "config" / "claude" / "CLAUDE.md").read_text(),
                "the global rules file is installed when absent")
         acc = read_json(h / ".agentic" / "accounts.json")
@@ -593,6 +610,18 @@ def selftest() -> int:
         expect(rc == 1 and "telemetry: missing: service" in out, "with --otel doctor asks for the telemetry service")
         rc, out = go(env, "--only", "telemetry", "--otel")
         expect(rc == 0 and (h / ".config" / "systemd" / "user" / "asd-otel.service").exists(), "--only telemetry installs that one service")
+        # --- an install for one other project only does not count
+        h2, b2, st2, z2, env2 = world(tmp / "other", "Linux", ("gh", "claude", "curl", "systemctl"))
+        repo2 = tmp / "other" / "target"
+        (repo2 / ".git").mkdir(parents=True)
+        (st2 / "market").touch()
+        (st2 / "plugin-other").touch()
+        rc, out = go(env2, "doctor", "--repo", str(repo2), "--only", "plugin")
+        expect(rc == 1 and "plugin: missing: plugin (not installed for" in out and "/elsewhere" in out,
+               "doctor: a plugin installed only for another project is missing for this --repo: " + out.strip()[-200:])
+        rc, out = go(env2, "--repo", str(repo2), "--only", "plugin")
+        expect(rc == 0 and any(c == f"claude plugin install {PLUGIN_ID} --scope user" for c in calls(st2)),
+               "the step then installs it at user scope: " + out.strip()[-200:])
         # --- macOS
         h, b, st, z, env = world(tmp / "mac", "Darwin", ("gh", "claude", "curl", "launchctl"))
         (st / "gh-login").touch()

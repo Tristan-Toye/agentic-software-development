@@ -8,6 +8,7 @@ import { offThread } from "./scanpool.ts"
 import type { Question } from "./store.ts"
 import { readRunner, readViewCache, runnerActive, writeViewCacheAsync } from "./runstore.ts"
 import { emitChange } from "./events.ts"
+import { defaults as profileDefaults, loadProfile } from "../profile.ts"
 import { answeredBy, baseName, buildLog, getRuns, repoLabel, candidateRoots, listTranscripts, mainOf, parseFrontMatter, pickDossiers, runnerOf, withBranchCopies, questionInRepo, sh, shOrNull, worktreesOf, type Pr, type QA } from "./runs.ts"
 
 export type StubDossier = { id: string; title: string; status: string; repo: string; via: "merged"; answered: QA[] }
@@ -190,15 +191,24 @@ async function gh(main: string, args: string[]): Promise<any[] | null> {
  * fetch. Only `refs/remotes/origin/...` move: no branch, worktree or index is touched. Auto gc is off for the call.
  * A moved ref drops the cached merge lists, so the next scan reads them again.
  */
+/** The batch branch prefix (`stub/` without a profile) and the branch a batch merges into (`development`), from the
+ * repository profile (`delivery.stub.branch`, `delivery.stub.target`). A profile that does not load reads as the defaults
+ * here; the session start and the commands report the error. */
+export function batchBranches(main: string): { prefix: string; target: string } {
+  const r = loadProfile(main)
+  const s = ("profile" in r ? r.profile : profileDefaults()).delivery.stub
+  return { prefix: s.branch.split("<")[0], target: s.target }
+}
 const lastFetch = new Map<string, number>()
 export async function fetchStubRefs(main: string, now = Date.now()): Promise<boolean> {
   const every = Number(process.env.ASD_STUB_FETCH_SECS ?? 180) * 1000
   if (!every || noGit() || now - (lastFetch.get(main) ?? 0) < every) return false
   lastFetch.set(main, now)
   const before = await sh(["git", "-C", main, "for-each-ref", "--format=%(objectname)", "refs/remotes/origin"], undefined, 5000)
+  const { prefix, target } = batchBranches(main)
   await sh(["git", "-C", main, "-c", "gc.auto=0", "fetch", "--quiet", "--prune", "--no-tags", "origin",
-    "+refs/heads/stub/*:refs/remotes/origin/stub/*", "+refs/heads/release/*:refs/remotes/origin/release/*",
-    "+refs/heads/development:refs/remotes/origin/development"], undefined, 60_000)
+    ...new Set([`+refs/heads/${prefix}*:refs/remotes/origin/${prefix}*`, "+refs/heads/stub/*:refs/remotes/origin/stub/*"]), "+refs/heads/release/*:refs/remotes/origin/release/*",
+    `+refs/heads/${target}:refs/remotes/origin/${target}`], undefined, 60_000)
   const after = await sh(["git", "-C", main, "for-each-ref", "--format=%(objectname)", "refs/remotes/origin"], undefined, 5000)
   if (before === after) return false
   for (const k of [...memo.keys()]) if (k.startsWith(`mg:${main}:`) || k.startsWith(`rd:${main}:`) || k.startsWith(`ls:${main}`)) memo.delete(k)
@@ -213,9 +223,11 @@ export async function fetchStubRefs(main: string, now = Date.now()): Promise<boo
 export async function stubBranches(main: string): Promise<string[]> {
   const c = memo.get(`ls:${main}`)
   if (c && Date.now() - c.at < TTL) return c.v
-  const out = await shOrNull(["git", "-C", main, "ls-remote", "--heads", "origin", "stub/*", "release/*"], undefined, 10_000)
+  const { prefix } = batchBranches(main)
+  const pats = [...new Set([`${prefix}*`, "stub/*", "release/*"])]
+  const out = await shOrNull(["git", "-C", main, "ls-remote", "--heads", "origin", ...pats], undefined, 10_000)
   if (out === null) {
-    const local = await sh(["git", "-C", main, "for-each-ref", "--format=%(refname:lstrip=3)", "refs/remotes/origin/stub", "refs/remotes/origin/release"], undefined, 5000)
+    const local = await sh(["git", "-C", main, "for-each-ref", "--format=%(refname:lstrip=3)", ...pats.map((p) => "refs/remotes/origin/" + p.replace(/\/?\*$/, ""))], undefined, 5000)
     return local.split("\n").filter(Boolean)
   }
   const v = out.split("\n").map((l) => l.split("\t")[1]?.replace(/^refs\/heads\//, "")).filter((b): b is string => !!b)
@@ -224,7 +236,7 @@ export async function stubBranches(main: string): Promise<string[]> {
 }
 async function prInto(main: string, branch: string): Promise<Pr | null> {
   return cached(`pr:${main}:${branch}`, async () => {
-    const l = await gh(main, ["pr", "list", "--head", branch, "--base", "development", "--state", "all", "--json", "number,state,url,statusCheckRollup"])
+    const l = await gh(main, ["pr", "list", "--head", branch, "--base", batchBranches(main).target, "--state", "all", "--json", "number,state,url,statusCheckRollup"])
     const j = l?.sort((a, b) => b.number - a.number)[0]
     return j ? { number: j.number, url: j.url, state: j.state, ...summarizeChecks(j.statusCheckRollup) } : null
   })
@@ -243,7 +255,7 @@ async function openPrs(main: string): Promise<OpenPr[]> {
   })
 }
 async function mergeSubjects(main: string, branch: string): Promise<string[]> {
-  return (await sh(["git", "-C", main, "log", "--merges", "--first-parent", "--format=%s", `origin/development..origin/${branch}`], undefined, 10_000)).split("\n").filter(Boolean)
+  return (await sh(["git", "-C", main, "log", "--merges", "--first-parent", "--format=%s", `origin/${batchBranches(main).target}..origin/${branch}`], undefined, 10_000)).split("\n").filter(Boolean)
 }
 async function refDate(main: string, branch: string): Promise<string> {
   return (await sh(["git", "-C", main, "log", "-1", "--format=%cI", `origin/${branch}`], undefined, 5000)).trim()
@@ -291,8 +303,9 @@ export async function buildStubsWithRoots(questions: Question[], now = Date.now(
       return { id, title: d?.front.title ?? "", status: d?.front.status ?? "", repo: baseName(main), via, answered: ans.get(id) ?? [] }
     }
     const stubs: Stub[] = []
-    // A stub is a `stub/*` branch, or another branch /stub integrated (it has a record file).
-    for (const branch of (await stubBranches(main)).filter((b) => b.startsWith("stub/") || recordFile(main, b) !== null)) {
+    // A stub is a `stub/*` branch (the profile's batch prefix), or another branch /stub integrated (it has a record file).
+    const { prefix } = batchBranches(main)
+    for (const branch of (await stubBranches(main)).filter((b) => b.startsWith("stub/") || b.startsWith(prefix) || recordFile(main, b) !== null)) {
       const [pr, subjects, date] = await Promise.all([prInto(main, branch), cached(`mg:${main}:${branch}`, () => mergeSubjects(main, branch)), cached(`rd:${main}:${branch}`, () => refDate(main, branch))])
       const ids = dossiersOnMerges(subjects, prToDossier, new Set(byId.keys()))
       const dossiers = ids.map((id) => mk(id, "merged"))
