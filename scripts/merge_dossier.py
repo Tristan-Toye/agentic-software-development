@@ -2188,7 +2188,8 @@ def selftest() -> int:
             globals()["gh"] = fake_gh
             check("main-only: feature/<name> is a stub there, stub/* still is, main is not",
                   is_stub("feature/q4", tdp) and is_stub("stub/2026-11-18", tdp) and not is_stub("main", tdp))
-            with contextlib.redirect_stdout(io.StringIO()):
+            import contextlib as ctx_, io as io_   # selftest imports these names later, so they are local here
+            with ctx_.redirect_stdout(io_.StringIO()):
                 integrate(tdp, "feature/q4")
             create = next((c for c in made if c[:2] == ["pr", "create"]), [])
             check("main-only: Integrate opens the batch PR into main as a draft",

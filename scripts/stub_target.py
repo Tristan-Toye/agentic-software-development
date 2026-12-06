@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The stub a new build targets: the accepting stub, a fresh cut, or a wait.
 
-    stub_target.py --root R [--wait] [--dry-run]
+    stub_target.py --root R [--wait] [--dry-run] [--name N]
     stub_target.py --root R --blockers <dossier id> --base <ref>
     stub_target.py --selftest
 
@@ -9,6 +9,10 @@ Prints the branch and exits 0 when there is one to build on:
 - the **accepting stub**: the newest `stub/*` on origin with no pull request into development;
 - else, when every stub's pull request is merged (or there is no stub), a new `stub/<today>` cut from
   `origin/development` (pushed, idempotent: an existing branch of that name is used as it is).
+
+The names come from the repository profile through `branches.py`: the batch pattern `delivery.stub.branch`
+(`stub/<date>`; `feature/<name>` takes `--name`, else `batch-<date>`) and its target `delivery.stub.target`
+(`development`).
 
 Exits 3 and prints `wait <stub>` when the newest stub is **being integrated** (its pull request into development is
 open): a new stub is cut only after that one has merged, so it starts with the whole integrated batch. With `--wait`
@@ -77,7 +81,7 @@ def into_dev(root: str, branch: str) -> str:
     return "open" if "OPEN" in states else "merged" if "MERGED" in states else ""
 
 
-def target(root: str, dry: bool) -> tuple[int, str]:
+def target(root: str, dry: bool, name: str | None = None) -> tuple[int, str]:
     """(0, branch) | (3, 'wait <stub>')."""
     integrating = ""
     for b in stubs(root):
@@ -88,7 +92,7 @@ def target(root: str, dry: bool) -> tuple[int, str]:
             integrating = b
     if integrating:
         return 3, f"wait {integrating}"
-    new = day = branches.batch_branch(root)   # stub/<today> without a profile
+    new = day = branches.batch_branch(root, name)   # stub/<today> without a profile; `<name>` from --name
     n = 1
     while into_dev(root, new) and n < 50:   # a stub cut and merged the same day: its name is taken (its PR stays), so the next build would land on a merged stub
         n += 1
@@ -175,6 +179,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--root")
     ap.add_argument("--wait", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--name", help="the batch name for a new cut, when the profile's batch pattern holds <name>")
     ap.add_argument("--blockers", metavar="DOSSIER")
     ap.add_argument("--base")
     ap.add_argument("--selftest", action="store_true")
@@ -192,7 +197,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"{did}: {st}")
             return 0 if all(st == "met" for _, st in states) else 4
         while True:
-            rc, out = target(a.root, a.dry_run)
+            rc, out = target(a.root, a.dry_run, a.name)
             if rc == 0 or not a.wait:
                 print(out); return rc
             time.sleep(float(os.environ.get("ASD_STUB_POLL") or 300))
