@@ -84,6 +84,13 @@ def open_pr(cwd: str, branch: str, stub: str) -> dict | None:
     return prs[0] if prs else None
 
 
+def target(root: str) -> str:
+    """The branch the batch merges into: `delivery.stub.target` of the repository profile (`development` without one)."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import branches
+    return branches.stub_target(root)
+
+
 def sync(a: argparse.Namespace) -> int:
     cwd = a.root
     if not os.path.isdir(cwd):
@@ -95,7 +102,7 @@ def sync(a: argparse.Namespace) -> int:
     head = git(cwd, "rev-parse", "HEAD")
     stub_tip = git(cwd, "rev-parse", f"origin/{a.stub}")
     if not is_ancestor(cwd, stub_tip, head):
-        raise Fail(f"HEAD {head[:9]} does not hold origin/{a.stub} {stub_tip[:9]}: merge development into the stub's tip")
+        raise Fail(f"HEAD {head[:9]} does not hold origin/{a.stub} {stub_tip[:9]}: merge {target(cwd)} into the stub's tip")
     if head == stub_tip:
         print(f"nothing to sync: HEAD is origin/{a.stub}")
         print("SYNC-PR: none")
@@ -106,14 +113,14 @@ def sync(a: argparse.Namespace) -> int:
     pr = open_pr(cwd, branch, a.stub)
     if pr is None:
         body = open(a.body_file, encoding="utf-8").read() if a.body_file else (
-            f"Merges development into `{a.stub}` so the stub's pull request into development no longer conflicts. "
+            f"Merges {target(cwd)} into `{a.stub}` so the stub's pull request into {target(cwd)} no longer conflicts. "
             "The stub's branch rule refuses a direct push, so the merge lands through this pull request with "
             "auto-merge (a merge commit, never squash or rebase).\n")
         with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as fh:
             fh.write(body)
         try:
             run(cwd, "gh", "pr", "create", "--base", a.stub, "--head", branch,
-                "--title", f"Sync {a.stub} with development", "--body-file", fh.name)
+                "--title", f"Sync {a.stub} with {target(cwd)}", "--body-file", fh.name)
         finally:
             os.unlink(fh.name)
         for _ in range(5):
@@ -241,8 +248,10 @@ def main() -> int:
     a = ap.parse_args()
     if a.selftest:
         return selftest()
-    if not a.root or not a.stub or not a.stub.startswith("stub/"):
-        print("stub_sync_pr.py: --root and --stub stub/<date> are required", file=sys.stderr)
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import branches
+    if not a.root or not a.stub or not (a.stub.startswith("stub/") or branches.is_batch(a.root, a.stub)):
+        print("stub_sync_pr.py: --root and --stub <batch branch> (stub/<date>) are required", file=sys.stderr)
         return 2
     try:
         return sync(a)

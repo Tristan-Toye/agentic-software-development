@@ -233,7 +233,16 @@ def flows_of(repo: str) -> tuple[bool, bool]:
     return (True, kanban) if not stub and not kanban else (stub, kanban)
 
 
-def kanban_on(repo: str) -> bool:
+def kanban_on(repo: str, root: str = "") -> bool:
+    """The kanban switch: the repository profile's `delivery.flows` when it sets them, else the dashboard file."""
+    if root:
+        try:
+            import branches
+            p = branches.profile_flows(root)
+            if p is not None:
+                return p["kanban"]
+        except Exception as e:   # a broken profile: say so, and keep the file's answer (the session start reports it too)
+            print(f"auto_work: {repo}: profile error: {e}", file=sys.stderr)
     return flows_of(repo)[1]
 
 
@@ -256,7 +265,7 @@ def delivery_of(root: str) -> dict[str, str]:
 
 def kanban_ids(repo: str, root: str) -> set[str]:
     """The kanban dossiers of a repository whose kanban switch is on (empty otherwise: nothing changes by default)."""
-    if not kanban_on(repo):
+    if not kanban_on(repo, root):
         return set()
     # Only a labelled dossier: /work-on and merge_dossier.py read `delivery: kanban` alone, so an unlabelled one pulled as
     # kanban would be built and merged as stub, onto a stub no cycle integrates. /plan labels every dossier with only kanban on.
@@ -1384,7 +1393,7 @@ def carry_step(st: dict, facts: dict) -> list[str]:
 
 def tick_repo(repo: str, facts: dict) -> None:
     root = facts.get("root") or ""
-    if root and os.path.isdir(runs_dir()) and kanban_on(repo):   # governed by the kanban switch alone, not by auto work
+    if root and os.path.isdir(runs_dir()) and kanban_on(repo, root):   # governed by the kanban switch alone, not by auto work
         lk = lock_try(repo)
         if lk is not None:
             try:

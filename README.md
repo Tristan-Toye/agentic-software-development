@@ -209,6 +209,63 @@ therefore take the same steps. A step the profile turns off is recorded as
 stops the command. The keys and an example are in
 `references/formats/repo-profile.md`.
 
+### Code navigation
+
+The `code_*` tools read Rust, Python, C#, TypeScript and JavaScript (`.ts`
+`.tsx` `.mts` `.cts` `.js` `.jsx` `.mjs` `.cjs`). For TypeScript,
+`scripts/code_nav.py` uses the target repository's own compiler when a
+`node_modules/typescript` with the JavaScript API is between the file and the
+repository root, and bun or node is on the PATH: `scripts/ts_nav.mjs` parses
+the file, and `code_callers` asks the LanguageService of the nearest
+`tsconfig.json` (path aliases such as `@/…` resolve), rows `exact`. Without the
+compiler a built-in scanner reads the file, and every answer ends with a
+`note:` line that says so. The doc comment of TypeScript is JSDoc (`/** */`).
+
+The profile splits the tools into two groups:
+
+| Group | Tools | Key |
+|---|---|---|
+| Structural: they need no doc comments | `code_outline`, `code_find`, `code_callers`, `code_search`, `code_replace`, `code_item` in `full`, `signature` and `members` mode | `nav.structural` (`true`) |
+| Contract | `code_item` in `contract` and `doc` mode | `nav.contract`: `everywhere` (default), `surface`, `off` |
+
+`surface` is for a repository with no doc comments: during a build, only the
+members on the contract surface of the dossier carry one
+(`scripts/contract_surface.py`). Outside the surface, a contract read returns
+`no contract here: …; read the code`. When the build strips the docs, the
+surface is empty and only the structural tools are left. `nav.enforce` does
+the same for the read guard: `redirect` (default) sends a raw read of a
+source file to the tools, `surface` only for a file on the contract surface
+(to `code_item` mode `contract`), `off` never. `code_nav.py` applies the same
+switches (exit 3), so the script fallback and the tools give the same answer.
+One key changes the build itself: `contract_docs: strip_before_push`. The
+contract's doc comments still exist during the build, for the blind agents and
+for arbitration. `scripts/strip_contract_docs.py` removes them before the
+first push, and the Bash guard, `gate_commit.py --push` and
+`fix_deferred_pr.py` refuse a push that still carries them. After the strip,
+the dossier's `## Contract` section is the contract. The lint rules that forbid
+the docs are allowed in the gates only while the docs exist
+(`contract_docs_lint_allow`).
+
+**Proofs.** With `features.proofs` on, `/work-on` proves a change on the
+repository's own local stack before the PR: it captures the GUI flows of the
+criteria on the base (Phase 2) and on the green head (Phase 6), at desktop and
+mobile widths, with a video for timing-dependent behaviour; it runs the
+integration tests that own the criteria; a `proof` reviewer lens checks the
+captures against the criteria and for customer data; and the proofs go to the
+PR's `## Proofs` section and to the ticket (Phase 9). Every command is a
+`proofs.*` profile key, run by `scripts/proof_run.py`, and the captures come
+from a saved step list (`.discovery/proofs/<ID>/steps.json`) that the generic
+Playwright driver `scripts/proof_driver.mjs` runs, so a batch branch can replay
+them. The stages are in `references/work-on/phase-proofs.md`. The Bash guard
+refuses every command `guardrails.blocked_commands` names, in every session.
+
+The branches and the delivery method come from the profile too:
+`scripts/branches.py` names the base and release branches, the batch (stub)
+branch, the targets and how each flow is verified (`stack-suite`, `proofs`,
+`ci`), and `scripts/worktree_cmd.py` makes every build worktree with the
+repository's own command when it has one.
+
+
 ## The Claude Code surface
 
 The pipeline runs under Claude Code, the only host. Claude Code loads the agent
@@ -386,7 +443,7 @@ and a thin Claude Code adapter:
 | Config | `shared/context-guard.yaml`, loaded by `shared/config.ts` | `shared/claude/*.ts` (same file) |
 | Read guard — whole reads of a dossier or of a large file (never a phase file) and VM test runs that bypass `run_tests.py` are refused with the tool to use instead | `shared/read-guard.ts` | `shared/claude/pre-tool-use.ts`, PreToolUse `Read\|Bash`, a deny, for the `/work-on` main session only |
 | Checkpoints — the orchestrator closes a phase or a stage (a wave, a test or review round, an investigation) with `phase_checkpoint`; after 80 tool calls without one a result reminds it | `shared/checkpoint.ts` | the MCP tool records (the call is the record); `post-tool-use.ts` counts and reminds; `session-start.ts` (matcher `compact`) restores the task and the summaries from the transcript after a compaction, plus the spawns and workflow runs in flight since the last checkpoint (with their agent and run IDs) and the last 40 lines of the dossier's `## Build log` |
-| Code tools — `code_outline`, `code_item`, `code_find`, `code_callers` (the call sites of a function: rust-analyzer for Rust within a time limit, else a name search whose rows are marked `inferred`), `code_search` (keywords over item names and doc comments, never bodies), `doc_section`, `ref_section` (a plugin reference by short name and heading), `code_replace`, so a read returns the item, not the file | `shared/tools.ts`, wrapping `scripts/code_nav.py` | `shared/claude/mcp.ts`, a stdio MCP server registered by `.mcp.json`; tools are named `mcp__plugin_agentic-software-development_nav__<tool>` |
+| Code tools — `code_outline`, `code_item`, `code_find`, `code_callers` (the call sites of a function: rust-analyzer for Rust and the repository's own TypeScript compiler for TypeScript, within a time limit, else a name search whose rows are marked `inferred`), `code_search` (keywords over item names and doc comments, never bodies), `doc_section`, `ref_section` (a plugin reference by short name and heading), `code_replace`, so a read returns the item, not the file. The repository profile chooses which tools a repository gets (`nav.*`, see [Code navigation](#code-navigation)) | `shared/tools.ts`, wrapping `scripts/code_nav.py` | `shared/claude/mcp.ts`, a stdio MCP server registered by `.mcp.json`; tools are named `mcp__plugin_agentic-software-development_nav__<tool>` |
 | Runs tools — `runs_overview`, `run_detail`, `stubs`, `questions`, `answer_question`, `message_run`, `run_control`, `merge` and more: the dashboard's state and buttons for any agent | the dashboard's HTTP API (`shared/questions/server.ts`) | `shared/claude/runs-mcp.ts`, registered by `.mcp.json` as `runs`; tools are named `mcp__plugin_agentic-software-development_runs__<tool>` |
 
 The `shared/` modules need bun and no npm packages; the Claude hooks and the MCP
@@ -451,6 +508,7 @@ are in `ledger/token-spend.md`.
 | `scripts/pattern_sweep.py` | `/pattern-sweep`'s helper: `scan --root R` (read-only regex counts per language: patterns, spread, recent files, long files, copied blocks, as JSON), `record --root R --items N` (writes `$ASD_AGENTIC_DIR` or `~/.agentic`, `pattern-sweep/<repo>.json`: `last_run`, `items`, `summary`; the dashboard's repo page reads it through `GET /api/pattern-sweep/<repo>`). `--selftest` uses temp dirs only. |
 | `skills/standards/` | The engineering standards. They bind generation and review symmetrically. |
 | `scripts/validate_pipeline.py` | Front matter, section set, **path disjointness**, contract shape, criterion falsifiability, anchors, ASD-STE100, and two dossiers sharing one ID. `--mode` settles which of the two `.discovery/` modes a checkout is in; `--finalize-ids` renumbers the ADRs, LRNs and dossiers a concurrent branch landed first. `--selftest` checks the checker. |
+| `scripts/tracker.py` | The ticket system the profile names (`tracker.kind`). `linear`: the Linear GraphQL API — `check` (an auth probe), `get` (key, title, URL, state, description), `comment`, `attach` (a file upload; an image or a video is embedded in a comment, any other file is an attachment) and `create` (asks nothing; the caller gets the owner's yes first). The token comes from `tracker.token_file`, else the keychain item `asd-linear`, at call time, and never reaches output, the environment or a command line. `jira` and `none` exit 3: Jira stays with the Atlassian tools in the prose. `--selftest` runs against a fake API on localhost. |
 | `scripts/claim_id.py` | Claims the next dossier (`--kind W`) or ADR (`--kind ADR`) number from the repository's central ID ledger: branch `asd/ids` on the remote, one line per claim, appended by a push without force, so a concurrent claim is rejected and retries with the next number. The next number is above the ledger and every number in any remote branch's tree (open plan PRs included). Never touches the working tree. `--peek` claims nothing. `--selftest` checks the claimer. |
 | `scripts/plan_flow.py` | The `/plan` v9 checks: `pins` (version pins and limits per file, with their ADR), `register` (the `## Decisions` shape, the seven mandatory rows, the CONFIRM cap, a checked premise per CONFIRM row, no compatibility trigger while the product model says `launch: pre-launch`; `--card` lints the staged register before the CONFIRM card, `--ready` needs every ruling), `second-reader` (whether Phase 7 adds a second reviewer), `overlap` (dossiers and deferred items on the same files or concepts), `hashes` (per-member contract hashes for a partial contract re-review) and `refresh` (exit 3 when a contract target changed since `baseline_commit`; also run at `/work-on` Phase 0 on `flow: 2` dossiers). `--selftest` checks it. |
 | `scripts/plan_mechanics.py` | The mechanical steps of `/plan` Phases 5, 6 and 8, one call each with a compact result: `check` (validator + register, `MECHANICAL-FAIL:` after the fourth failing round), `contract-open`, `contract-commit`, `review-payload` (splits the criteria: those an integration test or the stack owns go to `CRITERIA_NOT_FOR_STUBS`), `review-close`, `refresh`, `card`, `ready` and `publish` (needs `--yes`). `--selftest` checks it. |
@@ -494,7 +552,9 @@ are in `ledger/token-spend.md`.
 | `scripts/wait_ci.py` | Waits for a PR's checks without output, then prints each check and a bounded digest of every failed job's log. Exits 4 for a green on a superseded head and 5 for a conflicting PR (checks will never start). `--selftest` checks the checker. |
 | `scripts/build_slots.py` | Host-wide build slots: `run_gates.py` and every host `run_tests.py` run hold one of N lock files under `~/.agentic/locks/build-slots` while they build, so concurrent `/work-on` runs in `testing` never start more than N builds together (N = `$ASD_BUILD_SLOTS`, default a quarter of the CPUs; 0 turns it off). A killed run frees its slot; a command run under a slot never waits for a second one. `--status` shows who holds each slot; `--selftest` checks the checker. |
 | `scripts/run_gates.py` | Runs a list of gate commands, one log per gate, and prints one line per gate plus the failing lines, bounded; exits 3 when a merge, rebase, cherry-pick or bisect is in progress; `--from-workflow FILE...` derives the gates file from a CI workflow's `run:` steps. A green full run leaves a receipt for that gates file and working tree (the dossiers excluded); the next run on the same tree prints `REUSED` and runs nothing (`--fresh` forces it, `--receipt` only checks). A run holds one host build slot (`build_slots.py`) while its gates run. `--selftest` checks the checker. `--affected-since REV` runs only the gates a changed path touches (explicit `skipped: no changed paths` lines, per-gate receipts, every gate when a path maps to none); `--compile-lint-only` is the contract commit; `--round` is the round check (compile, lint, format and `[kind: check]` gates, the affected gates, the `--round-tests` test gates); no flag is the full list, which only `/stub` runs locally. |
-| `scripts/code_nav.py` | Structural reads and edits for Rust, Python, C# and markdown: an outline with line ranges, one item (whole, contract, doc or signature), where a symbol is defined, one markdown section by heading or id, and a replace of one item. Exposed as the `code_*` and `doc_section` tools by the plugin's MCP server. `--selftest` checks the checker. |
+| `scripts/code_nav.py` | Structural reads and edits for Rust, Python, C#, TypeScript, JavaScript and markdown: an outline with line ranges, one item (whole, contract, doc or signature), where a symbol is defined, its call sites, one markdown section by heading or id, and a replace of one item. Exposed as the `code_*` and `doc_section` tools by the plugin's MCP server. `--selftest` checks the checker. |
+| `scripts/ts_nav.mjs` | The TypeScript compiler half of `code_nav.py`: parses with the target repository's own `typescript` and asks its LanguageService for call sites. Run by `code_nav.py` with bun or node. |
+| `scripts/contract_surface.py` | The contract surface of the dossier being built: the files and members its `## Contract` names that carry a doc comment now. The navigation tools and the read guard read it when the profile says `nav.contract: surface` or `nav.enforce: surface`. `--selftest` checks it. |
 | `scripts/tftest_runs.py` | Terraform `.tftest.hcl` judged one run block at a time: a scratch module copy per run (shared mock_provider/variables kept), `terraform init -backend=false` + `test`, one `PASS\|FAIL <run name>` line each — because `terraform test` skips every run after a failed `expect_failures` run. `--selftest` checks the checker. |
 | `scripts/materialise_stubs.py` | Compiling stubs from a signature-only contract, deterministically, for C# and Rust: every contract line byte-for-byte, the repo's placeholder body (`<root>/.agentic/stubs.json` or `--placeholder` / `--hold-line`) per member that needs one, `### Definitions` placed, the mechanical diff run in-process; an existing target is edited in place member by member (docs and signature from the contract, existing body kept); a member it cannot stub is a `GAP:` line (exit 3). `--verify` writes nothing and runs the signature/doc diff, the definitions check and the build check on stubs already in place, for every route — the no-agent route beside `stub-materialiser`. `--selftest` checks the checker. |
 | `scripts/merge_guard.py` | Fails a merge whose conflict resolution lost lines: per file, line multisets of base, both sides and the result. A line both sides kept that is missing is `lost` (always a defect); a line only one side had with no version left is `gone` (passes only with `Dropped: <path> — <why>` in the merge message); a renumbered or combined line is `replaced` (passes). Checks the pending merge, or `--commit <sha>`. `--selftest` checks the checker. |
@@ -502,6 +562,7 @@ are in `ledger/token-spend.md`.
 | `scripts/gate_commit.py` | Gates, stage only the named paths, commit (signed when asked), push when asked; `--forbid-id` refuses a commit that names the dossier id; at most 12 lines out. `--selftest` checks the checker. |
 | `scripts/verify_return.py` | One call after a subagent returns: worktree state, its commits, paths touched beyond ownership, stubs left, the contract hash and the slot release, with the mechanical half of the build-log line; `--report F --kind K --mode fix` also refuses a fix-mode implementer return with no valid `SWEEP:` line and echoes its `SWEEP-OPEN:` lines. `--selftest` checks the checker. |
 | `scripts/ask_owner.py` | Owner questions from a run: `ask` (with `--context "TERM\|what it is"` for the pop-up on the card), `reply`, `wait`, `list`, `show` against the store in `~/.agentic/questions`. Works with the server down. See `references/owner-questions.md`. |
+| `scripts/proof_run.py` | The proof phase, from the profile's `proofs.*` commands: `applies` (does it apply; is it a GUI dossier), `stack up\|down\|url\|status`, `capture --phase before\|after` (the saved step list through `proof_driver.mjs`, per viewport), `itest`, `verify` (PNG widths, `ffprobe` and an `ffmpeg` decode of each video, page errors, the integration run), `vrt` (the local tag check, or CI's visual-regression check and comment), `replay` on another checkout, `attach` (ticket upload through `tracker.py`, the PR's `## Proofs` section) and `skip`. See `references/work-on/phase-proofs.md`. |
 | `scripts/disk_guard.py` | Keeps the disk from filling: `status` shows free space and the build output nobody uses, `reclaim` removes it (idle worktrees first, a queued, waiting or paused run's own worktree before the main checkout, never a running run's own worktree). `reclaim` also prunes a Docker VM engine (Colima profile, Lima instance) that is low on its own disk: dangling images, then build cache, never a tagged image, volume or container. `sweep` runs each repo's `.agentic/reclaim.sh` hourly for finished runs' worktrees (a VM's build directories). The runner and the dashboard call it. See `references/runner.md` ("Disk space"). |
 | `scripts/run_dossier.py` | The dossier runner: one headless `claude` process per stage of `/work-on`, owner questions awaited through `ask_owner.py wait`, `status` and `stop`, updates in `~/.agentic/runs`. See `references/runner.md`. |
 | `scripts/setup_claude_account.sh` | Adds a second Claude login in its own `CLAUDE_CONFIG_DIR` (settings, plugins and hooks shared by symlink) and registers it in `~/.agentic/accounts.json`, so the runner switches accounts when one hits its usage limit. |

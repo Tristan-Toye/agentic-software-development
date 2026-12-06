@@ -73,8 +73,15 @@ This is the step everything else depends on.
    forks from and merges back into:
 
    ```
-   git worktree add ../<repo>-<ID> -b <type>/<JIRA-KEY>-<slug> <baseline>
+   python3 ${PLUGIN_ROOT}/scripts/worktree_cmd.py add --root <main checkout> \
+     --path ../<repo>-<ID> --branch <type>/<JIRA-KEY>-<slug> --start <baseline>
    ```
+
+   It runs `git worktree add`, or the repository's own `worktree.create`
+   command when its profile names one (that command can also set up a
+   database, `.env.local` and ports). It prints the worktree's path: that path
+   is `X`, also when the repository's command put it somewhere else. Never run
+   a bare `git worktree add` for `X`.
 
    `fix/` for a defect, `feat/` for new behaviour, `chore/` for mechanical work.
    The branch keys off the **Jira key**, never the dossier ID; fall back to the
@@ -92,6 +99,11 @@ This is the step everything else depends on.
    live dossier from here.
 
    Detail: `ref_section` with `phase-2-conditional` and the heading "Making X when stacked on a plan PR, or when the plan already committed the stubs". (when `plan-branch=` is in `$ARGUMENTS`, or the dossier has `flow: 2` with `contract_commit` set.)
+
+   **The before capture, now.** When `## Build log` holds `PROOFS-PLAN: gui yes`,
+   capture the base in `X` before the contract commit: `ref_section` with
+   `phase-proofs` and the heading "Phase 2 — before: capture the base". This is
+   the last moment the base is in `X`.
 
 2. **Write the contract into real files.** You write the docstrings that every
    downstream agent builds against, so **read the contract-craft rules first** —
@@ -242,7 +254,7 @@ This is the step everything else depends on.
 
    Detail: `ref_section` with `phase-2-conditional` and the heading "Read the repository's commit hooks before the contract commit, and decide the hook policy". (every run records `hooks=none` or `hooks=<hook> — <policy>` before the fan-out (`--pre-fanout` refuses without it) and `contract_commit=$(git rev-parse HEAD)` right after the contract commit; read it when the repository has commit hooks.)
 
-   Kanban: a dossier with `delivery: kanban` takes `SUITE-RUNNER: ci` on base `development`, no stub or stack run; read `ref_section` `phase-2-conditional`, heading "Kanban delivery", instead of choosing below.
+   Kanban: a dossier with `delivery: kanban` takes `SUITE-RUNNER: ci` on base `<kanban target>` (`branches.py get kanban-target`; `development` without a profile), no stub or stack run; read `ref_section` `phase-2-conditional`, heading "Kanban delivery", instead of choosing below.
 
    **Decide the suite runner by coverage, beside the hook policy.** Inspect
    the target's repository instructions, full-suite entry point and CI
@@ -339,6 +351,12 @@ This is the step everything else depends on.
    script (a docs, schema or dossier checker) ` [kind: check]` when you write
    the list, so the round check runs it; a self-test or script gate runs in the
    round only when its own files changed, so give it ` [paths: glob,glob]`.
+   Under the profile's `contract_docs: strip_before_push`, every gate run
+   before the strip allows the `contract_docs_lint_allow` rules in the lint
+   gates, because the contract's doc comments are in the tree
+   (`CONTRACT-DOCS: present`); write the lint gate as one `oxlint`/`eslint`
+   call, or a script that is one, so it can take the allowance. The strip
+   before the first push ends it (Phase 6).
    **Repository-wide checks are gates whatever the work packages touch.** Read
    every CI job, not only the touched projects' builds and tests: an
    architecture or convention suite, a repository-wide infra plan or validate

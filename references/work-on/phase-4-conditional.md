@@ -405,12 +405,8 @@ The test authors write into `X` directly — neither can read an implementation
 body, so a separate branch buys them nothing. Only the implementer, the one
 agent with both `Read` and `Bash`, needs branch isolation.
 
-```
-git worktree add ../<repo>-<ID>-P1 -b <branch>-p1 <X-head>
-git worktree add ../<repo>-<ID>-P2 -b <branch>-p2 <X-head>
-```
-
-Create every worktree of the wave, and warm them, in one call:
+Create every worktree of the wave, and warm them, in one call, never with a
+bare `git worktree add`:
 
 ```
 python3 "${PLUGIN_ROOT}/scripts/wave_worktrees.py" --root <X> \
@@ -420,6 +416,10 @@ python3 "${PLUGIN_ROOT}/scripts/wave_worktrees.py" --root <X> \
 It adds the worktrees (fork point `--base`, default HEAD of `X`, or the
 third word of a `--wt` for a package forking from its dependency's branch),
 then runs the setup below for all of them at once, and prints one line each.
+When the repository profile names its own `worktree.create` command, the
+script runs that command for each worktree (`scripts/worktree_cmd.py`), and
+the `ADDED` line names the path the command chose: use that path for the
+spawn.
 
 The suffix uses a dash, never a slash: git refuses `<branch>/p1` while
 `<branch>` exists, because one ref cannot be both a name and a directory.

@@ -61,7 +61,9 @@ reason; that never blocks the round.
 
 Spawn the round's lenses — the four code lenses (`style`, `architecture`,
 `performance`, `correctness`), plus `tests` when it is due
-(below) — in **one message** so they run concurrently. There is no chain,
+(below), plus `proof` when the proof phase took captures (`ref_section` with
+`phase-proofs` and the heading "Phase 7 — the proof lens") — in **one message**
+so they run concurrently. There is no chain,
 no short-circuit, and no restart: they review the same green state and return
 their change requests together. Each payload's `CONTRACT` is the dossier's
 `## Contract` (`compose_payloads.py` reads it; never `--contract-paths`, whose

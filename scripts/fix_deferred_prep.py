@@ -84,8 +84,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import build_records  # noqa: E402
+import branches  # noqa: E402
+import worktree_cmd  # noqa: E402
 import dossier_edit  # noqa: E402
 import dossier_pr  # noqa: E402
+import repo_profile  # noqa: E402
 
 CLOSED = ("fixed", "wontfix", "dossier")
 LOC_RE = re.compile(r"([\w./+-]+\.\w+):(\d+)")
@@ -235,14 +238,19 @@ def triage_item(item: dict, worktree: str) -> tuple[str, str]:
 
 # -- before anyone is asked: covered elsewhere? -------------------------------
 
-MAINLINE = "origin/development"
+MAINLINE = None   # origin/<branches.base> of the repository profile (origin/development without one)
+
+
+def mainline(root: str) -> str:
+    return "origin/" + branches.base(root)
 NEAR = 15          # an anchor this many lines from the item's line names the same code
 SKIP_STATUS = ("dropped", "superseded")   # a dossier with these covers nothing
 
 
-def mainline_change(wt: str, item: dict, ref: str = MAINLINE) -> str:
+def mainline_change(wt: str, item: dict, ref: str | None = MAINLINE) -> str:
     """'' or why the mainline may already have fixed the item: the anchored file changed near the
     anchored line (or is gone) on `ref` since the stack base forked from it."""
+    ref = ref or mainline(wt)
     loc = item_loc(item)
     if not loc or git(wt, "rev-parse", "--verify", "-q", ref + "^{commit}")[0] != 0:
         return ""
@@ -267,8 +275,9 @@ def mainline_change(wt: str, item: dict, ref: str = MAINLINE) -> str:
     return ""
 
 
-def dossier_texts(dirs: list[str], wt: str, ref: str = MAINLINE) -> dict[str, str]:
+def dossier_texts(dirs: list[str], wt: str, ref: str | None = MAINLINE) -> dict[str, str]:
     """Every dossier by file name: the worktree's, the main checkout's, then the mainline's (first wins)."""
+    ref = ref or mainline(wt)
     out: dict[str, str] = {}
     for d in dirs:
         for f in sorted(glob.glob(os.path.join(d, ".discovery", "dossiers", "W-*.md"))):
@@ -453,15 +462,12 @@ def ensure_branch(root: str, did: str, base: str) -> tuple[str, str, str]:
         raise Refused(f"{wt} exists and is not a worktree of this repository")
     git(root, "fetch", "-q", "origin", base)
     have = git(root, "rev-parse", "--verify", "-q", f"refs/heads/{branch}")[0] == 0
-    if have:
-        rc, out = git(root, "worktree", "add", wt, branch)
-        kind = "reused"
-    else:
-        start = f"origin/{base}" if git(root, "rev-parse", "--verify", "-q", f"origin/{base}")[0] == 0 else base
-        rc, out = git(root, "worktree", "add", "-b", branch, wt, start)
-        kind = "new"
-    if rc != 0:
-        raise Refused(f"git worktree add failed: {one_line(out)}")
+    start = None if have else (f"origin/{base}" if git(root, "rev-parse", "--verify", "-q", f"origin/{base}")[0] == 0 else base)
+    kind = "reused" if have else "new"
+    try:   # the repository's own worktree command when its profile names one (worktree.create), else git worktree add
+        wt = worktree_cmd.add(root, wt, branch, start)
+    except worktree_cmd.WorktreeError as e:
+        raise Refused(str(e)) from e
     setup = os.path.join(root, ".worktree-setup.sh")
     if os.access(setup, os.X_OK):
         rc, out = run([setup, root, wt])
@@ -500,8 +506,14 @@ def commit_log(wt: str, did: str, what: str, sign: bool = False) -> tuple[bool, 
     jira = ""
     d = find_dossier(wt, did)
     if d:
-        jira = front(open(d, encoding="utf-8").read()).get("jira", "")
-    prefix = f"{jira} " if jira and jira.lower() not in ("null", "none", "~") else ""
+        fm = front(open(d, encoding="utf-8").read())
+        jira = fm.get("ticket") or fm.get("jira", "")   # `ticket:` (Jira or Linear); `jira:` is its old name
+    try:
+        conventional = repo_profile.get(wt, "commits.subject") == "conventional"
+    except (repo_profile.ProfileError, KeyError) as e:
+        return False, f"the repository profile does not load: {e}"
+    # commits.subject conventional: the subject never carries the key; the PR body names it
+    prefix = f"{jira} " if jira and jira.lower() not in ("null", "none", "~") and not conventional else ""
     cmd = [sys.executable, os.path.join(HERE, "gate_commit.py"), "--root", wt, "--paths", ",".join(paths),
            "-m", f"{prefix}chore({did}): {what}"]
     if signing(wt, sign):

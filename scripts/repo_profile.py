@@ -68,6 +68,37 @@ def _str_list(v):
     return None if isinstance(v, list) and all(isinstance(x, str) and x for x in v) else "is a list of strings"
 
 
+def _str_list_or_empty(v):
+    return None if isinstance(v, list) and all(isinstance(x, str) and x for x in v) else "is a list of non-empty strings"
+
+
+def _positive_int(v):
+    return None if isinstance(v, int) and not isinstance(v, bool) and v > 0 else "is a positive integer"
+
+
+def _viewports(v):
+    if not isinstance(v, list) or not v:
+        return "is a non-empty list of {\"name\": str, \"width\": int, \"height\": int}"
+    names = set()
+    for item in v:
+        if (not isinstance(item, dict) or set(item) != {"name", "width", "height"}
+                or not isinstance(item["name"], str) or not item["name"]
+                or _positive_int(item["width"]) or _positive_int(item["height"])):
+            return "is a non-empty list of {\"name\": str, \"width\": int, \"height\": int}"
+        if item["name"] in names:
+            return f"names viewport {item['name']!r} twice"
+        names.add(item["name"])
+    return None
+
+
+def _attach(v):
+    if v == "ticket-links":
+        return None
+    if isinstance(v, str) and v.startswith("commit:") and v[7:].strip("/") and ".." not in v[7:].split("/"):
+        return None
+    return "is \"ticket-links\" or \"commit:<directory in the repository>\""
+
+
 def _standards(v):
     if not isinstance(v, dict):
         return "is an object of role -> list of paths"
@@ -114,6 +145,7 @@ SCHEMA = {
     "languages": _languages,
     "branches": {"base": str, "release": _NULL_STR},
     "contract_docs": ("persistent", "strip_before_push"),
+    "contract_docs_lint_allow": _str_list,
     "features": {k: bool for k in ("adr", "visual_review", "architecture_diagrams", "learned_rules",
                                    "product_model", "time_logging", "deferred", "product_summary", "proofs",
                                    "stress_test", "closeout_review")},
@@ -126,9 +158,19 @@ SCHEMA = {
         "stub": {"branch": str, "target": str, "verify": ("stack-suite", "proofs", "ci")},
         "kanban": {"target": str, "verify": ("ci", "proofs")},
     },
-    "worktree": {"create": _NULL_STR, "remove": _NULL_STR},
+    "worktree": {"create": _NULL_STR, "create_package": _NULL_STR, "remove": _NULL_STR},
     "commits": {"subject": ("key-prefix", "conventional")},
     "guardrails": {"blocked_commands": _str_list},
+    "proofs": {
+        "stack": {"up": _NULL_STR, "url": _NULL_STR, "down": _NULL_STR, "ready_timeout": _positive_int,
+                  "seed_source": _NULL_STR, "allowed_dumps": _str_list_or_empty},
+        "login": _NULL_STR,
+        "integration_tests": _NULL_STR,
+        "gui": {"paths": _str_list_or_empty, "viewports": _viewports, "playwright_from": str},
+        "data_check": ("block", "warn"),
+        "attach": _attach,
+        "vrt": {"local_check": _NULL_STR, "ci_check": _NULL_STR, "comment_marker": _NULL_STR},
+    },
     "standards": _standards,
     "packs": {"enable": _pack_list, "disable": _pack_list, "override": _pack_override},
     "glossary": _NULL_STR,
@@ -324,6 +366,16 @@ def selftest() -> int:
             check("deep merge keeps sibling defaults", p["features"]["adr"] is True and p["features"]["visual_review"] is False)
             check("tracker merged", p["tracker"] == {"kind": "linear", "require_issue": False, "team": "ENG", "token_file": None})
             check("feature()", feature(repo, "visual_review") is False and feature(repo, "adr") is True)
+            check("proofs default: off, two viewports, ticket links, block",
+                  p["features"]["proofs"] is False and [v["width"] for v in p["proofs"]["gui"]["viewports"]] == [1440, 390]
+                  and p["proofs"]["attach"] == "ticket-links" and p["proofs"]["data_check"] == "block")
+            check("a proofs profile validates", validate(_merge(defaults(), {
+                "features": {"proofs": True},
+                "proofs": {"stack": {"up": "make up", "url": "make url", "allowed_dumps": ["demo"]},
+                           "login": "make login", "integration_tests": "make itest {tests}",
+                           "gui": {"paths": ["web/**/*.tsx"], "playwright_from": "web"},
+                           "data_check": "warn", "attach": "commit:docs/proofs",
+                           "vrt": {"local_check": "make vrt-tags", "ci_check": "VRT", "comment_marker": "<!-- vrt -->"}}})) == [])
             check("get() dotted", get(repo, "tracker.kind") == "linear")
             check("new switches default off", feature(repo, "stress_test") is False
                   and feature(repo, "closeout_review") is False and get(repo, "glossary") is None
@@ -370,7 +422,12 @@ def selftest() -> int:
                     ({"packs": {"enable": ["no-such-pack"]}}, "no-such-pack"),
                     ({"packs": {"override": {"no-such-pack": ["x.md"]}}}, "no-such-pack"),
                     ({"features": {"closeout_review": True}}, "closeout_review.command"),
-                    ({"glossary": 3}, "glossary")):
+                    ({"glossary": 3}, "glossary"),
+                    ({"proofs": {"data_check": "maybe"}}, "proofs.data_check"),
+                    ({"proofs": {"attach": "commit:../x"}}, "proofs.attach"),
+                    ({"proofs": {"gui": {"viewports": [{"name": "d", "width": 0, "height": 9}]}}}, "proofs.gui.viewports"),
+                    ({"proofs": {"stack": {"ready_timeout": True}}}, "proofs.stack.ready_timeout"),
+                    ({"proofs": {"stack": {"allowed_dumps": "envoy-demo"}}}, "proofs.stack.allowed_dumps")):
                 with open(inrepo, "w") as f:
                     json.dump(bad_doc, f)
                 try:
@@ -385,6 +442,17 @@ def selftest() -> int:
                 check("bad JSON is refused", False)
             except ProfileError as e:
                 check("bad JSON names the file", inrepo in str(e))
+            with open(inrepo, "w") as f:
+                json.dump({"contract_docs_lint_allow": ["envoy/restrict-comments"]}, f)
+            check("contract_docs_lint_allow: a list of rule ids", get(repo, "contract_docs_lint_allow") == ["envoy/restrict-comments"])
+            check("contract_docs_lint_allow: the default is no allowance", defaults()["contract_docs_lint_allow"] == [])
+            with open(inrepo, "w") as f:
+                json.dump({"contract_docs_lint_allow": "envoy/restrict-comments"}, f)
+            try:
+                load(repo)
+                check("contract_docs_lint_allow: a string is refused", False)
+            except ProfileError as e:
+                check("contract_docs_lint_allow: the refusal names the key", "contract_docs_lint_allow" in str(e))
             os.environ["ASD_PROFILE"] = home
             check("ASD_PROFILE wins", where(repo) == home)
             r = subprocess.run([sys.executable, os.path.abspath(__file__), "get", "contract_docs", "--root", repo],

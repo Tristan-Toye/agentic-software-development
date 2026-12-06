@@ -10,6 +10,7 @@ export type Profile = {
   languages: "auto" | string[]
   branches: { base: string; release: string | null }
   contract_docs: "persistent" | "strip_before_push"
+  contract_docs_lint_allow: string[]
   features: Record<string, boolean>
   adr: { format: "asd" | "envoy-bin-adr"; dir: string }
   product_model: { path: string }
@@ -20,9 +21,18 @@ export type Profile = {
     stub: { branch: string; target: string; verify: string }
     kanban: { target: string; verify: string }
   }
-  worktree: { create: string | null; remove: string | null }
+  worktree: { create: string | null; create_package: string | null; remove: string | null }
   commits: { subject: "key-prefix" | "conventional" }
   guardrails: { blocked_commands: string[] }
+  proofs: {
+    stack: { up: string | null; url: string | null; down: string | null; ready_timeout: number; seed_source: string | null; allowed_dumps: string[] }
+    login: string | null
+    integration_tests: string | null
+    gui: { paths: string[]; viewports: { name: string; width: number; height: number }[]; playwright_from: string }
+    data_check: "block" | "warn"
+    attach: string
+    vrt: { local_check: string | null; ci_check: string | null; comment_marker: string | null }
+  }
   standards: Record<string, string[]>
   packs: { enable: string[]; disable: string[]; override: Record<string, string[]> }
   glossary: string | null
@@ -65,7 +75,7 @@ export function profilePath(root: string): string | null {
 
 /** The effective profile of `root`. Never throws: a bad file comes back as `{ error }`. */
 export function loadProfile(root: string): ProfileResult {
-  const key = resolve(root)
+  const key = resolve(root) + "\0" + (process.env.ASD_PROFILE ?? "") + "\0" + (process.env.ASD_PROFILES_DIR ?? "")   // a test or a one-off run that names another profile is not served the cached one
   const hit = cache.get(key)
   if (hit && mtime(hit.path) === hit.mtime && (hit.path === null ? profilePath(root) === null : existsSync(hit.path))) return hit.result
   const path = profilePath(root)
@@ -97,6 +107,19 @@ export function profileSummary(root: string): { text: string; error?: string } {
 export function feature(root: string, name: string): boolean {
   const r = loadProfile(root)
   return "profile" in r ? r.profile.features[name] === true : defaults().features[name] === true
+}
+
+/** Whether `file` (and `symbol` in it) is on the contract surface of the dossier its checkout builds:
+ *  scripts/contract_surface.py, which also says how the dossier is found. False when the script fails. */
+export function onContractSurface(file: string, symbol?: string): boolean {
+  const args = [join(pluginRoot(), "scripts", "contract_surface.py"), "on", "--path", file, ...(symbol ? ["--symbol", symbol] : [])]
+  const p = Bun.spawnSync(["python3", ...args], { stdout: "pipe", stderr: "pipe", env: process.env })
+  if (p.exitCode !== 0) return false
+  try {
+    return JSON.parse(p.stdout.toString()).on === true
+  } catch {
+    return false
+  }
 }
 
 export const _dirname = dirname

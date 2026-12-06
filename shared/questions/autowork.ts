@@ -4,7 +4,7 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { runsDir } from "./runstore.ts"
-import { flowsFile, flowsOf, flowsOfAsync } from "./deliveryflows.ts"
+import { flowsFile, flowsFor, flowsOfAsync, profileFlows } from "./deliveryflows.ts"
 import { readJsonAsync } from "./asyncio.ts"
 
 export type AutoMember = { id: string; stage: string; state: string; error: string; rounds: number }
@@ -28,14 +28,18 @@ export const autoWorkOn = (repo: string, file = switchFile()): boolean => !!read
 export const autoWorkOnAsync = async (repo: string, file = switchFile()): Promise<boolean> => !!(await readJsonAsync(file))?.[repo]?.auto_work
 export const eagerMergeOnAsync = async (repo: string, file = switchFile()): Promise<boolean> => (await readJsonAsync(file))?.[repo]?.eager_merge !== false
 /** `factsOn` with the switch files read off the main thread. */
-export const factsOnAsync = async (repo: string, file = switchFile(), flows = flowsFile()): Promise<boolean> =>
-  (await autoWorkOnAsync(repo, file)) || (await eagerMergeOnAsync(repo, file)) || (await flowsOfAsync(repo, flows)).kanban
+// With `root`, the repository profile's delivery.flows decides the kanban switch when it sets it (deliveryflows.ts).
+export const factsOnAsync = async (repo: string, file = switchFile(), flows = flowsFile(), root?: string): Promise<boolean> => {
+  if ((await autoWorkOnAsync(repo, file)) || (await eagerMergeOnAsync(repo, file))) return true
+  const p = profileFlows(root)
+  return p && !("error" in p) ? p.kanban : (await flowsOfAsync(repo, flows)).kanban
+}
 
 /** The eager-merge switch of a repository (each finished dossier joins the merge queue for the open stub), on unless set to false. It works with automatic work off. */
 export const eagerMergeOn = (repo: string, file = switchFile()): boolean => readJson(file)?.[repo]?.eager_merge !== false
 /** Whether a repository's facts go to the script: automatic work or eager merge is on. */
 // The kanban pull (auto_work.py) runs on the kanban flow switch alone, so a kanban-on repository sends its facts too.
-export const factsOn = (repo: string, file = switchFile(), flows = flowsFile()): boolean => autoWorkOn(repo, file) || eagerMergeOn(repo, file) || flowsOf(repo, flows).kanban
+export const factsOn = (repo: string, file = switchFile(), flows = flowsFile(), root?: string): boolean => autoWorkOn(repo, file) || eagerMergeOn(repo, file) || flowsFor(repo, root, flows).kanban
 export function readAutoState(repo: string, dir = runsDir()): AutoState | null {
   return autoStateOf(repo, readJson(join(dir, `${repo}.auto-work.json`)))
 }

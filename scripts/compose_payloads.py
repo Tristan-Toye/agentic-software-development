@@ -27,7 +27,9 @@ Mechanical, always derived, never a placeholder: WORKTREE_DIR, BRANCH, MODE
 (default `build`), CONTRACT (+ CONTRACT_HASH), OWNED_PATHS (with a stub-location
 aid appended: `member -> path:line`, the member's declaration in a contract
 file the package owns), PACKAGE,
-CRITERIA, STANDARDS, JIRA_KEY, DOSSIER (the integration author's excerpt, or
+CRITERIA, STANDARDS, TICKET_KEY (JIRA_KEY is its old name; `--set JIRA_KEY=` still
+works), COMMIT_SUBJECT (with no ticket key, or always under the profile's
+`commits.subject: conventional`), DOSSIER (the integration author's excerpt, or
 the reviewer's build-log-free copy, generated and written under
 `.agent-staging/` by this script — never the live dossier itself),
 TEST_COMMAND/HOOKS (from the flags; an implementer MODE=fix gets `run_gates.py`
@@ -208,6 +210,7 @@ cc = _load("check_crs")      # sections(), fields(): the change-request document
 dc = _load("driver_common")   # parse_package_rows(): the one work-packages table parser (#589)
 pwh = _load("payload_hash")   # the one CONTRACT_HASH recipe, shared with verify_return.py
 sdg = _load("support_digest")  # SUPPORT_DIGEST: signatures + doc comments of the readable support code
+rp = _load("repo_profile")    # the repository profile: commits.subject
 
 MARKER = "# compose_payloads.py: generated payload — re-run with --force to overwrite by hand"
 
@@ -231,7 +234,7 @@ def read_text(path: str) -> str:
 
 
 def front_matter(text: str) -> dict[str, str]:
-    """Scalar front-matter fields (id, jira, branch, worktree, ...). List
+    """Scalar front-matter fields (id, ticket, branch, worktree, ...). List
     fields (adrs, anchors, blocked_by) are skipped — nothing here needs them."""
     try:
         fm_lines, _body = de.split_front_matter(text)
@@ -1127,6 +1130,31 @@ def checked_out_branch(root: str) -> str:
 
 NO_KEY_SUBJECT = ("a conventional-commit subject with no ticket key and no dossier ID: `feat: <what>`, "
                   "`fix: <what>` or `chore: <what>`; the dossier ID is local and never appears in a commit")
+# The profile's `commits.subject: conventional`: the subject never carries the key; the PR body names it.
+CONVENTIONAL_SUBJECT = ("a Conventional Commits subject, `type(scope): summary` (type one of feat, fix, refactor, "
+                        "test, docs, chore, perf, build, ci), with no ticket key and no dossier ID in the subject; "
+                        "the PR body names the ticket")
+
+
+def ticket_key(fm: dict[str, str]) -> str | None:
+    """The dossier's ticket key: `ticket:`, or `jira:` in a dossier written before the rename. None when absent;
+    a `null`/`none`/`~` value comes back as written, so the caller decides what no ticket means."""
+    for key in ("ticket", "jira"):
+        if key in fm:
+            return fm[key]
+    return None
+
+
+def no_ticket(value: str | None) -> bool:
+    return value is not None and value.strip().lower() in ("null", "none", "~")
+
+
+def commit_subject_form(root: str) -> str:
+    """`key-prefix` (the default) or `conventional`, from the repository profile."""
+    try:
+        return rp.get(root, "commits.subject")
+    except (rp.ProfileError, KeyError) as err:
+        raise Refusal("the repository profile does not load: %s" % err)
 
 
 def compose_implementer(ctx: dict) -> list[Field]:
@@ -1143,7 +1171,9 @@ def compose_implementer(ctx: dict) -> list[Field]:
     CRITERIA: mechanical, the whole `## Acceptance criteria` section verbatim
     (build mode only — fix mode is scoped by CRS/FAILURES instead). In fix mode
     CONTRACT is the dossier's `## Contract` (the files hold the merged code).
-    STANDARDS/JIRA_KEY: mechanical, from --plugin-root and the dossier.
+    STANDARDS/TICKET_KEY: mechanical, from --plugin-root and the dossier's
+    `ticket:` (or the old `jira:`). COMMIT_SUBJECT: mechanical, with no ticket
+    key, or always under the profile's `commits.subject: conventional`.
     TEST_COMMAND/HOOKS: mechanical when the flag is given (MODE fix without
     --test-command: `run_gates.py` over the run's gates file, see
     `gates_test_command`), else judgement
@@ -1241,13 +1271,22 @@ def compose_implementer(ctx: dict) -> list[Field]:
         # #458: the hook runs toolchain binaries; the agent's shell may not have them on PATH
         fields["COMMIT_ENV"] = Field("COMMIT_ENV", "\n".join(commit_env), block=True)
     add_standards(ctx, fields, "implementer", staged=False)
-    jira = fm.get("jira", placeholder("JIRA_KEY", "the dossier's jira: front-matter field"))
-    if jira.strip().lower() in ("null", "none", "~"):
+    key = ticket_key(fm)
+    if key is None:
+        key = placeholder("TICKET_KEY", "the dossier's ticket: front-matter field")
+    conventional = commit_subject_form(root) == "conventional"
+    if no_ticket(key):
         # #431: no ticket by the owner's ruling; the subject form is stated, never left to a fallback
-        fields["JIRA_KEY"] = Field("JIRA_KEY", "none")
-        fields["COMMIT_SUBJECT"] = Field("COMMIT_SUBJECT", NO_KEY_SUBJECT)
+        fields["TICKET_KEY"] = Field("TICKET_KEY", "none")
+        fields["COMMIT_SUBJECT"] = Field("COMMIT_SUBJECT", CONVENTIONAL_SUBJECT if conventional else NO_KEY_SUBJECT)
     else:
-        fields["JIRA_KEY"] = Field("JIRA_KEY", jira)
+        fields["TICKET_KEY"] = Field("TICKET_KEY", key)
+        if conventional:
+            fields["COMMIT_SUBJECT"] = Field("COMMIT_SUBJECT", CONVENTIONAL_SUBJECT)
+    if "JIRA_KEY" in sets:
+        # the old field name: an override under it sets TICKET_KEY, so one payload never carries both
+        sets = dict(sets)
+        sets.setdefault("TICKET_KEY", sets.pop("JIRA_KEY"))
 
     apply_overrides(fields, sets, blocks={"CRS", "CR_EXCERPTS", "FAILURES", "SHARED_IDIOM", "VERIFY_EMBEDDED", "HOOKS", "CONTRACT"})
     if "FAILURES" in fields and not is_placeholder(fields["FAILURES"].value) \
@@ -1266,7 +1305,7 @@ def compose_implementer(ctx: dict) -> list[Field]:
              + (["PACKAGE", "SHARED_IDIOM", "OWNED_PATHS", "CRITERIA"] if mode == "build"
                 else ["CRS", "CR_EXCERPTS", "FAILURES", "OWNED_PATHS"])
              + ["TEST_COMMAND", "HOOKS", "COMMIT_ENV", "VERIFY_EMBEDDED", "STANDARDS", "PACKS", "REPO_STANDARDS", "VOCABULARY",
-                "JIRA_KEY", "COMMIT_SUBJECT"])
+                "TICKET_KEY", "COMMIT_SUBJECT"])
     return ordered(fields, order)
 
 
@@ -1742,10 +1781,10 @@ def compose_integration_test_author(ctx: dict) -> list[Field]:
     staging = os.path.join(root, ".agent-staging")
     os.makedirs(staging, exist_ok=True)
     excerpt_path = os.path.join(staging, "%s.excerpt.md" % dossier_id)
-    jira = fm.get("jira", "")
+    jira = ticket_key(fm) or ""
     excerpt_text_ = excerpt(dossier_text, ("## Problem", "## Approach", "## Acceptance criteria"))
     # #197: the dossier id is local and gitignored; a test that cites it leaks
-    # a planning id into the repo. The Jira key replaces it, or it is dropped.
+    # a planning id into the repo. The ticket key replaces it, or it is dropped.
     excerpt_text_ = re.sub(re.escape(dossier_id), jira, excerpt_text_)
     with open(excerpt_path, "w", encoding="utf-8") as fh:
         fh.write(excerpt_text_)
@@ -1775,7 +1814,7 @@ def compose_integration_test_author(ctx: dict) -> list[Field]:
         "STYLE_SAMPLE": Field("STYLE_SAMPLE", placeholder(
             "STYLE_SAMPLE", "one existing integration test, pasted verbatim"), block=True),
         "CITATION": Field("CITATION", CITATION_DEFAULT + "\n" + (
-            "Where a file names its ticket, cite the Jira key `%s`; never a planning id." % jira
+            "Where a file names its ticket, cite the ticket key `%s`; never a planning id." % jira
             if jira else "Never cite a planning id (a dossier id) in a test file."), block=True),
         "TEST_FORM_RULES": Field("TEST_FORM_RULES", test_form_rules(root), block=True),
         "CI_ENVIRONMENT": Field("CI_ENVIRONMENT", ci_environment(root) or placeholder(
@@ -1868,8 +1907,8 @@ def compose_reviewer(ctx: dict) -> list[Field]:
     only the orchestrator makes; @@FILL unless --set."""
     root, dossier_text, args, sets = ctx["root"], ctx["dossier_text"], ctx["args"], ctx["sets"]
     lens = sets.get("LENS")
-    if lens not in ("plan", "style", "architecture", "performance", "correctness", "tests"):
-        raise Refusal("reviewer needs --set LENS=plan|style|architecture|performance|correctness|tests")
+    if lens not in ("plan", "style", "architecture", "performance", "correctness", "tests", "proof"):
+        raise Refusal("reviewer needs --set LENS=plan|style|architecture|performance|correctness|tests|proof")
 
     fields: dict[str, Field] = {
         "LENS": Field("LENS", lens),
@@ -1890,6 +1929,23 @@ def compose_reviewer(ctx: dict) -> list[Field]:
         fields["CRITERIA"] = Field("CRITERIA", section_body(dossier_text, "## Acceptance criteria"), block=True)
         fields["CONTEXT_DOCS"] = Field("CONTEXT_DOCS", placeholder(
             "CONTEXT_DOCS", "the ADR(s) this plan should be checked against, if any"))
+    elif lens == "proof":
+        # The proof lens sees captures and criteria, never the code or the change
+        # (references/reviewer-lenses/proof.md). DATA_CHECK is the profile's level.
+        fields["CRITERIA"] = Field("CRITERIA", section_body(dossier_text, "## Acceptance criteria"), block=True)
+        fields["CAPTURES"] = Field("CAPTURES", sets.get("CAPTURES") or placeholder(
+            "CAPTURES", "the after bundle's manifest.json (proof_run.py capture --phase after)"))
+        if sets.get("BEFORE"):
+            fields["BEFORE"] = Field("BEFORE", sets["BEFORE"])
+        level = sets.get("DATA_CHECK")
+        if not level:
+            try:
+                sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+                import repo_profile
+                level = repo_profile.load(root)["proofs"]["data_check"]
+            except Exception as err:  # a broken profile stops the session start; here it is a refusal
+                raise Refusal("proof lens: the repository profile does not load: %s" % err)
+        fields["DATA_CHECK"] = Field("DATA_CHECK", level)
     else:
         contract_text = dossier_contract(dossier_text, args, "a reviewer's code lens")
         scope_hint = ("the test files this build added or changed, each with its "
@@ -2583,10 +2639,12 @@ def package_worktree(root: str, code: str, branch: str, base: str) -> tuple[str,
     if os.path.exists(path):
         raise Refusal("%s exists and is not a worktree of this repository" % path)
     have = git_out(root, "rev-parse", "--verify", "--quiet", "refs/heads/" + pkg_branch)[0] == 0
-    cmd = ["git", "-C", root, "worktree", "add"] + ([path, pkg_branch] if have else ["-b", pkg_branch, path, base])
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
-    if proc.returncode:
-        raise Refusal("git worktree add %s failed: %s" % (path, (proc.stderr or proc.stdout).strip()[:200]))
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import worktree_cmd   # the repository's worktree.create when its profile names one, else git worktree add
+    try:
+        path = worktree_cmd.add(root, path, pkg_branch, None if have else base, kind="package")
+    except worktree_cmd.WorktreeError as e:
+        raise Refusal("%s: %s" % (path, e))
     setup = os.path.join(root, ".worktree-setup.sh")
     if os.access(setup, os.X_OK):
         subprocess.run([setup, root, path], capture_output=True, text=True, check=False)
@@ -2975,7 +3033,7 @@ PLACEHOLDER_FILL = {
     "HOOKS": "none",
     "CI_ENVIRONMENT": "none",
     "OWNED_PATHS": "src/flush.py",
-    "JIRA_KEY": "PROJ-142",
+    "TICKET_KEY": "PROJ-142",
     "PROMISE_CHECKLIST": "flush — return meaning: with 3 items queued, assert the "
                           "return value equals 3",
     "TEST_FRAMEWORK": "pytest; plain assert; run with `pytest tests/unit -q`",
@@ -3361,7 +3419,7 @@ def selftest() -> int:
                   "w", encoding="utf-8") as fh:
             fh.write("# engineering standards fixture\n")
         os.makedirs(os.path.join(plugin_root, "references", "reviewer-lenses"), exist_ok=True)
-        for lens_name in ("plan", "style", "architecture", "performance", "correctness", "tests"):
+        for lens_name in ("plan", "style", "architecture", "performance", "correctness", "tests", "proof"):
             with open(os.path.join(plugin_root, "references", "reviewer-lenses", lens_name + ".md"),
                       "w", encoding="utf-8") as fh:
                 fh.write("## LENS: %s\n" % lens_name)
@@ -3391,7 +3449,7 @@ def selftest() -> int:
         batch_file = os.path.join(tmp, "batch.txt")
         with open(batch_file, "w", encoding="utf-8") as fh:
             fh.write("# wave 1\n--kind implementer --package P1 --out %s/B1.md\n"
-                     "--kind implementer --package P1 --out %s/B2.md --set 'JIRA_KEY=PROJ-142'  # same package twice\n"
+                     "--kind implementer --package P1 --out %s/B2.md --set 'TICKET_KEY=PROJ-142'  # same package twice\n"
                      "--kind implementer --package NOPE --out %s/B3.md\n" % (batch_dir, batch_dir, batch_dir))
         out_io, err_io = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out_io), contextlib.redirect_stderr(err_io):
@@ -3416,7 +3474,7 @@ def selftest() -> int:
               ("WORKTREE_DIR: %s-P1\n" % root) in wt_text and "-P1-P1" not in wt_text, out_w)
         check("implementer BRANCH carries the -p1 suffix",
               "BRANCH: fix/PROJ-142-flush-coalescing-p1" in impl_text)
-        check("implementer JIRA_KEY verbatim from the dossier", "JIRA_KEY: PROJ-142" in impl_text)
+        check("implementer TICKET_KEY verbatim from the dossier's old jira: field", "TICKET_KEY: PROJ-142" in impl_text)
         check("implementer PACKAGE verbatim from the table row",
               "PACKAGE: P1 flush coalescing" in impl_text)
         check("implementer OWNED_PATHS carries the stub-location aid",
@@ -3584,7 +3642,7 @@ def selftest() -> int:
         import io, contextlib
         base_impl = ["implementer", "--host", "claude", "--package", "P1", "--contract-paths", "src/flush.py", "--hooks", "none"]
         check("integration-test-author payload carries CITATION with the Jira key (#185, #197)",
-              "CITATION: |" in it_text and "cite the Jira key `PROJ-142`" in it_text)
+              "CITATION: |" in it_text and "cite the ticket key `PROJ-142`" in it_text)
         id_dossier = os.path.join(root, "W-014-idleak.md")
         with open(id_dossier, "w", encoding="utf-8") as fh:
             fh.write(DOSSIER_FIXTURE.replace("## Approach\n", "## Approach\nSee W-014 for the history.\n", 1))
@@ -4113,8 +4171,15 @@ def selftest() -> int:
         check("a blind lens gets the same context map and the dossier copy, and never a DIFF",
               rc == 0 and parsed_field(rvs_text, "CONTEXT_MAP") == parsed_field(rvc_text, "CONTEXT_MAP")
               and parsed_field(rvs_text, "DOSSIER").strip().endswith(".review-copy.md") and "DIFF" not in rvs_text, out)
+        rc, rvp_path, out = run_with(dossier2_path, "RVp.md", ["reviewer", "--host", "claude", "--set", "LENS=proof",
+                                                               "--set", "DATA_CHECK=warn"])
+        rvp_text = read_text(rvp_path) if rc == 0 else ""
+        check("the proof lens gets criteria and captures, never the contract, the scope or a diff",
+              rc == 0 and parsed_field(rvp_text, "DATA_CHECK").strip() == "warn"
+              and "@@FILL" in parsed_field(rvp_text, "CAPTURES")
+              and all(f not in rvp_text for f in ("DIFF:", "SCOPE:", "CONTRACT:")), out)
         rc, _p, out = run_with(dossier2_path, "RVx.md", ["reviewer", "--host", "claude", "--set", "LENS=flaky"])
-        check("an unknown lens is refused", rc == 1 and "LENS=plan|style|architecture|performance|correctness|tests" in out, out)
+        check("an unknown lens is refused", rc == 1 and "LENS=plan|style|architecture|performance|correctness|tests|proof" in out, out)
         rc, r2_path, out = run_with(dossier2_path, "RVr2.md", ["reviewer", "--host", "claude", "--set", "LENS=architecture",
                                                                "--set", "ROUND=2", "--set", "PRIOR_CRS=CR-1: split the cache",
                                                                "--review-base", "HEAD"])
@@ -4444,11 +4509,43 @@ def selftest() -> int:
         rc, nj_path, out = run_with(nojira, "NJ.md", ["implementer", "--host", "claude", "--hooks", "none",
                                                       "--test-command", "pytest -q", "--package", "P1", "--contract-paths", "src/flush.py"])
         nj_text = read_text(nj_path) if rc == 0 else ""
-        check("#431: a dossier with no Jira key gets JIRA_KEY none and a COMMIT_SUBJECT rule",
-              "JIRA_KEY: none\n" in nj_text and "COMMIT_SUBJECT:" in nj_text and "feat: <what>" in nj_text, out)
+        check("#431: a dossier with no ticket key gets TICKET_KEY none and a COMMIT_SUBJECT rule",
+              "TICKET_KEY: none\n" in nj_text and "COMMIT_SUBJECT:" in nj_text and "feat: <what>" in nj_text, out)
         rc, jk_path, out = run_with(dossier_path, "JK.md", ["implementer", "--host", "claude", "--hooks", "none",
                                                             "--test-command", "pytest -q", "--package", "P1", "--contract-paths", "src/flush.py"])
-        check("#431: a dossier with a Jira key carries no COMMIT_SUBJECT", rc == 0 and "COMMIT_SUBJECT" not in read_text(jk_path), out)
+        check("#431: a dossier with a ticket key carries no COMMIT_SUBJECT", rc == 0 and "COMMIT_SUBJECT" not in read_text(jk_path), out)
+
+        # --- the ticket: field (Linear or Jira) wins over the old jira: field; the old --set name still works ---
+        tk = os.path.join(root, "W-014-ticket.md")
+        with open(tk, "w", encoding="utf-8") as fh:
+            fh.write(read_text(dossier_path).replace("jira: PROJ-142", "ticket: ENG-77"))
+        rc, tk_path, out = run_with(tk, "TK.md", ["implementer", "--host", "claude", "--hooks", "none",
+                                                 "--test-command", "pytest -q", "--package", "P1", "--contract-paths", "src/flush.py"])
+        tk_text = read_text(tk_path) if rc == 0 else ""
+        check("ticket: ENG-77 reaches TICKET_KEY", "TICKET_KEY: ENG-77\n" in tk_text and "JIRA_KEY" not in tk_text, out)
+        rc, sj_path, out = run_with(dossier_path, "SJ.md", ["implementer", "--host", "claude", "--hooks", "none",
+                                                            "--test-command", "pytest -q", "--package", "P1",
+                                                            "--contract-paths", "src/flush.py", "--set", "JIRA_KEY=OLD-9"])
+        sj_text = read_text(sj_path) if rc == 0 else ""
+        check("--set JIRA_KEY= (the old name) sets TICKET_KEY, never both",
+              "TICKET_KEY: OLD-9\n" in sj_text and "JIRA_KEY" not in sj_text, out)
+        # --- commits.subject: conventional -> COMMIT_SUBJECT on every implementer payload, key or none ---
+        prof = os.path.join(root, "conventional-profile.json")
+        with open(prof, "w", encoding="utf-8") as fh:
+            json.dump({"commits": {"subject": "conventional"}}, fh)
+        old_prof = os.environ.get("ASD_PROFILE")
+        os.environ["ASD_PROFILE"] = prof
+        try:
+            rc, cv_path, out = run_with(tk, "CV.md", ["implementer", "--host", "claude", "--hooks", "none",
+                                                     "--test-command", "pytest -q", "--package", "P1", "--contract-paths", "src/flush.py"])
+        finally:
+            if old_prof is None:
+                os.environ.pop("ASD_PROFILE", None)
+            else:
+                os.environ["ASD_PROFILE"] = old_prof
+        cv_text = read_text(cv_path) if rc == 0 else ""
+        check("commits.subject conventional: a keyed dossier still gets the type(scope) COMMIT_SUBJECT",
+              "TICKET_KEY: ENG-77\n" in cv_text and "type(scope): summary" in cv_text, out)
 
         # --- #458: the run's --path-prepend / --env-script reach the commit step as COMMIT_ENV ---
         rc, ce_path, out = run_with(dossier_path, "CE.md", ["implementer", "--host", "claude", "--hooks", "the hook runs cargo fmt",

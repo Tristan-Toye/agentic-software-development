@@ -77,8 +77,9 @@ When your prompt is `PAYLOAD_FILE: <path>` (with `PAYLOAD_SHA256`), read that fi
   `PACK-SET-ASIDE: <pack> <rule id> — <repo file>: <why>`.
 - `VOCABULARY` — present only when the repository has a glossary: its path.
   Name new types, functions and fields with its terms.
-- `JIRA_KEY` — the commit message prefix; `none` means no ticket, and
-  `COMMIT_SUBJECT` then gives the subject form. `COMMIT_ENV` (optional) holds the
+- `TICKET_KEY` — the commit message prefix (a Jira or Linear key; an older
+  payload names it `JIRA_KEY`); `none` means no ticket. `COMMIT_SUBJECT`,
+  when present, gives the subject form and wins over the prefix. `COMMIT_ENV` (optional) holds the
   shell lines to run before `git commit`.
 - `MODE` — `build` (fill the bodies) or `fix` (apply change requests).
 - `CRS` — in `fix` mode, the change requests, verbatim.
@@ -167,14 +168,20 @@ When your prompt is `PAYLOAD_FILE: <path>` (with `PAYLOAD_SHA256`), read that fi
 
 ## Commits
 
-Commit in reviewable units. Prefix each message with `JIRA_KEY`:
+Commit in reviewable units. Prefix each message with `TICKET_KEY`:
 
 ```
 PROJ-142: coalesce concurrent flush calls behind a single drain
 ```
 
-When `JIRA_KEY` is `none` the payload carries a `COMMIT_SUBJECT` rule: use that
-subject form (a conventional-commit line such as `feat: <what>`, no key). The
+When the payload carries a `COMMIT_SUBJECT` rule, use that subject form
+instead, and put no key in the subject. It comes when `TICKET_KEY` is `none`
+(a line such as `feat: <what>`), and on every payload in a repository whose
+commits are Conventional Commits:
+
+```
+fix(flush): coalesce concurrent flush calls behind a single drain
+``` The
 dossier ID is local to the run and never appears in a commit subject. When the
 payload carries `COMMIT_ENV`, run those lines in the same shell before `git commit`
 (they put the hook's toolchain on `PATH`; the hook still runs and may still refuse).

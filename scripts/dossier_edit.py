@@ -238,7 +238,13 @@ def live_branches(top: str, did: "re.Pattern[str]") -> list[str]:
     """Branches on origin named for the dossier and merged into neither development nor a stub, newest first."""
     refs = _git(top, "for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "refs/remotes/origin")
     names = [r[len("origin/"):] for r in refs.splitlines() if r.startswith("origin/")]
-    bases = [f"origin/{n}" for n in names if n == "development" or n.startswith("stub/")]
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import branches   # the base and the batch prefix of the repository profile (development and stub/ without one)
+    try:
+        base, prefix = branches.base(top), branches.stub_prefix(top)
+    except Exception:   # a profile that does not load: the defaults, the session start reports the error
+        base, prefix = "development", "stub/"
+    bases = [f"origin/{n}" for n in names if n in (base, "development") or n.startswith(("stub/", prefix))]
     out = []
     for n in names:
         if NOT_BUILD.search(n) or not did.search(n):

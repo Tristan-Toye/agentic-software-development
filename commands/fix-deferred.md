@@ -116,7 +116,7 @@ Before any of that, the script settles what is not the owner's to rule on:
 - `COVERED: D-n — W-m (status) cites <ID> D-n` — another dossier already
   carries it. The record says `dossier`; never ask about it.
 - `CHECK: D-n — <signals> — otherwise <direct|ask: reason>` — development
-  changed the anchored lines since the stack base forked from it, or another
+  (the base branch, `branches.py get base`; the line names it) changed the anchored lines since the stack base forked from it, or another
   dossier's `anchors:` name the same file (`anchors <path:line>` within 15
   lines; `anchors the same file, <path:line>` elsewhere in it, its nearest
   line: another caller of the same defect is common). Read that commit or
@@ -336,6 +336,11 @@ counts the review rounds and the items they added.
 ## Step 6 — The pull request
 
 Call `phase_checkpoint` for `Fix-deferred — Step 6 — The pull request`.
+
+Under the profile's `contract_docs: strip_before_push`, the script refuses
+the push while the branch head adds a contract doc comment: run
+`strip_contract_docs.py --root <WT> --dossier <ID>`, commit through the hooks,
+and call the script again.
 
 One script call pushes the branch, opens the pull request as **a GitHub stack**
 with the dossier's own pull request (never as a loose PR), sets its title and

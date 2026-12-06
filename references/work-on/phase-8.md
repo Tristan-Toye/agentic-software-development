@@ -88,7 +88,7 @@ surfaced.
 - Write `## Consequences` for the agent who will read it: state the constraint a
   future change must respect, not a summary of the work.
 - Claim each ADR number with `claim_id.py --kind ADR --for <dossier ID>`
-  (`formats/evidence-and-ids.md` §4; mint atomically only when it exits 1) and set `jira` to the ticket (never the dossier ID — an
+  (`formats/evidence-and-ids.md` §4; mint atomically only when it exits 1) and set `jira` to the ticket key (never the dossier ID — an
   ADR is read by people who never open a dossier, and in local mode the
   dossier is not even in the repository). A claimed number is final; a number minted here is provisional
   until the Phase 9 sync, where `--finalize-ids` settles a collision with a
@@ -100,12 +100,39 @@ surfaced.
   with `--write-index`, validate once more, and record the ADR IDs in the
   dossier's `adrs` front matter field (committed mode: `X`'s copy, committed
   with the ADRs below).
-- **Commit the ADRs on `X` — never the index.** Commit them with the Jira key
-  prefix. Regenerate the index locally
+- **Commit the ADRs on `X` — never the index.** Commit them with the ticket key
+  prefix (under `commits.subject: conventional`: `docs(adr): <title>`). Regenerate the index locally
   to validate, then `git restore docs/adr/index.md` before committing: CI
   owns the index on the target branch, so a committed index would collide
   with every concurrent branch. The ADRs ship inside the PR, so the humans
   who review the code review the decision record with it.
+
+#### Profile `adr.format: envoy-bin-adr` — the repository's own ADR tool
+
+The profile can name a repository that keeps ADRs with its own tool
+(`references/formats/adr.md`, "The repository's own ADR tool"). The
+selection above holds. These steps replace the ADR-number, amendment and
+index steps of the list above:
+
+- **Create each ADR with the tool:** `bin/adr new "<title>"` in `X`. It
+  prints the path, `<adr.dir>/<YYYYMMDDHHMM>-<slug>.md`, with the scaffold.
+  The timestamp is the id. Do not run `claim_id.py`; there is no number to
+  claim and no collision to settle at Phase 9.
+- **The drafter fills the scaffold.** Give `document-drafter` that path as
+  `TARGET_PATHS` and `ADR_FORMAT: envoy-bin-adr`. It replaces the three
+  scaffold comments and keeps the H1, the Status line and the Date line.
+- **Amend by a new record, never by an edit.** A published ADR (one on the
+  target branch) is never rewritten. A decision that changes one runs
+  `bin/adr supersede <id> "<new title>"`; a decision that adds to one runs
+  `bin/adr link <id-a> <id-b> "<relation>"` from the new record. An ADR this
+  branch created and has not published yet may still be edited.
+- **Validate, then the index.** Run `python3 ${PLUGIN_ROOT}/scripts/validate_pipeline.py
+  --base origin/<target>` in `X`: it checks the ADRs this branch added under
+  `adr.dir` and leaves the older records alone. Then `bin/adr index`, and
+  commit the ADRs and `INDEX.md` together. Nothing regenerates the index on
+  the target, so the branch commits it (`--write-index` and the
+  `git restore` of the list above do not apply).
+- Record the ADR file names (without `.md`) in the dossier's `adrs` field.
 
 ADRs are the part of a build that outlives the machine it ran on, and the
 reason `/plan` checks `index.md` before it investigates anything. Dossiers
