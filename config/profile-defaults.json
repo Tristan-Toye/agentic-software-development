@@ -104,6 +104,7 @@
   },
   "glossary": null,
   "repo_skills": "load",
+  "command_runs": "session",
   "knowledge": null,
   "closeout_review": {
     "command": null

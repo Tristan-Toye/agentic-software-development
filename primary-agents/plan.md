@@ -35,7 +35,24 @@ verbatim from the per-agent files under
 `${PLUGIN_ROOT}/references/payloads/` — load only the skeleton the phase
 needs (`references/payloads/README.md` names them).
 
-**Time logging — your first action.** Follow
+## Hand-off to the runner — before anything else
+
+Your first action, before time logging and before you read anything else: run
+
+```bash
+python3 ${PLUGIN_ROOT}/scripts/handoff.py --command plan --root "$PWD" -- <the command's arguments, verbatim>
+```
+
+- `HANDED-OFF: <run key> ...` (exit 0): the profile says `command_runs: runner`, and the
+  dashboard's background runner now runs this command. Tell the owner that one line and
+  where to follow it (the dashboard's Runs and Questions), then end the turn. Do nothing
+  more for this command in this session: no investigation, no questions, no edits.
+- `RUN-HERE: <why>` (exit 10): go on below in this session. If the arguments held
+  `--here`, drop it from them.
+- `HANDOFF-FAILED: <why>` (exit 2): tell the owner the line and end the turn. Do not run
+  the command here instead; a second run of the same dossier would race the first.
+
+**Time logging — your first action after the hand-off check.** Follow
 `${PLUGIN_ROOT}/references/time-logging.md`: hand off to the DevKit
 `time-logging` skill. Only you do this, never a sub-agent.
 

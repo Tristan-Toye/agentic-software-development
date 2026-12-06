@@ -179,6 +179,23 @@ refuses a second whole read of a phase file in the same context for that reason.
 Before you read a document or a file a second time, ask what you need from it
 and fetch only that.
 
+## Hand-off to the runner — before anything else
+
+Your first action, before time logging and before you read anything else: run
+
+```bash
+python3 ${PLUGIN_ROOT}/scripts/handoff.py --command work-on --root "$PWD" -- <the command's arguments, verbatim>
+```
+
+- `HANDED-OFF: <run key> ...` (exit 0): the profile says `command_runs: runner`, and the
+  dashboard's background runner now runs this command. Tell the owner that one line and
+  where to follow it (the dashboard's Runs and Questions), then end the turn. Do nothing
+  more for this command in this session: no investigation, no questions, no edits.
+- `RUN-HERE: <why>` (exit 10): go on below in this session. If the arguments held
+  `--here`, drop it from them.
+- `HANDOFF-FAILED: <why>` (exit 2): tell the owner the line and end the turn. Do not run
+  the command here instead; a second run of the same dossier would race the first.
+
 ## Under the runner
 
 `scripts/run_dossier.py` can run this command headless, one process per stage

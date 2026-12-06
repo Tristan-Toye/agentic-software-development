@@ -38,6 +38,23 @@ or a contract. Call `phase_checkpoint` at each step below, named
 `Fix-deferred — Step <n> — <title>` (`Fix-deferred — Step 2 — Triage`): the
 dashboard's Fix deferred issues tab groups the run by these numbers.
 
+## Hand-off to the runner — before anything else
+
+Your first action, before time logging and before you read anything else: run
+
+```bash
+python3 ${PLUGIN_ROOT}/scripts/handoff.py --command fix-deferred --root "$PWD" -- <the command's arguments, verbatim>
+```
+
+- `HANDED-OFF: <run key> ...` (exit 0): the profile says `command_runs: runner`, and the
+  dashboard's background runner now runs this command. Tell the owner that one line and
+  where to follow it (the dashboard's Runs and Questions), then end the turn. Do nothing
+  more for this command in this session: no investigation, no questions, no edits.
+- `RUN-HERE: <why>` (exit 10): go on below in this session. If the arguments held
+  `--here`, drop it from them.
+- `HANDOFF-FAILED: <why>` (exit 2): tell the owner the line and end the turn. Do not run
+  the command here instead; a second run of the same dossier would race the first.
+
 ## The commands
 
 `<R>` is the repository's main checkout (the working directory; a run never
