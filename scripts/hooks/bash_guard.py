@@ -23,6 +23,12 @@ false refusal), and its message names the form that passes.
 - A branch switch with no `-C <path>` while the repository has more than one checkout
   (LRN-0165): `git checkout BRANCH` / `git switch BRANCH` lands in whichever checkout the shell
   fell back to when its working directory was dropped. Name the checkout and verify the head.
+- A command the repository profile blocks (`guardrails.blocked_commands`, a list of glob patterns,
+  references/formats/repo-profile.md). Each stage of a compound command is matched on its own,
+  after the wrappers above, a `./` or leading directories on the program, `pnpm|npm|yarn run` and
+  `pnpm -C <dir>` / `--dir` / `--filter <x>` are taken off, and `bash|sh|zsh -c '<text>'` is
+  judged as its own command line. This guard runs in every repository that has a profile file,
+  with or without `.discovery/`.
 
 # Configuration
 
@@ -279,6 +285,85 @@ def switch_refusal(stage: list[str], cwd: str) -> str | None:
     )
 
 
+PACKAGE_RUNNERS = {"pnpm", "npm", "yarn"}
+SHELLS = {"bash", "sh", "zsh"}
+
+
+def blocked_patterns(cwd: str) -> list[str]:
+    """`guardrails.blocked_commands` of the profile in force at `cwd`; [] without a profile file or on any error."""
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        import repo_profile
+        if not repo_profile.where(cwd):
+            return []
+        patterns = repo_profile.load(cwd)["guardrails"]["blocked_commands"]
+        return [p for p in patterns if isinstance(p, str) and p.strip()]
+    except Exception:  # fail open: a broken profile is reported by the session start, not here
+        return []
+
+
+def stage_forms(stage: list[str]) -> list[str]:
+    """The texts a blocked pattern is matched against for one pipeline stage."""
+    tokens = strip_wrappers(stage)
+    if not tokens:
+        return []
+    head = tokens[0]
+    rest = tokens[1:]
+    if os.path.basename(head) in PACKAGE_RUNNERS:
+        kept: list[str] = []
+        i = 0
+        while i < len(rest):
+            t = rest[i]
+            if t in ("-C", "--dir", "--filter", "-F", "--prefix", "--cwd") and i + 1 < len(rest):
+                i += 2
+                continue
+            if t.startswith(("--dir=", "--filter=", "--prefix=", "--cwd=")):
+                i += 1
+                continue
+            if t == "run" and not kept:
+                i += 1
+                continue
+            kept.append(t)
+            i += 1
+        rest = kept
+        head = os.path.basename(head)
+    heads = {head}
+    if head.startswith("./"):
+        heads.add(head[2:])
+    parts = head.split("/")
+    for i in range(1, len(parts)):
+        if parts[i]:
+            heads.add("/".join(parts[i:]))
+    return [" ".join([h] + rest) for h in sorted(heads)]
+
+
+def blocked_refusal(command: str, patterns: list[str], depth: int = 0) -> str | None:
+    if not patterns or depth > 3:
+        return None
+    for line in logical_lines(command):
+        try:
+            tokens = _lex(line)
+        except ValueError:
+            continue
+        for pipeline in split_pipelines(tokens):
+            for stage in pipeline:
+                bare = strip_wrappers(stage)
+                if len(bare) >= 3 and os.path.basename(bare[0]) in SHELLS and bare[1] == "-c":
+                    found = blocked_refusal(bare[2], patterns, depth + 1)
+                    if found:
+                        return found
+                for form in stage_forms(stage):
+                    for pattern in patterns:
+                        if fnmatch.fnmatchcase(form, pattern) or fnmatch.fnmatchcase(form, pattern + " *"):
+                            return (
+                                f"blocked command: `{form[:120]}` matches `{pattern}` in this repository's profile "
+                                f"(guardrails.blocked_commands). No agent of the pipeline runs it, in any session. "
+                                f"If the step needs data, use the stack's allowed seed data "
+                                f"(proofs.stack.allowed_dumps); if the owner wants it run, the owner runs it."
+                            )
+    return None
+
+
 def refusal(command: str, cwd: str) -> str | None:
     for line in logical_lines(command):
         try:
@@ -319,15 +404,21 @@ def decide(event: dict, everywhere: bool = False) -> dict | None:
     mode = os.environ.get("ASD_BASH_GUARD", "1").strip().lower()
     if mode in ("0", "false", "off", "no"):
         return None
-    if not (everywhere or mode == "all" or pipeline_repo(str(event.get("cwd") or os.getcwd()))):
-        return None
     if event.get("tool_name") != "Bash":
         return None
     tool_input = event.get("tool_input")
     if not isinstance(tool_input, dict):
         return None
     cwd = str(event.get("cwd") or os.getcwd())
-    reason = refusal(str(tool_input.get("command", "")), cwd)
+    command = str(tool_input.get("command", ""))
+    try:
+        reason = blocked_refusal(command, blocked_patterns(cwd))
+    except Exception:  # fail open
+        reason = None
+    if not reason:
+        if not (everywhere or mode == "all" or pipeline_repo(cwd)):
+            return None
+        reason = refusal(command, cwd)
     if not reason:
         return None
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
@@ -430,6 +521,41 @@ def selftest() -> int:
         os.makedirs(os.path.join(scope, "crates", "a"))
         inner = dict(plain, cwd=os.path.join(scope, "crates", "a"))
         check("a directory under a pipeline repository is guarded", decide(inner) is not None)
+    # guardrails.blocked_commands from the repository profile.
+    saved_profile = os.environ.get("ASD_PROFILE")
+    with tempfile.TemporaryDirectory() as scope:
+        prof = os.path.join(scope, "profile.json")
+        with open(prof, "w") as fh:
+            json.dump({"guardrails": {"blocked_commands": ["pnpm db:dump-from-prod*", "bin/dump-prod-org*",
+                                                           "bin/prod-db-ro*"]}}, fh)
+        os.environ["ASD_PROFILE"] = prof
+        plain = os.path.join(scope, "repo")
+        os.makedirs(plain)
+
+        def blocked(command: str) -> str:
+            out = decide({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": plain})
+            return out["hookSpecificOutput"]["permissionDecisionReason"] if out else ""
+
+        check("a blocked command is refused without .discovery/", "guardrails.blocked_commands" in blocked(
+            "pnpm db:dump-from-prod"))
+        check("a blocked command with arguments is refused", bool(blocked("pnpm db:dump-from-prod --org acme")))
+        check("a blocked command in a compound command is refused", bool(blocked("cd apps/web && bin/dump-prod-org acme")))
+        check("pnpm run and -C are looked through", bool(blocked("pnpm -C apps/web run db:dump-from-prod")))
+        check("./ and a leading directory are looked through", bool(blocked("./bin/prod-db-ro")) and bool(
+            blocked("/x/envoy/bin/prod-db-ro -c 'select 1'")))
+        check("a wrapper is looked through", bool(blocked("env FOO=1 bin/dump-prod-org")))
+        check("bash -c text is judged", bool(blocked("bash -c 'pnpm db:dump-from-prod'")))
+        check("a blocked name inside quotes is not a command", blocked("echo 'pnpm db:dump-from-prod'") == "")
+        check("a heredoc body is not a command", blocked("cat <<EOF\npnpm db:dump-from-prod\nEOF") == "")
+        check("an allowed command passes", blocked("pnpm db:reset") == "" and blocked("bin/dev") == "")
+        check("a longer name that is not the pattern passes", blocked("bin/prod-db-rw") == "")
+        with open(prof, "w") as fh:
+            fh.write("{broken")
+        check("a broken profile fails open", blocked("pnpm db:dump-from-prod") == "")
+    if saved_profile is None:
+        os.environ.pop("ASD_PROFILE", None)
+    else:
+        os.environ["ASD_PROFILE"] = saved_profile
     os.environ["ASD_BASH_GUARD"] = "0"
     check("ASD_BASH_GUARD=0 turns it off", ask("cargo test | tail") == "")
     os.environ.pop("ASD_BASH_GUARD", None)

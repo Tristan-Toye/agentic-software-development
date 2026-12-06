@@ -205,6 +205,12 @@
    log and the PR description, and go on; the stub integration (`/stub`) owns
    cross-dossier red. Only a red check inside this change's own files stays a
    fix-it item (above).
+   **Proofs, before `status: pr`.** When the profile turns `features.proofs`
+   on: `ref_section` with `phase-proofs` and the heading "Phase 9 — the VRT
+   result and the attachment". CI's visual-regression result is ruled, the
+   proofs go to the PR's `## Proofs` section and to the ticket, and the build
+   log gets its `PROOFS:` line. The validator refuses `status: pr` without it.
+   The ticket comment of step 6 then names the proofs too.
 5. **Record the URL and remove the worktree.** Once the URL is in hand, write it
    to the front matter as `pr: [<url>]` (the canonical form: a list of full PR URLs, `dossier_edit.py set <dossier> pr=<url>` writes it) and set `status: done`. Committed mode: commit that
    final state on `X` and push it — the branch is yours, the PR picks the

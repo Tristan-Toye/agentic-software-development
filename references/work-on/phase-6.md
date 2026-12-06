@@ -154,6 +154,11 @@ trade-off accepted) is also written as a decision record, the source Phase 8
 reads for ADRs: `python3 scripts/build_records.py decision add <ID> --decision
 '...' --alternatives '...' --why '...' --evidence '...' --phase 6`.
 
+**Proofs, once the suite is first green.** When the profile turns
+`features.proofs` on and `PROOFS-PLAN:` does not say skipped: `ref_section` with
+`phase-proofs` and the heading "Phase 6 — after: prove the green head". The
+integration-test proof, the after capture and its check land before the review.
+
 Marked files also get `flake_loop.py` (repeated, throttled runs of their tests). Detail: `ref_section` with `phase-6-conditional` and the heading "Investigate flake risk before mutation checks and review". (once the verdict is green; it sets `status: review`.)
 
 ### Triggered parts — read the section only when its trigger fires

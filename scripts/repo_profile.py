@@ -68,6 +68,37 @@ def _str_list(v):
     return None if isinstance(v, list) and all(isinstance(x, str) and x for x in v) else "is a list of strings"
 
 
+def _str_list_or_empty(v):
+    return None if isinstance(v, list) and all(isinstance(x, str) and x for x in v) else "is a list of non-empty strings"
+
+
+def _positive_int(v):
+    return None if isinstance(v, int) and not isinstance(v, bool) and v > 0 else "is a positive integer"
+
+
+def _viewports(v):
+    if not isinstance(v, list) or not v:
+        return "is a non-empty list of {\"name\": str, \"width\": int, \"height\": int}"
+    names = set()
+    for item in v:
+        if (not isinstance(item, dict) or set(item) != {"name", "width", "height"}
+                or not isinstance(item["name"], str) or not item["name"]
+                or _positive_int(item["width"]) or _positive_int(item["height"])):
+            return "is a non-empty list of {\"name\": str, \"width\": int, \"height\": int}"
+        if item["name"] in names:
+            return f"names viewport {item['name']!r} twice"
+        names.add(item["name"])
+    return None
+
+
+def _attach(v):
+    if v == "ticket-links":
+        return None
+    if isinstance(v, str) and v.startswith("commit:") and v[7:].strip("/") and ".." not in v[7:].split("/"):
+        return None
+    return "is \"ticket-links\" or \"commit:<directory in the repository>\""
+
+
 def _standards(v):
     if not isinstance(v, dict):
         return "is an object of role -> list of paths"
@@ -98,6 +129,16 @@ SCHEMA = {
     "worktree": {"create": _NULL_STR, "remove": _NULL_STR},
     "commits": {"subject": ("key-prefix", "conventional")},
     "guardrails": {"blocked_commands": _str_list},
+    "proofs": {
+        "stack": {"up": _NULL_STR, "url": _NULL_STR, "down": _NULL_STR, "ready_timeout": _positive_int,
+                  "seed_source": _NULL_STR, "allowed_dumps": _str_list_or_empty},
+        "login": _NULL_STR,
+        "integration_tests": _NULL_STR,
+        "gui": {"paths": _str_list_or_empty, "viewports": _viewports, "playwright_from": str},
+        "data_check": ("block", "warn"),
+        "attach": _attach,
+        "vrt": {"local_check": _NULL_STR, "ci_check": _NULL_STR, "comment_marker": _NULL_STR},
+    },
     "standards": _standards,
 }
 
@@ -278,6 +319,16 @@ def selftest() -> int:
             check("deep merge keeps sibling defaults", p["features"]["adr"] is True and p["features"]["visual_review"] is False)
             check("tracker merged", p["tracker"] == {"kind": "linear", "require_issue": False, "team": "ENG", "token_file": None})
             check("feature()", feature(repo, "visual_review") is False and feature(repo, "adr") is True)
+            check("proofs default: off, two viewports, ticket links, block",
+                  p["features"]["proofs"] is False and [v["width"] for v in p["proofs"]["gui"]["viewports"]] == [1440, 390]
+                  and p["proofs"]["attach"] == "ticket-links" and p["proofs"]["data_check"] == "block")
+            check("a proofs profile validates", validate(_merge(defaults(), {
+                "features": {"proofs": True},
+                "proofs": {"stack": {"up": "make up", "url": "make url", "allowed_dumps": ["demo"]},
+                           "login": "make login", "integration_tests": "make itest {tests}",
+                           "gui": {"paths": ["web/**/*.tsx"], "playwright_from": "web"},
+                           "data_check": "warn", "attach": "commit:docs/proofs",
+                           "vrt": {"local_check": "make vrt-tags", "ci_check": "VRT", "comment_marker": "<!-- vrt -->"}}})) == [])
             check("get() dotted", get(repo, "tracker.kind") == "linear")
             s = summary(repo)
             check("summary lists only the differences", "`contract_docs`" in s and "`features.visual_review`" in s
@@ -304,7 +355,12 @@ def selftest() -> int:
                     {"contract_docs": "maybe"}, "contract_docs"), ({"features": {"adr": "yes"}}, "features.adr"),
                     ({"delivery": {"flows": {"stub": False, "kanban": False}}}, "both flows off"),
                     ({"standards": {"wizard": ["x.md"]}}, "wizard"), ({"languages": ["cobol"]}, "languages"),
-                    ({"tracker": {"kind": "trello"}}, "tracker.kind")):
+                    ({"tracker": {"kind": "trello"}}, "tracker.kind"),
+                    ({"proofs": {"data_check": "maybe"}}, "proofs.data_check"),
+                    ({"proofs": {"attach": "commit:../x"}}, "proofs.attach"),
+                    ({"proofs": {"gui": {"viewports": [{"name": "d", "width": 0, "height": 9}]}}}, "proofs.gui.viewports"),
+                    ({"proofs": {"stack": {"ready_timeout": True}}}, "proofs.stack.ready_timeout"),
+                    ({"proofs": {"stack": {"allowed_dumps": "envoy-demo"}}}, "proofs.stack.allowed_dumps")):
                 with open(inrepo, "w") as f:
                     json.dump(bad_doc, f)
                 try:

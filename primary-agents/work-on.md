@@ -268,6 +268,18 @@ In the Phase 8 file.
 
 Read `${PLUGIN_ROOT}/references/work-on/phase-9.md` at the start of this phase.
 
+## The proof phase — only when the profile turns `features.proofs` on
+
+`${PLUGIN_ROOT}/references/work-on/phase-proofs.md` holds four stages that run
+inside other phases: Phase 1 decides whether it applies, Phase 2 captures the
+base before any change, Phase 6 runs the integration tests and captures the
+green head, Phase 7 adds the `proof` lens, and Phase 9 reads CI's visual
+regression result and attaches the proofs to the PR and the ticket. Read only
+the section of the stage you are in, with `ref_section` (name `phase-proofs`).
+The checkpoints are `Phase 2 — proofs before`, `Phase 6 — proofs after` and
+`Phase 9 — proofs attached`. With the switch off nothing of it runs and no
+record is due.
+
 ## Invariants
 
 The rules of one phase are the first thing in that phase's file; what holds

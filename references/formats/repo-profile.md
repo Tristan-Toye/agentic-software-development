@@ -66,7 +66,7 @@ python3 ${PLUGIN_ROOT}/scripts/repo_profile.py summary          # what the sessi
 | `features.time_logging` | `true` | The time-logging gate (`references/time-logging.md`). |
 | `features.deferred` | `true` | The deferred report after a build. |
 | `features.product_summary` | `true` | The runner's product summary after a build. |
-| `features.proofs` | `false` | The proof phase: integration-test and GUI proofs, attached to the PR and the ticket. |
+| `features.proofs` | `false` | The proof phase (`references/work-on/phase-proofs.md`): integration-test and GUI proofs, checked, attached to the PR and the ticket. |
 | `adr.format` | `asd`, `envoy-bin-adr` | `asd`: `references/formats/adr.md`. `envoy-bin-adr`: the repository's `bin/adr` tool and its format. |
 | `adr.dir` | `"docs/adr"` | Where ADRs live. |
 | `product_model.path` | `"docs/product/model.md"` | The product model `/plan` reads. |
@@ -82,7 +82,23 @@ python3 ${PLUGIN_ROOT}/scripts/repo_profile.py summary          # what the sessi
 | `delivery.kanban` | `{target, verify}` | How a direct PR is targeted and verified (`ci`, `proofs`). |
 | `worktree.create`, `worktree.remove` | `null` | The repository's own worktree commands. `{path}` and `{branch}` are filled in. `null` means plain `git worktree add` and `remove`. |
 | `commits.subject` | `key-prefix`, `conventional` | `KEY-1: summary`, or `type(scope): summary`. |
-| `guardrails.blocked_commands` | `[]` | Command patterns that no agent of the pipeline runs (refused by the Bash guard). |
+| `guardrails.blocked_commands` | `[]` | Glob patterns of commands that no agent of the pipeline runs. `scripts/hooks/bash_guard.py` refuses a Bash call when one stage of it matches, in any repository with a profile file: after wrappers (`env`, `time`), a `./` or leading directories, `pnpm\|npm\|yarn run` and `pnpm -C <dir>` are taken off, and `bash -c '<text>'` is judged too. A broken profile blocks nothing. |
+| `proofs.stack.up` | `null` | The command that starts the local stack (run in the background in its own process group, from the checkout). |
+| `proofs.stack.url` | `null` | A command that prints the stack's base URL; the stack is ready when that URL answers. |
+| `proofs.stack.down` | `null` | A command that stops the stack. The process group `up` started is stopped in any case. |
+| `proofs.stack.ready_timeout` | `600` | Seconds `up` waits for the URL to answer. |
+| `proofs.stack.seed_source` | `null` | A command that prints the name of the data the stack was seeded from. |
+| `proofs.stack.allowed_dumps` | `[]` | The seed data a proof may run on. When set, `up` stops a stack whose `seed_source` names other data. |
+| `proofs.login` | `null` | A command that prints a one-use login URL and stays alive until it is used. The URL is a credential: only the driver's environment holds it. |
+| `proofs.integration_tests` | `null` | The integration-test command; `{tests}` is replaced by the test files (the criteria's owners by default). |
+| `proofs.gui.paths` | `[]` | Globs. A dossier whose owned or changed paths match one is a GUI dossier, and so is one with a criterion tagged `env: gui`. |
+| `proofs.gui.viewports` | desktop 1440×900, mobile 390×844 | `[{name, width, height}]`: each GUI flow is captured at each one. |
+| `proofs.gui.playwright_from` | `"."` | The directory, relative to the checkout, whose `node_modules` hold Playwright. |
+| `proofs.data_check` | `block`, `warn` | The severity of a customer-data finding of the `proof` lens. `warn` for a stack that runs on demo data only. |
+| `proofs.attach` | `ticket-links`, `commit:<dir>` | How the PR shows the captures: links to the ticket attachments, or the captures committed under `<dir>` on the branch. |
+| `proofs.vrt.local_check` | `null` | A cheap local visual-test check (for example, every story carries its tag). The full visual-regression suite runs in CI only. |
+| `proofs.vrt.ci_check` | `null` | A glob of the CI check that runs the visual-regression suite. |
+| `proofs.vrt.comment_marker` | `null` | The text that marks CI's visual-regression comment on the PR; its first link is the report. |
 | `standards` | `{}` | Role to a list of repository files that bind that role, in addition to the plugin's standards. Roles: `orchestrator`, `plan`, `implementer`, `unit-test-author`, `integration-test-author`, `reviewer`, `reviewer:<lens>`, `document-drafter`. A repository standard wins over a plugin standard on the same point. |
 
 A key in this table that no script reads yet is a declared switch. The phase
@@ -111,6 +127,14 @@ that owns the step still honours it, by the rule above.
   "worktree": { "create": "bin/create-worktree.sh {path} {branch}", "remove": "bin/remove-worktree.sh {path}" },
   "commits": { "subject": "conventional" },
   "guardrails": { "blocked_commands": ["pnpm db:dump-from-prod*", "bin/dump-prod-org*", "bin/prod-db-ro*"] },
+  "proofs": { "stack": { "up": "pnpm docker && pnpm dev", "url": "bin/worktree-browser --print-url",
+                         "allowed_dumps": ["envoy-demo"] },
+              "login": "pnpm local:login --print-url",
+              "integration_tests": "pnpm test:db {tests}",
+              "gui": { "paths": ["apps/web/src/**/*.tsx", "apps/web/src/**/*.css"], "playwright_from": "apps/web" },
+              "data_check": "warn", "attach": "ticket-links",
+              "vrt": { "local_check": "pnpm storybook:check-vrt-tags", "ci_check": "*Visual Regression*",
+                       "comment_marker": "<!-- reg-comment -->" } },
   "standards": { "implementer": ["AGENTS.md"] }
 }
 ```

@@ -1569,8 +1569,8 @@ def compose_reviewer(ctx: dict) -> list[Field]:
     only the orchestrator makes; @@FILL unless --set."""
     root, dossier_text, args, sets = ctx["root"], ctx["dossier_text"], ctx["args"], ctx["sets"]
     lens = sets.get("LENS")
-    if lens not in ("plan", "style", "architecture", "performance", "correctness", "tests"):
-        raise Refusal("reviewer needs --set LENS=plan|style|architecture|performance|correctness|tests")
+    if lens not in ("plan", "style", "architecture", "performance", "correctness", "tests", "proof"):
+        raise Refusal("reviewer needs --set LENS=plan|style|architecture|performance|correctness|tests|proof")
 
     fields: dict[str, Field] = {
         "LENS": Field("LENS", lens),
@@ -1593,6 +1593,23 @@ def compose_reviewer(ctx: dict) -> list[Field]:
         fields["CRITERIA"] = Field("CRITERIA", section_body(dossier_text, "## Acceptance criteria"), block=True)
         fields["CONTEXT_DOCS"] = Field("CONTEXT_DOCS", placeholder(
             "CONTEXT_DOCS", "the ADR(s) this plan should be checked against, if any"))
+    elif lens == "proof":
+        # The proof lens sees captures and criteria, never the code or the change
+        # (references/reviewer-lenses/proof.md). DATA_CHECK is the profile's level.
+        fields["CRITERIA"] = Field("CRITERIA", section_body(dossier_text, "## Acceptance criteria"), block=True)
+        fields["CAPTURES"] = Field("CAPTURES", sets.get("CAPTURES") or placeholder(
+            "CAPTURES", "the after bundle's manifest.json (proof_run.py capture --phase after)"))
+        if sets.get("BEFORE"):
+            fields["BEFORE"] = Field("BEFORE", sets["BEFORE"])
+        level = sets.get("DATA_CHECK")
+        if not level:
+            try:
+                sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+                import repo_profile
+                level = repo_profile.load(root)["proofs"]["data_check"]
+            except Exception as err:  # a broken profile stops the session start; here it is a refusal
+                raise Refusal("proof lens: the repository profile does not load: %s" % err)
+        fields["DATA_CHECK"] = Field("DATA_CHECK", level)
     else:
         contract_text = dossier_contract(dossier_text, args, "a reviewer's code lens")
         scope_hint = ("the test files this build added or changed, each with its "
@@ -2822,7 +2839,7 @@ def selftest() -> int:
                   "w", encoding="utf-8") as fh:
             fh.write("# engineering standards fixture\n")
         os.makedirs(os.path.join(plugin_root, "references", "reviewer-lenses"), exist_ok=True)
-        for lens_name in ("plan", "style", "architecture", "performance", "correctness", "tests"):
+        for lens_name in ("plan", "style", "architecture", "performance", "correctness", "tests", "proof"):
             with open(os.path.join(plugin_root, "references", "reviewer-lenses", lens_name + ".md"),
                       "w", encoding="utf-8") as fh:
                 fh.write("## LENS: %s\n" % lens_name)
@@ -3574,8 +3591,15 @@ def selftest() -> int:
         check("a blind lens gets the same context map and the dossier copy, and never a DIFF",
               rc == 0 and parsed_field(rvs_text, "CONTEXT_MAP") == parsed_field(rvc_text, "CONTEXT_MAP")
               and parsed_field(rvs_text, "DOSSIER").strip().endswith(".review-copy.md") and "DIFF" not in rvs_text, out)
+        rc, rvp_path, out = run_with(dossier2_path, "RVp.md", ["reviewer", "--host", "claude", "--set", "LENS=proof",
+                                                               "--set", "DATA_CHECK=warn"])
+        rvp_text = read_text(rvp_path) if rc == 0 else ""
+        check("the proof lens gets criteria and captures, never the contract, the scope or a diff",
+              rc == 0 and parsed_field(rvp_text, "DATA_CHECK").strip() == "warn"
+              and "@@FILL" in parsed_field(rvp_text, "CAPTURES")
+              and all(f not in rvp_text for f in ("DIFF:", "SCOPE:", "CONTRACT:")), out)
         rc, _p, out = run_with(dossier2_path, "RVx.md", ["reviewer", "--host", "claude", "--set", "LENS=flaky"])
-        check("an unknown lens is refused", rc == 1 and "LENS=plan|style|architecture|performance|correctness|tests" in out, out)
+        check("an unknown lens is refused", rc == 1 and "LENS=plan|style|architecture|performance|correctness|tests|proof" in out, out)
         rc, r2_path, out = run_with(dossier2_path, "RVr2.md", ["reviewer", "--host", "claude", "--set", "LENS=architecture",
                                                                "--set", "ROUND=2", "--set", "PRIOR_CRS=CR-1: split the cache",
                                                                "--review-base", "HEAD"])

@@ -194,6 +194,19 @@ therefore take the same steps. A step the profile turns off is recorded as
 stops the command. The keys and an example are in
 `references/formats/repo-profile.md`.
 
+**Proofs.** With `features.proofs` on, `/work-on` proves a change on the
+repository's own local stack before the PR: it captures the GUI flows of the
+criteria on the base (Phase 2) and on the green head (Phase 6), at desktop and
+mobile widths, with a video for timing-dependent behaviour; it runs the
+integration tests that own the criteria; a `proof` reviewer lens checks the
+captures against the criteria and for customer data; and the proofs go to the
+PR's `## Proofs` section and to the ticket (Phase 9). Every command is a
+`proofs.*` profile key, run by `scripts/proof_run.py`, and the captures come
+from a saved step list (`.discovery/proofs/<ID>/steps.json`) that the generic
+Playwright driver `scripts/proof_driver.mjs` runs, so a batch branch can replay
+them. The stages are in `references/work-on/phase-proofs.md`. The Bash guard
+refuses every command `guardrails.blocked_commands` names, in every session.
+
 ## The Claude Code surface
 
 The pipeline runs under Claude Code, the only host. Claude Code loads the agent
@@ -487,6 +500,7 @@ are in `ledger/token-spend.md`.
 | `scripts/gate_commit.py` | Gates, stage only the named paths, commit (signed when asked), push when asked; `--forbid-id` refuses a commit that names the dossier id; at most 12 lines out. `--selftest` checks the checker. |
 | `scripts/verify_return.py` | One call after a subagent returns: worktree state, its commits, paths touched beyond ownership, stubs left, the contract hash and the slot release, with the mechanical half of the build-log line; `--report F --kind K --mode fix` also refuses a fix-mode implementer return with no valid `SWEEP:` line and echoes its `SWEEP-OPEN:` lines. `--selftest` checks the checker. |
 | `scripts/ask_owner.py` | Owner questions from a run: `ask` (with `--context "TERM\|what it is"` for the pop-up on the card), `reply`, `wait`, `list`, `show` against the store in `~/.agentic/questions`. Works with the server down. See `references/owner-questions.md`. |
+| `scripts/proof_run.py` | The proof phase, from the profile's `proofs.*` commands: `applies` (does it apply; is it a GUI dossier), `stack up\|down\|url\|status`, `capture --phase before\|after` (the saved step list through `proof_driver.mjs`, per viewport), `itest`, `verify` (PNG widths, `ffprobe` and an `ffmpeg` decode of each video, page errors, the integration run), `vrt` (the local tag check, or CI's visual-regression check and comment), `replay` on another checkout, `attach` (ticket upload through `tracker.py`, the PR's `## Proofs` section) and `skip`. See `references/work-on/phase-proofs.md`. |
 | `scripts/disk_guard.py` | Keeps the disk from filling: `status` shows free space and the build output nobody uses, `reclaim` removes it (idle worktrees first, a queued, waiting or paused run's own worktree before the main checkout, never a running run's own worktree). `reclaim` also prunes a Docker VM engine (Colima profile, Lima instance) that is low on its own disk: dangling images, then build cache, never a tagged image, volume or container. `sweep` runs each repo's `.agentic/reclaim.sh` hourly for finished runs' worktrees (a VM's build directories). The runner and the dashboard call it. See `references/runner.md` ("Disk space"). |
 | `scripts/run_dossier.py` | The dossier runner: one headless `claude` process per stage of `/work-on`, owner questions awaited through `ask_owner.py wait`, `status` and `stop`, updates in `~/.agentic/runs`. See `references/runner.md`. |
 | `scripts/setup_claude_account.sh` | Adds a second Claude login in its own `CLAUDE_CONFIG_DIR` (settings, plugins and hooks shared by symlink) and registers it in `~/.agentic/accounts.json`, so the runner switches accounts when one hits its usage limit. |

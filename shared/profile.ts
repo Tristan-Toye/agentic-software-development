@@ -23,6 +23,15 @@ export type Profile = {
   worktree: { create: string | null; remove: string | null }
   commits: { subject: "key-prefix" | "conventional" }
   guardrails: { blocked_commands: string[] }
+  proofs: {
+    stack: { up: string | null; url: string | null; down: string | null; ready_timeout: number; seed_source: string | null; allowed_dumps: string[] }
+    login: string | null
+    integration_tests: string | null
+    gui: { paths: string[]; viewports: { name: string; width: number; height: number }[]; playwright_from: string }
+    data_check: "block" | "warn"
+    attach: string
+    vrt: { local_check: string | null; ci_check: string | null; comment_marker: string | null }
+  }
   standards: Record<string, string[]>
 }
 

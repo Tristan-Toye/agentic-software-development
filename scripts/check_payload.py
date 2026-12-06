@@ -293,6 +293,8 @@ FIELDS: dict[str, dict[str, set[str]]] = {
             "CONTEXT_DOCS", "ARBITRATIONS", "PRIOR_CRS", "RULES", "SIGNALS",
             # the code lenses' context map, and the correctness lens's diff file
             "CONTEXT_MAP", "DIFF",
+            # LENS: proof — the captures, the base captures and the customer-data level
+            "CAPTURES", "BEFORE", "DATA_CHECK",
             # LENS: plan, the /plan Phase 7 product-coherence review
             "PRODUCT_MODEL", "ADR_INDEX", "RELATED_DOSSIERS", "READER",
         },
@@ -539,6 +541,8 @@ CONDITIONAL: dict[tuple[str, str, str], tuple[set[str], list[set[str]]]] = {
     ("reviewer", "LENS", "tests"): (
         {"SCOPE", "CONTRACT", "RUN_EVIDENCE", "CRITERIA", "CONTEXT_DOCS", "ARBITRATIONS",
          "RULES"}, []),
+    # The proof lens judges captures against criteria; the code and the change stay out of it.
+    ("reviewer", "LENS", "proof"): ({"CRITERIA", "CAPTURES", "DATA_CHECK"}, []),
     ("document-drafter", "MODE", "adr"): ({"DECISIONS"}, []),
     ("document-drafter", "MODE", "pr"): ({"DOSSIER-EXCERPTS"}, []),
 }
@@ -1966,6 +1970,14 @@ def lint(lines: list[str], kind: str | None, worktree: str | None,
                 "after any merge or sync lands on the branch, an earlier phase's "
                 "counts are stale by construction."
             )
+        if kind == "reviewer" and field_value(lines, "LENS") == "proof":
+            for name in ("DIFF", "SCOPE", "CONTRACT", "RUN_EVIDENCE"):
+                if name in present:
+                    defects.append(
+                        "%s is in a proof-lens payload. The proof lens judges the captures against the "
+                        "criteria and never sees the code or the change (references/reviewer-lenses/proof.md)."
+                        % name
+                    )
         for disc in ("MODE", "LENS"):
             wanted = {v for (k, d, v) in CONDITIONAL if k == kind and d == disc}
             if wanted and disc in present and field_value(lines, disc) not in wanted:
@@ -2816,6 +2828,13 @@ def _selftest_cases() -> int:
     case("reviewer correctness clean",
          correctness + "DOSSIER: {REAL}/tests/unit/test_retry.py\nDIFF: {REAL}/tests/unit/test_retry.py\n"
          "CONTEXT_MAP: {REAL}/tests/unit/test_retry.py\n", "reviewer", False)
+    proof = ("LENS: proof\nWORKTREE_DIR: {REAL}\nSTANDARDS: {REAL}/tests/unit/test_retry.py\nROUND: 1\n"
+             "CRITERIA: |\n  1. x (owner: t.py; env: gui)\nCAPTURES: {REAL}/tests/unit/test_retry.py\nDATA_CHECK: warn\n")
+    case("reviewer proof clean", proof, "reviewer", False)
+    case("the proof lens needs its captures", proof.replace("CAPTURES: {REAL}/tests/unit/test_retry.py\n", ""),
+         "reviewer", True, "CAPTURES is missing")
+    case("the proof lens never gets the diff", proof + "DIFF: {REAL}/tests/unit/test_retry.py\n",
+         "reviewer", True, "never sees the code")
     case("reviewer style needs rules",
          style.replace("RULES: |\n  #### Resource Management\n  Prefer `with` over manual close.\n", ""),
          "reviewer", True, "RULES is missing")

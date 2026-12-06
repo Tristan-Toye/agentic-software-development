@@ -1538,6 +1538,50 @@ def check_visual_review(where: str, path: Path, fm: dict, log: str, status: str,
         rep.defect(where, problem)
 
 
+PROOFS_LINE = re.compile(r"^\W*PROOFS:\s*(.*)$", re.M)
+
+
+def proofs_enabled(root: Path) -> bool | None:
+    """`features.proofs` of the repository profile at `root`; None when the profile does not load."""
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import repo_profile
+        return repo_profile.feature(str(root), "proofs")
+    except Exception:
+        return None
+
+
+def proofs_problem(log: str) -> str | None:
+    """What is wrong with the build log's `PROOFS:` record, None when the last one is acceptable."""
+    found = PROOFS_LINE.findall(log)
+    if not found:
+        return ("no `PROOFS:` line in ## Build log; the proof phase (references/work-on/phase-proofs.md) writes "
+                "`PROOFS: attached — ...` (`proof_run.py attach --log`) or `PROOFS: skipped — <reason>` "
+                "(`proof_run.py skip`) before status pr")
+    last = found[-1].strip()
+    if last.startswith("attached"):
+        return None
+    m = re.match(r"skipped\s*[—-]+\s*(\S.*)$", last)
+    if m:
+        return None
+    return f"the last `PROOFS:` line is neither `attached — ...` nor `skipped — <reason>`: {last[:80]}"
+
+
+def check_proofs(where: str, path: Path, log: str, status: str, rep: Report) -> None:
+    """A dossier at status pr or done, in a repository whose profile turns `features.proofs` on, carries its record."""
+    if status not in {"pr", "done"}:
+        return
+    root = path.resolve().parents[2]
+    enabled = proofs_enabled(root)
+    if enabled is None:
+        rep.warn(where, "the repository profile does not load, so the PROOFS: gate was not checked")
+        return
+    if enabled:
+        problem = proofs_problem(log)
+        if problem:
+            rep.defect(where, problem)
+
+
 def check_build_log(where: str, text: str, status: str, rep: Report, path: Path | None = None,
                     fm: dict | None = None, contract: str = "") -> None:
     """The gates read facts: the checklist artefact, the deferred record, the `Lesson:` trailers.
@@ -1547,6 +1591,7 @@ def check_build_log(where: str, text: str, status: str, rep: Report, path: Path 
     check_checklist(where, path, fm, contract, text, status, rep)
     check_deferred_record(where, path, fm, text, status, rep)
     check_visual_review(where, path, fm, text, status, rep)
+    check_proofs(where, path, text, status, rep)
 
 
 def check_contract_id(where: str, dossier_id: str, contract: str, rep: Report) -> None:
@@ -3193,6 +3238,7 @@ def selftest() -> int:
         diagram_ok = selftest_diagram_gate()
         mode_ok = selftest_mode()
         blockers_ok = selftest_blocker_removal()
+        proofs_ok = selftest_proofs()
         return (
             rc
             if (
@@ -3216,6 +3262,7 @@ def selftest() -> int:
                 and diagram_ok
                 and mode_ok
                 and blockers_ok
+                and proofs_ok
             )
             else 1
         )
@@ -4408,6 +4455,46 @@ def selftest_visual_review() -> bool:
         for name, g in good.items():
             (out / name).write_text(json.dumps(g), encoding="utf-8")
     print(f"{'PASS' if ok else 'FAIL'} — visual-review gate")
+    return ok
+
+
+def selftest_proofs() -> bool:
+    """The PROOFS: gate: only with features.proofs on, only at status pr or done."""
+    ok = True
+
+    def case(name: str, cond: bool) -> None:
+        nonlocal ok
+        print(("PASS  " if cond else "FAIL  ") + "proofs: " + name)
+        ok = ok and cond
+
+    case("no line is a problem", proofs_problem("- started\n") is not None)
+    case("attached passes", proofs_problem("- PROOFS: attached — 4 files to ENG-1; PR x ## Proofs (ticket-links)\n") is None)
+    case("skipped with a reason passes", proofs_problem("- PROOFS: skipped — no GUI and no integration test\n") is None)
+    case("skipped without a reason fails", proofs_problem("- PROOFS: skipped —\n") is not None)
+    case("the last line decides", proofs_problem("- PROOFS: attached — x\n- PROOFS: failed — y\n") is not None)
+    saved = os.environ.get("ASD_PROFILE")
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / ".discovery" / "dossiers").mkdir(parents=True)
+        dossier = root / ".discovery" / "dossiers" / "W-9-x.md"
+        prof = root / "profile.json"
+        try:
+            os.environ["ASD_PROFILE"] = str(prof)
+            prof.write_text(json.dumps({"features": {"proofs": True}}))
+            for status, log, want in (("pr", "- started\n", 1), ("review", "- started\n", 0),
+                                      ("done", "- PROOFS: skipped — backend only\n", 0)):
+                rep = Report()
+                check_proofs("x", dossier, log, status, rep)
+                case(f"proofs on, status {status}: {want} defect(s)", len(rep.defects) == want)
+            prof.write_text(json.dumps({}))
+            rep = Report()
+            check_proofs("x", dossier, "- started\n", "pr", rep)
+            case("proofs off (the default): no defect", not rep.defects)
+        finally:
+            if saved is None:
+                os.environ.pop("ASD_PROFILE", None)
+            else:
+                os.environ["ASD_PROFILE"] = saved
     return ok
 
 

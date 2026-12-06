@@ -93,6 +93,11 @@ This is the step everything else depends on.
 
    Detail: `ref_section` with `phase-2-conditional` and the heading "Making X when stacked on a plan PR, or when the plan already committed the stubs". (when `plan-branch=` is in `$ARGUMENTS`, or the dossier has `flow: 2` with `contract_commit` set.)
 
+   **The before capture, now.** When `## Build log` holds `PROOFS-PLAN: gui yes`,
+   capture the base in `X` before the contract commit: `ref_section` with
+   `phase-proofs` and the heading "Phase 2 — before: capture the base". This is
+   the last moment the base is in `X`.
+
 2. **Write the contract into real files.** You write the docstrings that every
    downstream agent builds against, so **read the contract-craft rules first** —
    every run, before you type a documentation comment:
