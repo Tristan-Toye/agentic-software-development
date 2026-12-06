@@ -2138,6 +2138,10 @@ sys.exit(3)
 def selftest() -> int:
     os.environ.setdefault("ASD_MERGE_NET_TRIES", "2")   # a fixture's unreachable remote must not be waited out for ever
     os.environ.setdefault("ASD_MERGE_NET_WAIT", "0.01")
+    # Hermetic: no case may reach the real gh. A case that stubs only part of settle() otherwise asks the real gh for
+    # checks; with gh off the PATH (an agent's non-interactive shell) every answer read "pending" and the case waited out
+    # the 1 h check timeout. A stub that always fails is what an unreachable GitHub looks like.
+    os.environ.setdefault("ASD_GH_BIN", "false")
     fails: list[str] = []
     # Leak guard: the questions and runs the owner really sees must not gain a fixture's (repo.*, clone.*) file during this run.
     real_dirs = [os.environ.get("ASD_QUESTIONS_DIR") or os.path.expanduser("~/.agentic/questions"), runs_dir()]
