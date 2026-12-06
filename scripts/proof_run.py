@@ -1349,7 +1349,17 @@ if sys.argv[1] == "attach":
                 check("playwright smoke: a video flow saves a video, or names why it could not",
                       "video" in kinds or any("video" in e["message"] for e in m["errors"]), json.dumps(m)[:300])
                 if "video" in kinds:
-                    print("      video recorded: " + ", ".join(f["file"] for f in m["files"] if f["kind"] == "video"))
+                    vids = [f["file"] for f in m["files"] if f["kind"] == "video"]
+                    print("      video recorded: " + ", ".join(vids))
+                    if shutil.which("ffprobe") and shutil.which("ffmpeg"):
+                        probs = [q for v in vids for q in check_video(os.path.join(res["bundle"], v))]
+                        check("playwright smoke: the recorded video has a stream, a duration and decodes whole",
+                              probs == [], "; ".join(probs))
+                        v = verify(repo, "W-901", res["bundle"])
+                        check("playwright smoke: verify passes the bundle with its real video",
+                              v["ok"] and v["videos"] == len(vids), json.dumps(v)[:300])
+                    else:
+                        print("SKIP  playwright smoke: ffprobe/ffmpeg not on PATH, the recorded video is not decoded")
         finally:
             try:
                 stack_down(repo)
