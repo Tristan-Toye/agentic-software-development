@@ -58,6 +58,128 @@ enough to justify both readings, the *orchestrator* was wrong and fixes the
 contract. The rule is mechanical, so a failing test cannot be resolved by
 whichever side is easier to change.
 
+## Setting up on a new host
+
+This section takes a fresh macOS or Linux machine from a clone to a working
+plugin, dashboard and runner. Nothing here needs a file from another machine.
+`~/.agentic/` (run history, questions, accounts) starts empty and fills itself.
+
+### 1. What the machine needs first
+
+| Tool | Needed for | Without it |
+|---|---|---|
+| Claude Code (`claude`) | everything; the runner starts `claude -p` for each stage | nothing runs |
+| `git`, `gh` (logged in: `gh auth login`) | branches, pull requests, CI results | no pull request, no merge queue |
+| `gh stack` (`gh extension install github/gh-stack`) | `/fix-deferred` and the merge queue link pull requests as a stack | those two steps fail |
+| `python3`, standard library only (3.11 or later is the safe choice) | every file in `scripts/` and four of the hooks | the commands cannot run |
+| `bun` | the two MCP servers in `.mcp.json`, the dashboard, and the hooks in `shared/claude/` | the hooks do nothing (they are guarded), the MCP servers do not start, and there is no dashboard |
+
+No `npm install`, no `pip install`, no build step. The repository states no
+minimum version of bun.
+
+A target repository can need more (a VM, docker, its own tools). That is the
+target's setup, not this one: for NightWatch it is the section "Setting up a
+development host" of that repository's `README.md`, one command with a
+`doctor` mode.
+
+### 2. Install the plugin
+
+```sh
+git clone <this repository>
+```
+
+Then, in Claude Code:
+
+```
+/plugin marketplace add <path or git URL of this repo>
+/plugin install agentic-software-development@agentic-software-development
+```
+
+The manifest sets no version: the commit is the version, so every merge into
+`production` is an update, and `claude plugin update` takes it. The install
+brings the commands, the agents, the skills, the hooks (`hooks/hooks.json`) and
+the two MCP servers (`nav` and `runs`, both started with `bun`). Start a new
+Claude Code session afterwards.
+
+### 3. Start the dashboard
+
+The dashboard is one bun process, `shared/questions/server.ts`. It listens on
+`http://127.0.0.1:7317` (`ASD_QUESTIONS_PORT` changes the port) and keeps its
+state under `~/.agentic/`.
+
+- **macOS, kept running by launchd:**
+  `bash scripts/install_questions_agent.sh --slack-user <Slack member id>`
+  installs the LaunchAgent `dev.tristan.asd-questions` (log:
+  `~/Library/Logs/asd-questions.log`). `--dry-run` prints the plist and
+  installs nothing; `--uninstall` removes it. bun must be on the `PATH` of the
+  shell that runs the installer.
+- **Linux, or by hand:** `bun run shared/questions/server.ts` from the clone.
+  No systemd installer exists yet; keep it running with a tool of your choice.
+
+Slack is optional. Without the two macOS keychain items `asd-slack-bot` and
+`asd-slack-app` the log says `slack disabled` and the dashboard works as
+before. On Linux three things are absent today: Slack (the tokens are read
+from the macOS keychain), desktop notifications (`osascript`) and keep-awake
+(`caffeinate`). Nothing else depends on them.
+
+### 4. Name the repositories and the accounts
+
+```sh
+python3 scripts/run_dossier.py active --add --root <main checkout of a target repository>
+python3 scripts/run_dossier.py active          # show the list
+```
+
+This writes `~/.agentic/active-repos.json`
+(`{"repos": {"<name>": "<main checkout>"}}`). Without the file the dashboard
+shows every repository it finds; with it, only the listed ones.
+
+One Claude login needs nothing more: the runner uses `~/.claude`. For a second
+login that the runner switches to at a usage limit:
+
+```sh
+bash scripts/setup_claude_account.sh <name>     # makes ~/.claude-<name>, shares settings, plugins and hooks by symlink
+CLAUDE_CONFIG_DIR=~/.claude-<name> claude       # then /login in that session
+bash scripts/setup_claude_account.sh --list
+```
+
+It registers the account in `~/.agentic/accounts.json`
+(`{"accounts": [{"name": "main", "dir": "~/.claude"}]}`).
+
+### 5. Optional parts
+
+- **Telemetry receiver.** macOS: `bash scripts/install_otel_agent.sh` (the
+  LaunchAgent `dev.tristan.asd-otel`, port 4318). Linux:
+  `python3 scripts/otel_receiver.py serve`. The runner exports only when the
+  receiver answers.
+- **Per-repository files.** None is required. A target repository can carry
+  `.agentic/stack-repair.json`, `.agentic/stub-preflight.json`,
+  `.agentic/stubs.json`, `.agentic/reclaim.sh` and `.agentic/ci-recover.json`;
+  the table under "Reference" says what each one does.
+- **Automatic work** is off by default: `python3 scripts/auto_work.py --status --root <repo>`.
+
+### 6. Check that it works
+
+There is no single doctor command yet. These five checks cover the parts:
+
+```sh
+python3 scripts/check_docs.py                        # the manifest and the flow documents
+python3 scripts/run_dossier.py --selftest            # the runner
+bun --no-install shared/test/mcp.test.ts             # the MCP server under bun
+curl -s http://127.0.0.1:7317 >/dev/null && echo dashboard up
+python3 scripts/run_dossier.py active                # the repositories the runner serves
+```
+
+Then, in a Claude Code session inside a target repository, `/overview-dossiers`
+must answer, and the tools named `mcp__plugin_agentic-software-development_nav__*`
+must be listed.
+
+### What is still done by hand
+
+The personal Claude files (`~/.claude/CLAUDE.md`, `RTK.md`, the `rtk` hook) are
+not installed by this repository. For NightWatch its own setup command installs
+them (step `claude`). A dashboard service for Linux and one setup command with
+a doctor mode for this repository are not built yet.
+
 ## The commands
 
 | Command | Does | Spawns |
