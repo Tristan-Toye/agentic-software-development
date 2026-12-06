@@ -62,7 +62,7 @@ export function profilePath(root: string): string | null {
 
 /** The effective profile of `root`. Never throws: a bad file comes back as `{ error }`. */
 export function loadProfile(root: string): ProfileResult {
-  const key = resolve(root)
+  const key = resolve(root) + "\0" + (process.env.ASD_PROFILE ?? "") + "\0" + (process.env.ASD_PROFILES_DIR ?? "")   // a test or a one-off run that names another profile is not served the cached one
   const hit = cache.get(key)
   if (hit && mtime(hit.path) === hit.mtime && (hit.path === null ? profilePath(root) === null : existsSync(hit.path))) return hit.result
   const path = profilePath(root)

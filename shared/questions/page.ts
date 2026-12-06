@@ -1458,12 +1458,19 @@ async function autoWorkAct(btn) {
   const d = await fetchJ('/api/autowork'); if (d && d.repos) { S.auto = {}; d.repos.forEach(v => { S.auto[v.repo] = v; }); }
   render();
 }
-/* Delivery flows: per repository two switches, stub and kanban (never both off). Written by the dashboard to ~/.agentic/delivery-flows.json. */
+/* Delivery flows: per repository two switches, stub and kanban (never both off). Written by the dashboard to ~/.agentic/delivery-flows.json,
+   unless the repository profile sets delivery.flows: then the section says "set by profile" and has no switches. */
 function flowsView(repo) {
   const v = S.flows[repo]; if (!v) return null;
+  const what = v.stub && v.kanban ? 'stub and kanban' : v.kanban ? 'kanban only' : 'stub only';
+  if (v.source === 'profile') {
+    const kids = [h('div', { class: 'sechd' }, [h('h2', {}, ['Delivery flows']), h('span', { class: 'small mut', title: 'The repository profile sets delivery.flows. Change it in the profile file (repo_profile.py where).' }, [v.error ? 'profile error' : what + ' (set by profile)'])])];
+    if (v.error) kids.push(h('div', { class: 'err' }, ['The repository profile does not load: ' + v.error]));
+    return h('section', { class: 'sec', 'data-k': 'sec:flows' }, kids);
+  }
   const busy = S.ctl['fl:' + repo] && S.ctl['fl:' + repo].busy;
   const btn = (flow, label, title) => h('button', { class: 'btn sm' + (v[flow] ? '' : ' primary'), type: 'button', 'data-act': 'fl-act', 'data-flow': flow, 'data-on': v[flow] ? '0' : '1', 'data-repo': repo, disabled: busy ? true : null, title }, [label + ': ' + (v[flow] ? 'on, turn off' : 'off, turn on')]);
-  const kids = [h('div', { class: 'sechd' }, [h('h2', {}, ['Delivery flows']), h('span', { class: 'small mut' }, [v.stub && v.kanban ? 'stub and kanban' : v.kanban ? 'kanban only' : 'stub only']), h('span', { class: 'grow' }),
+  const kids = [h('div', { class: 'sechd' }, [h('h2', {}, ['Delivery flows']), h('span', { class: 'small mut' }, [what]), h('span', { class: 'grow' }),
     btn('stub', 'Stub flow', 'The weekly stub with the full local-stack proof. At least one flow stays on.'),
     btn('kanban', 'Kanban flow', 'Small fixes proven by CI only, no stub. With both on, /plan decides per dossier. At least one flow stays on.')])];
   if (S.ctl['fl:' + repo] && S.ctl['fl:' + repo].msg) kids.push(h('div', { class: 'err' }, [S.ctl['fl:' + repo].msg]));

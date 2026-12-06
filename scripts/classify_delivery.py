@@ -5,7 +5,8 @@
     classify_delivery.py --landed --root R --since REF [--until REF]
     classify_delivery.py --selftest
 
-The repo's flows come from delivery_flows.py (name = basename of R's main checkout). Only stub on: stub. Only
+The repo's flows come from delivery_flows.py: the repository profile's `delivery.flows` when set, else the
+dashboard file (name = basename of R's main checkout). Only stub on: stub. Only
 kanban on: kanban, no gates. Both on: kanban only when every gate passes, one evidence line each:
 
     G1 exactly one implementer package   counted from `## Work packages` (the UT and IT test rows do not count)
@@ -27,7 +28,7 @@ failed gate, or in a repo with kanban off, is refused (exit 1). `--write` sets `
 (a stub verdict on a dossier with no `delivery:` writes nothing: absent means stub). Prints the gate lines and
 `DELIVERY: <verdict>`; exit 0, or 1 refused, 2 unusable input.
 
-`--landed` lists the kanban pull requests merged into `--until` (default `origin/development`) after `--since` (the
+`--landed` lists the kanban pull requests merged into `--until` (default `origin/<kanban target>`, `origin/development` without a profile) after `--since` (the
 stub's cut point): one `#<pr> <dossier> <title>` line each, found by matching the first-parent merge commits'
 `#<pr>` against the `pr:` of dossiers with `delivery: kanban`. /stub names them as extra suspects (stub.md).
 """
@@ -165,7 +166,7 @@ def gates(fm: dict, body: str, root: str) -> dict[str, tuple[bool, str]]:
 
 def classify(dossier: str, root: str, override: str | None = None) -> tuple[str, list[str], str | None]:
     """(verdict, evidence lines, refusal or None)."""
-    flows = delivery_flows.flows_of(delivery_flows.repo_name(root))
+    flows = delivery_flows.flows_for(root)   # the repository profile's delivery.flows first, then the dashboard file
     fm, body = parse(dossier)
     lines: list[str] = []
     if flows["stub"] and not flows["kanban"]:
@@ -201,8 +202,9 @@ def write(dossier: str, verdict: str) -> str:
     return (r.stdout + r.stderr).strip() or f"delivery: {verdict}"
 
 
-def landed(root: str, since: str, until: str = "origin/development") -> list[str]:
+def landed(root: str, since: str, until: str | None = None) -> list[str]:
     """`#<pr> <dossier id> <title>` for each kanban PR merged in since..until (first-parent merges, oldest first)."""
+    until = until or "origin/" + delivery_flows.branches_kanban_target(root)
     import re
     r = subprocess.run(["git", "-C", root, "log", "--first-parent", "--reverse", "--format=%s", f"{since}..{until}"],
                        capture_output=True, text=True)
@@ -327,7 +329,7 @@ def main() -> int:
     ap.add_argument("--write", action="store_true")
     ap.add_argument("--landed", action="store_true")
     ap.add_argument("--since")
-    ap.add_argument("--until", default="origin/development")
+    ap.add_argument("--until", default=None, help="default: origin/<the profile's kanban target>")
     ap.add_argument("--selftest", action="store_true")
     a = ap.parse_args()
     if a.selftest:
