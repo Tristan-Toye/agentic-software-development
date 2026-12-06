@@ -1567,6 +1567,9 @@ def proofs_problem(log: str) -> str | None:
     m = re.match(r"skipped\s*[—-]+\s*(\S.*)$", last)
     if m:
         return None
+    if last.startswith("blocked"):
+        return (f"the proof is blocked ({last[:120]}): the PR waits until the proof runs and `PROOFS: attached` is "
+                "logged, or the owner rules a skip (`proof_run.py skip --owner-ruling`)")
     return f"the last `PROOFS:` line is neither `attached — ...` nor `skipped — <reason>`: {last[:80]}"
 
 
@@ -4636,6 +4639,7 @@ def selftest_proofs() -> bool:
     case("attached passes", proofs_problem("- PROOFS: attached — 4 files to ENG-1; PR x ## Proofs (ticket-links)\n") is None)
     case("skipped with a reason passes", proofs_problem("- PROOFS: skipped — no GUI and no integration test\n") is None)
     case("skipped without a reason fails", proofs_problem("- PROOFS: skipped —\n") is not None)
+    case("blocked fails, naming the way out", "owner rules a skip" in (proofs_problem("- PROOFS: blocked — node\n") or ""))
     case("the last line decides", proofs_problem("- PROOFS: attached — x\n- PROOFS: failed — y\n") is not None)
     saved = os.environ.get("ASD_PROFILE")
     with tempfile.TemporaryDirectory() as tmp:

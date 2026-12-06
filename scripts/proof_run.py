@@ -10,7 +10,9 @@ check the proofs, and attach them to the PR and the ticket.
     proof_run.py vrt     --root R (--local | --pr URL) [--log DOSSIER]
     proof_run.py replay  --root R --dossier ID --out DIR           rerun the saved proofs on this checkout
     proof_run.py attach  --root R --dossier ID --bundle DIR [--pr URL] [--log DOSSIER] [--dry-run]
-    proof_run.py skip    --log DOSSIER --reason TEXT               record `PROOFS: skipped — <reason>`
+    proof_run.py skip    --root R --dossier ID --log DOSSIER --reason TEXT [--owner-ruling REF]
+                                       record `PROOFS: skipped — <reason>`: only when there is nothing to prove
+    proof_run.py blocked --log DOSSIER --reason TEXT               record `PROOFS: blocked — <what failed, what was tried>`
     proof_run.py --selftest
 
 Every command comes from the repository profile (`proofs.*`, references/formats/repo-profile.md); this
@@ -274,8 +276,125 @@ def alive(pid: int) -> bool:
         return True
 
 
+EXTRA_TOOL_DIRS = ("~/.local/share/mise/shims", "/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", "~/.local/bin")
+_TOOLCHAIN: dict[str, dict] = {}
+
+
+def base_tool_path() -> str:
+    """The caller's PATH with the usual tool directories appended: a proof never depends on the calling shell
+    having run `brew shellenv` or `mise activate` (an agent's non-interactive shell runs neither)."""
+    parts = [p for p in os.environ.get("PATH", "").split(os.pathsep) if p]
+    for d in EXTRA_TOOL_DIRS:
+        d = os.path.expanduser(d)
+        if os.path.isdir(d) and d not in parts:
+            parts.append(d)
+    return os.pathsep.join(parts)
+
+
+def mise_bin() -> str | None:
+    return shutil.which("mise", path=base_tool_path())
+
+
+def toolchain_env(root: str) -> dict:
+    """os.environ with the checkout's pinned toolchain first on PATH. With mise installed, `mise env` in the
+    checkout gives the exact versions its config pins (Envoy: node and pnpm in mise.toml); the shims, Homebrew
+    and ~/.local/bin follow. Every command a proof runs (stack, login, tests, the driver) gets this env."""
+    key = os.path.abspath(root)
+    if key not in _TOOLCHAIN:
+        env = dict(os.environ, PATH=base_tool_path())
+        mise = mise_bin()
+        if mise:
+            try:
+                r = subprocess.run([mise, "env", "--json"], cwd=key, capture_output=True, text=True, timeout=60, env=env)
+                if r.returncode == 0:
+                    pinned = json.loads(r.stdout).get("PATH")
+                    if pinned:
+                        seen = pinned.split(os.pathsep)
+                        env["PATH"] = os.pathsep.join(seen + [p for p in env["PATH"].split(os.pathsep) if p not in seen])
+            except (OSError, subprocess.TimeoutExpired, ValueError):
+                pass
+        _TOOLCHAIN[key] = env
+    return dict(_TOOLCHAIN[key])
+
+
+def tool(root: str, name: str) -> str | None:
+    return shutil.which(name, path=toolchain_env(root)["PATH"])
+
+
+PW_PROBE = r"""
+const {createRequire} = require('module'); const fs = require('fs'); const os = require('os'); const path = require('path')
+const [from, wantVideo] = [process.argv[1], process.argv[2] === '1']
+const r = createRequire(path.join(from, 'package.json'))
+const out = {playwright: null, cli: null, browser: null, video: null, error: ''}
+let pw
+for (const n of ['playwright', 'playwright-core', '@playwright/test']) {
+  try { pw = r(n); if (pw && pw.chromium) { out.playwright = n; break } } catch {}
+}
+// The CLI by its package directory: a package's `exports` may hide `cli.js` from require.resolve.
+for (const n of [out.playwright, 'playwright', 'playwright-core'].filter(Boolean)) {
+  try { const c = path.join(path.dirname(r.resolve(n + '/package.json')), 'cli.js'); if (fs.existsSync(c)) { out.cli = c; break } } catch {}
+}
+const done = () => { console.log(JSON.stringify(out)); process.exit(0) }
+if (!pw) { out.error = 'no playwright in node_modules from ' + from; done() }
+;(async () => {
+  let b
+  try { b = await pw.chromium.launch() } catch (e1) {
+    try { b = await pw.chromium.launch({channel: 'chrome'}) } catch (e2) { out.browser = false; out.error = String(e1.message || e1).split('\n')[0]; return done() }
+  }
+  out.browser = true
+  if (wantVideo) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'asd-pw-video-'))
+    try { const c = await b.newContext({recordVideo: {dir}}); await c.newPage(); await c.close(); out.video = true }
+    catch (e) { out.video = false; out.error = String(e.message || e).split('\n')[0] }
+    fs.rmSync(dir, {recursive: true, force: true})
+  }
+  await b.close(); done()
+})().catch((e) => { out.error = String(e && e.message || e); done() })
+"""
+
+
+def playwright_probe(root: str, from_dir: str, video: bool) -> dict:
+    node = tool(root, "node")
+    if not node:
+        return {"playwright": None, "browser": None, "video": None, "cli": None,
+                "error": "node is not found (PATH, mise env in the checkout, mise shims, Homebrew)"}
+    r = subprocess.run([node, "-e", PW_PROBE, from_dir, "1" if video else "0"], capture_output=True, text=True,
+                       timeout=300, env=toolchain_env(root))
+    try:
+        return json.loads(r.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return {"playwright": None, "browser": None, "video": None, "cli": None,
+                "error": (r.stderr.strip() or "the probe printed nothing")[:300]}
+
+
+def ensure_playwright(root: str, from_dir: str, video: bool) -> dict:
+    """Make the GUI capture runnable, never skip it for the machine's sake: the repository's Playwright must load,
+    a browser must launch (the downloaded chromium, else the installed Chrome), and a video flow needs Playwright's
+    ffmpeg. A missing browser or ffmpeg is installed with the repository's own Playwright CLI (into Playwright's
+    user cache, never the checkout) and probed again. Anything still missing raises Failure with what was tried."""
+    probe = playwright_probe(root, from_dir, video)
+    tried: list[str] = []
+    if probe.get("playwright") is None:
+        raise Failure(f"GUI capture cannot run: {probe.get('error')}. Install the repository's dependencies "
+                      f"(its Playwright lives under {from_dir}/node_modules)")
+    needs = (["chromium"] if not probe.get("browser") else []) + (["ffmpeg"] if video and not probe.get("video") else [])
+    if needs and probe.get("cli"):
+        for what in needs:
+            r = subprocess.run([tool(root, "node") or "node", probe["cli"], "install", what], capture_output=True,
+                               text=True, timeout=1800, env=toolchain_env(root), cwd=from_dir)
+            tried.append(f"`playwright install {what}` exit {r.returncode}")
+        probe = playwright_probe(root, from_dir, video)
+    missing = (["a browser"] if not probe.get("browser") else []) + (["video recording"] if video and not probe.get("video") else [])
+    if missing:
+        raise Failure(f"GUI capture cannot run: no {' and no '.join(missing)} ({probe.get('error')}); tried: "
+                      f"{', '.join(tried) or 'nothing (no Playwright CLI found)'}")
+    probe["installed"] = tried
+    return probe
+
+
 def shell(root: str, command: str, timeout: int = 120) -> subprocess.CompletedProcess:
-    return subprocess.run(["/bin/bash", "-c", command], cwd=root, capture_output=True, text=True, timeout=timeout)
+    return subprocess.run(["/bin/bash", "-c", command], cwd=root, capture_output=True, text=True, timeout=timeout,
+                          env=toolchain_env(root))
 
 
 def base_url(root: str, conf: dict) -> str:
@@ -332,7 +451,7 @@ def stack_up(root: str) -> dict:
     log = os.path.join(os.path.dirname(state_file(root)), "proof-stack.log")
     with open(log, "w") as out:
         proc = subprocess.Popen(["/bin/bash", "-c", cmd], cwd=root, stdout=out, stderr=subprocess.STDOUT,
-                                stdin=subprocess.DEVNULL, start_new_session=True)
+                                stdin=subprocess.DEVNULL, start_new_session=True, env=toolchain_env(root))
     st = {"pid": proc.pid, "log": log, "command": cmd, "since": now(), "up": True, "started": True}
     write_json(state_file(root), {k: v for k, v in st.items() if k not in ("up", "started")})
     deadline = time.time() + int(conf["stack"]["ready_timeout"])
@@ -470,7 +589,7 @@ def login_process(root: str, conf: dict) -> tuple[str | None, subprocess.Popen |
     if not cmd:
         return None, None
     proc = subprocess.Popen(["/bin/bash", "-c", cmd], cwd=root, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                            stdin=subprocess.DEVNULL, text=True, start_new_session=True)
+                            stdin=subprocess.DEVNULL, text=True, start_new_session=True, env=toolchain_env(root))
     sel = selectors.DefaultSelector()
     sel.register(proc.stdout, selectors.EVENT_READ)
     deadline = time.time() + 120
@@ -526,14 +645,18 @@ def capture(root: str, did: str, phase: str, steps: str | None = None, out: str 
     steps = steps or os.path.join(home, "steps.json")
     spec = load_steps(steps)
     out = os.path.abspath(out or os.path.join(home, phase))
-    if not shutil.which("node"):
-        raise Failure("node is not on PATH: the capture driver runs on node with the repository's Playwright")
+    node = tool(root, "node")
+    if not node:
+        raise Failure("node is not found (PATH, `mise env` in the checkout, mise shims, Homebrew): "
+                      "the capture driver runs on node with the repository's Playwright")
+    ensure_playwright(root, os.path.join(os.path.abspath(root), conf["gui"]["playwright_from"]),
+                      any(f.get("video") for f in spec["flows"]))
     fresh_bundle(out)
     st = stack_up(root)
     login_proc = None
     try:
         url = st.get("url") or base_url(root, conf)
-        env = dict(os.environ, **(driver_env or {}))
+        env = dict(toolchain_env(root), **(driver_env or {}))
         if spec.get("login", True):
             login_url, login_proc = login_process(root, conf)
             if login_url:
@@ -545,7 +668,7 @@ def capture(root: str, did: str, phase: str, steps: str | None = None, out: str 
             json.dump(run_spec, f)
             spec_file = f.name
         try:
-            r = subprocess.run(["node", DRIVER, "--spec", spec_file], cwd=root, env=env, capture_output=True,
+            r = subprocess.run([node, DRIVER, "--spec", spec_file], cwd=root, env=env, capture_output=True,
                                text=True, timeout=1800)
         finally:
             os.remove(spec_file)
@@ -605,7 +728,7 @@ def itest(root: str, did: str, tests: list[str] | None = None, out: str | None =
         with open(log, "w") as f:
             started = time.time()
             r = subprocess.run(["/bin/bash", "-c", command], cwd=root, stdout=f, stderr=subprocess.STDOUT,
-                               timeout=3600)
+                               timeout=3600, env=toolchain_env(root))
     finally:
         if st.get("started"):
             stack_down(root)
@@ -636,10 +759,11 @@ def png_size(path: str) -> tuple[int, int] | None:
 def check_video(path: str) -> list[str]:
     """ffprobe must read a video stream with a duration, and ffmpeg must decode every frame, both silently."""
     problems: list[str] = []
-    for tool in ("ffprobe", "ffmpeg"):
-        if not shutil.which(tool):
-            return [f"{os.path.basename(path)}: {tool} is not installed, so the video is not verified"]
-    r = subprocess.run(["ffprobe", "-v", "error", "-show_streams", "-show_format", path], capture_output=True,
+    bins = {t: shutil.which(t, path=base_tool_path()) for t in ("ffprobe", "ffmpeg")}
+    for name, found in bins.items():
+        if not found:
+            return [f"{os.path.basename(path)}: {name} is not installed (brew install ffmpeg), so the video is not verified"]
+    r = subprocess.run([bins["ffprobe"], "-v", "error", "-show_streams", "-show_format", path], capture_output=True,
                        text=True, timeout=120)
     if r.returncode != 0 or r.stderr.strip():
         problems.append(f"{os.path.basename(path)}: ffprobe: {(r.stderr.strip() or 'exit %d' % r.returncode)[:200]}")
@@ -649,7 +773,7 @@ def check_video(path: str) -> list[str]:
         durations = [float(m) for m in re.findall(r"^duration=([0-9.]+)$", r.stdout, re.M)]
         if not durations or max(durations) <= 0:
             problems.append(f"{os.path.basename(path)}: ffprobe reads no duration")
-    r = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-f", "null", "-"], capture_output=True, text=True,
+    r = subprocess.run([bins["ffmpeg"], "-v", "error", "-i", path, "-f", "null", "-"], capture_output=True, text=True,
                        timeout=600)
     if r.returncode != 0 or r.stderr.strip():
         problems.append(f"{os.path.basename(path)}: ffmpeg decode: {(r.stderr.strip() or 'exit %d' % r.returncode)[:200]}")
@@ -1065,18 +1189,15 @@ def _png(path: str, width: int, height: int = 10) -> None:
 
 
 def _playwright_ok(from_dir: str | None) -> str | None:
-    """None when the driver can run here (node, Playwright, a browser), else why the GUI case is skipped."""
-    if not shutil.which("node"):
-        return "node is not on PATH"
+    """None when the driver can run here (node, Playwright, a browser, video), after the same preflight a capture
+    runs (it installs a missing browser or ffmpeg); else why the smoke case cannot run."""
     if not from_dir:
         return "ASD_PROOF_PLAYWRIGHT_FROM is not set (a directory whose node_modules hold Playwright)"
-    probe = ("const {createRequire}=require('module');const r=createRequire(process.argv[1]+'/package.json');"
-             "let p;for(const n of ['playwright','playwright-core','@playwright/test']){try{p=r(n);break}catch{}}"
-             "if(!p){console.log('no playwright');process.exit(1)}"
-             "p.chromium.launch().catch(()=>p.chromium.launch({channel:'chrome'})).then(b=>b.close())"
-             ".then(()=>console.log('ok'),e=>{console.log('no browser');process.exit(1)})")
-    r = subprocess.run(["node", "-e", probe, from_dir], capture_output=True, text=True, timeout=120)
-    return None if r.returncode == 0 else f"Playwright cannot run from {from_dir}: {r.stdout.strip() or r.stderr.strip()[:100]}"
+    try:
+        ensure_playwright(from_dir, from_dir, True)
+    except Failure as e:
+        return str(e)
+    return None
 
 
 def selftest() -> int:
@@ -1310,6 +1431,32 @@ if sys.argv[1] == "attach":
             import dossier_edit
             dossier_edit.log_or_say(dossier, [skip_line("no GUI and no integration test touch this change")])
             check("skip writes PROOFS: skipped — <reason>", "PROOFS: skipped — no GUI" in open(dossier).read())
+            why = skip_refusal(repo, "W-901", None)
+            check("skip is refused when the proof applies (GUI or integration tests due)",
+                  why is not None and "blocked" in why, str(why))
+            check("an owner ruling allows the skip", skip_refusal(repo, "W-901", "OWNER-RULING W-901 2026-12-06") is None)
+
+            # The toolchain: `mise env` in the checkout puts its pinned node first, whatever the caller's PATH.
+            pinned = os.path.join(td, "pinned-bin")
+            os.makedirs(pinned)
+            _fake(os.path.join(pinned, "node"), "echo pinned-node\n")
+            _fake(os.path.join(bindir, "mise"), "echo '{\"PATH\": \"%s\"}'\n" % pinned)
+            _TOOLCHAIN.clear()
+            check("toolchain: node comes from `mise env` in the checkout", tool(repo, "node") == os.path.join(pinned, "node"),
+                  str(tool(repo, "node")))
+            check("toolchain: the caller's PATH stays behind the pinned tools",
+                  toolchain_env(repo)["PATH"].split(os.pathsep)[0] == pinned and bindir in toolchain_env(repo)["PATH"])
+            os.remove(os.path.join(bindir, "mise"))
+            _TOOLCHAIN.clear()
+            real_node = tool(repo, "node")
+            if real_node and real_node != os.path.join(pinned, "node"):
+                empty = os.path.join(td, "no-playwright")
+                os.makedirs(empty)
+                try:
+                    ensure_playwright(repo, empty, True)
+                    check("preflight: no Playwright is a failure, never a skip", False)
+                except Failure as e:
+                    check("preflight: no Playwright is a failure, never a skip", "no playwright" in str(e), str(e))
 
             # The real driver against the static page: only where node, Playwright and a browser are present.
             why = _playwright_ok(os.environ.get("ASD_PROOF_PLAYWRIGHT_FROM"))
@@ -1380,6 +1527,19 @@ def skip_line(reason: str) -> str:
     return f"PROOFS: skipped — {reason.strip()}"
 
 
+def skip_refusal(root: str, did: str, ruling: str | None) -> str | None:
+    """A skip is for a change with nothing to prove. When `applies` finds GUI or integration proofs due, a proof
+    that cannot run is `blocked` (an owner question), never skipped, unless the owner ruled the skip."""
+    if ruling:
+        return None
+    a = applies(root, did)
+    if a.get("enabled") and (a.get("gui") or a.get("itest")):
+        return ("the proof applies here (" + "; ".join(a.get("reasons") or []) + "): a proof that cannot run is "
+                "`proof_run.py blocked` and an owner question, not a skip. Only an owner ruling "
+                "(--owner-ruling OWNER-RULING-REF) records a skip for it")
+    return None
+
+
 # ---------------------------------------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------------------------------------
@@ -1436,6 +1596,11 @@ def main() -> int:
                    help="a batch member: --bundle may be the batch's directory (<dir>/<ID>), and the PR section is "
                         "`## Proofs — <ID>`")
     p = sub.add_parser("skip")
+    common(p)
+    p.add_argument("--log", required=True)
+    p.add_argument("--reason", required=True)
+    p.add_argument("--owner-ruling", help="the owner's ruling that skips a proof that applies")
+    p = sub.add_parser("blocked")
     p.add_argument("--log", required=True)
     p.add_argument("--reason", required=True)
     a = ap.parse_args()
@@ -1486,7 +1651,15 @@ def main() -> int:
         elif a.cmd == "skip":
             if not a.reason.strip():
                 raise BadInput("--reason is empty")
-            log_lines(a.log, [skip_line(a.reason)])
+            why = skip_refusal(a.root, a.dossier, a.owner_ruling)
+            if why:
+                raise BadInput(why)
+            reason = a.reason.strip() + (f" ({a.owner_ruling})" if a.owner_ruling else "")
+            log_lines(a.log, [skip_line(reason)])
+        elif a.cmd == "blocked":
+            if not a.reason.strip():
+                raise BadInput("--reason is empty")
+            log_lines(a.log, [f"PROOFS: blocked — {a.reason.strip()}"])
     except BadInput as e:
         print(f"proof_run: {e}", file=sys.stderr)
         return 2

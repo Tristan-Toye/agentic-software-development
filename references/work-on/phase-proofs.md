@@ -59,7 +59,7 @@ It is mechanical. It prints `enabled`, `gui` and `itest`:
 
 Log `PROOFS-PLAN: gui <yes|no> (<reasons>), itest <yes|no>`. With neither,
 log `PROOFS: skipped — no GUI path, no env: gui criterion and no integration-test command`
-(`proof_run.py skip --log <dossier> --reason '...'`) and the phase is done.
+(`proof_run.py skip --root <X> --dossier <ID> --log <dossier> --reason '...'`) and the phase is done.
 
 ### Phase 2 — before: capture the base
 
@@ -125,6 +125,16 @@ The driver is `scripts/proof_driver.mjs`. It runs on node with the
 repository's own Playwright, resolved from `proofs.gui.playwright_from`; it
 needs no browser tool of the session, so a runner session (`claude -p`) takes
 the same captures as a manual one.
+
+The tools never depend on the calling shell. Every command a proof runs (the
+stack, the login, the tests, the driver) gets the checkout's pinned toolchain:
+`mise env` in the checkout when mise is installed, then mise's shims,
+Homebrew and `~/.local/bin` behind the caller's PATH. Before a capture,
+`proof_run.py` checks that the repository's Playwright loads, that a browser
+launches (Playwright's chromium, else the installed Chrome) and, for a video
+flow, that a video records. A missing browser or video encoder is installed
+with the repository's own Playwright CLI (`playwright install chromium|ffmpeg`,
+into Playwright's user cache, never the checkout) and checked again.
 
 ### Phase 6 — after: prove the green head
 
@@ -218,11 +228,19 @@ Checkpoint as `Phase 9 — proofs attached`.
 
 ### Skipping
 
-When the proof cannot run (no `node`, no Playwright, the stack does not start
-and the stack repair did not fix it), do not block the PR for it, and do not
-hide it: log `PROOFS: skipped — <what failed and what was tried>` with
-`proof_run.py skip --log <live dossier> --reason '...'`, and say the same in the
-PR description. A skip is a fact for the owner, not a pass.
+A skip is only for a change with nothing to prove (Phase 1: no GUI and no
+integration tests). `proof_run.py skip` refuses anything else.
+
+When a proof that applies cannot run, after the script's own repair (above)
+and the stack repair, it is blocked, never skipped: log
+`PROOFS: blocked — <what failed and what was tried>` with `proof_run.py
+blocked --log <live dossier> --reason '...'`, and ask the owner
+(`references/owner-questions.md`) with the error. The validator keeps the
+dossier from `status: pr` while the last line is `blocked`. Fix the cause and
+run the phase again; only the owner's ruling turns it into a skip:
+`proof_run.py skip --root <X> --dossier <ID> --log <live dossier> --reason '...'
+--owner-ruling 'OWNER-RULING <ID> <date>'`, which also goes in the PR
+description.
 
 ### Replaying on a batch branch
 
