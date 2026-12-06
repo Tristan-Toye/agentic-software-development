@@ -38,7 +38,8 @@ the dossier records (do not derive a new one):
   --root <main checkout> --path ../<repo>-<ID> --branch <branch>` (it prints
   the path of `X`).
 - **Committed mode:** the plan PR pushed the branch. Fork from the target
-  and bring in the stubs commit (after the plan commits, when stacked):
+  (for a dossier with `batch: X`: from `origin/feature/X`, as in `phase-2.md`
+  step 1) and bring in the stubs commit (after the plan commits, when stacked):
 
   ```
   git fetch origin <target> <branch>

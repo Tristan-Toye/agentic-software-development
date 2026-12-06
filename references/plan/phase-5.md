@@ -60,7 +60,12 @@ python3 ${PLUGIN_ROOT}/scripts/plan_mechanics.py contract-open --root ${RUN_ROOT
   --dossier W-NNN --branch <branch> --fork <fork point>
 ```
 
-It makes `../<repo>-<ID>-contract` and prints its path.
+It makes `../<repo>-<ID>-contract` and prints its path. A dossier with
+`batch: X` (profile pattern `feature/<name>`) is cut from `origin/feature/X`
+when that branch exists, so a plan of a later issue in the batch sees the
+earlier issues' merged code; it prints the fork it used. Without `batch:`, or
+before the batch branch exists, the fork point you passed holds. Pass the fork
+it printed to `contract-commit --fork`.
 
 Place the contract there as stubs, by the route `/work-on` Phase 2 uses
 (`references/work-on/phase-2.md`, "Write the contract into real files" and the

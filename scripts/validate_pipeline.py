@@ -102,8 +102,9 @@ DOSSIER_KEYS = [
     "contract_commit",
     "delivery",
     "delivery_gates",
+    "batch",
 ]
-DOSSIER_OPTIONAL_KEYS = ["planning_repo", "flow", "contract_commit", "delivery", "delivery_gates"]
+DOSSIER_OPTIONAL_KEYS = ["planning_repo", "flow", "contract_commit", "delivery", "delivery_gates", "batch"]
 # `delivery:` names the flow a dossier ships through (absent = stub); `delivery_gates:` is the planner's block
 # list of one `G2|G3|G4 pass|fail: <evidence>` line per gate that classify_delivery.py cannot count itself.
 DELIVERY_VALUES = ("stub", "kanban")
@@ -1656,6 +1657,9 @@ def validate_dossier(path: Path, repo_root: Path, anchor_root: Path | None = Non
     if delivery is not None and delivery not in DELIVERY_VALUES:
         rep.defect(where, f"delivery '{delivery}' must be one of {list(DELIVERY_VALUES)} (or absent)")
     kanban = delivery == "kanban"
+    batch = fm.get("batch")
+    if batch is not None and not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", str(batch)):
+        rep.defect(where, f"batch '{batch}' must be lowercase words joined by dashes (or absent)")
     gates = fm.get("delivery_gates") or []
     if not isinstance(gates, list):
         gates = []
@@ -3061,6 +3065,8 @@ def selftest_flow2() -> bool:
          base.replace("adrs: []\n", "adrs: []\ndelivery_gates:\n  - G2 maybe\n"), okcrit, False),
         ("kanban with a failed gate fails",
          kan.replace("adrs: []\n", "adrs: []\ndelivery_gates:\n  - G3 fail: drops a table\n"), okcrit, False),
+        ("batch: lowercase words joined by dashes accepted", base.replace("flow: 2\n", "flow: 2\nbatch: product-a\n"), okcrit, True),
+        ("batch: an invalid name fails", base.replace("flow: 2\n", "flow: 2\nbatch: Product_A\n"), okcrit, False),
     ]
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)

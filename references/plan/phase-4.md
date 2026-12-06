@@ -11,6 +11,10 @@ frame's go (Phase 1, or Phase 3 for a batched frame), the front matter, `flow: 2
 every plan**, whatever its size (a kanban dossier omits `## Decisions` when it has no choice to record). A provisional number is settled at Phase 8,
 which re-checks it against the base tip before the push.
 
+When the request names a feature batch (a product parent whose issues ship
+together), write `batch: <name>` in the front matter (lowercase words joined by
+dashes; `references/formats/dossier.md`). Write no `batch:` when it names none.
+
 Kanban: when `python3 ${PLUGIN_ROOT}/scripts/delivery_flows.py --root ${RUN_ROOT}`
 prints `"kanban": true`, read `${PLUGIN_ROOT}/references/plan/kanban.md`
 ("Phase 4") first: a small change gets a dossier sized to it.

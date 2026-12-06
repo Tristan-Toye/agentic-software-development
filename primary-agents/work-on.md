@@ -249,6 +249,7 @@ Read `${PLUGIN_ROOT}/references/work-on/phase-1.md` at the start of this phase.
 ## Phase 2 — The base branch, and the contract as real code
 
 Read `${PLUGIN_ROOT}/references/work-on/phase-2.md` at the start of this phase.
+A dossier with `batch: X` has its own base, `feature/X` (`stub_target.py --root <repo> --dossier <ID>`): build on it and open the PR into it, never into another batch's branch.
 
 A documentation comment marked `(inferred)` is a guess, not a contract. Never cite it as the contract: write an authored comment for the member.
 

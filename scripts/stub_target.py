@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """The stub a new build targets: the accepting stub, a fresh cut, or a wait.
 
-    stub_target.py --root R [--wait] [--dry-run] [--name N]
+    stub_target.py --root R [--wait] [--dry-run] [--name N | --dossier ID]
     stub_target.py --root R --blockers <dossier id> --base <ref>
+    stub_target.py --root R --contract-base --dossier ID [--fork origin/<base>]
     stub_target.py --selftest
 
 Prints the branch and exits 0 when there is one to build on:
@@ -13,6 +14,16 @@ Prints the branch and exits 0 when there is one to build on:
 The names come from the repository profile through `branches.py`: the batch pattern `delivery.stub.branch`
 (`stub/<date>`; `feature/<name>` takes `--name`, else `batch-<date>`) and its target `delivery.stub.target`
 (`development`).
+
+**Batches in parallel.** A dossier names its batch in front matter (`batch: <name>`). When the profile's pattern holds
+`<name>` (`feature/<name>`), `--name N` (or `--dossier ID`, which reads `batch:`) scopes everything above to that one
+batch: its branch is `feature/N` (a later one, after its PR merged, `feature/N-2`); it is used when it exists on origin,
+else cut from `origin/<target>` and pushed. Another batch's branch is never taken, and its integration never makes this
+one wait. Without a batch, or when the pattern has no `<name>`, nothing changes. Every flow that picks a branch for a
+dossier (this script, `merge_dossier.py`, `auto_work.py`, the plan's contract worktree) asks `integration_branch`.
+
+`--contract-base` prints the commit-ish /plan cuts its contract worktree from: `origin/feature/N` when the dossier has a
+batch and that branch exists on origin, else `--fork` (default `origin/<target>`).
 
 Exits 3 and prints `wait <stub>` when the newest stub is **being integrated** (its pull request into development is
 open): a new stub is cut only after that one has merged, so it starts with the whole integrated batch. With `--wait`
@@ -81,10 +92,69 @@ def into_dev(root: str, branch: str) -> str:
     return "open" if "OPEN" in states else "merged" if "MERGED" in states else ""
 
 
+def batch_of(root: str, dossier: str | None) -> str:
+    """The batch name of a dossier (`batch:` in its front matter), or "" for none. "" too when the profile's pattern has
+    no `<name>`: then there is one accepting branch at a time, as before. The one reader of `batch:`."""
+    if not dossier:
+        return ""
+    try:
+        named = "<name>" in branches.stub_pattern(root)
+    except Exception:   # a profile that does not load is reported by the command that reads it
+        return ""
+    fm = _dossier_front(root, dossier)
+    m = re.search(r"(?m)^batch:[ \t]*([^\s#]+)", fm or "")
+    name = m.group(1).strip("'\"") if m else ""
+    return name if named and name and name != "null" and re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name) else ""
+
+
+def _family_rank(root: str, name: str, branch: str) -> int:
+    """0 when `branch` is not of batch `name`, else its cut number: 1 for `feature/<name>`, N for `feature/<name>-N`."""
+    base = branches.batch_branch(root, name)
+    if branch == base:
+        return 1
+    m = re.fullmatch(re.escape(base) + r"-(\d+)", branch)
+    return int(m.group(1)) if m else 0
+
+
+def in_batch(root: str, name: str, branch: str) -> bool:
+    """Whether `branch` is a branch of batch `name`."""
+    return bool(name) and _family_rank(root, name, branch) > 0
+
+
+def batch_allows(root: str, dossier: str | None, branch: str) -> bool:
+    """Whether a dossier may merge into `branch`: always without a batch; with one, only into its own batch's branches."""
+    name = batch_of(root, dossier)
+    return not name or in_batch(root, name, branch)
+
+
+def integration_branch(root: str, dossier: str | None, dry: bool = False) -> tuple[int, str]:
+    """The one rule: the branch a dossier builds on and merges into, as `target` returns it: (0, branch) | (3, 'wait <b>')."""
+    return target(root, dry, batch_of(root, dossier) or None)
+
+
+def contract_base(root: str, dossier: str | None, fork: str | None = None) -> str:
+    """The commit-ish /plan cuts the contract worktree from: `origin/<batch branch>` when the dossier has a batch and that
+    branch is on origin (a plan of a later issue sees the earlier issues' merged code), else `fork`, else `origin/<target>`."""
+    name = batch_of(root, dossier)
+    for b in sorted((x for x in (stubs(root) if name else []) if in_batch(root, name, x)), key=lambda x: -_family_rank(root, name, x)):
+        try:
+            merged = into_dev(root, b) == "merged"   # an open batch PR keeps its branch the base; a merged one is behind the target
+        except RuntimeError:
+            merged = False
+        if not merged:
+            sh(["git", "-C", root, "fetch", "-q", "origin", b])
+            return f"origin/{b}"
+    return fork or f"origin/{branches.stub_target(root)}"
+
+
 def target(root: str, dry: bool, name: str | None = None) -> tuple[int, str]:
-    """(0, branch) | (3, 'wait <stub>')."""
+    """(0, branch) | (3, 'wait <stub>'). With a batch `name` (and a `<name>` pattern), only that batch's branches count."""
     integrating = ""
-    for b in stubs(root):
+    named = bool(name) and "<name>" in branches.stub_pattern(root)
+    cands = stubs(root)
+    if named:
+        cands = sorted((b for b in cands if in_batch(root, name, b)), key=lambda b: -_family_rank(root, name, b))
+    for b in cands:
         st = into_dev(root, b)
         if not st:
             return 0, b
@@ -92,7 +162,7 @@ def target(root: str, dry: bool, name: str | None = None) -> tuple[int, str]:
             integrating = b
     if integrating:
         return 3, f"wait {integrating}"
-    new = day = branches.batch_branch(root, name)   # stub/<today> without a profile; `<name>` from --name
+    new = day = branches.batch_branch(root, name if named else None)   # stub/<today> without a profile; `<name>` from the batch
     n = 1
     while into_dev(root, new) and n < 50:   # a stub cut and merged the same day: its name is taken (its PR stays), so the next build would land on a merged stub
         n += 1
@@ -142,7 +212,7 @@ def _blocked_by(fm: str) -> list[str]:
 def _dossier_front(root: str, did: str) -> str | None:
     d = os.path.join(root, ".discovery", "dossiers")
     try:
-        names = sorted(n for n in os.listdir(d) if re.match(re.escape(did) + r"(-.*)?\.md$", n))
+        names = sorted(n for n in os.listdir(d) if re.match(re.escape(did) + r"(-.*)?\.md$", n, re.I))
         return _front(open(os.path.join(d, names[0]), encoding="utf-8").read()) if names else None
     except OSError:
         return None
@@ -179,7 +249,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--root")
     ap.add_argument("--wait", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
-    ap.add_argument("--name", help="the batch name for a new cut, when the profile's batch pattern holds <name>")
+    ap.add_argument("--name", help="the batch name, when the profile's batch pattern holds <name>: only that batch's branch is used or cut")
+    ap.add_argument("--dossier", help="the dossier whose `batch:` front matter gives the batch name")
+    ap.add_argument("--contract-base", action="store_true", help="print the commit-ish /plan cuts the contract worktree from (needs --dossier)")
+    ap.add_argument("--fork", help="with --contract-base: the answer when the dossier has no batch branch yet")
     ap.add_argument("--blockers", metavar="DOSSIER")
     ap.add_argument("--base")
     ap.add_argument("--selftest", action="store_true")
@@ -196,8 +269,11 @@ def main(argv: list[str] | None = None) -> int:
             for did, st in states:
                 print(f"{did}: {st}")
             return 0 if all(st == "met" for _, st in states) else 4
+        if a.contract_base:
+            print(contract_base(a.root, a.dossier, a.fork)); return 0
+        name = a.name or batch_of(a.root, a.dossier) or None
         while True:
-            rc, out = target(a.root, a.dry_run, a.name)
+            rc, out = target(a.root, a.dry_run, name)
             if rc == 0 or not a.wait:
                 print(out); return rc
             time.sleep(float(os.environ.get("ASD_STUB_POLL") or 300))
@@ -281,6 +357,70 @@ def selftest() -> int:
             check("main-only: a stub/* branch is not a batch there; a feature/batch-<today> is cut from main",
                   rc == 0 and b == "feature/batch-" + datetime.date.today().isoformat() and b in heads, b + heads)
             check("main-only: it is then the accepting batch", target(w, True) == (0, b))
+        finally:
+            for k, v in saved.items():
+                os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+    # Batches in parallel: `batch: X` in a dossier scopes the integration branch to feature/X.
+    with tempfile.TemporaryDirectory() as tmp:
+        saved = {k: os.environ.get(k) for k in ("ASD_PROFILE", "ASD_MAP_REFRESH")}
+        prof = os.path.join(tmp, "p.json")
+        json.dump({"branches": {"base": "main", "release": None},
+                   "delivery": {"stub": {"branch": "feature/<name>", "target": "main", "verify": "proofs"}}}, open(prof, "w"))
+        os.environ.update(ASD_PROFILE=prof, ASD_MAP_REFRESH="0")
+        try:
+            g = lambda *x, cwd=None: subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", *x], cwd=cwd, capture_output=True, text=True)
+            g("init", "-q", "--bare", "-b", "main", os.path.join(tmp, "o.git"))
+            g("clone", "-q", os.path.join(tmp, "o.git"), os.path.join(tmp, "w")); w = os.path.join(tmp, "w")
+            g("commit", "-q", "--allow-empty", "-m", "b", cwd=w); g("push", "-q", "origin", "HEAD:main", cwd=w)
+            open(os.path.join(tmp, "gh.py"), "w").write(FAKE)
+            os.environ.update(ASD_GH_BIN=f"{sys.executable} {os.path.join(tmp, 'gh.py')}", FAKE_DIR=tmp)
+            put = lambda d: json.dump(d, open(os.path.join(tmp, "states.json"), "w"))
+            heads = lambda: subprocess.run(["git", "-C", w, "ls-remote", "--heads", "origin", "feature/*"], capture_output=True, text=True).stdout
+            dd = os.path.join(w, ".discovery", "dossiers"); os.makedirs(dd)
+            doc = lambda n, extra="", status="ready", blocked="[]": open(os.path.join(dd, f"W-{n}-x.md"), "w").write(f"---\nid: W-{n}\nstatus: {status}\n{extra}blocked_by: {blocked}\n---\n")
+            doc(1, "batch: alpha\n"); doc(2, "batch: beta  # product parent B\n"); doc(3); doc(4, "batch: Bad_Name\n"); doc(7, "batch: gamma\n")
+            put({})
+            check("batch: the name is read from the front matter; none, or an invalid one, is no batch",
+                  [batch_of(w, d) for d in ("W-1", "W-2", "W-3", "W-4", "W-99", None)] == ["alpha", "beta", "", "", "", ""])
+            ra, a1 = integration_branch(w, "W-1")
+            rb, b1 = integration_branch(w, "W-2")
+            check("two batches at once: each dossier gets its own branch, cut from main and pushed",
+                  (ra, a1, rb, b1) == (0, "feature/alpha", 0, "feature/beta") and "refs/heads/feature/alpha" in heads() and "refs/heads/feature/beta" in heads(), heads())
+            check("a batch's branch is idempotent: the second ask returns the same one", integration_branch(w, "W-1") == (0, "feature/alpha"))
+            check("--dry-run for a batch cuts nothing", integration_branch(w, "W-1", True) == (0, "feature/alpha") and integration_branch(w, "W-7", True) == (0, "cut feature/gamma") and "feature/gamma" not in heads())
+            put({"feature/alpha": "OPEN"})
+            check("a batch being integrated makes only its own dossiers wait",
+                  integration_branch(w, "W-1") == (3, "wait feature/alpha") and integration_branch(w, "W-2") == (0, "feature/beta"))
+            put({"feature/alpha": "MERGED"})
+            rc2, a2 = integration_branch(w, "W-1")
+            check("a merged batch: its next cut is feature/alpha-2, never another batch's branch", (rc2, a2) == (0, "feature/alpha-2") and integration_branch(w, "W-2") == (0, "feature/beta"), a2)
+            check("a dossier is allowed on its own batch's branches only (a dossier with no batch: anywhere)",
+                  batch_allows(w, "W-1", "feature/alpha") and batch_allows(w, "W-1", "feature/alpha-2") and not batch_allows(w, "W-1", "feature/beta")
+                  and batch_allows(w, "W-3", "feature/beta") and batch_allows(w, "W-2", "feature/beta") and not batch_allows(w, "W-2", "feature/alpha"))
+            # no batch: exactly what target() gave before (the newest branch with no PR into the target)
+            check("no batch: integration_branch is target() unchanged", integration_branch(w, "W-3") == target(w, False) and integration_branch(w, None) == target(w, False))
+            # the plan's contract worktree
+            put({})
+            g("push", "-q", "origin", "--delete", "feature/alpha-2", cwd=w)
+            check("contract base: the batch branch when it exists on origin",
+                  contract_base(w, "W-2", "origin/main") == "origin/feature/beta" and contract_base(w, "W-1", "origin/main") == "origin/feature/alpha")
+            out = subprocess.run([sys.executable, os.path.abspath(__file__), "--root", w, "--contract-base", "--dossier", "W-1", "--fork", "origin/main"], capture_output=True, text=True)
+            check("the CLI: --contract-base and --dossier resolve the batch", out.stdout.strip() == "origin/feature/alpha", out.stdout + out.stderr)
+            put({"feature/alpha": "MERGED"})
+            check("contract base: a merged batch branch is behind the target, so the fork point",
+                  contract_base(w, "W-1", "origin/main") == "origin/main")
+            put({})
+            # blockers: a same-batch blocker is met once its head is in the batch branch
+            g("checkout", "-q", "-b", "feat/w5", cwd=w); open(os.path.join(w, "w5"), "w").write("5"); g("add", "w5", cwd=w); g("commit", "-q", "-m", "w5", cwd=w)
+            doc(5, "branch: feat/w5\nbatch: alpha\n", "done"); doc(6, "batch: alpha\n", "ready", "[W-5]")
+            check("blockers: a same-batch blocker built but not in the batch branch is not met",
+                  dict(blocker_states(w, "W-6", "origin/feature/alpha")) == {"W-5": "built, not merged (feat/w5)"})
+            g("push", "-q", "origin", "feat/w5:feature/alpha", cwd=w); g("fetch", "-q", "origin", cwd=w)
+            check("blockers: a same-batch blocker is met when its branch head is in the batch branch",
+                  dict(blocker_states(w, "W-6", "origin/feature/alpha")) == {"W-5": "met"})
+            g("checkout", "-q", "main", cwd=w)
+            out = subprocess.run([sys.executable, os.path.abspath(__file__), "--root", w, "--dossier", "W-2", "--dry-run"], capture_output=True, text=True)
+            check("the CLI: --dossier picks the batch for the target", out.stdout.strip() == "feature/beta", out.stdout + out.stderr)
         finally:
             for k, v in saved.items():
                 os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)

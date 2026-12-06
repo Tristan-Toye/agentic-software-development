@@ -207,9 +207,15 @@ def cmd_contract_open(a):
                                     f"{a.repo or os.path.basename(os.path.abspath(a.root))}-{did}-contract")
     if os.path.exists(wt):
         raise Fail(f"{wt} exists already")
-    git_ok(a.root, "worktree", "add", wt, "-b", a.branch, a.fork)
+    fork = a.fork
+    if fork.startswith("origin/"):   # committed mode: a dossier of a batch forks from its batch branch, so it sees the earlier issues' merged code
+        import stub_target
+        fork = stub_target.contract_base(a.root, did, fork)
+        if fork != a.fork:
+            print(f"contract-open: batch branch {fork} found; the contract forks from it, not from {a.fork}")
+    git_ok(a.root, "worktree", "add", wt, "-b", a.branch, fork)
     sha = git_ok(wt, "rev-parse", "--short", "HEAD")
-    print(f"contract-open: {wt} branch={a.branch} fork={a.fork}@{sha}")
+    print(f"contract-open: {wt} branch={a.branch} fork={fork}@{sha}")
     return 0
 
 
@@ -731,6 +737,46 @@ def selftest():
         check("contract-commit records branch, commit and log", rc == 0 and "branch: feat/K-1-x" in dtxt
               and "contract_commit: " in dtxt and "STUB-GATE: self" in dtxt and "CONTRACT-BRANCH: feat/K-1-x" in out)
         sha = git_ok(wt, "rev-parse", "HEAD")
+
+        # batch: a dossier of a batch forks its contract worktree from the batch branch once it is on origin; one without a batch from the fork point
+        prof = os.path.join(base, "batch-profile.json")
+        json.dump({"branches": {"base": "main", "release": None},
+                   "delivery": {"stub": {"branch": "feature/<name>", "target": "main", "verify": "proofs"}}}, open(prof, "w"))
+        ghfake = os.path.join(base, "gh-none.py")
+        open(ghfake, "w").write("print('')\n")
+        saved_b = {k: os.environ.get(k) for k in ("ASD_PROFILE", "ASD_GH_BIN")}
+        os.environ.update(ASD_PROFILE=prof, ASD_GH_BIN=f"{sys.executable} {ghfake}")
+        try:
+            for n, extra in (("002", "batch: alpha\n"), ("003", ""), ("004", "batch: beta\n")):
+                open(os.path.join(plan, ".discovery", "dossiers", f"W-{n}-y.md"), "w").write(f"---\nid: W-{n}\nstatus: planned\n{extra}---\n")
+            rc, out = call("contract-open", "--root", plan, "--dossier", "W-002", "--branch", "feat/K-2-y", "--fork", "origin/main")
+            check("batch: no batch branch on origin yet, the contract forks from the fork point", rc == 0 and "fork=origin/main@" in out)
+            git_ok(plan, "worktree", "remove", "--force", os.path.join(base, f"{os.path.basename(plan)}-W-002-contract"))
+            git_ok(plan, "branch", "-D", "feat/K-2-y")
+            git_ok(seed, "checkout", "-q", "-b", "feature/alpha")
+            open(os.path.join(seed, "earlier"), "w").write("an earlier issue of the batch\n")
+            git_ok(seed, "add", "earlier")
+            git_ok(seed, "commit", "-q", "-m", "earlier issue")
+            git_ok(seed, "push", "-q", "origin", "feature/alpha")
+            rc, out = call("contract-open", "--root", plan, "--dossier", "W-002", "--branch", "feat/K-2-y", "--fork", "origin/main")
+            wt2 = os.path.join(base, f"{os.path.basename(plan)}-W-002-contract")
+            check("batch: with batch: alpha and origin/feature/alpha present, the contract worktree is cut from it (sees the earlier code)",
+                  rc == 0 and "fork=origin/feature/alpha@" in out and os.path.isfile(os.path.join(wt2, "earlier")))
+            rc, out = call("contract-open", "--root", plan, "--dossier", "W-003", "--branch", "feat/K-3-y", "--fork", "origin/main")
+            wt3 = os.path.join(base, f"{os.path.basename(plan)}-W-003-contract")
+            check("no batch: the fork point is unchanged, the batch's code is not there", rc == 0 and "fork=origin/main@" in out and not os.path.exists(os.path.join(wt3, "earlier")))
+            rc, out = call("contract-open", "--root", plan, "--dossier", "W-004", "--branch", "feat/K-4-y", "--fork", "origin/main")
+            wt4 = os.path.join(base, f"{os.path.basename(plan)}-W-004-contract")
+            check("batch: another batch's branch is never used (beta has none yet: the fork point)", rc == 0 and "fork=origin/main@" in out and not os.path.exists(os.path.join(wt4, "earlier")))
+        finally:
+            for n in ("002", "003", "004"):
+                if os.path.exists(os.path.join(plan, ".discovery", "dossiers", f"W-{n}-y.md")):
+                    os.remove(os.path.join(plan, ".discovery", "dossiers", f"W-{n}-y.md"))
+            for n in ("2", "3", "4"):
+                for what in (("worktree", "remove", "--force", os.path.join(base, f"{os.path.basename(plan)}-W-00{n}-contract")), ("branch", "-D", f"feat/K-{n}-y")):
+                    git(plan, *what)
+            for k, v in saved_b.items():
+                os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
 
         # review payload
         rc, out = call("review-payload", "--root", plan, "--dossier", "W-001", "--worktree", wt, "--paths", "src/flush.py")

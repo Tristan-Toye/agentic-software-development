@@ -16,7 +16,7 @@ export const STATUSES = ["planned", "ready", "building", "review", "pr", "done",
 const TAIL = 256 * 1024
 const HEAD = 64 * 1024
 
-export type Front = { pr?: string; id?: string; title?: string; status?: string; branch?: string; ticket?: string; jira?: string; updated?: string; created?: string; blocked_by?: string; delivery?: string }
+export type Front = { pr?: string; id?: string; title?: string; status?: string; branch?: string; ticket?: string; jira?: string; updated?: string; created?: string; blocked_by?: string; delivery?: string; batch?: string }
 export type Session = { state: "active" | "idle" | "none"; lastTs: string; context: number; requests: number; requestsExact: boolean; activity?: Activity }
 /**
  * What the orchestrator is doing right now, from its transcript: the tool call still in flight (`doing`, with the
