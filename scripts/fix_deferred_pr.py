@@ -20,7 +20,9 @@ fix_deferred_prep.py saved (`R/.discovery/deferred/<ID>.fix.json`) and the input
 In order:
 
 1. Refuses a worktree with uncommitted tracked changes or a branch with no commit over its base.
-2. `git push -u origin fix/<ID>-deferred` from the worktree.
+2. `git push -u origin fix/<ID>-deferred` from the worktree. Under the profile's `contract_docs:
+   strip_before_push` it is refused first while the branch head still adds a contract doc comment
+   (`strip_contract_docs.push_refusal`): strip, commit, run again.
 3. Dossier pull request still open: `gh stack link --open --base <the dossier PR's base>
    <dossier PR number> fix/<ID>-deferred` (always with --base: without it the dossier's PR would
    move to the default branch). Merged or no pull request: `gh pr create --base <base> --head
@@ -250,6 +252,10 @@ def execute(args, say=print) -> int:
         if prep.git(wt, "rev-list", "--count", f"{base_ref}..HEAD")[1].strip() in ("", "0"):
             raise Failed(f"check: {branch} has no commit over {base_ref}")
         step = "push"
+        import strip_contract_docs
+        refused = strip_contract_docs.push_refusal(wt)
+        if refused:
+            raise Failed(f"push: {refused}")
         sh(["git", "-C", wt, "push", "-q", "-u", "origin", branch], wt, step)
         step = "link"
         out = sh(link, wt, step)

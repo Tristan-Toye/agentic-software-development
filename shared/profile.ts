@@ -10,6 +10,7 @@ export type Profile = {
   languages: "auto" | string[]
   branches: { base: string; release: string | null }
   contract_docs: "persistent" | "strip_before_push"
+  contract_docs_lint_allow: string[]
   features: Record<string, boolean>
   adr: { format: "asd" | "envoy-bin-adr"; dir: string }
   product_model: { path: string }
@@ -103,6 +104,19 @@ export function profileSummary(root: string): { text: string; error?: string } {
 export function feature(root: string, name: string): boolean {
   const r = loadProfile(root)
   return "profile" in r ? r.profile.features[name] === true : defaults().features[name] === true
+}
+
+/** Whether `file` (and `symbol` in it) is on the contract surface of the dossier its checkout builds:
+ *  scripts/contract_surface.py, which also says how the dossier is found. False when the script fails. */
+export function onContractSurface(file: string, symbol?: string): boolean {
+  const args = [join(pluginRoot(), "scripts", "contract_surface.py"), "on", "--path", file, ...(symbol ? ["--symbol", symbol] : [])]
+  const p = Bun.spawnSync(["python3", ...args], { stdout: "pipe", stderr: "pipe", env: process.env })
+  if (p.exitCode !== 0) return false
+  try {
+    return JSON.parse(p.stdout.toString()).on === true
+  } catch {
+    return false
+  }
 }
 
 export const _dirname = dirname

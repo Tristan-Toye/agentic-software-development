@@ -1,6 +1,7 @@
 // A minimal stdio MCP server (JSON-RPC 2.0, newline-delimited) for the Claude Code plugin.
 // It serves the tools of shared/tools.ts: code_outline, code_item, code_find, code_callers,
-// code_search, doc_section, ref_section, arch_find, code_replace, phase_checkpoint. Registered by the plugin's .mcp.json, so
+// code_search, doc_section, ref_section, arch_find, code_replace, phase_checkpoint (the code_* set as the
+// repository profile's nav.* switches allow: navTools in shared/tools.ts). Registered by the plugin's .mcp.json, so
 // Claude Code names them mcp__plugin_agentic-software-development_nav__<tool>.
 //
 // The code_* tools run scripts/code_nav.py in CLAUDE_PROJECT_DIR (Claude Code sets it in
@@ -11,7 +12,22 @@
 import { MAX_SUMMARY_CHARS, TOOL, validateCheckpoint } from "../checkpoint"
 import { applyCheckpointWrites, writeResumeBlock } from "./checkpoint-writes"
 import { learnedRulesFor, rulesOnce } from "../ledger"
-import { TOOLS, describeTool, inputSchema, toolByName, type ToolDef } from "../tools"
+import { loadProfile } from "../profile"
+import { describeTool, inputSchema, navTools, type ToolDef } from "../tools"
+
+// The tools this repository offers (the profile's nav.* switches), read once per server: a session's profile does
+// not change under it. A profile that does not load keeps the full list; the session-start hook reports the error,
+// and code_nav.py refuses every navigation request until it is fixed.
+const projectDir = () => process.env.CLAUDE_PROJECT_DIR || process.cwd()
+let offered: ToolDef[] | undefined
+function tools(): ToolDef[] {
+  if (!offered) {
+    const r = loadProfile(projectDir())
+    offered = navTools("profile" in r ? r.profile.nav : undefined)
+  }
+  return offered
+}
+const toolByName = (name: string) => tools().find((t) => t.name === name)
 
 // One stdio server per Claude Code session: what this session's checkpoint results already said.
 const session: { block?: string; explained?: boolean } = {}
@@ -91,7 +107,7 @@ async function handle(msg: Rpc): Promise<object | undefined> {
       return reply({})
     case "tools/list":
       return reply({
-        tools: TOOLS.map((def) => ({ name: def.name, description: describeTool(def, "claude"), inputSchema: inputSchema(def), _meta: { "anthropic/alwaysLoad": true } })),
+        tools: tools().map((def) => ({ name: def.name, description: describeTool(def, "claude"), inputSchema: inputSchema(def), _meta: { "anthropic/alwaysLoad": true } })),
       })
     case "tools/call": {
       try {

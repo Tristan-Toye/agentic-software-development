@@ -279,11 +279,14 @@ FIELDS: dict[str, dict[str, set[str]]] = {
     "implementer": {
         "required": {
             "WORKTREE_DIR", "BRANCH", "MODE", "CONTRACT", "OWNED_PATHS",
-            "TEST_COMMAND", "STANDARDS", "JIRA_KEY", "HOOKS",
+            "TEST_COMMAND", "STANDARDS", "HOOKS",
         },
+        # TICKET_KEY is the ticket field (Jira or Linear); JIRA_KEY is its old name, still read
+        # from a payload composed before the rename. GROUPS requires one of the two.
         "optional": {
             "PACKAGE", "CRITERIA", "CRS", "CR_EXCERPTS", "FAILURES", "SHARED_IDIOM",
             "VERIFY_EMBEDDED", "BASELINE_COUNTS_FROM", "COMMIT_ENV", "COMMIT_SUBJECT",
+            "TICKET_KEY", "JIRA_KEY",
         },
     },
     "reviewer": {
@@ -313,7 +316,7 @@ FIELDS: dict[str, dict[str, set[str]]] = {
     },
     "document-drafter": {
         "required": {"MODE", "FORMAT", "TARGET_PATHS", "SCRUB"},
-        "optional": {"DECISIONS", "DOSSIER-EXCERPTS"},
+        "optional": {"DECISIONS", "DOSSIER-EXCERPTS", "ADR_FORMAT"},
     },
     # sub-agents/diagram-author.md "Payload". DIAGRAMS_NEW is `none` when the dossier
     # has no `Diagrams new:` line; ERRORS only travels on a repair attempt.
@@ -329,6 +332,7 @@ FIELDS: dict[str, dict[str, set[str]]] = {
 # kind -> groups where at least one field is required, unconditionally.
 GROUPS: dict[str, list[set[str]]] = {
     "unit-test-author": [{"STYLE_PATHS", "STYLE_SAMPLE"}],
+    "implementer": [{"TICKET_KEY", "JIRA_KEY"}],
 }
 
 # The pasted CONTRACT names each file: compose_payloads.py puts a `# path:` line
@@ -1543,10 +1547,11 @@ def excerpt_findings(lines: list[str], kind: str | None,
         print("check_payload: cannot read %s" % err, file=sys.stderr)
         raise SystemExit(2)
     defects: list[str] = []
-    # compose_payloads.py swaps the dossier id for the Jira key in the excerpt
-    # (#197); the live dossier is compared the same way.
+    # compose_payloads.py swaps the dossier id for the ticket key in the excerpt
+    # (#197); the live dossier is compared the same way. `ticket:` wins, `jira:` is the old name.
     fm_id = re.search(r"^id:\s*(\S+)\s*$", live_text, re.M)
-    fm_jira = re.search(r"^jira:\s*(\S+)\s*$", live_text, re.M)
+    fm_jira = (re.search(r"^ticket:\s*(\S+)\s*$", live_text, re.M)
+               or re.search(r"^jira:\s*(\S+)\s*$", live_text, re.M))
     if fm_id:
         live_text = re.sub(re.escape(fm_id.group(1)), fm_jira.group(1) if fm_jira else "", live_text)
     for heading in EXCERPT_SECTIONS:

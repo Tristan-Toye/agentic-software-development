@@ -16,7 +16,7 @@ export const STATUSES = ["planned", "ready", "building", "review", "pr", "done",
 const TAIL = 256 * 1024
 const HEAD = 64 * 1024
 
-export type Front = { pr?: string; id?: string; title?: string; status?: string; branch?: string; jira?: string; updated?: string; created?: string; blocked_by?: string; delivery?: string }
+export type Front = { pr?: string; id?: string; title?: string; status?: string; branch?: string; ticket?: string; jira?: string; updated?: string; created?: string; blocked_by?: string; delivery?: string }
 export type Session = { state: "active" | "idle" | "none"; lastTs: string; context: number; requests: number; requestsExact: boolean; activity?: Activity }
 /**
  * What the orchestrator is doing right now, from its transcript: the tool call still in flight (`doing`, with the
@@ -27,7 +27,7 @@ export type Session = { state: "active" | "idle" | "none"; lastTs: string; conte
 export type Activity = { doing: string; doingSince: string; background: { label: string; since: string }[]; lastTs: string }
 export type Pr = { number: number; url: string; state: string; green: number; red: number; pending: number }
 export type Run = {
-  id: string; title: string; status: string; jira: string; updated: string; created: string
+  id: string; title: string; status: string; ticket: string; updated: string; created: string
   repo: string; repoLabel: string; root: string; worktree: string; file: string
   phase: string; phaseName: string; lastActivity: string; logLines: number
   session: Session; pr: Pr | null; questions: string[]; answered: QA[]
@@ -917,7 +917,7 @@ export async function buildRuns(questions: Question[], now = Date.now()): Promis
     const pr = isRunning(status) || runnerActive(runner) ? await prFor(wt) : null
     const qs: string[] = []
     runs.push({
-      id: f.id!, title: f.title ?? "", status, jira: f.jira ?? "", updated: f.updated ?? "", created: f.created ?? "",
+      id: f.id!, title: f.title ?? "", status, ticket: f.ticket ?? f.jira ?? "", updated: f.updated ?? "", created: f.created ?? "",
       repo: repoName, repoLabel: repoLabel(d.main), root: d.worktree, worktree: wt, file: d.file,
       phase, phaseName: phaseNameOf(PHASE_NAMES, phase), lastActivity: lastLine(log), logLines: Math.max(0, logLength(d.text)), session, pr, questions: qs, answered: [],
       running: isRunning(status) || runnerActive(runner), summary: summaryOf(d.text), updates: readUpdates(runKey), runner, runKey,

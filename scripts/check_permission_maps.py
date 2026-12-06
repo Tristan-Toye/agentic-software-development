@@ -212,6 +212,7 @@ NEGATIVE_CONTROLS: dict[str, list[tuple[str, dict[str, bool]]]] = {
         ("internal/bar.rs", {"write": False}),
         ("cmd/main.go", {"write": False}),
         ("docs/adr/0031-flush-drain-lock.md", {"write": True}),
+        ("docs/adrs/202612061200-keep-one-tracker.md", {"write": True}),
         (".discovery/pr-draft-W-014.md", {"write": True}),
     ],
 }

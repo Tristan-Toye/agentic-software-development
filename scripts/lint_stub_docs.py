@@ -14,6 +14,13 @@ and the reviewer then spends its budget on readings a script cannot find.
 
 Reads stub files only; never the dossier, never a body. No model, no network.
 
+Comment forms: `///`, `//`, `#`, `--` line comments, `/* */` and `/** */` blocks, and
+Python docstrings. A TypeScript or JavaScript file (`.ts .tsx .mts .cts .js .jsx .mjs
+.cjs`) reads JSDoc `/** ... */` and `//` only: a `#private` field and a triple quote inside a
+string are code there. Its error types are an `enum` whose name ends in Error (or Err,
+Failure, Refusal, Exception), a `class ...Error extends ...`, and a `type ...Error = "a" |
+"b"` union of string literals (each literal is a variant).
+
 Rules (a finding is `LINT <path>:<line> [<rule>] <message>`):
 
     vague-word      a word in the table below with none of its accepted
@@ -70,18 +77,26 @@ RULE_CITE = re.compile(r"\bADR[- ]?\d+\b|\b(?:the\s+)?[\w-]+(?:\s+[\w-]+){0,2}\s
 QUOTED_CLAUSE = re.compile(r"[\"“`][^\"”`]*\b\w+\s+\w+\s+\w+[^\"”`]*[\"”`]")
 ERROR_ENUM = re.compile(r"\b(?:enum|class)\s+(\w*(?:Err|Error|Failure|Refusal|Exception)\w*)\b[^{:\n]*[{:(]")
 LINE_COMMENT = re.compile(r"^\s*(?:///?!?|//!|#|--)\s?(.*)$")
+TS_LINE_COMMENT = re.compile(r"^\s*//\s?(.*)$")
+TS_EXTS = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
+TS_ERROR_UNION = re.compile(r"^\s*(?:export\s+)?type\s+(\w*(?:Err|Error|Failure|Refusal|Exception)\w*)\s*(?:<[^>]*>)?\s*=\s*(.*)$")
 STAR_COMMENT = re.compile(r"^\s*(?:/\*\*?|\*/?)\s?(.*?)\s*(?:\*/)?$")
 MAX_OUT = 40
 
 
-def doc_blocks(text: str) -> list[tuple[int, str]]:
-    """(first line, comment text) of every comment run and triple-quoted docstring."""
+def is_ts(path: str) -> bool:
+    return path.lower().endswith(TS_EXTS)
+
+
+def doc_blocks(text: str, ts: bool = False) -> list[tuple[int, str]]:
+    """(first line, comment text) of every comment run and triple-quoted docstring; with `ts`, JSDoc and `//` only."""
     lines = text.splitlines()
+    line_comment = TS_LINE_COMMENT if ts else LINE_COMMENT
     blocks: list[tuple[int, str]] = []
     i = 0
     while i < len(lines):
         line = lines[i]
-        if '"""' in line or "'''" in line:
+        if not ts and ('"""' in line or "'''" in line):
             quote = '"""' if '"""' in line else "'''"
             start = i
             body = line.split(quote, 1)[1]
@@ -99,13 +114,13 @@ def doc_blocks(text: str) -> list[tuple[int, str]]:
             blocks.append((start + 1, " ".join(p.strip() for p in parts)))
             i += 1
             continue
-        m = LINE_COMMENT.match(line) or (STAR_COMMENT.match(line) if re.match(r"^\s*(?:/\*|\*)", line) else None)
+        m = line_comment.match(line) or (STAR_COMMENT.match(line) if re.match(r"^\s*(?:/\*|\*)", line) else None)
         if m:
             start = i
             parts = [m.group(1)]
             i += 1
             while i < len(lines):
-                n = LINE_COMMENT.match(lines[i]) or (
+                n = line_comment.match(lines[i]) or (
                     STAR_COMMENT.match(lines[i]) if re.match(r"^\s*(?:/\*|\*)", lines[i]) else None)
                 if not n:
                     break
@@ -119,10 +134,21 @@ def doc_blocks(text: str) -> list[tuple[int, str]]:
 
 def error_variants(text: str) -> list[tuple[int, str, str]]:
     """(line, enum, variant) for every error enum declared in the file; for a
-    Python/C# error class the type itself is the one 'variant'."""
+    Python/C#/TypeScript error class the type itself is the one 'variant'; for a
+    TypeScript `type XError = "a" | "b"` each string literal is one."""
     out: list[tuple[int, str, str]] = []
     lines = text.splitlines()
     for idx, line in enumerate(lines):
+        u = TS_ERROR_UNION.match(line)
+        if u:
+            body = [u.group(2)]
+            j = idx + 1
+            while j < len(lines) and lines[j].strip().startswith("|"):
+                body.append(lines[j])
+                j += 1
+            for lit in re.findall(r"[\"'`]([\w.-]+)[\"'`]", " ".join(body)):
+                out.append((idx + 1, u.group(1), lit))
+            continue
         m = ERROR_ENUM.search(line)
         if not m:
             continue
@@ -149,7 +175,7 @@ def error_variants(text: str) -> list[tuple[int, str, str]]:
 
 def lint_text(path: str, text: str) -> list[str]:
     found: list[str] = []
-    blocks = doc_blocks(text)
+    blocks = doc_blocks(text, is_ts(path))
     for line_no, comment in blocks:
         flat = " ".join(comment.split())
         if "(inferred)" in flat.lower():
@@ -182,7 +208,7 @@ def lint_files(paths: list[str]) -> tuple[list[str], list[str]]:
         except OSError as exc:
             bad.append("%s: %s" % (p, exc))
             continue
-        stubs_docs[p] = " ".join(" ".join(c.split()) for _, c in doc_blocks(texts[p]))
+        stubs_docs[p] = " ".join(" ".join(c.split()) for _, c in doc_blocks(texts[p], is_ts(p)))
     corpus = " ".join(stubs_docs.values())
     for p, text in texts.items():
         for f in lint_text(p, text):
@@ -234,6 +260,21 @@ pub enum SaveError {
         findings, _ = lint_files([py])
         check("a fully qualified python docstring is clean: %s" % findings, findings == [] or all(
             "discard" in f for f in findings))
+        ts = os.path.join(tmp, "stub.ts")
+        with open(ts, "w") as fh:
+            fh.write('export type SaveError = "empty" | "duplicate"\n\n'
+                     'export class QuotaError extends Error {}\n\n'
+                     '/**\n * Rounds the total to cents.\n * @throws {QuotaError} when the quota is exhausted\n */\n'
+                     'export function total(items: Item[]): number {\n  throw new Error("not implemented: total")\n}\n\n'
+                     'export class Cart {\n  #count = 0\n  // Returns "empty" for a cart with no item (zero items).\n'
+                     '  save(): void {\n    throw new Error("not implemented: save")\n  }\n}\n')
+        findings, _ = lint_files([ts])
+        joined = "\n".join(findings)
+        check("ts: a JSDoc vague word is found at its first line", "stub.ts:5 [vague-word] 'Rounds'" in joined)
+        check("ts: an error class a JSDoc @throws names is quiet", "QuotaError" not in joined)
+        check("ts: a union literal no comment names is found", "SaveError.duplicate" in joined
+              and "SaveError.empty" not in joined)
+        check("ts: a #private field is no comment", not any(":12 " in f for f in findings))
         findings, bad = lint_files([os.path.join(tmp, "missing.rs")])
         check("an unreadable file is reported", bool(bad) and not findings)
     print("selftest: %d failure(s)" % len(failures))
