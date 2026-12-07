@@ -45,7 +45,11 @@ points at:
   key when `.discovery/dossiers/` holds one, else as the ticket key itself
   (`blocked_by: [W-014, ENG-783]`); readers resolve a key later, and the
   open-work graph draws an unplanned one as a "Ticket not planned yet" node.
-  Write the parent's key in `parent:`. Nothing to read (no ticket, no
+  Write the parent's key in `parent:`, and the open tickets it blocks
+  (`open_blocks`; a finished one is history, as above) in `blocks:` through
+  `dossier_edit.py set`: `blocks: [ENG-784, ENG-785]`. `blocks` is display
+  only: the report graph draws an edge to each entry and gates nothing on it.
+  Nothing to read (no ticket, no
   tracker, no relations): `blocked_by: []` and no `parent:`. Then look for research that
   feeds it: `python3 ${PLUGIN_ROOT}/scripts/research_tools.py find --root
   ${RUN_ROOT} --ticket <KEY>` lists the `/research` documents whose `ticket:`

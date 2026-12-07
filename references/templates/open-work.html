@@ -757,15 +757,19 @@ if (DATA.dossiers.length && DATA.graph === "focus") {
    until a chip takes hover or keyboard focus; then only its chain is drawn. */
 function focusModel(dossiers) {
   const byId = Object.fromEntries(dossiers.map(d => [d.id, d]));
-  const blockers = resolveBlockers(dossiers);
+  const gating = resolveBlockers(dossiers);
+  const { shown: blockers, ghosts } = resolveBlocks(dossiers, gating);
   const dependents = {};
   for (const d of dossiers) for (const b of blockers[d.id]) (dependents[b] = dependents[b] || []).push(d.id);
+  for (const d of dossiers) for (const t of ghosts[d.id]) (dependents[d.id] = dependents[d.id] || []).push(t);
   const statusOf = id => (byId[id] ? byId[id].status : "missing");
-  const unfinished = d => blockers[d.id].filter(b => statusOf(b) !== "done");
+  const unfinished = d => gating[d.id].filter(b => statusOf(b) !== "done");
   const items = {};
+  const ghostFrom = {};
   const missing = new Set();
   for (const d of dossiers) {
     for (const b of blockers[d.id]) if (!byId[b]) missing.add(b);
+    for (const t of ghosts[d.id]) { missing.add(t); (ghostFrom[t] = ghostFrom[t] || []).push(d.id); }
     const open = unfinished(d);
     let lane = null;
     if (d.status === "done" || d.status === "dropped") lane = "finished";
@@ -776,7 +780,7 @@ function focusModel(dossiers) {
       needs: open.length, unblocks: (dependents[d.id] || []).length, blocker: open[0] || null, prereqs: blockers[d.id], group: groupOf(d) };
   }
   for (const id of missing) items[id] = { id, title: isTicketKey(id) ? "Ticket not planned yet" : "Missing dossier", status: "missing", lane: "planned", needs: 0,
-    unblocks: (dependents[id] || []).length, blocker: null, prereqs: [], group: "", stub: true };
+    unblocks: (dependents[id] || []).length, blocker: null, prereqs: ghostFrom[id] || [], group: "", stub: true };
   /* a lane lists a group's chips together (groups by name, ungrouped last), each group labelled with its batch */
   const order = (a, b) => (a.group ? 0 : 1) - (b.group ? 0 : 1) || (a.group < b.group ? -1 : a.group > b.group ? 1 : 0)
     || b.unblocks - a.unblocks || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
@@ -1024,6 +1028,29 @@ function resolveBlockers(dossiers) {
     [...new Set((d.blocked_by || []).map(b => (byId[b] ? b : byTicket[b] || b)))]]));
 }
 
+/* `blocks` (display-only, written by /plan from the tracker's blocks relations): tickets or dossiers that wait
+   on this dossier. Returns {shown, ghosts}. `shown` is `resolveBlockers` plus an edge from the dossier to each
+   `blocks` entry that resolves to a dossier (deduped against that dossier's own blocked_by); `ghosts` maps a
+   dossier id to its `blocks` entries no dossier carries (drawn as "Ticket not planned yet" nodes). `blocks`
+   never gates: lanes and readiness read `blockers`, not `shown`. */
+function resolveBlocks(dossiers, blockers) {
+  const byId = Object.fromEntries(dossiers.map(d => [d.id, d]));
+  const byTicket = {};
+  for (const d of dossiers) if (d.jira && !(d.jira in byTicket)) byTicket[d.jira] = d.id;
+  const shown = Object.fromEntries(Object.entries(blockers).map(([k, v]) => [k, [...v]]));
+  const ghosts = {};
+  for (const d of dossiers) {
+    ghosts[d.id] = [];
+    for (const t0 of d.blocks || []) {
+      const t = byId[t0] ? t0 : byTicket[t0] || t0;
+      if (t === d.id) continue;
+      if (byId[t]) { if (!shown[t].includes(d.id)) shown[t].push(d.id); }
+      else if (!ghosts[d.id].includes(t)) ghosts[d.id].push(t);
+    }
+  }
+  return { shown, ghosts };
+}
+
 /* An unresolved blocker that reads as a tracker key (ENG-783) is a ticket not
    planned yet; any other unknown one is a missing dossier. */
 const isTicketKey = b => /^[A-Z][A-Z0-9]*-\d+$/.test(b) && !b.startsWith("W-");
@@ -1034,7 +1061,8 @@ const groupOf = d => (d && (d.batch || d.parent)) || "";
 function dependencyGraph(dossiers, simplified, shared) {
   const finished = new Set(["done", "dropped"]);
   const byId = Object.fromEntries(dossiers.map(d => [d.id, d]));
-  const blockers = resolveBlockers(dossiers);
+  const gating = resolveBlockers(dossiers);
+  const { shown: blockers, ghosts } = resolveBlocks(dossiers, gating);
   const visible = new Set(dossiers
     .filter(d => !simplified || !finished.has(d.status)).map(d => d.id));
   if (simplified) {
@@ -1058,6 +1086,13 @@ function dependencyGraph(dossiers, simplified, shared) {
       };
       edges.push([b, d.id]);
       incoming = true;
+    }
+    for (const t of ghosts[d.id]) {
+      nodes[t] = {
+        id: t, label: t, title: isTicketKey(t) ? "Ticket not planned yet" : "Missing dossier",
+        status: "missing", stub: true,
+      };
+      edges.push([d.id, t]);
     }
     if (!incoming) {
       const history = blockers[d.id].length > 0;

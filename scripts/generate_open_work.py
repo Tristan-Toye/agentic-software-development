@@ -149,6 +149,7 @@ def dossier_from_text(text: str, name: str) -> dict:
         "worktree": fm.get("worktree"),
         "pr": fm.get("pr"),
         "blocked_by": _as_list(fm.get("blocked_by")),
+        "blocks": _as_list(fm.get("blocks")),
         "batch": fm.get("batch"),
         "parent": fm.get("parent"),
         "adrs": _as_list(fm.get("adrs")),
@@ -691,9 +692,11 @@ def _check_flows_js() -> list[str]:
         return ["template no longer defines dependencyGraph(dossiers, simplified, shared)"]
     helper_match = re.search(r"^function resolveBlockers\(dossiers\) \{\n.*?^\}$",
                              template, re.DOTALL | re.MULTILINE)
+    blocks_match = re.search(r"^function resolveBlocks\(dossiers, blockers\) \{\n.*?^\}$",
+                             template, re.DOTALL | re.MULTILINE)
     key_match = re.search(r"^const isTicketKey = .*$", template, re.MULTILINE)
     group_match = re.search(r"^const groupOf = .*$", template, re.MULTILINE)
-    if not (helper_match and key_match and group_match):
+    if not (helper_match and blocks_match and key_match and group_match):
         return ["template no longer defines resolveBlockers, isTicketKey and groupOf"]
     if not shutil.which("node"):
         print("selftest: node missing — skipped the dependency graph checks",
@@ -786,11 +789,27 @@ assert.equal(groupOf(ticketed[0]), "");
 assert.equal(isTicketKey("ENG-9"), true);
 assert.equal(isTicketKey("W-014"), false);
 assert.equal(isTicketKey("W-NOT-FOUND"), false);
+/* blocks: display-only edges to dependents; a planned one dedupes with its own blocked_by, an unplanned one is a node */
+const downstream = [
+  dossier("W-500", "pr", [], {jira: "ENG-783", blocks: ["ENG-784", "ENG-785", "ENG-786"]}),
+  dossier("W-501", "ready", ["W-500"], {jira: "ENG-784"}),
+  dossier("W-502", "planned", [], {jira: "ENG-785"}),
+];
+for (const simplified of [false, true]) {
+  const g = dependencyGraph(downstream, simplified);
+  assert.equal(g.edges.filter(([a, b]) => a === "W-500" && b === "W-501").length, 1, "blocks dedupes with blocked_by");
+  assert.ok(g.edges.some(([a, b]) => a === "W-500" && b === "W-502"), "blocks draws an edge to the dossier holding the ticket");
+  assert.deepEqual(g.nodes["ENG-786"], {id: "ENG-786", label: "ENG-786", title: "Ticket not planned yet", status: "missing", stub: true});
+  assert.ok(g.edges.some(([a, b]) => a === "W-500" && b === "ENG-786"), "an unplanned dependent is a node, kept when simplified");
+  assert.ok(!g.ids.includes("ENG-784") && !g.ids.includes("ENG-785"), "a planned ticket draws no node of its own");
+  assert.ok(!g.edges.some(([a, b]) => b === "W-502" && g.nodes[a].stub), "a blocks edge is the dossier's incoming edge, no Start stub");
+}
+assert.deepEqual(resolveBlockers(downstream)["W-502"], [], "blocks never changes the gating blockers");
 const cycle = dependencyGraph([dossier("W-200", "ready", ["W-201"]), dossier("W-201", "ready", ["W-200"])], true);
 assert.deepEqual(realIds(cycle), ["W-200", "W-201"]);
 """
     script = (f"{match.group(0)}\n{graph_match.group(0)}\n"
-              f"{helper_match.group(0)}\n{key_match.group(0)}\n{group_match.group(0)}\n"
+              f"{helper_match.group(0)}\n{blocks_match.group(0)}\n{key_match.group(0)}\n{group_match.group(0)}\n"
               f"{frontier_checks}\n"
               f"const ids = {json.dumps(sorted(graph))};\n"
               f"const edges = {json.dumps(edges)};\n"
@@ -826,6 +845,7 @@ def _check_focus_js() -> list[str]:
                   re.DOTALL | re.MULTILINE)
     helpers = [re.search(p, template, re.MULTILINE) for p in (
         r"^function resolveBlockers\(dossiers\) \{\n(?s:.*?)^\}$",
+        r"^function resolveBlocks\(dossiers, blockers\) \{\n(?s:.*?)^\}$",
         r"^const isTicketKey = .*$", r"^const groupOf = .*$")]
     if not m or not all(helpers):
         return ["template no longer defines focusModel, resolveBlockers, isTicketKey and groupOf"]
@@ -891,6 +911,19 @@ assert.equal(tm.items["ENG-9"].status, "missing");
 assert.equal(tm.items["W-20"].unblocks, 2);
 assert.deepEqual(tm.lanes.ready.map(i => i.id), ["W-21", "W-23"], "grouped chips come first, ungrouped last");
 assert.equal(tm.items["W-21"].group, "rfq");
+/* blocks: display-only; the dependent never changes its lane, an unplanned one is a pending stub */
+const bm = focusModel([
+  T("W-30", "building", [], {jira: "ENG-783", blocks: ["ENG-784", "ENG-785", "ENG-786"]}),
+  T("W-31", "ready", [], {jira: "ENG-784"}),
+  T("W-32", "ready", ["W-30"], {jira: "ENG-785"}),
+]);
+assert.equal(bm.items["W-31"].lane, "ready", "blocks never gates");
+assert.equal(bm.items["W-32"].lane, "blocked", "blocked_by still gates");
+assert.equal(bm.items["ENG-786"].title, "Ticket not planned yet");
+assert.equal(bm.items["ENG-786"].lane, "planned");
+assert.deepEqual(bm.items["ENG-786"].prereqs, ["W-30"]);
+assert.equal(bm.items["W-30"].unblocks, 3, "W-31, W-32 (once) and ENG-786");
+assert.deepEqual([...bm.down("W-30")].sort(), ["ENG-786", "W-31", "W-32"]);
 """
     script = "\n".join([h.group(0) for h in helpers] + [m.group(0), checks])
     done = subprocess.run(["node", "-e", script], capture_output=True,
