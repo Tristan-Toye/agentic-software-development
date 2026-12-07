@@ -103,8 +103,12 @@ DOSSIER_KEYS = [
     "delivery",
     "delivery_gates",
     "batch",
+    "parent",
 ]
-DOSSIER_OPTIONAL_KEYS = ["planning_repo", "flow", "contract_commit", "delivery", "delivery_gates", "batch"]
+DOSSIER_OPTIONAL_KEYS = ["planning_repo", "flow", "contract_commit", "delivery", "delivery_gates", "batch", "parent"]
+# A `blocked_by` entry is a dossier id (`W-014`) or the key of a tracker ticket with no dossier yet (`ENG-783`);
+# `parent:` is the key of the ticket's parent ticket. /plan writes the dossier id once a dossier for the ticket exists.
+TICKET_KEY_RE = re.compile(r"[A-Z][A-Z0-9]*-\d+")
 # `delivery:` names the flow a dossier ships through (absent = stub); `delivery_gates:` is the planner's block
 # list of one `G2|G3|G4 pass|fail: <evidence>` line per gate that classify_delivery.py cannot count itself.
 DELIVERY_VALUES = ("stub", "kanban")
@@ -1660,6 +1664,13 @@ def validate_dossier(path: Path, repo_root: Path, anchor_root: Path | None = Non
     batch = fm.get("batch")
     if batch is not None and not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", str(batch)):
         rep.defect(where, f"batch '{batch}' must be lowercase words joined by dashes (or absent)")
+    blockers = fm.get("blocked_by") or []
+    for b in blockers if isinstance(blockers, list) else [blockers]:
+        if not TICKET_KEY_RE.fullmatch(str(b)):
+            rep.defect(where, f"blocked_by entry '{b}' must be a dossier id (W-014) or a ticket key (ENG-783)")
+    parent = fm.get("parent")
+    if parent is not None and not TICKET_KEY_RE.fullmatch(str(parent)):
+        rep.defect(where, f"parent '{parent}' must be a ticket key such as ENG-700 (or absent)")
     gates = fm.get("delivery_gates") or []
     if not isinstance(gates, list):
         gates = []
@@ -2077,8 +2088,8 @@ def collect_adr_ids(adr_dir: Path) -> dict[str, list[Path]]:
 # `.discovery/blocker-removals/<ID>.yaml` holds a `{blocker, reason}` row (written by
 # `dossier_edit.py ... --reason`). The legacy `BLOCKER-REMOVED: W-079 — <reason>` build-log line
 # still justifies a removal in a dossier written before the record existed.
-BLOCKER_REMOVED_RE = re.compile(r"BLOCKER-REMOVED:\s*(W-\d+)\s*[—-]+\s*\S")
-WID_RE = re.compile(r"W-\d+")
+BLOCKER_REMOVED_RE = re.compile(r"BLOCKER-REMOVED:\s*([A-Z][A-Z0-9]*-\d+)\s*[—-]+\s*\S")
+WID_RE = re.compile(r"[A-Z][A-Z0-9]*-\d+")   # a dossier id or a ticket key
 
 
 def default_base(root: Path) -> str | None:
@@ -2090,6 +2101,20 @@ def default_base(root: Path) -> str | None:
         text=True,
     )
     return "origin/HEAD" if p.returncode == 0 else None
+
+
+def ticket_dossiers(dossier_dir: Path) -> dict[str, str]:
+    """Ticket key (`ticket:` or `jira:`) -> the id of the dossier that carries it."""
+    out: dict[str, str] = {}
+    for p in sorted(dossier_dir.glob("W-*.md")):
+        try:
+            fm, _, _ = split_front_matter(p.read_text())
+        except (ValueError, OSError):
+            continue
+        for key in (fm.get("ticket"), fm.get("jira")):
+            if key and fm.get("id"):
+                out.setdefault(str(key), str(fm["id"]))
+    return out
 
 
 def blocker_removal_facts(path: Path, then: set[str]) -> set[str]:
@@ -2145,8 +2170,10 @@ def check_blocker_removals(
             fm_then, _, _ = split_front_matter(before)
         except ValueError:
             continue
-        then = set(WID_RE.findall(str(fm_then.get("blocked_by") or "")))
-        now = set(WID_RE.findall(str(fm_now.get("blocked_by") or "")))
+        # a ticket key that became its dossier's id is the same blocker, not a drop
+        by_ticket = ticket_dossiers(p.parent)
+        then = {by_ticket.get(x, x) for x in WID_RE.findall(str(fm_then.get("blocked_by") or ""))}
+        now = {by_ticket.get(x, x) for x in WID_RE.findall(str(fm_now.get("blocked_by") or ""))}
         justified = blocker_removal_facts(p, then - now) | set(BLOCKER_REMOVED_RE.findall(body))
         for wid in sorted(then - now - justified):
             rep.defect(
@@ -3067,6 +3094,10 @@ def selftest_flow2() -> bool:
          kan.replace("adrs: []\n", "adrs: []\ndelivery_gates:\n  - G3 fail: drops a table\n"), okcrit, False),
         ("batch: lowercase words joined by dashes accepted", base.replace("flow: 2\n", "flow: 2\nbatch: product-a\n"), okcrit, True),
         ("batch: an invalid name fails", base.replace("flow: 2\n", "flow: 2\nbatch: Product_A\n"), okcrit, False),
+        ("blocked_by: a ticket key accepted", base.replace("blocked_by: []", "blocked_by: [W-001, ENG-783]"), okcrit, True),
+        ("blocked_by: a malformed entry fails", base.replace("blocked_by: []", "blocked_by: [eng783]"), okcrit, False),
+        ("parent: a ticket key accepted", base.replace("flow: 2\n", "flow: 2\nparent: ENG-700\n"), okcrit, True),
+        ("parent: a malformed value fails", base.replace("flow: 2\n", "flow: 2\nparent: nope\n"), okcrit, False),
     ]
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -3767,6 +3798,13 @@ def selftest_blocker_removal() -> bool:
         rep = Report()
         check_blocker_removals(root, [path], None, rep)
         cases.append(("no base, no check", not rep.defects))
+        # a ticket-key blocker: dropped it is refused; replaced by the id of the dossier that carries the ticket it is not
+        (d / "W-0001-a.md").write_text("---\nid: W-0001\nticket: ENG-5\nstatus: building\n---\n\n## Build log\n")
+        path.write_text(dossier.format(blockers="[ENG-5]", extra=""))
+        git_out(root, "add", "-A")
+        git_out(root, "commit", "-q", "-m", "ticket key")
+        cases.append(("a dropped ticket-key blocker is refused", bool(defects("[]"))))
+        cases.append(("a ticket key replaced by its dossier id passes", not defects("[W-0001]")))
         for name, passed in cases:
             print(f"{'PASS' if passed else 'FAIL'}  {name}")
             ok = ok and passed

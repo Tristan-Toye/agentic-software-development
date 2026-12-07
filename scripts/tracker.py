@@ -3,6 +3,7 @@
 
     tracker.py check   --root R                                  is the tracker reachable with the token? JSON
     tracker.py get     --root R --ticket KEY                     {key, title, url, state, description}
+    tracker.py relations --root R --ticket KEY                   {key, parent, blocked_by: [KEY], blocks: [KEY]}
     tracker.py comment --root R --ticket KEY --body-file F       one comment; {"url": ...}
     tracker.py attach  --root R --ticket KEY --file P --title T  upload a file to the ticket; {"url": ...}
     tracker.py create  --root R --title T --body-file F          a new ticket in `tracker.team`; {key, url}
@@ -147,6 +148,24 @@ class Linear:
         return {"key": i["identifier"], "title": i.get("title") or "", "url": i.get("url") or "",
                 "state": (i.get("state") or {}).get("name") or "", "description": i.get("description") or ""}
 
+    def relations(self, key: str) -> dict:
+        """The ticket's parent and its blocking relations. Linear's `blocks` relation reads "issue blocks
+        relatedIssue": the tickets that block this one are the `blocks` relations pointing at it (inverse), the
+        tickets it blocks are its own `blocks` relations."""
+        q = ("query($id: String!) { issue(id: $id) { identifier parent { identifier } "
+             "relations { nodes { type relatedIssue { identifier } } } "
+             "inverseRelations { nodes { type issue { identifier } } } } }")
+        issue = self.gql(q, {"id": key}).get("issue")
+        if not issue:
+            raise TrackerError(f"Linear has no issue {key}")
+
+        def keys(nodes: list, side: str) -> list[str]:
+            found = [(n.get(side) or {}).get("identifier") for n in nodes if n.get("type") == "blocks"]
+            return sorted({k for k in found if k})
+        return {"key": issue["identifier"], "parent": (issue.get("parent") or {}).get("identifier") or None,
+                "blocked_by": keys((issue.get("inverseRelations") or {}).get("nodes") or [], "issue"),
+                "blocks": keys((issue.get("relations") or {}).get("nodes") or [], "relatedIssue")}
+
     def _comment(self, issue_id: str, body: str) -> dict:
         q = ("mutation($input: CommentCreateInput!) { commentCreate(input: $input) "
              "{ success comment { id url } } }")
@@ -219,6 +238,8 @@ class Linear:
 LINEAR_MCP = {
     "check": "call mcp__linear-server__get_team with the profile's tracker.team; a result means the MCP is reachable",
     "get": "call mcp__linear-server__get_issue with id <KEY>",
+    "relations": ("call mcp__linear-server__get_issue with id <KEY> and includeRelations true; the result's parent "
+                  "is the parent ticket, `blockedBy` the tickets that block it, `blocks` the ones it blocks"),
     "comment": "call mcp__linear-server__save_comment with issueId <KEY> and the body file's text as body",
     "attach": ("call mcp__linear-server__prepare_attachment_upload (issue <KEY>, filename, contentType, size), "
                "PUT the file's bytes to the uploadUrl it returns with its headers (curl -X PUT --data-binary @<file>), "
@@ -265,10 +286,10 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--selftest", action="store_true")
     sub = ap.add_subparsers(dest="cmd")
-    for name in ("check", "get", "comment", "attach", "create"):
+    for name in ("check", "get", "relations", "comment", "attach", "create"):
         p = sub.add_parser(name)
         p.add_argument("--root", default=".")
-        if name in ("get", "comment", "attach"):
+        if name in ("get", "relations", "comment", "attach"):
             p.add_argument("--ticket", required=True)
         if name in ("comment", "create"):
             p.add_argument("--body-file", required=True)
@@ -288,6 +309,8 @@ def main(argv: list[str] | None = None) -> int:
             out = b.check()
         elif args.cmd == "get":
             out = b.get(norm_key(args.ticket))
+        elif args.cmd == "relations":
+            out = b.relations(norm_key(args.ticket))
         elif args.cmd == "comment":
             out = b.comment(norm_key(args.ticket), read_body(args.body_file))
         elif args.cmd == "attach":
@@ -346,6 +369,12 @@ def selftest() -> int:
             base = f"http://127.0.0.1:{self.server.server_address[1]}"
             if "viewer" in q:
                 self._send(200, {"data": {"viewer": {"id": "u1"}}})
+            elif "inverseRelations" in q:
+                self._send(200, {"data": {"issue": {"identifier": v["id"], "parent": {"identifier": "ENG-700"},
+                    "relations": {"nodes": [{"type": "blocks", "relatedIssue": {"identifier": "ENG-785"}},
+                                            {"type": "related", "relatedIssue": {"identifier": "ENG-1"}}]},
+                    "inverseRelations": {"nodes": [{"type": "blocks", "issue": {"identifier": "ENG-783"}},
+                                                   {"type": "duplicate", "issue": {"identifier": "ENG-2"}}]}}}})
             elif "issue(id:" in q:
                 if v["id"] == "ENG-404":
                     self._send(200, {"data": {"issue": None}, "errors": [{"message": "Entity not found: Issue"}]})
@@ -416,6 +445,10 @@ def selftest() -> int:
             check("get: a lowercase key is looked up by its identifier",
                   g.get("key") == "ENG-12" and g.get("state") == "In Progress"
                   and set(g) == {"key", "title", "url", "state", "description"}, o)
+            rc, o, _ = run("relations", "--ticket", "eng-784")
+            check("relations: the parent, the blockers and what it blocks; other relation types are left out",
+                  rc == 0 and json.loads(o) == {"key": "ENG-784", "parent": "ENG-700", "blocked_by": ["ENG-783"],
+                                                "blocks": ["ENG-785"]}, o)
             rc, _, e = run("get", "--ticket", "ENG-404")
             check("get: an unknown issue exits 1 and says why", rc == 1 and "Entity not found" in e, e)
             rc, _, e = run("get", "--ticket", "not a key")

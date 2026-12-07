@@ -14,9 +14,13 @@ export function runTarget(repo: string, id: string, runKey?: string, action?: st
   return m ? { dossier: m[1], stop: k } : { dossier: id, stop: id }
 }
 
-/** Dossier ids named in a `blocked_by` front-matter value such as `[W-1, W-2]`. */
+/** Dossier ids and tracker ticket keys named in a `blocked_by` front-matter value such as `[W-1, ENG-783]`. */
 export function blockedByOf(v: string | undefined): string[] {
   return [...new Set((v ?? "").match(/\b[A-Z][A-Z0-9]*-\d+\b/g) ?? [])]
+}
+/** A `blocked_by` entry that is a tracker ticket key (`ENG-783`) becomes the id of the dossier whose `ticket:` (or `jira:`) it is; `idOfTicket` knows that. A key no dossier carries stays a key, which no status calls `done`, so it keeps blocking. */
+export function resolveTicketBlockers(blockedBy: string[], idOfTicket: (key: string) => string | undefined): string[] {
+  return [...new Set(blockedBy.map((b) => idOfTicket(b) ?? b))]
 }
 const active = (r: RunnerState | null): boolean => r?.state === "running" || r?.state === "testing" || r?.state === "waiting" || r?.state === "paused" || r?.state === "queued"
 

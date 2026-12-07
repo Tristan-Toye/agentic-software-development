@@ -27,7 +27,20 @@ points at:
   `python3 ${PLUGIN_ROOT}/scripts/tracker.py get --root ${RUN_ROOT} --ticket
   <KEY>`, which prints the title, the state and the description (under
   `tracker.via: mcp`: `mcp__linear-server__get_issue` instead). Record the
-  key in upper case in the dossier's `ticket:`. Then look for research that
+  key in upper case in the dossier's `ticket:`. **Read its relations** too:
+  the tickets that block it (blocked by), the tickets it blocks, and its
+  parent ticket. `linear`: `python3 ${PLUGIN_ROOT}/scripts/tracker.py
+  relations --root ${RUN_ROOT} --ticket <KEY>` prints `{key, parent,
+  blocked_by, blocks}` (under `tracker.via: mcp`:
+  `mcp__linear-server__get_issue` with `includeRelations: true`). `jira`:
+  `getJiraIssue` with `fields` `issuelinks,parent`; an "is blocked by" link
+  is a blocker, a "blocks" link a dependent. Write each blocker into
+  `blocked_by` as the ID of the dossier whose `ticket:` (or `jira:`) is that
+  key when `.discovery/dossiers/` holds one, else as the ticket key itself
+  (`blocked_by: [W-014, ENG-783]`); readers resolve a key later, and the
+  open-work graph draws an unplanned one as a "Ticket not planned yet" node.
+  Write the parent's key in `parent:`. Nothing to read (no ticket, no
+  tracker, no relations): `blocked_by: []` and no `parent:`. Then look for research that
   feeds it: `python3 ${PLUGIN_ROOT}/scripts/research_tools.py find --root
   ${RUN_ROOT} --ticket <KEY>` lists the `/research` documents whose `ticket:`
   or `related:` names the key (a research document is also attached to its

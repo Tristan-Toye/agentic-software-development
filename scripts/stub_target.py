@@ -230,7 +230,14 @@ def _dossier_front(root: str, did: str) -> str | None:
     d = os.path.join(root, ".discovery", "dossiers")
     try:
         names = sorted(n for n in os.listdir(d) if re.match(re.escape(did) + r"(-.*)?\.md$", n, re.I))
-        return _front(open(os.path.join(d, names[0]), encoding="utf-8").read()) if names else None
+        if names:
+            return _front(open(os.path.join(d, names[0]), encoding="utf-8").read())
+        # a ticket key (`ENG-783`) names the dossier whose `ticket:` (or `jira:`) is that key
+        for n in sorted(os.listdir(d)):
+            fm = _front(open(os.path.join(d, n), encoding="utf-8").read()) if n.endswith(".md") else ""
+            if re.search(r"(?m)^(?:ticket|jira):[ \t]*['\"]?" + re.escape(did) + r"['\"]?[ \t]*(?:#.*)?$", fm):
+                return fm
+        return None
     except OSError:
         return None
 

@@ -131,7 +131,7 @@ def parse(path: str) -> tuple[dict, str]:
 
 
 def blocker_status(root: str, dossier_id: str) -> tuple[str, str]:
-    """(status, delivery) of a blocker's dossier, or ("missing", "")."""
+    """(status, delivery) of a blocker's dossier, or ("missing", ""). `dossier_id` is a dossier id or a ticket key."""
     hits = sorted(glob.glob(os.path.join(root, ".discovery", "dossiers", f"{dossier_id}*.md")))
     for h in hits:
         try:
@@ -139,6 +139,14 @@ def blocker_status(root: str, dossier_id: str) -> tuple[str, str]:
         except (OSError, ValueError):
             continue
         if fm.get("id") == dossier_id:
+            return str(fm.get("status") or ""), str(fm.get("delivery") or "stub")
+    # A tracker ticket key (`ENG-783`) names the dossier whose `ticket:` (or `jira:`) is that key.
+    for h in sorted(glob.glob(os.path.join(root, ".discovery", "dossiers", "*.md"))):
+        try:
+            fm, _ = parse(h)
+        except (OSError, ValueError):
+            continue
+        if dossier_id in (str(fm.get("ticket") or ""), str(fm.get("jira") or "")):
             return str(fm.get("status") or ""), str(fm.get("delivery") or "stub")
     return "missing", ""
 

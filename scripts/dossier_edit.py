@@ -542,11 +542,14 @@ def build_log_text(body: list[str]) -> str:
 
 def blocker_is_settled(directory: str | None, wid: str) -> bool:
     """True when the blocker dossier's own front matter says it is finished:
-    `status: done` (its PR is recorded; the merge detector writes `done`)."""
+    `status: done` (its PR is recorded; the merge detector writes `done`). `wid` is a dossier id or the
+    ticket key (`ticket:` or `jira:`) of the dossier."""
     if not directory:
         return False
     try:
         names = sorted(n for n in os.listdir(directory) if n.startswith(wid) and n.endswith(".md"))
+        # a ticket key (`ENG-783`) names the dossier whose `ticket:` (or `jira:`) is that key
+        names += [n for n in sorted(os.listdir(directory)) if n.endswith(".md") and n not in names]
     except OSError:
         return False
     for name in names:
@@ -556,7 +559,7 @@ def blocker_is_settled(directory: str | None, wid: str) -> bool:
             continue
         facts = {m.group("key"): m.group("rest").partition(" #")[0].strip().strip("'\"")
                  for l in fm if (m := KEY_RE.match(l))}
-        if facts.get("id") == wid and facts.get("status") == "done":
+        if wid in (facts.get("id"), facts.get("ticket"), facts.get("jira")) and facts.get("status") == "done":
             return True
     return False
 
