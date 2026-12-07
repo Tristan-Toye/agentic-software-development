@@ -1,14 +1,12 @@
 ---
 name: research
 description: >-
-  Research a question (a ticket key, a file or free text) before anything is
-  planned: what is known, what the papers, the vendors and the web say, every
-  option considered and one recommendation, in a structured research
-  document with linked sources and a confidence label per claim. Papers are
-  read in full (legal open-access PDFs, converted to Markdown); vendors are
-  judged on fit, pricing and capabilities from their own pages. With a ticket,
-  the final document is attached to it, and /plan picks it up at intake.
-  Interactive sessions only; never in a runner.
+  Research a question (ticket key, file or free text) before planning: what is
+  known, what papers, vendors and the web say, every option and one
+  recommendation, in a structured document with linked sources and a
+  confidence label per claim. Papers read in full (open-access PDF to
+  Markdown); vendors judged on fit, pricing and capabilities. With a ticket the
+  document is attached to it and /plan reads it. Interactive sessions only.
 argument-hint: <ticket key (Jira or Linear) | file path | free-form question> [--quick | --deep]
 ---
 
