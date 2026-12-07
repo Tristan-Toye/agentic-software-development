@@ -31,10 +31,16 @@ points at:
   the tickets that block it (blocked by), the tickets it blocks, and its
   parent ticket. `linear`: `python3 ${PLUGIN_ROOT}/scripts/tracker.py
   relations --root ${RUN_ROOT} --ticket <KEY>` prints `{key, parent,
-  blocked_by, blocks}` (under `tracker.via: mcp`:
+  blocked_by, blocks, states, open_blocked_by, open_blocks}` (under `tracker.via: mcp`:
   `mcp__linear-server__get_issue` with `includeRelations: true`). `jira`:
   `getJiraIssue` with `fields` `issuelinks,parent`; an "is blocked by" link
-  is a blocker, a "blocks" link a dependent. Write each blocker into
+  is a blocker, a "blocks" link a dependent. **A finished blocker is
+  history:** one whose tracker state is done, completed or canceled (Linear
+  state type `completed`/`canceled`; Jira `statusCategory` `done`) is skipped;
+  `relations` lists the open ones in `open_blocked_by` (under MCP or Jira read
+  each one's state yourself) and the skip goes only in the Build log
+  (`RELATION: ENG-782 blocks this ticket; done in the tracker, not recorded in
+  blocked_by`). Write each open blocker into
   `blocked_by` as the ID of the dossier whose `ticket:` (or `jira:`) is that
   key when `.discovery/dossiers/` holds one, else as the ticket key itself
   (`blocked_by: [W-014, ENG-783]`); readers resolve a key later, and the

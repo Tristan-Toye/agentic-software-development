@@ -32,7 +32,9 @@ blocked_by: []         # dossier IDs that must reach `done` first; a done
                        # whose `ticket:` (or `jira:`) is that key; readers resolve
                        # it, and a key nobody carries is not done, so it blocks.
                        # /plan writes the dossier ID when a dossier for the ticket
-                       # exists, the key otherwise
+                       # exists, the key otherwise. A blocker ticket the tracker
+                       # shows finished (done, completed, canceled) is never
+                       # written: `RELATION:` in the Build log only
 adrs: []               # ADR IDs this build produced; /work-on fills it
 flow: 2                # the /plan v9 flow wrote it: `## Decisions` present, criterion
                        # shapes enforced; absent on older dossiers
