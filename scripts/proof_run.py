@@ -848,7 +848,14 @@ def verify(root: str, did: str, bundle: str | None = None, pdir: str | None = No
             problems.extend(check_video(path))
     for e in m.get("errors", []):
         problems.append(f"flow {e.get('flow')} ({e.get('viewport')}) step {e.get('step')}: {e.get('message')}")
+    waivers = proofs_conf(root).get("waived_page_errors") or []
+    waived = []
     for e in m.get("page_errors", []):
+        w = next((w for w in waivers if w["match"] in str(e.get("message") or "")), None)
+        if w:   # the owner ruled this exact error a known issue outside the change: kept in the bundle, named, not a failure
+            waived.append({"flow": e.get("flow"), "viewport": e.get("viewport"), "message": e.get("message"), "reason": w["reason"]})
+            warnings.append(f"waived page error in {e.get('flow')} ({e.get('viewport')}): {w['reason']}")
+            continue
         problems.append(f"uncaught page error in {e.get('flow')} ({e.get('viewport')}): {e.get('message')}")
     for e in m.get("console_errors", [])[:10]:
         warnings.append(f"console error in {e.get('flow')} ({e.get('viewport')}): {e.get('message')}")
@@ -869,7 +876,7 @@ def verify(root: str, did: str, bundle: str | None = None, pdir: str | None = No
         problems.append("the bundle holds no capture and no integration-test run")
     result = {"ok": not problems, "bundle": bundle, "phase": m.get("phase"), "head": m.get("head"),
               "images": images, "videos": videos, "itest": None if it is None else ("green" if it.get("exit") == 0 else "red"),
-              "problems": problems, "warnings": warnings, "checked": now()}
+              "problems": problems, "warnings": warnings, "waived": waived, "checked": now()}
     write_json(os.path.join(bundle, "verify.json"), result)
     return result
 
@@ -1021,6 +1028,9 @@ def section_markdown(bundles: list[tuple[str, dict, dict]], links: dict, method:
     out.append(f"- Checks: {ver.get('images', 0)} screenshots and {ver.get('videos', 0)} videos checked "
                "(PNG size per viewport; each video read by ffprobe and decoded whole by ffmpeg); "
                f"{'no problem' if ver.get('ok') else 'problems: ' + '; '.join(ver.get('problems', [])[:3])}.")
+    for reason in dict.fromkeys(w["reason"] for w in ver.get("waived") or []):
+        n = sum(1 for w in ver["waived"] if w["reason"] == reason)
+        out.append(f"- Waived page error ({n} capture{'s' if n != 1 else ''}, owner ruling in the repository profile): {reason}")
     if vrt_text:
         out.append(f"- Visual regression (CI): {vrt_text}")
     where = f"ticket {ticket}" if method == "ticket-links" and ticket else method
@@ -1425,6 +1435,27 @@ def selftest() -> int:
             check("verify: a file with no video stream fails (no slideshow stands in)", any("no video stream" in p for p in v["problems"]))
             _fake(os.path.join(bindir, "ffprobe"), 'echo "codec_type=video"; echo "duration=2.5"\n')
             check("verify: ok again", verify(repo, "W-901")["ok"])
+            # an owner-waived page error: kept in the bundle, named, not a failure; an unwaived one still fails
+            man["page_errors"] = [{"flow": "save", "viewport": "mobile", "message": "Hydration failed because the server rendered HTML didn't match the client."}]
+            write_json(os.path.join(after, "manifest.json"), man)
+            v = verify(repo, "W-901")
+            check("verify: an uncaught page error fails without a waiver", not v["ok"] and any("uncaught page error" in p for p in v["problems"]))
+            pj = read_json(prof_path)
+            pj.setdefault("proofs", {})["waived_page_errors"] = [{"match": "Hydration failed", "reason": "main's sidebar bug ENG-795, fixed by #4043"}]
+            write_json(prof_path, pj)
+            v = verify(repo, "W-901")
+            check("verify: a waived page error is no problem, is named with its reason, and stays in the manifest",
+                  v["ok"] and v["waived"] and v["waived"][0]["reason"].startswith("main's sidebar") and any("waived page error" in w for w in v["warnings"])
+                  and read_json(os.path.join(after, "manifest.json"))["page_errors"], json.dumps(v))
+            sec = section_markdown([(after, man, v)], {}, "ticket-links", None, "", None)
+            check("the proof section names the waiver and its reason", "Waived page error (1 capture" in sec and "ENG-795" in sec, sec)
+            man["page_errors"].append({"flow": "save", "viewport": "desktop", "message": "TypeError: x is undefined"})
+            write_json(os.path.join(after, "manifest.json"), man)
+            check("verify: a page error the waiver does not match still fails", not verify(repo, "W-901")["ok"])
+            pj["proofs"]["waived_page_errors"] = []
+            write_json(prof_path, pj)
+            man["page_errors"] = []
+            write_json(os.path.join(after, "manifest.json"), man)
 
             # vrt: local tag check and CI's result through a fake gh.
             res, rc = vrt(repo, local=True)

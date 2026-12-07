@@ -30,6 +30,7 @@ export type Profile = {
     integration_tests: string | null
     gui: { paths: string[]; viewports: { name: string; width: number; height: number }[]; playwright_from: string }
     data_check: "block" | "warn"
+    waived_page_errors: { match: string; reason: string }[]
     attach: string
     vrt: { local_check: string | null; ci_check: string | null; comment_marker: string | null }
   }

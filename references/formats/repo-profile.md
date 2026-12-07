@@ -111,6 +111,7 @@ through `scripts/worktree_cmd.py`.
 | `proofs.gui.paths` | `[]` | Globs. A dossier whose owned or changed paths match one is a GUI dossier, and so is one with a criterion tagged `env: gui`. |
 | `proofs.gui.viewports` | desktop 1440×900, mobile 390×844 | `[{name, width, height}]`: each GUI flow is captured at each one. |
 | `proofs.gui.playwright_from` | `"."` | The directory, relative to the checkout, whose `node_modules` hold Playwright. |
+| `proofs.waived_page_errors` | `[]` | The owner's rulings on uncaught page errors that are known issues outside a change, as `{"match": str, "reason": str}`. `verify` turns a page error whose message contains `match` into a warning (`waived page error ... : <reason>`). The bundle keeps the error, and the attached proof section names each waiver with its reason. Every other page error still fails the bundle. Remove an entry once its fix is on the base branch. |
 | `proofs.data_check` | `block`, `warn` | The severity of a customer-data finding of the `proof` lens. `warn` for a stack that runs on demo data only. |
 | `proofs.attach` | `ticket-links`, `commit:<dir>` | How the PR shows the captures: links to the ticket attachments, or the captures committed under `<dir>` on the branch. |
 | `proofs.vrt.local_check` | `null` | A cheap local visual-test check (for example, every story carries its tag). The full visual-regression suite runs in CI only. |
