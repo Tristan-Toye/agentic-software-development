@@ -463,7 +463,9 @@ the recorded checkpoints.
   it as "Planning: <the brief's first line>".
   While it runs, the ids it claimed are its own (`scripts/planning_runs.py`,
   ported in `shared/questions/planning.ts`): a stage event naming the id as
-  claimed or minted, the id two stage events open with, its questions, and an
+  claimed or minted, the id two stage events open with, its questions, a
+  dossier whose Build log names one of its own questions (`<run key>.Qn`, the
+  structural link that holds whatever wording its updates use), and an
   empty `<ID>-<slug>.md` created after it started, matched by its seed slug
   (or the only live planning run). No second `/plan` or `/work-on` of such an
   id starts: the launch refuses it, and a run that queued before the claim

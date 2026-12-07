@@ -763,6 +763,12 @@ check("timeline: a step line and a counted suite result are on the timeline; a b
     seedRec("alb-edge-hardening", "done"); seedRec("audio-studio-frontend", "done")
     check("planning: one live planning run owns an empty file it could have made; an older file is no claim",
       planningRuns("q", pruns)["W-039"]?.key === "q.seed-cognito-oidc-provider" && (utimesSync(join(pdd, "W-039-unrelated-thing.md"), 1e9, 1e9), !planningRuns("q", pruns)["W-039"]))
+    writeFileSync(join(pdd, "W-041-rfq-outcome.md"), "---\nid: W-041\nstatus: planned\n---\n\n## Build log\n\n- QUESTION: Q1 ticket (q.seed-cognito-oidc-provider.Q1) — new ticket\n")
+    writeFileSync(join(pdd, "W-042-other.md"), "---\nid: W-042\n---\n- QUESTION: Q1 (q.seed-cognito-oidc-provider-two.Q1)\n")
+    const bl = planningRuns("q", pruns)
+    check("planning: a dossier whose Build log names a live seed run's own question is its claim (envoy W-009); a longer key is not (same case as planning_runs.py)",
+      bl["W-041"]?.key === "q.seed-cognito-oidc-provider" && !bl["W-042"], JSON.stringify(bl))
+    check("planning: the async read gives the same build-log claims", (await planningRunsAsync("q", pruns))["W-041"]?.key === "q.seed-cognito-oidc-provider")
     rmSync(ptmp, { recursive: true, force: true })
   }
   check("controls: a ticket key in blocked_by resolves to its dossier; an unplanned one stays and keeps blocking", (() => {
