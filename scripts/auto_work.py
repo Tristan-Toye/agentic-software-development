@@ -6,9 +6,23 @@ The script decides; no agent does. The dashboard calls `--tick` every two minute
 step, writes the state file and exits. Every start goes through the normal runner (`run_dossier.py`), so the slot cap,
 the `queued` state, the account routing and every owner question apply unchanged.
 
+# Mode (`auto_work.mode` in the repository profile: `full` by default, or `handoff`)
+
+`full` is everything below, unchanged. `handoff` (a repository where a person merges into the target) differs in these ways:
+no "Fix all deferred" and no held-fix rounds (a member is finished when its build is, whatever open deferred items it has;
+eager merge still puts it on its own stub or feature branch); never a scripted merge into the target (`--enable` does not turn
+land_stub.py on, `land_stub.land_all` skips the repository); the non-code PRs are merged only into the batch's own branch
+(`merge_docs_prs.py merge --into BRANCH`), never into the base branch. There is no cycle and no START: every tick pulls
+the frontier (like the kanban pull), so a dossier that became eligible never waits for an unrelated batch's human merge. A
+batch is a stub or feature branch (`batch:`, or one per dossier with `delivery.stub.unbatched: own`); each is handed off on
+its own: when every member of the batch is finished and no other dossier of it is in flight (`batch_pending`), its docs PRs,
+then its Integrate, then its /stub run (which marks the PR ready) run, and the batch waits for the owner to merge the PR.
+The owner's merge (the facts' `mergedStubs`) ends that batch; its record in `<repo>.auto-work.json` (`handoff`, by branch,
+with `phase` docs/integrate/waiting) goes. Pauses, owner questions, the slot cap, queueing and retries are as in full mode.
+
 # Usage
 
-    auto_work.py --enable --root R      # the one switch: automatic work on, and the scripted stub merge (land_stub.py) with it
+    auto_work.py --enable --root R      # the one switch: automatic work on, and the scripted stub merge (land_stub.py) with it (not in handoff mode)
     auto_work.py --disable --root R     # both off; live runs are never touched
     auto_work.py --start-now --root R   # the next tick starts a cycle now (the first cycle; later ones start by themselves)
     auto_work.py --resume --root R      # a paused cycle goes on (a failed or stopped run is started again; closes the pause's owner question)
@@ -214,10 +228,25 @@ def set_eager(repo: str, on: bool) -> None:
     write_atomic(land_stub.settings_path(), {**all_, repo: {**(all_.get(repo) or {}), "eager_merge": on}})
 
 
-def set_switch(repo: str, on: bool) -> None:
-    """The one switch: automatic work and the scripted stub merge (land_stub.py's `enabled`) go on and off together."""
+def set_switch(repo: str, on: bool, scripted_merge: bool = True) -> None:
+    """The one switch: automatic work and the scripted stub merge (land_stub.py's `enabled`) go on and off together.
+    In handoff mode (`scripted_merge=False`) turning on writes only `auto_work`: `enabled` is never turned on."""
     all_ = read_json(land_stub.settings_path(), {}) or {}
-    write_atomic(land_stub.settings_path(), {**all_, repo: {**(all_.get(repo) or {}), "auto_work": on, "enabled": on}})
+    cur = {**(all_.get(repo) or {}), "auto_work": on}
+    if scripted_merge or not on:
+        cur["enabled"] = on
+    write_atomic(land_stub.settings_path(), {**all_, repo: cur})
+
+
+def mode_of(root: str) -> str:
+    """The repository profile's `auto_work.mode`: `full` (the default, the whole cycle) or `handoff` (stops at the stub's PR).
+    A profile that does not load keeps `full`, as kanban_on keeps the file's answer (land_stub.py lands nothing then)."""
+    try:
+        import branches
+        return branches.auto_work_mode(root)
+    except Exception as e:
+        print(f"auto_work: profile error: {e}", file=sys.stderr)
+        return "full"
 
 
 # ---------------------------------------------------------------- kanban (delivery flows)
@@ -660,11 +689,12 @@ def run_runner(args: list[str]) -> tuple[bool, str]:
     return p.returncode == 0, (lines[0] if p.returncode == 0 and lines else lines[-1] if lines else f"exit {p.returncode}")[:300]
 
 
-def queue_docs(root: str) -> tuple[bool, list[int], str]:
-    """The dashboard's "Merge all" for non-code PRs: every ready plan/docs PR joins the merge queue. Returns the numbers."""
+def queue_docs(root: str, into: str = "") -> tuple[bool, list[int], str]:
+    """The dashboard's "Merge all" for non-code PRs: every ready plan/docs PR joins the merge queue. Returns the numbers.
+    `into` (handoff mode): only the PRs into that one stub or batch branch; a PR into the base branch is never queued."""
     script = os.environ.get("ASD_DOCS_MERGE_BIN") or os.path.join(HERE, "merge_docs_prs.py")
     try:
-        p = subprocess.run([sys.executable, script, "merge", "--root", root], capture_output=True, text=True, timeout=600, stdin=subprocess.DEVNULL)
+        p = subprocess.run([sys.executable, script, "merge", "--root", root, *(["--into", into] if into else [])], capture_output=True, text=True, timeout=600, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired) as e:
         return False, [], str(e)[:200]
     nums = [int(m.group(1)) for m in re.finditer(r"^queued #(\d+)\b", p.stdout or "", re.M)]
@@ -686,7 +716,7 @@ def start_integrate(root: str, branch: str) -> tuple[bool, str]:
 
 
 # ---------------------------------------------------------------- the decisions
-def in_flight(r: dict) -> bool:
+def in_flight(r: dict, handoff: bool = False) -> bool:
     """A dossier already being worked when the cycle starts: building or in review, a live run of any kind, or a
     finished build (`pr` or `done`) with deferred items still open. The cycle adopts it, so integrate waits for its run and its
     Fix all deferred instead of landing the stub without it."""
@@ -695,19 +725,19 @@ def in_flight(r: dict) -> bool:
         return True
     if ((r.get("runner") or {}).get("state") in LIVE) and status in STAGE_OF:
         return True
-    return status in ("pr", "done") and bool(open_items(r))
+    return status in ("pr", "done") and bool(open_items(r)) and not handoff   # handoff: deferred items are never fixed here, so they adopt nothing
 
 
-def frontier(runs: list[dict], skip: frozenset | set = frozenset()) -> list[dict]:
+def frontier(runs: list[dict], skip: frozenset | set = frozenset(), handoff: bool = False) -> list[dict]:
     """Who is worked this cycle: `ready` and `planned` dossiers whose blockers are all `done`, plus every dossier already
     in flight (`in_flight`). A blocker not known is not done, and neither is one adopted this cycle (a `done` build whose
     deferred items are still open): the dependent waits for the cycle after, when the blocker's fixes are in development."""
-    done = {r["id"] for r in runs if r.get("status") == "done" and not in_flight(r)}
+    done = {r["id"] for r in runs if r.get("status") == "done" and not in_flight(r, handoff)}
     out = []
     for r in sorted(runs, key=lambda r: r["id"]):
         if r["id"].upper() in skip:   # a kanban dossier belongs to the pull
             continue
-        if in_flight(r) or r.get("status") in ("ready", "planned") and all(b in done for b in r.get("blockedBy") or []):
+        if in_flight(r, handoff) or r.get("status") in ("ready", "planned") and all(b in done for b in r.get("blockedBy") or []):
             out.append({"id": r["id"], "stage": STAGE_OF[r["status"]], "state": "pending", "error": "", "launch": None, "lag": 0, "asked": None, "accepted": False, "rounds": 0, "retried": False})
     return out
 
@@ -732,8 +762,8 @@ def leave_open(repo: str, dossier: str, items: list[str]) -> None:
         f"auto work: accepted the open deferred items {', '.join(items[:8])}: ruled leave-open, so the dossier joins the merge queue"})
 
 
-def pause(st: dict, reason: str, kind: str, member: str = "", action: str = "relaunch", items: list[str] | None = None) -> None:
-    st["paused"] = {"reason": reason, "kind": kind, "member": member, "action": action, "at": now(), **({"items": list(items)} if items else {})}
+def pause(st: dict, reason: str, kind: str, member: str = "", action: str = "relaunch", items: list[str] | None = None, batch: str = "") -> None:
+    st["paused"] = {"reason": reason, "kind": kind, "member": member, "action": action, "at": now(), **({"items": list(items)} if items else {}), **({"batch": batch} if batch else {})}
     st["phase"] = "paused"
     if member:
         for m in st["members"]:
@@ -821,6 +851,11 @@ def phase_of(st: dict) -> str:
     if st.get("paused"):
         return "paused"
     step = st["step"]
+    if st.get("mode") == "handoff":
+        hs = [h.get("phase") for h in (st.get("handoff") or {}).values()]
+        if any(m["stage"] != "finished" for m in st["members"]):
+            return "building"
+        return "merging non-code" if "docs" in hs else "integrating" if "integrate" in hs else "handed off" if hs else "idle"
     if step == "work":
         return "building" if any(m["stage"] in ("plan", "build") and m["stage"] != "finished" for m in st["members"]) else "fixing deferred"
     return {"docs": "merging non-code", "integrate": "integrating", "land": "landing"}.get(step, "idle")
@@ -938,6 +973,8 @@ def step_member(st: dict, m: dict, run: dict | None, all_runs: dict | None = Non
     if r.get("state") == "parked" and all_runs is not None and (lost := stranded_blockers(st, run, all_runs)):
         # The parked run stays parked (it unparks by itself once its blockers are done); the cycle no longer waits on it.
         m.update(stage="finished", state=f"left to the next cycle: parked on {', '.join(lost)}, which this cycle does not build", error="")
+        if st.get("mode") == "handoff":
+            m["parked"] = True   # nothing was built: it triggers no handoff, and handoff_adopt takes it back once its run is not parked
         return
     if r.get("state") in LIVE:   # waiting = an owner question: never answered, skipped or timed out here
         m["stage"] = STAGE_OF.get(status, m["stage"])
@@ -978,6 +1015,8 @@ def step_member(st: dict, m: dict, run: dict | None, all_runs: dict | None = Non
     m["stage"] = STAGE_OF.get(status, m["stage"])
     if status in ("pr", "done") or built_already(m, r):
         m["asked"] = None   # the agent fixed it (or it was intended after all and the dossier moved): the normal path takes over
+        if st.get("mode") == "handoff":   # no Fix all deferred: the build is the end of the member's work, open deferred items stay the owner's
+            m.update(stage="finished", state="finished", error=""); return
         todo = open_items(run)
         if L and L["command"] == "fix-deferred":
             # Never an owner pause (the owner's ruling: auto work runs autonomously). Every item still open, whether one the
@@ -1136,10 +1175,185 @@ def step_cycle(st: dict, facts: dict) -> bool:
 LAND = land_stub.land_all
 
 
+# ---------------------------------------------------------------- handoff mode (auto_work.mode: handoff)
+def batch_of(root: str, did: str) -> str:
+    """A dossier's batch name ("" = the shared unnamed batch), the one derivation (`stub_target.batch_of`)."""
+    try:
+        import stub_target
+        return stub_target.batch_of(root, did)
+    except Exception:
+        return ""
+
+
+def stub_of_batch(root: str, name: str, stub_list: list[dict], taken: set[str]) -> dict | None:
+    """The open stub a batch hands off on: one of its own branches (`stub_target.in_batch`; the unnamed batch's for a
+    dossier with no batch), not handed off already, that accepts work (canIntegrate) or whose Integrate is already going
+    (an owner's press of the button is adopted). The newest first, as `stub_target.target` picks."""
+    import stub_target
+    rep = repo_name(root)
+    for s_ in sorted(stub_list, key=lambda x: x.get("branch", ""), reverse=True):
+        b = s_.get("branch") or ""
+        if not b or b in taken or not (stub_target.in_batch(root, name, b) if name else stub_target.unnamed_batch(root, b)):
+            continue
+        ig = (read_json(os.path.join(runs_dir(), f"{rep}.{b.replace('/', '-')}.integrate.json"), {}) or {}).get("state")
+        if s_.get("canIntegrate") or ig in ("merging", "stub"):
+            return s_
+    return None
+
+
+def handoff_adopt(st: dict, facts: dict) -> None:
+    """Pull the frontier every tick, not once per cycle: a dossier that became eligible (`planned`/`ready`, every blocker `done`)
+    or is already in flight joins the members at once, whatever another batch is waiting for. A member parked earlier
+    (nothing built it) is taken back when its run is no longer parked."""
+    runs = {r["id"]: r for r in facts.get("runs") or []}
+    have = {m["id"]: m for m in st["members"]}
+    for m in st["members"]:
+        r = runs.get(m["id"])
+        if m.get("parked") and r and (r.get("runner") or {}).get("state") != "parked":
+            m.update(stage=STAGE_OF.get(r.get("status"), "build"), state="pending", parked=False, launch=None, lag=0)
+    for f in frontier(facts.get("runs") or [], kanban_ids(st["repo"], st["root"]), handoff=True):
+        if f["id"] not in have:
+            f["batch"] = batch_of(st["root"], f["id"])
+            st["members"].append(f)
+
+
+def batch_pending(st: dict, facts: dict, name: str, taken: set[str]) -> list[str]:
+    """The dossiers of batch `name` that keep it from handing off: a member still at work, any dossier of the batch being
+    built or reviewed, with a live run (a parked one is not live work), or eligible to start (`planned`/`ready`, every blocker
+    `done`: the next tick adopts it). A sibling still blocked by something unbuilt is not waited for: it rides the batch's
+    next cut. A dossier already handed off (`taken`) is not pending."""
+    out = []
+    runs = facts.get("runs") or []
+    done = {r["id"] for r in runs if r.get("status") == "done"}
+    unfinished = {m["id"] for m in st["members"] if m["stage"] != "finished"}
+    for r in runs:
+        i = r["id"]
+        if i in taken or r.get("status") == "dropped" or batch_of(st["root"], i) != name:
+            continue
+        rs = (r.get("runner") or {}).get("state")
+        if i in unfinished or r.get("status") in ("building", "review") or (rs in LIVE and rs != "parked") \
+                or (r.get("status") in ("ready", "planned") and all(b in done for b in r.get("blockedBy") or [])):
+            out.append(i)
+    return sorted(out)
+
+
+def handoff_launch(st: dict, facts: dict) -> list[str]:
+    """Per batch, independently: when every member of a batch is finished and nothing else of the batch is in flight, hand
+    the batch off (a record in `st["handoff"]` keyed by its stub branch, which Integrate then follows). One batch's slow
+    dossier, or its owner's merge, never holds another batch. Returns the branches handed off now."""
+    root = st["root"]
+    taken_ids = {i for h in st["handoff"].values() for i in h["members"]}
+    groups: dict[str, list[dict]] = {}
+    for m in st["members"]:
+        if m["stage"] == "finished" and m["id"] not in taken_ids and m.get("error") != "dropped" and not m.get("parked"):
+            groups.setdefault(m.get("batch") or "", []).append(m)
+    out = []
+    notes = []
+    for name, ms in sorted(groups.items()):
+        label = f"batch {name}" if name else "the unnamed batch"
+        wait = batch_pending(st, facts, name, taken_ids)
+        if wait:
+            notes.append(f"{label}: waiting for {', '.join(wait[:6])}")
+            continue
+        pick = stub_of_batch(root, name, facts.get("stubs") or [], set(st["handoff"]))
+        if not pick:
+            notes.append(f"{label}: waiting for a stub that can be integrated")
+            continue
+        b = pick["branch"]
+        mine = (read_json(os.path.join(runs_dir(), f"{st['repo']}.{b.replace('/', '-')}.integrate.json"), {}) or {}).get("state") in ("merging", "stub")
+        st["handoff"][b] = {"batch": name, "members": sorted(m["id"] for m in ms), "phase": "integrate" if mine else "docs", "docs": {},
+                            "integrate": {"branch": b, "launched": now() if mine else "", "adopted": mine}, "started": now(), "note": ""}
+        out.append(b)
+    st["note"] = "; ".join(notes)
+    return out
+
+
+def handoff_record_step(st: dict, facts: dict, branch: str, rec: dict) -> bool:
+    """One transition of one batch's handoff: its non-code PRs into the batch's own branch, Integrate, /stub, then waiting
+    for the owner to merge the PR. True when the batch is over (merged by the owner) and was removed."""
+    key = f"{st['repo']}.{branch.replace('/', '-')}"
+    ig = read_json(os.path.join(runs_dir(), key + ".integrate.json"), {}) or {}
+    if branch in (facts.get("mergedStubs") or []) or ig.get("state") == "merged":   # the owner merged the PR (the server writes `merged`)
+        st["seen"] = sorted(set(st["seen"]) | {branch})
+        st["members"] = [m for m in st["members"] if m["id"] not in rec["members"]]
+        st["done_batches"] = (st.get("done_batches") or [])[-19:] + [{"branch": branch, "members": rec["members"], "merged": now()}]
+        del st["handoff"][branch]
+        return True
+    if rec["phase"] == "docs":
+        d = rec["docs"]
+        if not d.get("launched"):
+            ok, nums, out = queue_docs(st["root"], branch)   # only PRs into this batch's branch; never into the base branch
+            if not ok:
+                pause(st, f"{branch}: the non-code PRs could not be queued: " + out, "docs", batch=branch); return False
+            rec["docs"] = {"launched": now(), "queued": nums}
+            return False
+        waiting = []
+        for n in d.get("queued") or []:
+            s_ = (read_json(os.path.join(runs_dir(), f"{st['repo']}.pr-{n}.merge.json"), {}) or {}).get("state")
+            if s_ in ("failed", "cancelled"):
+                pause(st, f"{branch}: non-code PR #{n} did not merge ({s_})", "docs", batch=branch); return False
+            if s_ != "merged":
+                waiting.append(n)
+        rec["note"] = ("waiting for non-code PR " + ", ".join(f"#{n}" for n in waiting)) if waiting else ""
+        if not waiting:
+            rec["phase"], rec["note"] = "integrate", ""
+        return False
+    if rec["phase"] == "integrate":
+        it = rec["integrate"]
+        if not it.get("launched"):
+            ok, out = start_integrate(st["root"], branch)
+            if not ok:
+                pause(st, f"{branch}: could not start Integrate: " + out, "integrate", batch=branch); return False
+            it["launched"] = now(); return False
+        if ig.get("state") == "failed":
+            pause(st, f"Integrate of {branch} failed: {(ig.get('error') or '')[:200]}", "integrate", batch=branch); return False
+        if ig.get("state") == "stub":
+            rec["phase"], rec["note"] = "waiting", ""
+            return False
+        rec["note"] = f"Integrate of {branch}: " + (ig.get("note") or "merging the finished dossiers")
+        return False
+    sr = read_json(os.path.join(runs_dir(), key + ".runner.json"), {}) or {}   # waiting for the owner: the /stub run, then the merge
+    if sr.get("command") == "stub" and sr.get("state") in ("failed", "stopped"):
+        pause(st, f"the /stub run of {branch} ended {sr['state']}", "stub-run", batch=branch); return False
+    rec["note"] = (f"handed off: the PR of {branch} is ready for you to merge" if sr.get("command") == "stub" and sr.get("state") == "done"
+                   else f"the /stub run of {branch} is going; the PR is yours to merge when it is ready")
+    return False
+
+
+def step_handoff(st: dict, facts: dict) -> None:
+    """Handoff mode's tick (no cycle, no snapshot): adopt the newly eligible dossiers, follow every member, hand off each
+    batch that is whole, and follow each handoff to the owner's merge. Pauses stop all of it, as in full mode."""
+    runs = {r["id"]: r for r in facts.get("runs") or []}
+    st.update(mode="handoff", cycle=max(1, int(st.get("cycle") or 0)))
+    st.setdefault("handoff", {})
+    if st["step"] == "idle":
+        st["step"], st["started"] = "work", now()
+    handoff_adopt(st, facts)
+    for m in st["members"]:
+        step_member(st, m, runs.get(m["id"]), runs)
+        if st["paused"]:
+            return
+    handoff_launch(st, facts)
+    for b, rec in list(st["handoff"].items()):
+        for _ in range(4):   # docs, Integrate and the wait for /stub follow each other within the tick when nothing is pending
+            before = json.dumps(rec, sort_keys=True)
+            if handoff_record_step(st, facts, b, rec) or st["paused"] or json.dumps(rec, sort_keys=True) == before:
+                break
+        if st["paused"]:
+            return
+    notes = [f"{b}: {h['note']}" for b, h in st["handoff"].items() if h.get("note")]
+    st["note"] = "; ".join(([st["note"]] if st.get("note") else []) + notes)
+
+
 def finished_run(run: dict) -> bool:
     """A dossier that is finished the way a cycle member is: build done (`pr` or `done`), no run of it live (a fix-deferred
     run is over) and no open deferred item left (open_items: one the owner ruled to stay open does not count)."""
     return run.get("status") in ("pr", "done") and (run.get("runner") or {}).get("state") not in LIVE and not open_items(run)
+
+
+def finished_build(run: dict) -> bool:
+    """Handoff mode: build done (`pr` or `done`) and no run of it live, whatever deferred items are open (they stay the owner's)."""
+    return run.get("status") in ("pr", "done") and (run.get("runner") or {}).get("state") not in LIVE
 
 
 def held_by_deferred(run: dict) -> bool:
@@ -1181,7 +1395,7 @@ def held_fix_step(repo: str, root: str, run: dict) -> str:
     never while a run of the dossier is live (held_by_deferred already says no live run; the fresh-launch wait below covers
     the moment before the runner's file shows the run just started). Returns "launched", "bounded" or "".
     The caller has checked that the dossier has an open PR into an open stub."""
-    if not enabled(repo):
+    if not enabled(repo) or mode_of(root) == "handoff":   # handoff never fixes deferred items
         return ""
     st = read_json(state_path(repo), None) or {}
     if st.get("paused") or run["id"] in {m.get("id") for m in st.get("members") or []}:
@@ -1342,8 +1556,9 @@ def eager_step(repo: str, root: str, facts: dict) -> list[str]:
     kanban dossier with an open PR into development, while development's CI is green. Returns the ones enqueued."""
     stubs = [s["branch"] for s in facts.get("stubs") or [] if s.get("branch")]
     unqueued = [r for r in facts.get("runs") or [] if not blocks_eager(repo, r, root)]
-    todo = [r for r in unqueued if finished_run(r)]
-    held = [r for r in unqueued if held_by_deferred(r)]
+    handoff = mode_of(root) == "handoff"   # open deferred items hold nothing: they are the owner's, the dossier joins its own batch branch
+    todo = [r for r in unqueued if (finished_build(r) if handoff else finished_run(r))]
+    held = [] if handoff else [r for r in unqueued if held_by_deferred(r)]
     if not todo and not held:
         return []
     on_stub: set[str] = set()
@@ -1466,10 +1681,16 @@ def tick_repo(repo: str, facts: dict) -> None:
                             p["reason"] += f" (resume failed: {err})"; p["left"] = True
             except OSError as e:
                 print(f"auto_work: {repo}: pause question: {e}")
+        mode = mode_of(root)
+        if st.get("mode", "full") != mode:   # the profile changed: start the other mode's bookkeeping fresh (a run in flight goes on by itself)
+            st.update(mode=mode, step="idle", phase="idle", members=[], docs={}, integrate={}, handoff={}, request=None, note="")
         if not st["paused"]:
-            for _ in range(8):
-                if not step_cycle(st, facts):
-                    break
+            if mode == "handoff":
+                step_handoff(st, facts)
+            else:
+                for _ in range(8):
+                    if not step_cycle(st, facts):
+                        break
         if st["paused"]:
             try:
                 pause_question(st)   # a pause this very tick
@@ -1495,7 +1716,8 @@ def tick(facts: dict) -> int:
 # ---------------------------------------------------------------- the owner's controls
 def cmd_enable(root: str) -> int:
     repo = repo_name(root)
-    set_switch(repo, True)
+    handoff = mode_of(root) == "handoff"
+    set_switch(repo, True, scripted_merge=not handoff)
     lk = lock_wait(repo)
     try:
         st = read_json(state_path(repo), None)
@@ -1506,7 +1728,8 @@ def cmd_enable(root: str) -> int:
             st["seen"] = sorted(set(st["seen"]) | set(merged_triggers(root))); st["baseline"] = False; write_atomic(state_path(repo), st)
     finally:
         lk.close()
-    print(f"auto_work: on for {repo} (the scripted stub merge is on with it)")
+    print(f"auto_work: on for {repo} " + ("(hand-off: it stops at each stub's PR for you to merge; the scripted stub merge stays off)" if handoff
+                                         else "(the scripted stub merge is on with it)"))
     return 0
 
 
@@ -1530,6 +1753,8 @@ def cmd_start_now(root: str) -> int:
     repo = repo_name(root)
     if not enabled(repo):
         print("auto_work: it is off for this repository"); return 1
+    if mode_of(root) == "handoff":
+        print("auto_work: hand-off mode pulls the ready dossiers every tick; there is no cycle to start"); return 0
     lk = lock_wait(repo)
     try:
         st = read_json(state_path(repo), None) or blank(repo, root)
@@ -1556,7 +1781,16 @@ def resume_state(st: dict, root: str, action: str | None = None) -> str:
                 leave_open(st.get("repo") or repo_name(root), m["id"], list(p.get("items") or []))
             elif action == "relaunch":
                 m["launch"] = None   # the next look starts that run again, as the Resume button would
-    if p["kind"] == "docs":
+    rec = (st.get("handoff") or {}).get(p.get("batch") or "")
+    if rec is not None and p["kind"] == "docs":
+        rec["docs"] = {}
+    elif rec is not None and p["kind"] == "integrate":
+        rec["integrate"] = {**rec["integrate"], "launched": ""}
+    elif rec is not None and p["kind"] == "stub-run":
+        ok, out = start_runner(root, p["batch"].replace("/", "-"), "stub", p["batch"])
+        if not ok:
+            return "could not resume /stub: " + out
+    elif p["kind"] == "docs":
         st["docs"] = {}
     elif p["kind"] == "integrate":
         st["integrate"] = {**st["integrate"], "launched": ""}
@@ -2217,6 +2451,7 @@ def selftest() -> int:
     held_fix_selftest(check)
     followup_selftest(check)
     batch_selftest(check)
+    handoff_selftest(check)
     land_dirs_ok = [land_stub.settings_path(), runs_dir()] != real_dirs
     check("the selftest used its own settings and runs directory", land_dirs_ok)
     print("FAILED: " + ", ".join(fails) if fails else "all ok")
@@ -2370,6 +2605,125 @@ def batch_selftest(check) -> None:
         finally:
             globals().update(saved)
             for k, v in saved_env.items():
+                os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+
+
+
+def handoff_selftest(check) -> None:
+    """auto_work.mode: handoff, end to end through tick_repo with fake runner, merge and docs scripts: no fix-deferred, no land,
+    one Integrate per whole batch, batches independent, the frontier pulled after a handoff, the owner's merge ends a batch;
+    and full mode (the default) as before."""
+    global LAND
+    keys = ("ASD_RUNS_DIR", "ASD_STUB_AUTOMERGE_FILE", "ASD_RUNNER_BIN", "ASD_MERGE_BIN", "ASD_DOCS_MERGE_BIN", "ASD_DELIVERY_FLOWS", "ASD_PROFILE")
+    saved = {k: os.environ.get(k) for k in keys}
+    real_land = LAND
+    with tempfile.TemporaryDirectory() as tmp:
+        runs, root, log_ = os.path.join(tmp, "runs"), os.path.join(tmp, "ho-repo"), os.path.join(tmp, "calls.txt")
+        dd = os.path.join(root, ".discovery", "dossiers")
+        os.makedirs(runs); os.makedirs(dd)
+        repo = repo_name(root)
+        for n, body in (("runner.py", "runner"), ("merge.py", "merge"), ("docs.py", "docs")):
+            open(os.path.join(tmp, n), "w").write("import sys\nopen(%r,'a').write(%r+' '+' '.join(sys.argv[1:])+'\\n')\n" % (log_, body))
+        prof = os.path.join(tmp, "profile.json")
+        json.dump({"branches": {"base": "main", "release": None}, "auto_work": {"mode": "handoff"},
+                   "delivery": {"stub": {"branch": "feature/<name>", "target": "main", "verify": "ci", "unbatched": "own"}}}, open(prof, "w"))
+        os.environ.update(ASD_RUNS_DIR=runs, ASD_STUB_AUTOMERGE_FILE=os.path.join(tmp, "settings.json"), ASD_RUNNER_BIN=os.path.join(tmp, "runner.py"),
+                          ASD_MERGE_BIN=os.path.join(tmp, "merge.py"), ASD_DOCS_MERGE_BIN=os.path.join(tmp, "docs.py"), ASD_DELIVERY_FLOWS=os.path.join(tmp, "flows.json"),
+                          ASD_PROFILE=prof)
+        for f, extra in (("W-1-one", ""), ("W-2-two", ""), ("S-1-a", "batch: shared\n"), ("S-2-b", "batch: shared\n"), ("W-3-three", "")):
+            open(os.path.join(dd, f + ".md"), "w").write(f"---\nid: {f[:3]}\nstatus: ready\n{extra}---\n# t\n")
+        landed: list[str] = []
+        LAND = lambda: landed.append("land") or 0
+        log = lambda: open(log_).read().splitlines() if os.path.exists(log_) else []
+        try:
+            sw = land_stub.settings_path()
+            write_atomic(sw, {repo: {"eager_merge": False}})
+            check("handoff: the profile says so", mode_of(root) == "handoff" and batch_of(root, "W-1") == "one" and batch_of(root, "S-2") == "shared")
+            cmd_enable(root)
+            s0 = land_stub.settings_of(repo)
+            check("handoff: --enable turns auto work on and never the scripted stub merge", s0.get("auto_work") is True and not s0.get("enabled"), s0)
+            os.remove(log_) if os.path.exists(log_) else None
+            pid = [100]
+
+            def run_(id_, status, blocked=(), state=None, command="work-on", deferred=()):
+                pid[0] += 1
+                rn = {"state": state, "command": command, "pid": pid[0], "started": f"t{pid[0]}"} if state else None
+                return {"id": id_, "status": status, "blockedBy": list(blocked), "runner": rn, "deferred": [{"id": d, "state": "open"} for d in deferred]}
+            stubs = [{"branch": f"feature/{n}", "state": "accepting", "canIntegrate": True} for n in ("one", "two", "shared")]
+            def tk(runs_, **kw):
+                tick_repo(repo, {"root": root, "runs": runs_, "stubs": kw.get("stubs", stubs), "mergedStubs": kw.get("merged", [])})
+                time.sleep(0.6)   # Integrate is a detached process: let the fake one write its line
+            state = lambda: read_json(state_path(repo), {}) or {}
+            calls = lambda *w: [l for l in log() if l.split()[0] in w]
+
+            # 1. everything eligible is pulled at once; each batch is its own
+            tk([run_("W-1", "ready"), run_("W-2", "ready"), run_("S-1", "ready"), run_("S-2", "ready")])
+            check("handoff: every eligible dossier is started (no cycle snapshot, no START)",
+                  sorted(l.split()[1] for l in calls("runner")) == ["S-1", "S-2", "W-1", "W-2"] and state()["mode"] == "handoff", log())
+            # 2. W-1 builds (open deferred items), S-1 builds, S-2 and W-2 still building
+            n0 = len(log())
+            tk([run_("W-1", "done", state="done", deferred=("D-1", "D-2")), run_("W-2", "building", state="running"),
+                run_("S-1", "done", state="done"), run_("S-2", "building", state="running")])
+            new = log()[n0:]
+            check("handoff: no Fix all deferred for a built dossier with open items", not [l for l in log() if "fix-deferred" in l], log())
+            check("handoff: a whole batch (one: W-1 done) is handed off: docs PRs into ITS branch only, then Integrate of it",
+                  any(l.startswith("docs") and "--into feature/one" in l for l in new) and any(l.startswith("merge") and "--integrate feature/one" in l for l in new), new)
+            check("handoff: a batch with a sibling still building (shared: S-2) is not integrated, and does not block batch one",
+                  not any("feature/shared" in l or "feature/two" in l for l in new if l.startswith(("merge --integrate", "docs"))), new)
+            check("handoff: the docs step never targets the base branch (no call without --into)", all("--into" in l for l in log() if l.startswith("docs")), log())
+            st = state()
+            check("handoff: the state tells the batch is being integrated", st["handoff"]["feature/one"]["phase"] in ("integrate", "waiting") and "feature/shared" not in st["handoff"], st.get("handoff"))
+            # 3. /stub of one running; the owner has not merged. A new dossier is pulled meanwhile; batch two finishes on its own.
+            write_atomic(os.path.join(runs, f"{repo}.feature-one.integrate.json"), {"state": "stub", "root": root, "branch": "feature/one", "finished": ["W-1"]})
+            n0 = len(log())
+            tk([run_("W-1", "done", state="done", deferred=("D-1", "D-2")), run_("W-2", "done", state="done"), run_("W-3", "ready"),
+                run_("S-1", "done", state="done"), run_("S-2", "building", state="running")])
+            new = log()[n0:]
+            check("handoff: the frontier is pulled while a batch waits for its owner's merge (W-3 started)", any(l.startswith("runner") and l.split()[1] == "W-3" for l in new), new)
+            check("handoff: batch two integrates although batch one waits for the owner and shared is still building",
+                  any(l.startswith("merge") and "--integrate feature/two" in l for l in new) and not any("--integrate feature/shared" in l for l in new), new)
+            check("handoff: batch one is waiting for the owner to merge", state()["handoff"]["feature/one"]["phase"] == "waiting", state()["handoff"])
+            # 4. the shared batch's last member finishes: it integrates; the others are untouched
+            n0 = len(log())
+            tk([run_("W-1", "done", state="done"), run_("W-2", "done", state="done"), run_("W-3", "building", state="running"),
+                run_("S-1", "done", state="done"), run_("S-2", "done", state="done")])
+            new = log()[n0:]
+            check("handoff: when the last member of shared finishes, shared (S-1, S-2) is integrated", any("--integrate feature/shared" in l for l in new), new)
+            check("handoff: the scripted stub merge never ran, though the switch was on", landed == [], landed)
+            # 5. the owner merges batch one's PR (the server sees it): that batch ends, the rest goes on
+            tk([run_("W-1", "done"), run_("W-2", "done", state="done"), run_("W-3", "building", state="running"),
+                run_("S-1", "done", state="done"), run_("S-2", "done", state="done")], merged=["feature/one"], stubs=stubs[1:])
+            st = state()
+            check("handoff: the owner's merge ends that batch's work (record gone, its member dropped, noted) and nothing else",
+                  "feature/one" not in st["handoff"] and "W-1" not in {m["id"] for m in st["members"]} and "feature/two" in st["handoff"]
+                  and st["done_batches"][-1]["branch"] == "feature/one" and not st["paused"], st)
+            check("handoff: still no land", landed == [])
+            # 6. a held member (deferred open) still joins its own batch branch by eager merge, and is never fixed
+            write_atomic(sw, {repo: {"auto_work": True, "eager_merge": True}})
+            n0 = len(log())
+            facts = {"root": root, "stubs": stubs, "runs": [run_("W-2", "done", state="done", deferred=("D-9",))]}
+            real = globals()["stub_dossiers"]; real_enq = globals()["enqueue_merge"]; enq: list[str] = []
+            globals().update(stub_dossiers=lambda _r, b: ["W-2"] if b == "feature/two" else [], enqueue_merge=lambda _r, d, by="button": (enq.append(d) or (True, "queued")))
+            try:
+                out = eager_step(repo, root, facts)
+            finally:
+                globals().update(stub_dossiers=real, enqueue_merge=real_enq)
+            check("handoff: eager merge puts a finished dossier with open deferred items on its own batch branch", out == ["W-2"] and enq == ["W-2"], (out, enq))
+            check("handoff: no held-fix round is started", not [l for l in log()[n0:] if "fix-deferred" in l] and held_fix_step(repo, root, facts["runs"][0]) == "")
+            write_atomic(sw, {repo: {"auto_work": True, "eager_merge": False}})
+            # 7. full mode, the default: the same switch writes both, the held run is fixed
+            json.dump({"branches": {"base": "main", "release": None}}, open(prof, "w"))
+            check("full: the default mode is full", mode_of(root) == "full")
+            write_atomic(sw, {})
+            cmd_enable(root)
+            s1 = land_stub.settings_of(repo)
+            check("full: --enable still turns on both auto work and the scripted stub merge", s1.get("auto_work") is True and s1.get("enabled") is True, s1)
+            runs_ = [{"id": "F-1", "status": "done", "blockedBy": [], "runner": None, "deferred": [{"id": "D-1", "state": "open"}]}]
+            check("full: the frontier adopts a done dossier with open items; handoff does not",
+                  [m["id"] for m in frontier(runs_)] == ["F-1"] and frontier(runs_, handoff=True) == [])
+        finally:
+            LAND = real_land
+            for k, v in saved.items():
                 os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
 
 

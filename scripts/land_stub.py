@@ -37,6 +37,9 @@ reached `/stub`, in a repository that opted in, is looked at again until its pul
    A dossier that was still in flight moves to the next stub, so it holds nothing back.
 7. The head changes none of the guarded paths (default `scripts/local_stack_status.py`, where the waivers live).
 
+A repository whose profile says `auto_work.mode: handoff` is never landed here: `land_all` skips it even when its switch is on, `land`
+records `skipped`, and `--enable` refuses (the owner merges the stub's PR into the target).
+
 Only the `stack-suite` verify method (`delivery.stub.verify` of the repository profile, the default) lands here. With
 `proofs` or `ci` the batch's pull request goes into a target with its own merge queue: /stub marks it ready, and the
 merge stays the owner's. `land` then records `skipped — disabled by repo profile (delivery.stub.verify)` and merges
@@ -102,6 +105,15 @@ def set_enabled(repo: str, enabled: bool, context: str = "") -> None:
     if context:
         cur["receipt_context"] = context
     write_json(settings_path(), {**all_, repo: cur})
+
+
+def handoff(root: str) -> bool:
+    """Whether the repository's profile says `auto_work.mode: handoff`: a person merges into the target, so this script never does.
+    A profile that does not load counts as handoff here (merge nothing; `land` reports the error itself)."""
+    try:
+        return branches.auto_work_mode(root) == "handoff"
+    except Exception:
+        return True
 
 
 def needs_receipt(root: str, cfg: dict) -> bool:
@@ -287,6 +299,12 @@ def land(root: str, branch: str, finished: list[str] | None = None, dry: bool = 
             write_json(state_path, {"state": "skipped", "reasons": [why, f"verify is {verify}: /stub marks the PR ready, the merge is the owner's"], "ts": now()})
         print(f"land_stub: {branch}: {why}")
         return 0
+    if handoff(root):
+        why = "skipped — auto_work.mode is handoff (repo profile): the merge into the target is the owner's"
+        if not dry:
+            write_json(state_path, {"state": "skipped", "reasons": [why], "ts": now()})
+        print(f"land_stub: {branch}: {why}")
+        return 0
     verdict, pr, reasons = assess(root, repo, branch, finished, cfg)
     if dry:
         print(f"land_stub: {verdict}" + ("".join("\n  - " + r for r in reasons)))
@@ -323,7 +341,7 @@ def land_all() -> int:
     for path in glob.glob(os.path.join(runs_dir(), "*.integrate.json")):
         st = read_json(path, {}) or {}
         root, branch = st.get("root"), st.get("branch")
-        if st.get("state") != "stub" or not root or not branch or not os.path.isdir(root) or not settings_of(repo_name(root)).get("enabled"):
+        if st.get("state") != "stub" or not root or not branch or not os.path.isdir(root) or not settings_of(repo_name(root)).get("enabled") or handoff(root):
             continue
         with open(path[:-len(".integrate.json")] + ".land.lock", "w") as lock:
             try:
@@ -500,6 +518,16 @@ def selftest() -> int:
                   rc == 0 and st["state"] == "skipped" and "delivery.stub.verify" in st["reasons"][0] and "pr merge" not in calls(), st)
         finally:
             os.environ.pop("ASD_PROFILE", None) if prev_p is None else os.environ.__setitem__("ASD_PROFILE", prev_p)
+        json.dump({"auto_work": {"mode": "handoff"}}, open(prof, "w"))
+        os.environ["ASD_PROFILE"] = prof
+        try:
+            setup(); land_all()
+            check("handoff: land_all skips the repository even with its switch on, no gh call", calls() == "" and not os.path.exists(os.path.join(runs, key + ".land.json")), calls())
+            rc, st = run_land()
+            check("handoff: land records skipped and merges nothing", rc == 0 and st["state"] == "skipped" and "pr merge" not in calls(), st)
+            check("handoff: --enable is refused", main(["--enable", "--root", w]) == 1)
+        finally:
+            os.environ.pop("ASD_PROFILE", None) if prev_p is None else os.environ.__setitem__("ASD_PROFILE", prev_p)
         setup(state="MERGED"); rc, st = run_land()
         check("merged by the owner: recorded, no merge call", rc == 0 and st["state"] == "merged" and "pr merge" not in calls(), st)
         setup(); open(os.path.join(tmp, "refuse"), "w").write("1"); rc, st = run_land()
@@ -543,6 +571,9 @@ def main(argv: list[str] | None = None) -> int:
         ws = set_waiver(repo_name(root), a.waive or a.unwaive, bool(a.waive))
         print(f"land_stub: standing waivers for {repo_name(root)}: {ws or 'none'}")
         return 0
+    if a.enable and handoff(root):
+        print(f"land_stub: not turned on for {repo_name(root)}: its profile says auto_work.mode: handoff, the merge into the target is the owner's")
+        return 1
     set_enabled(repo_name(root), a.enable, a.receipt_context)
     print(f"land_stub: {'on' if a.enable else 'off'} for {repo_name(root)}")
     return 0

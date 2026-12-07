@@ -21,7 +21,7 @@ import { execFileSync } from "node:child_process"
 import { planningRuns, planningRunsAsync } from "../questions/planning.ts"
 import { flowsOf, flowViews, setFlow } from "../questions/deliveryflows.ts"
 import { trustOf } from "../questions/trustreport.ts"
-import { argvFor, autoWorkOn, buildFacts, eagerMergeOn, factsOn, markMerged, readAutoState, viewsFor } from "../questions/autowork.ts"
+import { argvFor, autoWorkMode, autoWorkOn, buildFacts, eagerMergeOn, factsOn, markMerged, readAutoState, viewsFor } from "../questions/autowork.ts"
 
 let failed = 0
 function check(name: string, ok: boolean, detail = ""): void {
@@ -1267,6 +1267,23 @@ try {
     if (prevP === undefined) delete process.env.ASD_PROFILE; else process.env.ASD_PROFILE = prevP
     if (prevD === undefined) delete process.env.ASD_PROFILES_DIR; else process.env.ASD_PROFILES_DIR = prevD
     writeFileSync(fl, "{torn")
+  }
+  {
+    // auto_work.mode (profile): hand-off stops at the stub's PR; the view says the mode, the state lists the batches handed off.
+    const hd = mkdtempSync(join(tmpdir(), "hoprof-")), hroot = join(hd, "envoy"), hp = join(hd, "p.json"), prevP = process.env.ASD_PROFILE, prevD = process.env.ASD_PROFILES_DIR
+    process.env.ASD_PROFILES_DIR = join(hd, "none")
+    Bun.spawnSync(["git", "init", "-q", "-b", "main", hroot])
+    delete process.env.ASD_PROFILE
+    const dflt = autoWorkMode(hroot)
+    writeFileSync(hp, JSON.stringify({ auto_work: { mode: "handoff" } }))
+    process.env.ASD_PROFILE = hp
+    const hv = viewsFor([run("envoy", "A", "ready")], () => true, () => null)[0]
+    check("auto work: the mode is full without a setting and handoff when the profile says so", dflt === "full" && autoWorkMode(hroot) === "handoff" && hv.mode === "handoff", JSON.stringify([dflt, hv]))
+    writeFileSync(join(hd, "envoy.auto-work.json"), JSON.stringify({ cycle: 1, step: "work", phase: "handed off", members: [], handoff: { "feature/a": { phase: "waiting", members: ["W-1"], note: "handed off: the PR of feature/a is ready for you to merge" } } }))
+    const hs = readAutoState("envoy", hd)
+    check("auto work: the state lists each batch handed off", hs?.handoffs.length === 1 && hs.handoffs[0].branch === "feature/a" && hs.handoffs[0].members[0] === "W-1" && /ready for you/.test(hs.handoffs[0].note) && st?.handoffs.length === 0, JSON.stringify(hs))
+    if (prevP === undefined) delete process.env.ASD_PROFILE; else process.env.ASD_PROFILE = prevP
+    if (prevD === undefined) delete process.env.ASD_PROFILES_DIR; else process.env.ASD_PROFILES_DIR = prevD
   }
   if (prev === undefined) delete process.env.ASD_DELIVERY_FLOWS; else process.env.ASD_DELIVERY_FLOWS = prev
   {

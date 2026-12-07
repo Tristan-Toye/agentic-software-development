@@ -544,6 +544,31 @@ restarted server answers at once from them while its first scan runs.
     `state` and `error`), written atomically; routes `GET`/`POST /api/autowork`
     (`enable`, `disable`, `start-now`, `resume`). Env: `ASD_AUTO_WORK_BIN`,
     `ASD_AUTO_WORK_GRACE`.
+    **Mode** (`auto_work.mode` of the repository profile, `references/formats/repo-profile.md`; the repo page says it
+    next to the switch). `full`, the default, is everything above. `handoff` (a repository where a person merges into
+    the target) stops at the stub's PR:
+    - **No fixing of deferred items.** No "Fix all deferred", no held-fix rounds; open items stay open for the owner. A
+      member is finished when its build is (`pr` or `done`, no live run of it), whatever its open items, and such a
+      dossier is not adopted for them either. Eager merge still puts a finished dossier (open items or not) on its own
+      stub or feature branch: that is integration, not delivery.
+    - **No automatic merge into the target.** `--enable` writes only `auto_work` (never the scripted merge's
+      `enabled`), `land_stub.py --enable` refuses, `land_all` skips the repository even if its switch was set, and `land`
+      records `skipped`.
+    - **Non-code PRs** are merged only into the batch's own stub/feature branch (`merge_docs_prs.py merge --into
+      <branch>`, before that batch's Integrate); a PR into the base branch is never queued.
+    - **Per batch.** A batch is a stub or feature branch: `batch:` of the dossiers sharing one, or with
+      `delivery.stub.unbatched: own` one batch per dossier. When every member of a batch is finished and nothing else of
+      it is in flight (a sibling building, in review, with a live run, or eligible to start; a sibling still blocked by
+      something unbuilt is not waited for), that batch's Integrate (`merge_dossier.py --integrate <branch>`) starts, which
+      leads to its /stub run, which verifies and marks the PR ready. The batch then waits for the owner. Batches are
+      independent: one slow batch, or one waiting for its owner's merge, never holds another's Integrate or /stub. The owner's
+      merge of the PR (the facts' `mergedStubs`, which writes `merged` into the integrate file) is the end of that batch's
+      work; its members leave the state. A pause (a failed run, Integrate or /stub) still stops the repository, as above.
+    - **No cycle.** There is no START at a stub merge: the frontier (`ready`/`planned` with every blocker `done`, plus
+      dossiers in flight) is pulled on every tick, like the kanban pull, so a newly eligible dossier never waits for an
+      unrelated batch's human merge. Members, a `handoff` record per batch branch (`phase`: docs, integrate, waiting)
+      and `done_batches` are kept in the state file; **Start cycle now** has nothing to start.
+    Owner questions, pauses, the slot cap, queueing and retries are the same in both modes.
   - **Eager merge** (a switch per repository, on by default; `auto_work.py`).
     `auto_work.py --eager-merge on --root R` (`off` turns it off; `--status` shows
     it). It is its own switch, kept in the same file as automatic work, and works

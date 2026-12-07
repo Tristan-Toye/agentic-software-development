@@ -96,6 +96,11 @@ def stub_verify(root: str = ".") -> str:
     return _profile(root)["delivery"]["stub"]["verify"]
 
 
+def auto_work_mode(root: str = ".") -> str:
+    """`auto_work.mode`: `full` (the whole cycle, the scripted stub merge) or `handoff` (stops at the stub's PR for the owner to merge)."""
+    return _profile(root)["auto_work"]["mode"]
+
+
 def kanban_target(root: str = ".") -> str:
     return _profile(root)["delivery"]["kanban"]["target"]
 

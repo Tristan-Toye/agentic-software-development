@@ -1434,21 +1434,24 @@ async function docPrsAct(btn, act) {
   S.docPrs[repo] = j; render();
   if (j.merging) setTimeout(() => docPrsAct({ dataset: { repo } }, 'docprs-refresh'), 5000);
 }
-/* Automatic work: one switch per repository (off by default); scripts/auto_work.py decides the cycle. The switch also turns the
-   scripted stub merge on: the cycle ends with it, so the two are one choice. Only the controls and a pause reason show here: the
-   stub cards already show what the cycle builds and lands. */
+/* Automatic work: one switch per repository (off by default); scripts/auto_work.py decides the cycle. In full mode the switch also
+   turns the scripted stub merge on: the cycle ends with it, so the two are one choice. In handoff mode (profile auto_work.mode) it
+   never does: the work stops at each batch's PR for the owner to merge, one line per batch says where it is, and no scripted merge
+   is offered or shown. Only the controls, the mode and a pause reason show here: the stub cards already show what is built. */
 function autoWorkView(repo) {
   const v = S.auto[repo]; if (!v) return null;
   const st = v.state, busy = S.ctl['aw:' + repo] && S.ctl['aw:' + repo].busy;
   const idle = !st || st.step === 'idle';
-  const head = [h('h2', {}, ['Automatic work']), h('span', { class: 'small mut' }, [v.on ? 'on' : 'off']), h('span', { class: 'grow' }),
-    v.on && idle && !(st && st.request) ? h('button', { class: 'btn sm', type: 'button', 'data-act': 'aw-act', 'data-aw': 'start-now', 'data-repo': repo, disabled: busy ? true : null, title: 'Start a cycle now instead of waiting for the next stub to merge.' }, ['Start cycle now']) : null,
+  const ho = v.mode === 'handoff';
+  const head = [h('h2', {}, ['Automatic work']), h('span', { class: 'small mut' }, [(v.on ? 'on' : 'off') + (ho ? ' · hand-off: stops at the PR for you to merge' : '')]), h('span', { class: 'grow' }),
+    v.on && idle && !ho && !(st && st.request) ? h('button', { class: 'btn sm', type: 'button', 'data-act': 'aw-act', 'data-aw': 'start-now', 'data-repo': repo, disabled: busy ? true : null, title: 'Start a cycle now instead of waiting for the next stub to merge.' }, ['Start cycle now']) : null,
     st && st.paused ? h('button', { class: 'btn sm primary', type: 'button', 'data-act': 'aw-act', 'data-aw': 'resume', 'data-repo': repo, disabled: busy ? true : null, title: 'Go on: a failed run is started again, a failed integration runs again.' }, ['Resume']) : null,
     h('button', { class: 'btn sm' + (v.on ? '' : ' primary'), type: 'button', 'data-act': 'aw-act', 'data-aw': v.on ? 'disable' : 'enable', 'data-repo': repo, disabled: busy ? true : null,
-      title: v.on ? 'Turn it off. Nothing new starts; runs that are live go on.' : 'Turn it on. From the next stub merge on, the dossiers that are ready (and the planned ones, planned first) are built, their deferred items fixed, the non-code PRs merged, the stub integrated and merged, with no click. Every owner question still waits for you. It also turns the scripted stub merge on.' }, [v.on ? 'Turn off' : 'Turn on'])];
+      title: v.on ? 'Turn it off. Nothing new starts; runs that are live go on.' : ho ? 'Turn it on. Every tick the dossiers that are ready (and the planned ones, planned first) are built; when every dossier of a batch is built, that batch is integrated and its /stub run marks the stub PR ready. You merge it; nothing is merged into the target for you, and deferred items stay open for you. Every owner question still waits for you.' : 'Turn it on. From the next stub merge on, the dossiers that are ready (and the planned ones, planned first) are built, their deferred items fixed, the non-code PRs merged, the stub integrated and merged, with no click. Every owner question still waits for you. It also turns the scripted stub merge on.' }, [v.on ? 'Turn off' : 'Turn on'])];
   const kids = [h('div', { class: 'sechd' }, head)];
   if (S.ctl['aw:' + repo] && S.ctl['aw:' + repo].msg) kids.push(h('div', { class: 'err' }, [S.ctl['aw:' + repo].msg]));
   if (v.on && st && st.paused) kids.push(h('div', { class: 'err' }, [st.paused.reason]));
+  if (v.on && ho && st) (st.handoffs || []).forEach(x => kids.push(h('div', { class: 'small mut' }, [x.branch + ' (' + x.members.join(', ') + '): ' + (x.note || x.phase)])));
   return h('section', { class: 'sec', 'data-k': 'sec:autowork' }, kids);
 }
 async function autoWorkAct(btn) {
@@ -1908,7 +1911,7 @@ function stubView(repo, branch) {
   const rn = d && d.runner; const ig = d && d.integrate; const ctl = [];
   if (rn && rn.state !== 'done') cs.push(runChip(rn));
   if (ig && ig.state === 'merging') { const hold = holdsChip(repo, ig.finished || []); if (hold) cs.push(hold); }
-  if (d && d.land && d.land.state === 'waiting') cs.push(h('span', { title: (d.land.reasons || []).join('\n') }, [chip('auto-merge is holding it', 'pending')]));
+  if (d && d.land && d.land.state === 'waiting' && !(S.auto[repo] && S.auto[repo].mode === 'handoff')) cs.push(h('span', { title: (d.land.reasons || []).join('\n') }, [chip('auto-merge is holding it', 'pending')]));
   const liveRun = rn && ['running', 'testing', 'waiting', 'paused', 'queued'].includes(rn.state);
   if (s.canIntegrate) ctl.push(integrateBtn(repo, branch));
   if (liveRun) ctl.push(h('button', { class: 'btn', type: 'button', 'data-act': 'stub-ctl', 'data-op': 'stop', 'data-repo': repo, 'data-branch': branch }, ['Stop']));

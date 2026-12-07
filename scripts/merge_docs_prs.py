@@ -6,7 +6,7 @@ The dashboard's "Non-code PRs" panel on the repo page and its "Merge all" button
 # Usage
 
     merge_docs_prs.py --root R list          # JSON: one row per open plan/* or docs/* PR into development or an open stub
-    merge_docs_prs.py --root R merge [--dry-run]
+    merge_docs_prs.py --root R merge [--dry-run] [--into BRANCH]   # --into: only PRs whose base is that stub/batch branch (handoff mode)
     merge_docs_prs.py --selftest
 
 The base of a PR is one of: the base branch (`branches.base` of the repository profile; `development` without one), or an OPEN stub (a `stub/*` branch still on origin whose pull request into
@@ -177,7 +177,7 @@ def rows(root: str, merged_ids: set[str] | None = None) -> tuple[list[dict], str
     return out_rows, ""
 
 
-def merge(root: str, dry: bool) -> int:
+def merge(root: str, dry: bool, into: str = "") -> int:
     """Merge all: every open plan/docs PR (not a draft) into development or an open stub joins the repository's merge queue, oldest
     first. The queue's shared steps settle each one (GitHub's mergeability, a taken dossier id renumbered by script,
     red checks re-run once, then the dossier's agent) and merge it by script. This script never pushes to a stub itself."""
@@ -185,6 +185,8 @@ def merge(root: str, dry: bool) -> int:
     if err:
         print(f"merge_docs_prs: {err}")
         return 1
+    if into:   # auto_work.mode: handoff: only the PRs into this one batch branch, never into the base branch
+        rs = [r for r in rs if r["base"] == into and r["base"] != base_branch(root)]
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from merge_dossier import enqueue_pr
     for r in rs:
@@ -314,6 +316,14 @@ def selftest() -> int:
         check("merge all: marks the ready-dossier plan draft ready, leaves the unfinished plan draft and the docs draft alone",
               "pr ready 440" in calls and "pr ready 441" not in calls and "pr ready 442" not in calls and "skip #442" in buf.getvalue(), calls[-300:])
         check("merge all: the stub-base plan PR is merged through the queue like any other", 601 in queued and not ({603, 604, 605} & set(queued)), str(queued))
+        q2: list = []
+        md.enqueue_pr = lambda root_, n: q2.append(n) or 0
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                merge(root, True, "stub/2026-11-18"); rc_into = merge(root, False, "stub/2026-11-18")
+        finally:
+            md.enqueue_pr = md_enq
+        check("merge --into: only the PRs into that branch, none into the base branch", rc_into == 0 and sorted(q2) == [601, 602], str(q2))
         check("merge all: a duplicate id is queued, not skipped (the queue renumbers it against the merged siblings)", 437 in queued)
     print("FAILED: " + ", ".join(fails) if fails else "all ok")
     return 1 if fails else 0
@@ -324,6 +334,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("action", nargs="?", choices=["list", "merge"])
     ap.add_argument("--root")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--into", default="", help="merge: only the PRs whose base is this stub or batch branch (never the base branch)")
     ap.add_argument("--selftest", action="store_true")
     a = ap.parse_args(argv)
     if a.selftest:
@@ -335,7 +346,7 @@ def main(argv: list[str] | None = None) -> int:
         rs, err = rows(os.path.abspath(a.root))
         print(json.dumps({"error": err} if err else {"prs": rs}))
         return 1 if err else 0
-    return merge(os.path.abspath(a.root), a.dry_run)
+    return merge(os.path.abspath(a.root), a.dry_run, a.into)
 
 
 if __name__ == "__main__":

@@ -40,6 +40,7 @@ export type Profile = {
   command_runs: "session" | "runner"
   knowledge: string | null
   closeout_review: { command: string | null }
+  auto_work: { mode: "full" | "handoff" }
 }
 
 export type ProfileResult = { profile: Profile; path: string | null } | { error: string; path: string | null }
