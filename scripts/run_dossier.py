@@ -4053,7 +4053,8 @@ def was_built_before(updates_path: str) -> bool:
 
 
 def blocked_by_of(text: str) -> list[str]:
-    """The ids in the front matter's `blocked_by` (an inline list or a block list); comments dropped."""
+    """The ids in the front matter's `blocked_by` (an inline list or a block list); comments dropped. An entry is a
+    dossier id or a tracker ticket key."""
     m = re.match(r"---\n(.*?)\n---\n", text or "", re.S)
     if not m:
         return []
@@ -4075,7 +4076,14 @@ def open_blockers(root: str, dossier: str) -> list[str]:
     def text_of(did: str) -> str | None:
         try:
             names = sorted(n for n in os.listdir(d) if re.match(re.escape(did) + r"(-.*)?\.md$", n))
-            return dossier_text(os.path.join(d, names[0])) if names else None
+            if names:
+                return dossier_text(os.path.join(d, names[0]))
+            # a ticket key (`ENG-783`) names the dossier whose `ticket:` (or `jira:`) is that key; unresolved, it stays `missing`
+            for n in sorted(os.listdir(d)):
+                t = dossier_text(os.path.join(d, n)) if n.endswith(".md") else None
+                if t and re.search(r"(?m)^(?:ticket|jira):[ \t]*['\"]?" + re.escape(did) + r"['\"]?[ \t]*(?:#.*)?$", t.split("\n---\n", 1)[0]):
+                    return t
+            return None
         except OSError:
             return None
     own = text_of(dossier)

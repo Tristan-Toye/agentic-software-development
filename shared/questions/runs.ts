@@ -5,7 +5,7 @@ import { homedir } from "node:os"
 import { basename, dirname, join, relative } from "node:path"
 import type { Question } from "./store.ts"
 import { emitChange } from "./events.ts"
-import { blockedByOf, controlsFor, type Controls } from "./controls.ts"
+import { blockedByOf, controlsFor, resolveTicketBlockers, type Controls } from "./controls.ts"
 import { applyPending } from "./pending.ts"
 import { planningRunsAsync } from "./planning.ts"
 import { IO_CONCURRENCY, mapLimit, readText } from "./asyncio.ts"
@@ -1119,6 +1119,9 @@ export async function getRuns(questions: () => Question[], opts: { fresh?: boole
   const statusBy = new Map<string, string>()   // first run of a (repo, id), as `find` gave it; a map, since controlsFor asks per blocker of every run
   for (const x of live) { const k = `${x.repo}/${x.id}`; if (!statusBy.has(k)) statusBy.set(k, x.status) }
   const statusOf = (repo: string) => (id: string) => statusBy.get(`${repo}/${id}`)
+  // A blocker named by ticket key counts through the dossier carrying that ticket: its id replaces the key in `blockedBy`.
+  const idByTicket = new Map<string, string>()
+  for (const x of live) if (x.ticket) { const k = `${x.repo}/${x.ticket}`; if (!idByTicket.has(k)) idByTicket.set(k, x.id) }
   // A pressed run button stays hidden while its run starts (pending.ts): the server-side marker outlives re-renders and tabs.
   const now = Date.now()
   // A dossier a live seed / plan-from-deferred run claimed is being planned there: no Start, the card names that run.
@@ -1127,5 +1130,5 @@ export async function getRuns(questions: () => Question[], opts: { fresh?: boole
     const p = planByRepo.get(r.repo)![r.id.toUpperCase()]
     return p && p.key !== r.runKey ? p : null
   }
-  return { ...cached, refreshing: !scannedLive || inflight !== null, runs: live.map((r) => { const planningRun = planningOf(r); return applyPending({ ...r, planningRun, controls: controlsFor({ ...r, planning: planningRun }, statusOf(r.repo)) }, now) }) }
+  return { ...cached, refreshing: !scannedLive || inflight !== null, runs: live.map((r0) => { const r = { ...r0, blockedBy: resolveTicketBlockers(r0.blockedBy, (k) => idByTicket.get(`${r0.repo}/${k}`)) }; const planningRun = planningOf(r); return applyPending({ ...r, planningRun, controls: controlsFor({ ...r, planning: planningRun }, statusOf(r.repo)) }, now) }) }
 }

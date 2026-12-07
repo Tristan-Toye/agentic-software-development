@@ -149,6 +149,8 @@ def dossier_from_text(text: str, name: str) -> dict:
         "worktree": fm.get("worktree"),
         "pr": fm.get("pr"),
         "blocked_by": _as_list(fm.get("blocked_by")),
+        "batch": fm.get("batch"),
+        "parent": fm.get("parent"),
         "adrs": _as_list(fm.get("adrs")),
         "file": name,
         "problem": _first_paragraph(secs.get("## Problem", "")),
@@ -289,6 +291,32 @@ def overlay_branches(root: Path, dossiers: list[dict]) -> list[tuple[str, str]]:
     return notes
 
 
+TICKET_KEY_RE = re.compile(r"[A-Z][A-Z0-9]*-\d+")
+
+
+def resolve_ticket_blockers(dossiers: list[dict]) -> None:
+    """Rewrite each ticket key in `blocked_by` to the id of the dossier whose
+    `ticket:` (or `jira:`) is that key, in place. A key no dossier carries
+    stays a key and is listed in the dossier's `blocked_tickets`: a ticket not
+    planned yet, which keeps blocking. Dossier ids (`W-014`) are left alone."""
+    by_id = {d["id"] for d in dossiers}
+    by_ticket: dict[str, str] = {}
+    for d in dossiers:
+        if d.get("jira"):
+            by_ticket.setdefault(str(d["jira"]), d["id"])
+    for d in dossiers:
+        resolved: list[str] = []
+        d["blocked_tickets"] = []
+        for b in d["blocked_by"]:
+            if b not in by_id and b in by_ticket:
+                b = by_ticket[b]
+            elif b not in by_id and TICKET_KEY_RE.fullmatch(b) and not b.startswith("W-"):
+                d["blocked_tickets"].append(b)
+            if b not in resolved:
+                resolved.append(b)
+        d["blocked_by"] = resolved
+
+
 def classify(dossiers: list[dict], errors: list[dict], root: Path,
              today: dt.date) -> dict:
     """The overview /overview-dossiers defines, as one JSON payload for the template.
@@ -298,6 +326,7 @@ def classify(dossiers: list[dict], errors: list[dict], root: Path,
     with a blocker that is not done; stale worktrees are recorded paths that
     disagree with the disk.
     """
+    resolve_ticket_blockers(dossiers)
     by_id = {d["id"]: d for d in dossiers}
     sections: dict[str, list[str]] = {k: [] for k in (
         "ready", "in_flight", "waiting_pr", "blocked", "planned",
@@ -310,7 +339,8 @@ def classify(dossiers: list[dict], errors: list[dict], root: Path,
         status = d["status"]
 
         blockers = [{"id": b, "status": (by_id.get(b) or {}).get(
-            "status", "missing")} for b in d["blocked_by"]]
+            "status", "not planned" if b in d["blocked_tickets"] else "missing")}
+            for b in d["blocked_by"]]
         open_blockers = [b for b in blockers if b["status"] != "done"]
 
         if status == "ready":
@@ -630,6 +660,8 @@ def _dossier(id_: str, **kw: object) -> str:
         lines.append(f"{k}: {'null' if v is None else v}")
     lines.append("anchors:\n  - src/x.py:1")
     lines.append(f"blocked_by: [{', '.join(kw.get('blocked_by', []))}]")
+    if kw.get("batch"):
+        lines.append(f"batch: {kw['batch']}")
     lines.append("adrs: []")
     lines.append("---\n\n## Problem\n\nFACT: x (`src/x.py:1`).\n\n"
                  "## Approach\n\n```python\nstub()\n```\n\n"
@@ -657,6 +689,12 @@ def _check_flows_js() -> list[str]:
         template, re.DOTALL | re.MULTILINE)
     if not graph_match:
         return ["template no longer defines dependencyGraph(dossiers, simplified, shared)"]
+    helper_match = re.search(r"^function resolveBlockers\(dossiers\) \{\n.*?^\}$",
+                             template, re.DOTALL | re.MULTILINE)
+    key_match = re.search(r"^const isTicketKey = .*$", template, re.MULTILINE)
+    group_match = re.search(r"^const groupOf = .*$", template, re.MULTILINE)
+    if not (helper_match and key_match and group_match):
+        return ["template no longer defines resolveBlockers, isTicketKey and groupOf"]
     if not shutil.which("node"):
         print("selftest: node missing — skipped the dependency graph checks",
               file=sys.stderr)
@@ -672,7 +710,7 @@ def _check_flows_js() -> list[str]:
     edges = [[b, i] for i, bs in graph.items() for b in bs]
     frontier_checks = r"""
 const assert = require("node:assert/strict");
-const dossier = (id, status, blocked_by = []) => ({id, status, blocked_by});
+const dossier = (id, status, blocked_by = [], extra = {}) => ({id, status, blocked_by, ...extra});
 const dossiers = [
   dossier("W-001", "done"),
   dossier("W-002", "done", ["W-001"]),
@@ -727,10 +765,32 @@ assert.ok(droppedFrontier.edges.some(([a, b]) => a === "W-302" && b === "W-303")
 assert.deepEqual(realIds(dependencyGraph(droppedChain, false)), ["W-300", "W-301", "W-302", "W-303"], "full mode restores dropped history");
 const missing = dependencyGraph([dossier("W-100", "ready", ["W-NOT-FOUND"])], true);
 assert.deepEqual(missing.edges, [["W-NOT-FOUND", "W-100"]]);
+/* tracker ticket keys in blocked_by: resolved through `jira`, unresolved ones are their own node */
+const ticketed = [
+  dossier("W-400", "done", [], {jira: "ENG-1"}),
+  dossier("W-401", "ready", ["ENG-1", "ENG-9"], {jira: "ENG-2", batch: "rfq"}),
+  dossier("W-402", "building", ["ENG-2"], {jira: "ENG-3", parent: "ENG-100"}),
+];
+assert.deepEqual(resolveBlockers(ticketed), {"W-400": [], "W-401": ["W-400", "ENG-9"], "W-402": ["W-401"]});
+const tfull = dependencyGraph(ticketed, false), tsimple = dependencyGraph(ticketed, true);
+assert.ok(tfull.edges.some(([a, b]) => a === "W-400" && b === "W-401"), "a key resolves to its dossier");
+assert.ok(tsimple.edges.some(([a, b]) => a === "W-400" && b === "W-401"), "a done blocker named by key still shows when simplified");
+assert.equal(tsimple.nodes["W-400"].status, "done");
+assert.ok(tsimple.edges.some(([a, b]) => a === "W-401" && b === "W-402"));
+assert.deepEqual(tfull.nodes["ENG-9"], {id: "ENG-9", label: "ENG-9", title: "Ticket not planned yet", status: "missing", stub: true});
+assert.ok(tsimple.edges.some(([a, b]) => a === "ENG-9" && b === "W-401"), "an unresolved key stays a blocker");
+assert.ok(!tfull.ids.includes("ENG-1"), "a resolved key draws no node of its own");
+assert.equal(groupOf(ticketed[1]), "rfq");
+assert.equal(groupOf(ticketed[2]), "ENG-100", "parent groups when there is no batch");
+assert.equal(groupOf(ticketed[0]), "");
+assert.equal(isTicketKey("ENG-9"), true);
+assert.equal(isTicketKey("W-014"), false);
+assert.equal(isTicketKey("W-NOT-FOUND"), false);
 const cycle = dependencyGraph([dossier("W-200", "ready", ["W-201"]), dossier("W-201", "ready", ["W-200"])], true);
 assert.deepEqual(realIds(cycle), ["W-200", "W-201"]);
 """
     script = (f"{match.group(0)}\n{graph_match.group(0)}\n"
+              f"{helper_match.group(0)}\n{key_match.group(0)}\n{group_match.group(0)}\n"
               f"{frontier_checks}\n"
               f"const ids = {json.dumps(sorted(graph))};\n"
               f"const edges = {json.dumps(edges)};\n"
@@ -764,8 +824,11 @@ def _check_focus_js() -> list[str]:
     template = TEMPLATE.read_text(encoding="utf-8")
     m = re.search(r"^function focusModel\(dossiers\) \{\n.*?^\}$", template,
                   re.DOTALL | re.MULTILINE)
-    if not m:
-        return ["template no longer defines focusModel(dossiers)"]
+    helpers = [re.search(p, template, re.MULTILINE) for p in (
+        r"^function resolveBlockers\(dossiers\) \{\n(?s:.*?)^\}$",
+        r"^const isTicketKey = .*$", r"^const groupOf = .*$")]
+    if not m or not all(helpers):
+        return ["template no longer defines focusModel, resolveBlockers, isTicketKey and groupOf"]
     if not shutil.which("node"):
         print("selftest: node missing — skipped the focus map checks",
               file=sys.stderr)
@@ -812,8 +875,24 @@ assert.equal(solo.critical.len, 1);
 const cyc = focusModel([D("A", "ready", ["B"]), D("B", "ready", ["A"])]);
 assert.ok(cyc.critical.len >= 1);
 assert.deepEqual(focusModel([]).critical.path, []);
+/* ticket keys: resolved through `jira`; an unplanned one is a stub that keeps blocking; groups sit together */
+const T = (id, status, blocked_by, extra) => ({id, status, blocked_by, title: "T " + id, ...extra});
+const tm = focusModel([
+  T("W-20", "done", [], {jira: "ENG-1"}),
+  T("W-21", "ready", ["ENG-1"], {jira: "ENG-2", batch: "rfq"}),
+  T("W-22", "ready", ["ENG-9"], {batch: "rfq"}),
+  T("W-23", "ready", ["ENG-1"]),
+]);
+assert.equal(tm.items["W-21"].lane, "ready", "a done blocker named by key frees the dossier");
+assert.deepEqual(tm.items["W-21"].prereqs, ["W-20"]);
+assert.equal(tm.items["W-22"].lane, "blocked", "an unresolved key stays blocking");
+assert.equal(tm.items["ENG-9"].title, "Ticket not planned yet");
+assert.equal(tm.items["ENG-9"].status, "missing");
+assert.equal(tm.items["W-20"].unblocks, 2);
+assert.deepEqual(tm.lanes.ready.map(i => i.id), ["W-21", "W-23"], "grouped chips come first, ungrouped last");
+assert.equal(tm.items["W-21"].group, "rfq");
 """
-    script = f"{m.group(0)}\n{checks}"
+    script = "\n".join([h.group(0) for h in helpers] + [m.group(0), checks])
     done = subprocess.run(["node", "-e", script], capture_output=True,
                           text=True, check=False)
     if done.returncode != 0:
@@ -848,6 +927,17 @@ def selftest() -> int:
                                      worktree="../repo-W-005"))
         write("W-006-f.md", _dossier("W-006", status="planned"))
         write("W-007-bad.md", "no front matter here\n")
+
+        # tracker ticket keys in blocked_by: a key resolves to the dossier carrying it, an unplanned one keeps blocking
+        keyed = [dossier_from_text(_dossier("W-010", jira="ENG-10", status="done"), "a.md"),
+                 dossier_from_text(_dossier("W-011", jira="ENG-11", blocked_by=["ENG-10", "ENG-99"],
+                                            batch="rfq"), "b.md")]
+        resolve_ticket_blockers(keyed)
+        check(keyed[1]["blocked_by"] == ["W-010", "ENG-99"], f"ticket keys resolved: {keyed[1]['blocked_by']}")
+        check(keyed[1]["blocked_tickets"] == ["ENG-99"], f"unplanned ticket: {keyed[1]['blocked_tickets']}")
+        check(keyed[1]["batch"] == "rfq", "batch is carried to the report")
+        check(classify(keyed, [], root, dt.datetime(2026, 8, 11).date())["sections"]["blocked"] == ["W-011"],
+              "an unplanned ticket blocks a ready dossier")
 
         today = dt.datetime(2026, 8, 11, 9, 0)
         payload = build_payload(root, today)

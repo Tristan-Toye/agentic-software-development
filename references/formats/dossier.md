@@ -25,12 +25,22 @@ worktree: ../repo-W-014
 pr: null               # null until a PR exists, then a list of full PR URLs, bottom of a stack
                        # first: [https://github.com/o/r/pull/83]; readers match by the number in the URL
 blocked_by: []         # dossier IDs that must reach `done` first; a done
-                       # blocker stays (removal: blocker done, or `--reason`)
+                       # blocker stays (removal: blocker done, or `--reason`).
+                       # An entry is a dossier ID (`W-014`) or, while no dossier
+                       # exists for it, a tracker ticket key (`ENG-783`) read from
+                       # the ticket's blocked-by relations. A key means the dossier
+                       # whose `ticket:` (or `jira:`) is that key; readers resolve
+                       # it, and a key nobody carries is not done, so it blocks.
+                       # /plan writes the dossier ID when a dossier for the ticket
+                       # exists, the key otherwise
 adrs: []               # ADR IDs this build produced; /work-on fills it
 flow: 2                # the /plan v9 flow wrote it: `## Decisions` present, criterion
                        # shapes enforced; absent on older dossiers
 contract_commit: 9c1e0d4   # the stubs commit on `branch:`; /plan Phase 5 sets it,
                        # /work-on Phase 2 cherry-picks it; null when there is none
+parent: ENG-700        # optional: the key of the ticket's parent ticket (tracker relation),
+                       # null/absent when it has none. The open-work graph groups dossiers
+                       # by `batch:`, else by `parent:`
 batch: product-a       # optional: lowercase words joined by dashes. Names the dossier's feature batch.
                        # With a profile pattern `delivery.stub.branch: "feature/<name>"` the dossier
                        # builds on, merges into and plans from `feature/product-a` (never another

@@ -15,7 +15,7 @@ import { mergeSpawns, inTimeline } from "../questions/timeline.ts"
 import { nextMerges, dossierOfPr } from "../questions/merges.ts"
 import { agentCounts, runStatusText, statusBlocks, openerBlocks } from "../questions/runstatus.ts"
 import { mergeTimeline, parseRecord, logEntries, classify, groupByPhase, nowPanel, splitSections, commandStep } from "../questions/timeline.ts"
-import { blockedByOf, controlsFor, runTarget } from "../questions/controls.ts"
+import { blockedByOf, controlsFor, resolveTicketBlockers, runTarget } from "../questions/controls.ts"
 import { readAccounts } from "../questions/accounts.ts"
 import { execFileSync } from "node:child_process"
 import { planningRuns, planningRunsAsync } from "../questions/planning.ts"
@@ -765,6 +765,12 @@ check("timeline: a step line and a counted suite result are on the timeline; a b
       planningRuns("q", pruns)["W-039"]?.key === "q.seed-cognito-oidc-provider" && (utimesSync(join(pdd, "W-039-unrelated-thing.md"), 1e9, 1e9), !planningRuns("q", pruns)["W-039"]))
     rmSync(ptmp, { recursive: true, force: true })
   }
+  check("controls: a ticket key in blocked_by resolves to its dossier; an unplanned one stays and keeps blocking", (() => {
+    const bb = resolveTicketBlockers(blockedByOf("[ENG-783, ENG-900, W-3]"), (k) => (k === "ENG-783" ? "W-9" : undefined))
+    const done = controlsFor({ status: "ready", blockedBy: bb, runner: null }, (id) => (id === "W-9" || id === "W-3" ? "done" : undefined))
+    const met = controlsFor({ status: "ready", blockedBy: ["W-9"], runner: null }, () => "done")
+    return JSON.stringify(bb) === '["W-9","ENG-900","W-3"]' && !done.start.ok && done.start.reason === "blocked by ENG-900" && met.start.ok
+  })())
   check("controls: blocked_by ids are read from a list value", JSON.stringify(blockedByOf("[W-1, W-22]")) === '["W-1","W-22"]' && blockedByOf("[]").length === 0 && blockedByOf(undefined).length === 0)
   check("controls: start needs ready and every blocker done", controlsFor(run("ready", []), st({})).start.ok && controlsFor(run("ready", ["W-1"]), st({ "W-1": "done" })).start.ok && !controlsFor(run("ready", ["W-1"]), st({ "W-1": "building" })).start.ok && controlsFor(run("ready", ["W-1", "W-2"]), st({ "W-1": "done" })).start.reason === "blocked by W-2" && !controlsFor(run("building", []), st({})).start.show)
   check("controls: a planned dossier's Start plans it, a ready one's builds it; resume reruns the flow that stopped", controlsFor(run("planned", []), st({})).start.show && controlsFor(run("planned", []), st({})).start.command === "plan" && controlsFor(run("planned", ["W-9"]), st({ "W-9": "building" })).start.ok
