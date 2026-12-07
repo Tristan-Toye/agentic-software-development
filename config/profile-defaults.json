@@ -48,7 +48,8 @@
     "kanban": {
       "target": "development",
       "verify": "ci"
-    }
+    },
+    "merge_method": "merge"
   },
   "worktree": {
     "create": null,

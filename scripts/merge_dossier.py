@@ -51,6 +51,21 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import branches  # noqa: E402  (the base, the batch branch and the targets come from the repository profile)
 
+
+def merge_method(root: str) -> str:
+    """How a pull request is merged: the profile's `delivery.merge_method` (merge, squash or rebase), default merge.
+    $ASD_MERGE_METHOD overrides it (tests)."""
+    env = os.environ.get("ASD_MERGE_METHOD")
+    if env in ("merge", "squash", "rebase"):
+        return env
+    try:
+        import repo_profile
+        m = (repo_profile.load(root).get("delivery") or {}).get("merge_method")
+    except Exception:
+        m = None
+    return m if m in ("merge", "squash", "rebase") else "merge"
+
+
 RUNNER = os.environ.get("ASD_RUNNER_BIN") or os.path.join(HERE, "run_dossier.py")
 
 
@@ -1681,7 +1696,7 @@ def work_batch(root: str, nums: list[int]) -> list[int]:
         why = settle(root, f"{repo}.pr-{num}", f"PR-{num}", [row], base, [], note, use_agent=False)
         if why:
             return give_up(why)
-        rc, out = gh(root, "pr", "merge", str(num), "--merge", "--delete-branch", timeout=300)
+        rc, out = gh(root, "pr", "merge", str(num), f"--{merge_method(root)}", "--delete-branch", timeout=300)
         if not (rc != 0 and "not up to date" in out):
             break
     rc2, st = gh(root, "pr", "view", str(num), "--json", "state", "-q", ".state")
@@ -1726,7 +1741,7 @@ def work_pr(root: str, n: int) -> None:
         if why:
             set_state(key, state="failed", error=why, pid=None); return
         set_state(key, state="merging", pid=os.getpid())
-        rc, out = gh(root, "pr", "merge", str(n), "--merge", timeout=300)
+        rc, out = gh(root, "pr", "merge", str(n), f"--{merge_method(root)}", timeout=300)
         if not (rc != 0 and "not up to date" in out):   # another merge won the race: settle again
             break
     rc2, st = gh(root, "pr", "view", str(n), "--json", "state", "-q", ".state")
@@ -2194,6 +2209,22 @@ def selftest() -> int:
         print(("ok   " if ok else "FAIL ") + name + ("" if ok or not why else "  — " + why[:400]))
         if not ok:
             fails.append(name)
+
+    with tempfile.TemporaryDirectory() as mt:
+        saved_mm = {v: os.environ.get(v) for v in ("ASD_PROFILE", "ASD_MERGE_METHOD")}
+        os.environ.pop("ASD_MERGE_METHOD", None)
+        prof = os.path.join(mt, "p.json")
+        open(prof, "w").write('{"version": 1, "delivery": {"merge_method": "squash"}}')
+        os.environ["ASD_PROFILE"] = prof
+        sq = merge_method(mt)
+        open(prof, "w").write('{"version": 1}')
+        dflt = merge_method(mt)
+        for v, x in saved_mm.items():
+            if x is None:
+                os.environ.pop(v, None)
+            else:
+                os.environ[v] = x
+        check("merge method: the profile's delivery.merge_method (squash), default merge", sq == "squash" and dflt == "merge", f"{sq} {dflt}")
 
     # A main-only repository (profile: base main, batches on feature/<name> into main, verified by proofs): the batch
     # branch counts as a stub, and Integrate opens its PR into main as a draft (ready only after the proof run).
@@ -3349,7 +3380,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
     ap.add_argument("id", nargs="?")
     ap.add_argument("--root")
-    ap.add_argument("--method", choices=["merge", "squash", "rebase"], default="merge")
+    ap.add_argument("--method", choices=["merge", "squash", "rebase"], default=None, help="default: the profile's delivery.merge_method (merge)")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--enqueue", action="store_true", help="add to the repository's merge queue (FIFO) and start its worker")
     ap.add_argument("--by", choices=sorted(SOURCES), default="button", help="with --enqueue: who asked for the merge, for the dossier's timeline")
@@ -3418,7 +3449,7 @@ def main(argv: list[str] | None = None) -> int:
         return enqueue(os.path.abspath(a.root), a.id, a.by)
     if a.unqueue:
         return unqueue(os.path.abspath(a.root), a.id)
-    return merge(os.path.abspath(a.root), a.id, a.method, a.dry_run)
+    return merge(os.path.abspath(a.root), a.id, a.method or merge_method(os.path.abspath(a.root)), a.dry_run)
 
 
 if __name__ == "__main__":

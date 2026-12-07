@@ -157,6 +157,7 @@ SCHEMA = {
         "flows": _flows,
         "stub": {"branch": str, "target": str, "verify": ("stack-suite", "proofs", "ci")},
         "kanban": {"target": str, "verify": ("ci", "proofs")},
+        "merge_method": ("merge", "squash", "rebase"),
     },
     "worktree": {"create": _NULL_STR, "create_package": _NULL_STR, "remove": _NULL_STR},
     "commits": {"subject": ("key-prefix", "conventional")},
