@@ -1053,10 +1053,10 @@ function resolveBlocks(dossiers, blockers) {
 
 /* An unresolved blocker that reads as a tracker key (ENG-783) is a ticket not
    planned yet; any other unknown one is a missing dossier. */
-const isTicketKey = b => /^[A-Z][A-Z0-9]*-\d+$/.test(b) && !b.startsWith("W-");
+function isTicketKey(b) { return /^[A-Z][A-Z0-9]*-\d+$/.test(b) && !b.startsWith("W-"); }
 
 /* The name a dossier is grouped under in the graph: its batch, else its parent ticket. */
-const groupOf = d => (d && (d.batch || d.parent)) || "";
+function groupOf(d) { return (d && (d.batch || d.parent)) || ""; }
 
 function dependencyGraph(dossiers, simplified, shared) {
   const finished = new Set(["done", "dropped"]);
