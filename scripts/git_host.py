@@ -136,8 +136,10 @@ def remote_slug(root: str) -> tuple[str, str]:
 def curl_http(token: str):
     """An http(method, url, body=None, raw=False) -> (status, parsed JSON or text) over curl; the token goes in on stdin."""
     def http(method: str, url: str, body=None, raw: bool = False):
-        cfg = f'header = "Authorization: Bearer {token}"\nheader = "Accept: application/json"\n'
-        cmd = ["curl", "-sS", "-L", "--max-time", "120", "-K", "-", "-X", method, "-w", "\n%{http_code}", url]
+        # A raw read is a step log: Bitbucket serves it as octet-stream and answers 406 to "Accept: application/json".
+        cfg = f'header = "Authorization: Bearer {token}"\nheader = "Accept: {"*/*" if raw else "application/json"}"\n'
+        # --globoff: a pipeline or step id is `{uuid}`, which curl would otherwise expand as a glob and send without braces.
+        cmd = ["curl", "-sS", "-L", "--globoff", "--max-time", "120", "-K", "-", "-X", method, "-w", "\n%{http_code}", url]
         if body is not None:
             cfg += 'header = "Content-Type: application/json"\n'
             cmd += ["--data-binary", json.dumps(body)]
