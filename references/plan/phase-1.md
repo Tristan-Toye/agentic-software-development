@@ -19,6 +19,16 @@ frame card is batched into Phase 3").
 `$ARGUMENTS` is a description of any kind. Classify it and gather what it
 points at:
 
+- **No ticket key in a repository with `tracker.require_issue: true`**
+  (profile): ask before going on, never refuse and never continue silently.
+  Interactive (`ASD_RUN_KEY` unset): `AskUserQuestion` with **A** create one
+  now (draft title, description and team from `$ARGUMENTS`, show the draft with
+  `send_to_user`, create it through the tracker only after A: `tracker.py
+  create`, the Linear MCP `save_issue`, or the Atlassian MCP), **B** the owner
+  gives an existing key (then treat it as the ticket key below), **C**
+  continue without a ticket (Build log `TICKET: none — owner waived`). In a
+  runner session never create: raise the same three options as an owner
+  question card (`scripts/ask_owner.py`, `references/owner-questions.md`).
 - **A ticket key** (`PROJ-142`, `ENG-123`, or a lowercase `eng-123`) → fetch
   it from the ticket system the repository profile names (`tracker.kind`).
   `jira` (the default): the Atlassian Rovo tools
@@ -31,15 +41,25 @@ points at:
   the tickets that block it (blocked by), the tickets it blocks, and its
   parent ticket. `linear`: `python3 ${PLUGIN_ROOT}/scripts/tracker.py
   relations --root ${RUN_ROOT} --ticket <KEY>` prints `{key, parent,
-  blocked_by, blocks}` (under `tracker.via: mcp`:
+  blocked_by, blocks, states, open_blocked_by, open_blocks}` (under `tracker.via: mcp`:
   `mcp__linear-server__get_issue` with `includeRelations: true`). `jira`:
   `getJiraIssue` with `fields` `issuelinks,parent`; an "is blocked by" link
-  is a blocker, a "blocks" link a dependent. Write each blocker into
+  is a blocker, a "blocks" link a dependent. **A finished blocker is
+  history:** one whose tracker state is done, completed or canceled (Linear
+  state type `completed`/`canceled`; Jira `statusCategory` `done`) is skipped;
+  `relations` lists the open ones in `open_blocked_by` (under MCP or Jira read
+  each one's state yourself) and the skip goes only in the Build log
+  (`RELATION: ENG-782 blocks this ticket; done in the tracker, not recorded in
+  blocked_by`). Write each open blocker into
   `blocked_by` as the ID of the dossier whose `ticket:` (or `jira:`) is that
   key when `.discovery/dossiers/` holds one, else as the ticket key itself
   (`blocked_by: [W-014, ENG-783]`); readers resolve a key later, and the
   open-work graph draws an unplanned one as a "Ticket not planned yet" node.
-  Write the parent's key in `parent:`. Nothing to read (no ticket, no
+  Write the parent's key in `parent:`, and the open tickets it blocks
+  (`open_blocks`; a finished one is history, as above) in `blocks:` through
+  `dossier_edit.py set`: `blocks: [ENG-784, ENG-785]`. `blocks` is display
+  only: the report graph draws an edge to each entry and gates nothing on it.
+  Nothing to read (no ticket, no
   tracker, no relations): `blocked_by: []` and no `parent:`. Then look for research that
   feeds it: `python3 ${PLUGIN_ROOT}/scripts/research_tools.py find --root
   ${RUN_ROOT} --ticket <KEY>` lists the `/research` documents whose `ticket:`

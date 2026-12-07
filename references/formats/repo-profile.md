@@ -81,7 +81,7 @@ through `scripts/worktree_cmd.py`.
 | `product_model.path` | `"docs/product/model.md"` | The product model `/plan` reads. |
 | `tracker.kind` | `jira`, `linear`, `none` | The ticket system of Phase 1, Phase 9 and `/plan`. `linear` goes through `scripts/tracker.py` (`check`, `get`, `comment`, `attach`, `create`); `jira` keeps the Atlassian tools; `none` skips the ticket steps. The dossier keeps the key in `ticket:` (`jira:` in an older dossier). |
 | `tracker.via` | `api`, `mcp` | How a `linear` tracker is reached. `api`: `scripts/tracker.py` with the token of `tracker.token_file` or the keychain item `asd-linear`. `mcp`: the session's Linear MCP tools (`mcp__linear-server__*`), no token; `tracker.py` exits 3 and names the MCP call for each action, and proof uploads go through `proof_run.py uploads` and `attach --ticket-urls` (`references/work-on/phase-proofs.md`). |
-| `tracker.require_issue` | `false` | `true`: a build does not start without a ticket. |
+| `tracker.require_issue` | `false` | `true`: a build does not start without a ticket: `/plan` and `/work-on` ask the owner when none is given (A create one, B give a key, C continue without, logged `TICKET: none — owner waived`); interactive sessions ask with `AskUserQuestion` and create only after A, a runner raises an owner question card and never creates. |
 | `tracker.team` | `null` | The team key, such as `ENG`. |
 | `tracker.token_file` | `null` | A file that holds the API token. The token is read at call time, never put in the environment, a command line or a log. |
 | `nav.structural` | `true` | The code-navigation tools that need no doc comments: `code_outline`, `code_find`, `code_callers`, `code_search`, `code_replace`, and `code_item` in `full`, `signature` and `members` mode. `false` removes them from the tool list, and `code_nav.py` refuses them (exit 3). |
@@ -102,6 +102,7 @@ through `scripts/worktree_cmd.py`.
 | `proofs.stack.url` | `null` | A command that prints the stack's base URL; the stack is ready when that URL answers. |
 | `proofs.stack.down` | `null` | A command that stops the stack. The process group `up` started is stopped in any case. |
 | `proofs.stack.ready_timeout` | `600` | Seconds `up` waits for the URL to answer. |
+| `proofs.stack.register` | `null` | A command (run from the checkout) that re-registers the stack's route, for example its HTTPS proxy site, which a sibling stack leasing the same ports or a worktree removal can delete after `up` logged success. `capture` runs it right before each capture, then probes the `url` (insecure TLS accepted, 5 s timeout); an unreachable URL stops the capture at once with `PROOF-CAPTURE: blocked — <url> unreachable after re-register: <error>` instead of waiting out `ready_timeout`. |
 | `proofs.stack.seed_source` | `null` | A command that prints the name of the data the stack was seeded from. |
 | `proofs.stack.allowed_dumps` | `[]` | The seed data a proof may run on. When set, `up` stops a stack whose `seed_source` names other data. |
 | `proofs.login` | `null` | A command that prints a one-use login URL and stays alive until it is used. The URL is a credential: only the driver's environment holds it. |

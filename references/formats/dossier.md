@@ -32,7 +32,9 @@ blocked_by: []         # dossier IDs that must reach `done` first; a done
                        # whose `ticket:` (or `jira:`) is that key; readers resolve
                        # it, and a key nobody carries is not done, so it blocks.
                        # /plan writes the dossier ID when a dossier for the ticket
-                       # exists, the key otherwise
+                       # exists, the key otherwise. A blocker ticket the tracker
+                       # shows finished (done, completed, canceled) is never
+                       # written: `RELATION:` in the Build log only
 adrs: []               # ADR IDs this build produced; /work-on fills it
 flow: 2                # the /plan v9 flow wrote it: `## Decisions` present, criterion
                        # shapes enforced; absent on older dossiers
@@ -41,6 +43,10 @@ contract_commit: 9c1e0d4   # the stubs commit on `branch:`; /plan Phase 5 sets i
 parent: ENG-700        # optional: the key of the ticket's parent ticket (tracker relation),
                        # null/absent when it has none. The open-work graph groups dossiers
                        # by `batch:`, else by `parent:`
+blocks: [ENG-784]      # optional, display-only: the open tickets (or dossier IDs) that wait on
+                       # this one, read from the ticket's tracker `blocks` relations. The open-work
+                       # graph draws an edge to each (an unplanned ticket as a "Ticket not planned
+                       # yet" node); nothing is gated on it
 batch: product-a       # optional: lowercase words joined by dashes. Names the dossier's feature batch.
                        # With a profile pattern `delivery.stub.branch: "feature/<name>"` the dossier
                        # builds on, merges into and plans from `feature/product-a` (never another

@@ -67,7 +67,7 @@ dossier file it names (`.discovery/dossiers/<ID>-*.md` in `<WT>`), `<S>` is
 | Work | One call |
 |---|---|
 | Triage, stacked branch and worktree, change requests, payloads (Steps 1 to 3) | `python3 <S>/fix_deferred_prep.py --root <R> --dossier <ID> [--items D-1,D-3] [--direct D-4] [--report <path>] [--test-command '<cmd>'] [--assign D-n=<package>] [--env-script <file>]` |
-| Ask the owner about one `ask` item | `python3 <S>/ask_owner.py ask --root <R> --dossier <ID> --kind design --question '<text>' --option 'A|<label>|<consequence>' --option 'B|…|…' --option 'C|…|…' --recommend A --blocks '<what waits>' --build-log <DOSSIER>` (prints the question id) |
+| Ask the owner about one `ask` item | `python3 <S>/ask_owner.py ask --root <R> --dossier <ID> --kind design --question $'<decision?>\n**Recommendation:** A — <why>\n- <context>' --option 'A|<label>|<consequence>' --option 'B|…|…' --option 'C|…|…' --recommend A --blocks '<what waits>' --build-log <DOSSIER>` (prints the question id) |
 | Wait for the answer, only when nothing else can proceed | `python3 <S>/ask_owner.py wait <question id> --build-log <DOSSIER>` |
 | Log a line to the dossier's `## Build log` | `python3 <S>/dossier_edit.py log <DOSSIER> '- DEFERRED-RULING: D-n — <ruling>' '- …'` |
 | Read the record | `python3 <S>/build_records.py deferred show <ID> --root <R>` |

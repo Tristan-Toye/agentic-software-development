@@ -835,7 +835,10 @@ recovered. The fix's output is never read or logged.
 The prompt tells the orchestrator these rules:
 
 - You run under the runner and nobody reads the terminal.
-- Ask only through `ask_owner.py`, and never wait in the background:
+- Ask only through `ask_owner.py`, with the decision, the recommendation and
+  the context bullets in the question itself (`references/owner-questions.md`,
+  "The card layout"; a card without them is refused, and a `reply` is only for
+  answering the owner's message), and never wait in the background:
   - keep working on whatever is not blocked;
   - when nothing can proceed, end the turn with
     `RUNNER: WAITING <id>[,<id>...]`.

@@ -3,7 +3,7 @@
 
     tracker.py check   --root R                                  is the tracker reachable with the token? JSON
     tracker.py get     --root R --ticket KEY                     {key, title, url, state, description}
-    tracker.py relations --root R --ticket KEY                   {key, parent, blocked_by: [KEY], blocks: [KEY]}
+    tracker.py relations --root R --ticket KEY                   {key, parent, blocked_by, blocks, states, open_blocked_by, open_blocks}
     tracker.py comment --root R --ticket KEY --body-file F       one comment; {"url": ...}
     tracker.py attach  --root R --ticket KEY --file P --title T  upload a file to the ticket; {"url": ...}
     tracker.py create  --root R --title T --body-file F          a new ticket in `tracker.team`; {key, url}
@@ -102,6 +102,16 @@ def read_token(token_file: str | None) -> str:
 # the Linear backend
 # ---------------------------------------------------------------------------
 
+FINISHED_TYPES = {"completed", "canceled", "cancelled", "done"}
+FINISHED_NAMES = {"done", "completed", "canceled", "cancelled", "closed"}
+
+
+def is_finished(st: dict) -> bool:
+    """A related ticket whose state is history: Linear state type completed/canceled (a Jira statusCategory
+    done is passed as type `done`). Such a ticket never blocks and is not recorded in `blocked_by`/`blocks`."""
+    return (st.get("type") or "").lower() in FINISHED_TYPES or (st.get("state") or "").lower() in FINISHED_NAMES
+
+
 class Linear:
     def __init__(self, token: str, team: str | None):
         self._token = token
@@ -153,18 +163,28 @@ class Linear:
         relatedIssue": the tickets that block this one are the `blocks` relations pointing at it (inverse), the
         tickets it blocks are its own `blocks` relations."""
         q = ("query($id: String!) { issue(id: $id) { identifier parent { identifier } "
-             "relations { nodes { type relatedIssue { identifier } } } "
-             "inverseRelations { nodes { type issue { identifier } } } } }")
+             "relations { nodes { type relatedIssue { identifier state { name type } } } } "
+             "inverseRelations { nodes { type issue { identifier state { name type } } } } } }")
         issue = self.gql(q, {"id": key}).get("issue")
         if not issue:
             raise TrackerError(f"Linear has no issue {key}")
+        states: dict[str, dict] = {}
 
         def keys(nodes: list, side: str) -> list[str]:
-            found = [(n.get(side) or {}).get("identifier") for n in nodes if n.get("type") == "blocks"]
-            return sorted({k for k in found if k})
+            found = []
+            for n in nodes:
+                other = n.get(side) or {}
+                if n.get("type") == "blocks" and other.get("identifier"):
+                    found.append(other["identifier"])
+                    st = other.get("state") or {}
+                    states[other["identifier"]] = {"state": st.get("name") or "", "type": st.get("type") or ""}
+            return sorted(set(found))
+        blocked_by = keys((issue.get("inverseRelations") or {}).get("nodes") or [], "issue")
+        blocks = keys((issue.get("relations") or {}).get("nodes") or [], "relatedIssue")
         return {"key": issue["identifier"], "parent": (issue.get("parent") or {}).get("identifier") or None,
-                "blocked_by": keys((issue.get("inverseRelations") or {}).get("nodes") or [], "issue"),
-                "blocks": keys((issue.get("relations") or {}).get("nodes") or [], "relatedIssue")}
+                "blocked_by": blocked_by, "blocks": blocks, "states": states,
+                "open_blocked_by": [k for k in blocked_by if not is_finished(states[k])],
+                "open_blocks": [k for k in blocks if not is_finished(states[k])]}
 
     def _comment(self, issue_id: str, body: str) -> dict:
         q = ("mutation($input: CommentCreateInput!) { commentCreate(input: $input) "
@@ -239,7 +259,8 @@ LINEAR_MCP = {
     "check": "call mcp__linear-server__get_team with the profile's tracker.team; a result means the MCP is reachable",
     "get": "call mcp__linear-server__get_issue with id <KEY>",
     "relations": ("call mcp__linear-server__get_issue with id <KEY> and includeRelations true; the result's parent "
-                  "is the parent ticket, `blockedBy` the tickets that block it, `blocks` the ones it blocks"),
+                  "is the parent ticket, `blockedBy` the tickets that block it, `blocks` the ones it blocks; read each "
+                  "one's state with get_issue: a state of type completed or canceled is finished"),
     "comment": "call mcp__linear-server__save_comment with issueId <KEY> and the body file's text as body",
     "attach": ("call mcp__linear-server__prepare_attachment_upload (issue <KEY>, filename, contentType, size), "
                "PUT the file's bytes to the uploadUrl it returns with its headers (curl -X PUT --data-binary @<file>), "
@@ -371,9 +392,15 @@ def selftest() -> int:
                 self._send(200, {"data": {"viewer": {"id": "u1"}}})
             elif "inverseRelations" in q:
                 self._send(200, {"data": {"issue": {"identifier": v["id"], "parent": {"identifier": "ENG-700"},
-                    "relations": {"nodes": [{"type": "blocks", "relatedIssue": {"identifier": "ENG-785"}},
+                    "relations": {"nodes": [{"type": "blocks", "relatedIssue": {"identifier": "ENG-785",
+                                        "state": {"name": "Todo", "type": "unstarted"}}},
+                                            {"type": "blocks", "relatedIssue": {"identifier": "ENG-786",
+                                        "state": {"name": "Canceled", "type": "canceled"}}},
                                             {"type": "related", "relatedIssue": {"identifier": "ENG-1"}}]},
-                    "inverseRelations": {"nodes": [{"type": "blocks", "issue": {"identifier": "ENG-783"}},
+                    "inverseRelations": {"nodes": [{"type": "blocks", "issue": {"identifier": "ENG-783",
+                                        "state": {"name": "In Progress", "type": "started"}}},
+                                                   {"type": "blocks", "issue": {"identifier": "ENG-782",
+                                        "state": {"name": "Done", "type": "completed"}}},
                                                    {"type": "duplicate", "issue": {"identifier": "ENG-2"}}]}}}})
             elif "issue(id:" in q:
                 if v["id"] == "ENG-404":
@@ -446,9 +473,15 @@ def selftest() -> int:
                   g.get("key") == "ENG-12" and g.get("state") == "In Progress"
                   and set(g) == {"key", "title", "url", "state", "description"}, o)
             rc, o, _ = run("relations", "--ticket", "eng-784")
-            check("relations: the parent, the blockers and what it blocks; other relation types are left out",
-                  rc == 0 and json.loads(o) == {"key": "ENG-784", "parent": "ENG-700", "blocked_by": ["ENG-783"],
-                                                "blocks": ["ENG-785"]}, o)
+            check("relations: parent, blockers, blocked tickets, their states; finished ones are left out of open_*",
+                  rc == 0 and json.loads(o) == {
+                      "key": "ENG-784", "parent": "ENG-700", "blocked_by": ["ENG-782", "ENG-783"],
+                      "blocks": ["ENG-785", "ENG-786"],
+                      "states": {"ENG-782": {"state": "Done", "type": "completed"},
+                                 "ENG-783": {"state": "In Progress", "type": "started"},
+                                 "ENG-785": {"state": "Todo", "type": "unstarted"},
+                                 "ENG-786": {"state": "Canceled", "type": "canceled"}},
+                      "open_blocked_by": ["ENG-783"], "open_blocks": ["ENG-785"]}, o)
             rc, _, e = run("get", "--ticket", "ENG-404")
             check("get: an unknown issue exits 1 and says why", rc == 1 and "Entity not found" in e, e)
             rc, _, e = run("get", "--ticket", "not a key")

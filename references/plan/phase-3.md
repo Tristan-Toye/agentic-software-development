@@ -205,7 +205,8 @@ express, because a dossier has one branch. Nothing else forces a split:
 When a split really is forced, make the prerequisite its own dossier and put its
 ID in the dependent's `blocked_by`. The blockers Phase 1 read from the ticket's
 tracker relations are in `blocked_by` already (a dossier ID, or a ticket key
-while that ticket has no dossier); keep them, and when this plan creates the
+while that ticket has no dossier); keep them (a blocker the tracker shows finished was never written: it is
+history), and when this plan creates the
 dossier for such a key, replace the key by the new ID in the dependents you can
 see. State the split and the merge-ordering
 dependency that forced it, and get the user's agreement — a split doubles the

@@ -240,8 +240,8 @@ first two lines on a phone and can answer from them.
   costs; mark the one that is hard to reverse (one-way).
 - **Everything else goes under a `**Details**` line.** The dashboard folds
   it, and Slack shows only the front with a pointer to the dashboard.
-- A one-line question is already the layout when the question comes first
-  (within 240 characters) and the line stays under 700.
+- A plain decision card needs its recommendation and at least one context
+  bullet in the body; a one-line question alone is not enough there.
 
 ### Product context: in the pop-up, not in the question
 
@@ -264,7 +264,13 @@ with `Qn (<row>):`, and put its choices on that line or under it as
 
 `ask_owner.py ask` checks the layout in a run the runner started and refuses a
 card that does not follow it (exit 2, `REFUSED:` with what is wrong and the
-layout); reword it and ask again. A `run-failure` card is a report the
+layout); reword it and ask again. A plain card (no `--topic`) is also refused
+without a recommendation (`--recommend` or a `**Recommendation:**` line) and
+without at least one context bullet: the why, what each option costs and the
+recommendation go in the question's body, never in a later `reply` (the card
+would show a one-line question and the substance in a follow-up box). An agent
+`reply` within five minutes of asking, before the owner wrote, prints a
+warning to that effect. A `run-failure` card is a report the
 runner writes and is exempt; `ASD_ASK_LINT=0` turns the check off together
 with the approval lint.
 

@@ -63,7 +63,7 @@ verdict:
   and stays as it is.
 - **Escalate to the owner** — the fix would change product behaviour or an
   external contract, or the comment conflicts with the dossier's contract.
-  One `ask_owner.py ask --root <R> --dossier <ID> --kind product --question '<text>' --option 'A|<label>|<consequence>' --option 'B|…|…' --recommend A --blocks '<thread url>'`
+  One `ask_owner.py ask --root <R> --dossier <ID> --kind product --question $'<decision?>\n**Recommendation:** A — <why>\n- <context>' --option 'A|<label>|<consequence>' --option 'B|…|…' --recommend A --blocks '<thread url>'`
   per thread. The thread waits for the ruling, then becomes a fix or a reply.
 
 ## Step 3 — A fresh worktree on the PR's head

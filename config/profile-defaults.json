@@ -72,6 +72,7 @@
       "url": null,
       "down": null,
       "ready_timeout": 600,
+      "register": null,
       "seed_source": null,
       "allowed_dumps": []
     },
