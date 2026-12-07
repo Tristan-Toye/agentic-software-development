@@ -32,6 +32,8 @@ import subprocess
 import sys
 import tempfile
 import time
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import git_host  # noqa: E402  (the git host, GitHub or Bitbucket, comes from the repository profile)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -41,7 +43,7 @@ class Fail(Exception):
 
 
 def run(cwd: str, *args: str, check: bool = True) -> subprocess.CompletedProcess:
-    p = subprocess.run(list(args), cwd=cwd, capture_output=True, text=True)
+    p = subprocess.run(git_host.rewrite(list(args), cwd), cwd=cwd, capture_output=True, text=True)
     if check and p.returncode != 0:
         raise Fail(f"{' '.join(args[:4])} failed: {(p.stderr or p.stdout).strip()[:400]}")
     return p

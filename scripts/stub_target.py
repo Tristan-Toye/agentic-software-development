@@ -50,6 +50,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import git_host  # noqa: E402  (the git host, GitHub or Bitbucket, comes from the repository profile)
 import branches  # noqa: E402  (the batch branch pattern and its target come from the repository profile)
 
 
@@ -62,7 +63,7 @@ def sh(cmd: list[str], cwd: str | None = None, timeout: int = 120) -> tuple[int,
 
 
 def gh(root: str, *args: str) -> tuple[int, str]:
-    return sh(shlex.split(os.environ.get("ASD_GH_BIN") or "gh") + list(args), cwd=root)
+    return sh(git_host.command(root) + list(args), cwd=root)
 
 
 def stubs(root: str) -> list[str]:

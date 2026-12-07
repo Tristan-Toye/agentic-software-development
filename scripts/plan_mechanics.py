@@ -54,6 +54,7 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import git_host  # noqa: E402  (the git host, GitHub or Bitbucket, comes from the repository profile)
 import plan_flow as pf  # noqa: E402
 import repo_profile  # noqa: E402
 
@@ -95,7 +96,7 @@ def scripts_dir():
 
 
 def run(cmd, cwd=None):
-    p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+    p = subprocess.run(git_host.rewrite(list(cmd), cwd or "."), cwd=cwd, capture_output=True, text=True)
     return p.returncode, (p.stdout + p.stderr)
 
 

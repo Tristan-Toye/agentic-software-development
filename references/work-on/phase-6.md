@@ -73,7 +73,8 @@ then run the strip again. The guards refuse a push that still carries the
 docs (`references/formats/repo-profile.md`, "Contract docs that are stripped
 before the push"). Then push `X`'s branch
 (`git push -u origin <branch>`; committed mode commits the dossier first),
-open the draft PR on the first push — `gh pr create --draft --title
+open the draft PR on the first push (on a Bitbucket repository, `delivery.host`, through
+`python3 ${PLUGIN_ROOT}/scripts/git_host.py` with the same arguments) — `gh pr create --draft --title
 "<TICKET-KEY>: <title>" --body "build in progress; description follows"`
 (under the profile's `commits.subject: conventional` the title is
 `type(scope): <summary>` and the body names the ticket), or

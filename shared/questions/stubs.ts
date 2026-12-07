@@ -10,6 +10,8 @@ import { readRunner, readViewCache, runnerActive, writeViewCacheAsync } from "./
 import { emitChange } from "./events.ts"
 import { defaults as profileDefaults, loadProfile } from "../profile.ts"
 import { answeredBy, baseName, buildLog, getRuns, repoLabel, candidateRoots, listTranscripts, mainOf, parseFrontMatter, pickDossiers, runnerOf, withBranchCopies, questionInRepo, sh, shOrNull, worktreesOf, type Pr, type QA } from "./runs.ts"
+// The git host door (GitHub or Bitbucket, from the repository profile): scripts/git_host.py hands the call to gh on GitHub.
+const GIT_HOST = ["python3", join(import.meta.dir, "..", "..", "scripts", "git_host.py")]
 
 export type StubDossier = { id: string; title: string; status: string; repo: string; via: "merged"; answered: QA[] }
 /** An in-progress dossier shown under a stub; `noPr` = no PR yet, parked on the accepting stub. */
@@ -191,7 +193,7 @@ const noGh = () => process.env.ASD_RUNS_NO_GH === "1"
 
 async function gh(main: string, args: string[]): Promise<any[] | null> {
   if (noGh()) return null
-  try { const j = JSON.parse(await sh(["gh", ...args], main, 10_000)); return Array.isArray(j) ? j : null } catch { return null }
+  try { const j = JSON.parse(await sh([...GIT_HOST, ...args], main, 10_000)); return Array.isArray(j) ? j : null } catch { return null }
 }
 /**
  * Refresh the stub, release and development remote-tracking refs of a main checkout, at most every

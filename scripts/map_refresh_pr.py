@@ -37,6 +37,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import git_host  # noqa: E402  (the git host, GitHub or Bitbucket, comes from the repository profile)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DIR = "docs/architecture"
@@ -52,7 +54,7 @@ def sh(cmd, cwd=None, timeout=None):
 
 
 def gh(root, *args):
-    return sh(shlex.split(os.environ.get("ASD_GH_BIN") or "gh") + list(args), cwd=root)
+    return sh(git_host.command(root) + list(args), cwd=root)
 
 
 def enabled(root: str, stub: str) -> bool:

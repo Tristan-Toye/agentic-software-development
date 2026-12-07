@@ -1,7 +1,8 @@
 // The hard block of the owner's agent sessions (the Slack DM agent and the dashboard chat): a mechanical refusal,
 // not a prompt rule. Pure functions; shared/claude/hard-block.ts is the PreToolUse hook that calls them.
 // Contract: references/dm-agent.md ("The hard block"). Refused:
-//   1. merging a pull request: `gh pr merge`, `gh api` with `/merge`, `mergePullRequest` or `AutoMerge` in its args,
+//   1. merging a pull request: `gh pr merge` (also through `scripts/git_host.py`, the same vocabulary for a Bitbucket
+//      repository), `gh api` with `/merge`, `mergePullRequest` or `AutoMerge` in its args,
 //      and a `git push` to production, development, main or master (also bare `git push` while on one of them);
 //   2. force and destructive pushes: -f, --force, --force-with-lease, --force-if-includes, `+refspec`, --mirror,
 //      --delete / `:ref` of a protected branch;
@@ -218,7 +219,9 @@ export function bashRule(command: string, ctx: HardCtx): string | undefined {
     if (!a.length) continue
     const name = basename(a[0])
     const args = a.slice(1)
-    const why = name === "git" ? gitRule(args, ctx) : name === "gh" ? ghRule(args) : secretRule(name, args, ctx)
+    // scripts/git_host.py speaks the gh vocabulary for a Bitbucket repository: the same rule applies to it.
+    const hostArgs = name === "git_host.py" ? args : /^python[\d.]*$/.test(name) && args[0] && basename(args[0]) === "git_host.py" ? args.slice(1) : undefined
+    const why = name === "git" ? gitRule(args, ctx) : name === "gh" ? ghRule(args) : hostArgs ? ghRule(hostArgs) : secretRule(name, args, ctx)
     if (why) return why
   }
   return undefined

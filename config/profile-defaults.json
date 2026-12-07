@@ -49,7 +49,10 @@
       "target": "development",
       "verify": "ci"
     },
-    "merge_method": "merge"
+    "merge_method": "merge",
+    "host": "github",
+    "token_file": null,
+    "token_var": null
   },
   "worktree": {
     "create": null,

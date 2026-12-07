@@ -54,6 +54,8 @@ import subprocess
 import sys
 import tempfile
 from collections import defaultdict
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import git_host  # noqa: E402  (the git host, GitHub or Bitbucket, comes from the repository profile)
 
 REVERT_DAYS = 14
 FIXUP_MIN_LINES = 3
@@ -89,7 +91,7 @@ def git(root: str, *args: str) -> str:
 
 
 def gh(root: str, *args: str) -> str:
-    return run([*shlex.split(os.environ.get("ASD_GH_BIN") or "gh"), *args], root)
+    return run([*git_host.command(root), *args], root)
 
 
 def repo_name(root: str) -> str:

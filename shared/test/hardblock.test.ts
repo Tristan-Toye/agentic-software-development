@@ -28,8 +28,11 @@ for (const c of ["gh pr merge 12", "gh pr merge 12 --squash --auto", "gh -R o/r 
   "gh api -X PUT repos/o/r/pulls/12/merge", "gh api repos/o/r/pulls/12/merge -f merge_method=squash",
   "gh api graphql -f query='mutation{mergePullRequest(input:{pullRequestId:\"x\"}){clientMutationId}}'",
   "gh api graphql -f query='mutation{enablePullRequestAutoMerge(input:{pullRequestId:\"x\"}){clientMutationId}}'",
-  "bash -c 'gh pr merge 1'", "echo $(gh pr merge 1)", "/usr/local/bin/gh pr merge 1", "rtk gh pr merge 1"]) refused(c)
-for (const c of ["gh pr create --title t", "gh pr view 12 --json mergeable", "gh pr list", "gh pr checks 12", "gh api repos/o/r/pulls/12", "gh api repos/o/r/issues"]) allowed(c)
+  "bash -c 'gh pr merge 1'", "echo $(gh pr merge 1)", "/usr/local/bin/gh pr merge 1", "rtk gh pr merge 1",
+  "python3 scripts/git_host.py pr merge 1", "python3 /p/scripts/git_host.py pr merge 1 --squash", "./scripts/git_host.py pr merge 1",
+  "cd x && python3.14 scripts/git_host.py pr merge 1"]) refused(c)
+for (const c of ["gh pr create --title t", "gh pr view 12 --json mergeable", "gh pr list", "gh pr checks 12", "gh api repos/o/r/pulls/12", "gh api repos/o/r/issues",
+  "python3 scripts/git_host.py pr view 12 --json mergeable", "python3 scripts/git_host.py pr create --title t --body b"]) allowed(c)
 
 for (const c of ["git push origin production", "git push origin development", "git push origin main", "git push origin master", "git push -u origin HEAD:production",
   "git push origin feat/x:main", "git push origin refs/heads/main", "git -C /x push origin main", "git push --all origin"]) refused(c)

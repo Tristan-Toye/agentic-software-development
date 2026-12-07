@@ -200,7 +200,9 @@
 4. **Push the branch and open the PR — or, under `ci`, finish the draft.**
    Under `ci` the branch is already on the remote and the draft PR already
    open from Phase 6: set the description as its body (`gh pr edit
-   --body-file <draft>`) and mark it ready (`gh pr ready`). Under `local`,
+   --body-file <draft>`) and mark it ready (`gh pr ready`); on a Bitbucket
+   repository (`delivery.host`) both go through
+   `python3 ${PLUGIN_ROOT}/scripts/git_host.py` with the same arguments. Under `local`,
    open it programmatically now when the host supports it. Under the
    profile's `contract_docs: strip_before_push` this is the first push:
    strip the contract docs first, exactly as Phase 6 says for `ci` (strip,

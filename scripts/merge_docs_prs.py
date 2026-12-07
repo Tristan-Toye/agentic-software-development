@@ -34,13 +34,15 @@ import shlex
 import subprocess
 import sys
 import time
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import git_host  # noqa: E402  (the git host, GitHub or Bitbucket, comes from the repository profile)
 
 DOC_RE = re.compile(r"^(\.discovery/|docs/)|\.md$")
 ID_RE = re.compile(r"^\.discovery/dossiers/([A-Z][A-Z0-9]*-\d+)-[^/]*\.md$")
 
 
 def gh(root: str, *args: str, timeout: int = 120) -> tuple[int, str]:
-    cmd = shlex.split(os.environ.get("ASD_GH_BIN") or "gh") + list(args)
+    cmd = git_host.command(root) + list(args)
     try:
         p = subprocess.run(cmd, cwd=root, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired) as e:
