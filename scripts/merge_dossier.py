@@ -3447,8 +3447,8 @@ def main(argv: list[str] | None = None) -> int:
         print("\n".join(lines))
         return 0 if done else 1
     if a.integrate and a.root:
-        if not re.fullmatch(r"(?:stub|release)/[\w.-]+", a.integrate):
-            print("merge_dossier: --integrate takes a stub branch, e.g. stub/2026-11-03", file=sys.stderr); return 2
+        if not branches.stub_branch_ok(os.path.abspath(a.root), a.integrate):
+            print("merge_dossier: --integrate takes a stub branch, e.g. stub/2026-11-03 (or the profile's batch prefix, feature/<name>)", file=sys.stderr); return 2
         return integrate(os.path.abspath(a.root), a.integrate)
     if not a.id or not a.root or not re.fullmatch(r"[A-Za-z][A-Za-z0-9]*-\d+", a.id):
         ap.print_usage(sys.stderr)

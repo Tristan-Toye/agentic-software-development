@@ -71,6 +71,18 @@ def stub_prefix(root: str = ".") -> str:
     return p.split("<", 1)[0]
 
 
+def stub_branch_ok(root: str, branch: str) -> bool:
+    """A branch /stub may integrate: stub/<name>, release/<name>, or the profile's stub prefix plus a plain name
+    (feature/<name> where delivery.stub.branch is feature/<name>); the dashboard's stub control holds the same rule."""
+    if re.fullmatch(r"(?:stub|release)/[\w.-]+", branch):
+        return True
+    try:
+        pre = stub_prefix(root)
+    except Exception:  # no profile, or one without delivery.stub: only the two fixed prefixes
+        return False
+    return bool(pre) and branch.startswith(pre) and re.fullmatch(r"[\w.-]+", branch[len(pre):]) is not None
+
+
 def stub_target(root: str = ".") -> str:
     return _profile(root)["delivery"]["stub"]["target"]
 
