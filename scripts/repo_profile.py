@@ -167,7 +167,7 @@ SCHEMA = {
     "commits": {"subject": ("key-prefix", "conventional")},
     "guardrails": {"blocked_commands": _str_list},
     "proofs": {
-        "stack": {"up": _NULL_STR, "url": _NULL_STR, "down": _NULL_STR, "ready_timeout": _positive_int,
+        "stack": {"up": _NULL_STR, "url": _NULL_STR, "down": _NULL_STR, "ready_timeout": _positive_int, "register": _NULL_STR,
                   "seed_source": _NULL_STR, "allowed_dumps": _str_list_or_empty},
         "login": _NULL_STR,
         "integration_tests": _NULL_STR,
@@ -445,6 +445,7 @@ def selftest() -> int:
                     ({"proofs": {"attach": "commit:../x"}}, "proofs.attach"),
                     ({"proofs": {"gui": {"viewports": [{"name": "d", "width": 0, "height": 9}]}}}, "proofs.gui.viewports"),
                     ({"proofs": {"stack": {"ready_timeout": True}}}, "proofs.stack.ready_timeout"),
+                    ({"proofs": {"stack": {"register": 5}}}, "proofs.stack.register"),
                     ({"proofs": {"stack": {"allowed_dumps": "envoy-demo"}}}, "proofs.stack.allowed_dumps")):
                 with open(inrepo, "w") as f:
                     json.dump(bad_doc, f)

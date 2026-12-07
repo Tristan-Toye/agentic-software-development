@@ -45,6 +45,7 @@ import selectors
 import shlex
 import shutil
 import signal
+import socket
 import ssl
 import struct
 import subprocess
@@ -422,6 +423,38 @@ def reachable(url: str) -> bool:
         return False
 
 
+def probe(url: str) -> str | None:
+    """None when the URL answers (below 500), else the reason it does not. Insecure TLS is accepted."""
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    try:
+        with urllib.request.urlopen(url, timeout=5, context=ctx) as resp:
+            return None if resp.status < 500 else f"HTTP {resp.status}"
+    except urllib.error.HTTPError as e:
+        return None if e.code < 500 else f"HTTP {e.code}"
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        return str(getattr(e, "reason", None) or e)[:200]
+
+
+def ensure_route(root: str, conf: dict, url: str) -> None:
+    """Right before a capture: re-run `proofs.stack.register` (the route a sibling stack or a worktree removal may
+    have deleted since `up` logged success), then probe the URL. An unreachable URL fails at once, precisely."""
+    cmd = conf["stack"].get("register")
+    if cmd:
+        try:
+            r = shell(root, cmd, timeout=120)
+        except subprocess.TimeoutExpired:
+            raise Failure(f"PROOF-CAPTURE: blocked — proofs.stack.register timed out after 120 s: {cmd[:80]}")
+        if r.returncode != 0:
+            raise Failure(f"PROOF-CAPTURE: blocked — proofs.stack.register failed (exit {r.returncode}): "
+                          f"{(r.stderr or r.stdout).strip()[:200]}")
+    err = probe(url)
+    if err:
+        raise Failure(f"PROOF-CAPTURE: blocked — {url} unreachable" + (" after re-register" if cmd else "")
+                      + f": {err}")
+
+
 def stack_status(root: str) -> dict:
     path = state_file(root)
     if not os.path.isfile(path):
@@ -657,6 +690,7 @@ def capture(root: str, did: str, phase: str, steps: str | None = None, out: str 
     login_proc = None
     try:
         url = st.get("url") or base_url(root, conf)
+        ensure_route(root, conf, url)
         env = dict(toolchain_env(root), **(driver_env or {}))
         if spec.get("login", True):
             login_url, login_proc = login_process(root, conf)
@@ -1318,6 +1352,27 @@ def selftest() -> int:
             check("stack up: ready, URL read, seed checked", st.get("url", "").startswith("http://127.0.0.1")
                   and st["seed"].get("checked") and stack_status(repo)["up"], json.dumps(st)[:200])
             check("stack up twice reuses the running stack", stack_up(repo).get("started") is False)
+            marker = os.path.join(td, "registered")
+            rconf = {"stack": {"register": f"echo x >> {shlex.quote(marker)}"}}
+            st2 = stack_up(repo)
+            ensure_route(repo, rconf, f"http://127.0.0.1:{port}/")
+            check("ensure_route: runs register, then the URL answers", os.path.isfile(marker))
+            dead = socket.socket()
+            dead.bind(("127.0.0.1", 0))
+            dport = dead.getsockname()[1]
+            dead.close()
+            try:
+                ensure_route(repo, rconf, f"http://127.0.0.1:{dport}/")
+                check("ensure_route: an unreachable URL fails fast", False)
+            except Failure as e:
+                check("ensure_route: an unreachable URL fails fast with the precise reason",
+                      str(e).startswith(f"PROOF-CAPTURE: blocked — http://127.0.0.1:{dport}/ unreachable after re-register: "), str(e))
+            try:
+                ensure_route(repo, {"stack": {"register": "echo boom >&2; exit 3"}}, f"http://127.0.0.1:{port}/")
+                check("ensure_route: a failing register blocks", False)
+            except Failure as e:
+                check("ensure_route: a failing register blocks", "register failed (exit 3): boom" in str(e), str(e))
+            check("ensure_route: no register still probes", ensure_route(repo, {"stack": {}}, f"http://127.0.0.1:{port}/") is None)
             down = stack_down(repo)
             check("stack down stops what up started", down["stopped"] and not stack_status(repo)["up"])
             with open(seed, "w") as f:

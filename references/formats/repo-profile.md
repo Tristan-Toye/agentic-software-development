@@ -102,6 +102,7 @@ through `scripts/worktree_cmd.py`.
 | `proofs.stack.url` | `null` | A command that prints the stack's base URL; the stack is ready when that URL answers. |
 | `proofs.stack.down` | `null` | A command that stops the stack. The process group `up` started is stopped in any case. |
 | `proofs.stack.ready_timeout` | `600` | Seconds `up` waits for the URL to answer. |
+| `proofs.stack.register` | `null` | A command (run from the checkout) that re-registers the stack's route, for example its HTTPS proxy site, which a sibling stack leasing the same ports or a worktree removal can delete after `up` logged success. `capture` runs it right before each capture, then probes the `url` (insecure TLS accepted, 5 s timeout); an unreachable URL stops the capture at once with `PROOF-CAPTURE: blocked — <url> unreachable after re-register: <error>` instead of waiting out `ready_timeout`. |
 | `proofs.stack.seed_source` | `null` | A command that prints the name of the data the stack was seeded from. |
 | `proofs.stack.allowed_dumps` | `[]` | The seed data a proof may run on. When set, `up` stops a stack whose `seed_source` names other data. |
 | `proofs.login` | `null` | A command that prints a one-use login URL and stays alive until it is used. The URL is a credential: only the driver's environment holds it. |

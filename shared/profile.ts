@@ -25,7 +25,7 @@ export type Profile = {
   commits: { subject: "key-prefix" | "conventional" }
   guardrails: { blocked_commands: string[] }
   proofs: {
-    stack: { up: string | null; url: string | null; down: string | null; ready_timeout: number; seed_source: string | null; allowed_dumps: string[] }
+    stack: { up: string | null; url: string | null; down: string | null; ready_timeout: number; register: string | null; seed_source: string | null; allowed_dumps: string[] }
     login: string | null
     integration_tests: string | null
     gui: { paths: string[]; viewports: { name: string; width: number; height: number }[]; playwright_from: string }
