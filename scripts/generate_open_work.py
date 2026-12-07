@@ -670,6 +670,24 @@ def _dossier(id_: str, **kw: object) -> str:
     return "\n".join(lines)
 
 
+def _check_no_tdz() -> list[str]:
+    """A top-level `const NAME = ... =>` helper must not be called on an earlier line of the template: the page script
+    runs top to bottom, so such a call throws "Cannot access NAME before initialization" and the whole report stays
+    blank (the graph helpers once did). Function declarations are hoisted and are the safe form."""
+    lines = TEMPLATE.read_text(encoding="utf-8").split("\n")
+    bad = []
+    for i, line in enumerate(lines):
+        m = re.match(r"^(?:const|let) ([A-Za-z_$][\w$]*) = (?:\([^)]*\)|[A-Za-z_$][\w$]*) =>", line)
+        if not m:
+            continue
+        name = m.group(1)
+        for j in range(i):
+            if re.search(rf"(?<![\w$.]){re.escape(name)}\(", lines[j]):
+                bad.append(f"template line {j + 1} calls {name}() before its const definition at line {i + 1}")
+                break
+    return bad
+
+
 def _check_flows_js() -> list[str]:
     """Check the template's flow splitting, completed frontier and root stubs.
 
@@ -694,8 +712,8 @@ def _check_flows_js() -> list[str]:
                              template, re.DOTALL | re.MULTILINE)
     blocks_match = re.search(r"^function resolveBlocks\(dossiers, blockers\) \{\n.*?^\}$",
                              template, re.DOTALL | re.MULTILINE)
-    key_match = re.search(r"^const isTicketKey = .*$", template, re.MULTILINE)
-    group_match = re.search(r"^const groupOf = .*$", template, re.MULTILINE)
+    key_match = re.search(r"^function isTicketKey\(b\) .*$", template, re.MULTILINE)
+    group_match = re.search(r"^function groupOf\(d\) .*$", template, re.MULTILINE)
     if not (helper_match and blocks_match and key_match and group_match):
         return ["template no longer defines resolveBlockers, isTicketKey and groupOf"]
     if not shutil.which("node"):
@@ -846,7 +864,7 @@ def _check_focus_js() -> list[str]:
     helpers = [re.search(p, template, re.MULTILINE) for p in (
         r"^function resolveBlockers\(dossiers\) \{\n(?s:.*?)^\}$",
         r"^function resolveBlocks\(dossiers, blockers\) \{\n(?s:.*?)^\}$",
-        r"^const isTicketKey = .*$", r"^const groupOf = .*$")]
+        r"^function isTicketKey\(b\) .*$", r"^function groupOf\(d\) .*$")]
     if not m or not all(helpers):
         return ["template no longer defines focusModel, resolveBlockers, isTicketKey and groupOf"]
     if not shutil.which("node"):
@@ -1276,6 +1294,7 @@ console.log(JSON.stringify({through, overlap, edges, wide, n: fixtures.length, s
         check("nothing to do" in run_uninstall(), "uninstall is idempotent")
 
         failures.extend(_check_flows_js())
+        failures.extend(_check_no_tdz())
         failures.extend(_check_focus_js())
         tpl = TEMPLATE.read_text(encoding="utf-8")
         lr_html = render(tpl, build_payload(root, today))
