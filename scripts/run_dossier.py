@@ -4511,7 +4511,7 @@ for raw in sys.stdin:
             out({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": f"bx{n}{turn}", "content": "ok"}]}})
             time.sleep(a.get("after", 0))
         elif "ask" in a:
-            r = subprocess.run([sys.executable, ask, "ask", "--root", os.getcwd(), "--dossier", a["dossier"], "--question", "Which?", "--option", "A|one|c1", "--option", "B|two|c2", "--blocks", "build"], capture_output=True, text=True)
+            r = subprocess.run([sys.executable, ask, "ask", "--root", os.getcwd(), "--dossier", a["dossier"], "--question", "Which?\n**Recommendation:** A — it is the default choice.\n- context: one is the default.", "--option", "A|one|c1", "--option", "B|two|c2", "--blocks", "build"], capture_output=True, text=True)
             final = a["final"].replace("{id}", r.stdout.strip())
         elif "reply" in a:
             subprocess.run([sys.executable, ask, "reply", a["reply"], "--text", "because"], capture_output=True)
@@ -11240,7 +11240,7 @@ for raw in sys.stdin:
             out({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": f"bx{n}{turn}", "content": "ok"}]}})
             time.sleep(a.get("after", 0))
         elif "ask" in a:
-            r = subprocess.run([sys.executable, ask, "ask", "--root", os.getcwd(), "--dossier", a["dossier"], "--question", "Which?", "--option", "A|one|c1", "--option", "B|two|c2", "--blocks", "build"], capture_output=True, text=True)
+            r = subprocess.run([sys.executable, ask, "ask", "--root", os.getcwd(), "--dossier", a["dossier"], "--question", "Which?\n**Recommendation:** A — it is the default choice.\n- context: one is the default.", "--option", "A|one|c1", "--option", "B|two|c2", "--blocks", "build"], capture_output=True, text=True)
             final = a["final"].replace("{id}", r.stdout.strip())
         elif "reply" in a:
             subprocess.run([sys.executable, ask, "reply", a["reply"], "--text", "because"], capture_output=True)
