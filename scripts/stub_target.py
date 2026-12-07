@@ -121,10 +121,24 @@ def in_batch(root: str, name: str, branch: str) -> bool:
     return bool(name) and _family_rank(root, name, branch) > 0
 
 
+def unnamed_batch(root: str, branch: str) -> bool:
+    """Whether `branch` is a batch branch of no named batch: always when the pattern has no `<name>` (one accepting branch);
+    with `<name>`, only the default `batch-<date>` family (`feature/batch-2026-12-07`, `feature/batch-2026-12-07-2`)."""
+    try:
+        pat = branches.stub_pattern(root)
+    except Exception:
+        return True
+    if "<name>" not in pat:
+        return True
+    rx = re.escape(pat).replace(re.escape("<name>"), r"batch-\d{4}-\d{2}-\d{2}(?:-\d+)?").replace(re.escape("<date>"), r"\d{4}-\d{2}-\d{2}")
+    return re.fullmatch(rx, branch) is not None
+
+
 def batch_allows(root: str, dossier: str | None, branch: str) -> bool:
-    """Whether a dossier may merge into `branch`: always without a batch; with one, only into its own batch's branches."""
+    """Whether a dossier may merge into `branch`: with a batch, only into its own batch's branches; without one, only into
+    an unnamed batch branch (never into another parent's named batch)."""
     name = batch_of(root, dossier)
-    return not name or in_batch(root, name, branch)
+    return in_batch(root, name, branch) if name else unnamed_batch(root, branch)
 
 
 def integration_branch(root: str, dossier: str | None, dry: bool = False) -> tuple[int, str]:
@@ -154,6 +168,8 @@ def target(root: str, dry: bool, name: str | None = None) -> tuple[int, str]:
     cands = stubs(root)
     if named:
         cands = sorted((b for b in cands if in_batch(root, name, b)), key=lambda b: -_family_rank(root, name, b))
+    else:
+        cands = [b for b in cands if unnamed_batch(root, b)]   # a dossier with no batch never lands on a named batch
     for b in cands:
         st = into_dev(root, b)
         if not st:
@@ -394,9 +410,13 @@ def selftest() -> int:
             put({"feature/alpha": "MERGED"})
             rc2, a2 = integration_branch(w, "W-1")
             check("a merged batch: its next cut is feature/alpha-2, never another batch's branch", (rc2, a2) == (0, "feature/alpha-2") and integration_branch(w, "W-2") == (0, "feature/beta"), a2)
-            check("a dossier is allowed on its own batch's branches only (a dossier with no batch: anywhere)",
+            check("a dossier is allowed on its own batch's branches only (a dossier with no batch: only an unnamed batch-<date> branch)",
                   batch_allows(w, "W-1", "feature/alpha") and batch_allows(w, "W-1", "feature/alpha-2") and not batch_allows(w, "W-1", "feature/beta")
-                  and batch_allows(w, "W-3", "feature/beta") and batch_allows(w, "W-2", "feature/beta") and not batch_allows(w, "W-2", "feature/alpha"))
+                  and not batch_allows(w, "W-3", "feature/beta") and batch_allows(w, "W-3", "feature/batch-2026-12-07")
+                  and batch_allows(w, "W-3", "feature/batch-2026-12-07-2") and batch_allows(w, "W-2", "feature/beta") and not batch_allows(w, "W-2", "feature/alpha"))
+            rn, nb = integration_branch(w, "W-3", True)
+            check("no batch: never a named batch's branch, though feature/beta is open and newest (Envoy W-001)",
+                  rn == 0 and re.fullmatch(r"cut feature/batch-\d{4}-\d{2}-\d{2}", nb) is not None, nb)
             # no batch: exactly what target() gave before (the newest branch with no PR into the target)
             check("no batch: integration_branch is target() unchanged", integration_branch(w, "W-3") == target(w, False) and integration_branch(w, None) == target(w, False))
             # the plan's contract worktree

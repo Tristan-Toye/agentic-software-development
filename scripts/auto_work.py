@@ -2359,8 +2359,8 @@ def batch_selftest(check) -> None:
             facts = {"stubs": [{"branch": "feature/alpha", "state": "accepting"}, {"branch": "feature/beta", "state": "accepting"}],
                      "runs": [{"id": d, "status": "pr", "runner": {"state": "done", "command": "work-on"}} for d in ("B1", "B2", "B3")]}
             out = eager_step("repo", root, facts)
-            check("batches: eager merge queues a dossier from the stub of its own batch (B1 on alpha, B2 on beta) and a batchless one anywhere (B3)",
-                  sorted(out) == ["B1", "B2", "B3"] and sorted(enq) == ["B1", "B2", "B3"], str((out, enq)))
+            check("batches: eager merge queues a dossier from the stub of its own batch (B1 on alpha, B2 on beta); a batchless one on a named batch is not queued (B3)",
+                  sorted(out) == ["B1", "B2"] and sorted(enq) == ["B1", "B2"], str((out, enq)))
             enq.clear(); on.update({"feature/alpha": ["B2"], "feature/beta": ["B1"]})
             out = eager_step("repo", root, facts)
             check("batches: a dossier whose PR is on another batch's branch is never queued", out == [] and enq == [], str((out, enq)))
