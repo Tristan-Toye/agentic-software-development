@@ -113,5 +113,8 @@
   "knowledge": null,
   "closeout_review": {
     "command": null
+  },
+  "auto_work": {
+    "mode": "full"
   }
 }

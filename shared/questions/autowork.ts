@@ -6,14 +6,24 @@ import { join } from "node:path"
 import { runsDir } from "./runstore.ts"
 import { flowsFile, flowsFor, flowsOfAsync, profileFlows } from "./deliveryflows.ts"
 import { readJsonAsync } from "./asyncio.ts"
+import { loadProfile } from "../profile.ts"
 
 export type AutoMember = { id: string; stage: string; state: string; error: string; rounds: number }
 export type AutoPaused = { reason: string; kind: string; member: string; action: string; at: string }
+export type AutoHandoff = { branch: string; phase: string; members: string[]; note: string }
 export type AutoState = {
   repo: string; cycle: number; step: string; phase: string; started: string; stub: string; integrating: string
   paused: AutoPaused | null; members: AutoMember[]; note: string; request: string | null; ts: string
+  handoffs: AutoHandoff[]   // hand-off mode: one per batch (stub or feature branch) that went to Integrate, /stub and the owner's merge
 }
-export type AutoView = { repo: string; root: string; on: boolean; state: AutoState | null }
+export type AutoMode = "full" | "handoff"
+export type AutoView = { repo: string; root: string; on: boolean; mode: AutoMode; state: AutoState | null }
+
+/** The repository profile's `auto_work.mode` (references/formats/repo-profile.md): `handoff` stops at the stub's PR for the owner to merge. A profile that does not load reads `full`, as the script does. */
+export function autoWorkMode(root: string): AutoMode {
+  const r = loadProfile(root)
+  return "profile" in r && r.profile.auto_work?.mode === "handoff" ? "handoff" : "full"
+}
 
 export const autoWorkScript = (): string => process.env.ASD_AUTO_WORK_BIN || join(import.meta.dir, "..", "..", "scripts", "auto_work.py")
 export const switchFile = (): string => process.env.ASD_STUB_AUTOMERGE_FILE || join(homedir(), ".agentic", "stub-auto-merge.json")
@@ -22,7 +32,7 @@ function readJson(path: string): any {
   try { return JSON.parse(readFileSync(path, "utf8")) } catch { return null }
 }
 
-/** The one switch of a repository: automatic work (and, with it, the scripted stub merge). Off unless the file says so. */
+/** The one switch of a repository: automatic work (and, with it, the scripted stub merge, except in hand-off mode). Off unless the file says so. */
 export const autoWorkOn = (repo: string, file = switchFile()): boolean => !!readJson(file)?.[repo]?.auto_work
 
 export const autoWorkOnAsync = async (repo: string, file = switchFile()): Promise<boolean> => !!(await readJsonAsync(file))?.[repo]?.auto_work
@@ -53,6 +63,7 @@ function autoStateOf(repo: string, s: any): AutoState | null {
     paused: s.paused ? { reason: String(s.paused.reason ?? ""), kind: String(s.paused.kind ?? ""), member: String(s.paused.member ?? ""), action: String(s.paused.action ?? ""), at: String(s.paused.at ?? "") } : null,
     members: s.members.map((m: any) => ({ id: String(m.id), stage: String(m.stage ?? ""), state: String(m.state ?? ""), error: String(m.error ?? ""), rounds: Number(m.rounds) || 0 })),
     note: String(s.note ?? ""), request: s.request ? String(s.request) : null, ts: String(s.ts ?? ""),
+    handoffs: Object.entries(s.handoff && typeof s.handoff === "object" ? s.handoff : {}).map(([branch, h]: [string, any]) => ({ branch, phase: String(h?.phase ?? ""), members: Array.isArray(h?.members) ? h.members.map(String) : [], note: String(h?.note ?? "") })),
   }
 }
 
@@ -83,10 +94,10 @@ export function buildFacts(runs: RunLike[], stubs: { repo: string; main: string;
 }
 
 /** What the page shows per repository: the switch and the cycle. Only repositories with a dossier are listed. */
-export function viewsFor(runs: { repo: string; root: string; main?: string }[], on: (repo: string) => boolean = autoWorkOn, state: (repo: string) => AutoState | null = readAutoState): AutoView[] {
+export function viewsFor(runs: { repo: string; root: string; main?: string }[], on: (repo: string) => boolean = autoWorkOn, state: (repo: string) => AutoState | null = readAutoState, mode: (root: string) => AutoMode = autoWorkMode): AutoView[] {
   const seen = new Map<string, string>()
   for (const r of runs) if ((r.main || r.root) && !seen.has(r.repo)) seen.set(r.repo, r.main || r.root)
-  return [...seen].map(([repo, root]) => ({ repo, root, on: on(repo), state: state(repo) }))
+  return [...seen].map(([repo, root]) => ({ repo, root, on: on(repo), mode: mode(root), state: state(repo) }))
 }
 
 /** `viewsFor` with the switch and the state files read off the main thread: the request path's version. */
