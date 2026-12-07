@@ -1051,7 +1051,7 @@ def step_member(st: dict, m: dict, run: dict | None, all_runs: dict | None = Non
         if m["lag"] < LAG_TICKS:     # a status write may land late: wait before believing "not ready"
             return
         if want == "plan":           # the owner's ruling: plan again, until the dossier reads ready (questions, failures and stops are handled above)
-            if m["id"].upper() not in planning_ids(st["repo"]):
+            if m["id"].upper() not in planning_ids(st["repo"]) and not stale_status(st, m, status):
                 launch(st, m, "plan", r)
             return
         if m["accepted"]:
@@ -1076,7 +1076,20 @@ def step_member(st: dict, m: dict, run: dict | None, all_runs: dict | None = Non
         return
     if m["id"].upper() in planning_ids(st["repo"]):   # a seed / plan-from-deferred run is still writing it: wait, never a second /plan
         return
+    if stale_status(st, m, status):
+        return
     launch(st, m, want, r)
+
+
+def stale_status(st: dict, m: dict, status: str) -> bool:
+    """The facts are a tick behind the dossier file: a seed /plan run that just ended wrote `ready` after the dashboard read
+    `planned`, and the same tick no longer sees that run in planning_ids (envoy W-009, 2026-12-07: a second /plan four
+    seconds after the seed run ended). Wait for the next tick's facts rather than launch from the old status."""
+    now_status = dossier_file_status(st["root"], m["id"])
+    if now_status is None or now_status == status:
+        return False
+    m["state"] = f"waiting for fresh facts (the file reads {now_status}, the facts {status})"
+    return True
 
 
 ASK_TEXT = ("The runner's check: /work-on ended, but the dossier front matter reads `status: {status}`, not `pr` or `done`. "
@@ -2055,6 +2068,18 @@ def selftest() -> int:
         check("the adopted C is waited for, never started again", "running" == members()["C"]["state"] and not any(l.startswith("runner C ") for l in log()), (members()["C"], log()))
         check("A /work-on, F /work-on and D /plan are started through the runner",
               sorted(log()) == sorted([f"runner A --root {root} --command work-on", f"runner D --root {root} --command plan", f"runner F --root {root} --command work-on"]), log())
+        # stale facts on the member path: the seed /plan that wrote Z just ended (so planning_ids no longer names Z) and its
+        # file reads ready, but the facts still say planned: no second /plan this tick (envoy W-009, 2026-12-07)
+        os.makedirs(os.path.join(root, ".discovery", "dossiers"), exist_ok=True)
+        zf = os.path.join(root, ".discovery", "dossiers", "Z-x.md")
+        with open(zf, "w") as fh:
+            fh.write("---\nid: Z\nstatus: ready\n---\n# t\n")
+        zs = {"repo": repo, "root": root, "members": [], "paused": None}
+        zm = {"id": "Z", "stage": "plan", "state": "pending", "error": "", "launch": None, "lag": 0, "asked": None, "accepted": False, "rounds": 0, "retried": False}
+        n0 = len(log()); step_member(zs, zm, run_("Z", "planned"))
+        check("stale facts: a member whose file already reads ready is not given /plan; it waits for fresh facts",
+              not [l for l in log()[n0:] if l.startswith("runner Z ")] and zm["launch"] is None and "fresh facts" in zm["state"], (log()[n0:], zm))
+        os.remove(zf)
         before = log()
         facts_runs.append(run_("N", "ready"))   # created after START
         setrun("C", status="done", runner=runner("done", "work-on"))   # the blocker finishes mid-cycle
