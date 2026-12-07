@@ -10,6 +10,9 @@ trace, no state file, no anomaly log, and no template directory.
 │   └── <ID>-<slug>.md      # One work item: its contract, its packages, its
 │                           #   criteria, its build log. Front matter carries
 │                           #   the machine state. KEPT after the build.
+├── research/
+│   └── R-<n>-<slug>/       # /research: research.md (formats/research.md),
+│                           #   notes/ and sources/ (PDFs; never committed)
 └── deferred-ledger.md      # /deferred's fallback ledger, when no dossier
                             #   covers the changeset. Append-only, one block
                             #   per changeset. Local, never committed.
