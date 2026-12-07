@@ -77,6 +77,8 @@ def planning_runs(repo: str, runs_dir: str) -> dict[str, dict]:
                                 out.setdefault(lid, {"key": key, "state": st.get("state")})
         except OSError:
             pass
+        for m in _build_log_ids(key, st):
+            out.setdefault(m, {"key": key, "state": st.get("state")})
         cands.append((key, short, st))
     # Second pass, after every stronger signal: an empty dossier file a run created goes to the run whose seed slug it
     # carries, else to the one live planning run that could have made it; with several and no slug match, to none.
@@ -91,6 +93,33 @@ def planning_runs(repo: str, runs_dir: str) -> dict[str, dict]:
         pick = named or (fits if len(fits) == 1 else [])
         if pick:
             out[pid] = {"key": pick[0][0], "state": pick[0][1].get("state")}
+    return out
+
+
+def _build_log_ids(key: str, st: dict) -> list[str]:
+    """Ids of the dossiers whose file names one of this run's own questions (`<key>.Qn`): /plan logs every owner question
+    in the dossier's Build log (`ask_owner.py ask --build-log`, `QUESTION: <id> ...`), and a seed run's questions carry
+    the run key. A structural link that holds whatever wording the run's updates use (envoy W-009, 2026-12-07: "The plan
+    is now dossier W-009" matched no claim pattern, so automatic work queued a second /plan of it)."""
+    root = str(st.get("root") or "")
+    if not root:
+        return []
+    d = os.path.join(root, ".discovery", "dossiers")
+    needle = re.compile(rf"\b{re.escape(key)}\.Q\d+\b")
+    out = []
+    try:
+        for name in sorted(os.listdir(d)):
+            m = re.match(r"([A-Z][A-Z0-9]*-\d+)(?:-.*)?\.md$", name)
+            if not m:
+                continue
+            try:
+                with open(os.path.join(d, name), encoding="utf-8", errors="replace") as fh:
+                    if needle.search(fh.read()):
+                        out.append(m.group(1).upper())
+            except OSError:
+                continue
+    except OSError:
+        return []
     return out
 
 
@@ -180,6 +209,14 @@ def selftest() -> int:
               got.get("W-039") == "q.seed-cognito-oidc-provider" and "W-038" in got, got)
         os.utime(os.path.join(dd, "W-039-unrelated-thing.md"), (1e9, 1e9))
         check("an empty file older than the run is not its claim", "W-039" not in planning_runs("q", runs))
+        with open(os.path.join(dd, "W-041-rfq-outcome.md"), "w") as fh:
+            fh.write("---\nid: W-041\nstatus: planned\n---\n\n## Build log\n\n- QUESTION: Q1 ticket (q.seed-cognito-oidc-provider.Q1) — new ticket\n")
+        with open(os.path.join(dd, "W-042-other.md"), "w") as fh:
+            fh.write("---\nid: W-042\n---\n- QUESTION: Q1 (q.seed-cognito-oidc-provider-two.Q1)\n")
+        got = planning_runs("q", runs)
+        check("a dossier whose Build log names a live seed run's own question is that run's claim, whatever the wording "
+              "(envoy W-009); a longer key that only starts with it is not",
+              got.get("W-041", {}).get("key") == "q.seed-cognito-oidc-provider" and "W-042" not in got, got)
     return 1 if bad else 0
 
 

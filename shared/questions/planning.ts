@@ -68,6 +68,35 @@ async function placeholderIdsAsync(st: RunnerRec): Promise<Placeholder[]> {
   return out.sort()
 }
 
+/** Ids of the dossiers whose file names one of this run's own questions (`<key>.Qn`): /plan logs every owner question in
+ *  the dossier's Build log, so this links a seed run to its dossier whatever wording its updates use (envoy W-009). */
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+function buildLogIds(key: string, st: RunnerRec): string[] {
+  if (!st.root) return []
+  const needle = new RegExp(`\\b${escapeRe(key)}\\.Q\\d+\\b`)
+  const out: string[] = []
+  try {
+    for (const name of readdirSync(dossierDir(st)).sort()) {
+      const m = name.match(PH_NAME); if (!m) continue
+      try { if (needle.test(readFileSync(join(dossierDir(st), name), "utf8"))) out.push(m[1].toUpperCase()) } catch { /* unreadable */ }
+    }
+  } catch { return [] }
+  return out
+}
+async function buildLogIdsAsync(key: string, st: RunnerRec): Promise<string[]> {
+  if (!st.root) return []
+  const needle = new RegExp(`\\b${escapeRe(key)}\\.Q\\d+\\b`)
+  const out: string[] = []
+  try {
+    for (const name of (await readdir(dossierDir(st))).sort()) {
+      const m = name.match(PH_NAME); if (!m) continue
+      const text = await readText(join(dossierDir(st), name))
+      if (text !== null && needle.test(text)) out.push(m[1].toUpperCase())
+    }
+  } catch { return [] }
+  return out
+}
+
 /** The second pass, after every stronger signal: an empty dossier file goes to the run whose seed slug it carries (the
  *  longest seed slug the file's slug starts with), else to the one live planning run that could have made it; none else. */
 function assignPlaceholders(out: Record<string, PlanningRun>, cands: { key: string; state: string; ph: Placeholder[] }[]): void {
@@ -97,6 +126,7 @@ export function planningRuns(repo: string, dir = runsDir()): Record<string, Plan
     try { st = JSON.parse(readFileSync(join(dir, n), "utf8")) || {} } catch { continue }
     if (st.command !== "plan" || !st.state || !LIVE.includes(st.state)) continue
     cands.push({ key, state: st.state, ph: placeholderIds(st) })
+    for (const id of buildLogIds(key, st)) out[id] ??= { key, state: st.state }
     for (const id of questionIds(repo, (st.questions ?? []).join(" "))) out[id.toUpperCase()] ??= { key, state: st.state }
     let text = ""
     try { text = readFileSync(join(dir, `${key}.jsonl`), "utf8") } catch { continue }
@@ -125,6 +155,7 @@ export async function planningRunsAsync(repo: string, dir = runsDir()): Promise<
     try { st = JSON.parse(rtext) || {} } catch { continue }
     if (st.command !== "plan" || !st.state || !LIVE.includes(st.state)) continue
     cands.push({ key, state: st.state, ph: await placeholderIdsAsync(st) })
+    for (const id of await buildLogIdsAsync(key, st)) out[id] ??= { key, state: st.state }
     for (const id of questionIds(repo, (st.questions ?? []).join(" "))) out[id.toUpperCase()] ??= { key, state: st.state }
     const path = join(dir, `${key}.jsonl`)
     const sig = await fileSig(path)
