@@ -189,7 +189,7 @@ SCHEMA = {
     "command_runs": ("session", "runner"),
     "knowledge": _NULL_STR,
     "closeout_review": {"command": _NULL_STR},
-    "auto_work": {"mode": ("full", "handoff")},
+    "auto_work": {"mode": ("full", "handoff"), "plan_blocked": bool},
 }
 
 
@@ -447,6 +447,7 @@ def selftest() -> int:
                     ({"packs": {"override": {"no-such-pack": ["x.md"]}}}, "no-such-pack"),
                     ({"features": {"closeout_review": True}}, "closeout_review.command"),
                     ({"auto_work": {"mode": "half"}}, "auto_work.mode"),
+                    ({"auto_work": {"plan_blocked": "yes"}}, "auto_work.plan_blocked"),
                     ({"glossary": 3}, "glossary"),
                     ({"knowledge": ["docs"]}, "knowledge"),
                     ({"proofs": {"data_check": "maybe"}}, "proofs.data_check"),

@@ -544,6 +544,8 @@ restarted server answers at once from them while its first scan runs.
     `state` and `error`), written atomically; routes `GET`/`POST /api/autowork`
     (`enable`, `disable`, `start-now`, `resume`). Env: `ASD_AUTO_WORK_BIN`,
     `ASD_AUTO_WORK_GRACE`.
+    **Blocked tickets** (`auto_work.plan_blocked`, default on): a built dossier's `blocks:` ticket keys with no dossier and no
+    `/plan` run of their own each get one `/plan` through the runner (see "Automatic work" in `references/runner.md`); in both modes.
     **Mode** (`auto_work.mode` of the repository profile, `references/formats/repo-profile.md`; the repo page says it
     next to the switch). `full`, the default, is everything above. `handoff` (a repository where a person merges into
     the target) stops at the stub's PR:
