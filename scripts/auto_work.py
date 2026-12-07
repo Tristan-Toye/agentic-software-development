@@ -18,7 +18,10 @@ batch is a stub or feature branch (`batch:`, or one per dossier with `delivery.s
 its own: when every member of the batch is finished and no other dossier of it is in flight (`batch_pending`), its docs PRs,
 then its Integrate, then its /stub run (which marks the PR ready) run, and the batch waits for the owner to merge the PR.
 The owner's merge (the facts' `mergedStubs`) ends that batch; its record in `<repo>.auto-work.json` (`handoff`, by branch,
-with `phase` docs/integrate/waiting) goes. Pauses, owner questions, the slot cap, queueing and retries are as in full mode.
+with `phase` docs/integrate/waiting) goes.
+Every tick also adopts the orphan batches (`orphan_batches`): a named batch whose dossiers were all finished and merged into its
+branch before auto work came on, so none was ever a member. It is handed off the same way, unless its Integrate or /stub run
+already runs or is done (then it is only recorded, as waiting) or its stub PR is merged (then it is left alone). Pauses, owner questions, the slot cap, queueing and retries are as in full mode.
 
 # Usage
 
@@ -1268,6 +1271,73 @@ def handoff_launch(st: dict, facts: dict) -> list[str]:
     return out
 
 
+def pid_live(rj: dict) -> bool:
+    """Whether a runner record is live: a live state and a process that still exists (a record without a pid counts as live)."""
+    if rj.get("state") not in LIVE:
+        return False
+    try:
+        pid = int(rj.get("pid") or 0)
+        if pid > 0:
+            os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except (OSError, ValueError):
+        pass   # EPERM: the process exists
+    return True
+
+
+def orphan_batches(st: dict, facts: dict) -> list[tuple[str, str, list[str]]]:
+    """Handoff mode: the batches that were finished before auto work came on, so no member of them was ever adopted and no
+    Integrate or /stub ran: (batch name, branch, finished dossier ids). A named batch of this repository whose dossiers are
+    finished (`pr`/`done`, no run live) and merged into the batch's branch (`<repo>.<ID>.merge.json` reads `merged`), with no
+    dossier of it pending (`batch_pending`) or among the members, and no handoff record, `done_batches` entry or merge of the
+    stub's PR into the target. The branch is the batch's open stub from the facts (the newest cut), else `feature/<name>`."""
+    import branches
+    import stub_target
+    root, repo = st["root"], st["repo"]
+    merged_stubs = set(facts.get("mergedStubs") or [])
+    gone = {d["branch"] for d in st.get("done_batches") or []}
+    gone_ids = {i for d in st.get("done_batches") or [] for i in d.get("members") or []}
+    taken = {i for h in st["handoff"].values() for i in h["members"]}
+    in_members = {m.get("batch") or "" for m in st["members"]}
+    groups: dict[str, list[str]] = {}
+    for r in facts.get("runs") or []:
+        i = r["id"]
+        if r.get("status") not in ("pr", "done") or pid_live(r.get("runner") or {}) or i in taken or i in gone_ids:
+            continue
+        mrec = read_json(os.path.join(runs_dir(), f"{repo}.{i}.merge.json"), {}) or {}
+        name = batch_of(root, i)
+        if mrec.get("state") == "merged" and name:
+            groups.setdefault(name, []).append(i)
+    out = []
+    for name, ids in sorted(groups.items()):
+        if name in in_members or batch_pending(st, facts, name, taken):
+            continue
+        cuts = sorted((s_["branch"] for s_ in facts.get("stubs") or [] if s_.get("branch") and stub_target.in_batch(root, name, s_["branch"])), reverse=True)
+        b = cuts[0] if cuts else branches.batch_branch(root, name)
+        if not branches.is_batch(root, b) or b in st["handoff"] or b in gone or b in merged_stubs or b in (st.get("seen") or []):
+            continue
+        slug = f"{repo}.{b.replace('/', '-')}"
+        if (read_json(os.path.join(runs_dir(), slug + ".integrate.json"), {}) or {}).get("state") == "merged":
+            continue
+        out.append((name, b, sorted(ids)))
+    return out
+
+
+def handoff_orphans(st: dict, facts: dict) -> None:
+    """Hand off every orphan batch (`orphan_batches`) like a finished member batch: docs, Integrate, /stub, the owner's merge.
+    Where its Integrate already runs (or its /stub run is live or done) it is recorded as already past that step, never started again."""
+    for name, b, ids in orphan_batches(st, facts):
+        slug = f"{st['repo']}.{b.replace('/', '-')}"
+        ig = (read_json(os.path.join(runs_dir(), slug + ".integrate.json"), {}) or {}).get("state")
+        sr = read_json(os.path.join(runs_dir(), slug + ".runner.json"), {}) or {}
+        stub_run = sr.get("command") == "stub" and (pid_live(sr) or sr.get("state") == "done")
+        mine = ig in ("merging", "stub") or stub_run
+        phase = "waiting" if stub_run else "integrate" if mine else "docs"
+        st["handoff"][b] = {"batch": name, "members": ids, "phase": phase, "docs": {},
+                            "integrate": {"branch": b, "launched": now() if mine else "", "adopted": mine}, "started": now(), "note": "", "orphan": True}
+
+
 def handoff_record_step(st: dict, facts: dict, branch: str, rec: dict) -> bool:
     """One transition of one batch's handoff: its non-code PRs into the batch's own branch, Integrate, /stub, then waiting
     for the owner to merge the PR. True when the batch is over (merged by the owner) and was removed."""
@@ -1334,6 +1404,7 @@ def step_handoff(st: dict, facts: dict) -> None:
         if st["paused"]:
             return
     handoff_launch(st, facts)
+    handoff_orphans(st, facts)
     for b, rec in list(st["handoff"].items()):
         for _ in range(4):   # docs, Integrate and the wait for /stub follow each other within the tick when nothing is pending
             before = json.dumps(rec, sort_keys=True)
@@ -2711,6 +2782,28 @@ def handoff_selftest(check) -> None:
             check("handoff: eager merge puts a finished dossier with open deferred items on its own batch branch", out == ["W-2"] and enq == ["W-2"], (out, enq))
             check("handoff: no held-fix round is started", not [l for l in log()[n0:] if "fix-deferred" in l] and held_fix_step(repo, root, facts["runs"][0]) == "")
             write_atomic(sw, {repo: {"auto_work": True, "eager_merge": False}})
+            # 6b. orphan batches: finished and merged into their branch before auto work was on, never members
+            for f in ("O-1-orph", "O-2-live", "O-3-gone", "O-4-full"):
+                open(os.path.join(dd, f + ".md"), "w").write(f"---\nid: {f[:3]}\nstatus: done\n---\n# t\n")
+            for k in ("O-1", "O-2", "O-3", "O-4"):
+                write_atomic(os.path.join(runs, f"{repo}.{k}.merge.json"), {"state": "merged", "prs": [1]})
+            write_atomic(os.path.join(runs, f"{repo}.feature-live.runner.json"), {"state": "running", "command": "stub", "pid": os.getpid(), "started": "t"})
+            held_ = [run_("W-2", "done", state="done"), run_("W-3", "building", state="running"), run_("S-1", "done", state="done"), run_("S-2", "done", state="done")]
+            n0 = len(log())
+            tk(held_ + [run_("O-1", "done"), run_("O-2", "done"), run_("O-3", "done")], merged=["feature/gone"],
+               stubs=stubs + [{"branch": "feature/orph", "state": "accepting", "canIntegrate": True}])
+            new = log()[n0:]
+            st = state()
+            check("orphan: a finished batch merged before auto work was on is handed off: docs into its branch, then Integrate",
+                  any(l.startswith("docs") and "--into feature/orph" in l for l in new) and any(l.startswith("merge") and "--integrate feature/orph" in l for l in new)
+                  and st["handoff"]["feature/orph"]["members"] == ["O-1"], (new, st.get("handoff")))
+            check("orphan: a batch whose /stub run is live is adopted as waiting, not started again",
+                  st["handoff"]["feature/live"]["phase"] == "waiting" and not any("feature/live" in l for l in new), (new, st.get("handoff")))
+            check("orphan: a batch whose stub PR is merged is ignored", "feature/gone" not in st["handoff"] and not any("feature/gone" in l for l in new if "--carry-over" not in l), (new, st.get("handoff")))
+            n0 = len(log())
+            tk(held_ + [run_("O-1", "done"), run_("O-2", "done"), run_("O-3", "done")], merged=["feature/gone"],
+               stubs=stubs + [{"branch": "feature/orph", "state": "accepting", "canIntegrate": True}])
+            check("orphan: nothing is started twice on the next tick", not [l for l in log()[n0:] if "feature/orph" in l or "feature/live" in l], log()[n0:])
             # 7. full mode, the default: the same switch writes both, the held run is fixed
             json.dump({"branches": {"base": "main", "release": None}}, open(prof, "w"))
             check("full: the default mode is full", mode_of(root) == "full")
@@ -2718,6 +2811,9 @@ def handoff_selftest(check) -> None:
             cmd_enable(root)
             s1 = land_stub.settings_of(repo)
             check("full: --enable still turns on both auto work and the scripted stub merge", s1.get("auto_work") is True and s1.get("enabled") is True, s1)
+            n0 = len(log())
+            tk(held_ + [run_("O-4", "done")], stubs=[{"branch": "feature/full", "state": "accepting", "canIntegrate": True}])
+            check("full: an orphan finished batch is not handed off (mode unchanged)", "feature/full" not in (state().get("handoff") or {}) and not [l for l in log()[n0:] if "--integrate" in l], (log()[n0:], state().get("handoff")))
             runs_ = [{"id": "F-1", "status": "done", "blockedBy": [], "runner": None, "deferred": [{"id": "D-1", "state": "open"}]}]
             check("full: the frontier adopts a done dossier with open items; handoff does not",
                   [m["id"] for m in frontier(runs_)] == ["F-1"] and frontier(runs_, handoff=True) == [])

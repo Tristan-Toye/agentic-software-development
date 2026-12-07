@@ -564,6 +564,9 @@ restarted server answers at once from them while its first scan runs.
       independent: one slow batch, or one waiting for its owner's merge, never holds another's Integrate or /stub. The owner's
       merge of the PR (the facts' `mergedStubs`, which writes `merged` into the integrate file) is the end of that batch's
       work; its members leave the state. A pause (a failed run, Integrate or /stub) still stops the repository, as above.
+      Every tick also adopts an orphan batch: a named batch whose dossiers were all finished and merged into its branch
+      before auto work came on, with no handoff record and no merged stub PR, is handed off the same way (docs, Integrate,
+      /stub, wait). Where its Integrate or /stub run is already going or done it is only recorded as waiting, never started again.
     - **No cycle.** There is no START at a stub merge: the frontier (`ready`/`planned` with every blocker `done`, plus
       dossiers in flight) is pulled on every tick, like the kanban pull, so a newly eligible dossier never waits for an
       unrelated batch's human merge. Members, a `handoff` record per batch branch (`phase`: docs, integrate, waiting)
