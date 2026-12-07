@@ -55,23 +55,36 @@ Record `ticket: null` and log
 
 ### `tracker.require_issue: true`
 
-A build does not start without a ticket. When the dossier has no ticket and
-the user has not given one, stop at this phase and ask through the owner
-question (`references/owner-questions.md`):
+A build does not start without a ticket, unless the owner waives it. When the
+dossier has no ticket and the user has not given one, do not refuse and do not
+go on silently: ask. The options are the same in both modes:
+**A** create one now, **B** the owner gives an existing key, **C** continue
+without a ticket (log `TICKET: none — owner waived`; the front matter keeps
+`ticket: null`).
+
+- **Interactive session** (`ASD_RUN_KEY` unset): `AskUserQuestion` with A, B,
+  C. For A, draft the title, the description (from `## Problem`) and the team
+  (`tracker.team`), show the draft with `send_to_user`, and create the ticket
+  only after the owner picks A: `tracker.py create` (below), the Linear MCP
+  `save_issue` under `tracker.via: mcp`, or the Atlassian MCP create under
+  `jira`. For B check the key with `tracker.py get` (or the MCP `get_issue`).
+- **Runner session** (`ASD_RUN_KEY` set): never create the ticket here. Raise
+  an owner question card (`references/owner-questions.md`) with the same
+  options and stop at this phase until it is answered:
 
 ```bash
 python3 ${PLUGIN_ROOT}/scripts/ask_owner.py ask --root <R> --dossier <ID> --kind product \
   --question "This build needs a ticket. Create '<title>' in <team>?" \
-  --option "A|Create it|tracker.py create makes the issue; the build goes on" \
+  --option "A|Create it|the build waits while the owner's answer creates the issue" \
   --option "B|I give the key|the build waits for your key" \
+  --option "C|Continue without|the build records ticket: null, owner waived" \
   --recommend A --blocks "Phase 1: every build in this repository has a ticket"
 ```
 
-Creating a ticket is outside the standing authority, so this is a question
-even when the answer looks sure. (A comment on, or a file attached to, the
-build's own ticket is inside it: `references/owner-questions.md`.) Answer A runs `tracker.py create` as above. A
-key from the owner is checked with `tracker.py get`. A `ticket: null` is not allowed here: `null` means no
-ticket, and the profile says every build has one.
+Creating a ticket is outside the standing authority, so it is a question even
+when the answer looks sure. (A comment on, or a file attached to, the build's
+own ticket is inside it: `references/owner-questions.md`.) A `ticket: null` is
+allowed here only after answer C.
 
 One ticket. No subtask, no per-phase transition, no time comment — Tempo holds
 the time. You comment on the ticket exactly one time, when the PR opens.

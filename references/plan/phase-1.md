@@ -19,6 +19,16 @@ frame card is batched into Phase 3").
 `$ARGUMENTS` is a description of any kind. Classify it and gather what it
 points at:
 
+- **No ticket key in a repository with `tracker.require_issue: true`**
+  (profile): ask before going on, never refuse and never continue silently.
+  Interactive (`ASD_RUN_KEY` unset): `AskUserQuestion` with **A** create one
+  now (draft title, description and team from `$ARGUMENTS`, show the draft with
+  `send_to_user`, create it through the tracker only after A: `tracker.py
+  create`, the Linear MCP `save_issue`, or the Atlassian MCP), **B** the owner
+  gives an existing key (then treat it as the ticket key below), **C**
+  continue without a ticket (Build log `TICKET: none — owner waived`). In a
+  runner session never create: raise the same three options as an owner
+  question card (`scripts/ask_owner.py`, `references/owner-questions.md`).
 - **A ticket key** (`PROJ-142`, `ENG-123`, or a lowercase `eng-123`) → fetch
   it from the ticket system the repository profile names (`tracker.kind`).
   `jira` (the default): the Atlassian Rovo tools
