@@ -11,6 +11,7 @@ export const meta = {
 const AGENT_MODELS = {
   'agentic-software-development:blast-radius-scout': { model: 'haiku', effort: 'low' },
   'agentic-software-development:code-scout': { model: 'haiku', effort: 'low' },
+  'agentic-software-development:source-reader': { model: 'sonnet', effort: 'high' },
   'agentic-software-development:contract-reviewer': { model: 'sonnet', effort: 'high' },
   'agentic-software-development:diagram-author': { model: 'sonnet', effort: 'high' },
   'agentic-software-development:document-drafter': { model: 'sonnet', effort: 'high' },

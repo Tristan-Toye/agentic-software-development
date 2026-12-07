@@ -27,7 +27,11 @@ points at:
   `python3 ${PLUGIN_ROOT}/scripts/tracker.py get --root ${RUN_ROOT} --ticket
   <KEY>`, which prints the title, the state and the description (under
   `tracker.via: mcp`: `mcp__linear-server__get_issue` instead). Record the
-  key in upper case in the dossier's `ticket:`.
+  key in upper case in the dossier's `ticket:`. Then look for research that
+  feeds it: `python3 ${PLUGIN_ROOT}/scripts/research_tools.py find --root
+  ${RUN_ROOT} --ticket <KEY>` lists the `/research` documents whose `ticket:`
+  or `related:` names the key (a research document is also attached to its
+  own ticket). Treat a hit like a research document argument (below).
 - **A deferred-issue ID** (`D-3`, from `/deferred`) → find its ledger line:
   the `DEFERRED:` ledger in the `## Build log` of the dossier that captured
   it, or `.discovery/deferred-ledger.md` when no dossier covers it. The line
@@ -72,6 +76,14 @@ points at:
 - **A brief file** (`the description in <path>`, as the runner's `--seed`
   passes it) → read the file: it is the free-form description, classified
   like any other. It is not code to trace.
+- **A research document** (`.discovery/research/R-<n>-<slug>/research.md`,
+  from `/research`) → its `## Recommendation` is the intent and its
+  `## Question` constraints bind the frame. Its findings are evidence with
+  sources, not code anchors: cite them as `[R-<n> S<k>]` in `## Problem` and
+  `## Approach`, and open the code they touch yourself before a `FACT`.
+  A recommendation that is not `final`, or whose confidence is `low`, is an
+  `ASSUMPTION` until the owner confirms it at the frame card. Log
+  `RESEARCH-SOURCE: R-<n>` in `## Build log`.
 - **A stack trace or a log excerpt** → the frames are your first anchors.
 - **A file path or a symbol** → your starting point for the trace.
 - **A free-form description** → an intent. Restate it in one sentence and show

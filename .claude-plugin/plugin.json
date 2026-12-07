@@ -19,6 +19,7 @@
     "./sub-agents/integration-test-author.md",
     "./sub-agents/reviewer.md",
     "./sub-agents/scribe.md",
+    "./sub-agents/source-reader.md",
     "./sub-agents/stub-materialiser.md",
     "./sub-agents/unit-test-author.md"
   ],
