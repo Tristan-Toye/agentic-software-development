@@ -278,7 +278,10 @@ This is the step everything else depends on.
     when it exists, else cuts it from `origin/<target>` and pushes it (the same
     call twice is safe). Another batch's branch is never taken, and another
     batch's integration never makes this build wait; exit 3 applies to
-    `feature/X` only. Without `batch:` the rule is: the newest `stub/<date>` with no pull request into
+    `feature/X` only. A profile with `delivery.stub.unbatched: "own"` gives a dossier without
+    `batch:` a batch of its own, named after its file (`W-001-some-slug.md` is `some-slug`,
+    `feature/some-slug`): the same rules, `stub_target.py` reads it through `branches.dossier_batch`.
+    Otherwise, without `batch:` the rule is: the newest `stub/<date>` with no pull request into
     `development`, or a new one it cuts from `origin/development`, but only
     when no stub is being integrated. Exit 3 (`wait <stub>`) means that stub's
     pull request into development is open: a new stub must start with its

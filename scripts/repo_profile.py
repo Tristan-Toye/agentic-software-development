@@ -155,7 +155,8 @@ SCHEMA = {
     "nav": {"structural": bool, "contract": ("everywhere", "surface", "off"), "enforce": ("redirect", "surface", "off")},
     "delivery": {
         "flows": _flows,
-        "stub": {"branch": str, "target": str, "verify": ("stack-suite", "proofs", "ci")},
+        "stub": {"branch": str, "target": str, "verify": ("stack-suite", "proofs", "ci"),
+                 "unbatched": ("shared", "own")},
         "kanban": {"target": str, "verify": ("ci", "proofs")},
         "merge_method": ("merge", "squash", "rebase"),
         "host": ("github", "bitbucket"),

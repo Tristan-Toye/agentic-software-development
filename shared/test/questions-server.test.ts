@@ -7,7 +7,7 @@ import { appendOwner, cut, parseQuestion, readAll, writeSidecar, idForThread, An
 import { channelNameFor, interpretEnvelope, isDuplicate, runSocket, questionBlocks, replyKind } from "../questions/slack.ts"
 import { remindersDue } from "../questions/server.ts"
 import { undecidedDeferred, parseFrontMatter, lastPhase, stagePhase, lastLine, buildLog, pickDossiers, pickDossiersByRepo, questionRepo, viewFor, tailTranscript, transcriptCwd, loadPhaseNames, phaseNameOf, isRunning, answeredBy, repoLabel, parseDeferred, readDeferredRecord, deferredSince, parseReportTable, withReport, withBranchCopies, isBuildBranch, readDossier, activityOf, toolLabel, linkPlannedItems, deferredSources, withOwnerRulings, ownerRulingsFile } from "../questions/runs.ts"
-import { prNumberOf, prFieldNumber, prFieldNumbers, dossiersOnMerges, stubStage, stubState, recordFile, openStubs, stubMembers, inBatch, outsideStubPrs, fetchStubRefs, stubBranches } from "../questions/stubs.ts"
+import { prNumberOf, prFieldNumber, prFieldNumbers, dossiersOnMerges, stubStage, stubState, recordFile, openStubs, stubMembers, inBatch, dossierBatch, outsideStubPrs, fetchStubRefs, stubBranches } from "../questions/stubs.ts"
 import { slackMessageFor, pendingSlack } from "../questions/runslack.ts"
 import { canIntegrate, integrationPhase, integrationStopped, markIntegrating, readIntegrate, readUpdates, readRunner, summaryOf, renderMarkdown, readConversation, readBlocks, checkRule, runnerActive } from "../questions/runstore.ts"
 import { blockedTarget } from "../claude/permission-denied.ts"
@@ -708,6 +708,13 @@ check("timeline: a step line and a counted suite result are on the timeline; a b
       check("stubMembers: a later cut of the batch (feature/alpha-2) is the batch's accepting branch", nx["feature/alpha-2"]?.[0]?.id === "W-1" && !nx["feature/alpha"], JSON.stringify(nx))
       check("inBatch: feature/alpha and feature/alpha-2 are batch alpha, feature/alpha-beta and feature/beta are not; a date pattern has no batch",
         inBatch(pat, "alpha", "feature/alpha") && inBatch(pat, "alpha", "feature/alpha-2") && !inBatch(pat, "alpha", "feature/alpha-beta") && !inBatch(pat, "alpha", "feature/beta") && !inBatch("stub/<date>", "alpha", "stub/2026-11-03"))
+      const f = ".discovery/dossiers/W-001-organization-specific-impact-types.md"
+      check("dossierBatch: shared keeps no batch as none, own derives it from the file name, `batch:` wins either way",
+        dossierBatch(undefined, f, "shared") === "" && dossierBatch(undefined, f, "own") === "organization-specific-impact-types"
+        && dossierBatch("rfq-last-mile  # parent", f, "own") === "rfq-last-mile" && dossierBatch("Bad_Name", f, "own") === "" && dossierBatch(undefined, "W-001.md", "own") === "")
+      const own = stubMembers([{ branch: "feature/organization-specific-impact-types", cut: "2026-11-01", state: "accepting" as const, pr: null }, { branch: "feature/other", cut: "2026-11-02", state: "accepting" as const, pr: null }],
+        [{ id: "W-1", status: "building", batch: dossierBatch(undefined, f, "own") }], {}, pat)
+      check("stubMembers: a dossier on its own batch parks under its own feature branch only", own["feature/organization-specific-impact-types"]?.[0]?.id === "W-1" && !own["feature/other"], JSON.stringify(own))
     }
   const os = openStubs([mkStub("stub/2026-10-24", "merged", "2026-10-24"), mkStub("stub/2026-10-31", "accepting", "2026-10-31"), mkStub("release/W-115", "integrating", "2026-10-29")])
   check("stubs: every stub that is not merged is open, newest first", os.map((x) => x.branch).join("|") === "stub/2026-10-31|release/W-115")

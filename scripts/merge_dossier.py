@@ -2511,6 +2511,16 @@ def selftest() -> int:
             done, lines = carry_over(root, "feature/alpha")
             check("carry-over: each leftover PR goes to its dossier's own batch branch, the batchless one to the accepting branch",
                   done and sorted(edits) == ["11>feature/alpha-2", "12>feature/beta", "13>feature/batch-2026-12-07"] and sorted(x or "" for x in asked) == ["W-1", "W-2", "W-3"], str((done, edits, asked, lines)))
+            # unbatched: own - the batchless dossier is a batch of its own (W-3-x.md is batch x), so it never merges into another's branch
+            prof_own = os.path.join(tmp, "own.json")
+            json.dump({"branches": {"base": "main", "release": None},
+                       "delivery": {"stub": {"branch": "feature/<name>", "target": "main", "verify": "proofs", "unbatched": "own"}}}, open(prof_own, "w"))
+            os.environ["ASD_PROFILE"] = prof_own
+            edits.clear(); asked.clear()
+            chain, why = plan(root, "W-3")
+            check("unbatched own: a batchless dossier's PR on another branch is retargeted to feature/<its slug>, not the shared batch",
+                  chain == [] and "belongs to batch x" in why and "feature/x" in why and "has no batch" not in why and edits == [], str((why, edits)))
+            check("unbatched own: carry-over keys the batchless dossier by its own batch", stub_target_batch(root, "W-3") == "x")
         finally:
             globals().update(saved)
             for k, v in saved_env.items():

@@ -13,7 +13,8 @@ which re-checks it against the base tip before the push.
 
 When the request names a feature batch (a product parent whose issues ship
 together), write `batch: <name>` in the front matter (lowercase words joined by
-dashes; `references/formats/dossier.md`). Write no `batch:` when it names none.
+dashes; `references/formats/dossier.md`). Write no `batch:` when it names none (a profile with
+`delivery.stub.unbatched: "own"` then gives the dossier its own batch, `feature/<slug of its file name>`).
 
 Kanban: when `python3 ${PLUGIN_ROOT}/scripts/delivery_flows.py --root ${RUN_ROOT}`
 prints `"kanban": true`, read `${PLUGIN_ROOT}/references/plan/kanban.md`

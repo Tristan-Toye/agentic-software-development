@@ -19,7 +19,7 @@ The batch branch pattern holds `<date>` (today, `YYYY-MM-DD`) and/or `<name>` (t
 `batch-<date>`). The text before the first `<` is the prefix: a batch branch is one that starts with it and
 matches the rest of the pattern. Importable: `base(root)`, `release(root)`, `stub_pattern(root)`,
 `stub_prefix(root)`, `batch_branch(root, name=None, date=None)`, `is_batch(root, branch)`, `stub_target(root)`,
-`stub_verify(root)`, `kanban_target(root)`, `kanban_verify(root)`, `profile_flows(root)`.
+`stub_unbatched(root)`, `dossier_batch(root, dossier, fm)`, `stub_verify(root)`, `kanban_target(root)`, `kanban_verify(root)`, `profile_flows(root)`.
 """
 from __future__ import annotations
 
@@ -75,6 +75,11 @@ def stub_target(root: str = ".") -> str:
     return _profile(root)["delivery"]["stub"]["target"]
 
 
+def stub_unbatched(root: str = ".") -> str:
+    """`delivery.stub.unbatched`: `shared` (a dossier with no `batch:` uses the shared dated batch) or `own` (its own batch)."""
+    return _profile(root)["delivery"]["stub"]["unbatched"]
+
+
 def stub_verify(root: str = ".") -> str:
     return _profile(root)["delivery"]["stub"]["verify"]
 
@@ -120,6 +125,57 @@ def batch_branch(root: str = ".", name: str | None = None, date: str | None = No
     date = date or datetime.date.today().isoformat()
     name = re.sub(r"[^\w.-]+", "-", name).strip("-") if name else f"batch-{date}"
     return stub_pattern(root).replace("<date>", date).replace("<name>", name)
+
+
+def dossier_path(root: str, dossier: str) -> str | None:
+    """The file of a dossier: `dossier` is its path, or its id (`W-001`, found in `.discovery/dossiers/`)."""
+    if dossier.endswith(".md"):
+        return dossier
+    d = os.path.join(root, ".discovery", "dossiers")
+    try:
+        names = sorted(n for n in os.listdir(d) if re.match(re.escape(dossier) + r"(-.*)?\.md$", n, re.I))
+    except OSError:
+        return None
+    return os.path.join(d, names[0]) if names else None
+
+
+def own_batch(file_name: str) -> str:
+    """The batch of a dossier on its own, from its file name: the slug after the id
+    (`W-001-organization-specific-impact-types.md` is `organization-specific-impact-types`), "" when it has none."""
+    stem = os.path.basename(file_name)
+    stem = stem[:-3] if stem.endswith(".md") else stem
+    m = re.match(r"^[A-Za-z]+-\d+-(.+)$", stem)
+    return re.sub(r"[^a-z0-9]+", "-", m.group(1).lower()).strip("-") if m else ""
+
+
+def dossier_batch(root: str, dossier: str | None, fm: str | None = None) -> str:
+    """The one reader of a dossier's batch: the name of the batch whose branch it is built on and merged into, or "" for
+    the shared unnamed batch. `dossier` is its id or file path, `fm` its front matter text (read from the file when None).
+    `batch: X` names it; without one, `delivery.stub.unbatched: own` makes its own batch of it (`own_batch`). "" when the
+    pattern has no `<name>`: one accepting branch at a time. An invalid `batch:` name counts as none."""
+    if not dossier:
+        return ""
+    try:
+        if "<name>" not in stub_pattern(root):
+            return ""
+        own = stub_unbatched(root) == "own"
+    except Exception:   # a profile that does not load is reported by the command that reads it
+        return ""
+    path = dossier_path(root, dossier)
+    if fm is None:
+        try:
+            text = open(path, encoding="utf-8").read() if path else ""
+        except OSError:
+            text = ""
+        m = re.match(r"---\n(.*?)\n---", text, re.S)
+        fm = m.group(1) if m else ""
+    m = re.search(r"(?m)^batch:[ \t]*([^\s#]+)", fm or "")
+    name = m.group(1).strip("'\"") if m else ""
+    if name and name != "null" and re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name):
+        return name
+    if m and name and name != "null":   # a written but invalid name is no batch, never the dossier's own
+        return ""
+    return own_batch(path or dossier) if own else ""
 
 
 def show(root: str = ".") -> dict:
@@ -170,6 +226,20 @@ def selftest() -> int:
                   and batch_branch(envoy, date="2026-12-01") == "feature/batch-2026-12-01")
             check("main-only: is_batch", is_batch(envoy, "feature/billing") and not is_batch(envoy, "stub/2026-11-18")
                   and not is_batch(envoy, "main"))
+            fmx = "id: W-001\nstatus: ready\n"
+            check("unbatched shared (default): a dossier with no batch has none; `batch:` wins",
+                  stub_unbatched(envoy) == "shared" and dossier_batch(envoy, "W-001-org-impact.md", fmx) == ""
+                  and dossier_batch(envoy, "W-001-org-impact.md", fmx + "batch: rfq-last-mile  # parent\n") == "rfq-last-mile")
+            with open(os.path.join(td, "profiles", "envoy.json"), "w") as f:
+                json.dump({"branches": {"base": "main", "release": None},
+                           "delivery": {"stub": {"branch": "feature/<name>", "target": "main", "verify": "proofs", "unbatched": "own"}}}, f)
+            check("unbatched own: the slug of the file name is the batch, `batch:` still wins",
+                  stub_unbatched(envoy) == "own"
+                  and dossier_batch(envoy, ".discovery/dossiers/W-001-organization-specific-impact-types.md", fmx) == "organization-specific-impact-types"
+                  and batch_branch(envoy, dossier_batch(envoy, "W-001-organization-specific-impact-types.md", fmx)) == "feature/organization-specific-impact-types"
+                  and dossier_batch(envoy, "W-001-x.md", fmx + "batch: rfq-last-mile\n") == "rfq-last-mile"
+                  and dossier_batch(envoy, "W-001-x.md", fmx + "batch: Bad_Name\n") == "" and dossier_batch(envoy, "W-001.md", fmx) == "")
+            check("unbatched own: a pattern without <name> has no batches", dossier_batch(repo, "W-001-x.md", fmx) == "")
             check("the other repo is untouched", base(repo) == "development")
             r = subprocess.run([sys.executable, os.path.abspath(__file__), "get", "stub-verify", "--root", envoy],
                                capture_output=True, text=True)

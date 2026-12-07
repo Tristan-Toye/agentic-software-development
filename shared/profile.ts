@@ -17,7 +17,7 @@ export type Profile = {
   nav: { structural: boolean; contract: "everywhere" | "surface" | "off"; enforce: "redirect" | "surface" | "off" }
   delivery: {
     flows: { stub?: boolean; kanban?: boolean } | null
-    stub: { branch: string; target: string; verify: string }
+    stub: { branch: string; target: string; verify: string; unbatched: "shared" | "own" }
     kanban: { target: string; verify: string }
     merge_method: "merge" | "squash" | "rebase"
   }
