@@ -152,11 +152,12 @@ question:
 
 No Jira transition, no push to a protected branch, no ruleset change beyond
 that yes. **The one exception to "this command never pushes to the stub"** is
-`stub_own_merge.py` landing the run's own sync pull request
-(`chore/stub-<date>-sync-dev`) in a repository whose profile
-`delivery.merge_method` is not `merge` (or whose host refuses merge commits): a
-squash would flatten the base branch's history into the stub, so the script
-fast-forwards the stub to the sync head with a plain `git push origin
+`stub_own_merge.py` landing the run's own pull requests (the sync
+`chore/stub-<date>-sync-dev`, a fix round `fix/<ID>-stub<slug>-<n>`, a map refresh)
+in a repository whose profile `delivery.merge_method` is not `merge` (or whose
+host refuses merge commits): a squash would flatten the base branch's history (or
+the reviewed fix commits) into one commit, so the script fast-forwards the stub to
+the pull request's head with a plain `git push origin
 <head>:refs/heads/<stub>`, only when the head descends from the stub's tip
 (`git merge-base --is-ancestor`), never forced, never to `development`, `main`
 or any branch but this stub, and the pull request must then read MERGED. A
@@ -669,7 +670,7 @@ report and needs none.
   on and every check it makes holds; never an agent's.
 - **No direct push to a protected branch** — creation of the stub and
   pull-request merges only (plus `stub_own_merge.py`'s fast-forward of the stub to
-  its own sync pull request's head, above); a bypass push needs the user's yes for that
+  the head of one of its own pull requests, above); a bypass push needs the user's yes for that
   push, logged.
 - **Green is the exit.** Fix rounds repeat until the full stack run is
   green; no round count ends the run, only an unresolved attribution, an

@@ -26,11 +26,12 @@ became an owner question that an answer could never unlock. The runner allows th
    in SUCCESS, SKIPPED or NEUTRAL (at least one check).
 5. The merge is `gh pr merge <pr> --merge --match-head-commit <head>`, so a push after the check is never merged.
 
-# The sync pull request in a repository that does not allow merge commits
+# The run's own pull requests in a repository that does not allow merge commits
 
-The one exception to "never pushes to the stub". The sync pull request (`chore/stub-<slug>-sync-dev`, the base branch
-merged into the stub) must keep its merge commit: a squash would flatten the base branch's history into the stub and the
-stub's own pull request would list every already-merged commit. So for that head only, when the profile's
+The one exception to "never pushes to the stub". Every pull request of the run lands this way there (sync, fix rounds,
+map refresh): a fix round keeps its reviewed commits instead of a squash, and the sync pull request
+(`chore/stub-<slug>-sync-dev`, the base branch merged into the stub) must keep its merge commit: a squash would flatten the base branch's history into the stub and the
+stub's own pull request would list every already-merged commit. So for these heads, when the profile's
 `delivery.merge_method` is not `merge`, or when GitHub refuses the merge commit ("merge commits are not allowed"), the
 script lands it by fast-forwarding the stub to the pull request's head: after the checks above it fetches, requires
 `git merge-base --is-ancestor origin/<stub> <head>`, and runs a plain `git push origin <head>:refs/heads/<stub>`. No
@@ -186,8 +187,10 @@ def merge_own(root: str, number: str) -> int:
         print(f"REFUSED #{number}: " + "; ".join(why))
         return 1
     head = pr.get("headRefOid", "")
-    sync = is_sync_head(pr.get("headRefName", ""), batch_slug(stub, root))
-    if sync and merge_method(root) != "merge":
+    # Every head that passed refusals() is one of this run's own (sync, fix round, map refresh): in a repository that
+    # allows no merge commit each lands by fast-forward, the only way that keeps its commits without a squash.
+    sync = True
+    if merge_method(root) != "merge":
         return fast_forward(root, number, stub, pr)
     rc, out = gh(root, "pr", "merge", number, "--merge", "--match-head-commit", head)
     if rc != 0:
@@ -317,8 +320,8 @@ def fast_forward_selftest(check) -> None:
             bare, clone, tip, head = build(tmp, "fx")
             g(clone, "branch", "fix/W-185-stub2026-11-18-1", head); g(clone, "push", "-q", "origin", "fix/W-185-stub2026-11-18-1")
             rc, out, calls = run("fx", "fix/W-185-stub2026-11-18-1", head, clone, bare)
-            check("ff: only the sync PR is fast-forwarded; a fix PR still goes through gh pr merge --merge",
-                  "pr merge" in calls and ref(bare, "stub/2026-11-18") == tip, out)
+            check("ff: a fix PR of the run is fast-forwarded too in a squash-only repository (no gh pr merge)",
+                  rc == 0 and "pr merge" not in calls and ref(bare, "stub/2026-11-18") == head, out)
 
             bare, clone, tip, head = build(tmp, "bs")
             main_before = ref(bare, "main")
