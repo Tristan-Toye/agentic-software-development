@@ -853,6 +853,16 @@ NOT_A_SURFACE = {
 }
 
 
+# A whole path segment in brackets is a file-system route folder (Next.js `[orgSlug]`, `[...slug]`, `[[...slug]]`,
+# SvelteKit `[id]`), a literal directory name, not a glob character class.
+ROUTE_SEGMENT_RE = re.compile(r"^\[{1,2}(?:\.\.\.)?[A-Za-z_][\w-]*\]{1,2}$")
+
+
+def _literal_route_segments(path: str) -> str:
+    """The path with every bracketed route-folder segment removed, for the glob test."""
+    return "/".join("" if ROUTE_SEGMENT_RE.match(seg) else seg for seg in path.split("/"))
+
+
 def owned_path_findings(lines: list[str], kind: str | None) -> list[str]:
     """#490: an implementer's OWNED_PATHS entry is a literal path, never a glob
     (a glob owns every file it matches, so the post-wave ownership check could
@@ -862,7 +872,7 @@ def owned_path_findings(lines: list[str], kind: str | None) -> list[str]:
     owned = [p.strip().strip("`") for l in field_body(lines, "OWNED_PATHS").split("\n")
              if not l.strip().startswith("#") for p in l.split(",") if p.strip() and p.strip() != "|"]
     globs = ["OWNED_PATHS: %r is a glob; own literal paths or a directory, not a pattern (a CR's Siblings "
-             "search note is not ownership)" % p for p in owned if any(ch in p for ch in "*?[")]
+             "search note is not ownership)" % p for p in owned if any(ch in _literal_route_segments(p) for ch in "*?[")]
     # #588: a package label (`P2`, `P2 reload guard`) where a path belongs
     labels = ["OWNED_PATHS: %r is a package label, not a path; list the paths of its `## Work packages` row" % p
               for p in owned if re.match(r"^[A-Za-z]{1,3}\d+\b", p) and "/" not in p and not re.search(r"\.\w+$", p)]
@@ -2771,6 +2781,15 @@ def _selftest_cases() -> int:
          hooked.replace("docs/architecture/*.md", "src/*.py"), "implementer", True, "matches OWNED_PATHS")
     case("#588: a package label in OWNED_PATHS is a defect",
          impl.replace("OWNED_PATHS: src/flush.py", "OWNED_PATHS: src/flush.py, P2 reload guard"), "implementer", True, "is a package label")
+    route_impl = ["OWNED_PATHS: apps/web/app/(app)/[orgSlug]/settings/page.tsx, apps/web/app/[[...slug]]/page.tsx"]
+    check_ok = not [f for f in owned_path_findings(route_impl, "implementer") if "is a glob" in f]
+    print(f"{'ok  ' if check_ok else 'FAIL'}  #490: a bracketed route folder ([orgSlug], [[...slug]]) in OWNED_PATHS is literal, not a glob")
+    if not check_ok:
+        failures.append("route bracket")
+    still = [f for f in owned_path_findings(["OWNED_PATHS: src/[ab]x.py"], "implementer") if "is a glob" in f]
+    print(f"{'ok  ' if still else 'FAIL'}  #490: a bracket class inside a file name stays a glob")
+    if not still:
+        failures.append("bracket class")
     case("#490: a glob in OWNED_PATHS is a defect",
          impl.replace("OWNED_PATHS: src/flush.py", "OWNED_PATHS: src/flush.py, crates/*/src/*.rs"), "implementer", True, "is a glob")
     case("implementer hooks required",
