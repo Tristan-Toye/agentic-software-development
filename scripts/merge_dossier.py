@@ -2230,8 +2230,8 @@ def selftest() -> int:
         check("merge method: the profile's delivery.merge_method (squash), default merge", sq == "squash" and dflt == "merge", f"{sq} {dflt}")
         src = open(os.path.abspath(__file__), encoding="utf-8").read()
         check("merge method: the queue worker and every PR merge take it, none is pinned to a merge commit (Envoy W-001)",
-              'rc = merge(root, dossier, merge_method(root)' in src and src.count('"pr", "merge", str(n' + 'um), "--merge"') == 0
-              and src.count('"pr", "merge", str(n), "--merge"') == 0)
+              'rc = merge(root, dossier, merge_' + 'method(root)' in src and src.count('"pr", "merge", str(n' + 'um), "--' + 'merge"') == 0
+              and src.count('"pr", "merge", str(n), "--' + 'merge"') == 0 and src.count('merge(root, dossier, "' + 'merge"') == 0)
 
     # A main-only repository (profile: base main, batches on feature/<name> into main, verified by proofs): the batch
     # branch counts as a stub, and Integrate opens its PR into main as a draft (ready only after the proof run).
