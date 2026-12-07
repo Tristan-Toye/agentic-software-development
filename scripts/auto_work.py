@@ -279,6 +279,24 @@ def planning_ids(repo: str) -> set[str]:
     return planning_runs.planning_ids(repo, runs_dir())
 
 
+def dossier_file_status(root: str, did: str) -> str | None:
+    """The `status:` in the dossier file's front matter now, or None when there is no file (committed mode on another
+    branch, a test fact). The dashboard's facts can be a tick old: a seed /plan that just finished has already written
+    `ready` while the facts still say `planned`."""
+    for path in glob.glob(os.path.join(root, ".discovery", "dossiers", f"{did}-*.md")) + glob.glob(os.path.join(root, ".discovery", "dossiers", f"{did}.md")):
+        try:
+            head = open(path, encoding="utf-8").read(4096).split("\n")
+        except OSError:
+            continue
+        if head and head[0] == "---":
+            for line in head[1:]:
+                if line == "---":
+                    break
+                if line.startswith("status:"):
+                    return line.split(":", 1)[1].strip()
+    return None
+
+
 def kanban_pull(repo: str, root: str, facts: dict) -> list[str]:
     """Continuous pull, plain queue order (by id): /plan for a planned dossier, /work-on for a ready kanban one, every
     blocker done, no live run. Starts go through the runner (slot cap, queue, account, owner questions). Returns "ID:command"."""
@@ -298,6 +316,9 @@ def kanban_pull(repo: str, root: str, facts: dict) -> list[str]:
         if not cmd or key in started or r["id"] in cycle or r["id"].upper() in planning or (r.get("runner") or {}).get("state") in LIVE \
                 or not all(b in done for b in r.get("blockedBy") or []):
             continue
+        now_status = dossier_file_status(root, r["id"])
+        if now_status is not None and now_status != r.get("status"):
+            continue   # the facts are stale (the file moved on since): decide on the next tick, from fresh facts
         ok, msg = start_runner(root, r["id"], cmd)
         print(f"auto_work: {repo}: kanban pull {key}: " + (msg if ok else "not started: " + msg))
         if ok:
@@ -2370,9 +2391,10 @@ def kanban_selftest(check) -> None:
                           ASD_MERGE_BIN=os.path.join(tmp, "merge.py"), ASD_DELIVERY_FLOWS=os.path.join(tmp, "flows.json"), FAKE_DEV_CI="green")
         os.environ["FAKE_KANBAN_DOSSIERS"] = ""
         try:
-            def dossier(id_, delivery=None):
+            def dossier(id_, delivery=None, status=None):
+                status = status or ("planned" if id_ in ("K-3", "K-4") else "ready")
                 with open(os.path.join(root, ".discovery", "dossiers", f"{id_}-x.md"), "w") as fh:
-                    fh.write(f"---\nid: {id_}\nstatus: ready\n" + (f"delivery: {delivery}\n" if delivery else "") + "---\n# t\n")
+                    fh.write(f"---\nid: {id_}\nstatus: {status}\n" + (f"delivery: {delivery}\n" if delivery else "") + "---\n# t\n")
             for i, d in (("K-1", "kanban"), ("K-2", None), ("K-3", None), ("K-4", None), ("K-5", "kanban"), ("K-6", "kanban"), ("K-7", "kanban"),
                          ("K-8", "kanban"), ("K-9", "kanban"), ("K-10", "kanban"), ("K-11", "stub")):
                 dossier(i, d)
@@ -2398,7 +2420,7 @@ def kanban_selftest(check) -> None:
             n = len(calls()); tick_repo(repo, facts)
             check("a started (dossier, command) is not started again by the pull", len(calls()) == n, calls()[n:])
             facts["runs"][2]["status"] = "ready"   # K-3 planned -> ready; its dossier says kanban only once /plan wrote it
-            dossier("K-3", "kanban"); tick_repo(repo, facts)
+            dossier("K-3", "kanban", "ready"); tick_repo(repo, facts)
             check("a plan that made the dossier ready kanban is pulled into /work-on next", calls()[n:] == [f"runner K-3 --root {root} --command work-on"], calls()[n:])
             json.dump({repo: {"stub": False, "kanban": True}}, open(os.environ["ASD_DELIVERY_FLOWS"], "w"))
             n = len(calls()); tick_repo(repo, facts)
@@ -2415,6 +2437,13 @@ def kanban_selftest(check) -> None:
             n = len(calls()); tick_repo(repo, facts)
             check("a planned dossier a live seed / plan-from-deferred run is still writing is not given a second /plan; another planned one is",
                   [l for l in calls()[n:] if l.startswith("runner")] == [f"runner K-14 --root {root} --command plan"], calls()[n:])
+            # the seed run just finished and wrote `ready`, but the facts are a tick old and still say planned: no second /plan
+            with open(os.path.join(root, ".discovery", "dossiers", "K-15-x.md"), "w") as fh:
+                fh.write("---\nid: K-15\nstatus: ready\n---\n# t\n")
+            facts["runs"].append(run_("K-15", "planned"))
+            n = len(calls()); tick_repo(repo, facts)
+            check("stale facts: a dossier whose file already reads ready is not given /plan", not [l for l in calls()[n:] if "K-15" in l], calls()[n:])
+            facts["runs"].pop()
             json.dump({"command": "plan", "state": "done", "pid": 1}, open(os.path.join(runs, f"{repo}.seed-hook.runner.json"), "w"))
             n = len(calls()); tick_repo(repo, facts)
             check("the seed run done: its dossier may be planned", f"runner K-12 --root {root} --command plan" in calls()[n:] and planning_ids(repo) == {"K-13"}, calls()[n:])
