@@ -367,7 +367,10 @@ def plan(root: str, dossier: str) -> tuple[list[dict], str]:
     sys.path.insert(0, HERE)
     import stub_target
     if not stub_target.batch_allows(root, dossier, base):
-        return [], f"{dossier} belongs to batch {stub_target.batch_of(root, dossier)}; #{chain[0]['number']} goes into {base}, which is another branch. Retarget it onto {branches.batch_branch(root, stub_target.batch_of(root, dossier))} first"
+        name = stub_target.batch_of(root, dossier)
+        if not name:   # never moved by itself: its branch may already carry that batch's code (Envoy W-001)
+            return [], f"{dossier} has no batch; #{chain[0]['number']} goes into {base}, a named batch's branch. Retarget it onto an unnamed batch branch ({branches.batch_branch(root, None)}) and drop that batch's code from it first"
+        return [], f"{dossier} belongs to batch {name}; #{chain[0]['number']} goes into {base}, which is another branch. Retarget it onto {branches.batch_branch(root, name)} first"
     # A dossier still in flight when its stub was integrated moves to the next stub, but only once its old stub is in
     # development: before that, the next stub lacks the old batch and the retargeted PR would carry it along.
     state = stub_into_dev(root, base)
@@ -2485,7 +2488,7 @@ def selftest() -> int:
             return 1, "unexpected"
         def accepting(_r, _o, dossier=None):
             asked.append(dossier)
-            b = {"W-1": "feature/alpha-2", "W-2": "feature/beta"}.get(dossier or "", "feature/zeta")
+            b = {"W-1": "feature/alpha-2", "W-2": "feature/beta"}.get(dossier or "", "feature/batch-2026-12-07")
             return b, ""
         try:
             globals().update(gh=fake, stub_into_dev=lambda _r, b: "merged" if b == "feature/alpha" else "", accepting_stub=accepting)
@@ -2497,12 +2500,12 @@ def selftest() -> int:
                   why == "" and chain[0]["baseRefName"] == "feature/alpha-2" and "11>feature/alpha-2" in edits and asked == ["W-1"], str((why, edits, asked)))
             edits.clear(); asked.clear()
             chain, why = plan(root, "W-3")
-            check("no batch: a dossier is moved to the one accepting branch as before (the dossier is passed, with no batch)",
-                  why == "" and chain[0]["baseRefName"] == "feature/zeta" and asked == ["W-3"] and edits == ["13>feature/zeta"], str((why, edits, asked)))
+            check("no batch: a PR on a named batch's branch is refused, never moved by itself (its branch may carry that batch's code)",
+                  chain == [] and "has no batch" in why and "Retarget" in why and edits == [], str((why, edits, asked)))
             edits.clear(); asked.clear()
             done, lines = carry_over(root, "feature/alpha")
             check("carry-over: each leftover PR goes to its dossier's own batch branch, the batchless one to the accepting branch",
-                  done and sorted(edits) == ["11>feature/alpha-2", "12>feature/beta", "13>feature/zeta"] and sorted(x or "" for x in asked) == ["W-1", "W-2", "W-3"], str((done, edits, asked, lines)))
+                  done and sorted(edits) == ["11>feature/alpha-2", "12>feature/beta", "13>feature/batch-2026-12-07"] and sorted(x or "" for x in asked) == ["W-1", "W-2", "W-3"], str((done, edits, asked, lines)))
         finally:
             globals().update(saved)
             for k, v in saved_env.items():
