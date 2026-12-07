@@ -95,6 +95,7 @@
       "playwright_from": "."
     },
     "data_check": "block",
+    "waived_page_errors": [],
     "attach": "ticket-links",
     "vrt": {
       "local_check": null,

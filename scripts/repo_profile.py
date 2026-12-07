@@ -91,6 +91,11 @@ def _viewports(v):
     return None
 
 
+def _waivers(v):
+    ok = isinstance(v, list) and all(isinstance(x, dict) and set(x) == {"match", "reason"} and all(isinstance(x[k], str) and x[k].strip() for k in x) for x in v)
+    return None if ok else "is a list of {\"match\": str, \"reason\": str} (both non-empty)"
+
+
 def _attach(v):
     if v == "ticket-links":
         return None
@@ -173,6 +178,7 @@ SCHEMA = {
         "integration_tests": _NULL_STR,
         "gui": {"paths": _str_list_or_empty, "viewports": _viewports, "playwright_from": str},
         "data_check": ("block", "warn"),
+        "waived_page_errors": _waivers,
         "attach": _attach,
         "vrt": {"local_check": _NULL_STR, "ci_check": _NULL_STR, "comment_marker": _NULL_STR},
     },
@@ -448,6 +454,7 @@ def selftest() -> int:
                     ({"proofs": {"gui": {"viewports": [{"name": "d", "width": 0, "height": 9}]}}}, "proofs.gui.viewports"),
                     ({"proofs": {"stack": {"ready_timeout": True}}}, "proofs.stack.ready_timeout"),
                     ({"proofs": {"stack": {"register": 5}}}, "proofs.stack.register"),
+                    ({"proofs": {"waived_page_errors": [{"match": "x"}]}}, "proofs.waived_page_errors"),
                     ({"proofs": {"stack": {"allowed_dumps": "envoy-demo"}}}, "proofs.stack.allowed_dumps")):
                 with open(inrepo, "w") as f:
                     json.dump(bad_doc, f)

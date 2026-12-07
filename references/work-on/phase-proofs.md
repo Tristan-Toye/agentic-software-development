@@ -156,7 +156,16 @@ When the suite is first green (Phase 6), before the review:
    writes `PROOF-VERIFY:`. Every problem it lists is fixed before the review:
    a step that failed, a page error, a PNG of the wrong width, a video that
    ffprobe or ffmpeg refuses, a red integration run. A missing before capture
-   is a warning, not a problem.
+   is a warning, not a problem. A page error that the change did not cause
+   (it happens on a page the change does not touch, or on the base branch
+   too) goes to the owner once. When they rule it outside the change, add it
+   to the profile's `proofs.waived_page_errors` (`{"match": "<an exact
+   substring of the message>", "reason": "<the ticket or PR that fixes it>"}`)
+   and verify again. A matching error is then a warning, the attached proof
+   section names the waiver and its reason, and the bundle keeps the error.
+   Never edit a bundle to drop an error, and never ask the owner again how to
+   attach a waived bundle. Remove the waiver once the fix is on the base
+   branch.
 4. **The cheap VRT check.** `proof_run.py vrt --root <X> --local --log <live dossier>`
    runs `proofs.vrt.local_check` (for example, a check that every story
    carries its visual-test tag). The full visual-regression suite never runs
