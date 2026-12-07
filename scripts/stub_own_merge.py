@@ -26,6 +26,20 @@ became an owner question that an answer could never unlock. The runner allows th
    in SUCCESS, SKIPPED or NEUTRAL (at least one check).
 5. The merge is `gh pr merge <pr> --merge --match-head-commit <head>`, so a push after the check is never merged.
 
+# The sync pull request in a repository that does not allow merge commits
+
+The one exception to "never pushes to the stub". The sync pull request (`chore/stub-<slug>-sync-dev`, the base branch
+merged into the stub) must keep its merge commit: a squash would flatten the base branch's history into the stub and the
+stub's own pull request would list every already-merged commit. So for that head only, when the profile's
+`delivery.merge_method` is not `merge`, or when GitHub refuses the merge commit ("merge commits are not allowed"), the
+script lands it by fast-forwarding the stub to the pull request's head: after the checks above it fetches, requires
+`git merge-base --is-ancestor origin/<stub> <head>`, and runs a plain `git push origin <head>:refs/heads/<stub>`. No
+force, no lease: a push that is not a fast-forward is rejected by git, and a head that does not descend from the stub's
+tip is refused before any push. GitHub then marks the pull request merged by itself; the script waits for that
+(`ASD_OWN_MERGE_WAIT` seconds, default 40). A rejected push (a protected stub) is `REFUSED` and the only case that
+goes to the owner. It never pushes a branch that is not `stub/<date>` or the profile's batch branch, and never main or
+the base branch: the stub is the only ref it ever writes.
+
 A pull request that is already merged into the stub reads `already merged` (exit 0).
 
 # Output and exit
@@ -44,11 +58,14 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from merge_dossier import gh  # noqa: E402
+from merge_dossier import gh, merge_method  # noqa: E402
 
 PASSED = ("SUCCESS", "SKIPPED", "NEUTRAL")
+PROTECTED = ("main", "master", "development", "production", "develop", "trunk")
+NO_MERGE_COMMIT = re.compile(r"merge commits? (?:are|is) not allowed", re.I)
 STUB_RE = re.compile(r"^stub/(\d{4}-\d{2}-\d{2}(?:-\d+)?)$")
 FIELDS = "number,state,isDraft,baseRefName,headRefName,headRefOid,mergeable,reviewDecision,statusCheckRollup"
 
@@ -60,6 +77,55 @@ def own_head(head: str, slug: str) -> bool:
             rf"chore/preflight-{s}-\d+",
             rf"chore/stub-{s}-sync-dev(?:-\d+)?")
     return any(re.fullmatch(p, head or "") for p in pats)
+
+
+def is_sync_head(head: str, slug: str) -> bool:
+    """True for the stub's own sync pull request: the base branch merged into the stub."""
+    return bool(slug) and re.fullmatch(rf"chore/stub-{re.escape(slug)}-sync-dev(?:-\d+)?", head or "") is not None
+
+
+def git(root: str, *args: str) -> tuple[int, str]:
+    p = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, timeout=300)
+    return p.returncode, (p.stdout + p.stderr).strip()
+
+
+def fast_forward(root: str, number: str, stub: str, pr: dict) -> int:
+    """Land the sync pull request by fast-forwarding `stub` to its head with a plain push; 0 landed, 1 refused."""
+    head, branch = pr.get("headRefOid", ""), pr.get("headRefName", "")
+    if stub in PROTECTED or not batch_slug(stub, root):
+        print(f"REFUSED #{number}: {stub} is not a stub or batch branch; the script writes only that")
+        return 1
+    for refspec in (stub, branch):
+        rc, out = git(root, "fetch", "origin", refspec)
+        if rc != 0:
+            print(f"REFUSED #{number}: git fetch origin {refspec} failed: {out[:200]}")
+            return 1
+    rc, tip = git(root, "rev-parse", f"refs/remotes/origin/{stub}")
+    rc2, _ = git(root, "cat-file", "-e", f"{head}^{{commit}}")
+    if rc != 0 or rc2 != 0:
+        print(f"REFUSED #{number}: cannot resolve origin/{stub} or the head {head[:12]}")
+        return 1
+    rc, out = git(root, "merge-base", "--is-ancestor", tip, head)
+    if rc != 0:
+        print(f"REFUSED #{number}: the head {head[:12]} does not descend from origin/{stub} ({tip[:12]}); "
+              "it is not a fast-forward (refresh the sync pull request with stub_sync_pr.py)")
+        return 1
+    rc, out = git(root, "push", "origin", f"{head}:refs/heads/{stub}")
+    if rc != 0:
+        print(f"REFUSED #{number}: the push to {stub} was rejected: {out[:300]}")
+        return 1
+    deadline = time.time() + float(os.environ.get("ASD_OWN_MERGE_WAIT") or 40)
+    while True:
+        rc, out = gh(root, "pr", "view", number, "--json", "state")
+        state = json.loads(out).get("state") if rc == 0 else "?"
+        if state == "MERGED" or time.time() >= deadline:
+            break
+        time.sleep(2)
+    if state != "MERGED":
+        print(f"REFUSED #{number}: {stub} was fast-forwarded to {head[:12]} but the pull request reads {state}")
+        return 1
+    print(f"MERGED #{number} {head[:12]} into {stub} (fast-forward)")
+    return 0
 
 
 def batch_slug(stub: str, root: str = ".") -> str:
@@ -120,8 +186,13 @@ def merge_own(root: str, number: str) -> int:
         print(f"REFUSED #{number}: " + "; ".join(why))
         return 1
     head = pr.get("headRefOid", "")
+    sync = is_sync_head(pr.get("headRefName", ""), batch_slug(stub, root))
+    if sync and merge_method(root) != "merge":
+        return fast_forward(root, number, stub, pr)
     rc, out = gh(root, "pr", "merge", number, "--merge", "--match-head-commit", head)
     if rc != 0:
+        if sync and NO_MERGE_COMMIT.search(out):
+            return fast_forward(root, number, stub, pr)
         print(f"REFUSED #{number}: the merge failed: {out[:300]}")
         return 1
     rc, out = gh(root, "pr", "view", number, "--json", "state")
@@ -140,13 +211,126 @@ d = os.environ["FAKE_DIR"]; a = sys.argv[1:]
 open(os.path.join(d, "calls.txt"), "a").write(" ".join(a) + "\n")
 pr = json.load(open(os.path.join(d, "pr.json")))
 if a[:2] == ["pr", "view"]:
+    bare = os.environ.get("FAKE_BARE")
+    if bare:
+        import subprocess
+        ref = subprocess.run(["git", "--git-dir", bare, "rev-parse", "refs/heads/" + pr["baseRefName"]], capture_output=True, text=True).stdout.strip()
+        if ref == pr["headRefOid"]:
+            pr["state"] = "MERGED"
     print(json.dumps(pr)); sys.exit(0)
 if a[:2] == ["pr", "merge"]:
+    if os.environ.get("FAKE_REFUSE_MERGE_COMMIT"):
+        print("GraphQL: Merge commits are not allowed on this repository."); sys.exit(1)
     if a[a.index("--match-head-commit") + 1] != pr["headRefOid"]:
         print("head moved"); sys.exit(1)
     pr["state"] = "MERGED"; json.dump(pr, open(os.path.join(d, "pr.json"), "w")); sys.exit(0)
 sys.exit(3)
 '''
+
+
+def fast_forward_selftest(check) -> None:
+    """The sync pull request lands by a plain fast-forward push in a squash-only repository."""
+    env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+
+    def g(cwd: str, *args: str) -> str:
+        return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, env=env, check=True).stdout.strip()
+
+    def build(tmp: str, name: str) -> tuple[str, str, str, str]:
+        """A bare origin with the stub, a sync branch that merges main into it, and a work clone; returns
+        (bare, clone, stub tip, sync head)."""
+        bare, clone = os.path.join(tmp, name + ".git"), os.path.join(tmp, name)
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", bare], check=True)
+        g(tmp, "clone", "-q", bare, clone)
+        g(clone, "checkout", "-q", "-b", "main")
+        open(os.path.join(clone, "a"), "w").write("a")
+        g(clone, "add", "a"); g(clone, "commit", "-qm", "base"); g(clone, "push", "-q", "origin", "main")
+        g(clone, "checkout", "-q", "-b", "stub/2026-11-18"); open(os.path.join(clone, "s"), "w").write("s")
+        g(clone, "add", "s"); g(clone, "commit", "-qm", "stub work"); g(clone, "push", "-q", "origin", "stub/2026-11-18")
+        tip = g(clone, "rev-parse", "HEAD")
+        g(clone, "checkout", "-q", "main"); open(os.path.join(clone, "m"), "w").write("m")
+        g(clone, "add", "m"); g(clone, "commit", "-qm", "main moved"); g(clone, "push", "-q", "origin", "main")
+        g(clone, "checkout", "-q", "-b", "chore/stub-2026-11-18-sync-dev", "stub/2026-11-18")
+        g(clone, "merge", "-q", "--no-ff", "-m", "Merge main into the stub", "main")
+        g(clone, "push", "-q", "origin", "chore/stub-2026-11-18-sync-dev")
+        return bare, clone, tip, g(clone, "rev-parse", "HEAD")
+
+    saved = {k: os.environ.get(k) for k in ("ASD_GH_BIN", "FAKE_DIR", "ASD_STUB_BRANCH", "ASD_MERGE_METHOD", "FAKE_BARE",
+                                           "FAKE_REFUSE_MERGE_COMMIT", "ASD_OWN_MERGE_WAIT")}
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            open(os.path.join(tmp, "gh.py"), "w").write(FAKE)
+            green = [{"name": "Rust", "conclusion": "SUCCESS"}]
+
+            def run(name: str, head: str, oid: str, clone: str, bare: str, method: str = "squash", refuse: bool = False,
+                    base: str = "stub/2026-11-18") -> tuple[int, str, str]:
+                fd = os.path.join(tmp, name + "-fake")
+                os.makedirs(fd, exist_ok=True)
+                json.dump({"number": 9, "state": "OPEN", "isDraft": False, "baseRefName": base, "headRefName": head,
+                           "headRefOid": oid, "mergeable": "MERGEABLE", "reviewDecision": "", "statusCheckRollup": green},
+                          open(os.path.join(fd, "pr.json"), "w"))
+                os.environ.update(ASD_GH_BIN=f"{sys.executable} {os.path.join(tmp, 'gh.py')}", FAKE_DIR=fd,
+                                  ASD_STUB_BRANCH="stub/2026-11-18", ASD_MERGE_METHOD=method, FAKE_BARE=bare,
+                                  ASD_OWN_MERGE_WAIT="4")
+                os.environ.pop("FAKE_REFUSE_MERGE_COMMIT", None)
+                if refuse:
+                    os.environ["FAKE_REFUSE_MERGE_COMMIT"] = "1"
+                p = subprocess.run([sys.executable, os.path.abspath(__file__), "9", "--root", clone], capture_output=True, text=True)
+                calls = open(os.path.join(fd, "calls.txt")).read() if os.path.exists(os.path.join(fd, "calls.txt")) else ""
+                return p.returncode, p.stdout.strip(), calls
+
+            def ref(bare: str, branch: str) -> str:
+                return g(bare, "rev-parse", f"refs/heads/{branch}")
+
+            sync = "chore/stub-2026-11-18-sync-dev"
+            bare, clone, tip, head = build(tmp, "sq")
+            rc, out, calls = run("sq", sync, head, clone, bare)
+            check("ff: a squash-only repository lands the sync PR by fast-forwarding the stub",
+                  rc == 0 and "(fast-forward)" in out and ref(bare, "stub/2026-11-18") == head and "pr merge" not in calls, out)
+            check("ff: the merge commit is kept and main is untouched",
+                  g(bare, "rev-list", "--parents", "-n1", head).count(" ") == 2 and ref(bare, "main") != head)
+
+            bare, clone, tip, head = build(tmp, "mc")
+            rc, out, calls = run("mc", sync, head, clone, bare, method="merge", refuse=True)
+            check("ff: merge method merge but GitHub refuses merge commits: falls back to the fast-forward",
+                  rc == 0 and "pr merge" in calls and ref(bare, "stub/2026-11-18") == head, out)
+            bare, clone, tip, head = build(tmp, "ok")
+            rc, out, calls = run("ok", sync, head, clone, bare, method="merge")
+            check("ff: merge method merge and the API merges: no push from the script", rc == 0 and "pr merge" in calls
+                  and "fast-forward" not in out, out)
+
+            bare, clone, tip, head = build(tmp, "nd")
+            g(clone, "checkout", "-q", "stub/2026-11-18"); open(os.path.join(clone, "late"), "w").write("x")
+            g(clone, "add", "late"); g(clone, "commit", "-qm", "stub moved"); g(clone, "push", "-q", "origin", "stub/2026-11-18")
+            moved = ref(bare, "stub/2026-11-18")
+            rc, out, _ = run("nd", sync, head, clone, bare)
+            check("ff: a head that does not descend from the stub's tip is refused, nothing pushed",
+                  rc == 1 and "not a fast-forward" in out and ref(bare, "stub/2026-11-18") == moved, out)
+
+            bare, clone, tip, head = build(tmp, "rj")
+            hook = os.path.join(bare, "hooks", "pre-receive")
+            open(hook, "w").write("#!/bin/sh\necho protected branch >&2\nexit 1\n")
+            os.chmod(hook, 0o755)
+            rc, out, _ = run("rj", sync, head, clone, bare)
+            check("ff: a rejected push is REFUSED (the owner case) and the stub is unchanged",
+                  rc == 1 and "push to stub/2026-11-18 was rejected" in out and ref(bare, "stub/2026-11-18") == tip, out)
+
+            bare, clone, tip, head = build(tmp, "fx")
+            g(clone, "branch", "fix/W-185-stub2026-11-18-1", head); g(clone, "push", "-q", "origin", "fix/W-185-stub2026-11-18-1")
+            rc, out, calls = run("fx", "fix/W-185-stub2026-11-18-1", head, clone, bare)
+            check("ff: only the sync PR is fast-forwarded; a fix PR still goes through gh pr merge --merge",
+                  "pr merge" in calls and ref(bare, "stub/2026-11-18") == tip, out)
+
+            bare, clone, tip, head = build(tmp, "bs")
+            main_before = ref(bare, "main")
+            rc, out, calls = run("bs", sync, head, clone, bare, base="main")
+            check("ff: a PR into main is refused by the base check, main is never written",
+                  rc == 1 and "base is main" in out and ref(bare, "main") == main_before and "pr merge" not in calls, out)
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
 
 
 def selftest() -> int:
@@ -205,6 +389,7 @@ def selftest() -> int:
             os.environ["ASD_STUB_BRANCH"] = bad
             rc, out, calls = run(baseRefName=bad or "stub/2026-11-18")
             check(f"refused outside a /stub session (ASD_STUB_BRANCH={bad or 'unset'})", rc == 1 and "not a /stub run" in out and not calls, out)
+    fast_forward_selftest(check)
     print(f"{'FAILED' if fails else 'passed'}: {len(fails)} failing")
     return 1 if fails else 0
 

@@ -151,7 +151,17 @@ question:
    attribute-inspect-fix rounds as it takes, with no round limit.
 
 No Jira transition, no push to a protected branch, no ruleset change beyond
-that yes. A bypass push past the stub ruleset happens only on the user's
+that yes. **The one exception to "this command never pushes to the stub"** is
+`stub_own_merge.py` landing the run's own sync pull request
+(`chore/stub-<date>-sync-dev`) in a repository whose profile
+`delivery.merge_method` is not `merge` (or whose host refuses merge commits): a
+squash would flatten the base branch's history into the stub, so the script
+fast-forwards the stub to the sync head with a plain `git push origin
+<head>:refs/heads/<stub>`, only when the head descends from the stub's tip
+(`git merge-base --is-ancestor`), never forced, never to `development`, `main`
+or any branch but this stub, and the pull request must then read MERGED. A
+rejected push (a protected stub) is the one case that goes to the owner. You
+never run that push yourself. A bypass push past the stub ruleset happens only on the user's
 explicit yes for that push, logged in the record — never by default.
 
 ## The environment is yours to repair
@@ -658,7 +668,8 @@ report and needs none.
   request into `development` is the user's, or `land_stub.py`'s where the user turned it
   on and every check it makes holds; never an agent's.
 - **No direct push to a protected branch** — creation of the stub and
-  pull-request merges only; a bypass push needs the user's yes for that
+  pull-request merges only (plus `stub_own_merge.py`'s fast-forward of the stub to
+  its own sync pull request's head, above); a bypass push needs the user's yes for that
   push, logged.
 - **Green is the exit.** Fix rounds repeat until the full stack run is
   green; no round count ends the run, only an unresolved attribution, an
