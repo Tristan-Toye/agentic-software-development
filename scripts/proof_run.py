@@ -58,6 +58,7 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 PLUGIN_ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
+import git_host  # noqa: E402  (the git host, GitHub or Bitbucket, comes from the repository profile)
 
 import repo_profile  # noqa: E402
 
@@ -852,7 +853,7 @@ def verify_line(v: dict) -> str:
 # ---------------------------------------------------------------------------------------------------------
 
 def gh_cmd() -> list[str]:
-    return shlex.split(os.environ.get("ASD_GH") or "gh")
+    return shlex.split(os.environ["ASD_GH"]) if os.environ.get("ASD_GH") else git_host.command(".")
 
 
 def gh(*args: str, timeout: int = 120) -> subprocess.CompletedProcess:

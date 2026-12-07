@@ -125,9 +125,11 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import git_host  # noqa: E402  (the git host, GitHub or Bitbucket, comes from the repository profile)
 import run_tests  # noqa: E402  (must follow the sys.path fix-up above)
 
-LINK_RE = re.compile(r"/actions/runs/(\d+)(?:/job/(\d+))?")
+# A GitHub Actions job link, or a Bitbucket Pipelines step link (the step id is its URL-encoded uuid).
+LINK_RE = re.compile(r"/(?:actions/runs|pipelines/results)/(\d+)(?:/(?:job|steps)/([^/?#\s]+))?")
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 BAD_BUCKETS = ("fail", "cancel")
 WORKFLOW_PATH_RE = re.compile(r"^\.github/workflows/[^/]+\.ya?ml$")
@@ -139,7 +141,7 @@ Runner = "callable[[list[str]], tuple[int, str, str]]"
 
 
 def default_runner(cmd: list[str]) -> tuple[int, str, str]:
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    proc = subprocess.run(git_host.rewrite(cmd), capture_output=True, text=True, check=False)
     return proc.returncode, proc.stdout, proc.stderr
 
 
@@ -330,6 +332,12 @@ def retrigger(runner: Runner, args: argparse.Namespace, number: int, head: str) 
     """Close and reopen the PR (once per head: the marker is written first)."""
     with open(marker_path(args, number, head), "w", encoding="utf-8") as fh:
         fh.write(head + "\n")
+    if git_host.host() == "bitbucket":
+        # A declined Bitbucket pull request cannot be reopened: start its pipeline instead.
+        print(f"wait_ci: PR #{number} head {head[:12]} has no pipeline; starting the pull-request pipeline once")
+        runner(with_repo(["gh", "ci", "start", "--pr", str(number)], args.repo))
+        time.sleep(max(args.rerun_settle, 0))
+        return
     print(f"wait_ci: PR #{number} head {head[:12]} has no workflow run; closing and reopening the PR once to retrigger CI")
     runner(with_repo(["gh", "pr", "close", str(number)], args.repo))
     runner(with_repo(["gh", "pr", "reopen", str(number)], args.repo))
@@ -477,7 +485,7 @@ def poll(
 def failure_digest(runner: Runner, check: dict, lines_n: int, line_chars: int) -> list[str]:
     ref = run_ref(check.get("link", ""))
     if not ref:
-        return [f"  (no GitHub Actions run id in link) {check.get('link', '')}"]
+        return [f"  (no CI run id in link) {check.get('link', '')}"]
     run_id, job_id = ref
     cmd = ["gh", "run", "view", run_id]
     if job_id:
@@ -490,7 +498,7 @@ def failure_digest(runner: Runner, check: dict, lines_n: int, line_chars: int) -
     return [f"--- {check.get('name')} ---", *body, f"  link: {check.get('link', '')}"]
 
 
-RUN_URL_RE = re.compile(r"https?://\S+?/actions/runs/\d+")
+RUN_URL_RE = re.compile(r"https?://\S+?/(?:actions/runs|pipelines/results)/\d+")
 
 
 def ci_line(checks: list[dict], sha: str | None) -> str:
@@ -847,7 +855,11 @@ def selftest() -> int:
     buf2 = io.StringIO()
     with contextlib.redirect_stdout(buf2):
         rc = main(["--pr", "9"], runner=runner_no_link)
-    check("no run id is noted, not fatal", rc == 1 and "no GitHub Actions run id" in buf2.getvalue())
+    check("a Bitbucket step link gives (build number, step id)",
+          run_ref("https://bitbucket.org/w/r/pipelines/results/41/steps/%7Bs2%7D") == ("41", "%7Bs2%7D")
+          and run_ref("https://bitbucket.org/w/r/pipelines/results/41") == ("41", None)
+          and run_ref("https://github.com/o/r/actions/runs/5/job/6") == ("5", "6"))
+    check("no run id is noted, not fatal", rc == 1 and "no CI run id in link" in buf2.getvalue())
 
     # 4. timeout with a check still pending.
     def runner_pending(cmd: list[str]) -> tuple[int, str, str]:

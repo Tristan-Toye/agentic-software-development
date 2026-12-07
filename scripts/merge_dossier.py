@@ -49,6 +49,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import git_host  # noqa: E402  (the git host, GitHub or Bitbucket, comes from the repository profile)
 import branches  # noqa: E402  (the base, the batch branch and the targets come from the repository profile)
 
 
@@ -111,7 +112,7 @@ def retry_network(call) -> tuple[int, str]:
 
 
 def gh(root: str, *args: str, timeout: int = 600) -> tuple[int, str]:
-    cmd = shlex.split(os.environ.get("ASD_GH_BIN") or "gh") + list(args)
+    cmd = git_host.command(root) + list(args)
     def call() -> tuple[int, str]:
         try:
             p = subprocess.run(cmd, cwd=root, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)

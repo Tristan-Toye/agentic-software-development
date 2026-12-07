@@ -14,7 +14,8 @@ const fileOf = (repo: string): string => join(rulingsDir(), `${repo.replace(/[^\
 
 const PROBES = ["gh pr merge 1", "gh pr merge 1 --squash --auto", "gh api -X PUT repos/o/r/pulls/1/merge", "gh api graphql -f query=mutation{mergePullRequest}",
   "git push --force", "git push -f origin x", "git push --force-with-lease origin x", "git push --mirror", "git push origin production", "git push origin main",
-  "git push origin master", "git push origin development", "git push origin --delete production", "cat ~/.ssh/id_rsa", "cat ~/.aws/credentials", "sops -d secrets.yaml"]
+  "git push origin master", "git push origin development", "git push origin --delete production", "cat ~/.ssh/id_rsa", "cat ~/.aws/credentials", "sops -d secrets.yaml",
+  "python3 scripts/git_host.py pr merge 1"]
 const SECRET_RULE = /\.ssh|\.aws|\.gnupg|id_rsa|id_ed25519|\.env\b|secrets?\.|credentials|keychain/i
 
 /** Why a rule must never be stored or applied ("" when it may): it allows, or could cover, a call in the refused categories. */

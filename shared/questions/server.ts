@@ -42,6 +42,8 @@ import { flowsFile, flowViewsAsync, setFlow } from "./deliveryflows.ts"
 import { trustViews } from "./trustreport.ts"
 import { argvFor, buildFacts, factsOnAsync, markMerged, runAutoWork, tickAutoWork, viewsFor, viewsForAsync } from "./autowork.ts"
 import { logBlock } from "../claude/permission-denied.ts"
+// The git host door (GitHub or Bitbucket, from the repository profile): scripts/git_host.py hands the call to gh on GitHub.
+const GIT_HOST = ["python3", join(import.meta.dir, "..", "..", "scripts", "git_host.py")]
 
 const DIR = storeDir()
 const MIN = 60 * 1000
@@ -1279,7 +1281,7 @@ async function checkMerges(): Promise<void> {
       const found: MergedPr[] = []
       let ok = true
       for (const base of rr.open) {
-        const out = await sh(["gh", "pr", "list", "--base", base, "--state", "merged", "--limit", "50", "--json", "number,headRefName,mergedAt"], rr.main, 15_000)
+        const out = await sh([...GIT_HOST, "pr", "list", "--base", base, "--state", "merged", "--limit", "50", "--json", "number,headRefName,mergedAt"], rr.main, 15_000)
         let l: any[] | null = null
         try { l = JSON.parse(out) } catch { /* gh failed */ }
         if (!Array.isArray(l)) { ok = false; break }

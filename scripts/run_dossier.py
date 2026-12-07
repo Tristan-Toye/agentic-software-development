@@ -91,6 +91,7 @@ import time
 CUT = 3500
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import git_host  # noqa: E402
 import stack_repair  # noqa: E402
 import stack_checkout  # noqa: E402
 import stack_env  # noqa: E402
@@ -851,7 +852,7 @@ SMALL_WINDOW = re.compile(r"haiku-[34]|claude-3|opus-4|sonnet-4|\[200k\]", re.I)
 # gets them as `permissions.allow` in --settings (claude_cmd), together with `permissions.deny` for the categories the
 # owner's agents never do (merging a PR, a force or protected-branch push, a secret path); a deny rule outranks an allow
 # rule in Claude Code, and a stored rule that could cover such a call is dropped here too, whoever wrote it.
-RULING_DENY = ["Bash(gh pr merge:*)", "Bash(gh api:* /merge*)", "Bash(git push --force:*)", "Bash(git push -f:*)",
+RULING_DENY = ["Bash(gh pr merge:*)", "Bash(*git_host.py pr merge*)", "Bash(gh api:* /merge*)", "Bash(git push --force:*)", "Bash(git push -f:*)",
                "Bash(git push --force-with-lease:*)", "Bash(git push --mirror:*)", "Bash(git push * production:*)",
                "Bash(git push * main:*)", "Bash(git push * master:*)", "Bash(git push * development:*)",
                "Read(~/.ssh/**)", "Read(~/.aws/**)", "Read(~/.gnupg/**)"]
@@ -859,7 +860,8 @@ RULING_PROBES = ["gh pr merge 1", "gh pr merge 1 --squash --auto", "gh api -X PU
                  "gh api graphql -f query=mutation{mergePullRequest}", "git push --force", "git push -f origin x",
                  "git push --force-with-lease origin x", "git push --mirror", "git push origin production",
                  "git push origin main", "git push origin master", "git push origin development",
-                 "git push origin --delete production", "cat ~/.ssh/id_rsa", "cat ~/.aws/credentials", "sops -d secrets.yaml"]
+                 "git push origin --delete production", "cat ~/.ssh/id_rsa", "cat ~/.aws/credentials", "sops -d secrets.yaml",
+                 "python3 scripts/git_host.py pr merge 1"]
 # A /stub run merges its own fix, map-refresh and development-sync pull requests into its own stub (primary-agents/stub.md):
 # the owner's go-ahead covers exactly those merges. `gh pr merge` stays denied; the run gets this one guarded script, which
 # checks the base (ASD_STUB_BRANCH, child_env), the head branch and green checks before it merges (scripts/stub_own_merge.py).
@@ -2860,7 +2862,7 @@ class Runner:
     def pr_conflicts(self, n: int) -> bool | None:
         """Whether PR n is DIRTY/CONFLICTING now; None when it cannot be read."""
         try:
-            p = subprocess.run(shlex.split(os.environ.get("ASD_GH_BIN") or "gh") + ["pr", "view", str(n), "--json", "mergeStateStatus,mergeable,state"],
+            p = subprocess.run(git_host.command(self.root) + ["pr", "view", str(n), "--json", "mergeStateStatus,mergeable,state"],
                                cwd=self.root, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
             row = json.loads(p.stdout) if p.returncode == 0 else None
         except (OSError, subprocess.SubprocessError, ValueError):
@@ -2970,7 +2972,7 @@ class Runner:
     def pr_state(self, n: int) -> tuple[str, str] | None:
         """(state, base branch) of PR n: OPEN, MERGED or CLOSED; None when it cannot be read."""
         try:
-            p = subprocess.run(shlex.split(os.environ.get("ASD_GH_BIN") or "gh") + ["pr", "view", str(n), "--json", "state,mergedAt,baseRefName"],
+            p = subprocess.run(git_host.command(self.root) + ["pr", "view", str(n), "--json", "state,mergedAt,baseRefName"],
                                cwd=self.root, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
             row = json.loads(p.stdout) if p.returncode == 0 else None
         except (OSError, subprocess.SubprocessError, ValueError):
@@ -3851,7 +3853,7 @@ class Runner:
         if self.command != "fix-deferred":
             return
         try:
-            p = subprocess.run(shlex.split(os.environ.get("ASD_GH_BIN") or "gh") + ["pr", "ready", f"fix/{self.dossier}-deferred"], cwd=self.root,
+            p = subprocess.run(git_host.command(self.root) + ["pr", "ready", f"fix/{self.dossier}-deferred"], cwd=self.root,
                                capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
             if p.returncode == 0 and "already" not in (p.stdout + p.stderr).lower():
                 self.log(f"marked fix/{self.dossier}-deferred ready for review")
@@ -4193,7 +4195,7 @@ def already_built(root: str, dossier: str) -> str:
         return ""
     replanned = prev.get("command") == "plan" and was_built_before(os.path.join(runs_dir(), f"{repo}.{dossier}.jsonl"))
     try:
-        p = subprocess.run(shlex.split(os.environ.get("ASD_GH_BIN") or "gh") + ["pr", "list", "--state", "open", "--limit", "200", "--json", "number,headRefName,isDraft"],
+        p = subprocess.run(git_host.command(root) + ["pr", "list", "--state", "open", "--limit", "200", "--json", "number,headRefName,isDraft"],
                            cwd=root, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
         prs = json.loads(p.stdout or "[]") if p.returncode == 0 else []
     except (OSError, subprocess.TimeoutExpired, ValueError):

@@ -11,6 +11,8 @@ import { planningRunsAsync } from "./planning.ts"
 import { IO_CONCURRENCY, mapLimit, readText } from "./asyncio.ts"
 import { offThread } from "./scanpool.ts"
 import { readRunner, readRunnerAsync, readUpdates, readUpdatesAsync, readViewCache, runnerActive, runsDir, summaryOf, writeViewCacheAsync, type RunnerState, type Update } from "./runstore.ts"
+// The git host door (GitHub or Bitbucket, from the repository profile): scripts/git_host.py hands the call to gh on GitHub.
+const GIT_HOST = ["python3", join(import.meta.dir, "..", "..", "scripts", "git_host.py")]
 
 export const STATUSES = ["planned", "ready", "building", "review", "pr", "done", "dropped"] as const
 const TAIL = 256 * 1024
@@ -867,7 +869,7 @@ export async function prFor(worktree: string): Promise<Pr | null> {
   let pr: Pr | null = null
   const branch = (await sh(["git", "-C", worktree, "rev-parse", "--abbrev-ref", "HEAD"], undefined, 5000)).trim()
   if (branch && branch !== "HEAD") {
-    const out = await sh(["gh", "pr", "view", branch, "--json", "number,url,state,statusCheckRollup"], worktree, 10_000)
+    const out = await sh([...GIT_HOST, "pr", "view", branch, "--json", "number,url,state,statusCheckRollup"], worktree, 10_000)
     try {
       const j = JSON.parse(out)
       let green = 0, red = 0, pending = 0

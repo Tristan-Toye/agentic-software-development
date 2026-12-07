@@ -70,7 +70,7 @@ A PreToolUse hook (`shared/claude/hard-block.ts`, rules in `shared/hard-block.ts
 classifier sees them, in the DM agent and the dashboard chat (and their subagents). Each refusal says what was refused
 and that the owner does the step themselves (merge from the dashboard Merge button / GitHub).
 
-- **Merging:** `gh pr merge` in any form; `gh api` with a merge path (`pulls/N/merge`), `mergePullRequest` or `AutoMerge` in an argument;
+- **Merging:** `gh pr merge` in any form, also through `scripts/git_host.py` (the same vocabulary for a Bitbucket repository); `gh api` with a merge path (`pulls/N/merge`), `mergePullRequest` or `AutoMerge` in an argument;
   `git push` to `production`, `development`, `main` or `master` (`git push origin production`,
   `HEAD:production`, or a bare `git push` / `git push origin HEAD` while on one of them, `--all`).
 - **Force and destructive pushes:** `-f` (also in a cluster such as `-fu`), `--force`, `--force-with-lease`,

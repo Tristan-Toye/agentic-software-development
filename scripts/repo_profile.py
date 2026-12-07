@@ -158,6 +158,9 @@ SCHEMA = {
         "stub": {"branch": str, "target": str, "verify": ("stack-suite", "proofs", "ci")},
         "kanban": {"target": str, "verify": ("ci", "proofs")},
         "merge_method": ("merge", "squash", "rebase"),
+        "host": ("github", "bitbucket"),
+        "token_file": _NULL_STR,
+        "token_var": _NULL_STR,
     },
     "worktree": {"create": _NULL_STR, "create_package": _NULL_STR, "remove": _NULL_STR},
     "commits": {"subject": ("key-prefix", "conventional")},
@@ -339,6 +342,14 @@ def summary(root: str) -> str:
     walk(prof, base, "")
     if len(lines) == 4:
         lines.append("- (no setting differs from the defaults)")
+    if prof.get("delivery", {}).get("host") == "bitbucket":
+        lines += ["", "**The git host is Bitbucket, and `gh` does not work here.** Wherever a phase text or command says "
+                  "`gh pr …` or `gh run …`, run the same arguments through "
+                  "`python3 ${CLAUDE_PLUGIN_ROOT}/scripts/git_host.py` (`… git_host.py pr create --draft --title T --body B`); "
+                  "CI is Bitbucket Pipelines, a run id is a pipeline's build number. What Bitbucket cannot do "
+                  "(`gh api`, `gh stack`, `pr reopen`, `pr merge --auto`) is refused with `not supported on bitbucket`: "
+                  "report that line, never work around it. The scripts (`wait_ci.py`, `merge_dossier.py`, …) already "
+                  "go through it."]
     return "\n".join(lines) + "\n"
 
 
