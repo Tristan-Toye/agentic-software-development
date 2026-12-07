@@ -35,7 +35,9 @@ batch: product-a       # optional: lowercase words joined by dashes. Names the d
                        # With a profile pattern `delivery.stub.branch: "feature/<name>"` the dossier
                        # builds on, merges into and plans from `feature/product-a` (never another
                        # batch's branch); the batch PR into the target is never merged by the
-                       # pipeline. Absent: the one accepting branch, as before.
+                       # pipeline. Absent: the one accepting branch, as before, unless the profile sets
+                       # `delivery.stub.unbatched: "own"`: then the dossier is a batch of its own, named
+                       # after its file (`W-001-some-slug.md` is `feature/some-slug`).
 delivery: kanban       # optional, stub (absent) | kanban; classify_delivery.py sets it. A kanban
                        # dossier may omit `## Decisions` and has one implementer package
 delivery_gates:        # optional block list, `G2|G3|G4 pass|fail: <evidence>`, the planner's

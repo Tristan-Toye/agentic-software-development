@@ -204,10 +204,21 @@ async function gh(main: string, args: string[]): Promise<any[] | null> {
 /** The batch branch prefix (`stub/` without a profile) and the branch a batch merges into (`development`), from the
  * repository profile (`delivery.stub.branch`, `delivery.stub.target`). A profile that does not load reads as the defaults
  * here; the session start and the commands report the error. */
-export function batchBranches(main: string): { prefix: string; target: string; pattern: string } {
+export function batchBranches(main: string): { prefix: string; target: string; pattern: string; unbatched: "shared" | "own" } {
   const r = loadProfile(main)
   const s = ("profile" in r ? r.profile : profileDefaults()).delivery.stub
-  return { prefix: s.branch.split("<")[0], target: s.target, pattern: s.branch }
+  return { prefix: s.branch.split("<")[0], target: s.target, pattern: s.branch, unbatched: s.unbatched === "own" ? "own" : "shared" }
+}
+/**
+ * A dossier's batch name: its `batch:` front matter (trailing comment dropped), else with `delivery.stub.unbatched: own` the slug of
+ * its file name (`W-001-some-slug.md` is `some-slug`), else "". The rule of scripts/branches.py (`dossier_batch`).
+ */
+export function dossierBatch(batch: string | undefined, file: string, unbatched: "shared" | "own"): string {
+  const named = batch?.replace(/\s+#.*$/, "").trim().replace(/^['"]|['"]$/g, "")
+  if (named && named !== "null") return /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(named) ? named : ""
+  if (unbatched !== "own") return ""
+  const m = file.split("/").pop()!.replace(/\.md$/, "").match(/^[A-Za-z]+-\d+-(.+)$/)
+  return m ? m[1].toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") : ""
 }
 /**
  * Whether `branch` belongs to the batch `name` under the profile's batch pattern: `feature/<name>` is `feature/x`, and a
@@ -336,7 +347,7 @@ export async function buildStubsWithRoots(questions: Question[], now = Date.now(
         refAge: date, pr, dossiers, members: [],
       })
     }
-    const dinfo = docs.map((d) => ({ id: d.front.id!, status: d.front.status ?? "", pr: d.front.pr, branch: d.front.branch, batch: d.front.batch?.replace(/\s+#.*$/, "").trim(), live: runnerActive(runnerOf(baseName(main), d.front.id!, buildLog(d.text)).runner), halted: ["stopped", "failed"].includes(runnerOf(baseName(main), d.front.id!, buildLog(d.text)).runner?.state ?? "") }))
+    const dinfo = docs.map((d) => ({ id: d.front.id!, status: d.front.status ?? "", pr: d.front.pr, branch: d.front.branch, batch: dossierBatch(d.front.batch, d.file, batchBranches(main).unbatched), live: runnerActive(runnerOf(baseName(main), d.front.id!, buildLog(d.text)).runner), halted: ["stopped", "failed"].includes(runnerOf(baseName(main), d.front.id!, buildLog(d.text)).runner?.state ?? "") }))
     if (stubs.length) {
       const prsByBase: Record<string, BasePr[]> = {}
       for (const s of openStubs(stubs)) prsByBase[s.branch] = await prsBase(main, s.branch)

@@ -15,7 +15,8 @@ The names come from the repository profile through `branches.py`: the batch patt
 (`stub/<date>`; `feature/<name>` takes `--name`, else `batch-<date>`) and its target `delivery.stub.target`
 (`development`).
 
-**Batches in parallel.** A dossier names its batch in front matter (`batch: <name>`). When the profile's pattern holds
+**Batches in parallel.** A dossier names its batch in front matter (`batch: <name>`); with the profile's `delivery.stub.unbatched: own`, one without it
+is a batch of its own, named after its file (`W-001-some-slug.md` is `some-slug`, `branches.dossier_batch`). When the profile's pattern holds
 `<name>` (`feature/<name>`), `--name N` (or `--dossier ID`, which reads `batch:`) scopes everything above to that one
 batch: its branch is `feature/N` (a later one, after its PR merged, `feature/N-2`); it is used when it exists on origin,
 else cut from `origin/<target>` and pushed. Another batch's branch is never taken, and its integration never makes this
@@ -94,18 +95,12 @@ def into_dev(root: str, branch: str) -> str:
 
 
 def batch_of(root: str, dossier: str | None) -> str:
-    """The batch name of a dossier (`batch:` in its front matter), or "" for none. "" too when the profile's pattern has
-    no `<name>`: then there is one accepting branch at a time, as before. The one reader of `batch:`."""
+    """The batch name of a dossier, or "" for none (the shared unnamed batch): `batch:` in its front matter, else, with
+    `delivery.stub.unbatched: own`, one derived from its file name. "" too when the profile's pattern has no `<name>`:
+    then there is one accepting branch at a time, as before. Reads through `branches.dossier_batch`, the one derivation."""
     if not dossier:
         return ""
-    try:
-        named = "<name>" in branches.stub_pattern(root)
-    except Exception:   # a profile that does not load is reported by the command that reads it
-        return ""
-    fm = _dossier_front(root, dossier)
-    m = re.search(r"(?m)^batch:[ \t]*([^\s#]+)", fm or "")
-    name = m.group(1).strip("'\"") if m else ""
-    return name if named and name and name != "null" and re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name) else ""
+    return branches.dossier_batch(root, dossier, _dossier_front(root, dossier))
 
 
 def _family_rank(root: str, name: str, branch: str) -> int:
@@ -442,6 +437,26 @@ def selftest() -> int:
             g("checkout", "-q", "main", cwd=w)
             out = subprocess.run([sys.executable, os.path.abspath(__file__), "--root", w, "--dossier", "W-2", "--dry-run"], capture_output=True, text=True)
             check("the CLI: --dossier picks the batch for the target", out.stdout.strip() == "feature/beta", out.stdout + out.stderr)
+            # unbatched: own — a dossier with no `batch:` is a batch of its own, named after its file
+            put({})
+            open(os.path.join(dd, "W-010-organization-specific-impact-types.md"), "w").write("---\nid: W-010\nstatus: ready\nblocked_by: []\n---\n")
+            open(os.path.join(dd, "W-011-with-batch.md"), "w").write("---\nid: W-011\nstatus: ready\nbatch: alpha\nblocked_by: []\n---\n")
+            check("unbatched shared (default): a dossier with no batch has none", batch_of(w, "W-010") == "" and batch_of(w, "W-011") == "alpha")
+            prof_own = os.path.join(tmp, "own.json")
+            json.dump({"branches": {"base": "main", "release": None},
+                       "delivery": {"stub": {"branch": "feature/<name>", "target": "main", "verify": "proofs", "unbatched": "own"}}}, open(prof_own, "w"))
+            os.environ["ASD_PROFILE"] = prof_own
+            check("unbatched own: no batch is the slug of the file name; a named batch and an invalid name keep their meaning",
+                  [batch_of(w, d) for d in ("W-010", "W-011", "W-4", "W-3", "W-99", None)] == ["organization-specific-impact-types", "alpha", "", "x", "", ""],
+                  str([batch_of(w, d) for d in ("W-010", "W-011", "W-4", "W-3", "W-99", None)]))
+            check("unbatched own: the dossier's branch is feature/<slug>, cut from main",
+                  integration_branch(w, "W-010", True) == (0, "cut feature/organization-specific-impact-types"))
+            check("unbatched own: allowed on its own branch only, never the shared dated batch or a sibling's",
+                  batch_allows(w, "W-010", "feature/organization-specific-impact-types") and batch_allows(w, "W-010", "feature/organization-specific-impact-types-2")
+                  and not batch_allows(w, "W-010", "feature/batch-2026-12-07") and not batch_allows(w, "W-010", "feature/alpha"))
+            out = subprocess.run([sys.executable, os.path.abspath(__file__), "--root", w, "--dossier", "W-010", "--dry-run"], capture_output=True, text=True)
+            check("unbatched own: the CLI", out.stdout.strip() == "cut feature/organization-specific-impact-types", out.stdout + out.stderr)
+            os.environ["ASD_PROFILE"] = prof
         finally:
             for k, v in saved.items():
                 os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)

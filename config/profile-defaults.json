@@ -43,7 +43,8 @@
     "stub": {
       "branch": "stub/<date>",
       "target": "development",
-      "verify": "stack-suite"
+      "verify": "stack-suite",
+      "unbatched": "shared"
     },
     "kanban": {
       "target": "development",
