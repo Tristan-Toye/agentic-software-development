@@ -54,8 +54,10 @@ own front matter says `status: done`; otherwise the same call must carry
 `--reason TEXT`, which is recorded in `.discovery/blocker-removals/<ID>.yaml`
 (the fact the validator reads) and as one `BLOCKER-REMOVED:` build-log line
 (the human view). No separate pre-written log line is needed. `set` also
-creates three build-record keys on first use: `hooks`, `contract_commit`,
-`contract_review`, `delivery`. `replace-section` swaps one section's body — everything under its
+creates build-record keys on first use: `hooks`, `contract_commit`,
+`contract_review`, `delivery`, and the tracker relations `parent: ENG-700` (a ticket key or null) and
+`blocks: [ENG-784, W-009]` (ticket keys or dossier ids; display-only), their shape checked.
+`replace-section` swaps one section's body — everything under its
 heading up to the next heading of the same or a higher level, sub-sections
 included — for the file's text, keeping the heading line. It refuses `## Build
 log` (append-only, `log` only) and any section that contains it, and a new body
@@ -510,6 +512,22 @@ BLOCKER_KEY = "blocked_by"
 # `visual_review: required`, which Phase 3's visual-review step sets to switch its gate on for the dossier, and
 # `delivery: stub|kanban`, which classify_delivery.py --write sets.
 CREATABLE_KEYS = {"hooks", "contract_commit", "contract_review", "visual_review", "delivery"}
+# The tracker relations /plan intake records: `parent: ENG-700` (a ticket key, or null) and the display-only
+# `blocks: [ENG-784, W-009]` (ticket keys or dossier ids). Created on first `set`, value shape checked.
+TICKET_KEY_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]*-\d+$")
+RELATION_KEYS = {"parent", "blocks"}
+
+
+def check_relation_value(key: str, value: str) -> None:
+    if key == "parent":
+        if value != "null" and not TICKET_KEY_RE.match(value):
+            raise Refused(f"`parent` is a ticket key like ENG-700 (or null), got {value!r}")
+        return
+    if not (value.startswith("[") and value.endswith("]")):
+        raise Refused(f"`blocks` is a list like [ENG-784, W-009], got {value!r}")
+    bad = [x.strip() for x in value[1:-1].split(",") if x.strip() and not TICKET_KEY_RE.match(x.strip())]
+    if bad:
+        raise Refused(f"`blocks` holds ticket keys or dossier ids, got {', '.join(bad)}")
 
 
 def key_index(fm: list[str], key: str) -> int | None:
@@ -620,13 +638,18 @@ def set_fields(text: str, pairs: list[tuple[str, str]], ctx: dict | None = None)
                 fm[index:end] = [f"pr: {canon}" + (f"  #{comment}" if comment else "")]
                 changes.append(f"pr: {rest.partition(' #')[0].strip() or '(empty)'} -> {canon}")
                 continue
+        if index is None and key in RELATION_KEYS:
+            check_relation_value(key, value)
+            fm.append(f"{key}: {value}")
+            changes.append(f"{key}: (new) -> {value}")
+            continue
         if index is None and key in CREATABLE_KEYS and not value.startswith("["):
             fm.append(f"{key}: {value}")
             changes.append(f"{key}: (new) -> {value}")
             continue
         if index is None:
             raise Refused(f"front matter has no `{key}:`; set changes an existing key, it never invents one "
-                          f"(except {', '.join(sorted(CREATABLE_KEYS))})")
+                          f"(except {', '.join(sorted(CREATABLE_KEYS | RELATION_KEYS))})")
         rest = KEY_RE.match(fm[index]).group("rest")  # type: ignore[union-attr]
         old, _, comment = rest.partition(" #")
         old = old.strip()
@@ -1576,6 +1599,16 @@ def selftest() -> int:
     check("set list may drop a done blocker unasked", "blocked_by: [W-0002]  # why" in new)
     new, changes = set_fields(blk, [("hooks", "none"), ("contract_commit", "abc1234")])
     check("set creates the build-record keys", "hooks: none" in new and "contract_commit: abc1234" in new)
+    new, _ = set_fields(blk, [("parent", "ENG-700"), ("blocks", "[ENG-784, W-009]")])
+    check("set creates parent and blocks (tracker relations)", "parent: ENG-700" in new and "blocks: [ENG-784, W-009]" in new)
+    for bad in ([("parent", "not a key")], [("parent", "[ENG-1]")], [("blocks", "ENG-784")], [("blocks", "[ENG-784, x y]")]):
+        try:
+            set_fields(blk, bad)
+            check(f"set refuses a malformed relation {bad[0]}", False)
+        except Refused:
+            check(f"set refuses a malformed relation {bad[0]}", True)
+    new, _ = set_fields(new, [("parent", "null"), ("blocks", "[]")])
+    check("set changes an existing parent and blocks", "parent: null" in new and "blocks: []" in new)
     new, _ = set_fields(blk, [("visual_review", "required")])
     check("set creates visual_review (Phase 3 switches the visual-review gate on)", "visual_review: required" in new)
     new, _ = set_fields(blk, [("delivery", "kanban")])
