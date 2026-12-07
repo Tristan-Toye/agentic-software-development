@@ -74,7 +74,7 @@ without a ticket (log `TICKET: none — owner waived`; the front matter keeps
 
 ```bash
 python3 ${PLUGIN_ROOT}/scripts/ask_owner.py ask --root <R> --dossier <ID> --kind product \
-  --question "This build needs a ticket. Create '<title>' in <team>?" \
+  --question $'This build needs a ticket. Create \'<title>\' in <team>?\n**Recommendation:** A — every build here has a ticket.\n- Without one the build cannot start.' \
   --option "A|Create it|the build waits while the owner's answer creates the issue" \
   --option "B|I give the key|the build waits for your key" \
   --option "C|Continue without|the build records ticket: null, owner waived" \

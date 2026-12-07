@@ -39,7 +39,10 @@ the start and end of every step and for every fix round ruled, suite verdict
 or wait. Write each note for a person reading on a phone: plain sentences, markdown bullets or a small table where they help, and never commands, paths, SHAs or log output. Owner decisions go through
 `ask_owner.py` as `references/owner-questions.md` says: only design, product or
 real-uncertainty questions, each passing `--kind`, and never an approval
-("The ask policy").
+("The ask policy"). Put the whole question in its body in the card layout
+(decision, `**Recommendation:** <key> — <why>`, up to 6 context bullets; "The
+card layout"): `ask_owner.py ask` refuses a card without them, and a `reply`
+is not where the why and the costs go.
 
 ## The stub lifecycle — the rules this command serves
 

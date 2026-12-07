@@ -268,6 +268,17 @@ def layout_problems(question: str, options: list[dict], recommend: str, topic: s
     head = lines[0].strip() if lines else ""
     body = [l for l in lines[1:]]
     out = []
+    if not topic:
+        # A plain decision card (no --topic) carries the whole substance in its own body: the recommendation (the
+        # --recommend key, or a **Recommendation:** line) and at least one context bullet before Details. A follow-up
+        # `reply` is not where the owner finds them.
+        di0 = next((i for i, l in enumerate(body) if DETAILS_LINE.match(l)), len(body))
+        front0 = [l for l in body[:di0] if l.strip()]
+        if not recommend and not any(RECOMMEND_LINE.match(l) for l in body):
+            out.append("no recommendation: pass --recommend <key> and put a **Recommendation:** <key> — <why> line under the decision")
+        if not any(BULLET.match(l) for l in front0):
+            out.append("no context bullet: say why, what each option costs and what is one-way, as '- ' bullets under the recommendation "
+                       "(at most 6; the product terms go in --context), not in a later `reply`")
     if not body:
         # One line: the question has to come first (within the first HEAD_MAX characters), and a long one gets lines.
         q = head.find("?")
@@ -408,7 +419,28 @@ def cmd_reply(a: argparse.Namespace) -> int:
             raise SystemExit(f"--recommend {a.recommend}: no such option (the question's, or one this reply adds)")
         line["recommend"] = a.recommend
     write_line(path_of(a.id), line)
+    if reply_belongs_in_question(lines):
+        print(f"WARNING: {a.id} was asked within the last {REPLY_WARN_MINUTES} minutes and the owner has not written yet: "
+              "the why, what each option costs and the recommendation belong in the question's own body, where the "
+              "card shows them (references/owner-questions.md, \"The card layout\"). A `reply` is for answering the "
+              "owner's message; do not use it to finish the question.", file=sys.stderr)
     return 0
+
+
+REPLY_WARN_MINUTES = 5
+
+
+def reply_belongs_in_question(lines: list[dict]) -> bool:
+    """True when an agent reply lands on a question the agent asked within REPLY_WARN_MINUTES, still open, with no
+    owner message on it yet: the reply is the question's missing context."""
+    first = next((ln for ln in lines if ln.get("kind") == "question"), None)
+    if not first or first.get("from") != "agent" or any(ln.get("from") == "owner" for ln in lines):
+        return False
+    try:
+        asked = datetime.datetime.strptime(first["ts"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+    except (KeyError, ValueError):
+        return False
+    return datetime.datetime.now(datetime.timezone.utc) - asked <= datetime.timedelta(minutes=REPLY_WARN_MINUTES)
 
 
 def cmd_accept(a: argparse.Namespace) -> int:
@@ -566,7 +598,10 @@ def selftest() -> int:
 
         # ---- --kind and the approval lint ----
         kenv = dict(env, ASD_RUN_KEY="myrepo.W-1")
-        def ask_q(text, extra=(), e=kenv, dossier="W-91", opts=("A|yes|do it", "B|no|do not")):
+        def ask_q(text, extra=(), e=kenv, dossier="W-91", opts=("A|yes|do it", "B|no|do not"), raw=False):
+            # a one-line plain question gets the card layout's recommendation and one context bullet, unless `raw`
+            if not raw and "\n" not in text and "--topic" not in extra:
+                text += "\n**Recommendation:** A — it is the safer choice today.\n- Context: the facts the owner needs."
             args = ["ask", "--root", root, "--dossier", dossier, "--question", text, "--blocks", "x"]
             for o in opts:
                 args += ["--option", o]
@@ -632,9 +667,10 @@ def selftest() -> int:
               ask_q("Plan it as framed?\n- Intent: x", ["--recommend", "A"], dossier="W-63").returncode == 2)
         check("layout: a Recommendation line without a reason is refused",
               ask_q("Plan it as framed?\n**Recommendation:** A", ["--recommend", "A"], dossier="W-64").returncode == 2)
-        many = "Which cache?\n" + "\n".join(f"- fact {i}" for i in range(8))
+        rec_head = "Which cache?\n**Recommendation:** A — it is the cheaper one.\n- fact 0\n"
+        many = rec_head + "\n".join(f"- fact {i}" for i in range(1, 8))
         check("layout: more than six context bullets before Details is refused, the same under Details passes",
-              ask_q(many, dossier="W-65").returncode == 2 and ask_q(many.replace("\n", "\n**Details**\n", 1), dossier="W-66").returncode == 0)
+              ask_q(many, dossier="W-65").returncode == 2 and ask_q(many.replace("- fact 1", "**Details**\n- fact 1", 1), dossier="W-66").returncode == 0)
         check("layout: over 1500 characters before Details is refused", ask_q("Which cache?\n" + "x " * 800, dossier="W-67").returncode == 2)
         check("layout: a second decision on a card is refused, but the batched plan-confirm and plan-final cards may hold several",
               ask_q("Plan it as framed?\n**Recommendation:** A — it is in scope today.\n# Q2\nAlso this?", fr, dossier="W-68").returncode == 2
@@ -658,7 +694,33 @@ def selftest() -> int:
               "context" not in json.loads(open(os.path.join(env["ASD_QUESTIONS_DIR"], "myrepo.W-75.Q1.jsonl")).readline()))
         check("layout: ASD_ASK_LINT=0 and a run without ASD_RUN_KEY are not linted",
               ask_q(buried, e=dict(kenv, ASD_ASK_LINT="0"), dossier="W-71").returncode == 0 and ask_q(buried, e=env, dossier="W-72").returncode == 0)
+        lone = ask_q("How should the sync land?", raw=True, dossier="W-110")
+        check("layout: a plain card with no recommendation and no context bullet is refused, naming the layout section",
+              lone.returncode == 2 and "no recommendation" in lone.stderr and "no context bullet" in lone.stderr
+              and "The card layout" in lone.stderr)
+        check("layout: --recommend alone is not enough, a context bullet is needed too",
+              ask_q("How should the sync land?", ["--recommend", "A"], raw=True, dossier="W-111").returncode == 2)
+        check("layout: a Recommendation line and a bullet pass without --recommend",
+              ask_q("How should the sync land?\n**Recommendation:** A — it keeps main's history out of the batch.\n- A costs one push.", raw=True, dossier="W-112").returncode == 0)
+        check("layout: a topic card (plan-frame) is not held to the plain-card rule",
+              ask_q("Plan it as framed?\n**Recommendation:** A — it is in scope today.", fr, dossier="W-113").returncode == 0)
         check("layout: a run-failure report is exempt", ask_q("The run stopped at stage 2.\n" + "log line\n" * 5, ["--topic", "run-failure"], dossier="W-73").returncode == 0)
+
+        # ---- a reply right after the question warns that the context belongs in the question ----
+        wq = ask_q("Which port?", dossier="W-114").stdout.strip()
+        wr = run("reply", wq, "--text", "Why: the old port is taken. A costs a restart.", env=env)
+        check("reply: an agent reply on a fresh open question warns, but still lands",
+              wr.returncode == 0 and "WARNING" in wr.stderr and "card layout" in wr.stderr
+              and json.loads(open(path_of(wq)).read().splitlines()[-1])["kind"] == "reply")
+        write_line(path_of(wq), {"ts": now(), "from": "owner", "kind": "followup", "text": "why?", "via": "cli"})
+        check("reply: after an owner message it is the answer to it, no warning",
+              "WARNING" not in run("reply", wq, "--text", "Because the port is taken.", env=env).stderr)
+        oq = ask_q("Which host?", dossier="W-115").stdout.strip()
+        old = [json.loads(l) for l in open(path_of(oq))]
+        old[0]["ts"] = "2020-01-01T00:00:00Z"
+        with open(path_of(oq), "w") as fh:
+            fh.write("".join(json.dumps(l) + "\n" for l in old))
+        check("reply: a question asked long ago gets no warning", "WARNING" not in run("reply", oq, "--text", "More.", env=env).stderr)
 
         bad = run("ask", "--root", root, "--dossier", "W-1", "--question", "x", "--option",
                   "A|a|b", "--blocks", "y", env=env)
