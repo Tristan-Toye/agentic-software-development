@@ -799,6 +799,21 @@ def run_runner(args: list[str]) -> tuple[bool, str]:
     return p.returncode == 0, (lines[0] if p.returncode == 0 and lines else lines[-1] if lines else f"exit {p.returncode}")[:300]
 
 
+TRANSIENT_HOLDS = 6   # ticks a step may fail on a GitHub or network blip before the cycle pauses and asks
+
+
+def transient_hold(st: dict, key: str, out: str) -> bool:
+    """True when this failure of step KEY is a GitHub or network blip (an HTTP 5xx, a reset connection:
+    merge_dossier.TRANSIENT_RE) still under TRANSIENT_HOLDS in a row: the step is simply tried again next tick, with no
+    pause and no owner question. Any other failure, or one blip too many, clears the count and returns False (pause)."""
+    holds = st.setdefault("transient", {})
+    if merge_dossier.TRANSIENT_RE.search(out or "") and holds.get(key, 0) < TRANSIENT_HOLDS:
+        holds[key] = holds.get(key, 0) + 1
+        return True
+    holds.pop(key, None)
+    return False
+
+
 def queue_docs(root: str, into: str = "") -> tuple[bool, list[int], str]:
     """The dashboard's "Merge all" for non-code PRs: every ready plan/docs PR joins the merge queue. Returns the numbers.
     `into` (handoff mode): only the PRs into that one stub or batch branch; a PR into the base branch is never queued."""
@@ -1237,8 +1252,11 @@ def step_cycle(st: dict, facts: dict) -> bool:
         d = st["docs"]
         if not d.get("launched"):
             ok, nums, out = queue_docs(st["root"])
+            if not ok and transient_hold(st, "docs", out):
+                return False   # a GitHub blip: the next tick queues them again
             if not ok:
                 pause(st, "the non-code PRs could not be queued: " + out, "docs"); return False
+            (st.get("transient") or {}).pop("docs", None)
             st["docs"] = {"launched": now(), "queued": nums}
             return True
         waiting = []
@@ -1473,6 +1491,9 @@ def handoff_record_step(st: dict, facts: dict, branch: str, rec: dict) -> bool:
         d = rec["docs"]
         if not d.get("launched"):
             ok, nums, out = queue_docs(st["root"], branch)   # only PRs into this batch's branch; never into the base branch
+            if not ok and transient_hold(st, f"docs:{branch}", out):
+                return False   # a GitHub blip: the next tick queues them again
+            (st.get("transient") or {}).pop(f"docs:{branch}", None)
             if not ok:
                 pause(st, f"{branch}: the non-code PRs could not be queued: " + out, "docs", batch=branch); return False
             rec["docs"] = {"launched": now(), "queued": nums}
@@ -2137,6 +2158,13 @@ def selftest() -> int:
             return {"state": state, "command": command, "pid": pid, "started": started}
         def members():
             return {m["id"]: m for m in st().get("members", [])}
+
+        # A GitHub blip (HTTP 502) on a step is tried again next tick; only a run of them, or a real error, pauses.
+        hs: dict = {}
+        blip = "merge_docs_prs: gh pr list failed: HTTP 502: 502 Bad Gateway (https://api.github.com/graphql)"
+        check("transient: a 502 holds the step instead of pausing, up to the limit",
+              all(transient_hold(hs, "docs", blip) for _ in range(TRANSIENT_HOLDS)) and not transient_hold(hs, "docs", blip) and "docs" not in hs["transient"], hs)
+        check("transient: a real error pauses at once", not transient_hold({}, "docs", "merge_docs_prs: PR #4 has conflicts"))
 
         # An old merged stub exists before the switch goes on.
         json.dump({"state": "merged", "root": root, "branch": "stub/2026-11-10", "ts": "2026-11-10T10:00:00Z"}, open(P(f"{repo}.stub-2026-11-10.integrate.json"), "w"))
