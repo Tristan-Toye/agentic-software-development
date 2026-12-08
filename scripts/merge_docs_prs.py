@@ -42,12 +42,21 @@ ID_RE = re.compile(r"^\.discovery/dossiers/([A-Z][A-Z0-9]*-\d+)-[^/]*\.md$")
 
 
 def gh(root: str, *args: str, timeout: int = 120) -> tuple[int, str]:
+    """One gh call; a GitHub or network blip (merge_dossier.TRANSIENT_RE: an HTTP 5xx, a reset connection) is tried
+    again, ASD_DOCS_NET_TRIES times in all (default 3) with ASD_DOCS_NET_WAIT seconds doubling between (default 5)."""
+    from merge_dossier import TRANSIENT_RE
     cmd = git_host.command(root) + list(args)
-    try:
-        p = subprocess.run(cmd, cwd=root, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        return 1, str(e)
-    return p.returncode, (p.stdout if p.returncode == 0 else p.stdout + p.stderr).strip()
+    tries, wait = max(1, int(os.environ.get("ASD_DOCS_NET_TRIES") or 3)), float(os.environ.get("ASD_DOCS_NET_WAIT") or 5)
+    for i in range(tries):
+        try:
+            p = subprocess.run(cmd, cwd=root, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+            rc, out = p.returncode, (p.stdout if p.returncode == 0 else p.stdout + p.stderr).strip()
+        except (OSError, subprocess.TimeoutExpired) as e:
+            rc, out = 1, str(e)
+        if rc == 0 or not TRANSIENT_RE.search(out) or i == tries - 1:
+            return rc, out
+        time.sleep(wait * 2 ** i)
+    return rc, out
 
 
 def read_state(root: str, n: int) -> dict:
@@ -251,6 +260,19 @@ def selftest() -> int:
         root = os.path.join(tmp, "repo"); os.makedirs(root)
         subprocess.run(["git", "init", "-q", root], check=True)
         open(os.path.join(tmp, "gh.py"), "w").write(FAKE)
+        # A GitHub blip (HTTP 502) is tried again; a real error is not.
+        flaky, cnt = os.path.join(tmp, "flaky.py"), os.path.join(tmp, "flaky.n")
+        open(flaky, "w").write("import sys\nf=%r\nn=int(open(f).read()) if __import__('os').path.exists(f) else 0\nopen(f,'w').write(str(n+1))\n"
+                               "if sys.argv[1]=='bad': sys.stderr.write('HTTP 404: Not Found'); sys.exit(1)\n"
+                               "if n<2: sys.stderr.write('HTTP 502: 502 Bad Gateway (https://api.github.com/graphql)'); sys.exit(1)\nprint('[]')\n" % cnt)
+        saved = {k: os.environ.get(k) for k in ("ASD_GH_BIN", "ASD_DOCS_NET_WAIT")}
+        os.environ.update(ASD_GH_BIN=f"{sys.executable} {flaky}", ASD_DOCS_NET_WAIT="0")
+        rc_, out_ = gh(root, "pr", "list")
+        check("gh: a 502 twice, then success, is a success after three tries", rc_ == 0 and out_ == "[]" and open(cnt).read() == "3", f"{rc_} {out_}")
+        os.remove(cnt); rc_, out_ = gh(root, "bad")
+        check("gh: a real error is not tried again", rc_ != 0 and open(cnt).read() == "1", f"{rc_} {out_}")
+        for k, v in saved.items():
+            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
         green = [{"conclusion": "SUCCESS"}]
         P = lambda n, head, files, **kw: {"number": n, "headRefName": head, "title": f"t{n}", "url": "u", "baseRefName": "development", "isDraft": False, "mergeable": "MERGEABLE",
                                           "statusCheckRollup": green, "files": [{"path": f} for f in files], **kw}
