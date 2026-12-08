@@ -240,7 +240,7 @@ cut date and the commit it cut from; the merges ahead of
 (`gh pr list --base <stub> --state open`) — they will miss this
 integration, so proceeding past them is your call, logged naming each one (never an approval ask),
 except when the dashboard's **Integrate** started this run: it opened the
-stub's pull request first (titled `Stub <date>: integrating`; Step 3 edits it,
+stub's pull request first (titled from its dossiers, `type(scope): summary`; Step 3 edits it,
 never opens a second), and its merge queue
 merged every finished dossier first and recorded the ones still in flight
 (a draft pull request or a live run) in the stub's timeline; those are
@@ -291,8 +291,14 @@ to the dossier they fix, marked as fix rounds, never as new work.
 ## Step 3 — The pull request
 
 Push the stub when origin lacks it. Open the pull request —
-`gh pr create --base development --head stub/<date>`, title
-`Stub <date>: <N> dossiers`, body a short summary per dossier from the
+`gh pr create --base development --head stub/<date>`, titled like every
+other pull request, `type(scope): summary` of what the stub delivers — never
+`Stub <date>: <N> dossiers`. Start from
+`python3 ${PLUGIN_ROOT}/scripts/merge_dossier.py --stub-title <stub> --root <repo>`:
+with one dossier it is that dossier's pull request title
+(`feat(mail): sync read and done state from Gmail and Outlook`); with several,
+rewrite its summary into one phrase for what they deliver together when the
+joined list reads badly. On resume `gh pr edit --title` sets it too. Body a short summary per dossier from the
 census, a `## Receipt` section left as `pending`, and a
 `## Fix rounds` section left empty. On resume, edit the existing pull
 request; never open a second one. With `stack-suite` and `ci`: ready, not

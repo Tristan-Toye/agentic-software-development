@@ -2008,6 +2008,69 @@ def stub_dossiers(root: str, branch: str) -> list[str]:
     if rc != 0:
         return []
     return [i for i, _ in stub_stacks(json.loads(out or "[]"), branch, dossier_prs(root), dossier_ids(root))[0]]
+CONVENTIONAL_RE = re.compile(r"^(?P<type>[a-z]+)(?:\((?P<scope>[^)]+)\))?!?:\s*(?P<summary>.+)$")
+TYPE_RANK = ["feat", "fix", "perf", "refactor"]   # a stub of several types is named by the first it holds
+
+
+def stub_title(slug: str, titles: list[str]) -> str:
+    """The title of a stub's pull request, `type(scope): summary` like every other PR, never `Stub <date>: N dossiers`.
+    `titles` are its member dossiers' PR titles (or, without a PR, their dossier titles), in order. One conventional
+    title is the stub's. Otherwise: the leading type (feat without one), the common scope (else the batch name), and
+    the summaries joined while short, else the first and how many more. None yet: `feat(<batch>): <batch in words>` for
+    a named batch, `chore(stub): integrate <date>` for a dated one."""
+    titles = list(dict.fromkeys(t.strip() for t in titles if t.strip()))
+    named = bool(slug) and not re.fullmatch(r"\d{4}-\d{2}-\d{2}(-\d+)?", slug)
+    if not titles:
+        return f"feat({slug}): {slug.replace('-', ' ')}" if named else f"chore(stub): integrate {slug or 'the stub'}"
+    if len(titles) == 1 and CONVENTIONAL_RE.match(titles[0]):
+        return titles[0]
+    parts = [m.groupdict() if (m := CONVENTIONAL_RE.match(t)) else {"type": "", "scope": None, "summary": t[:1].lower() + t[1:]} for t in titles]
+    types = {p["type"] for p in parts}
+    kind = next((t for t in TYPE_RANK if t in types), "feat")
+    scopes = {p["scope"] for p in parts}
+    scope = scopes.pop() if len(scopes) == 1 and None not in scopes else (slug if named else "")
+    head = f"{kind}({scope}): " if scope else f"{kind}: "
+    sums = [p["summary"].strip() for p in parts]
+    joined = "; ".join(sums)
+    return head + (joined if len(head + joined) <= 100 else f"{sums[0]} (+{len(sums) - 1} more)")
+
+
+STUB_OWN_HEAD_RE = re.compile(r"^(?:plan/|sync/|chore/stub-|fix/[A-Za-z][A-Za-z0-9]*-\d+-stub)")
+
+
+def stub_pr_title(root: str, branch: str) -> str:
+    """`stub_title` for BRANCH. Its members are the dossiers whose batch is this stub's (`branches.dossier_batch`), each by
+    its recorded PR's title (its dossier title when it has none); a dated stub, or a batch no dossier file names, falls
+    back to the open and merged PRs into it with a feat/fix/perf/refactor title. The stub's own PRs (fix rounds, syncs,
+    plans) never count."""
+    slug = branches.batch_slug(root, branch) or branch.split("/", 1)[-1]
+    prs_of: dict[str, list[int]] = {}
+    for n, d in dossier_prs(root).items():
+        prs_of.setdefault(d, []).append(n)
+    titles: list[str] = []
+    for f in sorted(glob.glob(os.path.join(root, ".discovery", "dossiers", "*.md"))):
+        try:
+            if not slug or branches.dossier_batch(root, f) != slug:
+                continue
+            fm = re.match(r"---\n(.*?)\n---", open(f, encoding="utf-8").read(4000), re.S)
+        except Exception:
+            continue
+        i = re.search(r"^id:\s*(\S+)", fm.group(1), re.M) if fm else None
+        got = ""
+        for n in sorted(prs_of.get(i.group(1) if i else "", [])):
+            rc, out = gh(root, "pr", "view", str(n), "--json", "title", "-q", ".title")
+            if rc == 0 and out.strip():
+                got = out.strip()
+        t = re.search(r"^title:\s*(.+)$", fm.group(1), re.M) if fm else None
+        titles.append(got or (t.group(1).strip().strip("\"'") if t else ""))
+    if not [t for t in titles if t]:
+        rc, out = gh(root, "pr", "list", "--base", branch, "--state", "all", "--limit", "200", "--json", "number,title,headRefName,state")
+        prs = sorted((p for p in (json.loads(out or "[]") if rc == 0 else []) if p.get("state") in ("OPEN", "MERGED")
+                      and not STUB_OWN_HEAD_RE.match(str(p.get("headRefName", "")))), key=lambda p: p["number"])
+        titles = [p["title"] for p in prs if (m := CONVENTIONAL_RE.match(p.get("title", ""))) and m["type"] in TYPE_RANK]
+    return stub_title(slug, titles)
+
+
 def kanban_dossiers(root: str) -> list[str]:
     """The kanban dossiers with an open pull request into development (the ones eager merging may queue)."""
     return [i for i in stub_dossiers(root, branches.kanban_target(root)) if i in kanban_ids(root)]
@@ -2043,7 +2106,7 @@ def integrate(root: str, branch: str) -> int:
         # A draft skips the tests in a repository whose CI gates on ready PRs: with `proofs` the PR is a draft until
         # the local proof passes, and /stub marks it ready for the target's merge queue.
         rc, out = gh(root, "pr", "create", "--base", target, "--head", branch, *(["--draft"] if verify == "proofs" else []),
-                     "--title", f"Stub {date}: integrating",
+                     "--title", stub_pr_title(root, branch),
                      "--body", "Integration of this stub, started from the dashboard's Integrate.\n\n"
                      "1. The merge queue merges every finished dossier on the stub, one by one.\n"
                      f"2. {how}\n\n"
@@ -2310,6 +2373,16 @@ def selftest() -> int:
             with open(os.path.join(td_, ".discovery", "dossiers", name), "w") as fh_:
                 fh_.write(body)
         check("dossier_prs: pr numbers from the front matter, a list too, a PR URL too, null skipped", dossier_prs(td_) == {79: "W-029", 90: "W-030", 91: "W-030", 83: "W-032"}, str(dossier_prs(td_)))
+    check("stub title: one dossier's PR title is the stub's", stub_title("vendor-onboarding", ["feat(mail): sync read and done state from Gmail and Outlook"]) == "feat(mail): sync read and done state from Gmail and Outlook")
+    check("stub title: several share a scope and the leading type", stub_title("2026-12-08", ["fix(mail): a", "feat(mail): b"]) == "feat(mail): a; b", stub_title("2026-12-08", ["fix(mail): a", "feat(mail): b"]))
+    check("stub title: mixed scopes take the batch name; a dated stub has none", stub_title("onboarding", ["feat(a): x", "fix(b): y"]) == "feat(onboarding): x; y" and stub_title("2026-12-08", ["feat(a): x", "fix(b): y"]) == "feat: x; y")
+    check("stub title: a long list names the first and the count", stub_title("s", ["feat(a): " + "x" * 60, "feat(a): " + "y" * 60, "feat(a): z"]) == "feat(a): " + "x" * 60 + " (+2 more)")
+    check("stub title: a dossier title without a PR becomes feat(<batch>): …", stub_title("impact-types", ["Organization-specific impact types"]) == "feat(impact-types): organization-specific impact types")
+    check("stub title: fix rounds, syncs and plan PRs are the stub's own, never members",
+          all(STUB_OWN_HEAD_RE.match(h) for h in ("fix/W-001-stuborganization-specific-impact-types-3", "sync/feature-x-2026-12-07", "chore/stub-x-sync-dev", "plan/eng-1"))
+          and not STUB_OWN_HEAD_RE.match("feat/eng-781-multi-site-vendor-onboarding"))
+    check("stub title: no member yet is still type(scope): summary, never `Stub <date>: N dossiers`",
+          stub_title("vendor-onboarding", []) == "feat(vendor-onboarding): vendor onboarding" and stub_title("2026-12-08", []) == "chore(stub): integrate 2026-12-08")
     check("stub members: a dossier already merged into the stub has no open PR, so integrate never meets it", stub_stacks([P(6, "plan/x", "stub/s")], "stub/s")[0] == [])
     c, why = chain_of([P(427, "feat/W-128-x", "stub/2026-11-03"), P(429, "fix/W-128-deferred", "feat/W-128-x"), P(500, "feat/w-130-y", "stub/2026-11-03")], "W-128")
     check("chain: the build PR then the stacked one, bottom to top; another dossier's PR is not in it", [p["number"] for p in c] == [427, 429])
@@ -3408,6 +3481,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--enqueue-pr", metavar="N", type=int, help="add a non-code PR into development to the merge queue")
     ap.add_argument("--integrate", metavar="STUB", help="merge every finished dossier on the stub through the queue, then start /stub")
     ap.add_argument("--stub-dossiers", metavar="STUB", help="print the dossiers with an open pull request into the stub, one per line")
+    ap.add_argument("--stub-title", metavar="STUB", help="print the title of the stub's pull request: type(scope): summary of its dossiers")
     ap.add_argument("--kanban-dossiers", action="store_true", help="print the kanban dossiers with an open pull request into development, one per line")
     ap.add_argument("--dev-ci", action="store_true", help="print the state of development's CI (green|pending|red|unknown)")
     ap.add_argument("--carry-over", metavar="STUB", help="after STUB merged: move its leftover open PRs to the accepting stub (exit 1: try again later)")
@@ -3445,6 +3519,9 @@ def main(argv: list[str] | None = None) -> int:
         return enqueue_pr(os.path.abspath(a.root), a.enqueue_pr)
     if a.stub_dossiers and a.root:
         print("\n".join(stub_dossiers(os.path.abspath(a.root), a.stub_dossiers)))
+        return 0
+    if a.stub_title and a.root:
+        print(stub_pr_title(os.path.abspath(a.root), a.stub_title))
         return 0
     if a.kanban_dossiers and a.root:
         print("\n".join(kanban_dossiers(os.path.abspath(a.root))))
