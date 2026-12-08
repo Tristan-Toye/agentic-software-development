@@ -117,6 +117,7 @@
     "command": null
   },
   "auto_work": {
-    "mode": "full"
+    "mode": "full",
+    "plan_blocked": true
   }
 }

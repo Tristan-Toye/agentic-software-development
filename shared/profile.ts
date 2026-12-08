@@ -41,7 +41,7 @@ export type Profile = {
   command_runs: "session" | "runner"
   knowledge: string | null
   closeout_review: { command: string | null }
-  auto_work: { mode: "full" | "handoff" }
+  auto_work: { mode: "full" | "handoff"; plan_blocked: boolean }
 }
 
 export type ProfileResult = { profile: Profile; path: string | null } | { error: string; path: string | null }

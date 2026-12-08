@@ -984,6 +984,15 @@ question, clears itself on the next tick (no relaunch) and closes its open `auto
 
 Every pause also raises one owner question (product kind, topic `auto-work-pause`, on the member's dossier or `auto-work` for a repo-level stop; the id is kept in `paused.question`, so never twice for one pause): A resumes (for an `accept` pause A accepts the still-open items, B relaunches the run), the last option leaves it paused. Answering applies the action as `--resume` does; `--resume` or the Resume button closes the open question.
 
+Tickets a built dossier unblocks (`plan_blocked_step`, both modes, only with automatic work on and not paused, and profile
+`auto_work.plan_blocked` not `false`): for a dossier whose build is finished (`pr` or `done`, no run of it live) each ticket key in
+its `blocks:` (a `W-` id is not one) that has no dossier (`ticket:`), no `/plan` run of its own (live, queued or finished, or claimed
+through `planning_ids`) and was not started before gets one `run_dossier.py KEY --command plan`, so the slot cap and queue apply and
+the dossier takes its ticket from the tracker as a click on `/plan KEY` would. At most 3 starts per tick; each start is kept in
+`<repo>.plan-blocked.json` so a restart never repeats it, a failed start or a failed run is retried once, and the source dossier's
+timeline gets one line naming the tickets. The new dossier's `blocked_by` names the source: it is picked up by the frontier
+only once that dossier is `done` (a `pr` blocker does not free a dependant, in either mode).
+
 Eager merge is a second, separate switch (`auto_work.py --eager-merge on|off --root R`,
 on by default, works with automatic work off): each dossier that is finished (build
 done, fix-deferred run over, no open deferred item) and has an open pull request into

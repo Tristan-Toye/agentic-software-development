@@ -265,6 +265,16 @@ def flows_of(repo: str) -> tuple[bool, bool]:
     return (True, kanban) if not stub and not kanban else (stub, kanban)
 
 
+def plan_blocked_on(root: str) -> bool:
+    """The repository profile's `auto_work.plan_blocked` (default true); a profile that does not load keeps the default."""
+    try:
+        import branches
+        return branches.auto_work_plan_blocked(root)
+    except Exception as e:
+        print(f"auto_work: profile error: {e}", file=sys.stderr)
+        return True
+
+
 def kanban_on(repo: str, root: str = "") -> bool:
     """The kanban switch: the repository profile's `delivery.flows` when it sets them, else the dashboard file."""
     if root:
@@ -358,6 +368,103 @@ def kanban_pull(repo: str, root: str, facts: dict) -> list[str]:
             out.append(key)
     if out:
         write_atomic(path, state)
+    return out
+
+
+# ---------------------------------------------------------------- tickets a built dossier unblocks
+PLAN_BLOCKED_PER_TICK = 3   # /plan runs started per tick and repository for blocked tickets (the runner queues the rest of the work)
+PLAN_BLOCKED_TRIES = 2      # the first start and one retry
+TICKET_KEY = re.compile(r"^[A-Z][A-Z0-9]*-\d+$")
+
+
+def plan_blocked_path(repo: str) -> str:
+    return os.path.join(runs_dir(), f"{repo}.plan-blocked.json")
+
+
+def dossier_blocks(root: str, did: str) -> list[str]:
+    """The ticket keys in the `blocks:` front matter of dossier `did` (inline `[A, B]` or a `- A` list); a `W-` id is no ticket."""
+    d = os.path.join(root, ".discovery", "dossiers")
+    for path in sorted(glob.glob(os.path.join(d, f"{did}-*.md")) + glob.glob(os.path.join(d, f"{did}.md"))):
+        try:
+            m = re.match(r"---\n(.*?)\n---", open(path, encoding="utf-8").read(), re.S)
+        except OSError:
+            continue
+        lines = m.group(1).splitlines() if m else []
+        raw: list[str] = []
+        for i, ln in enumerate(lines):
+            if ln.startswith("blocks:"):
+                v = ln.split(":", 1)[1].split("#")[0].strip()
+                if v:
+                    raw = v.strip("[]").split(",")
+                else:
+                    for nxt in lines[i + 1:]:
+                        if not re.match(r"\s+-\s|\s*-\s", nxt):
+                            break
+                        raw.append(nxt.split("-", 1)[1])
+                break
+        keys = [x.strip().strip("'\"") for x in raw]
+        return [k for k in dict.fromkeys(keys) if TICKET_KEY.match(k) and not k.startswith("W-")]
+    return []
+
+
+def dossier_tickets(root: str) -> set[str]:
+    """Every `ticket:` (or `jira:`) key of a dossier file of the checkout."""
+    out: set[str] = set()
+    for path in glob.glob(os.path.join(root, ".discovery", "dossiers", "*.md")):
+        try:
+            head = open(path, encoding="utf-8").read().split("\n---\n", 1)[0]
+        except OSError:
+            continue
+        out.update(m.group(1) for m in re.finditer(r"(?m)^(?:ticket|jira):[ \t]*['\"]?([A-Za-z][A-Za-z0-9]*-\d+)['\"]?[ \t]*(?:#.*)?$", head))
+    return {k.upper() for k in out}
+
+
+def plan_blocked_step(repo: str, root: str, facts: dict) -> list[str]:
+    """Plan the tickets a built dossier unblocks: for every dossier with a finished build (`finished_build`) each ticket key of
+    its `blocks:` that has no dossier (`ticket:`), no /plan run of its own (live, queued or finished, or claimed through
+    planning_ids) and was not started here before gets one `run_dossier.py KEY --command plan`, as a click on /plan would. A
+    start is recorded in `<repo>.plan-blocked.json` so a restart never repeats it; a failed run is retried once. At most
+    PLAN_BLOCKED_PER_TICK starts per call. The caller checks the switch, the profile key and the pause. Returns the keys started."""
+    path = plan_blocked_path(repo)
+    state = read_json(path, {}) or {}
+    recs = state.setdefault("started", {})
+    tickets = dossier_tickets(root)
+    claimed = planning_ids(repo)
+    out: list[str] = []
+    by_source: dict[str, list[str]] = {}
+    for r in sorted(facts.get("runs") or [], key=lambda r: str(r.get("id"))):
+        if len(out) >= PLAN_BLOCKED_PER_TICK:
+            break
+        if not finished_build(r):
+            continue
+        for key in dossier_blocks(root, str(r["id"])):
+            if len(out) >= PLAN_BLOCKED_PER_TICK:
+                break
+            if key.upper() in tickets or key.upper() in claimed or key in out:
+                continue
+            rs = read_json(os.path.join(runs_dir(), f"{repo}.{key}.runner.json"), None)
+            rstate = str((rs or {}).get("state") or "")
+            if rstate in LIVE or rstate == "done" or (rs and rstate != "failed"):
+                continue   # a /plan run of its own: live, queued, finished or stopped by the owner
+            rec = recs.get(key) or {}
+            tries = int(rec.get("tries", 0))
+            if rec and not rec.get("note") and not rs:
+                continue   # started without error, the runner has not shown its file yet: never a second start on a guess
+            if tries >= PLAN_BLOCKED_TRIES:
+                continue
+            if rec.get("last") and secs_since(rec["last"]) < followup_retry_after():
+                continue   # started or failed recently: the runner has not shown its state yet, or the retry waits
+            ok, msg = start_runner(root, key, "plan")
+            recs[key] = {"tries": tries + 1, "last": now(), "from": str(r["id"]), "note": "" if ok else msg[:160]}
+            print(f"auto_work: {repo}: {r['id']} blocks {key}: " + (f"plan started ({key})" if ok else "not started: " + msg))
+            out.append(key)
+            if ok:
+                by_source.setdefault(str(r["id"]), []).append(key)
+    if out:
+        write_atomic(path, state)
+    for src, keys in by_source.items():
+        merge_dossier.append_line(os.path.join(runs_dir(), f"{repo}.{src}.jsonl"), {"ts": now(), "kind": "runner", "text":
+                                  f"automatic work: {src} is built, started /plan for the tickets it blocks: {', '.join(keys)}"})
     return out
 
 
@@ -1780,6 +1887,8 @@ def tick_repo(repo: str, facts: dict) -> None:
                 pause_question(st)   # a pause this very tick
             except OSError as e:
                 print(f"auto_work: {repo}: pause question: {e}")
+        if not st["paused"] and plan_blocked_on(root):
+            plan_blocked_step(repo, root, facts)
         st["phase"] = phase_of(st)
         if json.dumps(st, sort_keys=True) != before:
             st["ts"] = now()
@@ -2546,6 +2655,7 @@ def selftest() -> int:
     jira_branch_selftest(check)
     held_fix_selftest(check)
     followup_selftest(check)
+    plan_blocked_selftest(check)
     batch_selftest(check)
     handoff_selftest(check)
     land_dirs_ok = [land_stub.settings_path(), runs_dir()] != real_dirs
@@ -2947,6 +3057,84 @@ def kanban_selftest(check) -> None:
             for k, v in saved.items():
                 if v is None: os.environ.pop(k, None)
                 else: os.environ[k] = v
+
+
+def plan_blocked_selftest(check) -> None:
+    """The tickets a built dossier unblocks: one /plan per ticket key of its `blocks:`, once, never when it is covered or off."""
+    keys = ("ASD_RUNS_DIR", "ASD_STUB_AUTOMERGE_FILE", "ASD_RUNNER_BIN", "ASD_MERGE_BIN", "ASD_DELIVERY_FLOWS", "ASD_FOLLOWUP_RETRY_AFTER", "ASD_PROFILE")
+    saved = {k: os.environ.get(k) for k in keys}
+    with tempfile.TemporaryDirectory() as tmp:
+        runs, root, log_, prof = os.path.join(tmp, "runs"), os.path.join(tmp, "pb-repo"), os.path.join(tmp, "calls.txt"), os.path.join(tmp, "profile.json")
+        dd = os.path.join(root, ".discovery", "dossiers")
+        os.makedirs(runs); os.makedirs(dd)
+        repo = repo_name(root)
+        open(os.path.join(tmp, "runner.py"), "w").write("import sys\nopen(%r,'a').write('runner '+' '.join(sys.argv[1:])+'\\n')\nprint('started')\n" % log_)
+        open(os.path.join(tmp, "merge.py"), "w").write("print('')\n")
+        os.environ.update(ASD_RUNS_DIR=runs, ASD_STUB_AUTOMERGE_FILE=os.path.join(tmp, "settings.json"), ASD_RUNNER_BIN=os.path.join(tmp, "runner.py"),
+                          ASD_MERGE_BIN=os.path.join(tmp, "merge.py"), ASD_DELIVERY_FLOWS=os.path.join(tmp, "flows.json"), ASD_FOLLOWUP_RETRY_AFTER="100000", ASD_PROFILE=prof)
+        calls = lambda: [l for l in (open(log_).read().splitlines() if os.path.exists(log_) else []) if l.startswith("runner") and "--command plan" in l]
+        fin = {"state": "done", "command": "work-on"}
+        run7 = lambda status="pr", runner=fin: {"id": "W-7", "status": status, "blockedBy": [], "runner": runner, "deferred": []}
+        write = lambda name, body: open(os.path.join(dd, name), "w").write(body)
+        write("W-7-x.md", "---\nid: W-7\nstatus: pr\nblocks: [K-90, W-3, 'k-91']\n---\n# W-7\n")
+        tl = os.path.join(runs, f"{repo}.W-7.jsonl")
+        try:
+            set_eager(repo, False); set_switch(repo, True)
+            json.dump({"auto_work": {"mode": "handoff"}}, open(prof, "w"))
+            check("plan-blocked: dossier_blocks keeps ticket keys, drops a W- id and a lower-case junk entry", dossier_blocks(root, "W-7") == ["K-90"], dossier_blocks(root, "W-7"))
+            write("W-8.md", "---\nid: W-8\nblocks:\n  - ENG-784\n  - W-9\n---\n")
+            check("plan-blocked: a block-list `blocks:` reads the same", dossier_blocks(root, "W-8") == ["ENG-784"], dossier_blocks(root, "W-8"))
+            os.remove(os.path.join(dd, "W-8.md"))
+            facts = {"root": root, "runs": [run7()], "stubs": []}
+            tick_repo(repo, facts)
+            check("plan-blocked: a built dossier (handoff) starts exactly one plan, for the ticket key only", [c.split()[1] for c in calls()] == ["K-90"], calls())
+            check("plan-blocked: the plan goes through run_dossier.py as `/plan K-90`", calls()[0] == f"runner K-90 --root {root} --command plan", calls())
+            check("plan-blocked: one timeline line in the source dossier names the ticket", os.path.exists(tl) and "K-90" in open(tl).read() and len(open(tl).read().splitlines()) == 1)
+            tick_repo(repo, facts)
+            check("plan-blocked: not again on the next tick (no runner file yet)", len(calls()) == 1, calls())
+            os.environ["ASD_FOLLOWUP_RETRY_AFTER"] = "0"
+            tick_repo(repo, facts)
+            check("plan-blocked: not again even with the retry wait over: the start is recorded and a retry needs a failed run", len(calls()) == 1, calls())
+            json.dump({"command": "plan", "state": "failed", "pid": 1, "started": "2026-11-28T00:00:00Z"}, open(os.path.join(runs, f"{repo}.K-90.runner.json"), "w"))
+            tick_repo(repo, facts); tick_repo(repo, facts)
+            check("plan-blocked: a failed run is retried at most once", [c.split()[1] for c in calls()] == ["K-90", "K-90"], calls())
+            json.dump({"command": "plan", "state": "done", "pid": 1, "started": "2026-11-28T00:00:00Z"}, open(os.path.join(runs, f"{repo}.K-90.runner.json"), "w"))
+            os.environ["ASD_FOLLOWUP_RETRY_AFTER"] = "100000"
+
+            def fresh(name: str) -> None:   # a new repo state: no record, no runner file, the fixture dossier only
+                for f in glob.glob(os.path.join(runs, f"{repo}.*")):
+                    os.remove(f)
+                for f in glob.glob(os.path.join(dd, "*.md")):
+                    os.remove(f)
+                write("W-7-x.md", "---\nid: W-7\nstatus: pr\nblocks: [K-90, W-3]\n---\n")
+                if os.path.exists(log_):
+                    os.remove(log_)
+                set_switch(repo, True)
+                json.dump({"auto_work": {"mode": "full"}}, open(prof, "w"))   # also full mode
+
+            fresh("a"); tick_repo(repo, facts)
+            check("plan-blocked: full mode starts the same one plan", [c.split()[1] for c in calls()] == ["K-90"], calls())
+            fresh("b"); write("K-90.md", "---\nid: W-50\nticket: K-90\nstatus: ready\n---\n"); tick_repo(repo, facts)
+            check("plan-blocked: not when a dossier with `ticket: K-90` exists", calls() == [], calls())
+            fresh("c"); json.dump({"command": "plan", "state": "running", "pid": 1, "started": now()}, open(os.path.join(runs, f"{repo}.K-90.runner.json"), "w")); tick_repo(repo, facts)
+            check("plan-blocked: not when a plan run for it is live", calls() == [], calls())
+            fresh("d"); tick_repo(repo, {**facts, "runs": [run7("building", {"state": "running", "command": "work-on"})]})
+            check("plan-blocked: not when the dossier is not built yet", calls() == [], calls())
+            fresh("d2"); tick_repo(repo, {**facts, "runs": [run7("pr", {"state": "running", "command": "fix-deferred"})]})
+            check("plan-blocked: not while a run of the built dossier is live", calls() == [], calls())
+            fresh("e"); json.dump({"auto_work": {"plan_blocked": False}}, open(prof, "w")); tick_repo(repo, facts)
+            check("plan-blocked: not when auto_work.plan_blocked is false", calls() == [], calls())
+            fresh("f"); st_ = blank(repo, root); st_["paused"] = {"reason": "t", "kind": "member", "member": "W-1", "action": "relaunch", "since": now()}
+            write_atomic(state_path(repo), st_); tick_repo(repo, facts)
+            check("plan-blocked: not when automatic work is paused", calls() == [], calls())
+            fresh("g"); set_switch(repo, False); tick_repo(repo, facts)
+            check("plan-blocked: not when automatic work is off", calls() == [], calls())
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
 
 
 def followup_selftest(check) -> None:

@@ -101,6 +101,11 @@ def auto_work_mode(root: str = ".") -> str:
     return _profile(root)["auto_work"]["mode"]
 
 
+def auto_work_plan_blocked(root: str = ".") -> bool:
+    """`auto_work.plan_blocked`: automatic work plans the tracker tickets a built dossier's `blocks:` names (default true)."""
+    return bool(_profile(root)["auto_work"]["plan_blocked"])
+
+
 def kanban_target(root: str = ".") -> str:
     return _profile(root)["delivery"]["kanban"]["target"]
 
