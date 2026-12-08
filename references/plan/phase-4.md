@@ -15,6 +15,9 @@ When the request names a feature batch (a product parent whose issues ship
 together), write `batch: <name>` in the front matter (lowercase words joined by
 dashes; `references/formats/dossier.md`). Write no `batch:` when it names none (a profile with
 `delivery.stub.unbatched: "own"` then gives the dossier its own batch, `feature/<slug of its file name>`).
+When the owner rules the dossier is stacked on another one (its own branch, cut from that dossier's
+branch while it is open), write `stack_on: <that dossier's ID>` too, beside `blocked_by:`: the branch
+cut reads it (`scripts/stub_target.py`), so the branch starts from that dossier's code, not from the target.
 
 Kanban: when `python3 ${PLUGIN_ROOT}/scripts/delivery_flows.py --root ${RUN_ROOT}`
 prints `"kanban": true`, read `${PLUGIN_ROOT}/references/plan/kanban.md`

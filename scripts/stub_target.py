@@ -137,28 +137,51 @@ def batch_allows(root: str, dossier: str | None, branch: str) -> bool:
     return in_batch(root, name, branch) if name else unnamed_batch(root, branch)
 
 
-def integration_branch(root: str, dossier: str | None, dry: bool = False) -> tuple[int, str]:
-    """The one rule: the branch a dossier builds on and merges into, as `target` returns it: (0, branch) | (3, 'wait <b>')."""
-    return target(root, dry, batch_of(root, dossier) or None)
-
-
-def contract_base(root: str, dossier: str | None, fork: str | None = None) -> str:
-    """The commit-ish /plan cuts the contract worktree from: `origin/<batch branch>` when the dossier has a batch and that
-    branch is on origin (a plan of a later issue sees the earlier issues' merged code), else `fork`, else `origin/<target>`."""
-    name = batch_of(root, dossier)
+def _open_batch_branch(root: str, name: str) -> str:
+    """The newest branch of batch `name` on origin whose PR into the target is not merged, or "" (none, or all merged)."""
     for b in sorted((x for x in (stubs(root) if name else []) if in_batch(root, name, x)), key=lambda x: -_family_rank(root, name, x)):
         try:
             merged = into_dev(root, b) == "merged"   # an open batch PR keeps its branch the base; a merged one is behind the target
         except RuntimeError:
             merged = False
         if not merged:
-            sh(["git", "-C", root, "fetch", "-q", "origin", b])
-            return f"origin/{b}"
+            return b
+    return ""
+
+
+def stack_base(root: str, dossier: str | None) -> str:
+    """The branch a stacked dossier's own batch branch is cut from: `stack_on: <ID>` in its front matter names the dossier
+    it is stacked on, and this is that dossier's open batch branch on origin. "" when the dossier is not stacked, or the
+    one it is stacked on has no open branch (merged into the target, so the target already holds its code)."""
+    fm = _dossier_front(root, dossier) if dossier else None
+    m = re.search(r"(?m)^stack_on:[ \t]*['\"]?([A-Za-z][A-Za-z0-9]*-\d+)['\"]?[ \t]*(?:#.*)?$", fm or "")
+    if not m or m.group(1).upper() == str(dossier).upper():
+        return ""
+    return _open_batch_branch(root, batch_of(root, m.group(1)))
+
+
+def integration_branch(root: str, dossier: str | None, dry: bool = False) -> tuple[int, str]:
+    """The one rule: the branch a dossier builds on and merges into, as `target` returns it: (0, branch) | (3, 'wait <b>').
+    A dossier with `stack_on:` whose branch must be cut is cut from the branch it is stacked on, not from the target."""
+    name = batch_of(root, dossier) or None
+    return target(root, dry, name, stack_base(root, dossier) if name else "")
+
+
+def contract_base(root: str, dossier: str | None, fork: str | None = None) -> str:
+    """The commit-ish /plan cuts the contract worktree from: `origin/<batch branch>` when the dossier has a batch and that
+    branch is on origin (a plan of a later issue sees the earlier issues' merged code), else the branch a `stack_on:` dossier is
+    stacked on, else `fork`, else `origin/<target>`."""
+    name = batch_of(root, dossier)
+    b = _open_batch_branch(root, name) or (stack_base(root, dossier) if name else "")   # a stacked dossier not cut yet plans on what it stacks on
+    if b:
+        sh(["git", "-C", root, "fetch", "-q", "origin", b])
+        return f"origin/{b}"
     return fork or f"origin/{branches.stub_target(root)}"
 
 
-def target(root: str, dry: bool, name: str | None = None) -> tuple[int, str]:
-    """(0, branch) | (3, 'wait <stub>'). With a batch `name` (and a `<name>` pattern), only that batch's branches count."""
+def target(root: str, dry: bool, name: str | None = None, cut_from: str = "") -> tuple[int, str]:
+    """(0, branch) | (3, 'wait <stub>'). With a batch `name` (and a `<name>` pattern), only that batch's branches count.
+    A new branch is cut from `origin/<cut_from>` when given (a stacked dossier), else from the target."""
     integrating = ""
     named = bool(name) and "<name>" in branches.stub_pattern(root)
     cands = stubs(root)
@@ -181,7 +204,7 @@ def target(root: str, dry: bool, name: str | None = None) -> tuple[int, str]:
         new = f"{day}-{n}"
     if dry:
         return 0, f"cut {new}"
-    tgt = branches.stub_target(root)
+    tgt = cut_from or branches.stub_target(root)
     sh(["git", "-C", root, "fetch", "-q", "origin", tgt])
     rc, out = sh(["git", "-C", root, "push", "origin", f"origin/{tgt}:refs/heads/{new}"])
     if rc != 0 and "already exists" not in out and "rejected" not in out:
@@ -461,6 +484,27 @@ def selftest() -> int:
             check("unbatched own: allowed on its own branch only, never the shared dated batch or a sibling's",
                   batch_allows(w, "W-010", "feature/organization-specific-impact-types") and batch_allows(w, "W-010", "feature/organization-specific-impact-types-2")
                   and not batch_allows(w, "W-010", "feature/batch-2026-12-07") and not batch_allows(w, "W-010", "feature/alpha"))
+            # stack_on: a dossier stacked on another is cut from that one's open branch, not from the target
+            open(os.path.join(dd, "W-012-impact-fk.md"), "w").write("---\nid: W-012\nstatus: ready\nstack_on: W-010\nblocked_by: [W-010]\n---\n")
+            check("stack_on: nothing to stack on until the parent's branch is on origin", stack_base(w, "W-012") == "" and stack_base(w, "W-010") == "")
+            g("push", "-q", "origin", "HEAD:feature/organization-specific-impact-types", cwd=w); g("fetch", "-q", "origin", cwd=w)
+            check("stack_on: the parent's open branch is the stack base and the plan's fork",
+                  stack_base(w, "W-012") == "feature/organization-specific-impact-types"
+                  and contract_base(w, "W-012", "origin/main") == "origin/feature/organization-specific-impact-types", stack_base(w, "W-012"))
+            g("checkout", "-q", "-b", "parent-work", "origin/feature/organization-specific-impact-types", cwd=w)
+            open(os.path.join(w, "p"), "w").write("p"); g("add", "p", cwd=w); g("commit", "-q", "-m", "parent", cwd=w)
+            g("push", "-q", "origin", "HEAD:feature/organization-specific-impact-types", cwd=w); g("fetch", "-q", "origin", cwd=w)
+            parent_head = g("rev-parse", "origin/feature/organization-specific-impact-types", cwd=w).stdout.strip()
+            rc_s, cut = integration_branch(w, "W-012")
+            g("fetch", "-q", "origin", cwd=w)
+            check("stack_on: the stacked dossier's own branch is cut from the parent's head, not from main",
+                  (rc_s, cut) == (0, "feature/impact-fk") and g("rev-parse", "origin/feature/impact-fk", cwd=w).stdout.strip() == parent_head,
+                  f"{rc_s} {cut}")
+            put({"feature/organization-specific-impact-types": "MERGED"})
+            check("stack_on: a merged parent is in the target already, so no stack base", stack_base(w, "W-012") == "")
+            put({})
+            g("checkout", "-q", "main", cwd=w)
+            g("push", "-q", "origin", "--delete", "feature/organization-specific-impact-types", "feature/impact-fk", cwd=w); g("fetch", "-q", "--prune", "origin", cwd=w)
             out = subprocess.run([sys.executable, os.path.abspath(__file__), "--root", w, "--dossier", "W-010", "--dry-run"], capture_output=True, text=True)
             check("unbatched own: the CLI", out.stdout.strip() == "cut feature/organization-specific-impact-types", out.stdout + out.stderr)
             os.environ["ASD_PROFILE"] = prof
