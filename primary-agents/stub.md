@@ -559,7 +559,27 @@ table on a green run ends the loop before it starts.
 One round fixes one attributed failure group; rounds repeat until Step 6
 reports a green full run:
 
-1. **Attribute.** Failing tests → owning crates → census rows. One dossier
+1. **Isolate, then attribute.** A failure of the full run is not yet a
+   dossier's. First, for every failing spec file (`FILE`, or `FILE::NAME`
+   for one test), in this order and before any attribution:
+   `python3 ${PLUGIN_ROOT}/scripts/isolate_failures.py --root <checkout>
+   --base origin/<target> --test-cmd '<the repo's per-file test command>'
+   <spec> ...` (`--log <dossier>` records it; the command is the profile's
+   `proofs.integration_tests`, else the one `AGENTS.md` names; with `--vm`
+   add `--workdir`, `--base-root`, `--base-workdir`). It (a) reruns the spec
+   alone on the stub head: green is `flake`, a load failure no dossier
+   owns; (b) reruns it alone on the target at its SHA: red there too is
+   `pre-existing`; (c) leaves `attribute` for a spec red alone on the head and
+   green alone on the target. Baseline results are cached per target SHA,
+   so a spec runs on the target once. Only `attribute` specs continue below.
+   `pre-existing` specs are never attributed or fixed here: report them
+   apart (`PRE-EXISTING:` in the report, with the script's
+   `TICKET-SUGGESTED:` line, offered as a ticket, never filed unasked) and name
+   them as waivers in the receipt. A `flake` is not fixed from this
+   run either; the flake rule below applies to it. `unknown` (no baseline)
+   stops the run and is reported. Do not attribute from the full-run log
+   alone, even when a failure looks owned.
+   Then attribute the rest: failing tests → owning crates → census rows. One dossier
    owns it: that dossier. Two or more do: resolve it with evidence — merge
    order, `git log -S`, a focused re-run against each candidate's
    merge-base — never a coin flip or a majority. Unresolved stays
@@ -700,6 +720,8 @@ report and needs none.
   tiers is not green; every `SKIP` is inspected and named.
 - **Attribution is evidence or it is nothing.** An ambiguous failure stops
   the run; it never selects a convenient dossier.
+  A failure is isolated first (rerun alone, then alone on the target);
+  only one red alone on the head and green alone on the target is attributed.
 - **The pipeline merges only its own fix, preflight-repair and map-refresh pull requests.** The stub pull
   request into `development` is the user's, or `land_stub.py`'s where the user turned it
   on and every check it makes holds; never an agent's.
