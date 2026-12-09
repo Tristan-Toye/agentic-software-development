@@ -75,10 +75,20 @@ stubbed member shows an error instead of the base.
 2. **Capture.** `python3 ${PLUGIN_ROOT}/scripts/proof_run.py capture --root <X> --dossier <ID> --phase before`.
    It starts the stack when it is not running (`proofs.stack.up`), waits until
    the URL of `proofs.stack.url` answers, checks the seed data, logs in with
-   `proofs.login` when the profile names it, runs each flow at each viewport of
+   `proofs.login` when the profile names it, warms up (below), runs each flow at each viewport of
    `proofs.gui.viewports` (desktop 1440 and mobile 390 by default), writes
    `.discovery/proofs/<ID>/before/` with `manifest.json`, and stops the stack
    it started.
+
+   **Warm-up.** A dev server compiles each route on its first request, which
+   can outlast the step timeouts and mark the first capture errored. So
+   `capture` and `replay` first visit once, unrecorded, every URL the flows
+   will use: the `goto` targets and the concrete `wait_for_url` targets (no
+   glob characters) of the flows that run in the phase, in the logged-in
+   context at the first viewport, with no screenshots or video. Each URL is
+   visited once, a visit allows 90 s and the whole pass 300 s. A failed visit
+   is logged (`warmup: failed <url>` on stderr) and ignored. `--no-warmup`
+   skips it, for a stack that is already compiled (a production build).
 3. **Check it.** `proof_run.py verify --root <X> --dossier <ID> --bundle <the before bundle> --log <live dossier>`.
    A failed flow at the base is a proof-script defect: fix the step list and
    capture again. Exit 2 (`proofs.stack.up` or `proofs.stack.url` not set) is
@@ -269,4 +279,4 @@ description.
 dossier's saved step list and integration tests again on the checkout it is
 given (a combined batch branch), checks the result like `verify`, and writes
 the bundle with its `manifest.json` to `<dir>`. `proof_run.py attach` with that
-bundle attaches it like any other.
+bundle attaches it like any other. It warms up like `capture`; `--no-warmup` skips that.

@@ -586,13 +586,33 @@ def field_lines(lines: list[str]) -> list[tuple[int, str, str]]:
     return found
 
 # An absolute path. Kept deliberately narrow: two or more word-bearing segments.
-ABS_PATH = re.compile(r"(?<![\w/$}*;>])(/[\w.@+-]+(?:/[\w.@+-]+)+)")
+# #773: a `)`, `]` or `@` before the slash means the text is the tail of a route path
+# (`(app)/[org]/x/y.ts`) or a `@/lib/x` specifier, never an absolute path; ROUTE_PATH reads the whole.
+ABS_PATH = re.compile(r"(?<![\w/$}*;>)\]@])(/[\w.@+-]+(?:/[\w.@+-]+)+)")
+
+# #773: a repository path with a Next.js `(group)` or `[param]` / `[...param]` segment, as one token.
+_ROUTE_SEG = r"(?:[\w.@+-]|\([\w.-]+\)|\[(?:\.\.\.)?[\w.-]+\])+"
+ROUTE_PATH = re.compile(r"(?<![\w/@$}*;>.)\]-])(/?%s(?:/%s)+)" % (_ROUTE_SEG, _ROUTE_SEG))
 
 # A command that runs the rest of its line somewhere else: a path after it
 # resolves in the VM, host or container, never on this machine.
 REMOTE_PREFIX = re.compile(
     r"\b(?:limactl\s+shell|docker\s+exec|kubectl\s+exec|ssh\s+(?:-\S+\s+)*[\w.@-]+)\s"
 )
+
+
+def route_path_exists(token: str, worktree: str | None) -> bool:
+    """#773: a route path exists when it does, or its tail (two or more segments) does, under the
+    worktree or the working directory: the payload names it from the app root, a package root or the repo."""
+    if os.path.exists(token):
+        return True
+    parts = [p for p in token.split("/") if p]
+    roots = [r for r in (worktree, os.getcwd()) if r]
+    for i in range(max(len(parts) - 1, 1)):
+        rel = os.path.join(*parts[i:])
+        if any(os.path.exists(os.path.join(r, rel)) for r in roots):
+            return True
+    return False
 
 
 def mask_remote(line: str) -> str:
@@ -922,7 +942,8 @@ def hook_output_findings(lines: list[str], kind: str | None) -> list[str]:
 
 DECL_KEYWORDS = r"(?:class|record|struct|enum|interface|trait|type|union)"
 SOURCE_EXTS = (".cs", ".rs", ".py", ".ts", ".tsx", ".go", ".java", ".kt", ".swift")
-SKIP_DIRS = {".git", ".agent-staging", ".discovery", "node_modules", "target", "bin", "obj", "dist", "__pycache__"}
+SKIP_DIRS = {".git", ".agent-staging", ".discovery", "node_modules", "target", "bin", "obj", "dist", "__pycache__",
+             ".venv", "venv"}
 PASCAL = re.compile(r"\b[A-Z][a-z0-9]+(?:[A-Z][A-Za-z0-9]*)+\b")
 
 
@@ -2069,6 +2090,21 @@ def lint(lines: list[str], kind: str | None, worktree: str | None,
                 "line %d: the path %s does not exist. An agent told to read a "
                 "path that is not there either halts or goes looking." % (number, path)
             )
+        # #773: a route path with a (group) or [param] segment is one path, checked by its tail.
+        masked = LOG_OUTPUT.sub("--log", CODE_SPAN.sub("` `", mask_remote(unvar(line))))
+        for match in ROUTE_PATH.finditer(masked):
+            path = match.group(1)
+            if not re.search(r"[(\[]", path):
+                continue
+            if route_path_exists(path, worktree):
+                continue
+            if path in allowed:
+                allowed_used.add(path)
+                continue
+            defects.append(
+                "line %d: the route path %s does not exist, nor does its tail under the root. An agent told "
+                "to read a path that is not there either halts or goes looking." % (number, path)
+            )
     for stale in sorted(allowed - allowed_used):
         defects.append(
             "--allow-path %s matched no missing path in this payload. A stale "
@@ -2137,6 +2173,9 @@ def lint(lines: list[str], kind: str | None, worktree: str | None,
     defects.extend(hook_output_findings(lines, kind))
     defects.extend(owned_path_findings(lines, kind))
 
+    # 19. #774: a planned numeric budget in a spec a test pins by measurement
+    warnings.extend(budget_pin_findings(lines))
+
     # 9. a path, or a read instruction, handed to an agent with no Read
     if host is None and kind in ("unit-test-author", "integration-test-author"):
         warnings.append(
@@ -2199,6 +2238,27 @@ def lint(lines: list[str], kind: str | None, worktree: str | None,
         )
 
     return present, defects, warnings
+
+
+BUDGET_SPEC = re.compile(r"[\w./-]*budget[\w./-]*\.(?:spec|test)\b|\btest_[\w-]*budget[\w-]*|[\w./-]*budget[\w-]*_test\b",
+                         re.IGNORECASE)
+BUDGET_NUMBER = re.compile(r"\b\d[\d,_.]*\s*(?:k\s*)?(?:tokens?|bytes?|kb|kib|mb|chars?|characters|queries|lines|rows)\b"
+                           r"|\bbudget\b[^\n]{0,30}?\b\d[\d,_.]*\b", re.IGNORECASE)
+
+
+def budget_pin_findings(lines: list[str]) -> list[str]:
+    """#774: a size, token, byte or query budget that a test pins is a measured value: the package that
+    changes the measured artifact sets it at merge. A line that names a `*budget*` spec beside a number
+    carries a guess, so it is a warning (a legitimate fixed limit stays possible)."""
+    out: list[str] = []
+    for number, line in enumerate(lines, 1):
+        if BUDGET_SPEC.search(line) and BUDGET_NUMBER.search(BUDGET_SPEC.sub(" ", line)):
+            out.append(
+                "line %d: a numeric budget beside a budget spec. A value a test pins by measurement is never "
+                "planned: the work package that changes the measured artifact sets it from a measurement of "
+                "the merged code (write `measure at merge`)." % number
+            )
+    return out
 
 
 def report(payload: str, kind: str | None, present: list[str],
@@ -2335,6 +2395,53 @@ def _selftest_cases() -> int:
         got = closure_findings((unit_ok + closure_sup).replace("{REAL}", tmp).splitlines(), "unit-test-author", tmp)
         if not any("WorkOutputRevision" in g and "src/Review.cs" in g for g in got):
             failures.append("#621: an untracked, not-ignored source file must still count: %s" % got)
+    # --- #713: outside git, a .venv / venv site-packages tree never feeds the closure check ---
+    groups += 1
+    with tempfile.TemporaryDirectory() as tmp:
+        for env in (".venv", "venv"):
+            site = os.path.join(tmp, env, "lib", "python3.12", "site-packages", "lib")
+            os.makedirs(site, exist_ok=True)
+            with open(os.path.join(site, "kinds.py"), "w") as fh:
+                fh.write("class WorkOutputRevision:\n    pass\n")
+        got = closure_findings((unit_ok + closure_sup).replace("{REAL}", tmp).splitlines(), "unit-test-author", tmp)
+        if got:
+            failures.append("#713: a type declared only under .venv/venv site-packages is a finding: %s" % got)
+        os.makedirs(os.path.join(tmp, "src"))
+        with open(os.path.join(tmp, "src", "kinds.py"), "w") as fh:
+            fh.write("class WorkOutputRevision:\n    pass\n")
+        got = closure_findings((unit_ok + closure_sup).replace("{REAL}", tmp).splitlines(), "unit-test-author", tmp)
+        if not any("WorkOutputRevision" in g and "src/kinds.py" in g for g in got):
+            failures.append("#713: a repository source file must still count: %s" % got)
+    # --- #773: route-group, dynamic-segment paths and `@/` specifiers are one path each ---
+    route_files = {"apps/web/app/(app)/[orgSlug]/inbox/_components/inbox-detail.tsx": "export {}\n",
+                   "apps/web/app/(app)/[...rest]/page.tsx": "export {}\n"}
+    route_ok = ("NOTE: edit apps/web/app/(app)/[orgSlug]/inbox/_components/inbox-detail.tsx and import "
+                "@/lib/db/repositories/x from it, beside apps/web/app/(app)/[...rest]/page.tsx\n")
+    case("#773: a route-group path, a [param] path and an @/ specifier lint clean without allow-path",
+         route_ok, None, False, repo_files=route_files, worktree=True)
+    case("#773: an absolute route path that exists lints clean",
+         "NOTE: read {REAL}/apps/web/app/(app)/[orgSlug]/inbox/_components/inbox-detail.tsx\n",
+         None, False, repo_files=route_files, worktree=True)
+    case("#773: a path whose tail exists under the root is accepted",
+         "NOTE: edit packages/ui/(app)/[orgSlug]/inbox/_components/inbox-detail.tsx\n",
+         None, False, repo_files={"(app)/[orgSlug]/inbox/_components/inbox-detail.tsx": "x\n"}, worktree=True)
+    case("#773: a truly missing route path is still refused",
+         "NOTE: edit apps/web/app/(app)/[orgSlug]/vendors/actions.ts\n",
+         None, True, "route path", repo_files=route_files, worktree=True)
+    case("#773: a missing absolute route path is refused",
+         "NOTE: read {REAL}/apps/web/app/(app)/[orgSlug]/vendors/actions.ts\n",
+         None, True, "route path", repo_files=route_files, worktree=True)
+    case("#773: --allow-path vouches for a missing route path",
+         "NOTE: edit apps/web/app/(app)/[orgSlug]/vendors/actions.ts\n",
+         None, False, repo_files=route_files, worktree=True,
+         allow_paths=["apps/web/app/(app)/[orgSlug]/vendors/actions.ts"])
+    # --- #774: a planned numeric budget beside a *budget* spec warns ---
+    budget_line = "NOTE: tool-definition-budget.spec.ts pins the budget at 12000 tokens\n"
+    case("#774: a numeric budget beside a budget spec warns", budget_line, None, False, must_warn="measure at merge")
+    case("#774: `measure at merge` beside a budget spec is quiet",
+         "NOTE: tool-definition-budget.spec.ts pins the budget, value: measure at merge\n", None, False, must_warn="")
+    case("#774: a number beside a spec that is no budget spec is quiet",
+         "NOTE: retry.spec.ts expects 3 retries and a 12000 byte body\n", None, False, must_warn="")
     # --- #238: the contract reviewer may be shown the base class a stub extends ---
     cr_ok = ("WORKTREE_DIR: {REAL}\nCONTRACT_PATHS: src/flush.py\nCRITERIA: |\n  AC-1 flush returns the count\n"
              "CHECKLIST_RULES: |\n  return meaning, named error, order, empty case, invalid case, concurrency\n")

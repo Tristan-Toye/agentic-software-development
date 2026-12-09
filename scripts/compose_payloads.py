@@ -970,7 +970,34 @@ def scope_paths(ctx: dict) -> list[str]:
     out = [p.strip().strip("`") for row in rows if len(row) > 1 for p in row[1].split(",") if p.strip()]
     out += list(getattr(args, "contract_paths", None) or [])
     out += [p for p in LIST_SPLIT.split(ctx["sets"].get("TEST_PATHS", "")) if p and not is_placeholder(p)]
+    out += fix_review_paths(ctx)
     return out
+
+
+def fix_review_paths(ctx: dict) -> list[str]:
+    """The paths a fix or review payload reaches beyond the work-package rows (#750): the
+    Location and Tests paths of the CRS text, the files of a given SCOPE (`path :: member`
+    lines), and the files `git diff --name-only <review base>..HEAD` lists. They gate the
+    profile's `knowledge` area files, so a fix implementer and a reviewer read the same facts
+    as a first-wave payload."""
+    root, args, sets = ctx["root"], ctx["args"], ctx["sets"]
+    out: list[str] = []
+    crs = sets.get("CRS", "")
+    if crs and not is_placeholder(crs):
+        for _sid, start, end in cc.sections(crs):
+            out += cr_named_paths(crs[start:end], root)
+    scope = sets.get("SCOPE", "")
+    if scope and not is_placeholder(scope):
+        for line in scope.splitlines():
+            head = line.split("::")[0].strip().strip("`-* ")
+            if head and ("/" in head or re.search(r"\.\w+$", head)) and " " not in head:
+                out.append(head)
+    base = getattr(args, "review_base", None)
+    if base:
+        rc, shown = git_out(root, "diff", "--name-only", "%s..HEAD" % base)
+        if rc == 0:
+            out += [l.strip() for l in shown.splitlines() if l.strip()]
+    return list(dict.fromkeys(out))
 
 
 LIST_SPLIT = re.compile(r"[,\s]+")
@@ -3538,6 +3565,8 @@ def selftest_standards(failures: list[str]) -> None:
                                  "unit-test-author]\n---\n\n# Overview\n\n- **Dev.** `make dev`. Source: `Makefile`.\n"),
                     ("web-ui", "---\narea: web-ui\nsummary: ui\npaths:\n  - \"web/**\"\nroles: [implementer, "
                                "reviewer:style]\n---\n\n# Web\n\n- **Shell.** Pages live in `web/`. Source: `web/App.tsx`.\n"),
+                    ("lib-core", "---\narea: lib-core\nsummary: lint\npaths:\n  - \"lib/**\"\nroles: [implementer, "
+                                 "reviewer:style]\n---\n\n# Lib\n\n- **Lint.** No prose comments. Source: `lint.json`.\n"),
                     ("README", "# index, never loaded\n")):
                 with open(os.path.join(kdir, name + ".md"), "w") as fh:
                     fh.write(text)
@@ -3559,6 +3588,23 @@ def selftest_standards(failures: list[str]) -> None:
             check("knowledge: the implementer gets REPO_KNOWLEDGE paths, apart from REPO_STANDARDS",
                   rc == 0 and "REPO_KNOWLEDGE: |" in text and os.path.join(kdir, "web-ui.md") in text
                   and "REPO_STANDARDS" not in text and "README.md" not in text, text)
+            cr_doc = ("# Change requests\n\n## CR-1: drop the comment\n- Location: lib/core/x.ts:12\n"
+                      "- Problem: p\n- Fix: f\n")
+            rc, text = compose_to("impl-kn-fix.md", ["--kind", "implementer", "--set", "MODE=fix", "--set",
+                                                      "CRS=" + cr_doc, "--test-command", "pytest -q",
+                                                      "--hooks", "none"])
+            check("knowledge (#750): a fix-mode implementer payload names the area file its CR paths reach",
+                  rc == 0 and "REPO_KNOWLEDGE: |" in text and os.path.join(kdir, "lib-core.md") in text, text)
+            rc, text = compose_to("rv-kn-style.md", ["--kind", "reviewer", "--set", "LENS=style", "--set",
+                                                     "SCOPE=lib/core/x.ts :: run (changed)"])
+            check("knowledge (#750): a style reviewer payload names the area file its footprint reaches",
+                  rc == 0 and "REPO_KNOWLEDGE: |" in text and os.path.join(kdir, "lib-core.md") in text
+                  and os.path.join(kdir, "overview.md") in text, text)
+            rc, text = compose_to("rv-kn-arch.md", ["--kind", "reviewer", "--set", "LENS=architecture", "--set",
+                                                    "SCOPE=lib/core/x.ts :: run (changed)"])
+            check("knowledge (#750): the architecture lens takes only the files whose roles reach it",
+                  rc == 0 and os.path.join(kdir, "overview.md") in text
+                  and os.path.join(kdir, "lib-core.md") not in text, text)
             rc, text = compose_to("ut-kn.md", ["--kind", "unit-test-author", "--contract-paths", "src/flush.py"])
             kstaged = os.path.join(root, ".agent-staging", "repo-knowledge-unit-test-author.md")
             ktext = read_text(kstaged) if os.path.isfile(kstaged) else ""

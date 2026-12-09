@@ -20,8 +20,11 @@ REPO_STANDARDS: |
   <only when the profile's `standards` names files for this role: one absolute
    path per file>
 REPO_KNOWLEDGE: |
-  <only when the profile's `knowledge` has area files for this role and change:
-   one absolute path per file (references/formats/repo-knowledge.md)>
+  <only when the profile's `knowledge` has area files for this role and change
+   (in fix mode and for every lens: the CR and review footprint paths count):
+   one absolute path per file (references/formats/repo-knowledge.md); the
+   field is the payload's Repository knowledge section. Read the files before you act: a
+   repository rule there outranks style taste>
 CONTEXT_DOCS: /abs/path/repo/docs/adr/0003-session-store.md
 PRODUCT_MODEL: /abs/path/repo/docs/product/model.md   # or `none`
 ADR_INDEX: /abs/path/repo/docs/adr/index.md
@@ -69,8 +72,11 @@ REPO_STANDARDS: |
   <only when the profile's `standards` names files for this role: one absolute
    path per file>
 REPO_KNOWLEDGE: |
-  <only when the profile's `knowledge` has area files for this role and change:
-   one absolute path per file (references/formats/repo-knowledge.md)>
+  <only when the profile's `knowledge` has area files for this role and change
+   (in fix mode and for every lens: the CR and review footprint paths count):
+   one absolute path per file (references/formats/repo-knowledge.md); the
+   field is the payload's Repository knowledge section. Read the files before you act: a
+   repository rule there outranks style taste>
 RULES: |
   # ocr delegate rule, narrowed to this lens. `none` when nothing resolved.
   #### Performance
@@ -127,8 +133,11 @@ REPO_STANDARDS: |
   <only when the profile's `standards` names files for this role: one absolute
    path per file>
 REPO_KNOWLEDGE: |
-  <only when the profile's `knowledge` has area files for this role and change:
-   one absolute path per file (references/formats/repo-knowledge.md)>
+  <only when the profile's `knowledge` has area files for this role and change
+   (in fix mode and for every lens: the CR and review footprint paths count):
+   one absolute path per file (references/formats/repo-knowledge.md); the
+   field is the payload's Repository knowledge section. Read the files before you act: a
+   repository rule there outranks style taste>
 RULES: none
 CONTEXT_DOCS: none
 ARBITRATIONS: |

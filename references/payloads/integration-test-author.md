@@ -152,6 +152,13 @@ bytes, or a refusal that names the missing tool). The contract lists these
 environment inputs (`references/plan/phase-4.md`, the contract rules); if it
 does not, return `GAP:` and name the member.
 
+**A measured pin is never guessed, and is not a `GAP:` (#774).** A size,
+token, byte or query budget that a test pins is set by measuring the merged
+code, by the package that changes the measured artifact. The dossier's value
+is `measure at merge`: the author does not invent a number, does not return
+`GAP:` for it, and asserts against the budget spec's own constant.
+`check_payload.py` warns on a numeric budget beside a `*budget*` spec.
+
 **A negative step's input passes every other documented guard.** A flow step
 whose outcome is refused, `None`, `Ok(None)` or no event uses an input that
 every other guard on that path admits (the `input:` of its checklist line), so

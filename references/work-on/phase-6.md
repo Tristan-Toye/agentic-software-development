@@ -20,7 +20,9 @@
   contract's doc comments.** Strip them before the first push (below). After
   the strip, the contract is the dossier's `## Contract` section: read it
   there, compose payloads from it, and quote it in a ruling. The files carry
-  no contract docs any more.
+  no contract docs and no `promise:` citation lines any more. A test author
+  that runs after the strip (a fix round, a proof test) writes citations again:
+  run the strip again before the push.
 
 - **One verdict, one run.** The suite runner is decided at the contract
   commit (`SUITE-RUNNER:`), and every full-suite verdict from Phase 6 on
@@ -63,7 +65,9 @@ per head, never twice.** Under `ci`: sync first (below). Under the profile's
 `contract_docs: strip_before_push`, strip before the first push, in this
 order: `python3 ${PLUGIN_ROOT}/scripts/strip_contract_docs.py --root <X>
 --dossier <ID>` (it prints each comment it removes, and the `@invariant` and
-`@external-contract` lines it keeps); the ROUND CHECK (`run_gates.py ... --round
+`@external-contract` lines it keeps; it also removes the whole-line
+`// promise: <id>/<category>` citations (`# promise:` in Python) that the build
+added to its files, the test authors' citations, and keeps the test code); the ROUND CHECK (`run_gates.py ... --round
 --affected-since <sha of the last round's head>`: its lint gates, deferred
 until now, run for the first time and print `CONTRACT-DOCS: none in the tree`;
 fix what they find before the commit); commit the strip

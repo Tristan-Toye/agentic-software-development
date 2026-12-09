@@ -25,6 +25,19 @@ A test file is affected when it spells a dropped token, or two or more tokens
 of one group, or any `--literal` the orchestrator names (a count, a constant
 the diff cannot show: `--literal 26`). Documentation comments are ignored.
 
+A second mode lists the factory-mocked specs of a module whose import set the
+contract changes (a spec that replaces the dependency with a factory and does
+not list the new member fails with "<member> is not a function" before any
+assertion):
+
+    affected_literals.py factory-mocks --root X --module PATH --member NAME ...
+
+It reads the tracked test files, finds every `vi.mock` / `jest.mock` /
+`doMock` call with a factory and every Python `patch(...)` with a spec, whose
+target names the module, and prints one `FACTORY_MOCK:` row for each whose
+factory (or spec) does not name a member. Repeat `--member` for several. Exit 0
+when no spec omits a member, 1 when some do (each is a `CENSUS:` row).
+
 Usage:
     affected_literals.py --root X --dossier DOSSIER.md [--base SHA] [--head REF]
                          [--literal TEXT ...]
@@ -203,6 +216,99 @@ def run(root: str, dossier: str, base: str | None, head: str | None, literals: l
     return (1 if unowned else 0), "\n".join([head_line] + out)
 
 
+JS_MOCK_RE = re.compile(r"""\b(?:vi|jest)\.(?:mock|doMock)\s*\(\s*(['"`])([^'"`]+)\1\s*,""")
+PY_PATCH_RE = re.compile(r"""\b(?:mock\.)?patch(?:\.object)?\s*\(\s*(['"])([^'"]+)\1""")
+TEST_SRC_SUFFIX = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".py")
+
+
+def _norm_target(text: str) -> str:
+    t = text.strip()
+    if "/" not in t and re.fullmatch(r"[\w.]+", t):
+        t = t.replace(".", "/")  # a dotted Python path
+    t = re.sub(r"\.(?:[mc]?[jt]sx?|py)$", "", t)
+    t = re.sub(r"^(?:\.{1,2}/)+|^[@~]/", "", t)
+    return re.sub(r"/index$", "", t)
+
+
+def target_names_module(target: str, module: str) -> bool:
+    mod = _norm_target(module)
+    tgt = _norm_target(target)
+    if not tgt or not mod:
+        return False
+    return mod == tgt or mod.endswith("/" + tgt) or tgt.endswith("/" + mod) or (
+        # a patched attribute of the module: pkg.mod.Name
+        tgt.startswith(mod + "/") or ("/" + mod + "/") in ("/" + tgt + "/"))
+
+
+def _call_text(text: str, open_idx: int) -> str:
+    """The text from an opening parenthesis to its balanced close (or 4000 chars)."""
+    depth = 0
+    for j in range(open_idx, min(len(text), open_idx + 4000)):
+        c = text[j]
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                return text[open_idx:j + 1]
+    return text[open_idx:open_idx + 4000]
+
+
+def factory_mocks(text: str, module: str, members: list[str]) -> list[tuple[int, str, list[str]]]:
+    """(line, kind, omitted members) for each factory mock of `module` in one file."""
+    out: list[tuple[int, str, list[str]]] = []
+    for m in JS_MOCK_RE.finditer(text):
+        if not target_names_module(m.group(2), module):
+            continue
+        open_idx = text.rfind("(", m.start(), m.end())
+        call = _call_text(text, open_idx)
+        rest = call[m.end() - open_idx:].lstrip()
+        if not re.match(r"(?:async\s*)?(?:\(|function|[A-Za-z_$][\w$]*\s*=>)", rest):
+            continue  # automock or a non-factory second argument
+        missing = [x for x in members if not re.search(r"(?<![\w$])" + re.escape(x) + r"(?![\w$])", call)]
+        if missing:
+            out.append((text.count("\n", 0, m.start()) + 1, "factory", missing))
+    for m in PY_PATCH_RE.finditer(text):
+        if not target_names_module(m.group(2), module):
+            continue
+        open_idx = text.rfind("(", m.start(), m.end())
+        call = _call_text(text, open_idx)
+        if not re.search(r"\b(?:spec|spec_set|autospec)\s*=|\bnew\s*=|\bnew_callable\s*=", call):
+            continue
+        # the patched name itself counts as naming a member
+        missing = [x for x in members if not re.search(r"(?<![\w])" + re.escape(x) + r"(?![\w])", call)]
+        if missing:
+            out.append((text.count("\n", 0, m.start()) + 1, "patch-spec", missing))
+    return out
+
+
+def run_factory_mocks(root: str, module: str, members: list[str]) -> tuple[int, str]:
+    try:
+        files = git(root, "ls-files").splitlines()
+    except Surprise:
+        files = []
+        for d, _dirs, names in os.walk(root):
+            if ".git" in d.split(os.sep) or "node_modules" in d.split(os.sep):
+                continue
+            files += [os.path.relpath(os.path.join(d, n), root) for n in names]
+    rows: list[str] = []
+    for rel in sorted(files):
+        if not rel.endswith(TEST_SRC_SUFFIX) or not is_test(rel):
+            continue
+        try:
+            with open(os.path.join(root, rel), encoding="utf-8") as fh:
+                text = fh.read()
+        except (OSError, UnicodeDecodeError):
+            continue
+        for line, kind, missing in factory_mocks(text, module, members):
+            rows.append("  %s:%d  %s mock of %s omits %s" % (rel, line, kind, module, ", ".join(missing)))
+    if not rows:
+        return 0, "FACTORY_MOCK: none — no spec factory-mocks %s without %s" % (module, ", ".join(members))
+    head = "FACTORY_MOCK: %d spec(s) mock %s without %s; give each a CENSUS row owned by a package or a correction author" % (
+        len(rows), module, ", ".join(members))
+    return 1, "\n".join([head] + rows)
+
+
 def selftest() -> int:
     failures: list[str] = []
 
@@ -261,11 +367,46 @@ def selftest() -> int:
         check("commit mode (--head) finds the same list test", "tests/test_settings.py" in text)
         code, text = run(tmp, dossier, "HEAD", "HEAD", [])
         check("empty diff is clean", code == 0 and text.startswith("AFFECTED_TESTS: none"))
+    with tempfile.TemporaryDirectory() as tmp:
+        def put(rel: str, text: str) -> None:
+            os.makedirs(os.path.dirname(os.path.join(tmp, rel)), exist_ok=True)
+            with open(os.path.join(tmp, rel), "w") as fh:
+                fh.write(text)
+
+        put("src/repo/users.ts", "export const findUser = 1;\n")
+        put("src/tool.spec.ts", "import { vi } from 'vitest';\n"
+            "vi.mock('./repo/users', () => ({\n  findUser: vi.fn(),\n}));\n")
+        put("src/tool2.spec.ts", "vi.mock('../repo/users.js', () => ({\n  findUser: vi.fn(),\n  listUsers: vi.fn(),\n}));\n")
+        put("src/auto.spec.ts", "vi.mock('./repo/users');\n")
+        put("src/other.spec.ts", "jest.mock('./repo/accounts', () => ({ findUser: jest.fn() }));\n")
+        put("tests/test_users.py", "from unittest import mock\n\n"
+            "@mock.patch('app.repo.users.fetch', spec=['fetch'])\ndef test_a(m): pass\n")
+        code, text = run_factory_mocks(tmp, "src/repo/users.ts", ["listUsers"])
+        check("factory mock omitting the member is listed", "src/tool.spec.ts:2" in text and code == 1)
+        check("factory mock naming the member is not listed", "tool2.spec" not in text)
+        check("automock and other modules are not listed", "auto.spec" not in text and "other.spec" not in text)
+        code, text = run_factory_mocks(tmp, "app/repo/users.py", ["list_users"])
+        check("python patch with a spec omitting the member is listed", "tests/test_users.py:3  patch-spec" in text)
+        code, text = run_factory_mocks(tmp, "src/repo/users.ts", ["findUser"])
+        check("a member every factory names gives none and exit 0", code == 0 and text.startswith("FACTORY_MOCK: none"))
     print("selftest: %d failure(s)" % len(failures))
     return 1 if failures else 0
 
 
+def main_factory_mocks(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(prog="affected_literals.py factory-mocks")
+    ap.add_argument("--root", default=".")
+    ap.add_argument("--module", required=True, help="path of the module whose imports the contract changes")
+    ap.add_argument("--member", action="append", required=True, help="the new member (repeat for several)")
+    args = ap.parse_args(argv)
+    code, text = run_factory_mocks(args.root, args.module, args.member)
+    print(text)
+    return code
+
+
 def main() -> int:
+    if len(sys.argv) > 1 and sys.argv[1] == "factory-mocks":
+        return main_factory_mocks(sys.argv[2:])
     ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
     ap.add_argument("--root")
     ap.add_argument("--dossier")

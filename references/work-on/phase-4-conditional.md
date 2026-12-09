@@ -277,7 +277,7 @@ wave table — and then, instead of one `Agent` call per spawn followed by one
 `name: "agentic-software-development:phase4-wave"` and `args`, an array with
 one object per spawn (or `{ "pluginRoot": ..., "items": [<that array>] }`, the one
 object form accepted; `pluginRoot` may then be set once on the object; any other
-wrapper key dies as `bad-args`). Every field but `contractHash`, `contractFiles`
+wrapper key dies as `bad-args`). Pass `args` as a JSON value, never as quoted text. A JSON-encoded string of either form is parsed; a string that does not parse is refused with "args is a string; pass the object". Every field but `contractHash`, `contractFiles`
 and `reportDir` is required:
 
 ```

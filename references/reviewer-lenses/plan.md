@@ -66,6 +66,12 @@ Check, in this order:
    stands. Its premise is still checked. The fix for a missing premise line is
    the line itself, written by the plan from the code; say so in the change
    request, and never ask for a new owner card for it.
+    **Byte-identity pins.** When `## Work packages` or `## Contract` edits a
+    file that a checksum manifest (`SHA256SUMS`, `*.sha256`, `checksums*`), a
+    mirror copy or a byte-identity test covers (`plan_flow.py pins` lists
+    them), `R-PINS` names each one and says whether it changes. A manifest, copy
+    or test that covers an edited file and is named in no row, or is owned by
+    no package, or by a different package than the file, is BLOCKING.
 10. **Module depth.** For each new module in `## Contract` and
    `## Work packages`: does it pass the deletion test? If its complexity
    vanishes when you delete it, it is a pass-through: ask for a merge into its
