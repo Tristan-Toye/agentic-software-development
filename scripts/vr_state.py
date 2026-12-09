@@ -14,8 +14,8 @@ Usage:
                                         fresh derivation (a meta.commit from older builds is ignored)
     vr_state.py --selftest
 
---name NAME replaces the checkout folder name in the title ("State machines of NAME") and meta.repo; default is the
-folder name. check builds with the NAME it is given, so build --name X then check --name X reports no drift from any
+--name NAME is the repository name in the title ("State machines of NAME") and meta.repo; default is the basename of the
+`origin` remote URL (never the checkout folder name or HEAD; with neither the tool refuses, exit 2). check builds with the NAME it is given, so build --name X then check --name X reports no drift from any
 folder (needed by a copy of this script in a consumer repo).
 
 HONESTY RULE. States are facts. A transition is reported only together with the
@@ -120,6 +120,26 @@ ANY = "*"
 
 class UsageError(Exception):
     pass
+
+
+def resolve_name(repo: Path, name: str | None) -> str:
+    """The repository name the view prints: --name, else the basename of the `origin` remote URL.
+    The checkout folder name and HEAD are never used, so a renamed copy of the tree gives the same bytes.
+    With neither, refuse (give --name)."""
+    if name:
+        return name
+    try:
+        r = subprocess.run(["git", "-C", str(repo), "remote", "get-url", "origin"], capture_output=True, text=True)
+        url = r.stdout.strip() if r.returncode == 0 else ""
+    except OSError:
+        url = ""
+    base = re.split(r"[/:\\]", url.rstrip("/\\"))[-1] if url else ""
+    if base.endswith(".git"):
+        base = base[:-4]
+    if not base:
+        raise UsageError("no --name given and no git remote `origin` to take the repository name from; "
+                 "the checkout folder name is not used, so pass --name NAME (the same NAME to `build` and `check`)")
+    return base
 
 
 # ------------------------------------------------------------------ files
@@ -1553,7 +1573,7 @@ def select(res: dict, only: str, col_rx) -> list:
 
 
 def build_graph(repo: Path, res: dict, only: str = None, name: str = None) -> dict:
-    view_name = name or repo.name
+    view_name = resolve_name(repo, name)
     sel = select(res, only, res["col_rx"])
     groups, nodes, edges = [], [], []
     for m in sel:
@@ -1711,7 +1731,11 @@ def cmd(args) -> int:
     except UsageError as e:
         print("vr_state: %s" % e, file=sys.stderr)
         return 2
-    graph = build_graph(repo, res, args.only, args.name)
+    try:
+        graph = build_graph(repo, res, args.only, args.name)
+    except UsageError as e:
+        print("vr_state: %s" % e, file=sys.stderr)
+        return 2
     summ = summarize(res, graph, args.only)
     out_dir = Path(args.out_dir)
     if not out_dir.is_absolute():
@@ -1868,6 +1892,7 @@ mod tests {
 ''')
         w("crates/a/tests/it.rs", "fn t(){ sqlx::query(\"update docs set state = 'old'\"); }\n")
         subprocess.run(["git", "init", "-q", str(repo)], capture_output=True)
+        subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", "https://example.com/org/fixture-repo.git"], capture_output=True)
         res = derive(repo)
         ms = res["machines"]
 
@@ -1945,11 +1970,11 @@ mod tests {
             rc6 = cmd(ns)
         chk("build 0, check clean 0, check drift 1, missing file 1, bad repo 2, bad --only 2",
             (rc, rc2, rc3, rc4, rc5, rc6) == (0, 0, 1, 1, 2, 2), (rc, rc2, rc3, rc4, rc5, rc6))
-        # --name: replaces the folder name in title and meta.repo; check from another folder name passes
+        # name: --name, else the origin remote basename; never the folder name or HEAD
         import shutil
         g_def = build_graph(repo, derive(repo))
-        chk("no --name: title and meta.repo carry the folder name",
-            g_def["meta"]["repo"] == repo.name and g_def["title"] == "State machines of " + repo.name)
+        chk("no --name: title and meta.repo carry the origin remote basename",
+            g_def["meta"]["repo"] == "fixture-repo" and g_def["title"] == "State machines of fixture-repo")
         other = repo.parent / (repo.name + "-other-folder")
         try:
             with contextlib.redirect_stdout(io.StringIO()):
@@ -1957,12 +1982,23 @@ mod tests {
             gn = json.loads((repo / "docs/named/state-machines.json").read_text())
             chk("--name sets title and meta.repo", rn == 0 and gn["meta"]["repo"] == "stable-name"
                 and gn["title"] == "State machines of stable-name")
+            with contextlib.redirect_stdout(io.StringIO()):
+                main(["build", "--repo", str(repo)])
             shutil.copytree(repo, other)
             with contextlib.redirect_stdout(io.StringIO()):
                 rsame = main(["check", "--repo", str(other), "--name", "stable-name", "--out-dir", "docs/named"])
-                rnone = main(["check", "--repo", str(other), "--out-dir", "docs/named"])
-            chk("check --name from a differently named folder passes; without --name it reports drift",
-                (rsame, rnone) == (0, 1), (rsame, rnone))
+                rnone = main(["check", "--repo", str(other)])
+                rbuild = main(["build", "--repo", str(other), "--out-dir", "docs/copy"])
+            chk("renamed tree copy: check passes with and without --name", (rsame, rnone) == (0, 0), (rsame, rnone))
+            chk("renamed tree copy builds a byte-identical file without flags",
+                rbuild == 0 and (other / "docs/copy/state-machines.json").read_bytes()
+                == (repo / "docs/architecture/state-machines.json").read_bytes())
+            subprocess.run(["git", "-C", str(other), "remote", "remove", "origin"], capture_output=True)
+            err = io.StringIO()
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                rref = main(["build", "--repo", str(other), "--out-dir", "docs/refused"])
+            chk("no origin and no --name: refuses with exit 2 and names --name",
+                rref == 2 and "--name" in err.getvalue() and not (other / "docs/refused").exists())
         finally:
             shutil.rmtree(other, ignore_errors=True)
         res2 = derive(repo)
@@ -1980,7 +2016,7 @@ def main(argv=None) -> int:
     for name, h in (("build", "write the state-machine graph"), ("check", "exit 1 when the committed file drifts")):
         p = sub.add_parser(name, help=h)
         p.add_argument("--repo", default=".")
-        p.add_argument("--name", default=None, help="NAME replaces the checkout folder name in the title and meta.repo (default: the folder name); give `check` the same NAME as `build`")
+        p.add_argument("--name", default=None, help="NAME is the repository name in the title and meta.repo (default: the basename of the `origin` remote URL; the checkout folder name is never used, and with no remote the tool refuses); give `check` the same NAME as `build`")
         p.add_argument("--out-dir", default="docs/architecture")
         p.add_argument("--stem", default="state-machines")
         p.add_argument("--only", help="regex: restrict to machines whose label matches")

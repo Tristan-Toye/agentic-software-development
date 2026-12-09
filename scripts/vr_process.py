@@ -10,7 +10,7 @@ Usage:
     vr_process.py check  [--repo REPO] [--name NAME] [--out-dir DIR] [--metadata FILE] [--reach closure|all] [--json]
     vr_process.py --selftest
 
-`--name NAME` replaces the checkout folder name in meta.repo (default: the folder name); `check` builds with the
+`--name NAME` is the repository name in meta.repo (default: the basename of the `origin` remote URL; the checkout folder name and HEAD are never used, and with neither the tool refuses); `check` builds with the
 NAME it is given (it already ignores meta.repo, but a stored file then compares equal field for field).
 `--repo` defaults to the current directory, `--out-dir` to `<repo>/docs/architecture`.
 `build` writes `<out-dir>/process-view.json` and prints a summary. `check` derives afresh,
@@ -113,6 +113,27 @@ IMAGE_ALIASES = [
 
 class Usage(Exception):
     """Usage or unreadable input (exit 2)."""
+
+
+def resolve_name(repo: Path, name: str | None) -> str:
+    """The repository name the view prints: --name, else the basename of the `origin` remote URL.
+    The checkout folder name and HEAD are never used, so a renamed copy of the tree gives the same bytes.
+    With neither, refuse (give --name)."""
+    if name:
+        return name
+    try:
+        r = subprocess.run(["git", "-C", str(repo), "remote", "get-url", "origin"], capture_output=True, text=True)
+        url = r.stdout.strip() if r.returncode == 0 else ""
+    except OSError:
+        url = ""
+    base = re.split(r"[/:\\]", url.rstrip("/\\"))[-1] if url else ""
+    if base.endswith(".git"):
+        base = base[:-4]
+    if not base:
+        raise Usage("no --name given and no git remote `origin` to take the repository name from; "
+                 "the checkout folder name is not used, so pass --name NAME (the same NAME to `build` and `check`)")
+    return base
+
 
 
 # ------------------------------------------------------------------ small helpers
@@ -1130,7 +1151,7 @@ def derive(repo: Path, out_dir: Path, metadata_file: str | None, reach: str, nam
 
     graph = {
         "schema_version": SCHEMA_VERSION, "view": "process", "title": "Process view: binaries, crates, services",
-        "meta": {"repo": name or repo.name, "generated_by": "extractor",
+        "meta": {"repo": resolve_name(repo, name), "generated_by": "extractor",
                  "tools": [{"name": "vr_process", "version": VERSION}],
                  "mermaid": {"type": "flowchart", "header": "flowchart LR"}},
         "groups": groups,
@@ -1304,6 +1325,8 @@ def selftest() -> int:
         root = Path(td) / "repo"
         root.mkdir()
         meta = _fixture(root)
+        subprocess.run(["git", "init", "-q", str(root)], capture_output=True)
+        subprocess.run(["git", "-C", str(root), "remote", "add", "origin", "https://example.com/org/fixture-repo.git"], capture_output=True)
         mfile = Path(td) / "meta.json"
         mfile.write_text(json.dumps(meta), encoding="utf-8")
         out = root / "docs" / "architecture"
@@ -1394,8 +1417,8 @@ def selftest() -> int:
         check("build: exit 0 and file written", _quiet(cmd, ns) == 0 and (out / OUT_NAME).is_file())
         ns.command = "check"
         check("check: no drift exits 0", _quiet(cmd, ns) == 0)
-        check("no --name: meta.repo is the folder name",
-              json.loads((out / OUT_NAME).read_text(encoding="utf-8"))["meta"]["repo"] == root.name)
+        check("no --name: meta.repo is the origin remote basename, not the folder name",
+              json.loads((out / OUT_NAME).read_text(encoding="utf-8"))["meta"]["repo"] == "fixture-repo")
         # --name: replaces the folder name in meta.repo; check with the same name passes from any folder name
         ns.command, ns.name, ns.out_dir = "build", "stable-name", str(out / "named")
         check("--name build: exit 0 and meta.repo is the name",
@@ -1408,6 +1431,16 @@ def selftest() -> int:
             ns2 = argparse.Namespace(**dict(vars(ns), repo=str(other), out_dir=str(other / "out" / "named"), metadata=str(mfile)))
             shutil.copytree(out / "named", other / "out" / "named")
             check("--name check from a differently named folder passes", _quiet(cmd, ns2) == 0)
+            ns3 = argparse.Namespace(**dict(vars(ns2), name=None, out_dir=str(other / "out"), command="build"))
+            check("renamed tree copy builds a byte-identical view without --name",
+                  _quiet(cmd, ns3) == 0 and (other / "out" / OUT_NAME).read_bytes() == (out / OUT_NAME).read_bytes())
+            subprocess.run(["git", "-C", str(other), "remote", "remove", "origin"], capture_output=True)
+            try:
+                _quiet(cmd, ns3)
+                refused = False
+            except Usage as e:
+                refused = "--name" in str(e)
+            check("no origin and no --name: refuses and names --name", refused)
         finally:
             shutil.rmtree(other, ignore_errors=True)
         ns.name, ns.out_dir = None, str(out)
@@ -1492,7 +1525,7 @@ def main(argv=None) -> int:
     for name in ("build", "check"):
         p = sub.add_parser(name)
         p.add_argument("--repo", default=".")
-        p.add_argument("--name", default=None, help="NAME replaces the checkout folder name in the title and meta.repo (default: the folder name); give `check` the same NAME as `build`")
+        p.add_argument("--name", default=None, help="NAME is the repository name in the title and meta.repo (default: the basename of the `origin` remote URL; the checkout folder name is never used, and with no remote the tool refuses); give `check` the same NAME as `build`")
         p.add_argument("--out-dir", default=None)
         p.add_argument("--metadata", default=None, help="saved `cargo metadata` JSON")
         p.add_argument("--reach", choices=("closure", "all"), default="closure")
