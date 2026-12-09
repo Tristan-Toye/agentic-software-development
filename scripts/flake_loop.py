@@ -45,8 +45,17 @@ Prints `<passed>/<total>  <test>` per test (failing ones first), then one line:
     FLAKE-LOOP: clean — <t> tests x <n> repeats; throttle <mode>
     FLAKE-LOOP: skipped — no flake-risk marker
 
-`--log DOSSIER` appends that line to the dossier's `## Build log`.
-Exit 0 clean or skipped, 1 a test failed at least once, 2 usage or surprise.
+A repeat that exits non-zero with no per-test result line (the host died, the build broke, the
+runner crashed) is a whole-run failure, not a failure of every test. It prints
+`RUN-FAILED repeat <i> unit <u>: exit <rc> ...` with the run's last lines and the path of its kept
+log (the exit status is the log's first line), counts toward no test's flaky count, and is
+reported on its own line:
+
+    WHOLE-RUN-FAILURES: <n> of <m>
+
+`--log DOSSIER` appends the FLAKE-LOOP line (and the WHOLE-RUN-FAILURES line) to the dossier's `## Build log`.
+Exit 0 clean or skipped, 1 a test failed at least once or a run failed whole (nothing was
+proved for it: run again), 2 usage or surprise.
 Cost: a unit test run takes seconds to a couple of minutes per repeat; the
 stack tier is capped at `--stack-repeats` (5).
 """
@@ -147,6 +156,12 @@ def summary_line(results: dict[str, list[int]], repeats: int) -> str:
     return f"FLAKE-LOOP: clean — {len(results)} tests x {repeats} repeats"
 
 
+def whole_run_failed(rc: int, log_text: str, names: list[str], outcomes) -> bool:
+    """True when the run exited non-zero and its log holds no result line for any of the names: the
+    host, the build or the runner died, and the run says nothing about a single test."""
+    return rc != 0 and all(o is None for o in outcomes(log_text, names).values())
+
+
 def judge(rc: int, log_text: str, names: list[str], outcomes) -> dict[str, bool]:
     """name -> passed for one run. A name the log marks failed failed; with a nonzero exit and no result
     line for it (a compile or collection error) it failed too; otherwise it passed."""
@@ -155,19 +170,49 @@ def judge(rc: int, log_text: str, names: list[str], outcomes) -> dict[str, bool]
 
 
 def run_loop(units: list[tuple[list[str], list[str]]], repeats: int, runner, outcomes, seeds: list[int | None] | None = None,
-             build=None) -> dict[str, list[int]]:
+             build=None, whole_runs: list[dict] | None = None, keep_dir: str | None = None) -> dict[str, list[int]]:
     """units: [(names, argv-template-key)]. For every repeat and unit, `runner(argv) -> (rc, log_text)`
-    runs one command; `build(unit_index, seed)` gives its argv. Returns name -> [passed, total]."""
+    runs one command; `build(unit_index, seed)` gives its argv. Returns name -> [passed, total].
+    A run that exits non-zero with no per-test line is a whole-run failure: it is appended to
+    `whole_runs` as {repeat, unit, rc, tail, log}, its log (exit status first) is kept in `keep_dir`
+    when given, and it counts toward no test's passed or total."""
     results: dict[str, list[int]] = {}
     for i in range(repeats):
         seed = seeds[i] if seeds else None
         for u, (names, _key) in enumerate(units):
             rc, text = runner(build(u, seed))
+            if whole_run_failed(rc, text, names, outcomes):
+                if whole_runs is not None:
+                    whole_runs.append(keep_whole_run(i + 1, u, names, rc, text, keep_dir))
+                continue
             for n, ok in judge(rc, text, names, outcomes).items():
                 row = results.setdefault(n, [0, 0])
                 row[0] += 1 if ok else 0
                 row[1] += 1
     return results
+
+
+def keep_whole_run(repeat: int, unit: int, names: list[str], rc: int, text: str, keep_dir: str | None) -> dict:
+    """The record of one whole-run failure; its log goes to `keep_dir` with the exit status on top."""
+    tail = [ln for ln in text.splitlines() if ln.strip()][-5:]
+    path = None
+    if keep_dir:
+        os.makedirs(keep_dir, exist_ok=True)
+        path = os.path.join(keep_dir, f"run-{repeat}-unit-{unit + 1}.log")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(f"exit status: {rc}\ntests: {', '.join(names)}\n---\n{text}")
+    return {"repeat": repeat, "unit": unit, "rc": rc, "tail": tail, "log": path}
+
+
+def whole_run_lines(whole_runs: list[dict], total_runs: int) -> list[str]:
+    """The report lines: one `RUN-FAILED` line per run (status, kept log, last lines), then the count."""
+    out = []
+    for w in whole_runs:
+        where = f"; log kept at {w['log']}" if w["log"] else ""
+        out.append(f"RUN-FAILED repeat {w['repeat']} unit {w['unit'] + 1}: exit {w['rc']}, no per-test line{where}")
+        out += [f"    | {ln[:200]}" for ln in w["tail"]]
+    out.append(f"WHOLE-RUN-FAILURES: {len(whole_runs)} of {total_runs}")
+    return out
 
 
 def make_runner(args, prefix: list[str]):
@@ -264,18 +309,29 @@ def run(args) -> int:
         names, key = units[u]
         return expand(tmpl, test=names[0] if "{test}" in tmpl else None, file=key if "{file}" in tmpl else None, seed=seed)
 
-    results = run_loop(units, repeats, make_runner(args, prefix), run_tests.outcomes, seeds, build)
+    whole_runs: list[dict] = []
+    keep_dir = os.path.join(tempfile.gettempdir(), f"asd-flakeloop-failed-{os.getpid()}")
+    results = run_loop(units, repeats, make_runner(args, prefix), run_tests.outcomes, seeds, build, whole_runs, keep_dir)
     for n, (p, t) in sorted(results.items(), key=lambda kv: (kv[1][0] == kv[1][1], kv[0])):
         print(f"{p}/{t}  {n}")
     line = summary_line(results, repeats) + f"; throttle {mode}"
-    return finish(line, args, 1 if any(p < t for p, t in results.values()) else 0)
+    extra: list[str] = []
+    if whole_runs:
+        report = whole_run_lines(whole_runs, repeats * len(units))
+        for out_line in report:
+            print(out_line)
+        extra = [report[-1]]
+        if not results:
+            line = f"FLAKE-LOOP: no result — every run failed whole; {len(units)} units x {repeats} repeats; throttle {mode}"
+    flaky = any(p < t for p, t in results.values())
+    return finish(line, args, 1 if flaky or whole_runs else 0, extra)
 
 
-def finish(line: str, args, rc: int) -> int:
+def finish(line: str, args, rc: int, extra: list[str] | None = None) -> int:
     print(line)
     if args.log:
         import dossier_edit
-        print(dossier_edit.log_or_say(args.log, [line]))
+        print(dossier_edit.log_or_say(args.log, [line, *(extra or [])]))
     return rc
 
 
@@ -326,7 +382,24 @@ def selftest() -> int:
     check("fails on the 3rd repeat", res == {"one": [4, 5], "two": [5, 5]})
     check("flaky line names the test", "1 flaky (one 4/5)" in summary_line(res, 5))
     res = run_loop([(["one"], "")], 2, lambda a: (101, "error[E0432]: unresolved import\n"), run_tests.outcomes, None, lambda u, s: [])
-    check("a compile error fails every test", res == {"one": [0, 2]})
+    check("a run with no per-test line is no test's failure", res == {})
+    with tempfile.TemporaryDirectory() as kd:
+        # 5 repeats of 2 tests; repeats 2 and 4 die with an empty log (a segfaulted shell), repeat 3 flakes one test
+        seq = iter([(0, "test one ... ok\ntest two ... ok\n"), (139, ""), (101, "test one ... FAILED\ntest two ... ok\n"),
+                    (139, "Segmentation fault\n"), (0, "test one ... ok\ntest two ... ok\n")])
+        wr: list[dict] = []
+        res = run_loop([(["one", "two"], "")], 5, lambda a: next(seq), run_tests.outcomes, None, lambda u, s: [], wr, kd)
+        check("whole-run failures are not counted per test", res == {"one": [2, 3], "two": [3, 3]})
+        check("whole-run failures are recorded", [w["repeat"] for w in wr] == [2, 4] and wr[1]["rc"] == 139)
+        kept = open(wr[1]["log"]).read() if wr[1]["log"] else ""
+        check("whole-run failure logs are kept with the exit status", all(w["log"] and os.path.isfile(w["log"]) for w in wr)
+              and kept.startswith("exit status: 139\n") and "Segmentation fault" in kept)
+        check("whole-run lines", whole_run_lines(wr, 5)[-1] == "WHOLE-RUN-FAILURES: 2 of 5"
+              and any(ln.startswith("RUN-FAILED repeat 2") for ln in whole_run_lines(wr, 5)))
+        seq = iter([(1, "")] * 3 + [(0, "test one ... ok\n")] * 2)
+        wr = []
+        res = run_loop([(["one"], "")], 5, lambda a: next(seq), run_tests.outcomes, None, lambda u, s: [], wr, kd)
+        check("empty logs with exit 1: 0 flaky, whole-run failures equal those repeats", res == {"one": [2, 2]} and len(wr) == 3)
 
     with tempfile.TemporaryDirectory() as tmp:
         quiet = os.path.join(tmp, "quiet_test.py")
