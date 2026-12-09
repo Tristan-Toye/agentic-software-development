@@ -30,7 +30,8 @@ const modelFor = (agentType) => AGENT_MODELS[agentType] || { model: 'sonnet', ef
 // calls this workflow ONCE per wave. Each agent's full report stays in this script and in
 // the file the verifier wrote; the orchestrator's context gets only the compact array.
 //
-// args: [{ agentType, label, payloadPath, payloadSha256, root, branch, base, owned, kind,
+// args: a JSON value (a JSON-encoded string of it is parsed; one that does not parse is refused)
+//   [{ agentType, label, payloadPath, payloadSha256, root, branch, base, owned, kind,
 //          contractHash?, contractFiles?, reportDir?, pluginRoot }]
 //   agentType     plugin sub-agent, e.g. 'agentic-software-development:implementer'
 //   label         the wave-table label, e.g. 'P1' or 'UT-A'
@@ -201,10 +202,21 @@ function verifyPrompt(item, reportPath, report, pluginRoot) {
     (report ? '\n\n=== REPORT BEGIN ===\n' + report + '\n=== REPORT END ===' : '')
 }
 
+const bad = (why) => [{ label: 'phase4-wave', verdict: 'died', flags: ['bad-args'], returned_line: '', report_excerpt: why, report_path: '' }]
+
+// A JSON-encoded string of the item array or of {pluginRoot, items} runs as the parsed value.
+// A string that does not parse, or parses to neither shape, is refused by naming the slip:
+// an args-shape defect must never read as a per-item field error.
+if (typeof args === 'string') {
+  let parsed = null
+  try { parsed = JSON.parse(args) } catch { parsed = null }
+  const shaped = Array.isArray(parsed) || (parsed && typeof parsed === 'object' && Array.isArray(parsed.items))
+  if (!shaped) return bad('args is a string; pass the object: an item array [{...}, ...] or {pluginRoot, items: [...]} as a JSON value, not quoted text')
+  args = parsed
+}
+
 const items = Array.isArray(args) ? args : args && Array.isArray(args.items) ? args.items : null
 const rootOfPlugin = (item) => item.pluginRoot || (args && !Array.isArray(args) ? args.pluginRoot : '') || ''
-
-const bad = (why) => [{ label: 'phase4-wave', verdict: 'died', flags: ['bad-args'], returned_line: '', report_excerpt: why, report_path: '' }]
 
 const wrapped = (a) => { const k = a && typeof a === 'object' && !Array.isArray(a) ? Object.keys(a) : []; return k.length === 1 && Array.isArray(a[k[0]]) ? k[0] : '' }
 const shapeMsg = (shape) => 'args must be an item array [' + shape + ', ...] or {pluginRoot, items: [...]}, not an object such as {' + (wrapped(args) || 'lenses') + ': [...]}'
