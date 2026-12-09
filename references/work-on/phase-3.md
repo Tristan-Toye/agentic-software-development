@@ -23,6 +23,24 @@ SHA is recorded. It also refuses without the `hooks:` field (Phase 2), the
 the `CENSUS:` and `CHECKLIST-IDS:` lines (Phase 3). A
 skip stays possible; a *silent* skip does not.
 
+**Settle commits do not make the review stale.** A settle is one doc-comment
+edit with no second review round (Phase 3, "Settling the contract-reviewer's
+return"). The check accepts a contract commit later than `contract_review:`
+when every changed line between the two is a comment, a blank line or a
+docstring line and the build log holds an `AMBIGUITY-SETTLED site=` or
+`PROVISIONAL-RULING site=` line. Keep `contract_review:` at the sha the
+reviewer read; never move it to a settle commit. Any change to code in between
+is still stale. `contract_paths` reads the path of a a `### New:` or `### Changed:` heading without its label and without a trailing
+parenthetical.
+
+**Every stub body has an owner.** `--pre-fanout` lists each placeholder body
+(`unimplemented!`, `todo!`, `NotImplementedError`, `throw new Error('not
+implemented')`, and the placeholder of `.agentic/stubs.json`) that the contract
+commit writes. It refuses one in a file no package's owned paths contain, and
+names file and member: no implementer would fill it, and a package minted after
+the fan-out starts leaves every dependent package written against the stub.
+Add the file to a package, or remove the stub, before the fan-out.
+
 ### Rules that hold in this phase
 
 - **Owned paths are disjoint**, checked mechanically before the fan-out. A
@@ -142,6 +160,14 @@ wins: record an erratum in `## Build log` and fix the number; no test is bent
 to match a stale total. An oracle never derives ground truth by running the
 subject afterwards, because it then asserts whatever the subject does; it must
 be constructible without invoking the subject.
+
+**Test the binding of a contract constant, never its literal.** A checklist
+line whose oracle is a literal equal to a contract constant (`CHECKS ==
+["record"]`) is refused: no package owns the constant and the stub already
+holds the value, so the line passes against the stub and proves nothing. Write
+the line against what the value does (the names a run reports equal the list).
+`--pre-fanout` warns on a contract constant with an empty placeholder whose doc
+comment names members; write it at its final value (Phase 2).
 
 **Eight diffs over the checklist, before anything spawns:**
 

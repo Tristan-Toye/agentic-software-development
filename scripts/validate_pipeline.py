@@ -35,6 +35,7 @@ import io
 import json
 import fnmatch
 import os
+import ast
 import re
 import shutil
 import subprocess
@@ -1086,13 +1087,21 @@ def _records():
     return build_records
 
 
+CONTRACT_HEADING_LABEL_RE = re.compile(r"^(?:new|changed|modified|added|updated|existing)\s*:\s*", re.I)
+
+
 def contract_paths(contract: str) -> list[str]:
     """The files the contract names: each `### <path>` heading under `## Contract`
-    (`### Definitions` is prose, not a file)."""
+    (`### Definitions` is prose, not a file). A leading `New:` / `Changed:` label and a trailing
+    parenthetical are not part of the path: ``### New: `src/a.py` (stubs)`` names `src/a.py` (#723)."""
     out = []
-    for m in re.finditer(r"^###\s+`?([^\s`]+)`?[^\n]*$", contract, re.M):
-        if not m.group(1).lower().startswith("definitions"):
-            out.append(m.group(1))
+    for m in re.finditer(r"^###[ \t]+([^\n]*)$", contract, re.M):
+        head = CONTRACT_HEADING_LABEL_RE.sub("", m.group(1).strip(), count=1)
+        tick = re.match(r"`([^`]+)`", head)
+        path = tick.group(1).strip() if tick else (head.split() or [""])[0].strip("`")
+        path = re.sub(r"\s*\([^)]*\)$", "", path).strip()
+        if path and not path.lower().startswith("definitions"):
+            out.append(path)
     return out
 
 
@@ -1239,39 +1248,90 @@ def check_arbitration_lib(where: str, rep: Report, log: str = "") -> None:
 
 SETTLED_SITE_RE = re.compile(
     r"^\W*(?:AMBIGUITY-SETTLED|PROVISIONAL-RULING)\b[^\n]*?\bsite=([^\s:]+)::(\S+?)(?=[\s,;)]|$)", re.M)
+# The first `CONTRACT-REVIEW:` (or `ROUTE:`) line of the /work-on run. A settle line above it was logged by
+# /plan (plan-time); one below it was logged by this run's Phase 3 (build-time) (#722, #723).
+RUN_MARKER_RE = re.compile(r"^\W*(?:CONTRACT-REVIEW|ROUTE)\s*:", re.M)
+
+
+def _site_pathspec(path: str) -> str:
+    """The git pathspec of a settled site. A bare file name (`Foo.cs`) matches in any directory (#722)."""
+    return f":(glob)**/{path}" if "/" not in path else path
+
+
+def _fork_point(cwd: Path, fm: dict) -> str:
+    """Where this branch left its base: the merge-base with the first of origin/HEAD, origin/production,
+    origin/main, production, main, master that is not HEAD itself, else `baseline_commit`. '' = unknown."""
+    for ref in ("origin/HEAD", "origin/production", "origin/main", "production", "main", "master"):
+        try:
+            mb = git_out(cwd, "merge-base", ref, "HEAD").strip()
+            head = git_out(cwd, "rev-parse", "HEAD").strip()
+        except RuntimeError:
+            continue
+        if mb and mb != head:
+            return mb
+    base = str(fm.get("baseline_commit") or "").strip()
+    if re.fullmatch(r"[0-9a-f]{7,40}", base):
+        try:
+            return git_out(cwd, "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}").strip()
+        except RuntimeError:
+            return ""
+    return ""
+
+
+def _site_touched(diff: str, name: str) -> bool:
+    for hunk in re.split(r"^@@", diff, flags=re.M)[1:]:
+        lines = hunk.splitlines()
+        changed = any(ln[:1] in "+-" for ln in lines[1:])
+        if changed and re.search(rf"\b{re.escape(name)}\b", hunk):
+            return True
+    return False
 
 
 def check_settled_sites(where: str, fm: dict, repo_root: Path, status: str, rep: Report, log: str = "") -> None:
-    """Every settled ambiguity writes its reading into the doc comment, so the stub diff after the
-    contract review (`contract_review: <sha>` to HEAD) must touch the settled SITE: a changed hunk of
-    `<path>` whose lines (changed, or the one line beside them) name the member. A `site=<path>::<member>` on an
-    `AMBIGUITY-SETTLED` or `PROVISIONAL-RULING` line is the key; a log line with no `site=` (an older
-    dossier) is not checked. Silent without git, a worktree or a recorded review sha."""
+    """Every settled ambiguity writes its reading into the doc comment, so the stub diff must touch the
+    settled SITE: a changed hunk of `<path>` whose lines (changed, or the one line beside them) name the
+    member. A `site=<path>::<member>` on an `AMBIGUITY-SETTLED` or `PROVISIONAL-RULING` line is the key; a
+    log line with no `site=` (an older dossier) is not checked. Silent without git or a worktree.
+
+    * A bare file name (`site=Foo.cs::Bar`) matches the file in any directory (#722).
+    * A plan-time settle (logged above the run's first `CONTRACT-REVIEW:` / `ROUTE:` line) was committed
+      by /plan, at or before `contract_review`; it is checked over `<fork point>..HEAD`, and skipped when
+      the fork point is unknown (#723).
+    * A build-time settle is checked over `contract_review..HEAD`; with no recorded sha it is skipped.
+    * A site whose file no longer exists at HEAD is a WARNING, not a defect (the file was redesigned away)."""
     if status not in {"building", "review", "pr", "done"}:
         return
-    sites = sorted({(m.group(1), m.group(2)) for m in SETTLED_SITE_RE.finditer(log)})
+    marker = RUN_MARKER_RE.search(log)
+    cut = marker.start() if marker else len(log)
+    plan_sites = {(m.group(1), m.group(2)) for m in SETTLED_SITE_RE.finditer(log) if m.start() < cut}
+    build_sites = {(m.group(1), m.group(2)) for m in SETTLED_SITE_RE.finditer(log) if m.start() >= cut}
     base = str(fm.get("contract_review") or "").strip()
     wt = str(fm.get("worktree") or "").strip()
     cwd = (repo_root / wt).resolve() if wt else repo_root
-    if not sites or not re.fullmatch(r"[0-9a-f]{7,40}", base) or not cwd.is_dir():
+    if not (plan_sites or build_sites) or not cwd.is_dir():
         return
-    for path, member in sites:
+    if not re.fullmatch(r"[0-9a-f]{7,40}", base):
+        base = ""
+    fork = _fork_point(cwd, fm) if plan_sites else ""
+    jobs = [(site, fork, "fork point") for site in sorted(plan_sites)] + \
+           [(site, base, "contract review") for site in sorted(build_sites - plan_sites)]
+    for (path, member), start, what in jobs:
+        if not start:
+            continue
         name = re.split(r"[.#:]+", member)[-1].strip("()")
+        spec = _site_pathspec(path)
         try:
-            diff = git_out(cwd, "diff", "-U1", f"{base}..HEAD", "--", path)
+            if not git_out(cwd, "ls-files", "--", spec).strip():
+                rep.warn(where, f"settled site {path}::{member}: no file {path} at HEAD; "
+                                "was it renamed or removed by a redesign?")
+                continue
+            diff = git_out(cwd, "diff", "-U1", f"{start}..HEAD", "--", spec)
         except RuntimeError:
             return
-        touched = False
-        for hunk in re.split(r"^@@", diff, flags=re.M)[1:]:
-            lines = hunk.splitlines()
-            changed = any(ln[:1] in "+-" for ln in lines[1:])
-            if changed and re.search(rf"\b{re.escape(name)}\b", hunk):
-                touched = True
-                break
-        if not touched:
+        if not _site_touched(diff, name):
             rep.defect(
                 where,
-                f"settled site {path}::{member} but the stub diff {base[:8]}..HEAD of {path} touches no "
+                f"settled site {path}::{member} but the stub diff {start[:8]}..HEAD ({what}) of {path} touches no "
                 f"documentation comment of `{name}`; a settled ambiguity writes the chosen reading into the "
                 "doc comment as a statement (a ruling that only cites the dossier does not count)",
             )
@@ -3382,7 +3442,7 @@ def selftest() -> int:
         caught_lesson = selftest_contract_lessons()
         caught_review_rules = selftest_review_rules()
         caught_receipts = selftest_receipts()
-        caught_sites = selftest_settled_sites()
+        caught_sites = selftest_settled_sites() and selftest_settle_flow() and selftest_stub_ownership()
 
         print("\n--- selftest: done without a deferred record is a DEFECT ---")
         nodeferred = GOOD_DOSSIER.replace("status: ready", "status: done")
@@ -3690,7 +3750,8 @@ def selftest_settled_sites() -> bool:
     if not shutil.which("git"):
         print("SKIP  git not found; the settled-site scenario was not run")
         return True
-    log = ("- AMBIGUITY-SETTLED site=src/flush.py::flush — returns the count (dossier § Approach)\n"
+    log = ("- CONTRACT-REVIEW: partial — flush, drain\n"
+           "- AMBIGUITY-SETTLED site=src/flush.py::flush — returns the count (dossier § Approach)\n"
            "- PROVISIONAL-RULING site=src/flush.py::drain, simpler reading, reverse by editing the doc\n")
     fm: dict = {"worktree": "", "contract_review": ""}
     with tempfile.TemporaryDirectory() as tmp:
@@ -3730,6 +3791,141 @@ def selftest_settled_sites() -> bool:
         ("both sites touched passes", not full.defects),
         ("a log line with no site= is not checked", not legacy.defects),
         ("a ready dossier is not checked", not planned.defects),
+    ]
+    for name, passed in cases:
+        print(f"{'PASS' if passed else 'FAIL'}  {name}")
+    return all(p for _, p in cases)
+
+
+def _git_fixture(root: Path) -> None:
+    git_out(root, "init", "-q", "-b", "main")
+    git_out(root, "config", "user.email", "selftest@example.invalid")
+    git_out(root, "config", "user.name", "selftest")
+
+
+def selftest_settle_flow() -> bool:
+    """#722/#723: bare-name sites, plan-time versus build-time settles, a settle commit after the review,
+    and `### New:` / `### Changed:` contract headings."""
+    if not shutil.which("git"):
+        print("SKIP  git not found; the settle-flow scenario was not run")
+        return True
+    heads = ("### New: `src/flush.py` (stubs)\n\n### Changed: `lib/Rules.cs`\n\n### Definitions\n\n"
+             "### `src/plain.py` — prose\n")
+    paths_ok = contract_paths(heads) == ["src/flush.py", "lib/Rules.cs", "src/plain.py"]
+    src = ("def flush():\n    \"\"\"Drains the queue.\"\"\"\n    ...\n\n\n"
+           "def drain():\n    \"\"\"Empties it.\"\"\"\n    ...\n")
+    plan_log = ("- AMBIGUITY-SETTLED site=flush.py::flush — plan-time, bare file name\n"
+                "- AMBIGUITY-SETTLED site=gone.py::vanish — file redesigned away\n")
+    run_log = "- CONTRACT-REVIEW: partial — drain\n- AMBIGUITY-SETTLED site=flush.py::drain — this run\n"
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        try:
+            _git_fixture(root)
+            (root / "src").mkdir()
+            (root / "src" / "flush.py").write_text(src)
+            git_out(root, "add", "-A")
+            git_out(root, "commit", "-q", "-m", "base")
+            git_out(root, "checkout", "-q", "-b", "work")
+            # /plan settles flush and records contract_review at the settle commit
+            (root / "src" / "flush.py").write_text(src.replace("Drains the queue.", "Drains the queue, returns the count."))
+            git_out(root, "commit", "-q", "-am", "plan settle flush")
+            plan_sha = git_out(root, "rev-parse", "HEAD").strip()
+            fm = {"worktree": "", "contract_review": plan_sha}
+            plan_only = Report()
+            check_settled_sites("w", fm, root, "building", plan_only, plan_log)
+            both = Report()
+            check_settled_sites("w", fm, root, "building", both, plan_log + run_log)
+            (root / "src" / "flush.py").write_text(
+                src.replace("Drains the queue.", "Drains the queue, returns the count.").replace("Empties it.", "Empties it, oldest first."))
+            git_out(root, "commit", "-q", "-am", "settle drain")
+            settle_sha = git_out(root, "rev-parse", "HEAD").strip()
+            built = Report()
+            check_settled_sites("w", fm, root, "building", built, plan_log + run_log)
+
+            # the stale-review check: the reviewer read plan_sha, a doc-only settle commit followed
+            dossier = ("---\nid: W-9\nstatus: building\nhooks: none\ncontract_review: %s\n---\n\n"
+                       "## Contract\n\n### New: `src/flush.py` (stubs)\n\n```python\ndef flush(): ...\n```\n\n"
+                       "## Build log\n\n%s")
+            f = root / "dossier.md"
+
+            def receipts(sha: str, log: str) -> tuple[int, str]:
+                f.write_text(dossier % (sha, log), encoding="utf-8")
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = check_receipts(f, f.read_text(encoding="utf-8"), root, None)
+                return rc, buf.getvalue()
+
+            rc_settle, _ = receipts(plan_sha, run_log)
+            rc_nolog, out_nolog = receipts(plan_sha, "- nothing settled\n")
+            (root / "src" / "flush.py").write_text(
+                (root / "src" / "flush.py").read_text().replace("    ...\n\n\ndef drain", "    return 1\n\n\ndef drain"))
+            git_out(root, "commit", "-q", "-am", "implement flush")
+            rc_code, out_code = receipts(plan_sha, run_log)
+        except RuntimeError as exc:
+            print(f"FAIL  fixture: {exc}")
+            return False
+    cases = [
+        ("`### New:` / `### Changed:` labels and parentheticals are not part of the path", paths_ok),
+        ("a plan-time bare-name site passes over the fork point range, though contract_review..HEAD is empty; a missing file only warns",
+         not plan_only.defects and len(plan_only.warnings) == 1),
+        ("a build-time settle with no commit after contract_review is refused", len(both.defects) == 1 and "drain" in both.defects[0]),
+        ("a build-time settle is passed once its doc comment is edited", not built.defects),
+        ("a doc-only settle commit after the reviewed sha is not a stale review", rc_settle == 0),
+        ("the same commit with no logged settle is a stale review", rc_nolog == 1 and "stale contract review" in out_nolog),
+        ("a code change after the reviewed sha is a stale review", rc_code == 1 and "stale contract review" in out_code),
+    ]
+    for name, passed in cases:
+        print(f"{'PASS' if passed else 'FAIL'}  {name}")
+    return all(p for _, p in cases)
+
+
+def selftest_stub_ownership() -> bool:
+    """#715/#714: a placeholder body in a file no package owns is refused, naming file and member; an empty
+    placeholder constant whose doc names members is warned."""
+    if not shutil.which("git"):
+        print("SKIP  git not found; the stub-ownership scenario was not run")
+        return True
+    rs = ("/// Counts rows.\npub fn count() -> usize {\n    unimplemented!()\n}\n\n"
+          "/// The check names a run reports: `record` and `replay`.\npub const CONFORMANCE_CHECKS: &[&str] = &[];\n\n"
+          "/// How many retries.\npub const RETRIES: usize = 0;\n")
+    err = "impl Display for StoreError {\n    fn fmt(&self, f: &mut Formatter) -> Result {\n        todo!()\n    }\n}\n"
+    py = "def lookup():\n    raise NotImplementedError\n"
+    dossier = ("---\nid: W-9\nstatus: building\nhooks: none\ncontract_review: skipped — selftest\n---\n\n"
+               "## Contract\n\n### `src/lib.rs`\n\n### New: `src/error.rs`\n\n### `src/lookup.py`\n\n"
+               "## Work packages\n\n| Package | Owned paths | Depends on |\n|---|---|---|\n"
+               "| P1 count | `src/lib.rs`, `src/lookup.py` | — |\n\n## Build log\n\n")
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        try:
+            _git_fixture(root)
+            (root / "src").mkdir()
+            (root / "src" / "lib.rs").write_text(rs)
+            (root / "src" / "error.rs").write_text(err)
+            (root / "src" / "lookup.py").write_text(py)
+            git_out(root, "add", "-A")
+            git_out(root, "commit", "-q", "-m", "contract")
+            f = root / "dossier.md"
+
+            def run(text: str) -> tuple[int, str]:
+                f.write_text(text, encoding="utf-8")
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = check_contract_stub_bodies(f, text, root, None)
+                return rc, buf.getvalue()
+
+            rc_bad, out_bad = run(dossier)
+            owned = dossier.replace("`src/lookup.py` |", "`src/lookup.py`, `src/error.rs` |")
+            rc_ok, out_ok = run(owned)
+        except RuntimeError as exc:
+            print(f"FAIL  fixture: {exc}")
+            return False
+    cases = [
+        ("a placeholder body in a file no package owns is refused", rc_bad == 1),
+        ("the refusal names the file and the member", "src/error.rs" in out_bad and "`fmt`" in out_bad),
+        ("an owned file's placeholder bodies are not refused", rc_ok == 0 and "DEFECT" not in out_ok),
+        ("an empty placeholder const whose doc names members is warned",
+         "CONFORMANCE_CHECKS" in out_ok and out_ok.count("WARNING") == 1),
+        ("an empty const with no member named in its doc is not warned", "RETRIES" not in out_ok),
     ]
     for name, passed in cases:
         print(f"{'PASS' if passed else 'FAIL'}  {name}")
@@ -4160,6 +4356,84 @@ def front_matter_worktree(text: str, root: Path) -> Path | None:
     return wt if wt.is_dir() else None
 
 
+def _dossier_contract_paths(text: str) -> list[str]:
+    return contract_paths(text.split("## Contract", 1)[1].split("\n## ", 1)[0]) if "## Contract" in text else []
+
+
+def contract_commit_sha(cwd: Path, fm: dict, paths: list[str]) -> str:
+    """The contract commit: the last commit that touches a contract file, else the `contract_commit:`
+    front matter field. '' when neither resolves."""
+    current = ""
+    if paths:
+        try:
+            current = git_out(cwd, "log", "-1", "--format=%H", "--", *paths).strip()
+        except RuntimeError:
+            current = ""
+    if not current and str(fm.get("contract_commit") or "").strip():
+        try:
+            current = git_out(cwd, "rev-parse", "--verify", "--quiet", f"{fm['contract_commit']}^{{commit}}").strip()
+        except RuntimeError:
+            current = ""
+    return current
+
+
+COMMENT_LINE_RE = re.compile(r"^\s*(?:///?|//!|#(?![\[!])|--|/\*+|\*+/?(?:\s|$)|<!--)")
+
+
+def doc_line_numbers(path: str, source: str) -> set[int]:
+    """1-based numbers of the lines of `source` that are documentation: comment lines, blank lines, and for
+    Python the lines of a module, class or function docstring."""
+    out = {n for n, ln in enumerate(source.splitlines(), 1) if not ln.strip() or COMMENT_LINE_RE.match(ln)}
+    if path.endswith(".py"):
+        try:
+            tree = ast.parse(source)
+        except SyntaxError:
+            return out
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.body:
+                first = node.body[0]
+                if (isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant)
+                        and isinstance(first.value.value, str)):
+                    out.update(range(first.lineno, (first.end_lineno or first.lineno) + 1))
+    return out
+
+
+HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", re.M)
+
+
+def settle_only_since(cwd: Path, reviewed: str, current: str, paths: list[str], log: str) -> bool:
+    """True when the contract moved after the review only by settling logged ambiguities: the log holds an
+    `AMBIGUITY-SETTLED` / `PROVISIONAL-RULING` line with `site=`, `reviewed` is an ancestor of `current`, and
+    every changed line of the contract files between them is documentation (a comment line, a blank line or a
+    docstring line). A settle is one doc-comment edit with no second review round (Phase 3), so its commit
+    does not make the review stale (#722)."""
+    if not paths or not SETTLED_SITE_RE.search(log):
+        return False
+    try:
+        git_out(cwd, "merge-base", "--is-ancestor", reviewed, current)
+        diff = git_out(cwd, "diff", "-U0", reviewed, current, "--", *paths)
+    except RuntimeError:
+        return False
+    for chunk in re.split(r"^diff --git ", diff, flags=re.M)[1:]:
+        m = re.search(r"^\+\+\+ b/(.+)$", chunk, re.M) or re.search(r"^--- a/(.+)$", chunk, re.M)
+        if not m or "Binary files" in chunk:
+            return False
+        fpath = m.group(1).strip()
+        try:
+            old_doc = doc_line_numbers(fpath, git_out(cwd, "show", f"{reviewed}:{fpath}"))
+            new_doc = doc_line_numbers(fpath, git_out(cwd, "show", f"{current}:{fpath}"))
+        except RuntimeError:
+            return False  # the file was added or removed: code moved, not a settle
+        for h in HUNK_RE.finditer(chunk):
+            old_n, old_c = int(h.group(1)), int(h.group(2) if h.group(2) is not None else 1)
+            new_n, new_c = int(h.group(3)), int(h.group(4) if h.group(4) is not None else 1)
+            if any(i not in old_doc for i in range(old_n, old_n + old_c)):
+                return False
+            if any(i not in new_doc for i in range(new_n, new_n + new_c)):
+                return False
+    return True
+
+
 def check_receipts(path: Path, text: str, root: Path, worktree: Path | None) -> int:
     """The pre-fan-out facts that live in front matter:
 
@@ -4200,28 +4474,181 @@ def check_receipts(path: Path, text: str, root: Path, worktree: Path | None) -> 
     except RuntimeError:
         print(f"DEFECT  {path.name}: contract_review {review!r} is not a commit in {cwd}.")
         return 1
-    current = ""
-    paths = contract_paths(text.split("## Contract", 1)[1].split("\n## ", 1)[0]) if "## Contract" in text else []
-    if paths:
-        try:
-            current = git_out(cwd, "log", "-1", "--format=%H", "--", *paths).strip()
-        except RuntimeError:
-            current = ""
-    if not current and str(fm.get("contract_commit") or "").strip():
-        try:
-            current = git_out(cwd, "rev-parse", "--verify", "--quiet", f"{fm['contract_commit']}^{{commit}}").strip()
-        except RuntimeError:
-            current = ""
+    paths = _dossier_contract_paths(text)
+    current = contract_commit_sha(cwd, fm, paths)
     if not current:
         print(f"DEFECT  {path.name}: cannot tell which commit is the contract commit (no contract file has "
               f"a commit in {cwd}, and no `contract_commit:` field); commit the contract first.")
         return 1
+    if reviewed != current and settle_only_since(cwd, reviewed, current, paths, text.partition("## Build log")[2]):
+        print(f"ok      {path.name}: contract review read {reviewed[:8]}; the commits to {current[:8]} only "
+              f"settle logged sites in doc comments")
+        return rc
     if reviewed != current:
         print(f"DEFECT  {path.name}: stale contract review: it read {reviewed[:8]} but the contract commit "
               f"is {current[:8]}. The contract changed after the review; run the review again and "
               f"record the new SHA.")
         return 1
     print(f"ok      {path.name}: contract review read the current contract commit ({reviewed[:8]})")
+    return rc
+
+
+# --------------------------------------------------------------------------
+# contract stub bodies and constants (#715, #714)
+# --------------------------------------------------------------------------
+
+STUB_CODE_EXTS = (".rs", ".py", ".cs", ".ts", ".tsx", ".js", ".jsx", ".go", ".java", ".kt")
+# The placeholder kinds of the repo's languages; `<root>/.agentic/stubs.json` adds the repo's own.
+PLACEHOLDER_PATTERNS = [
+    r"\bunimplemented!\s*[(\[{]", r"\btodo!\s*[(\[{]", r"\bNotImplementedError\b", r"\bNotImplementedException\b",
+    r"\bNotSupportedException\b", r"\bthrow\s+new\s+Error\s*\(\s*[\"'`]not implemented",
+]
+MEMBER_DEF_RE = re.compile(r"\b(?:def|fn|func|function)\s+([A-Za-z_]\w*)")
+MEMBER_CALL_RE = re.compile(r"\b([A-Za-z_]\w*)\s*(?:<[^>]*>)?\s*\(")
+NOT_MEMBERS = {"if", "for", "while", "switch", "match", "return", "new", "throw", "catch", "using", "lock",
+               "unimplemented", "todo", "NotImplementedError", "NotImplementedException", "Error", "assert"}
+
+
+def placeholder_regex(root: Path) -> re.Pattern:
+    """The placeholder bodies a stub can hold: the built-in kinds plus each `placeholder` of the repo's
+    `.agentic/stubs.json` (text before `{name}`, escaped)."""
+    pats = list(PLACEHOLDER_PATTERNS)
+    try:
+        data = json.loads((root / ".agentic" / "stubs.json").read_text(encoding="utf-8"))
+        for prof in data.values() if isinstance(data, dict) else []:
+            ph = str(prof.get("placeholder", "")).split("{name}")[0].strip() if isinstance(prof, dict) else ""
+            if len(ph) >= 5:
+                pats.append(re.escape(ph))
+    except (OSError, ValueError):
+        pass
+    return re.compile("|".join(pats))
+
+
+def _stub_member(lines: list[str], idx: int) -> str:
+    """The member whose body holds line `idx` (0-based): the nearest signature above it."""
+    for i in range(idx, max(idx - 40, -1), -1):
+        ln = lines[i]
+        if ln.lstrip().startswith(("//", "#", "*", "/*")):
+            continue
+        m = MEMBER_DEF_RE.search(ln)
+        if m:
+            return m.group(1)
+        for c in MEMBER_CALL_RE.finditer(ln):
+            if c.group(1) not in NOT_MEMBERS:
+                return c.group(1)
+    return "?"
+
+
+def commit_added_lines(cwd: Path, sha: str) -> dict[str, list[int]]:
+    """{path: new line numbers added} of one commit (`git show -U0`), code files only."""
+    out: dict[str, list[int]] = {}
+    diff = git_out(cwd, "show", "--format=", "-U0", sha)
+    for chunk in re.split(r"^diff --git ", diff, flags=re.M)[1:]:
+        m = re.search(r"^\+\+\+ b/(.+)$", chunk, re.M)
+        if not m or not m.group(1).endswith(STUB_CODE_EXTS):
+            continue
+        nums: list[int] = []
+        for h in HUNK_RE.finditer(chunk):
+            start, count = int(h.group(3)), int(h.group(4) if h.group(4) is not None else 1)
+            nums += list(range(start, start + count))
+        if nums:
+            out[m.group(1).strip()] = nums
+    return out
+
+
+def unowned_stub_bodies(cwd: Path, root: Path, sha: str, rows: list[tuple[str, list[str]]]) -> list[tuple[str, str]]:
+    """(file, member) of each placeholder body the contract commit `sha` writes in a file no work package
+    owns (#715). Each member is listed once."""
+    pat = placeholder_regex(root)
+    owned = [p for _, ps in rows for p in ps]
+    found: list[tuple[str, str]] = []
+    for fpath, nums in commit_added_lines(cwd, sha).items():
+        if _path_owned(fpath, owned):
+            continue
+        try:
+            lines = git_out(cwd, "show", f"{sha}:{fpath}").splitlines()
+        except RuntimeError:
+            continue
+        for n in nums:
+            if 0 < n <= len(lines) and pat.search(lines[n - 1]):
+                item = (fpath, _stub_member(lines, n - 1))
+                if item not in found:
+                    found.append(item)
+    return found
+
+
+EMPTY_VALUE = (r"(?:&\s*\[\s*\]|\[\s*\]|\{\s*\}|\(\s*\)|\"\"|''|0|None|null|vec!\s*\[\s*\]|String::new\(\)|"
+               r"new\s+[\w<>]+\s*\[\s*0\s*\]|Array\.Empty<[\w<>]+>\(\)|new\s*\[\s*\]\s*\{\s*\})")
+EMPTY_CONST_RES = [
+    re.compile(rf"\b(?:const|static)\b[^=;\n]*?\b([A-Za-z_]\w*)\s*(?::[^=;\n]+)?=\s*{EMPTY_VALUE}\s*;?\s*$"),
+    re.compile(rf"^([A-Z][A-Z0-9_]+)\s*(?::[^=\n]+)?=\s*{EMPTY_VALUE}\s*$"),
+]
+DOC_NAMES_MEMBERS_RE = re.compile(r"`[^`\n]+`|\"[^\"\n]+\"")
+
+
+def empty_placeholder_consts(cwd: Path, sha: str) -> list[tuple[str, str]]:
+    """(file, const) of each constant the contract commit `sha` adds with an empty placeholder value while
+    its doc comment names members (a backticked or quoted name): the promise is in the doc, the value is
+    not (#714)."""
+    found: list[tuple[str, str]] = []
+    for fpath, nums in commit_added_lines(cwd, sha).items():
+        try:
+            lines = git_out(cwd, "show", f"{sha}:{fpath}").splitlines()
+        except RuntimeError:
+            continue
+        for n in nums:
+            if not 0 < n <= len(lines):
+                continue
+            m = next((r.search(lines[n - 1]) for r in EMPTY_CONST_RES if r.search(lines[n - 1])), None)
+            if not m:
+                continue
+            doc: list[str] = []
+            i = n - 2
+            while i >= 0 and (COMMENT_LINE_RE.match(lines[i]) or lines[i].lstrip().startswith(("@", "[", "#["))):
+                doc.append(lines[i])
+                i -= 1
+            if DOC_NAMES_MEMBERS_RE.search("\n".join(doc)):
+                found.append((fpath, m.group(1)))
+    return found
+
+
+def check_contract_stub_bodies(path: Path, text: str, root: Path, worktree: Path | None) -> int:
+    """Two checks over the contract commit's diff, before the fan-out:
+
+    * every placeholder body (`unimplemented!`, `todo!`, `NotImplementedError`, `throw new Error('not
+      implemented')`, the repo's placeholder) sits in a file some work package owns; a body in a file no
+      package owns is a DEFECT naming file and member, since no implementer will fill it (#715);
+    * a contract constant added with an empty placeholder value whose doc comment names members is a WARNING:
+      a constant described by content is written at its final value (#714).
+
+    Silent without git, without contract files, or when the contract commit cannot be told. Returns 0 or 1."""
+    try:
+        fm, _, _ = split_front_matter(text)
+    except ValueError:
+        fm = {}
+    cwd = worktree or root
+    paths = _dossier_contract_paths(text)
+    if not paths or not cwd.is_dir():
+        return 0
+    sha = contract_commit_sha(cwd, fm, paths)
+    rows = parse_packages(sections(text).get("## Work packages", ""))
+    if not sha or not rows:
+        return 0
+    rc = 0
+    try:
+        for fpath, member in unowned_stub_bodies(cwd, root, sha, rows):
+            print(f"DEFECT  {path.name}: the contract commit {sha[:8]} writes a placeholder body for `{member}` in "
+                  f"{fpath}, a file no work package owns. Add the file to a package's owned paths (and name "
+                  f"`{member}` in its row), or remove the stub.")
+            rc = 1
+        for fpath, const in empty_placeholder_consts(cwd, sha):
+            print(f"WARNING {path.name}: contract constant `{const}` in {fpath} holds an empty placeholder, but its "
+                  f"doc comment names members. Write it at its final value in the contract commit, and test its "
+                  f"binding, not its literal.")
+    except RuntimeError:
+        return rc
+    if not rc:
+        print(f"ok      {path.name}: every contract stub body sits in an owned file")
     return rc
 
 
@@ -4306,6 +4733,7 @@ def check_pre_fanout(
 
     rc |= check_receipts(path, text, root, worktree)
     rc |= check_definitions(path, text, body[1], root, worktree)
+    rc |= check_contract_stub_bodies(path, text, root, worktree)
     rc |= check_prose_promises(path, text)
     rc |= check_it_slice_carried(path, text, root)
 

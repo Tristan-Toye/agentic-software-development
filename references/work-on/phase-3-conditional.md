@@ -173,8 +173,16 @@ compared against this one.
   chosen assertion derivable. The `site=` key is the reviewer's `SITE:`; its
   `SETTLE-MAP:` line lists every site, so each one gets a settle line. It is
   your edit in the contract commit: no extra agent, no second review round.
-  `validate_pipeline.py` checks that the stub diff from the `contract_review:`
-  sha to HEAD touches each settled site's doc comment.
+  `validate_pipeline.py` checks that the stub diff touches each settled
+  site's doc comment. A `site=` path may be a bare file name (`Rules.cs`); it
+  matches the file in any directory. A settle logged above this run's first
+  `CONTRACT-REVIEW:` line was committed by `/plan`; it is checked over
+  `<fork point>..HEAD` (the merge-base with the base branch, else
+  `baseline_commit`). A settle logged below it is checked over the stub diff
+  from the `contract_review:` sha to HEAD. Log `CONTRACT-REVIEW:` before you
+  settle. A site whose file no longer exists is a warning. Keep `contract_review:`
+  at the sha the reviewer read: the settle commits that follow are doc-only and
+  do not make it stale (Phase 3, "no size gate").
 - **Its `DEFECT:` lines you fix immediately** — unstated visibility,
   unmeasurable words, criteria the contract cannot express.
 
