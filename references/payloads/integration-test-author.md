@@ -140,6 +140,18 @@ integration-test-author --live-dossier <live copy>` compares the three
 sections byte for byte and refuses any difference; linted without the flag,
 the payload warns that the excerpt was not compared.
 
+**A member that writes a committed, drift-checked generated file gets one
+required case: build it in a copy of the tree under a different folder name.**
+The test copies the working tree to a new folder with another name, runs the
+member there with the flags the committed file was built with, and compares
+the bytes with the committed file. It fails when the output holds the folder
+name, a path, a commit stamp, or a value from a toolchain found outside
+`PATH`. Where the contract names a missing-toolchain behaviour, a second case
+runs the member with that tool absent and asserts the stated result (the same
+bytes, or a refusal that names the missing tool). The contract lists these
+environment inputs (`references/plan/phase-4.md`, the contract rules); if it
+does not, return `GAP:` and name the member.
+
 **A negative step's input passes every other documented guard.** A flow step
 whose outcome is refused, `None`, `Ok(None)` or no event uses an input that
 every other guard on that path admits (the `input:` of its checklist line), so

@@ -20,7 +20,10 @@ exits 1 on drift. Exit codes: 0 ok, 1 drift, 2 usage or unreadable input.
 Facts and rules
   1. Binaries. `cargo metadata --format-version 1` (run in the repo; cargo is looked up on PATH first,
      then `$HOME/.cargo/bin`) or `--metadata FILE` (a saved metadata JSON; paths are made relative to
-     its `workspace_root`). Every target of kind `bin` of a workspace member is a `bin` node.
+     its `workspace_root`). The mode is recorded as `meta.link_source` (`cargo`, or `cargo-toml` when
+     the fallback below ran); `check` against a view of the other mode says "built with cargo,
+     checked without" (or the reverse) and exits 2: the `resolution` values differ by
+     construction, so it is not drift. `$HOME/.cargo/bin` is never put ahead of PATH. Every target of kind `bin` of a workspace member is a `bin` node.
      test, example and bench targets are skipped.
   2. Links. The `resolve` graph (when present) gives each package's direct workspace
      dependencies through normal (non-dev, non-build) edges; without `resolve` (a `--no-deps`
@@ -44,7 +47,9 @@ Facts and rules
      file that a `use` or a `crate::path::` / `workspace_crate::path::` reference in an already
      reached file resolves to, followed to a fixpoint. `mod x;` declarations of a binary root
      are followed; `pub use` re-exports resolve a path to the module that defines the item but
-     are not themselves references; trait-object injection, macros that expand to paths and
+     are not themselves references; reachability is per module, so an `http-in`, `http-out` or
+     `subprocess` signal in a reached module can be a false positive for the binary (the edge
+     carries its evidence line; drop it with an `exempt` bin or a `replace` signal); trait-object injection, macros that expand to paths and
      `#[path]` modules are not followed. `--reach all` (or a binary file outside the candidate
      set) falls back to every product file of every linked crate, and those `connects` edges
      carry `resolution: inferred`. A `connects` edge's evidence is the first matching source
