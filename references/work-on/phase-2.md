@@ -243,6 +243,18 @@ This is the step everything else depends on.
      commit, so its fix lands in the first fan-out and not as a row-3
      arbitration after it. Never hand a blind author an affected test's old
      literal; the owning implementer package updates it.
+   - **Factory-mocked specs of changed imports are a required CENSUS row
+     kind.** For each module whose imports the contract changes (it now calls
+     a member, or a module, it did not call before), list every existing spec
+     that replaces that dependency with a factory mock and does not name the
+     new member: `vi.mock(path, () => ({...}))`, `jest.mock` with a factory,
+     `mock.patch` with `spec`. Such a spec fails with `<member> is not a
+     function` before any assertion, and Phase 6 would arbitrate it as
+     test-wrong. Run `python3 ${PLUGIN_ROOT}/scripts/affected_literals.py
+     factory-mocks --root X --module <path of the dependency> --member <new
+     member> [--member ...]` once per changed dependency. Record each
+     `FACTORY_MOCK:` row as a `CENSUS:` row assigned to a package or to a
+     correction author of the same wave (exit 1 means rows exist).
 
 4. **Commit it on `X`.** Prefix with the Jira key. Every fan-out branch forks
    from this commit, so the contract is the one thing all of them share. In

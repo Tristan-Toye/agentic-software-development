@@ -25,6 +25,12 @@ package.json, requirements, pyproject, csproj, go.mod pins and rust-version),
 toolchain (rust-toolchain channel), limit (SCREAMING_CASE = number, or a
 config key holding max/min/limit/ttl/timeout/size/cap/count with a number).
 The ADR is the first docs/adr/*.md (not index.md) that names the pin; heuristic.
+Byte-identity pins print as `path  <kind>  <where>  owner: none`, kinds:
+checksum (a line of a SHA256SUMS, *.sha256 or checksums* manifest that names
+the file), mirror (another tracked file with the same bytes) and identity-test
+(a test that names the file beside a hash or equality assertion). Each is a
+pin the plan must name: the contract says whether it changes, and the work
+package that edits the file owns the copy and the checksum line too.
 Prints `pins: none` when nothing is found.
 
 register (P3 to P6, the planner while drafting, and P7 with --ready). Lints
@@ -957,9 +963,91 @@ def scan_pins(root, relpath):
     return hits
 
 
+MANIFEST_RE = re.compile(r"(^|/)(SHA\d*SUMS|MD5SUMS|checksums?[^/]*|[^/]*\.(sha\d*|md5|sha\d+sum))$", re.I)
+IDENTITY_RE = re.compile(r"sha\d*|md5|hashlib|filecmp|byte[- ]?(for[- ]byte|identical|equal)|identical|cmp\s+-s|diff\s+-q|read_bytes|readFileSync|toEqual|assertEqual|==", re.I)
+TESTISH_RE = re.compile(r"(^|/)(tests?|__tests__|spec|specs)(/|$)|(^|/)test_[^/]*$|_test\.\w+$|\.(test|spec)\.\w+$", re.I)
+MAX_MIRROR_BYTES = 5_000_000
+
+
+def tracked_files(root):
+    r = git(root, "ls-files")
+    if r.returncode == 0 and r.stdout.strip():
+        return [x for x in r.stdout.splitlines() if x]
+    out = []
+    for d, dirs, names in os.walk(root):
+        dirs[:] = [x for x in dirs if x not in (".git", "node_modules")]
+        out += [os.path.relpath(os.path.join(d, n), root) for n in names]
+    return out
+
+
+def file_digest(path):
+    with open(path, "rb") as fh:
+        return hashlib.sha256(fh.read()).hexdigest()
+
+
+def scan_byte_pins(root, relpath, files):
+    """Byte-identity pins of one file: (kind, where, detail) rows. Kinds:
+    checksum (a line of a checksum manifest that names the file), mirror (a
+    tracked file with the same bytes), identity-test (a test that names the
+    file's basename beside a hash or equality assertion)."""
+    rel = os.path.normpath(relpath).replace(os.sep, "/")
+    base = os.path.basename(rel)
+    rows = []
+    for f in files:
+        if f == rel:
+            continue
+        full = os.path.join(root, f)
+        if MANIFEST_RE.search(f):
+            try:
+                text = read(full)
+            except (OSError, UnicodeDecodeError):
+                continue
+            folder = os.path.dirname(f)
+            for i, ln in enumerate(text.split("\n"), 1):
+                toks = ln.split()
+                if not toks:
+                    continue
+                name = toks[-1].lstrip("*")
+                cand = os.path.normpath(os.path.join(folder, name)).replace(os.sep, "/")
+                if cand == rel or rel in ln:
+                    rows.append(("checksum", f"{f}:{i}", toks[0][:12] if len(toks) > 1 else ""))
+        elif TESTISH_RE.search(f):
+            try:
+                text = read(full)
+            except (OSError, UnicodeDecodeError):
+                continue
+            if base in text and IDENTITY_RE.search(text):
+                for i, ln in enumerate(text.split("\n"), 1):
+                    if base in ln:
+                        rows.append(("identity-test", f"{f}:{i}", ""))
+                        break
+    try:
+        src = os.path.join(root, rel)
+        size = os.path.getsize(src)
+        if 0 < size <= MAX_MIRROR_BYTES:
+            digest = file_digest(src)
+            for f in files:
+                if f == rel:
+                    continue
+                full = os.path.join(root, f)
+                try:
+                    if os.path.getsize(full) == size and file_digest(full) == digest:
+                        rows.append(("mirror", f, digest[:12]))
+                except OSError:
+                    continue
+    except OSError:
+        pass
+    return rows
+
+
 def cmd_pins(a):
     adrs = adr_index(a.root)
     n = 0
+    files = tracked_files(a.root)
+    for f in a.files:
+        for kind, where, detail in scan_byte_pins(a.root, f, files):
+            n += 1
+            print(f"{f}  {kind}  {where}{'  ' + detail if detail else ''}  owner: none")
     for f in a.files:
         for line, kind, name, value in scan_pins(a.root, f):
             n += 1
@@ -1085,6 +1173,10 @@ def selftest():
         w("src/flush.rs", "// line1\npub fn flush() {}\n// line3\n// line4\n// line5\n")
         w("src/gone.rs", "fn gone() {}\n")
         w("src/other.rs", "fn other() {}\n")
+        w("data/model.txt", "model bytes\n")
+        w("mirror/model.txt", "model bytes\n")
+        w("data/SHA256SUMS", "ab" * 32 + "  model.txt\n")
+        w("tests/test_identity.py", "import hashlib\nassert open('data/model.txt').read() == open('mirror/model.txt').read()\n")
         g("add", "-A")
         g("commit", "-qm", "base")
         base = g("rev-parse", "HEAD").stdout.strip()
@@ -1098,6 +1190,10 @@ def selftest():
         check("pins: config limit key", "mem_limit=512m" in out)
         check("pins: Dockerfile FROM tag and digest", "image  rust=1.75-slim" in out and "digest  base=sha256:" in out)
         check("pins: package.json, requirements, csproj, go.mod, toolchain", all(x in out for x in ["left-pad=^1.3.0", "requests===2.31.0".replace("===", "==="), "Serilog=3.1.1", "TargetFramework=net8.0", "go=1.22", "github.com/x/y=v1.2.3", "rust-toolchain=1.75.0"]))
+        rc, out = run(root, "pins", "--files", "data/model.txt")
+        check("pins: checksum manifest line", "data/model.txt  checksum  data/SHA256SUMS:1" in out)
+        check("pins: mirror copy", "data/model.txt  mirror  mirror/model.txt" in out)
+        check("pins: byte-identity test", "data/model.txt  identity-test  tests/test_identity.py:2" in out)
         rc, out = run(root, "pins", "--files", "src/other.rs")
         check("pins: none", "pins: none" in out and rc == 0)
 

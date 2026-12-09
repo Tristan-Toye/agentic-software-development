@@ -76,8 +76,12 @@ row in Phase 3. Log `SPIKE: <question> — <result>` in the findings file.
 
    It lists every image tag or digest, every version pin (language, runtime,
    database, library) and every numeric limit (sizes, counts, TTLs, caps),
-   each with the ADR that records it or `adr: none`. Copy the `adr: none`
-   lines into the findings file: they feed the R-PINS and R-BOUNDS rows.
+   each with the ADR that records it or `adr: none`. It also lists the
+   byte-identity pins of each file: a checksum manifest (`SHA256SUMS`,
+   `*.sha256`, `checksums*`) line that names it, a mirror copy (another tracked
+   file with the same bytes) and a test that asserts two files are identical.
+   Copy the `adr: none` lines and every byte-identity line into the findings
+   file: they feed the R-PINS and R-BOUNDS rows.
 3. **Learn the shape from the diagrams first.** When the target repo has
    `docs/architecture/`, call `arch_find` on each file path and symbol the
    change will touch before reading code: it returns the containers, classes

@@ -60,7 +60,11 @@ Any default taken from existing code, any "for now", any deferral is a row.
 Always present; `n/a, because …` is a valid Choice.
 
 - **R-PINS** — every pin from the Phase 2 scan with `adr: none`. A pin that
-  turns one-way once data lands names that trigger and is CONFIRM.
+  turns one-way once data lands names that trigger and is CONFIRM. Every
+  checksum manifest line, mirror copy and byte-identity test the scan lists
+  for a file the change edits is named here too, and the contract states for
+  each whether it changes. A copy that changes is owned by the same work
+  package as the file, with its checksum line.
 - **R-BOUNDS** — every bound states its unit and how many units exist; a
   claimed ceiling writes `total = units x per-unit`. Units unknown → CONFIRM.
 - **R-STAGES** — for every worker, stage or task, list EVERY distinct product
