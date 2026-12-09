@@ -13,7 +13,8 @@ category as `[cat: <slug>]` (`phase-7.md`), and this script counts the dossiers 
     review_categories.py --selftest
 
 `R` is the repo root; every `R/.discovery/dossiers/*.md` is one run. `--exclude` names the
-current dossier (file stem or path), so the count is of EARLIER runs only. Prints the number
+current dossier (its id, file stem or path: a dossier is skipped when its front-matter `id` or
+its file-name prefix `<ID>-<slug>.md` is the id), so the count is of EARLIER runs only. Prints the number
 of earlier dossiers with at least one `[cat: C]` ledger line, a CR counted once per run
 however many lines it has. Exit 0; 2 on unusable input.
 
@@ -33,6 +34,15 @@ def _line_re(category: str) -> re.Pattern[str]:
     return re.compile(r"^\s*-\s+r\d+\s+\S+:\s+CR-.*\[cat:\s*" + re.escape(category.strip().lower()) + r"\s*\]", re.I | re.M)
 
 
+def _front_id(text: str) -> str | None:
+    """The `id:` of the YAML front matter, or None."""
+    m = re.match(r"---[ \t]*\n(.*?)\n---[ \t]*(?:\n|\Z)", text, re.S)
+    if not m:
+        return None
+    idm = re.search(r"^id:[ \t]*[\"']?([^\s\"']+)", m.group(1), re.M)
+    return idm.group(1) if idm else None
+
+
 def count(root: str, category: str, exclude: str | None = None) -> int:
     folder = os.path.join(root, ".discovery", "dossiers")
     if not os.path.isdir(folder):
@@ -42,11 +52,14 @@ def count(root: str, category: str, exclude: str | None = None) -> int:
     n = 0
     for name in sorted(os.listdir(folder)):
         stem, ext = os.path.splitext(name)
-        if ext != ".md" or stem == skip:
+        if ext != ".md":
             continue
         with open(os.path.join(folder, name), encoding="utf-8", errors="replace") as fh:
-            if pat.search(fh.read()):
-                n += 1
+            text = fh.read()
+        if skip and (stem == skip or stem.startswith(skip + "-") or _front_id(text) == skip):
+            continue
+        if pat.search(text):
+            n += 1
     return n
 
 
@@ -62,14 +75,20 @@ def selftest() -> int:
             "W-003": line.replace("bare-except", "other"),
             "W-004": "no ledger\n",
             "W-005": line,  # the current run
+            "W-006-slug": line,  # the current run, named by prefix only
+            "W-007-other-slug": "---\nid: W-007\ntitle: x\n---\n" + line,  # named by front-matter id
         }.items():
             with open(os.path.join(d, stem + ".md"), "w", encoding="utf-8") as fh:
                 fh.write(body)
         cases = [
-            (count(root, "bare-except"), 3),
-            (count(root, "bare-except", "W-005"), 2),
-            (count(root, "BARE-EXCEPT", os.path.join(d, "W-005.md")), 2),
+            (count(root, "bare-except"), 5),
+            (count(root, "bare-except", "W-005"), 4),
+            (count(root, "BARE-EXCEPT", os.path.join(d, "W-005.md")), 4),
+            (count(root, "bare-except", "W-006"), 4),
+            (count(root, "bare-except", "W-007"), 4),
+            (count(root, "bare-except", "W-00"), 5),
             (count(root, "other"), 1),
+            (count(root, "bare-except", "W-001"), 4),
             (count(root, "missing"), 0),
             (count(os.path.join(root, "nowhere"), "x"), 0),
         ]

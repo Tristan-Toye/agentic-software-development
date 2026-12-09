@@ -334,6 +334,8 @@ def outcomes(log_text: str, names: list[str]) -> dict[str, str | None]:
     lines += [(m[0], "ok" if m[1] == "PASSED" else "FAILED")
               for m in re.findall(r"^(\S+::\S+) (PASSED|FAILED)\b", log_text, re.M)]
     lines += [(m, "FAILED") for m in re.findall(r"^FAILED (\S+::\S+)", log_text, re.M)]
+    # cargo-nextest: `FAIL [ 0.018s] (1/2) binary-id test::name`; the name is the last field.
+    lines += [(n, st) for _b, n, st in nextest_lines(log_text)]
     # xunit v3 console: `    Ns.Class.Test [FAIL]` / `[PASS]`; the marker is not part of the name.
     lines += [(m[0], "ok" if m[1] == "PASS" else "FAILED")
               for m in re.findall(r"^[ \t]*(\S+) \[(FAIL|PASS)\]", log_text, re.M)]
@@ -476,9 +478,23 @@ def parse_bun(text: str) -> tuple[Totals, list[Failure], bool]:
     return totals, failures, True
 
 
+NEXTEST_RE = re.compile(
+    r"^[ \t]*(PASS|FAIL|LEAK-FAIL|TIMEOUT|SIG[A-Z]+|ABORT|EXECFAIL)[ \t]+\[[^\]]*\][ \t]+(?:\(\s*\d+/\d+\)[ \t]+)?(.*?)[ \t]*$", re.M)
+
+
+def nextest_lines(text: str) -> list[tuple[str, str, str]]:
+    """(binary id, test name, ok|FAILED) per nextest `PASS|FAIL [time] (i/n) binary-id test` line.
+    The test name is the last whitespace-separated field; the binary id before it may hold `::`."""
+    out = []
+    for word, rest in NEXTEST_RE.findall(ANSI_RE.sub("", text)):
+        fields = rest.split()
+        if fields:
+            out.append((" ".join(fields[:-1]), fields[-1], "ok" if word == "PASS" else "FAILED"))
+    return out
+
+
 def parse_nextest(text: str) -> tuple[Totals, list[Failure], bool]:
-    fail_re = re.compile(r"^\s*FAIL\s+\[[^\]]*\]\s+(\S+)\s+(\S+)", re.M)
-    fails = fail_re.findall(text)
+    fails = [(b, n) for b, n, status in nextest_lines(text) if status == "FAILED"]
     summary_m = re.search(r"Summary \[[^\]]*\]\s*\d+ tests run:\s*(\d+) passed,\s*(\d+) failed", text)
     if not fails and not summary_m:
         return Totals(), [], False
@@ -1435,6 +1451,13 @@ error[E0433]: failed to resolve: use of undeclared crate or module `bar`
 error: could not compile `foo` due to previous error
 """
 
+NEXTEST_LOG_BIN = """    Starting 2 tests across 1 binary
+        FAIL [   0.018s] (1/2) platform::suite checkpoint_fault_shape_test::alpha_is_refused
+        FAIL [   0.021s] (2/2) platform::suite checkpoint_fault_shape_test::beta_is_refused
+------------
+     Summary [   0.030s] 2 tests run: 0 passed, 2 failed, 0 skipped
+"""
+
 NEXTEST_LOG = """    Starting 10 tests
         FAIL [   0.023s] my-crate tests::foo
         FAIL [   0.031s] my-crate tests::bar
@@ -1836,6 +1859,15 @@ def selftest() -> int:
     parser, totals, fails = parse_log(NEXTEST_LOG)
     check("nextest totals", totals == Totals(passed=8, failed=2))
     check("nextest names", [f.name for f in fails] == ["my-crate tests::foo", "my-crate tests::bar"])
+
+    parser, totals, fails = parse_log(NEXTEST_LOG_BIN)
+    check("nextest binary id with :: parsed", totals == Totals(passed=0, failed=2) and [f.name for f in fails] == [
+        "platform::suite checkpoint_fault_shape_test::alpha_is_refused",
+        "platform::suite checkpoint_fault_shape_test::beta_is_refused"])
+    nb_names = ["checkpoint_fault_shape_test::alpha_is_refused", "checkpoint_fault_shape_test::beta_is_refused"]
+    check("nextest binary id: proof judge reports red", proof(NEXTEST_LOG_BIN, nb_names, "red")[0])
+    check("nextest binary id: not refused as did-not-run", "did not run" not in proof(NEXTEST_LOG_BIN, nb_names, "red")[1])
+    check("nextest PASS line is ok", outcomes("        PASS [   0.004s] (1/1) platform::suite t::one\n", ["t::one"]) == {"t::one": "ok"})
 
     parser, totals, fails = parse_log(PYTEST_LOG)
     check("pytest totals", totals == Totals(passed=8, failed=2))

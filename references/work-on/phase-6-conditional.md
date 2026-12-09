@@ -311,7 +311,7 @@ When the scan reports markers and the new tests are green, run
 (add `{seed}` where the runner shuffles order; `--tier stack` for stack tests;
 read `--help` for the throttle and VM flags). It repeats only the tests of
 files that carry a marker, 20 times, with the test process throttled, and logs
-`FLAKE-LOOP: ...`. A test that fails any repeat is a flaky or broken test: fix
+`FLAKE-LOOP: ...`. A run that dies with no per-test line is a `RUN-FAILED` whole-run failure (log kept, `WHOLE-RUN-FAILURES: n of m`), not a flaky test: run it again. A test that fails any repeat is a flaky or broken test: fix
 it before review, as a row-6 arbitration to its author; it does not go to the
 integration branch as a follow-up. It costs seconds to a couple of minutes for
 unit tests; the stack tier is capped at 5 repeats. No marker, no run.
