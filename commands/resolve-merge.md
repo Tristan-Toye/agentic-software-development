@@ -3,7 +3,7 @@ description: >-
   Bring a dossier's pull requests up to date with the stub they merge into
   when they conflict: merge the base into each conflicting branch, resolve
   every conflict keeping both sides' intent, prove it with the affected tests
-  and gates, push (the stub's own PR through an auto-merging sync PR). Never
+  and gates, push (the stub's own PR through a sync PR that keeps the base as a parent). Never
   pushes to the stub, rebases or force-pushes.
   Started by the dashboard's merge queue.
 argument-hint: "<dossier ID, e.g. W-128> <PR numbers, bottom to top, e.g. 427,429>"
@@ -172,12 +172,33 @@ results). It pushes HEAD to a side branch `sync/<stub-with-dashes>-<YYYY-MM-DD>`
 with development` (or reuses the open one), turns on auto-merge with a merge
 commit (never squash or rebase, so the stub PR's conflict goes away) and waits
 for its CI; it is safe to run again. Its last line is `SYNC-PR: #<n> <url>
-auto-merge=<on|off> ci=<green|red|pending|skipped>`; when the checks pass
+auto-merge=<on|off|landed> ci=<green|red|pending|skipped>`; when the checks pass
 GitHub merges it and the stub's pull request picks the merge up. Do not run
 these steps by hand. A red check (exit 1, `ci=red`) is fixed with a new commit in the same worktree, then the same call again. When it reports
-`auto-merge=off` (the repository's `allow_auto_merge` is off), leave the pull request open,
-say so in one line of the note, and end: the owner merges it. The owner answered
+`auto-merge=off` because `allow_auto_merge` is off, leave the pull request open,
+say so in one line of the note, and end: the owner merges it, with a merge commit. The owner answered
 this once (config-harness Q12, 2026-11-28); never ask it again.
+
+**Main's ancestry must survive the sync.** A squash merge keeps the content but drops the base branch as a
+parent, so git still counts the base's commits as missing and the stub's pull request conflicts again (envoy
+#4037, 2026-12-09). The merge method decides how the sync lands, read from `gh api repos/{owner}/{repo}`
+(`allow_merge_commit`, `allow_squash_merge`), which the script does itself:
+
+- Merge commits allowed: auto-merge with a merge commit, as above.
+- Squash only: the script turns auto-merge off on purpose (it would squash) and says so. Nobody squash-merges the
+  sync pull request. Once its CI is green, `stub_sync_pr.py ... --land` fast-forwards the stub to the sync head, a
+  plain `git push` of a commit that descends from the stub's tip (no force, no rebase, git rejects anything else).
+  This is the same one push to a stub that `stub_own_merge.py` makes for a /stub run's own pull requests, and it
+  keeps the sync's merge commit, so the base stays an ancestor. A /stub run lands it with `stub_own_merge.py <pr>`.
+
+Verify after every sync, however it landed: `stub_sync_pr.py --root <worktree> --stub <stub> --verify` (it runs
+`git merge-base --is-ancestor <synced base sha> origin/<stub>`; the synced sha is the sync head's second parent, or
+pass `--synced <sha>`). Last line `ANCESTRY: ok <sha>` (exit 0) or `ANCESTRY: missing <sha>` (exit 1). When it is
+missing, the sync was squash-merged or rebased: run `stub_sync_pr.py --root <worktree> --stub <stub> --repair [--land]`.
+It makes `git merge -s ours <sha>` on `origin/<stub>` (no content change), a normal `git merge origin/<base>` for
+anything newer (a conflict is resolved as Step 2), and lands that commit as a sync pull request, then verify again.
+Never "fix" it with a force-push or a rebase. A missing ancestry that `--repair` cannot fix goes in the note, and the
+stub's pull request is not called mergeable until `--verify` reads ok.
 
 ## Rules
 
