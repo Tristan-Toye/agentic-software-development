@@ -167,6 +167,14 @@ This is the step everything else depends on.
     for the dossier only is logged `DOSSIER-ONLY-TERMS: <term>, <term>`.
     `--pre-fanout` refuses a term found in no owned stub file.
 
+   **A measured pin is never planned (#774).** A size, token, byte or query
+   budget that a test pins is a measured value. Assign the budget spec to the
+   work package that changes the measured artifact (its owned paths), and write
+   the value as `measure at merge`: never a guessed number in a contract, a
+   work-package row or a payload. The package's return sets the value from a
+   measurement of the merged code. An author never treats the pin as a `GAP:`.
+   `check_payload.py` warns on a numeric budget beside a `*budget*` spec.
+
 3. **Refine the contract AND the packages while you write.** Materialising a
    contract exposes what a text section hides: a missing type, an unstated
    error, a return value that cannot express the promise, or a file that turns
