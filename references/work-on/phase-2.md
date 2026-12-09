@@ -337,7 +337,8 @@ This is the step everything else depends on.
    a `uses:` step that checks the source is a gate too, `crate-ci/typos` becomes
    `typos .`, and an unknown non-setup action is listed `# skipped:` by name —
    commits made with `LEFTHOOK=0` skip the repo's hooks, so the gate list is the
-   only local cover of a hook check),
+   only local cover of a hook check; `run_gates.py <file> --ci-coverage <workflow files>`
+   lists every CI quality gate the file lacks as `CI-GAP:`, exit 5),
    or write them by hand in `run_gates.py`'s format to `.discovery/analysis/gates-<ID>.txt`, run
    `python3 ${PLUGIN_ROOT}/scripts/run_gates.py <file> --root <X> --compile-lint-only`
    before the contract commit (stubs fail loudly, so only compile and lint can

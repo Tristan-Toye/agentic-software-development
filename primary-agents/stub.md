@@ -352,6 +352,31 @@ repair, a fix round), before the next Step 6: a fix can introduce the same
 kinds of defect. A failure of the script itself (exit 2, a timeout) is logged
 as `PREFLIGHT: failed — <why>` and never blocks the integration.
 
+## Step 3b — The local gates cover what CI checks
+
+A stub PR went ready on green local gates and CI then failed `pnpm lint:types`,
+a quality check CI runs and no local gate did. The local gate set must cover
+every quality check CI runs, before the pull request is marked ready.
+
+1. The local set is the union of the census dossiers' gates files
+   (`.discovery/analysis/gates-<ID>.txt`, or the repository's own list) in
+   one file, `.discovery/analysis/gates-stub-<date>.txt`.
+2. `python3 ${PLUGIN_ROOT}/scripts/run_gates.py <that file> --ci-coverage
+   <the repository's .github/workflows/*.yml>`. Each `CI-GAP: <name>: <command>`
+   line is a CI quality check no local gate runs; exit 5 means at least one.
+3. Add each gap line to the file as a gate and run the file on the stub head
+   (`run_gates.py <file> --root <checkout> --only <gap names>`). A red gap gate
+   is a Step 8 round, attributed like any failure. A gap that cannot run locally
+   (a service, a secret) is waived with `--skip-step <name>` only on the owner's
+   ruling, logged `CI-WAIVED: <name> — <why>`; never waive one to go on.
+4. Record `CI-COVERAGE: <n> of <m> covered, 0 gap(s) on <head>`. Re-run it
+   after each fix round that touches a workflow or a gates file.
+
+Step 9 does not mark the pull request ready without that line for the final
+head. A repository with no workflow files has nothing to cover: record
+`CI-COVERAGE: none — no workflows`. Tell the owner when the repository profile
+or its gate lists lack a gap's command, so the list is fixed at its source.
+
 ## Step 4 — Refresh the architecture map
 
 A `local-stack` receipt is bound to one head SHA: `local_stack_status.py post`
@@ -619,7 +644,8 @@ session, if one was opened.
    writes its own `## Proofs — <ID>` section, so the members do not overwrite
    each other on the one pull request.
 2. Write the report and the `STUB-RESULT` block below.
-3. Mark the pull request ready: `gh pr ready <N>`. This puts it in reach of
+3. Check `CI-COVERAGE` (Step 3b) is recorded with no gap for this head; run
+   it now when it is not. Then mark the pull request ready: `gh pr ready <N>`. This puts it in reach of
    the target's merge queue. Adding it to the queue and merging it stay the
    owner's. A red run leaves the pull request a draft.
 4. Remove the proof checkout:

@@ -130,6 +130,18 @@ through `scripts/worktree_cmd.py`.
 A key in this table that no script reads yet is a declared switch. The phase
 that owns the step still honours it, by the rule above.
 
+## Gates and CI
+
+The profile does not list gates; each build and each stub holds its own
+gates file (`run_gates.py`). One rule binds every list: the local gates cover
+every quality check CI runs (lint, type-aware lint, format, docs, checkers).
+`run_gates.py <gates file> --ci-coverage <workflow files>` checks it and
+prints a `CI-GAP:` line per CI check no local gate runs (exit 5). `/stub`
+runs it in Step 3b and marks the stub PR ready only with no gap. A repository
+whose own gate list or script wrapper names the CI checks should keep it in
+step with its workflows, for example a `lint:types` script that CI runs as
+`lint:types:changed` needs its own gate.
+
 ## The contract surface
 
 `nav.contract: surface` and `nav.enforce: surface` ask
