@@ -124,10 +124,13 @@ export const TOOLS: ToolDef[] = [
   {
     name: "code_callers",
     description:
-      "Use instead of grep chains to find the CALL SITES of a Rust, Python, C#, TypeScript or JavaScript function or method: one row per " +
-      "call site, `path:line  enclosing_item  [exact|inferred]  — source line`, sorted by path and line. Rust asks " +
-      "rust-analyzer first, TypeScript the repo's own compiler (the tsconfig nearest the definition, path aliases " +
-      "included) (rows `exact`, hard time limit, then falls back); otherwise, and for Python and C#, " +
+      "Use instead of grep chains to find the CALL SITES of a Rust, Python, C#, TypeScript or JavaScript function or method, " +
+      "or every USE of a field, enum variant, const, static, property, getter or event (no call parentheses; the declaration is " +
+      "not listed): one row per " +
+      "site, `path:line  enclosing_item  [exact|inferred]  — source line`, sorted by path and line. Rust asks " +
+      "rust-analyzer first (incoming calls; references for a field, variant, const or static), TypeScript the repo's own compiler " +
+      "(the tsconfig nearest the definition, path aliases included; incoming calls, or findReferences for a property, getter " +
+      "or const) (rows `exact`, hard time limit, then falls back); otherwise, and for Python and C#, " +
       "rows come from a name search (`inferred`: they may include same-named functions of other types; comments " +
       "and string literals are skipped). Skips target/, .git/, node_modules/, .venv/. Pass `path` (the defining " +
       "file) when the name is ambiguous.",

@@ -193,6 +193,10 @@ one object per lens in this round:
   "reportDir": "<X>/.agent-staging/reviews", "pluginRoot": "<${PLUGIN_ROOT}, absolute>" }
 ```
 
+Pass `args` as a JSON value, never as quoted text. A JSON-encoded string of the
+array is parsed; a string that does not parse, or parses to something other
+than an array, is refused with "args is a string; pass the object".
+
 `pluginRoot` is what lets the round's documents be written by one script call
 (`scripts/verify_wave.py`) in one cheap spawn for the whole round; without it
 each document costs its own spawn.

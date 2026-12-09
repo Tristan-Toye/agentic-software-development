@@ -97,8 +97,11 @@ When your prompt is `PAYLOAD_FILE: <path>` (with `PAYLOAD_SHA256`), read that fi
    the mark `inferred` (`caller, inferred`) so the reviewers know it may be a
    same-named function; `exact` rows need no extra mark. Fall back to a grep
    for `NAME(` only when the tool is unavailable, and say so in `NOTICED:`.
-   A property or event is used without call parentheses: in a property
-   pattern (`T { NAME: ... }`), a member access (`x.NAME`) or `nameof(NAME)`.
+   A field, variant, constant, property, getter or event is used without call
+   parentheses, in any language: a member access (`x.NAME`), a struct or
+   property pattern (`S { NAME, .. }`, `T { NAME: ... }`), a destructuring
+   (`const { NAME } = x`), `Enum::NAME`, `nameof(NAME)` or the bare constant.
+   `code_callers` lists these uses; the declaration is not one of them.
    Never report "no caller" for a member before a word grep over the
    non-test production code (`grep -rw NAME WORKTREE_DIR`, test paths left
    out) agrees. List each production hit the tool missed as a `caller`.

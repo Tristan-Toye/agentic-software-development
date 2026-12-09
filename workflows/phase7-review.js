@@ -30,7 +30,8 @@ const modelFor = (agentType) => AGENT_MODELS[agentType] || { model: 'sonnet', ef
 // with an open CR). It writes the CR ledger from the compact result; the full document is
 // read only when it composes the fix implementer's payload, which carries it byte for byte.
 //
-// args: [{ lens, label, payloadPath, payloadSha256, round, reportDir, agentType? }]
+// args: a JSON value (a JSON-encoded string of it is parsed; one that does not parse is refused)
+//   [{ lens, label, payloadPath, payloadSha256, round, reportDir, agentType? }]
 //   lens        'style' | 'architecture' | 'performance' | 'correctness' | 'tests'
 //   label       e.g. 'r1 style'
 //   payloadPath   the linted reviewer final, absolute, under <X>/.agent-staging/
@@ -172,6 +173,16 @@ const sq = (value) => "'" + String(value == null ? '' : value).replace(/'/g, "'\
 const slug = (value) => String(value).replace(/[^\w.-]+/g, '_')
 
 const bad = (why) => [{ label: 'phase7-review', lens: '', round: 0, verdict: 'died', crs: [], defects: [], answers: [], unreached: [], notes: why, document_path: '' }]
+
+// A JSON-encoded string of the lens array runs as the parsed value. A string that does not parse,
+// or parses to something other than an array, is refused by naming the slip: an args-shape defect
+// must never read as a per-item field error.
+if (typeof args === 'string') {
+  let parsed = null
+  try { parsed = JSON.parse(args) } catch { parsed = null }
+  if (!Array.isArray(parsed)) return bad('args is a string; pass the object: a JSON array [{lens, label, payloadPath, payloadSha256, round, reportDir}, ...] as a JSON value, not quoted text')
+  args = parsed
+}
 
 const wrapped = (a) => { const k = a && typeof a === 'object' && !Array.isArray(a) ? Object.keys(a) : []; return k.length === 1 && Array.isArray(a[k[0]]) ? k[0] : '' }
 const shapeMsg = (shape) => 'args must be a bare JSON array [' + shape + ', ...], not an object such as {' + (wrapped(args) || 'lenses') + ': [...]}'

@@ -261,6 +261,35 @@ class RaClient:
                 "incoming": [{"item": self._item(c["from"]), "ranges": ranges(c)} for c in inc]}
 
 
+    def references(self, rel_path: str, line: int, col: int) -> list[dict]:
+        """The uses of the field, variant, const or static whose name starts at rel_path:line:col (1-based), its declaration
+        left out: [{"path","line","col"}], `path` absolute. Asks `textDocument/references` with the declaration included
+        and polls until the index answers: the declaration is always in a ready answer, so an empty one means "not yet".
+        Bounded by the timeout."""
+        full = os.path.join(self.root, rel_path)
+        with open(full, encoding="utf-8") as fh:
+            text = fh.read()
+        uri = _uri(full)
+        self._send({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {
+            "textDocument": {"uri": uri, "languageId": "rust", "version": 1, "text": text}}})
+        params = {"textDocument": {"uri": uri}, "position": {"line": line - 1, "character": col - 1},
+                  "context": {"includeDeclaration": True}}
+        while True:
+            res = self._request("textDocument/references", params).get("result") or []
+            if res:
+                break
+            if time.time() + 2 >= self._deadline:
+                self.kill()
+                raise RaError("no references at %s:%d before the %.0f s timeout" % (rel_path, line, self.timeout))
+            time.sleep(2)
+        out = []
+        for loc in res:
+            a, b = loc["range"]["start"], loc["range"]["end"]
+            if loc["uri"] == uri and a["line"] == line - 1 and a["character"] <= col - 1 <= max(b["character"], a["character"]) and a["line"] == b["line"]:
+                continue  # the declaration itself
+            out.append({"path": _path(loc["uri"]), "line": a["line"] + 1, "col": a["character"] + 1})
+        return out
+
     def set_deadline(self, seconds: float) -> None:
         """Restart the clock: the next waits are bounded by `seconds` from now (a batch run gives each file its own)."""
         self.timeout = seconds
@@ -396,6 +425,17 @@ def fake_server(mode: str = "") -> None:
             else:
                 p = urlparse(m["params"]["textDocument"]["uri"]).path
                 send({"jsonrpc": "2.0", "id": rid, "result": [item("target_fn", p, m["params"]["position"]["line"] + 1)]})
+        elif meth == "textDocument/references":
+            if mode == "hang":
+                continue
+            state["refs"] = state.get("refs", 0) + 1
+            if state["refs"] == 1:
+                send({"jsonrpc": "2.0", "id": rid, "result": None})
+                continue
+            uri, pos = m["params"]["textDocument"]["uri"], m["params"]["position"]
+            decl = {"uri": uri, "range": {"start": pos, "end": {"line": pos["line"], "character": pos["character"] + 1}}}
+            use = {"uri": "file://" + state["root"] + "/crates/a/src/lib.rs", "range": {"start": {"line": 20, "character": 8}, "end": {"line": 20, "character": 9}}}
+            send({"jsonrpc": "2.0", "id": rid, "result": ([decl] if m["params"]["context"]["includeDeclaration"] else []) + [use]})
         elif meth == "textDocument/didOpen":
             state["text"] = m["params"]["textDocument"]["text"]
         elif meth == "textDocument/documentSymbol":
@@ -450,6 +490,10 @@ def _selftest() -> int:
             fails.append("outgoing: %r" % names)
         if [c["item"]["name"] for c in r["incoming"]] != ["run_loop"]:
             fails.append("incoming")
+        with RaClient(d, cmd=[sys.executable, me, "--fake-server"], timeout=30) as ra:
+            refs = ra.references("crates/a/src/lib.rs", 7, 8)
+        if [(x["line"], x["col"]) for x in refs] != [(21, 9)] or not refs[0]["path"].endswith("crates/a/src/lib.rs"):
+            fails.append("references: %r" % refs)
         if r["outgoing"][0]["ranges"] != [5]:
             fails.append("call-site range: %r" % r["outgoing"][0]["ranges"])
         with open(os.path.join(d, "crates/a/src/lib.rs"), "w") as fh:
