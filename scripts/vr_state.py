@@ -70,6 +70,13 @@ TRANSITIONS
     CTE of the same literal selects `from T where col = ..`, those states are the
     from-states with `inferred`. Otherwise the arrow starts at the pseudo node
     `any` (stereotype `any`) and is listed as UNGUARDED.
+    Every status write also carries a `guard` (summary key `guards`, printed as "status
+    writes by guard"): `in-statement` (state condition in the where clause), `cte` (the
+    condition is in a subquery or CTE of the literal), `locked-read` (no condition, but an
+    earlier literal of the same fn runs `select .. col .. from T .. for update`) and `none`.
+    `--guard-aware` lists as UNGUARDED only the writes with guard `none`; without it a
+    locked-read write stays listed, tagged `[guard: locked-read]`. A guard added by a helper fn
+    (an extra where conjunct, a locked read in another fn) is not followed: such a write is `none`.
     Builders: a fn whose literal is `update T set {x} where ..` is a template; a
     call `fn(\"col = 'to', ..\", ..)` in the same file instantiates it, unknown
     `{..}` placeholders blank, resolution `inferred` (a where fragment passed as a
@@ -106,7 +113,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 VERSION = "1.0.0"
@@ -1330,7 +1337,22 @@ def _rel_ok(s: set, m: set) -> bool:
     return (s <= m or m <= s) and len(inter) >= 2
 
 
-def derive(repo: Path, name_re: str = NAME_RE_DEFAULT, col_re: str = COL_RE_DEFAULT) -> dict:
+def _locked_read(rf, groups, start: int, table: str, col: str) -> bool:
+    """True when an earlier SQL literal of the same fn reads `table.col` under lock: `select .. col .. from table .. for update`."""
+    fn = rf.fn_at(start)
+    if fn is None:
+        return False
+    for g in groups:
+        if not (fn["open"] <= g["start"] < start) or rf.fn_at(g["start"]) is not fn:
+            continue
+        txt = _normalize(g["parts"])[0]
+        if re.search(r"\bselect\b", txt, re.I) and re.search(r"\bfor\s+update\b", txt, re.I) \
+                and re.search(r"\bfrom\s+(?:\w+\.)?%s\b" % re.escape(table), txt, re.I) and re.search(r"\b%s\b" % re.escape(col), txt, re.I):
+            return True
+    return False
+
+
+def derive(repo: Path, name_re: str = NAME_RE_DEFAULT, col_re: str = COL_RE_DEFAULT, guard_aware: bool = False) -> dict:
     """The whole derivation: dict with machines and findings (pre-output)."""
     try:
         nrx, crx = re.compile(name_re), re.compile(col_re)
@@ -1439,7 +1461,7 @@ def derive(repo: Path, name_re: str = NAME_RE_DEFAULT, col_re: str = COL_RE_DEFA
     # ---- SQL literals
     mstates = {tc: list(m.states) for tc, m in by_tc.items()}
     bound = defaultdict(list)           # "table.col" -> [(path, line, fn, what)]
-    unguarded, undeclared = [], []
+    unguarded, undeclared, writes = [], [], []
     for rel in rs_files:
         rf = rust[rel]
         groups = literal_groups(rf)
@@ -1488,10 +1510,15 @@ def derive(repo: Path, name_re: str = NAME_RE_DEFAULT, col_re: str = COL_RE_DEFA
                     continue
                 res = "inferred" if (builder or f["how"] == "inferred") else "static"
                 if f["from"] is None:
-                    ev = (rel, line, "update %s set %s = '%s' with no state condition%s (fn %s)" % (f["table"], f["col"], f["to"], note_b, fn))
+                    locked = _locked_read(rf, groups, start, f["table"], f["col"])
+                    guard = "locked-read" if locked else "none"
+                    ev = (rel, line, "update %s set %s = '%s' with no state condition%s%s (fn %s)" % (
+                        f["table"], f["col"], f["to"], " (guard: locked-read)" if locked else "", note_b, fn))
                     m.add_trans(ANY, f["to"], res, ev, fn)
-                    unguarded.append("%s: any -> %s at %s (fn %s)%s" % (m.label, f["to"], site, fn, note_b))
+                    if not (locked and guard_aware):
+                        unguarded.append("%s: any -> %s at %s (fn %s)%s%s" % (m.label, f["to"], site, fn, note_b, " [guard: locked-read]" if locked else ""))
                 else:
+                    guard = "cte" if f["how"] == "inferred" else "in-statement"
                     for fr in sorted(f["from"]):
                         if fr not in m.states:
                             undeclared.append("%s: where-state '%s' at %s (fn %s) is not a declared state" % (m.label, fr, site, fn))
@@ -1499,6 +1526,7 @@ def derive(repo: Path, name_re: str = NAME_RE_DEFAULT, col_re: str = COL_RE_DEFA
                         how = " (guard in subquery or CTE)" if f["how"] == "inferred" else ""
                         ev = (rel, line, "update %s set %s: '%s' -> '%s'%s%s (fn %s)" % (f["table"], f["col"], fr, f["to"], how, note_b, fn))
                         m.add_trans(fr, f["to"], res, ev, fn)
+                writes.append({"machine": m.label, "to": f["to"], "site": site, "fn": fn, "guard": guard})
     # ---- rust match arms
     by_name = defaultdict(list)
     for e in enums:
@@ -1530,7 +1558,7 @@ def derive(repo: Path, name_re: str = NAME_RE_DEFAULT, col_re: str = COL_RE_DEFA
                     a, b = sp.get(frm, frm), sp.get(to, to)
                     if a in m.states and b in m.states:
                         m.add_trans(a, b, "inferred", (rel, line, "match arm %s::%s => %s::%s (fn %s)" % (e["name"], frm, e["name"], to, fname)), fname)
-    return {"machines": machines, "mismatches": mismatches, "unguarded": sorted(set(unguarded)),
+    return {"machines": machines, "mismatches": mismatches, "unguarded": sorted(set(unguarded)), "writes": writes,
             "bound": bound, "undeclared": sorted(set(undeclared)), "enums": enums,
             "ambiguous": sorted(set("%s (%s:%d): %s" % (e["name"], e["path"], e["line"], why) for e, why in unpaired_ambiguous)
                                 | set("%s (%s:%d): candidates %s" % (e["name"], e["path"], e["line"], ", ".join(e["ambiguous"]))
@@ -1674,6 +1702,7 @@ def summarize(res: dict, graph: dict, only: str = None) -> dict:
         "per_machine": per,
         "mismatch": [x for x in res["mismatches"] if not only or re.search(only, x["machine"])],
         "unguarded": [u for u in res["unguarded"] if not only or re.search(only, u)],
+        "guards": dict(sorted(Counter(w["guard"] for w in res["writes"] if not only or re.search(only, w["machine"])).items())),
         "bound": {k: sorted(set(v)) for k, v in sorted(res["bound"].items()) if not only or re.search(only, k)},
         "no_transitions": sorted(m.label for m in sel if not m.trans),
         "undeclared": res["undeclared"], "ambiguous": res["ambiguous"],
@@ -1690,6 +1719,7 @@ def print_summary(s: dict) -> None:
     print("MISMATCH (%d):" % len(s["mismatch"]))
     for x in s["mismatch"]:
         print("  %s: only in SQL %s [%s]; only in Rust %s [%s]" % (x["machine"], x["only_sql"], x["sql_ev"], x["only_rust"], x["rust_ev"]))
+    print("status writes by guard: %s" % (", ".join("%s %d" % kv for kv in s["guards"].items()) or "none"))
     print("UNGUARDED (%d):" % len(s["unguarded"]))
     for u in s["unguarded"]:
         print("  " + u)
@@ -1726,6 +1756,8 @@ def refresh_hint(args) -> str:
     parts += ["--out-dir", args.out_dir, "--stem", args.stem]
     if args.only:
         parts += ["--only", args.only]
+    if getattr(args, "guard_aware", False):
+        parts += ["--guard-aware"]
     if args.name_regex != NAME_RE_DEFAULT:
         parts += ["--name-regex", args.name_regex]
     if args.column_regex != COL_RE_DEFAULT:
@@ -1745,7 +1777,7 @@ def cmd(args) -> int:
             print("vr_state: bad --only regex: %s" % e, file=sys.stderr)
             return 2
     try:
-        res = derive(repo, args.name_regex, args.column_regex)
+        res = derive(repo, args.name_regex, args.column_regex, getattr(args, "guard_aware", False))
     except UsageError as e:
         print("vr_state: %s" % e, file=sys.stderr)
         return 2
@@ -1896,6 +1928,11 @@ async fn run(pool: &Pool) {
     sqlx::query("update other set status = 'zzz' where id = $1").execute(pool).await;
 }
 
+async fn locked(pool: &Pool) {
+    let row = sqlx::query("select status from jobs where id = $1 for update").fetch_one(pool).await;
+    sqlx::query("update jobs set status = 'failed' where id = $1").execute(pool).await;
+}
+
 const NOTE: &str = "update docs set state = 'old' where state = 'live'";
 
 fn fenced(set: &str) -> String {
@@ -1939,6 +1976,14 @@ mod tests {
         t = tr("jobs.status")
         chk("update: from literal -> to, static", ("queued", "running") in t and "static" in t[("queued", "running")]["res"], t.keys())
         chk("update: from in (..) with line continuation", ("running", "done") in t and ("queued", "done") in t)
+        gw = {(w["to"], w["fn"]): w["guard"] for w in res["writes"] if w["machine"] == "jobs.status"}
+        chk("guard field: in-statement, cte, locked-read, none",
+            (gw.get(("running", "run")), gw.get(("failed", "run")), gw.get(("failed", "locked"))) != (None, None, None) and
+            set(gw.values()) == {"in-statement", "cte", "locked-read", "none"}, gw)
+        chk("locked-read write is listed UNGUARDED (tagged) by default, not with guard_aware",
+            any("any -> failed" in u and "(fn locked)" in u and "[guard: locked-read]" in u for u in res["unguarded"]) and
+            not any("(fn locked)" in u for u in derive(repo, guard_aware=True)["unguarded"]) and
+            any("any -> failed" in u and "(fn run)" in u for u in derive(repo, guard_aware=True)["unguarded"]))
         chk("update: no state condition -> any (UNGUARDED)", (ANY, "failed") in t and any("any -> failed" in u for u in res["unguarded"]), res["unguarded"])
         chk("bound parameter is no edge, listed", not any(f == "queued" and to == "failed" for (f, to) in t) and
             any("a bound parameter" in x[3] for x in res["bound"].get("jobs.status", [])), dict(res["bound"]))
@@ -2053,6 +2098,7 @@ def main(argv=None) -> int:
         p.add_argument("--name-regex", default=NAME_RE_DEFAULT)
         p.add_argument("--column-regex", default=COL_RE_DEFAULT)
         p.add_argument("--json", action="store_true")
+        p.add_argument("--guard-aware", action="store_true", help="UNGUARDED lists only writes whose guard is `none`: a write after a locked read of the column in the same fn (`select .. for update`) is not listed")
         p.add_argument("--hint", default=None, help="the refresh command `check` prints on drift as `run: HINT` (default: this tool's `build` with the same arguments)")
     args = ap.parse_args(argv)
     if args.selftest:
