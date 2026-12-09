@@ -8,6 +8,10 @@
 //   {"op":"callers","ts":"<typescript.js>","file":F,"pos":N}
 //       -> {"project": "<tsconfig.json or null>", "files": [program files], "sites": [{"file","line"}]}
 //          the incoming calls of the declaration at F:N, from the LanguageService of the tsconfig nearest F
+//   {"op":"references","ts":"<typescript.js>","file":F,"pos":N}
+//       -> {"project": ..., "files": [...], "sites": [{"file","line"}]}
+//          the uses of the property, field, accessor or constant declared at F:N (findReferences: member access and
+//          destructuring included), the declarations themselves left out
 //   {"op":"check","ts":"<typescript.js>","file":F,"text":"..."}  -> {"errors": ["line N: message", ...]}  (syntax only)
 //
 // Item: {kind, name, qname, head, attr, sig_start, sig_end, end, open, docs: [[s,e]...], children: [Item...], aliases}
@@ -238,7 +242,7 @@ function check(file, text) {
   return { errors: (sf.parseDiagnostics ?? []).map((d) => `line ${sf.getLineAndCharacterOfPosition(d.start).line + 1}: ${ts.flattenDiagnosticMessageText(d.messageText, " ")}`) }
 }
 
-function callers(file, pos) {
+function service(file) {
   const abs = resolve(file)
   const config = ts.findConfigFile(dirname(abs), ts.sys.fileExists, "tsconfig.json")
   let options = { allowJs: true, jsx: ts.JsxEmit.Preserve }
@@ -263,7 +267,29 @@ function callers(file, pos) {
     directoryExists: ts.sys.directoryExists,
     getDirectories: ts.sys.getDirectories,
   }
-  const ls = ts.createLanguageService(host, ts.createDocumentRegistry())
+  return { abs, config, names, ls: ts.createLanguageService(host, ts.createDocumentRegistry()) }
+}
+
+function references(file, pos) {
+  const { abs, config, names, ls } = service(file)
+  const sites = []
+  const seen = new Set()
+  for (const group of ls.findReferences(abs, pos) ?? []) {
+    for (const r of group.references) {
+      if (r.isDefinition) continue
+      const sf = ls.getProgram().getSourceFile(r.fileName)
+      const line = sf ? sf.getLineAndCharacterOfPosition(r.textSpan.start).line + 1 : 0
+      const key = `${r.fileName}:${line}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      sites.push({ file: r.fileName, line })
+    }
+  }
+  return { project: config ?? null, files: names, sites }
+}
+
+function callers(file, pos) {
+  const { abs, config, names, ls } = service(file)
   const sites = []
   const seen = new Set()
   let prepared = ls.prepareCallHierarchy(abs, pos)
@@ -286,6 +312,7 @@ function callers(file, pos) {
 let out
 if (input.op === "parse") out = parse(input.files)
 else if (input.op === "callers") out = callers(input.file, input.pos)
+else if (input.op === "references") out = references(input.file, input.pos)
 else if (input.op === "check") out = check(input.file, input.text)
 else out = { error: `unknown op ${input.op}` }
 process.stdout.write(JSON.stringify(out))

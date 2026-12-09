@@ -52,7 +52,8 @@ exits 3 with a message that says what to read instead.
     code_nav.py find SYMBOL [--root DIR] [--kind K] [--limit 40]
                                                     where SYMBOL is defined, across .rs, .py, .cs and TypeScript/JavaScript
     code_nav.py callers SYMBOL [--root DIR] [--path FILE] [--limit 40] [--timeout 20] [--no-ra]
-                                                    the call sites of a function: path:line, enclosing item, exact|inferred
+                                                    the call sites of a function, or every use of a field, variant, constant,
+                                                    property or accessor: path:line, enclosing item, exact|inferred
     code_nav.py search "KEYWORDS" [--root DIR] [--kind K] [--limit 40]
                                                     items whose name or doc comment holds every keyword (never bodies)
     code_nav.py section FILE HEADING_OR_ID [--list] one markdown section (or the heading list)
@@ -77,12 +78,24 @@ still parse, and is written atomically (tempfile + os.replace).
 For Rust it asks rust-analyzer first (rows `exact`, hard time limit --timeout for the whole attempt,
 server start included); when it is absent, fails or times out it says so on stderr and falls back
 to a name search over the tree (`name(`, `.name(`, `::name(`, `name::<`; comments and string
-literals skipped; rows `inferred`: a same-named function elsewhere is listed too). A C# property or event has no call parentheses: every word use in code counts (`x.P`, `T { P: ... }`, `nameof(P)`). TypeScript asks
+literals skipped; rows `inferred`: a same-named function elsewhere is listed too). TypeScript asks
 the compiler's LanguageService (the incoming calls of the definition, from the tsconfig nearest the
 defining file, path aliases included; rows `exact`; files outside that project get the name search),
-within --timeout; without the compiler it is the name search. Python and C#
-always use the name search (Python through `ast`, so only real calls count). The environment
+within --timeout; without the compiler it is the name search. Python
+always uses the name search (through `ast`, so only real calls count). The environment
 variable CODE_NAV_NO_RA=1 (or --no-ra) skips rust-analyzer.
+
+A member that is used without call parentheses lists every use, in every language: a C# property or
+event; a Rust struct or union field, enum variant (and the fields of a struct-like variant), `const`
+and `static` (associated consts too); a Python `@property` (or its setter), class attribute and module
+constant; a TypeScript or JavaScript property, getter, setter and `const`/`let`/`var`. The declaration is not
+listed; comments and strings never are. Rust asks rust-analyzer for the references of the member (not its
+incoming calls); TypeScript asks the LanguageService's findReferences (member access and destructuring
+included). The name search counts every word use in code: Rust `x.f`, `S { f: .. }`, `S { f, .. }`, `CONST`,
+`Enum::Variant`; C# `x.P`, `T { P: ... }`, `nameof(P)`; TypeScript `x.p` and `const { p } = x`; Python the
+attribute access `x.p` (with or without parentheses, read or written), the bare name of a module constant
+(and its `from m import NAME`), the bare name of a class attribute inside its class. A TypeScript enum member
+is not a member for this purpose.
 
 `search` ranks the items whose name or doc comment holds EVERY keyword (case-insensitive):
 keywords found in the name first, then the total number of occurrences.
@@ -2202,12 +2215,147 @@ def _dots(name: str) -> str:
 
 
 CS_MEMBER_KINDS = ("property", "event")  # C# members used without call parentheses
+TS_MEMBER_KINDS = ("property", "get", "set", "const", "let", "var")
+RUST_MEMBER_KINDS = ("field", "variant", "const", "static")
+PY_MEMBER_KINDS = ("property", "attr", "const")
+MEMBER_KINDS = {"csharp": CS_MEMBER_KINDS, "typescript": TS_MEMBER_KINDS, "rust": RUST_MEMBER_KINDS, "python": PY_MEMBER_KINDS}
+PY_PROPERTY = re.compile(r"@\s*(?:[\w.]*\.)?(?:property|cached_property|abstractproperty)\b|@\s*[\w.]+\.(?:setter|getter|deleter)\b")
+
+
+def is_member(it: Item) -> bool:
+    """True for a definition used without call parentheses: a field, variant, constant, property, accessor, event."""
+    return it.kind in MEMBER_KINDS.get(it.lang, ())
+
+
+def _py_off(S: Source, lineno: int, col: int) -> int:
+    """Character offset of an `ast` position (its column counts UTF-8 bytes)."""
+    start = S.starts[lineno - 1]
+    return start + len(S.text[start:S.eol(lineno)].encode("utf-8")[:col].decode("utf-8", "ignore"))
+
+
+def py_is_property(S: Source, it: Item) -> bool:
+    return it.kind in ("def", "async def") and bool(PY_PROPERTY.search(S.text[it.attr:it.sig_start]))
+
+
+def _synthetic(lang: str, kind: str, name: str, qname: str, off: int, S: Source) -> Item:
+    it = Item(lang, kind, name, qname, head=off, attr=off, sig_start=off, sig_end=off + len(name), end=off + len(name))
+    it.start_line = it.end_line = S.line(off)
+    return it
+
+
+def rust_field_items(S: Source, flat: list[Item]) -> list[Item]:
+    """The named fields of structs and unions, the variants of enums and the fields of struct-like variants, as items
+    whose signature is the name (the parser leaves them out of the outline)."""
+    bodies = [it for it in flat if it.kind in ("struct", "union", "enum") and it.open is not None]
+    if not bodies:
+        return []
+    code = rust_mask(S.text)[0]
+    pairs = pair_brackets(code)
+    out: list[Item] = []
+
+    def ws(p: int) -> int:
+        while p < len(code) and code[p].isspace():
+            p += 1
+        return p
+
+    def scan(open_: int, qname: str, enum: bool) -> None:
+        close = pairs[open_]
+
+        def next_comma(q: int) -> int:
+            depth = 0
+            while q < close:
+                ch = code[q]
+                if ch in "([{":
+                    q = pairs[q] + 1
+                    continue
+                if ch == "<" and not enum:
+                    depth += 1
+                elif ch == ">" and not enum and depth and code[q - 1] not in "-=":
+                    depth -= 1
+                elif ch == "," and depth == 0:
+                    return q
+                q += 1
+            return close
+
+        p = ws(open_ + 1)
+        while p < close:
+            while p < close and code[p] == "#":
+                q = ws(p + 1)
+                if q < close and code[q] == "!":
+                    q = ws(q + 1)
+                p = ws(pairs[q] + 1) if q < close and code[q] == "[" else close
+            m = IDENT.match(code, p) if p < close else None
+            if m and m.group() == "pub":
+                p = ws(m.end())
+                if p < close and code[p] == "(":
+                    p = ws(pairs[p] + 1)
+                m = IDENT.match(code, p) if p < close else None
+            if not m:
+                p = ws(next_comma(p) + 1)
+                continue
+            name, q = m.group(), ws(m.end())
+            if enum or (q < close and code[q] == ":"):
+                out.append(_synthetic("rust", "variant" if enum else "field", name, qname + "::" + name, m.start(), S))
+            if enum and q < close and code[q] == "{":
+                scan(q, qname + "::" + name, False)
+            p = ws(next_comma(q) + 1)
+
+    for it in bodies:
+        scan(it.open, it.qname, it.kind == "enum")  # type: ignore[arg-type]
+    return out
+
+
+def python_member_items(S: Source, flat: list[Item]) -> list[Item]:
+    """Properties (the decorated defs), class attributes and module constants (assignments, annotated ones too)."""
+    def prop_off(it: Item) -> int:
+        m = re.search(r"def\s+", S.text[it.sig_start:])
+        return it.sig_start + (m.end() if m else 0)
+
+    out = [_synthetic("python", "property", it.name, it.qname, prop_off(it), S) for it in flat if py_is_property(S, it)]
+    try:
+        tree = ast.parse(S.text)
+    except SyntaxError:
+        return out
+
+    def names(t: Any) -> list[Any]:
+        if isinstance(t, ast.Name):
+            return [t]
+        if isinstance(t, (ast.Tuple, ast.List)):
+            return [n for e in t.elts for n in names(e)]
+        return []
+
+    def walk(body: list[Any], prefix: str, in_class: bool) -> None:
+        for st in body:
+            if isinstance(st, ast.ClassDef):
+                walk(st.body, prefix + st.name + ".", True)
+            elif isinstance(st, (ast.Assign, ast.AnnAssign)):
+                for t in (st.targets if isinstance(st, ast.Assign) else [st.target]):
+                    for n in names(t):
+                        out.append(_synthetic("python", "attr" if in_class else "const", n.id, prefix + n.id, _py_off(S, n.lineno, n.col_offset), S))
+            elif isinstance(st, (ast.If, ast.Try, ast.With)):
+                for sub in (st.body, getattr(st, "orelse", []), getattr(st, "finalbody", [])):
+                    walk(sub, prefix, in_class)
+
+    walk(tree.body, "", False)
+    return out
+
+
+def member_items(lang: str, S: Source, items: list[Item]) -> list[Item]:
+    """The non-function definitions of one file that are used without call parentheses (see MEMBER_KINDS)."""
+    flat = [it for it, _ in flatten(items)]
+    if lang == "rust":
+        return [it for it in flat if it.kind in ("const", "static")] + rust_field_items(S, flat)
+    if lang == "python":
+        return python_member_items(S, flat)
+    return [it for it in flat if is_member(it)]
 
 
 def fn_definitions(symbol: str, files, member_kinds: bool = False) -> list[tuple[str, Item, Source]]:
     """Function-like items named `symbol` (bare or qualified) in `files`: (path, item, source).
 
-    With `member_kinds`, C# properties and events count too: their uses are word occurrences, not calls."""
+    With `member_kinds`, the non-function members count too (C# properties and events, Rust fields, variants, consts and
+    statics, Python properties, class attributes and module constants, TypeScript properties, accessors and consts):
+    their uses are word occurrences, not calls. Items the parsers do not list are made from the source (`member_items`)."""
     want = _dots(symbol)
     last = want.split(".")[-1]
     out: list[tuple[str, Item, Source]] = []
@@ -2219,9 +2367,11 @@ def fn_definitions(symbol: str, files, member_kinds: bool = False) -> list[tuple
             _, S, items = load(fp)
         except (OSError, UnicodeDecodeError, Unusable):
             continue
-        for it, _ in flatten(items):
-            if not (kind_matches(it.kind, "fn") or (member_kinds and it.lang == "csharp" and it.kind in CS_MEMBER_KINDS)):
-                continue
+        lang = LANG_OF_EXT.get(os.path.splitext(fp)[1].lower(), "")
+        cands = [it for it, _ in flatten(items) if kind_matches(it.kind, "fn") and not (lang == "python" and py_is_property(S, it))]
+        if member_kinds:
+            cands += member_items(lang, S, items)
+        for it in cands:
             qn = _dots(it.qname)
             if qn == want or qn.endswith("." + want):
                 out.append((fp, it, S))
@@ -2257,24 +2407,45 @@ def python_call_lines(text: str, last: str) -> set[int]:
     return lines
 
 
+def python_member_lines(S: Source, last: str, defs: list[Item], names_anywhere: bool) -> set[int]:
+    """Lines of the uses of a Python property, class attribute or module constant `last`: attribute access `x.last` (with
+    or without call parentheses, read or written), and the bare name where a bare name can mean it: anywhere for a module
+    constant (and in `from m import last`), inside the defining class for a class attribute. `defs` are this file's own
+    definitions of the name; they are not uses."""
+    tree = ast.parse(S.text)
+    own = {d.sig_start for d in defs}
+    classes = [(n.lineno, n.end_lineno or n.lineno) for n in ast.walk(tree) if isinstance(n, ast.ClassDef)
+               and any(d.kind == "attr" and n.lineno <= d.start_line <= (n.end_lineno or n.lineno) for d in defs)]
+    lines: set[int] = set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Attribute) and n.attr == last:
+            lines.add(n.end_lineno or n.lineno)
+        elif isinstance(n, ast.Name) and n.id == last and _py_off(S, n.lineno, n.col_offset) not in own:
+            if names_anywhere or any(a <= n.lineno <= b for a, b in classes):
+                lines.add(n.lineno)
+        elif isinstance(n, ast.ImportFrom) and names_anywhere and any(al.name == last for al in n.names):
+            lines.add(n.lineno)
+    return lines
+
+
 def masked_call_lines(text: str, lang: str, last: str, items: list[Item], S: Source, member: bool = False) -> set[int]:
     """Lines where `last(` or `last::<` occur in code (comments and string contents masked), minus each definition's own name.
 
-    With `member` (a C# property or event), every word occurrence in code is a use: `x.P`, a property pattern
-    `T { P: ... }` and `nameof(P)`; the definition's own name is left out."""
+    With `member` (the name is a field, variant, constant, property or accessor), every word occurrence in code is a
+    use: `x.f`, `S { f: .. }`, `S { f, .. }`, `CONST`, `Enum::Variant`, `T { P: ... }`, `nameof(P)`, `const { p } = x`;
+    the declaration of the name is left out."""
     masked = rust_mask(text)[0] if lang == "rust" else ts_mask(text)[0] if lang == "typescript" else csharp_mask(text)[0]
-    if member and lang == "csharp":
-        pat = re.compile(r"(?<![A-Za-z0-9_])" + re.escape(last) + r"(?![A-Za-z0-9_])")
-    else:
-        member = False
-        pat = re.compile(r"(?<![A-Za-z0-9_])" + re.escape(last) + r"\s*(?:\(|::\s*<)")
+    word = re.compile(r"(?<![A-Za-z0-9_$])" + re.escape(last) + r"(?![A-Za-z0-9_$])")
+    pat = word if member else re.compile(r"(?<![A-Za-z0-9_])" + re.escape(last) + r"\s*(?:\(|::\s*<)")
     own: set[int] = set()
+    if member:
+        for it in member_items(lang, S, items):
+            if it.name == last:
+                m = word.search(masked, it.sig_start, max(it.sig_end, it.sig_start))
+                if m:
+                    own.add(m.start())
     for it, _ in flatten(items):
-        if member and it.name == last and it.kind in CS_MEMBER_KINDS:
-            m = re.compile(r"(?<![A-Za-z0-9_])" + re.escape(last) + r"(?![A-Za-z0-9_])").search(masked, it.sig_start, max(it.sig_end, it.sig_start))
-            if m:
-                own.add(m.start())
-        elif it.name == last and kind_matches(it.kind, "fn"):
+        if it.name == last and kind_matches(it.kind, "fn"):
             if lang == "typescript":  # overloads: every signature of the merged item names it
                 own.update(m.start() for m in pat.finditer(masked, it.sig_start, max(it.sig_end, it.sig_start)))
                 continue
@@ -2284,8 +2455,12 @@ def masked_call_lines(text: str, lang: str, last: str, items: list[Item], S: Sou
     return {S.line(m.start()) for m in pat.finditer(masked) if m.start() not in own}
 
 
-def name_search(files, last: str, langs: set[str], member: bool = False) -> tuple[dict[tuple[str, int], str], int]:
-    """Call sites of the name `last` by text, per file: {(path, line): enclosing qualified name}, files skipped."""
+def name_search(files, last: str, langs: set[str], member_kinds: dict[str, set[str]] | None = None) -> tuple[dict[tuple[str, int], str], int]:
+    """Uses of the name `last` by text, per file: {(path, line): enclosing qualified name}, files skipped.
+
+    `member_kinds` maps a language to the kinds of the non-function definitions of the name found there (see
+    MEMBER_KINDS); such a language counts every word use, not only calls."""
+    member_kinds = member_kinds or {}
     sites: dict[tuple[str, int], str] = {}
     skipped = 0
     word = re.compile(r"(?<![A-Za-z0-9_])" + re.escape(last) + r"(?![A-Za-z0-9_])")
@@ -2309,7 +2484,14 @@ def name_search(files, last: str, langs: set[str], member: bool = False) -> tupl
                 if not word.search(fh.read()):
                     continue
             _, S, items = load(fp)
-            lines = python_call_lines(S.text, last) if lang == "python" else masked_call_lines(S.text, lang, last, items, S, member)
+            if lang == "python" and "python" in member_kinds:
+                own = [d for d in member_items("python", S, items) if d.name == last]
+                lines = python_member_lines(S, last, own, "const" in member_kinds["python"])
+                lines |= python_call_lines(S.text, last)
+            elif lang == "python":
+                lines = python_call_lines(S.text, last)
+            else:
+                lines = masked_call_lines(S.text, lang, last, items, S, lang in member_kinds)
         except (OSError, UnicodeDecodeError, Unusable, SyntaxError):
             skipped += 1
             continue
@@ -2320,7 +2502,8 @@ def name_search(files, last: str, langs: set[str], member: bool = False) -> tupl
 
 
 def ra_callers(defs: list[tuple[str, Item, Source]], root: str, timeout: float, no_ra: bool) -> tuple[list[tuple[str, int]] | None, str]:
-    """Call sites (path, line) from rust-analyzer's incoming calls of every definition, or (None, reason).
+    """Use sites (path, line) from rust-analyzer, or (None, reason): the incoming calls of a function, the references
+    (the declaration left out) of a field, variant, const or static.
 
     The whole call, server start included, is bounded by `timeout` seconds; the server is killed, not asked to shut down."""
     if no_ra or os.environ.get(NO_RA_ENV):
@@ -2346,7 +2529,14 @@ def ra_callers(defs: list[tuple[str, Item, Source]], root: str, timeout: float, 
             off = it.sig_start + (m.start() if m else 0)
             line = S.line(off)
             col = off - S.line_start(off) + 1
-            res = ra.call_hierarchy(os.path.relpath(os.path.abspath(fp), absroot), line, col)
+            relfp = os.path.relpath(os.path.abspath(fp), absroot)
+            if is_member(it):
+                for ref in ra.references(relfp, line, col):
+                    rel = os.path.relpath(ref["path"], absroot)
+                    if not rel.startswith(".."):
+                        sites.append((os.path.normpath(os.path.join(root, rel)), ref["line"]))
+                continue
+            res = ra.call_hierarchy(relfp, line, col)
             for c in res["incoming"]:
                 for ln in c["ranges"] or [c["item"]["line"]]:
                     rel = os.path.relpath(c["item"]["path"], absroot)
@@ -2361,8 +2551,9 @@ def ra_callers(defs: list[tuple[str, Item, Source]], root: str, timeout: float, 
 
 
 def ts_callers(defs: list[tuple[str, Item, Source]], timeout: float) -> tuple[list[tuple[str, int]] | None, set[str], str]:
-    """Call sites (path, line) from the TypeScript LanguageService's incoming calls of every definition (the tsconfig
-    nearest the defining file, its path aliases included), the files that project covers, or (None, {}, reason)."""
+    """Use sites (path, line) from the TypeScript LanguageService (the tsconfig nearest the defining file, its path aliases
+    included), the files that project covers, or (None, {}, reason): the incoming calls of a function, the references
+    (findReferences: member access and destructuring; the declarations left out) of a property, accessor or constant."""
     sites: list[tuple[str, int]] = []
     covered: set[str] = set()
     for fp, it, S in defs:
@@ -2373,7 +2564,7 @@ def ts_callers(defs: list[tuple[str, Item, Source]], timeout: float) -> tuple[li
         off = it.sig_start + (m.start() if m else 0)
         pos = off + sum(1 for ch in S.text[:off] if ord(ch) > 0xFFFF)
         try:
-            res = ts_call({"op": "callers", "ts": mod, "file": os.path.abspath(fp), "pos": pos}, timeout=timeout)
+            res = ts_call({"op": "references" if is_member(it) else "callers", "ts": mod, "file": os.path.abspath(fp), "pos": pos}, timeout=timeout)
         except Unusable as exc:
             return None, set(), str(exc)
         covered.update(os.path.normpath(f) for f in res.get("files", []))
@@ -2397,7 +2588,10 @@ def cmd_callers(a: argparse.Namespace) -> int:
     last = names[-1]
     files = list(walk_sources(a.root))
     defs = fn_definitions(a.symbol, [a.path] if a.path else files, member_kinds=True)
-    member = any(it.kind in CS_MEMBER_KINDS for _, it, _ in defs)
+    member_kinds: dict[str, set[str]] = {}
+    for _, it, _ in defs:
+        if is_member(it):
+            member_kinds.setdefault(it.lang, set()).add(it.kind)
     langs = {LANG_OF_EXT[os.path.splitext(fp)[1].lower()] for fp, _, _ in defs} or set(LANG_OF_EXT.values())
     found: dict[tuple[str, int], tuple[str, str]] = {}  # (path, line) -> (enclosing, exact|inferred)
     rust_defs = [d for d in defs if os.path.splitext(d[0])[1].lower() == ".rs"]
@@ -2424,7 +2618,7 @@ def cmd_callers(a: argparse.Namespace) -> int:
             # files outside the project the compiler loaded still get the name search
             ns_files = [f for f in files if LANG_OF_EXT[os.path.splitext(f)[1].lower()] != "typescript"
                         or os.path.normpath(os.path.abspath(f)) not in covered]
-    sites, skipped = name_search(ns_files, last, langs, member)
+    sites, skipped = name_search(ns_files, last, langs, member_kinds)
     if skipped:
         err(f"skipped {skipped} unreadable or unparsable file(s)")
     for key, who in sites.items():
@@ -2834,6 +3028,74 @@ class Stage
 }
 """
 
+MEMBERS_RS = r"""pub const LIMIT: u32 = 3;
+pub struct S { pub f: u32, g: Vec<(u8, u8)>, h: std::collections::HashMap<u8, u8> }
+pub enum E { A, B(u8), C { x: u8 } }
+impl S { pub const MAX: u8 = 9; }
+// f LIMIT in a comment
+fn mk(f: u32) -> S { S { f, g: vec![], h: Default::default() } }
+fn t(s: S) -> u32 {
+    let S { f, .. } = s;
+    let n = "f LIMIT";
+    let a = S { f: 1, g: vec![], h: Default::default() };
+    let _ = (E::A, E::C { x: 1 }, S::MAX);
+    s.f + a.f + LIMIT
+}
+"""
+
+MEMBERS_PY = '''TIMEOUT = 5
+
+
+class K:
+    mode = "a"
+    size: int = 3
+
+    @property
+    def label(self):
+        return self.mode
+
+    @label.setter
+    def label(self, v):
+        self.mode = v
+
+    def go(self):
+        # label in a comment
+        s = "label TIMEOUT"
+        return self.label + str(K.size) + str(TIMEOUT)
+
+
+from m import TIMEOUT
+print(K().label, K.mode)
+'''
+
+MEMBERS_TS = """export const LIMIT = 10
+export const cap = LIMIT
+export class Box {
+  size = 0
+  note = "size in a string"
+  // size in a comment
+  get label(): string {
+    return "x"
+  }
+}
+export function use(b: Box): number {
+  const { size } = b
+  return b.size + b.label.length
+}
+"""
+
+MEMBERS_JS = """export class Cfg {
+  get port() {
+    return 80
+  }
+}
+/** @param {Cfg} c */
+export function show(c) {
+  const { port } = c
+  return port
+}
+"""
+
 SEARCH_RS = r"""/// Parses the retry budget from the config.
 pub fn retry_budget() -> u32 { 3 }
 
@@ -3182,6 +3444,40 @@ def selftest() -> int:
             check(code == 0 and len(out.splitlines()) == 2 and "(2 more call sites — raise --limit or narrow --root)" in out, "callers: cap line")
             code, out, er = run("callers", "helper", "--root", cdir, "--path", mp)
             check(code == 0 and len(out.splitlines()) == 3, "callers: --path names the defining file")
+            # non-function members: every word use in code counts; comments, strings and the declaration do not
+            mdir = os.path.join(tmp, "members")
+            os.makedirs(mdir)
+            for n, t in (("m.rs", MEMBERS_RS), ("m.py", MEMBERS_PY)):
+                with open(os.path.join(mdir, n), "w", encoding="utf-8") as fh:
+                    fh.write(t)
+
+            def rows_of(*args: str) -> tuple[int, list[str], str]:
+                code, out, er = run("callers", *args, "--root", mdir, "--no-ra")
+                return code, sorted(int(x.split("  ")[0].rsplit(":", 1)[1]) for x in out.splitlines()), er  # type: ignore[return-value]
+
+            def lines_of(text: str, *needles: str) -> list[int]:
+                return sorted(L(text, n) for n in needles)
+
+            code, ls, er = rows_of("S.f")
+            check(code == 0 and ls == lines_of(MEMBERS_RS, "fn mk", "let S { f, .. }", "let a = S { f: 1", "s.f + a.f"), "callers rust field: `x.f`, `S { f: .. }`, `S { f, .. }` found; declaration, comment and string left out")
+            code, ls, _ = rows_of("S.h")
+            check(code == 0 and ls == lines_of(MEMBERS_RS, "fn mk", "let a = S { f: 1"), "callers rust field: a field after a generic type with a comma is a field")
+            code, ls, _ = rows_of("LIMIT")
+            check(code == 0 and ls == lines_of(MEMBERS_RS, "s.f + a.f"), "callers rust const: the use, not the declaration, comment or string")
+            code, ls, _ = rows_of("E.A")
+            check(code == 0 and ls == lines_of(MEMBERS_RS, "let _ = (E::A"), "callers rust enum variant: `Enum::Variant`")
+            code, ls, _ = rows_of("S.MAX")
+            check(code == 0 and ls == lines_of(MEMBERS_RS, "let _ = (E::A"), "callers rust associated const: `S::MAX`")
+            code, ls, _ = rows_of("C.x")
+            check(code == 0 and ls == lines_of(MEMBERS_RS, "let _ = (E::A"), "callers rust: a field of a struct-like variant")
+            code, ls, _ = rows_of("label")
+            check(code == 0 and ls == lines_of(MEMBERS_PY, "return self.label", "print(K().label"), "callers python property: attribute access without parentheses; defs, setter, comment, string left out")
+            code, ls, _ = rows_of("K.size")
+            check(code == 0 and ls == lines_of(MEMBERS_PY, "return self.label"), "callers python class attribute: `K.size`, not the annotated declaration")
+            code, ls, _ = rows_of("mode")
+            check(code == 0 and ls == lines_of(MEMBERS_PY, "return self.mode", "self.mode = v", "print(K().label"), "callers python class attribute: `self.mode` read and written, `K.mode`")
+            code, ls, _ = rows_of("TIMEOUT")
+            check(code == 0 and ls == lines_of(MEMBERS_PY, "return self.label", "from m import"), "callers python module constant: the bare name and the import; not the assignment, the string or the comment")
             code, out, er = run("callers", "never_called_anywhere", "--root", cdir)
             check(code == 1 and "no caller" in er and not out, "callers: none found is exit 1")
             code, _, er = run("callers", "(", "--root", cdir)
@@ -3193,7 +3489,7 @@ def selftest() -> int:
             os.makedirs(os.path.join(rroot, "crates", "a", "src"))
             with open(os.path.join(rroot, "Cargo.toml"), "w", encoding="utf-8") as fh:
                 fh.write("[workspace]\n")
-            lib = "".join(f"// line {i}\n" for i in range(1, 16)) + "fn run_loop() {\n    target_fn();\n}\nfn target_fn() {}\n"
+            lib = "".join(f"// line {i}\n" for i in range(1, 16)) + "fn run_loop() {\n    target_fn();\n}\nfn target_fn() {}\npub struct Rec { pub f: u8 }\nfn read(r: Rec) -> u8 { r.f }\n"
             with open(os.path.join(rroot, "crates", "a", "src", "lib.rs"), "w", encoding="utf-8") as fh:
                 fh.write(lib)
             here = os.path.dirname(os.path.abspath(__file__))
@@ -3206,6 +3502,15 @@ def selftest() -> int:
             os.environ[RA_CMD_ENV] = os.path.join(tmp, "no-such-server")
             code, out, er = run("callers", "target_fn", "--root", rroot)
             check(code == 0 and "rust-analyzer unavailable (cannot start" in er and "[inferred]" in out, "callers rust: a server that cannot start falls back")
+            # a field is used without call parentheses: rust-analyzer references (the declaration left out), not incoming calls
+            os.environ[RA_CMD_ENV] = shlex.join([sys.executable, os.path.join(here, "vr_ra.py"), "--fake-server"])
+            code, out, er = run("callers", "Rec.f", "--root", rroot, "--timeout", "30")
+            check(code == 0 and out.splitlines() == [f"{os.path.join(rroot, 'crates', 'a', 'src', 'lib.rs')}:21  read  [exact]  — fn read(r: Rec) -> u8 {{ r.f }}"] and not er,
+                  "callers rust field: rust-analyzer references are the rows, not the incoming calls, and the declaration is left out")
+            os.environ[RA_CMD_ENV] = shlex.join([sys.executable, os.path.join(here, "vr_ra.py"), "--fake-server", "hang"])
+            code, out, er = run("callers", "Rec.f", "--root", rroot, "--timeout", "2")
+            check(code == 0 and "rust-analyzer unavailable (rust-analyzer timed out after 2 s)" in er and out.splitlines() == [f"{os.path.join(rroot, 'crates', 'a', 'src', 'lib.rs')}:21  read  [inferred]  — fn read(r: Rec) -> u8 {{ r.f }}"],
+                  "callers rust field: a hung server falls back to the word search")
             os.environ.pop(RA_CMD_ENV, None)
 
             sdir = os.path.join(tmp, "search")
@@ -3311,6 +3616,32 @@ def ts_selftest(check, run, L, tmp: str, compiler: str | None) -> None:
     check(code == 0 and len(rows) == 4 and f"use.ts:{L(use_ts, 'return add(2, 3)')}  useIt  [inferred]" in out
           and "Button.tsx:9  Button  [inferred]" in out and "TypeScript compiler unavailable" in er,
           "ts callers by name search: overload signatures, comment and string left out")
+    # non-function members: property access and destructuring, without call parentheses
+    mem = os.path.join(tmp, "ts-members")
+    os.makedirs(os.path.join(mem, "src"))
+    for n, t in (("tsconfig.json", '{"compilerOptions": {"target": "ES2022", "module": "ESNext", "moduleResolution": "Bundler", "allowJs": true, "strict": true, "noEmit": true}, "include": ["src/**/*"]}'),
+                 ("src/m.ts", MEMBERS_TS), ("src/c.js", MEMBERS_JS)):
+        with open(os.path.join(mem, n), "w", encoding="utf-8") as fh:
+            fh.write(t)
+
+    def ts_rows(*args: str) -> tuple[list[str], str]:
+        code, out, er = run("callers", *args, "--root", mem)
+        found = [re.match(r".*:(\d+)  .*  \[(\w+)\]  — ", x) for x in out.splitlines()]
+        return ([f"{m.group(1)}/{m.group(2)}" for m in found if m] if code == 0 else [f"exit {code}"]), er
+
+    def ts_member_checks(how: str) -> None:
+        ls = lambda *ns: [f"{L(MEMBERS_TS, n)}/{how}" for n in ns]  # noqa: E731
+        rows, _ = ts_rows("Box.size")
+        check(rows == ls("const { size } = b", "return b.size"), f"ts property ({how}): destructuring and property access; declaration, comment, string left out")
+        rows, _ = ts_rows("Box.label")
+        check(rows == ls("return b.size"), f"ts getter ({how}): property access")
+        rows, _ = ts_rows("LIMIT")
+        check(rows == ls("export const cap"), f"ts const ({how}): the use, not the declaration")
+        rows, _ = ts_rows("Cfg.port")
+        check(rows == [f"{L(MEMBERS_JS, 'const { port }')}/{how}", f"{L(MEMBERS_JS, 'return port')}/{how}"] if how == "inferred" else rows == [f"{L(MEMBERS_JS, 'const { port }')}/{how}"],
+              f"js getter ({how}): destructuring")
+
+    ts_member_checks("inferred")
     repl = os.path.join(tmp, "dbl.txt")
     with open(repl, "w", encoding="utf-8") as fh:
         fh.write("export const double = (n: number): number => n + n")
@@ -3336,6 +3667,8 @@ def ts_selftest(check, run, L, tmp: str, compiler: str | None) -> None:
         code, out, er = run("callers", "add", "--root", root, "--path", math_ts)
         check(code == 0 and "Button.tsx:9  Button  [exact]" in out and "useIt  [exact]" in out and "[inferred]" not in out
               and not er, "ts callers by the LanguageService: through the `@/` path alias, rows exact")
+        _TS_CACHE.clear()
+        ts_member_checks("exact")
     else:
         print("code_nav selftest: TypeScript compiler checks skipped (set CODE_NAV_TS to a typescript/lib/typescript.js to run them)")
 
