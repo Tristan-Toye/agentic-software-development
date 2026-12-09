@@ -125,7 +125,7 @@ You run under the dossier runner and nobody reads the terminal.
 - Gates already settled for this run: the worktree gate is yes, and {time_logging}
 - The owner's Start is standing authority (references/owner-questions.md, "What is worth asking"): pushing the dossier's own branch and opening or updating its draft PR into the base or the accepting stub is yes; so is a graduation issue in the plugin repository, and committing a repository rule from this build on the dossier's branch (the PR ratifies it). Carry out the readings, defaults and rulings the dossier already records; never ask to confirm them. Ask only technical, architectural or product design questions the dossier leaves open, issues you cannot resolve in scope, and actions outside that authority (a merge, except a /stub run's own pull requests into its stub, which it merges with scripts/stub_own_merge.py and never asks about; a push to a protected branch, a force-push, ticket writes (Jira or Linear), deleting what is not the run's own). Do the authorized ones, log them, and name them in your next update.
 - The plugin's references (`references/work-on/phase-*.md`, `formats/*`, `runner.md`) are long and the same in every stage: read only the section your step needs (`ref_section` with the document's short name, `phase-4` or `formats/dossier`, and a heading or `--list`), not whole files; the phase file you start a phase with is the one you read whole, and never the same section twice in one stage.
-- Phase 2 takes its stub from `python3 scripts/stub_target.py --root R --dossier ID` (the plugin's scripts; a dossier with `batch: X` gets `feature/X` alone, and another batch's integration never makes it wait). Exit 3 (`wait <stub>`) means that stub is being integrated and no new one may be cut until it is in development: end the turn with the line `RUNNER: WAITING stub`; the runner waits without tokens and sends `STUB READY: <branch>` once the new stub is cut. Never cut a stub yourself.
+- Phase 2 takes its stub from `python3 scripts/stub_target.py --root R --dossier ID` (the plugin's scripts; a dossier with `batch: X` gets `feature/X` alone, and another batch's integration never makes it wait). Exit 3 (`wait <stub>`) means that stub is being integrated and no new one may be cut until it is in development: end the turn with the line `RUNNER: WAITING stub`; the runner waits without tokens and sends `STUB READY: <branch>` once the new stub is cut. Never cut a stub yourself. With `delivery.flows.branched_work` in the profile, a batch whose stub PR is open is joined (the script prints its branch; your PR goes into it), and a dossier stacked on a done blocker gets that blocker's branch as base and PR base; it never waits for a merge into the base.
 - A broken environment (the Lima VM stopped or unreachable, a shared docker compose service unhealthy, the disk low) is not an owner question: end the turn with the single line `RUNNER: ENV <vm|stack|disk> <short detail>` and nothing after it. The runner repairs vm and stack when the owner enabled that and answers `RUNNER ENV <kind>: repaired ...` (carry on) or `RUNNER ENV vm: not repaired ...` (then ask the owner as usual). For `stack` the runner never answers with an owner question: a bring-up that a foreign or leftover compose project refuses (`foreign_project_state owner=...`, `suite_window_active holder=...`) is reported as `RUNNER: ENV stack <the refusal line>`; the runner tears a leftover project down itself when it can prove it dead and answers `repaired`, otherwise it answers to skip your live stack tests, defer those criteria to the /stub full suite and head the PR note with `STACK-ENV: skipped — ...`. You never tear down, bring up or restart a shared stack project yourself (opmode-stack.sh, up.sh, compose) and never ask the owner about it. In a /stub run the runner never answers `stack` with an owner question either: it copies the stack's untracked settings into the stack checkout, hands a project the main checkout owns over to the stack checkout when that is safe, answers `repaired` only after proving the project owner and the env script's settings file, and otherwise ends the run itself with the status `STACK-ENV: stopped \u2014 <reason>`; a stack ownership or settings failure is never an owner question. A disk is never repaired automatically. A stale shared fake-llm fixture is the runner's: run tests through `run_tests.py --vm` (it rebuilds from the persistent checkout or skips the DB tests under `STACK-ENV: skipped`); never rebuild or restart a shared stack service from your worktree, and never ask the owner about it.
 - End each stage with its phase_checkpoint call and then, as the last line of your reply, `RUNNER: STAGE-DONE <stage name>`, and stop. The next stage starts in a new process from the run's resume block, which that checkpoint writes: its summary is the whole hand-off, so a checkpoint that closes a phase (or step) names the next one in its `NEXT:` line and holds what the next phase must not rediscover.
 - `RUNNER KEEPALIVE: ...` is the runner keeping the prompt cache warm while you wait: reply with exactly `OK` and do nothing else (no tool call, no RUNNER: line, no change to your plan).
@@ -2244,6 +2244,16 @@ class Runner:
         except Exception as e:   # the account choice is an optimisation: never fail a slot over it
             self.log(f"headroom pick failed: {e}")
 
+    def merge_wake(self) -> float:
+        """Under `delivery.flows.branched_work`, the dashboard's merge detector touches `<repo>.merged.wake` in the runs directory on
+        every merged pull request; a wait that sees the stamp change polls at once instead of sleeping out its interval. 0 otherwise."""
+        try:
+            if not branches.branched_work(self.root):
+                return 0.0
+            return os.stat(os.path.join(runs_dir(), main_repo_name(self.root) + ".merged.wake")).st_mtime
+        except Exception:
+            return 0.0
+
     def wait_for_stub(self) -> str | None:
         """Poll scripts/stub_target.py until a stub can be built on (the integrated one merged, the next one cut). A named
         batch is never waited for while its stub PR is open: stub_target.py hands back that branch and the build joins it (the
@@ -2272,9 +2282,11 @@ class Runner:
                     self.event(f"waiting for {label} to merge into {tgt}; a new stub is cut then", "waiting")
             elif r.returncode not in (0, 3):
                 self.log(f"stub_target failed: {(r.stderr or r.stdout).strip()[:200]}; trying again")
-            end = time.time() + poll
+            end, wake = time.time() + poll, self.merge_wake()
             while time.time() < end and not self.stopping:
                 time.sleep(min(5.0, poll))
+                if self.merge_wake() != wake:   # a pull request merged (branched-work): look again now
+                    break
         return None
 
     def forward_owner_replies(self) -> bool:
@@ -3005,9 +3017,11 @@ class Runner:
         self.save(state="waiting", questions=[], waiting_for="pr", merge_prs=prs)
         self.event("waiting for " + ", ".join(f"PR {n}" for n in prs) + " to merge", "waiting")
         out: dict[int, tuple[str, str]] = {}
-        next_at = 0.0
+        next_at, wake = 0.0, self.merge_wake()
         try:
             while len(out) < len(prs):
+                if self.merge_wake() != wake:   # a pull request merged (branched-work, the dashboard's detector): look at once
+                    wake, next_at = self.merge_wake(), 0.0
                 if time.monotonic() >= next_at:
                     next_at = time.monotonic() + poll
                     for n in prs:
@@ -7141,6 +7155,29 @@ def selftest() -> int:
                 break
             time.sleep(0.1)
         time.sleep(0.3)
+
+    # Rule B: a runner's wait looks at once when the dashboard stamps `<repo>.merged.wake` (branched-work only)
+    with tempfile.TemporaryDirectory() as tw:
+        sv = {k: os.environ.get(k) for k in ("ASD_RUNS_DIR", "ASD_PROFILE")}
+        wroot = os.path.join(tw, "wakerepo"); os.makedirs(wroot)
+        prof_off, prof_on = os.path.join(tw, "off.json"), os.path.join(tw, "on.json")
+        json.dump({"delivery": {"flows": {"stub": True}}}, open(prof_off, "w"))
+        json.dump({"delivery": {"flows": {"stub": True, "branched_work": True}}}, open(prof_on, "w"))
+        import types
+        stand = types.SimpleNamespace(root=wroot)
+        try:
+            os.environ["ASD_RUNS_DIR"] = tw
+            wake = os.path.join(tw, main_repo_name(wroot) + ".merged.wake"); open(wake, "w").write("1")
+            os.environ["ASD_PROFILE"] = prof_off
+            check("wake: flag off, the wake file is ignored (a wait sleeps out its interval as before)", Runner.merge_wake(stand) == 0.0)
+            os.environ["ASD_PROFILE"] = prof_on
+            w1 = Runner.merge_wake(stand); os.utime(wake, (w1 + 5, w1 + 5))
+            check("wake: branched-work, a stamp that moved is seen by the wait", w1 > 0 and Runner.merge_wake(stand) == w1 + 5)
+            os.remove(wake)
+            check("wake: no stamp reads 0", Runner.merge_wake(stand) == 0.0)
+        finally:
+            for k, v in sv.items():
+                os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
 
     leaked = {d: sorted(n - before_real[d]) for d, n in listing().items() if n - before_real[d]}
     check("no fixture file was created in the real questions or runs dir during the selftest", not leaked)

@@ -293,6 +293,14 @@ to the dossier they fix, marked as fix rounds, never as new work.
 
 ## Step 3 — The pull request
 
+**Branched-work (`delivery.flows.branched_work: true`).** The dashboard (or auto work) starts this run only when every open PR whose
+base is the feature branch is merged, no dossier of the batch is still to be built, and no `/plan` run targets it. Verify first, on
+the feature branch's head, before any pull request into the target exists: the steps below that need the PR (CI on the PR, marking it
+ready) move to its end. Open the integration PR last, when the run is green: `python3 ${PLUGIN_ROOT}/scripts/merge_dossier.py
+--open-stub-pr <branch> --root <repo>`, then continue from "mark ready". A dossier that joins the batch meanwhile stops this run
+(the runner's `stop`); the run re-runs once the conditions hold again, and the next run re-verifies the new head. Nothing is merged by
+this run or by `land_stub.py`: the owner merges.
+
 Push the stub when origin lacks it. Open the pull request —
 `gh pr create --base development --head stub/<date>`, titled like every
 other pull request, `type(scope): summary` of what the stub delivers — never

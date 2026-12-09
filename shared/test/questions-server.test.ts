@@ -12,14 +12,14 @@ import { slackMessageFor, pendingSlack } from "../questions/runslack.ts"
 import { canIntegrate, integrationPhase, integrationStopped, markIntegrating, readIntegrate, readUpdates, readRunner, summaryOf, renderMarkdown, readConversation, readBlocks, checkRule, runnerActive } from "../questions/runstore.ts"
 import { blockedTarget } from "../claude/permission-denied.ts"
 import { mergeSpawns, inTimeline } from "../questions/timeline.ts"
-import { nextMerges, dossierOfPr } from "../questions/merges.ts"
+import { nextMerges, dossierOfPr, freshMerges, readMergedPrs, writeMergedPrs, touchMergeWake, mergeWakeFile } from "../questions/merges.ts"
 import { agentCounts, runStatusText, statusBlocks, openerBlocks } from "../questions/runstatus.ts"
 import { mergeTimeline, parseRecord, logEntries, classify, groupByPhase, nowPanel, splitSections, commandStep } from "../questions/timeline.ts"
 import { blockedByOf, controlsFor, resolveTicketBlockers, runTarget } from "../questions/controls.ts"
 import { readAccounts } from "../questions/accounts.ts"
 import { execFileSync } from "node:child_process"
 import { planningRuns, planningRunsAsync } from "../questions/planning.ts"
-import { flowsOf, flowViews, setFlow } from "../questions/deliveryflows.ts"
+import { branchedWork, flowsOf, flowViews, setFlow } from "../questions/deliveryflows.ts"
 import { trustOf } from "../questions/trustreport.ts"
 import { argvFor, autoWorkMode, autoWorkOn, buildFacts, eagerMergeOn, factsOn, markMerged, readAutoState, viewsFor } from "../questions/autowork.ts"
 
@@ -1317,6 +1317,31 @@ try {
     rmSync(td, { recursive: true, force: true })
   }
   rmSync(dir, { recursive: true, force: true })
+}
+{
+  // Branched-work (delivery.flows.branched_work): Rule B, every merged PR is a trigger; Rule C/the flag, read like scripts/branches.py.
+  const td = mkdtempSync(join(tmpdir(), "bw-"))
+  const M = (number: number, base: string, at: string) => ({ number, headRefName: `feat/w-${number}`, mergedAt: at, base })
+  const f1 = freshMerges(null, [M(5, "feature/a", "2026-12-01T10:00:00Z")])
+  check("branched-work merges: the first look only records, nothing is fresh", f1.fresh.length === 0 && f1.seen.join() === "5")
+  const f2 = freshMerges(f1.seen, [M(5, "feature/a", "2026-12-01T10:00:00Z"), M(7, "feature/a", "2026-12-02T10:00:00Z"), M(6, "main", "2026-12-01T12:00:00Z")])
+  check("branched-work merges: a merge into any base is fresh once, oldest first; one already seen is not", f2.fresh.map((p) => p.number).join() === "6,7" && freshMerges(f2.seen, [M(6, "main", "x"), M(7, "feature/a", "y")]).fresh.length === 0, JSON.stringify(f2))
+  writeMergedPrs("bwrepo", [1, 2, 3], td)
+  check("branched-work merges: the seen numbers round-trip; a repo never looked at reads null", readMergedPrs("bwrepo", td)?.join() === "1,2,3" && readMergedPrs("nobody", td) === null)
+  touchMergeWake("bwrepo", td)
+  check("branched-work merges: the wake stamp is written for the waiting runners", existsSync(mergeWakeFile("bwrepo", td)))
+  const profOn = join(td, "on.json"), profOff = join(td, "off.json")
+  writeFileSync(profOn, JSON.stringify({ delivery: { flows: { stub: true, branched_work: true } } }))
+  writeFileSync(profOff, JSON.stringify({ delivery: { flows: { stub: true } } }))
+  const saved = process.env.ASD_PROFILE
+  try {
+    process.env.ASD_PROFILE = profOn
+    const on = branchedWork(td)
+    process.env.ASD_PROFILE = profOff
+    const off = branchedWork(td)
+    check("branched-work flag: on only when the profile says delivery.flows.branched_work: true; off without it or without a root", on === true && off === false && branchedWork(undefined) === false, `${on} ${off}`)
+  } finally { if (saved === undefined) delete process.env.ASD_PROFILE; else process.env.ASD_PROFILE = saved }
+  rmSync(td, { recursive: true, force: true })
 }
 console.log(failed ? `FAIL (${failed})` : "PASS (all cases)")
 process.exit(failed ? 1 : 0)

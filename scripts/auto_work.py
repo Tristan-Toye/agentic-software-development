@@ -817,6 +817,9 @@ def transient_hold(st: dict, key: str, out: str) -> bool:
 def queue_docs(root: str, into: str = "") -> tuple[bool, list[int], str]:
     """The dashboard's "Merge all" for non-code PRs: every ready plan/docs PR joins the merge queue. Returns the numbers.
     `into` (handoff mode): only the PRs into that one stub or batch branch; a PR into the base branch is never queued."""
+    import branches
+    if branches.branched_work(root):   # delivery.flows.branched_work: docs PRs are merged by a human
+        return True, [], ""
     script = os.environ.get("ASD_DOCS_MERGE_BIN") or os.path.join(HERE, "merge_docs_prs.py")
     try:
         p = subprocess.run([sys.executable, script, "merge", "--root", root, *(["--into", into] if into else [])], capture_output=True, text=True, timeout=600, stdin=subprocess.DEVNULL)
@@ -1801,6 +1804,9 @@ def blocks_eager(repo: str, run: dict, root: str = "") -> bool:
 def eager_step(repo: str, root: str, facts: dict) -> list[str]:
     """Eager merge: every finished dossier on an open stub joins the merge queue, once; with kanban on, so does every finished
     kanban dossier with an open PR into development, while development's CI is green. Returns the ones enqueued."""
+    import branches
+    if branches.branched_work(root):   # delivery.flows.branched_work: nothing merges by itself, a human merges every PR
+        return []
     stubs = [s["branch"] for s in facts.get("stubs") or [] if s.get("branch")]
     unqueued = [r for r in facts.get("runs") or [] if not blocks_eager(repo, r, root)]
     handoff = mode_of(root) == "handoff"   # open deferred items hold nothing: they are the owner's, the dossier joins its own batch branch
@@ -2893,11 +2899,18 @@ def holds_selftest(check) -> None:
         prof = os.path.join(tmp, "profile.json")
         json.dump({"branches": {"base": "main", "release": None},
                    "delivery": {"stub": {"branch": "feature/<name>", "target": "main", "verify": "ci"}}}, open(prof, "w"))
+        prof_bw = os.path.join(tmp, "bw.json")
+        json.dump({"branches": {"base": "main", "release": None},
+                   "delivery": {"flows": {"stub": True, "branched_work": True}, "stub": {"branch": "feature/<name>", "target": "main", "verify": "ci"}}}, open(prof_bw, "w"))
         os.environ.update(ASD_RUNS_DIR=runs, ASD_PROFILE=prof)
         repo = repo_name(root)
         doc = lambda f, status, batch="alpha": open(os.path.join(dd, f + ".md"), "w").write(f"---\nid: {f[:4]}\nstatus: {status}\nbatch: {batch}\n---\n")
         calls: list[str] = []
         try:
+            doc("W-05-e", "planned")
+            check("flag off: a planned dossier of the batch holds nothing (today's behaviour)", integrate_holds(root, "feature/alpha") == [])
+            os.environ["ASD_PROFILE"] = prof_bw
+            os.remove(os.path.join(dd, "W-05-e.md"))
             doc("W-01-a", "done"); doc("W-02-b", "pr"); doc("W-03-c", "dropped"); doc("W-04-d", "ready", "beta")
             check("holds: built (pr), done and dropped dossiers of the batch hold nothing; another batch's does not count", integrate_holds(root, "feature/alpha") == [])
             doc("W-05-e", "planned"); doc("W-06-f", "building")
@@ -2908,6 +2921,16 @@ def holds_selftest(check) -> None:
             check("holds: a live /plan run for the batch holds it", integrate_holds(root, "feature/alpha") == ["W-07 (plan run live)"], str(integrate_holds(root, "feature/alpha")))
             os.remove(os.path.join(runs, f"{repo}.W-07.runner.json"))
             check("holds: nothing left, nothing held", integrate_holds(root, "feature/alpha") == [])
+            # Rule C: humans merge. No automatic merge under the flag: eager and docs return at once; without it they work as before.
+            facts_c = {"stubs": [{"branch": "feature/alpha", "state": "accepting"}], "runs": [{"id": "W-01", "state": "done", "batch": "alpha", "command": "work-on"}]}
+            check("branched-work: the eager merge enqueues nothing, and the docs merge queues nothing",
+                  eager_step(repo, root, facts_c) == [] and queue_docs(root) == (True, [], ""))
+            os.environ["ASD_DOCS_MERGE_BIN"] = os.path.join(tmp, "nope.py")
+            os.environ["ASD_PROFILE"] = prof
+            ok_off, _n, _o = queue_docs(root)
+            check("flag off: the docs merge still runs its script (here a missing one: not ok, never silently skipped)", not ok_off)
+            os.environ.pop("ASD_DOCS_MERGE_BIN", None)
+            os.environ["ASD_PROFILE"] = prof_bw
             # the paused integration (a dossier joined the open batch and its /stub run was stopped)
             start_integrate = lambda r, b: (calls.append(b) or (True, ""))
             st = {"repo": repo, "root": root, "seen": [], "members": [], "handoff": {}, "paused": False, "done_batches": []}

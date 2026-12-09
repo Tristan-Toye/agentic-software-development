@@ -20,6 +20,27 @@ export function writeMergeSeen(repo: string, seen: MergeSeen, dir = runsDir()): 
   renameSync(f + ".tmp", f)
 }
 
+/** Branched-work (`delivery.flows.branched_work`): every merged PR, whatever its base, is a trigger (Rule B: re-evaluate on every merge,
+ * so no runner has to poll for minutes). The numbers the detector has already acted on, per repo; the first look only records. */
+export const mergedPrsFile = (repo: string, dir = runsDir()): string => join(dir, `${repo}.merged-prs.json`)
+export const mergeWakeFile = (repo: string, dir = runsDir()): string => join(dir, `${repo}.merged.wake`)
+export function readMergedPrs(repo: string, dir = runsDir()): number[] | null {
+  try { const v = JSON.parse(readFileSync(mergedPrsFile(repo, dir), "utf8")); return Array.isArray(v) ? v.map(Number) : null } catch { return null }
+}
+export function writeMergedPrs(repo: string, nums: number[], dir = runsDir()): void {
+  const f = mergedPrsFile(repo, dir)
+  writeFileSync(f + ".tmp", JSON.stringify(nums.slice(-500)))
+  renameSync(f + ".tmp", f)
+}
+/** The merged PRs not acted on yet (none on the first look, `seen` null: old merges never trigger) and the numbers to remember. */
+export function freshMerges(seen: number[] | null, found: MergedPr[]): { fresh: MergedPr[]; seen: number[] } {
+  const have = new Set(seen ?? [])
+  const fresh = seen === null ? [] : found.filter((p) => !have.has(p.number)).sort((a, b) => a.mergedAt.localeCompare(b.mergedAt) || a.number - b.number)
+  return { fresh, seen: [...new Set([...have, ...found.map((p) => p.number)])] }
+}
+/** Stamp the repo's wake file: a runner waiting on a merge (run_dossier.py `merge_wake`) polls at once when it changes. */
+export function touchMergeWake(repo: string, dir = runsDir()): void { writeFileSync(mergeWakeFile(repo, dir), String(Date.now())) }
+
 /**
  * A /stub run's own fix round, `fix/<ID>-stub<slug>-<round>` (the pattern stub_own_merge.py merges). The run merges it
  * and still works in its worktree afterwards, so a cleanup started here would remove that worktree under it: the

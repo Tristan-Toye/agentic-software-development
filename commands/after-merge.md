@@ -71,6 +71,8 @@ List them (`gh pr list --base <stub> --state open --json number,headRefName,base
 plus any open pull request whose base was the merged head branch (a stacked
 one):
 
+- With `delivery.flows.branched_work: true` the detector has already run `merge_dossier.py --restack <merged head> --into <base>`:
+  a PR stacked on the merged branch is retargeted and the base merged into it (never a rebase, never a force-push); check it and say so.
 - **A stacked pull request on the merged branch**: retarget it to the stub
   (`gh pr edit <n> --base <stub>`), if GitHub has not already.
 - **Mergeable**: nothing to do; it is the owner's to merge.

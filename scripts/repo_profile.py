@@ -49,9 +49,9 @@ def _NULL_STR(v):
 def _flows(v):
     if v is None:
         return None
-    if not isinstance(v, dict) or set(v) - {"stub", "kanban"} or not all(isinstance(x, bool) for x in v.values()):
-        return "is null or {\"stub\": bool, \"kanban\": bool}"
-    if not any(v.values()):
+    if not isinstance(v, dict) or set(v) - {"stub", "kanban", "branched_work"} or not all(isinstance(x, bool) for x in v.values()):
+        return "is null or {\"stub\": bool, \"kanban\": bool, \"branched_work\": bool}"
+    if not (v.get("stub") or v.get("kanban")):
         return "turns both flows off; one must stay on"
     return None
 
@@ -440,6 +440,7 @@ def selftest() -> int:
             for bad_doc, frag in ((
                     {"contract_docs": "maybe"}, "contract_docs"), ({"features": {"adr": "yes"}}, "features.adr"),
                     ({"delivery": {"flows": {"stub": False, "kanban": False}}}, "both flows off"),
+                    ({"delivery": {"flows": {"stub": True, "branched_work": "yes"}}}, "delivery.flows"),
                     ({"standards": {"wizard": ["x.md"]}}, "wizard"), ({"languages": ["cobol"]}, "languages"),
                     ({"tracker": {"kind": "trello"}}, "tracker.kind"),
                     ({"tracker": {"via": "rest"}}, "tracker.via"),

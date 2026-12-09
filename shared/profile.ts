@@ -16,7 +16,7 @@ export type Profile = {
   tracker: { kind: "jira" | "linear" | "none"; via: "api" | "mcp"; require_issue: boolean; team: string | null; token_file: string | null }
   nav: { structural: boolean; contract: "everywhere" | "surface" | "off"; enforce: "redirect" | "surface" | "off" }
   delivery: {
-    flows: { stub?: boolean; kanban?: boolean } | null
+    flows: { stub?: boolean; kanban?: boolean; branched_work?: boolean } | null
     stub: { branch: string; target: string; verify: string; unbatched: "shared" | "own" }
     kanban: { target: string; verify: string }
     merge_method: "merge" | "squash" | "rebase"

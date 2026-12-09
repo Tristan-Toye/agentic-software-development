@@ -36,10 +36,10 @@ import { checkDirtyMains, dirtyMainReading } from "./mainlock.ts"
 import { api, apiGet, channelNameFor, keychainAsync, pageLink, POINTER_TEXT, questionBlocks, runSocket, type OwnerAction } from "./slack.ts"
 import { agentCounts, openerBlocks, statusBlocks, type StatusRun } from "./runstatus.ts"
 import { readAccounts, readAccountsAsync, usageDir } from "./accounts.ts"
-import { mergeDetectorEnabled, nextMerges, readMergeSeen, writeMergeSeen, type MergedPr } from "./merges.ts"
+import { freshMerges, mergeDetectorEnabled, nextMerges, readMergedPrs, readMergeSeen, touchMergeWake, writeMergedPrs, writeMergeSeen, type MergedPr } from "./merges.ts"
 import { sh } from "./runs.ts"
 import { enableScanWorker } from "./scanpool.ts"
-import { flowsFile, flowViewsAsync, setFlow } from "./deliveryflows.ts"
+import { branchedWork, flowsFile, flowViewsAsync, setFlow } from "./deliveryflows.ts"
 import { trustViews } from "./trustreport.ts"
 import { argvFor, buildFacts, factsOnAsync, markMerged, runAutoWork, tickAutoWork, viewsFor, viewsForAsync } from "./autowork.ts"
 import { logBlock } from "../claude/permission-denied.ts"
@@ -821,7 +821,7 @@ export async function handle(req: Request): Promise<Response> {
   if (req.method === "POST" && path === "/api/stub/control") {
     const origin = req.headers.get("origin")
     if (origin && origin !== `http://${host}`) return json({ error: "bad origin" }, 403)
-    const b = await req.json().catch(() => ({})) as { repo?: string; branch?: string; action?: string }
+    const b = await req.json().catch(() => ({})) as { repo?: string; branch?: string; action?: string; force?: boolean }
     const rs = (await getStubsA(true)).repos.find((r) => r.repo === b.repo)
     const stub = rs?.stubs.find((x) => x.branch === b.branch)
     const pre = rs ? batchBranches(rs.main).prefix : "stub/"
@@ -832,7 +832,8 @@ export async function handle(req: Request): Promise<Response> {
       // script holds the same lock (`<key>.integrate.lock`) for the race this cannot see, and a second process exits at once.
       if (readIntegrate(`${rs.repo}.${slug}`)?.state === "merging") return json({ ok: true, already: true })
       const fd = openSync(join(runsDir(), `${rs.repo}.${slug}.integrate.log`), "a")
-      const proc = Bun.spawn(["python3", mergeScript(), "--integrate", stub.branch, "--root", rs.main], { stdout: fd, stderr: fd, stdin: "ignore" })
+      // `force` is the owner's override of the pending-work and open-PR holds (delivery.flows.branched_work; merge_dossier.py --override-pending)
+      const proc = Bun.spawn(["python3", mergeScript(), "--integrate", stub.branch, "--root", rs.main, ...(b.force === true ? ["--override-pending"] : [])], { stdout: fd, stderr: fd, stdin: "ignore" })
       proc.unref()
       markIntegrating(`${rs.repo}.${slug}`, { pid: proc.pid, root: rs.main, branch: stub.branch })   // so the button goes with this response
       emitChange("stubs")
@@ -1271,6 +1272,7 @@ const mergeScript = (): string => process.env.ASD_MERGE_BIN || join(import.meta.
  * waits for the next poll. The first look only records what is already merged. `ASD_MERGE_DETECTOR=0` turns it off.
  */
 let mergeInflight = false
+let kickAutoWork: () => void = () => {}   // set in main: one automatic-work look now (Rule B)
 async function checkMerges(): Promise<void> {
   if (mergeInflight || !mergeDetectorEnabled() || process.env.ASD_RUNS_NO_GH === "1") return
   mergeInflight = true
@@ -1278,19 +1280,30 @@ async function checkMerges(): Promise<void> {
     const st = await getStubsA(true)
     const runs = (await getRunsA(true)).runs
     for (const rr of st.repos) {
-      if (!rr.open.length) continue
+      const bw = branchedWork(rr.main)   // delivery.flows.branched_work: every merged PR is a trigger, whatever its base
+      if (!rr.open.length && !bw) continue
       // Only a main checkout: a scan that took a worktree for a repo (its `.git` is a file) must not baseline or start runs.
       try { if (!statSync(join(rr.main, ".git")).isDirectory()) continue } catch { continue }
       const found: MergedPr[] = []
       let ok = true
-      for (const base of rr.open) {
-        const out = await sh([...GIT_HOST, "pr", "list", "--base", base, "--state", "merged", "--limit", "50", "--json", "number,headRefName,mergedAt"], rr.main, 15_000)
+      for (const base of bw ? [""] : rr.open) {
+        const out = await sh([...GIT_HOST, "pr", "list", ...(base ? ["--base", base] : []), "--state", "merged", "--limit", "50", "--json", "number,headRefName,mergedAt,baseRefName"], rr.main, 15_000)
         let l: any[] | null = null
         try { l = JSON.parse(out) } catch { /* gh failed */ }
         if (!Array.isArray(l)) { ok = false; break }
-        for (const x of l) found.push({ number: Number(x.number), headRefName: String(x.headRefName ?? ""), mergedAt: String(x.mergedAt ?? ""), base })
+        for (const x of l) found.push({ number: Number(x.number), headRefName: String(x.headRefName ?? ""), mergedAt: String(x.mergedAt ?? ""), base: base || String(x.baseRefName ?? "") })
       }
       if (!ok) continue   // a failed gh call never counts as "nothing merged": the baseline would miss it
+      if (bw) {
+        // Rule B: a merged PR restacks the PRs that were stacked on it (merge, never rebase), wakes the waiting runners and gives auto work a look now.
+        const m = freshMerges(readMergedPrs(rr.repo), found)
+        for (const p of m.fresh) {
+          const o = await sh(["python3", mergeScript(), "--root", rr.main, "--restack", p.headRefName, "--into", p.base], rr.main, 120_000)
+          log(`merge detector: ${rr.repo} PR ${p.number} (${p.headRefName}) merged into ${p.base} — restack: ${o.trim().split("\n").pop() || "nothing stacked on it"}`)
+        }
+        writeMergedPrs(rr.repo, m.seen)
+        if (m.fresh.length) { try { touchMergeWake(rr.repo) } catch { /* a wait polls on its own interval */ } kickAutoWork(); emitChange("runs") }
+      }
       const mine = runs.filter((r) => r.repo === rr.repo)
       const dossiers = mine.map((r) => ({ id: r.id, pr: r.pr ? String(r.pr.number) : undefined }))
       const busy = (id: string) => runnerActive(mine.find((r) => r.id === id)?.runner ?? null)
@@ -1388,6 +1401,7 @@ async function main(): Promise<void> {
     const onFacts = new Set((await Promise.all([...new Set(runs.map((r) => r.repo))].map(async (r) => ((await factsOnAsync(r, undefined, undefined, rootOf.get(r))) ? r : null)))).filter((r): r is string => r !== null))
     tickAutoWork(buildFacts(runs, stubs, (r) => onFacts.has(r)))
   } catch { /* the next tick tries again */ } }
+  kickAutoWork = () => void autoWorkTick()
   setTimeout(reviveQueues, 5_000)
   setInterval(reviveQueues, 120_000)
   // The disk watch: reclaim unused build output before the disk fills, and say so once when it drops below the floor.

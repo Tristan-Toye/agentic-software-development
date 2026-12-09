@@ -328,6 +328,10 @@ This is the step everything else depends on.
     `feature/X` only. A profile with `delivery.stub.unbatched: "own"` gives a dossier without
     `batch:` a batch of its own, named after its file (`W-001-some-slug.md` is `some-slug`,
     `feature/some-slug`): the same rules, `stub_target.py` reads it through `branches.dossier_batch`.
+    With `delivery.flows.branched_work: true` a named batch whose stub PR is open is joined, not waited for: the script
+    prints that branch (and a note on stderr), the PR goes into it, and the stub PR grows; a dossier stacked on a done
+    blocker gets the blocker's branch instead (`stack: <branch>`, see phase 0). A newest PR that is CLOSED means the batch
+    branch is closed: the next branch is cut, as after a merge.
     Otherwise, without `batch:` the rule is: the newest `stub/<date>` with no pull request into
     `development`, or a new one it cuts from `origin/development`, but only
     when no stub is being integrated. Exit 3 (`wait <stub>`) means that stub's

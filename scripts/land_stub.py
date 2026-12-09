@@ -305,6 +305,12 @@ def land(root: str, branch: str, finished: list[str] | None = None, dry: bool = 
             write_json(state_path, {"state": "skipped", "reasons": [why, f"verify is {verify}: /stub marks the PR ready, the merge is the owner's"], "ts": now()})
         print(f"land_stub: {branch}: {why}")
         return 0
+    if branches.branched_work(root):
+        why = "skipped — delivery.flows.branched_work (repo profile): a human merges the stub's pull request"
+        if not dry:
+            write_json(state_path, {"state": "skipped", "reasons": [why], "ts": now()})
+        print(f"land_stub: {branch}: {why}")
+        return 0
     if handoff(root):
         why = "skipped — auto_work.mode is handoff (repo profile): the merge into the target is the owner's"
         if not dry:
@@ -544,6 +550,14 @@ def selftest() -> int:
             rc, st = run_land()
             check("handoff: land records skipped and merges nothing", rc == 0 and st["state"] == "skipped" and "pr merge" not in calls(), st)
             check("handoff: --enable is refused", main(["--enable", "--root", w]) == 1)
+        finally:
+            os.environ.pop("ASD_PROFILE", None) if prev_p is None else os.environ.__setitem__("ASD_PROFILE", prev_p)
+        json.dump({"delivery": {"flows": {"stub": True, "branched_work": True}}}, open(prof, "w"))
+        os.environ["ASD_PROFILE"] = prof
+        try:
+            setup(); rc, st = run_land()
+            check("branched-work: land records skipped and merges nothing (a human merges the stub's PR)",
+                  rc == 0 and st["state"] == "skipped" and "branched_work" in st["reasons"][0] and "pr merge" not in calls(), st)
         finally:
             os.environ.pop("ASD_PROFILE", None) if prev_p is None else os.environ.__setitem__("ASD_PROFILE", prev_p)
         setup(state="MERGED"); rc, st = run_land()

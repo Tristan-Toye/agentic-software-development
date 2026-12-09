@@ -393,6 +393,20 @@ the recorded checkpoints.
   `ASD_STUB_POLL` seconds (default 300) without spending tokens, and once the
   integrated stub has merged and the new stub is cut, takes a run slot and
   sends `STUB READY: <branch>` into the same session.
+- **Branched-work (`delivery.flows.branched_work: true`).** The stub breakpoint is not
+  raised for a named batch whose PR is open: `stub_target.py` hands back that batch
+  branch and the build joins it (the event names the branch and the PR, e.g.
+  "stub feature/x (#12) is being integrated; joining it"). A dossier whose
+  blockers are built but not merged builds on the one branch that holds them all
+  (`stub: <branch>`), or waits until they are merged into one. A wait polls every
+  `ASD_STUB_POLL` / `ASD_PR_POLL` seconds as before, and also at once when
+  `<repo>.merged.wake` in the runs directory changes: the dashboard's merge detector
+  stamps it on every merged PR (Rule B), so no runner polls for minutes. The runner never merges
+  (`stub_own_merge.py` refuses), and a join pauses the integration: the batch's
+  `<key>.integrate.json` records `integration paused: <W-id> joined; re-runs when the
+  batch's dossiers are done`, the live `/stub` run is stopped with `run_dossier.py stop`
+  (never a kill), and auto work starts Integrate again when nothing of the batch is left
+  to build and no PR into the branch is open. Off, none of this runs.
 - **The merge breakpoint, `RUNNER: WAITING merged:<pr>`:** a `/plan` whose
   stubs or contract need code only an unmerged PR adds ends its turn with it
   instead of asking a hold question. The runner records `waiting` (slot free,
