@@ -49,6 +49,7 @@ parallel. `--timeout` starts when the gate gets its lock, not while it waits.
                  [--round [--round-kinds K,K] [--round-tests NAME[,NAME]]]
     run_gates.py --wait ID [--wait-cap SECONDS=270]
     run_gates.py --from-workflow FILE [FILE...]
+    run_gates.py GATES_FILE --ci-coverage FILE [FILE...] [--skip-step GLOB]
     run_gates.py --selftest
 
 `--from-workflow` prints a gates file derived from GitHub Actions workflows'
@@ -221,6 +222,20 @@ names and types must be checked against it before the first push). Only `--skip-
 drops one. The YAML parser is a minimal stdlib subset
 (block maps and lists, `|` blocks, plain and quoted scalars); tabs, flow
 `steps: [..]`, anchors, aliases and `<<:` are refused with exit 2.
+
+# CI coverage
+
+`GATES_FILE --ci-coverage .github/workflows/ci.yml [more.yml]` checks that the local gate set
+covers every quality check CI runs, and runs nothing. It derives the CI gates as `--from-workflow`
+does (suite, service and runner-report steps are already dropped) and compares each with the gates
+file: a CI gate is covered when every `&&`/`;` piece of its command is, after whitespace and
+`pnpm|npm|yarn run X` to `X` normalising, a piece of one local gate's command. It prints one
+`CI-GAP: <name>: <command>` line per uncovered CI gate and a last `CI-COVERAGE: <covered> of <n>
+covered, <g> gap(s)` line. Exit 0 no gap, 5 at least one gap, 2 unusable input. The incident it
+exists for: a stub PR was marked ready on green local gates while CI also ran `pnpm lint:types:changed`,
+which no local gate ran. `--skip-step GLOB` waives a CI gate by its derived name (a check the owner
+rules is CI-only); a waiver is listed `CI-WAIVED`, never silent. A cheaper local command that checks
+less than CI's (`pnpm lint:types` for `pnpm lint:types:changed`) is not a cover: the piece must match.
 
 No third-party imports: this runs wherever python3 and bash do.
 """
@@ -1017,6 +1032,49 @@ def from_workflow(paths: list[str], skip_globs: list[str] | None = None) -> int:
     return 0
 
 
+EXIT_CI_GAP = 5
+
+
+def _cover_pieces(cmd: str) -> set[str]:
+    """The normalised `&&`/`;` pieces of a gate command, for the CI-coverage comparison."""
+    body = re.sub(r"^(?:export [^;]*; )+", "", cmd.strip()).removeprefix("set -e; ")
+    out = set()
+    for piece in re.split(r"&&|\|\||;|\n", body):
+        piece = re.sub(r"^\(|\)$", "", piece.strip()).strip()
+        piece = re.sub(r"^(pnpm|npm|yarn)\s+run\s+", r"\1 ", re.sub(r"\s+", " ", piece))
+        if piece and not piece.startswith("cd "):
+            out.add(piece)
+    return out
+
+
+def ci_coverage(gates_file: str, workflows: list[str], skip_globs: list[str]) -> int:
+    try:
+        with open(gates_file, encoding="utf-8") as fh:
+            local = parse_gates(fh.read())
+        ci_gates, _unsafe, _ci = derive_gates(workflows)
+    except (OSError, GateFileError, WorkflowError) as err:
+        print(f"run_gates: --ci-coverage refused: {err}", file=sys.stderr)
+        return 2
+    have: set[str] = set()
+    for g in local:
+        have |= _cover_pieces(g["command"])
+    n = covered = gaps = 0
+    for name, cmd in ci_gates:
+        if local_skip(cmd, name, []):
+            continue
+        n += 1
+        glob = next((x for x in skip_globs if fnmatch.fnmatch(name, x)), None)
+        if glob:
+            print(f"CI-WAIVED: {name} (--skip-step {glob})")
+        elif _cover_pieces(cmd) <= have:
+            covered += 1
+        else:
+            gaps += 1
+            print(f"CI-GAP: {name}: {cmd}")
+    print(f"CI-COVERAGE: {covered} of {n} covered, {gaps} gap(s)")
+    return EXIT_CI_GAP if gaps else 0
+
+
 class GateFileError(Exception):
     pass
 
@@ -1361,6 +1419,8 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--line-chars", type=int, default=300, metavar="N", help="failure excerpt char cap per line (default 300)")
     ap.add_argument("--timeout", type=float, default=None, metavar="SECONDS", help="per-gate wall-time cap")
     ap.add_argument("--from-workflow", nargs="+", metavar="FILE", help="print a gates file derived from workflow `run:` steps and run nothing")
+    ap.add_argument("--ci-coverage", nargs="+", metavar="FILE",
+                    help="GATES_FILE must cover every CI quality gate of these workflows; print the gaps, exit 5 on any")
     ap.add_argument("--skip-step", action="append", default=[], metavar="GLOB",
                     help="--from-workflow: list a derived gate whose name matches GLOB as skipped")
     ap.add_argument("--fresh", action="store_true", help="run every gate even when a green receipt matches this tree")
@@ -1403,6 +1463,8 @@ def main(argv: list[str]) -> int:
         return from_workflow(args.from_workflow, args.skip_step)
     if not args.gates_file:
         ap.error("GATES_FILE is required unless --selftest")
+    if args.ci_coverage:
+        return ci_coverage(args.gates_file, args.ci_coverage, args.skip_step)
 
     try:
         with open(args.gates_file, encoding="utf-8") as fh:
@@ -2264,6 +2326,40 @@ def selftest() -> int:
             rc, out = arun("--affected-since", "HEAD", "--fresh")
             rc2, out2 = arun("--affected-since", "HEAD")
             check("a red gate leaves no receipt and reruns", rc == 1 and rc2 == 1 and "REUSED" not in out2)
+
+        # --- CI coverage: the local gates must cover every CI quality check ---
+        cwf = os.path.join(tmp, "cov.yml")
+        with open(cwf, "w", encoding="utf-8") as fh:
+            fh.write("name: ci\njobs:\n  quality:\n    steps:\n"
+                     "      - name: Lint\n        run: pnpm lint\n"
+                     "      - name: Lint types\n        run: pnpm run lint:types:changed\n"
+                     "      - name: Unit\n        run: pytest -q\n")
+        cgf = os.path.join(tmp, "cov-gates.txt")
+
+        def cov(local: str, *extra: str) -> tuple[int, str]:
+            with open(cgf, "w", encoding="utf-8") as fh:
+                fh.write(local)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc_c = main([cgf, "--ci-coverage", cwf, *extra])
+            return rc_c, buf.getvalue()
+
+        rc_c, out_c = cov("lint: pnpm lint\n")
+        check("ci-coverage: a CI quality gate no local gate runs is a CI-GAP, exit 5",
+              rc_c == EXIT_CI_GAP and "CI-GAP: quality-lint-types: pnpm run lint:types:changed" in out_c
+              and "1 of 2 covered, 1 gap(s)" in out_c and "CI-GAP: quality-lint:" not in out_c)
+        rc_c, out_c = cov("lint: pnpm lint\ntypes: pnpm lint:types\n")
+        check("ci-coverage: a narrower script (lint:types for lint:types:changed) is not a cover",
+              rc_c == EXIT_CI_GAP and "quality-lint-types" in out_c)
+        rc_c, out_c = cov("all: pnpm lint && pnpm lint:types:changed\n")
+        check("ci-coverage: `pnpm run X` and `pnpm X` match, a cover inside an && chain counts, the suite is no gap",
+              rc_c == 0 and "2 of 2 covered, 0 gap(s)" in out_c)
+        rc_c, out_c = cov("lint: pnpm lint\n", "--skip-step", "quality-lint-types")
+        check("ci-coverage: --skip-step waives a gate and lists it",
+              rc_c == 0 and "CI-WAIVED: quality-lint-types" in out_c)
+        with contextlib.redirect_stderr(io.StringIO()):
+            rc_c = main([cgf, "--ci-coverage", os.path.join(tmp, "missing.yml")])
+        check("ci-coverage: an unreadable workflow exits 2", rc_c == 2)
 
         # --- #142: --from-workflow ---
         wf = os.path.join(tmp, "ci.yml")
