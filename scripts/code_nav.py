@@ -2201,8 +2201,13 @@ def _dots(name: str) -> str:
     return name.split("(")[0].replace("::", ".")
 
 
-def fn_definitions(symbol: str, files) -> list[tuple[str, Item, Source]]:
-    """Function-like items named `symbol` (bare or qualified) in `files`: (path, item, source)."""
+CS_MEMBER_KINDS = ("property", "event")  # C# members used without call parentheses
+
+
+def fn_definitions(symbol: str, files, member_kinds: bool = False) -> list[tuple[str, Item, Source]]:
+    """Function-like items named `symbol` (bare or qualified) in `files`: (path, item, source).
+
+    With `member_kinds`, C# properties and events count too: their uses are word occurrences, not calls."""
     want = _dots(symbol)
     last = want.split(".")[-1]
     out: list[tuple[str, Item, Source]] = []
@@ -2215,7 +2220,7 @@ def fn_definitions(symbol: str, files) -> list[tuple[str, Item, Source]]:
         except (OSError, UnicodeDecodeError, Unusable):
             continue
         for it, _ in flatten(items):
-            if not kind_matches(it.kind, "fn"):
+            if not (kind_matches(it.kind, "fn") or (member_kinds and it.lang == "csharp" and it.kind in CS_MEMBER_KINDS)):
                 continue
             qn = _dots(it.qname)
             if qn == want or qn.endswith("." + want):
@@ -2252,13 +2257,24 @@ def python_call_lines(text: str, last: str) -> set[int]:
     return lines
 
 
-def masked_call_lines(text: str, lang: str, last: str, items: list[Item], S: Source) -> set[int]:
-    """Lines where `last(` or `last::<` occur in code (comments and string contents masked), minus each definition's own name."""
+def masked_call_lines(text: str, lang: str, last: str, items: list[Item], S: Source, member: bool = False) -> set[int]:
+    """Lines where `last(` or `last::<` occur in code (comments and string contents masked), minus each definition's own name.
+
+    With `member` (a C# property or event), every word occurrence in code is a use: `x.P`, a property pattern
+    `T { P: ... }` and `nameof(P)`; the definition's own name is left out."""
     masked = rust_mask(text)[0] if lang == "rust" else ts_mask(text)[0] if lang == "typescript" else csharp_mask(text)[0]
-    pat = re.compile(r"(?<![A-Za-z0-9_])" + re.escape(last) + r"\s*(?:\(|::\s*<)")
+    if member and lang == "csharp":
+        pat = re.compile(r"(?<![A-Za-z0-9_])" + re.escape(last) + r"(?![A-Za-z0-9_])")
+    else:
+        member = False
+        pat = re.compile(r"(?<![A-Za-z0-9_])" + re.escape(last) + r"\s*(?:\(|::\s*<)")
     own: set[int] = set()
     for it, _ in flatten(items):
-        if it.name == last and kind_matches(it.kind, "fn"):
+        if member and it.name == last and it.kind in CS_MEMBER_KINDS:
+            m = re.compile(r"(?<![A-Za-z0-9_])" + re.escape(last) + r"(?![A-Za-z0-9_])").search(masked, it.sig_start, max(it.sig_end, it.sig_start))
+            if m:
+                own.add(m.start())
+        elif it.name == last and kind_matches(it.kind, "fn"):
             if lang == "typescript":  # overloads: every signature of the merged item names it
                 own.update(m.start() for m in pat.finditer(masked, it.sig_start, max(it.sig_end, it.sig_start)))
                 continue
@@ -2268,7 +2284,7 @@ def masked_call_lines(text: str, lang: str, last: str, items: list[Item], S: Sou
     return {S.line(m.start()) for m in pat.finditer(masked) if m.start() not in own}
 
 
-def name_search(files, last: str, langs: set[str]) -> tuple[dict[tuple[str, int], str], int]:
+def name_search(files, last: str, langs: set[str], member: bool = False) -> tuple[dict[tuple[str, int], str], int]:
     """Call sites of the name `last` by text, per file: {(path, line): enclosing qualified name}, files skipped."""
     sites: dict[tuple[str, int], str] = {}
     skipped = 0
@@ -2293,7 +2309,7 @@ def name_search(files, last: str, langs: set[str]) -> tuple[dict[tuple[str, int]
                 if not word.search(fh.read()):
                     continue
             _, S, items = load(fp)
-            lines = python_call_lines(S.text, last) if lang == "python" else masked_call_lines(S.text, lang, last, items, S)
+            lines = python_call_lines(S.text, last) if lang == "python" else masked_call_lines(S.text, lang, last, items, S, member)
         except (OSError, UnicodeDecodeError, Unusable, SyntaxError):
             skipped += 1
             continue
@@ -2380,7 +2396,8 @@ def cmd_callers(a: argparse.Namespace) -> int:
         return 2
     last = names[-1]
     files = list(walk_sources(a.root))
-    defs = fn_definitions(a.symbol, [a.path] if a.path else files)
+    defs = fn_definitions(a.symbol, [a.path] if a.path else files, member_kinds=True)
+    member = any(it.kind in CS_MEMBER_KINDS for _, it, _ in defs)
     langs = {LANG_OF_EXT[os.path.splitext(fp)[1].lower()] for fp, _, _ in defs} or set(LANG_OF_EXT.values())
     found: dict[tuple[str, int], tuple[str, str]] = {}  # (path, line) -> (enclosing, exact|inferred)
     rust_defs = [d for d in defs if os.path.splitext(d[0])[1].lower() == ".rs"]
@@ -2407,7 +2424,7 @@ def cmd_callers(a: argparse.Namespace) -> int:
             # files outside the project the compiler loaded still get the name search
             ns_files = [f for f in files if LANG_OF_EXT[os.path.splitext(f)[1].lower()] != "typescript"
                         or os.path.normpath(os.path.abspath(f)) not in covered]
-    sites, skipped = name_search(ns_files, last, langs)
+    sites, skipped = name_search(ns_files, last, langs, member)
     if skipped:
         err(f"skipped {skipped} unreadable or unparsable file(s)")
     for key, who in sites.items():
@@ -2803,6 +2820,20 @@ class Svc
 }
 """
 
+CALLERS_CS_PROP = """class Fault
+{
+    public bool IsOutage { get; }
+}
+class Stage
+{
+    // IsOutage in a comment
+    string note = "IsOutage in a string";
+    bool A(object e) => e is Fault { IsOutage: true };
+    bool B(Fault f) => f.IsOutage;
+    string C() => nameof(Fault.IsOutage);
+}
+"""
+
 SEARCH_RS = r"""/// Parses the retry budget from the config.
 pub fn retry_budget() -> u32 { 3 }
 
@@ -3114,7 +3145,7 @@ def selftest() -> int:
         try:
             cdir = os.path.join(tmp, "callers")
             os.makedirs(os.path.join(cdir, "target"))
-            for n, t in (("lib.rs", CALLERS_RS), ("m.py", CALLERS_PY), ("S.cs", CALLERS_CS)):
+            for n, t in (("lib.rs", CALLERS_RS), ("m.py", CALLERS_PY), ("S.cs", CALLERS_CS), ("P.cs", CALLERS_CS_PROP)):
                 with open(os.path.join(cdir, n), "w", encoding="utf-8") as fh:
                     fh.write(t)
             with open(os.path.join(cdir, "target", "skip.py"), "w", encoding="utf-8") as fh:
@@ -3142,6 +3173,11 @@ def selftest() -> int:
             ls = out.splitlines()
             check(code == 0 and len(ls) == 2 and "Svc.Twice  [inferred]  — return Run(3) + this.Run(4);" in ls[0] and "Svc.Expr  [inferred]  — public int Expr() => Run(5);" in ls[1], "callers csharp: two callers, expression body found")
             check("Run(1)" not in out and "Run(2)" not in out and "int Run(int x)" not in out, "callers csharp: comment, string, definition not reported")
+            code, out, _ = run("callers", "Fault.IsOutage", "--root", cdir)
+            ls = out.splitlines()
+            check(code == 0 and len(ls) == 3, "callers csharp property: pattern, member access and nameof found")
+            check("Fault { IsOutage: true }" in out and "f.IsOutage" in out and "nameof(Fault.IsOutage)" in out, "callers csharp property: the three uses")
+            check("in a comment" not in out and "in a string" not in out and "bool IsOutage { get; }" not in out, "callers csharp property: comment, string, definition not reported")
             code, out, _ = run("callers", "helper", "--root", cdir, "--limit", "1")
             check(code == 0 and len(out.splitlines()) == 2 and "(2 more call sites — raise --limit or narrow --root)" in out, "callers: cap line")
             code, out, er = run("callers", "helper", "--root", cdir, "--path", mp)
