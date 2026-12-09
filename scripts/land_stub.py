@@ -35,6 +35,8 @@ reached `/stub`, in a repository that opted in, is looked at again until its pul
 5. No open owner question on the stub or on a dossier the integration merged.
 6. No open pull request into the stub that belongs to this integration: its own `fix/*-stub*` or a stack it merged.
    A dossier that was still in flight moves to the next stub, so it holds nothing back.
+   A stub that grew after its receipt (a dossier joined the batch while its PR was open: `merge_dossier.py` writes
+   `reverify` in `<key>.integrate.json`) is refused with `re-verify: new head` until the body's STUB-HEAD names the new head.
 7. The head changes none of the guarded paths (default `scripts/local_stack_status.py`, where the waivers live).
 
 A repository whose profile says `auto_work.mode: handoff` is never landed here: `land_all` skips it even when its switch is on, `land`
@@ -258,6 +260,10 @@ def assess(root: str, repo: str, branch: str, finished: list[str], cfg: dict) ->
     reasons += check_failures(pr.get("statusCheckRollup") or [], context)
     reasons += result_failures(pr.get("body") or "", head, cfg.get("standing_waivers") or [], receipt,
                                notify=cfg.get("attention") == "notify")
+    rv = (read_json(os.path.join(runs_dir(), key + ".integrate.json"), {}) or {}).get("reverify")
+    stub_head = re.search(r"^STUB-HEAD:[ \t]*(\S*)[ \t]*$", pr.get("body") or "", re.M)
+    if rv and (stub_head.group(1) if stub_head else "") != head:
+        reasons.append(f"re-verify: {rv}; the receipt names an older head, /stub must prove {head[:8]}")
     q = open_questions(repo, [slug] + finished)
     if q:
         reasons.append("open questions: " + ", ".join(q))
@@ -297,6 +303,12 @@ def land(root: str, branch: str, finished: list[str] | None = None, dry: bool = 
         why = "skipped — disabled by repo profile (delivery.stub.verify)"
         if not dry:
             write_json(state_path, {"state": "skipped", "reasons": [why, f"verify is {verify}: /stub marks the PR ready, the merge is the owner's"], "ts": now()})
+        print(f"land_stub: {branch}: {why}")
+        return 0
+    if branches.branched_work(root):
+        why = "skipped — delivery.flows.branched_work (repo profile): a human merges the stub's pull request"
+        if not dry:
+            write_json(state_path, {"state": "skipped", "reasons": [why], "ts": now()})
         print(f"land_stub: {branch}: {why}")
         return 0
     if handoff(root):
@@ -423,6 +435,18 @@ def selftest() -> int:
             rc, st = run_land()
             check("held: " + name, rc == 1 and st.get("state") == "waiting" and "pr merge" not in calls() and needle in " ".join(st.get("reasons", [])), st)
 
+        # A stub that grew after its receipt (a dossier joined the open batch): refused until /stub proved the new head.
+        set_enabled(repo, True)
+        write_json(settings_path(), {repo: {**settings_of(repo), "receipt": True}})
+        setup(body="Report.\nSTUB-RESULT: green\nSTUB-HEAD: 0000000000000000\nSTUB-GAPS: 0\nSTUB-UNRESOLVED: 0\n")
+        write_json(os.path.join(runs, key + ".integrate.json"), {"state": "stub", "finished": ["W-1"], "reverify": "new head: W-9 merged into stub/x"})
+        rc, st = run_land()
+        check("re-verify: a stub that grew after its receipt is refused (STUB-HEAD names an older head)", rc == 1 and any(r.startswith("re-verify: new head") for r in st.get("reasons", [])) and "pr merge" not in calls(), st)
+        setup()
+        write_json(os.path.join(runs, key + ".integrate.json"), {"state": "stub", "finished": ["W-1"], "reverify": "new head: W-9 merged into stub/x"})
+        rc, st = run_land()
+        check("re-verify: once STUB-HEAD names the new head the stub lands", rc == 0 and st.get("state") == "merged", st)
+        set_enabled(repo, False)
         # Off by default: nothing is looked at.
         setup(); land_all()
         check("off by default: no gh call, no state", calls() == "" and not os.path.exists(os.path.join(runs, key + ".land.json")), calls())
@@ -526,6 +550,14 @@ def selftest() -> int:
             rc, st = run_land()
             check("handoff: land records skipped and merges nothing", rc == 0 and st["state"] == "skipped" and "pr merge" not in calls(), st)
             check("handoff: --enable is refused", main(["--enable", "--root", w]) == 1)
+        finally:
+            os.environ.pop("ASD_PROFILE", None) if prev_p is None else os.environ.__setitem__("ASD_PROFILE", prev_p)
+        json.dump({"delivery": {"flows": {"stub": True, "branched_work": True}}}, open(prof, "w"))
+        os.environ["ASD_PROFILE"] = prof
+        try:
+            setup(); rc, st = run_land()
+            check("branched-work: land records skipped and merges nothing (a human merges the stub's PR)",
+                  rc == 0 and st["state"] == "skipped" and "branched_work" in st["reasons"][0] and "pr merge" not in calls(), st)
         finally:
             os.environ.pop("ASD_PROFILE", None) if prev_p is None else os.environ.__setitem__("ASD_PROFILE", prev_p)
         setup(state="MERGED"); rc, st = run_land()

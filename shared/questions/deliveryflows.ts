@@ -23,6 +23,14 @@ export function profileFlows(root?: string): Flows | { error: string } | null {
   return f ? { stub: f.stub === true, kanban: f.kanban === true } : null
 }
 
+/** `delivery.flows.branched_work: true` in the repository's profile (scripts/branches.py `branched_work`): the branched-work flow.
+ * False without a root, without `delivery.flows`, or when the profile does not load. */
+export function branchedWork(main?: string): boolean {
+  if (!main) return false
+  const r = loadProfile(main)
+  return !("error" in r) && r.profile.delivery.flows?.branched_work === true
+}
+
 const refOf = (x: RepoRef): { repo: string; root?: string } => (typeof x === "string" ? { repo: x } : x)
 export const FLOWS = ["stub", "kanban"] as const
 

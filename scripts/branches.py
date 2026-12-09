@@ -120,6 +120,19 @@ def profile_flows(root: str = ".") -> dict | None:
     return None if f is None else {"stub": f.get("stub") is True, "kanban": f.get("kanban") is True}
 
 
+def branched_work(root: str = ".") -> bool:
+    """`delivery.flows.branched_work: true`: the branched-work flow. A dossier builds as soon as everything it needs sits on ONE
+    branch (a done blocker's PR head, or the branch its blockers merged into) and its PR goes into that branch; a batch whose
+    integration PR is open is joined; every PR is merged by a human (no eager, docs, queue or stub auto-merge); /stub starts
+    when every PR into the feature branch is merged and nothing of the batch is left to build, verifies first and opens the
+    integration PR at its end. False for a profile that leaves the flows to the dashboard (null), or does not load."""
+    try:
+        f = _profile(root)["delivery"]["flows"]
+    except Exception:
+        return False
+    return bool(f and f.get("branched_work") is True)
+
+
 _DATE = r"\d{4}-\d{2}-\d{2}(?:-\d+)?"
 _NAME = r"[\w.-]+"
 

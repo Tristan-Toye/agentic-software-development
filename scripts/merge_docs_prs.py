@@ -346,6 +346,18 @@ def selftest() -> int:
         finally:
             md.enqueue_pr = md_enq
         check("merge --into: only the PRs into that branch, none into the base branch", rc_into == 0 and sorted(q2) == [601, 602], str(q2))
+        prof_bw = os.path.join(tmp, "bw.json")
+        json.dump({"delivery": {"flows": {"stub": True, "branched_work": True}}}, open(prof_bw, "w"))
+        saved_pf = os.environ.get("ASD_PROFILE"); os.environ["ASD_PROFILE"] = prof_bw
+        q3: list = []
+        md.enqueue_pr = lambda root_, n: q3.append(n) or 0
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc_bw = main(["merge", "--root", root])
+        finally:
+            md.enqueue_pr = md_enq
+            os.environ.pop("ASD_PROFILE", None) if saved_pf is None else os.environ.__setitem__("ASD_PROFILE", saved_pf)
+        check("branched-work: Merge all queues nothing (a human merges docs PRs)", rc_bw == 0 and q3 == [], str(q3))
         check("merge all: a duplicate id is queued, not skipped (the queue renumbers it against the merged siblings)", 437 in queued)
     print("FAILED: " + ", ".join(fails) if fails else "all ok")
     return 1 if fails else 0
@@ -368,6 +380,11 @@ def main(argv: list[str] | None = None) -> int:
         rs, err = rows(os.path.abspath(a.root))
         print(json.dumps({"error": err} if err else {"prs": rs}))
         return 1 if err else 0
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import branches
+    if branches.branched_work(os.path.abspath(a.root)):   # delivery.flows.branched_work: a human merges docs PRs too
+        print("branched-work: docs PRs are merged by a human; nothing queued")
+        return 0
     return merge(os.path.abspath(a.root), a.dry_run, a.into)
 
 

@@ -26,8 +26,23 @@ dossier (this script, `merge_dossier.py`, `auto_work.py`, the plan's contract wo
 `--contract-base` prints the commit-ish /plan cuts its contract worktree from: `origin/feature/N` when the dossier has a
 batch and that branch exists on origin, else `--fork` (default `origin/<target>`).
 
+**Joining an integrating batch.** With a named batch (the profile's pattern holds `<name>`), a batch branch whose stub PR
+into the target is open is no longer a wait: the dossier builds on that branch's head and opens its PR into it, and the
+stub PR grows (the owner's rule: a dossier never waits for a merge into the target). The stub's receipt is then stale (it
+names one head SHA): `merge_dossier.py` records `reverify` on the stub when such a PR merges, and `land_stub.py` refuses
+the stub until `/stub` has proved the new head. The wait stays only where there is no named batch (the dated `stub/<date>`
+flow), and a merged or deleted batch branch keeps today's next-cut logic.
+
+**Stacking on done blockers.** `--dossier ID` first looks at the dossier's `blocked_by`: a blocker that is `done` but whose
+branch head is not in the build's base is *built, not merged*. When every such blocker has an open PR and they all sit on
+ONE branch (the same head, or one head contains the others), the script prints that branch (the build forks from it and
+opens its PR with base = that branch; a note goes to stderr) instead of the stub. Blockers on several unmerged branches that
+do not contain each other keep the wait (stderr names them). `--blockers` prints a last line `stack: <branch>` and exits 0
+when the unmerged blockers can be stacked on, else exits 4 as before. When the blocker's PR merges, `merge_dossier.py --restack`
+(run by the merge and by /after-merge) retargets the dependent PR to the merged PR's base and merges that base into it.
+
 Exits 3 and prints `wait <stub>` when the newest stub is **being integrated** (its pull request into development is
-open): a new stub is cut only after that one has merged, so it starts with the whole integrated batch. With `--wait`
+open) and the dossier has no named batch: a new stub is cut only after that one has merged, so it starts with the whole integrated batch. With `--wait`
 it polls (`ASD_STUB_POLL` seconds, default 300) until the stub merges, then cuts and prints the new one. Under the
 runner the build ends its turn with `RUNNER: WAITING stub` instead, and the runner waits without spending tokens.
 After a new cut, `map_refresh_pr.py` runs detached to refresh the committed architecture map as a pull request into the
@@ -43,6 +58,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import json
 import os
 import re
 import shlex
@@ -87,11 +103,13 @@ def stubs(root: str) -> list[str]:
 
 
 def into_dev(root: str, branch: str) -> str:
-    rc, out = gh(root, "pr", "list", "--head", branch, "--base", branches.stub_target(root), "--state", "all", "--json", "state", "-q", '[.[].state] | join(",")')
+    """The state of the branch's pull request into the target, the newest PR deciding: "open", "merged", "closed" (closed
+    without merging: a superseded branch, no work joins it and the batch's next branch is used, as after a merge), or ""
+    when it never had one (it still accepts work)."""
+    rc, out = gh(root, "pr", "list", "--head", branch, "--base", branches.stub_target(root), "--state", "all", "--json", "number,state", "-q", "sort_by(.number) | .[-1].state // empty")
     if rc != 0:
         raise RuntimeError("gh pr list failed: " + out[:200])
-    states = out.split(",") if out else []
-    return "open" if "OPEN" in states else "merged" if "MERGED" in states else ""
+    return {"OPEN": "open", "MERGED": "merged", "CLOSED": "closed"}.get(out.strip().upper(), "")
 
 
 def batch_of(root: str, dossier: str | None) -> str:
@@ -141,12 +159,20 @@ def _open_batch_branch(root: str, name: str) -> str:
     """The newest branch of batch `name` on origin whose PR into the target is not merged, or "" (none, or all merged)."""
     for b in sorted((x for x in (stubs(root) if name else []) if in_batch(root, name, x)), key=lambda x: -_family_rank(root, name, x)):
         try:
-            merged = into_dev(root, b) == "merged"   # an open batch PR keeps its branch the base; a merged one is behind the target
+            merged = into_dev(root, b) in ("merged", "closed")   # an open batch PR keeps its branch the base; a merged one is behind the target, a closed one superseded
         except RuntimeError:
             merged = False
         if not merged:
             return b
     return ""
+
+
+def joins(root: str) -> bool:
+    """Whether a build may merge into a batch branch whose stub PR is open: with a `<name>` pattern it joins (the stub grows)."""
+    try:
+        return "<name>" in branches.stub_pattern(root)
+    except Exception:
+        return False
 
 
 def stack_base(root: str, dossier: str | None) -> str:
@@ -180,7 +206,8 @@ def contract_base(root: str, dossier: str | None, fork: str | None = None) -> st
 
 
 def target(root: str, dry: bool, name: str | None = None, cut_from: str = "") -> tuple[int, str]:
-    """(0, branch) | (3, 'wait <stub>'). With a batch `name` (and a `<name>` pattern), only that batch's branches count.
+    """(0, branch) | (3, 'wait <stub>'). With a batch `name` (and a `<name>` pattern), only that batch's branches count, and
+    a branch whose stub PR is open is joined, not waited for (the wait is for the dated stub flow only).
     A new branch is cut from `origin/<cut_from>` when given (a stacked dossier), else from the target."""
     integrating = ""
     named = bool(name) and "<name>" in branches.stub_pattern(root)
@@ -193,6 +220,8 @@ def target(root: str, dry: bool, name: str | None = None, cut_from: str = "") ->
         st = into_dev(root, b)
         if not st:
             return 0, b
+        if st == "open" and named and branches.branched_work(root):
+            return 0, b   # branched-work: join: build on the integrating batch's head and open the PR into it; the stub PR grows (re-verified before it lands)
         if st == "open" and not integrating:
             integrating = b
     if integrating:
@@ -286,6 +315,132 @@ def blocker_states(root: str, dossier: str, base: str) -> list[tuple[str, str]]:
     return out
 
 
+def open_pr_number(root: str, branch: str, base: str | None = None) -> int:
+    """The number of the open pull request whose head is `branch` (into `base` when given), or 0."""
+    args = ["pr", "list", "--head", branch, "--state", "open", "--json", "number", "-q", ".[0].number // empty"]
+    rc, out = gh(root, *(args + (["--base", base] if base else [])))
+    return int(out.strip().splitlines()[0]) if rc == 0 and out.strip().splitlines() and out.strip().splitlines()[0].isdigit() else 0
+
+
+def stub_pr_label(root: str, branch: str) -> str:
+    """`feature/x (#4028)` for a stub with an open PR into the target, else the bare branch: the name a wait event gives."""
+    n = open_pr_number(root, branch, branches.stub_target(root))
+    return f"{branch} (#{n})" if n else branch
+
+
+def common_tip(root: str, heads: list[str]) -> str:
+    """The one of the branches `heads` (names on origin) that holds every other one (same head, or its head contains the
+    others'), else "". The stack a dependent builds on: one branch, never a guess among unrelated ones."""
+    uniq = list(dict.fromkeys(h for h in heads if h))
+    if not uniq:
+        return ""
+    sh(["git", "-C", root, "fetch", "-q", "origin", *uniq])
+    for t in uniq:
+        if all(sh(["git", "-C", root, "merge-base", "--is-ancestor", f"origin/{o}", f"origin/{t}"])[0] == 0 for o in uniq if o != t):
+            return t
+    return ""
+
+
+def stack_target(root: str, dossier: str, base: str) -> tuple[str, list[str], str]:
+    """(branch, notes, why): the branch a dossier stacks on when its done blockers are built but not merged into `base`.
+    Every such blocker must have an open PR and all must sit on one branch (`common_tip`); that tip is the answer and the
+    dossier's PR takes it as its base. ("", [], "") when no blocker is built-not-merged (nothing to stack on); ("", [], why)
+    when one has no open PR or the blockers sit on branches that do not contain each other: the wait stays, `why` names them."""
+    heads: list[tuple[str, str, int]] = []
+    for b in _blocked_by(_dossier_front(root, dossier) or ""):
+        fm = _dossier_front(root, b)
+        if fm is None or (re.search(r"(?m)^status:[ \t]*(\S+)", fm) or [None, ""])[1] != "done":
+            continue
+        br = re.search(r"(?m)^branch:[ \t]*([^\s#]+)", fm)
+        branch = br.group(1) if br and br.group(1) != "null" else ""
+        head = ""
+        for ref in ([f"refs/remotes/origin/{branch}", f"refs/heads/{branch}"] if branch else []):
+            rc, sha = sh(["git", "-C", root, "rev-parse", "--verify", "-q", ref + "^{commit}"])
+            if rc == 0:
+                head = sha.strip(); break
+        if not head or sh(["git", "-C", root, "merge-base", "--is-ancestor", head, base])[0] == 0:
+            continue   # no branch left, or already in the base: met
+        n = open_pr_number(root, branch)
+        if not n:
+            return "", [], f"{b} is built, not merged, and {branch} has no open PR to stack on"
+        heads.append((b, branch, n))
+    if not heads:
+        return "", [], ""
+    tip = common_tip(root, [h[1] for h in heads])
+    label = ", ".join(f"{b} (#{n}, {br})" for b, br, n in heads)
+    if not tip:
+        return "", [], f"the blockers sit on several unmerged branches that do not contain each other ({label}): waiting for their PRs to merge"
+    return tip, [f"stacking on {tip}: blockers {label} are done with open PRs on it; the PR takes {tip} as its base, and is retargeted when theirs merge"], ""
+
+
+# A dossier with one of these statuses has still to be built (or re-built); the others are built (`pr`: its PR is the merge
+# queue's to merge) or over (`done`, `dropped`, `abandoned`, `superseded`).
+BUILT_OR_OVER = ("pr", "done", "dropped", "abandoned", "superseded")
+LIVE_RUN = ("running", "testing", "waiting", "paused", "queued")
+
+
+def batch_waits(root: str, branch: str) -> list[str]:
+    """What keeps the named batch of `branch` from being integrated: `W-012 (building)` for each dossier whose `batch:` puts
+    it on this branch and whose status is not built or over, and `W-013 (plan run live)` for each live /plan run that targets
+    the batch (its run record's `batch`, else its dossier's). [] for an unnamed batch or a pattern without `<name>`: the
+    dated `stub/<date>` flow has no batch to wait for. The one rule behind auto work, Integrate and `merge_dossier.py --integrate`."""
+    if "<name>" not in branches.stub_pattern(root) or not branches.branched_work(root):
+        return []
+    out: list[str] = []
+    d = os.path.join(root, ".discovery", "dossiers")
+    try:
+        names = sorted(n for n in os.listdir(d) if n.endswith(".md"))
+    except OSError:
+        names = []
+    def mine(did: str, fm: str) -> bool:
+        name = branches.dossier_batch(root, os.path.join(d, did), fm)
+        return bool(name) and in_batch(root, name, branch)
+    for n in names:
+        try:
+            fm = _front(open(os.path.join(d, n), encoding="utf-8").read())
+        except OSError:
+            continue
+        i = re.search(r"(?m)^id:[ \t]*(\S+)", fm)
+        did = i.group(1) if i else (re.match(r"[A-Za-z]+-\d+", n) or [n[:-3]])[0]
+        status = (re.search(r"(?m)^status:[ \t]*([^\s#]+)", fm) or [None, ""])[1]
+        if status and status not in BUILT_OR_OVER and mine(n, fm):
+            out.append(f"{did} ({status})")
+    rc, prs = gh(root, "pr", "list", "--base", branch, "--state", "open", "--json", "number,headRefName", "-q", '.[] | "#\\(.number) \\(.headRefName)"')
+    if rc == 0:   # the PRs whose base is the branch right now (one a human re-pointed elsewhere is no longer among them)
+        out += [f"PR {l.split()[0]} ({l.split()[1] if len(l.split()) > 1 else '?'}) not merged" for l in prs.splitlines() if l.startswith("#")]
+    try:
+        import merge_dossier as md
+        rdir, repo = md.runs_dir(), md.repo_name(root)
+        runs = sorted(f for f in os.listdir(rdir) if f.startswith(repo + ".") and f.endswith(".runner.json"))
+    except Exception:
+        return out
+    for f in runs:
+        try:
+            st = json.load(open(os.path.join(rdir, f)))
+        except (OSError, ValueError):
+            continue
+        key = f[len(repo) + 1:-len(".runner.json")]
+        did = key.split(".", 1)[0]
+        pid = st.get("pid")
+        live = st.get("state") in LIVE_RUN and isinstance(pid, int) and pid > 0 and md.alive(pid)
+        if st.get("command") != "plan" or not live or any(x.startswith(did + " ") for x in out):
+            continue
+        fm = _dossier_front(root, did) or ""
+        name = st.get("batch") or branches.dossier_batch(root, did, fm)
+        if name and in_batch(root, str(name), branch):
+            out.append(f"{did} (plan run live)")
+    return out
+
+
+def build_base(root: str, name: str | None) -> str:
+    """The ref a build's blockers must be in to count as merged: the batch's open branch, else the target."""
+    try:
+        b = _open_batch_branch(root, name) if name else ""
+    except RuntimeError:
+        b = ""
+    return f"origin/{b or branches.stub_target(root)}"
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
     ap.add_argument("--root")
@@ -296,6 +451,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--contract-base", action="store_true", help="print the commit-ish /plan cuts the contract worktree from (needs --dossier)")
     ap.add_argument("--fork", help="with --contract-base: the answer when the dossier has no batch branch yet")
     ap.add_argument("--blockers", metavar="DOSSIER")
+    ap.add_argument("--integration-holds", metavar="BRANCH", help="print what keeps the batch of BRANCH from being integrated (dossiers not built yet, live plan runs), one per line; exit 4 when any")
     ap.add_argument("--base")
     ap.add_argument("--selftest", action="store_true")
     a = ap.parse_args(argv)
@@ -304,18 +460,46 @@ def main(argv: list[str] | None = None) -> int:
     if not a.root:
         ap.print_usage(sys.stderr); return 2
     try:
+        if a.integration_holds:
+            holds = batch_waits(a.root, a.integration_holds)
+            for h in holds:
+                print(h)
+            return 4 if holds else 0
         if a.blockers:
             if not a.base:
                 ap.print_usage(sys.stderr); return 2
             states = blocker_states(a.root, a.blockers, a.base)
             for did, st in states:
                 print(f"{did}: {st}")
-            return 0 if all(st == "met" for _, st in states) else 4
+            if all(st == "met" for _, st in states):
+                return 0
+            if branches.branched_work(a.root) and all(st == "met" or st.startswith("built, not merged") for _, st in states):
+                tip, _notes, why = stack_target(a.root, a.blockers, a.base)
+                print(f"stack: {tip}" if tip else f"stack: none ({why})")
+                return 0 if tip else 4
+            return 4
         if a.contract_base:
             print(contract_base(a.root, a.dossier, a.fork)); return 0
         name = a.name or batch_of(a.root, a.dossier) or None
+        if a.dossier and not a.name and not a.dry_run and branches.branched_work(a.root):
+            tip, notes, why = stack_target(a.root, a.dossier, build_base(a.root, name))
+            for n in notes + ([why] if why else []):
+                print(n, file=sys.stderr)
+            if tip:
+                print(tip); return 0
         while True:
             rc, out = target(a.root, a.dry_run, name)
+            if rc == 0 and name and not a.dry_run and branches.branched_work(a.root) and "<name>" in branches.stub_pattern(a.root):
+                if a.dossier:
+                    try:
+                        import merge_dossier
+                        why = merge_dossier.pause_stub(a.root, out, a.dossier)
+                        if why:
+                            print(why, file=sys.stderr)
+                    except Exception as e:   # the pause is bookkeeping: a failure never stops the build from starting
+                        print(f"stub_target: could not pause the integration of {out}: {e}", file=sys.stderr)
+            if rc == 0 and name and not a.dry_run and branches.branched_work(a.root) and "<name>" in branches.stub_pattern(a.root) and into_dev(a.root, out) == "open":
+                print(f"joining {out}: its stub PR into {branches.stub_target(a.root)} is open and grows with this PR; the stub is re-verified on the new head", file=sys.stderr)
             if rc == 0 or not a.wait:
                 print(out); return rc
             time.sleep(float(os.environ.get("ASD_STUB_POLL") or 300))
@@ -327,7 +511,10 @@ FAKE = r'''
 import json, os, sys
 a = sys.argv[1:]; d = os.environ["FAKE_DIR"]
 st = json.load(open(os.path.join(d, "states.json")))
-if a[:2] == ["pr", "list"]: print(st.get(a[a.index("--head") + 1], "")); sys.exit(0)
+if a[:2] == ["pr", "list"]:
+    h = a[a.index("--head") + 1]
+    if "--json" in a and a[a.index("--json") + 1] == "number": print(st.get("_pr:" + h, "")); sys.exit(0)
+    print(st.get(h, "")); sys.exit(0)
 if a[:1] == ["api"]:
     if st.get("_api_down"): sys.stderr.write("gh down\n"); sys.exit(1)
     pre = a[1].split("/heads/", 1)[1]
@@ -430,9 +617,24 @@ def selftest() -> int:
                   (ra, a1, rb, b1) == (0, "feature/alpha", 0, "feature/beta") and "refs/heads/feature/alpha" in heads() and "refs/heads/feature/beta" in heads(), heads())
             check("a batch's branch is idempotent: the second ask returns the same one", integration_branch(w, "W-1") == (0, "feature/alpha"))
             check("--dry-run for a batch cuts nothing", integration_branch(w, "W-1", True) == (0, "feature/alpha") and integration_branch(w, "W-7", True) == (0, "cut feature/gamma") and "feature/gamma" not in heads())
+            prof_bw = os.path.join(tmp, "bw.json")
+            json.dump({"branches": {"base": "main", "release": None}, "delivery": {"flows": {"stub": True, "branched_work": True},
+                       "stub": {"branch": "feature/<name>", "target": "main", "verify": "proofs"}}}, open(prof_bw, "w"))
             put({"feature/alpha": "OPEN"})
-            check("a batch being integrated makes only its own dossiers wait",
-                  integration_branch(w, "W-1") == (3, "wait feature/alpha") and integration_branch(w, "W-2") == (0, "feature/beta"))
+            r_off = integration_branch(w, "W-1", True)
+            check("flag off (no branched_work): an integrating batch is NOT joined, today's behaviour", r_off[0] != 0 or r_off[1] != "feature/alpha", str(r_off))
+            os.environ["ASD_PROFILE"] = prof_bw
+            check("a batch being integrated is joined, not waited for: the dossier builds on its branch (the stub PR grows)",
+                  integration_branch(w, "W-1") == (0, "feature/alpha") and integration_branch(w, "W-2") == (0, "feature/beta"))
+            out = subprocess.run([sys.executable, os.path.abspath(__file__), "--root", w, "--dossier", "W-1"], capture_output=True, text=True)
+            check("the CLI joins and says so on stderr", out.returncode == 0 and out.stdout.strip() == "feature/alpha" and "joining feature/alpha" in out.stderr, out.stdout + out.stderr)
+            put({"feature/alpha": "OPEN", "_pr:feature/alpha": "4028"})
+            check("a wait text names the branch and its PR", stub_pr_label(w, "feature/alpha") == "feature/alpha (#4028)" and stub_pr_label(w, "feature/beta") == "feature/beta")
+            os.environ["ASD_PROFILE"] = prof
+            put({"feature/alpha": "CLOSED"})
+            check("a branch whose newest PR is CLOSED is superseded: no work joins it, the batch's next branch is cut (as after a merge)",
+                  integration_branch(w, "W-1", True) == (0, "cut feature/alpha-2") and into_dev(w, "feature/alpha") == "closed" and _open_batch_branch(w, "alpha") == "")
+            put({"feature/alpha": "OPEN"})
             put({"feature/alpha": "MERGED"})
             rc2, a2 = integration_branch(w, "W-1")
             check("a merged batch: its next cut is feature/alpha-2, never another batch's branch", (rc2, a2) == (0, "feature/alpha-2") and integration_branch(w, "W-2") == (0, "feature/beta"), a2)
@@ -532,6 +734,57 @@ def selftest() -> int:
         check("the CLI prints one line per blocker and exits 4 while one is unmerged", out.returncode == 4 and "W-1: built, not merged (feat/w1)" in out.stdout, out.stdout)
         g("merge", "-q", "--no-ff", "-m", "merge w1", "feat/w1")
         check("once merged into the base the same blocker is met", dict(blocker_states(tmp, "W-9", "stub"))["W-1"] == "met")
+    # Stacking on done blockers: built, not merged, with open PRs on one branch.
+    with tempfile.TemporaryDirectory() as tmp:
+        saved = {k: os.environ.get(k) for k in ("ASD_PROFILE", "ASD_GH_BIN", "FAKE_DIR")}
+        os.environ.pop("ASD_PROFILE", None)
+        try:
+            g = lambda *x, cwd=None: subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", *x], cwd=cwd or os.path.join(tmp, "w"), capture_output=True, text=True)
+            g("init", "-q", "--bare", "-b", "stub", os.path.join(tmp, "o.git"), cwd=tmp)
+            g("clone", "-q", os.path.join(tmp, "o.git"), os.path.join(tmp, "w"), cwd=tmp); w = os.path.join(tmp, "w")
+            g("commit", "-q", "--allow-empty", "-m", "base"); g("push", "-q", "origin", "HEAD:stub")
+            def branch(name, frm):
+                g("checkout", "-q", "-b", name, frm); open(os.path.join(w, name.replace("/", "_")), "w").write(name); g("add", "-A"); g("commit", "-q", "-m", name); g("push", "-q", "origin", name)
+            branch("feat/w1", "stub"); branch("feat/w2", "feat/w1"); branch("feat/w3", "stub"); branch("feat/w9", "stub")
+            g("checkout", "-q", "stub")
+            open(os.path.join(tmp, "gh.py"), "w").write(FAKE)
+            os.environ.update(ASD_GH_BIN=f"{sys.executable} {os.path.join(tmp, 'gh.py')}", FAKE_DIR=tmp)
+            json.dump({"_pr:feat/w1": "11", "_pr:feat/w2": "12", "_pr:feat/w3": "13"}, open(os.path.join(tmp, "states.json"), "w"))
+            dd = os.path.join(w, ".discovery", "dossiers"); os.makedirs(dd)
+            doc = lambda n, br="", st="done", bl="[]": open(os.path.join(dd, f"W-{n}-x.md"), "w").write(f"---\nid: W-{n}\nstatus: {st}\n" + (f"branch: {br}\n" if br else "") + f"blocked_by: {bl}\n---\n")
+            doc(1, "feat/w1"); doc(2, "feat/w2"); doc(3, "feat/w3"); doc(9, "feat/w9"); doc(10, "feat/w1")
+            doc(5, "", "ready", "[W-1, W-2]"); doc(6, "", "ready", "[W-1, W-3]"); doc(7, "", "ready", "[W-9]"); doc(8, "", "ready", "[W-1, W-10]"); doc(11, "", "ready", "[W-4]"); doc(4, "", "building")
+            tip, notes, why = stack_target(w, "W-5", "stub")
+            check("stack: blockers on one chain (W-2's branch holds W-1's): the tip is the base, and the note says so",
+                  tip == "feat/w2" and why == "" and "stacking on feat/w2" in notes[0], f"{tip} {notes} {why}")
+            check("stack: two blockers on the SAME head stack on it", stack_target(w, "W-8", "stub")[0] == "feat/w1")
+            tip, notes, why = stack_target(w, "W-6", "stub")
+            check("stack: blockers on branches that do not contain each other keep the wait, and the text names both",
+                  tip == "" and "do not contain each other" in why and "feat/w1" in why and "feat/w3" in why, why)
+            tip, notes, why = stack_target(w, "W-7", "stub")
+            check("stack: a built blocker with no open PR keeps the wait", tip == "" and "no open PR" in why, why)
+            check("stack: nothing built-not-merged, nothing to stack", stack_target(w, "W-11", "stub") == ("", [], "") and stack_target(w, "W-1", "stub") == ("", [], ""))
+            g("checkout", "-q", "stub"); g("merge", "-q", "--no-ff", "-m", "m1", "feat/w1"); g("push", "-q", "origin", "stub")
+            check("stack: a blocker already in the base is met; the other still stacks", stack_target(w, "W-5", "stub")[0] == "feat/w2")
+            g("merge", "-q", "--no-ff", "-m", "m2", "feat/w2")
+            check("stack: all blockers in the base: nothing to stack", stack_target(w, "W-5", "stub") == ("", [], ""))
+            g("reset", "-q", "--hard", "HEAD~2")
+            out = subprocess.run([sys.executable, os.path.abspath(__file__), "--root", w, "--blockers", "W-5", "--base", "stub"], capture_output=True, text=True)
+            check("flag off (no branched_work): --blockers keeps the wait (exit 4), no stack line", out.returncode == 4 and "stack:" not in out.stdout, out.stdout)
+            prof_bw = os.path.join(tmp, "bw.json")
+            json.dump({"delivery": {"flows": {"stub": True, "branched_work": True}}}, open(prof_bw, "w"))
+            os.environ["ASD_PROFILE"] = prof_bw
+            out = subprocess.run([sys.executable, os.path.abspath(__file__), "--root", w, "--dossier", "W-5"], capture_output=True, text=True)
+            check("the CLI: --dossier prints the stack branch, the note on stderr", out.returncode == 0 and out.stdout.strip() == "feat/w2" and "stacking on feat/w2" in out.stderr, out.stdout + out.stderr)
+            out = subprocess.run([sys.executable, os.path.abspath(__file__), "--root", w, "--blockers", "W-5", "--base", "stub"], capture_output=True, text=True)
+            check("the CLI: --blockers exits 0 with a `stack:` line when the unmerged blockers can be stacked on",
+                  out.returncode == 0 and out.stdout.strip().endswith("stack: feat/w2") and "W-1: built, not merged (feat/w1)" in out.stdout, out.stdout)
+            out = subprocess.run([sys.executable, os.path.abspath(__file__), "--root", w, "--blockers", "W-6", "--base", "stub"], capture_output=True, text=True)
+            check("the CLI: --blockers still exits 4 when they cannot", out.returncode == 4 and "stack: none" in out.stdout, out.stdout)
+            check("common_tip: one branch, and unrelated ones", common_tip(w, ["feat/w1"]) == "feat/w1" and common_tip(w, ["feat/w1", "feat/w3"]) == "" and common_tip(w, []) == "")
+        finally:
+            for k, v in saved.items():
+                os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
     print("FAILED: " + ", ".join(fails) if fails else "all ok")
     return 1 if fails else 0
 

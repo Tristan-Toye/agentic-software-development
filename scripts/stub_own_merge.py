@@ -176,6 +176,11 @@ def refusals(pr: dict, stub: str, root: str = ".") -> list[str]:
 
 
 def merge_own(root: str, number: str) -> int:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import branches
+    if branches.branched_work(root):   # delivery.flows.branched_work: every PR, the run's own included, is merged by a human
+        print(f"REFUSED #{number}: branched-work: the run never merges; a human merges its pull requests (report it as ready to merge)")
+        return 1
     stub = (os.environ.get("ASD_STUB_BRANCH") or "").strip()
     if not batch_slug(stub, root):
         print(f"REFUSED #{number}: not a /stub run session (ASD_STUB_BRANCH is {stub or 'unset'})")
@@ -334,6 +339,16 @@ def fast_forward_selftest(check) -> None:
             rc, out, calls = run("bs", sync, head, clone, bare, base="main")
             check("ff: a PR into main is refused by the base check, main is never written",
                   rc == 1 and "base is main" in out and ref(bare, "main") == main_before and "pr merge" not in calls, out)
+            bare, clone, tip, head = build(tmp, "bw")
+            prof_bw = os.path.join(tmp, "bw.json")
+            json.dump({"delivery": {"flows": {"stub": True, "branched_work": True}}}, open(prof_bw, "w"))
+            saved_pf = os.environ.get("ASD_PROFILE"); os.environ["ASD_PROFILE"] = prof_bw
+            try:
+                rc, out, calls = run("bw", sync, head, clone, bare)
+            finally:
+                os.environ.pop("ASD_PROFILE", None) if saved_pf is None else os.environ.__setitem__("ASD_PROFILE", saved_pf)
+            check("branched-work: the run never merges its own PRs (a human does), nothing pushed",
+                  rc == 1 and "branched-work" in out and "pr merge" not in calls and ref(bare, "stub/2026-11-18") == tip, out)
     finally:
         for k, v in saved.items():
             if v is None:

@@ -85,6 +85,12 @@ whose batch pattern holds `<name>` has its own base, `feature/X`: add
 python3 ${PLUGIN_ROOT}/scripts/stub_target.py --root <this checkout> --blockers <ID> --base <base ref>
 ```
 
+With `delivery.flows.branched_work: true` the same call also prints `stack: <branch>` (exit 0) when every unmerged
+blocker is a done dossier with an open PR and one branch holds them all (a 1:1 blocker is that blocker's head): fork
+from `origin/<branch>` and open this build's PR into `<branch>`, not into the base; `stub_target.py --root <repo>
+--dossier <ID>` returns the same branch. Without a common branch it prints `stack: none` and exits 4: wait until
+the blockers are merged into one branch.
+
 It prints `<id>: met | not done (<status>) | built, not merged (<branch>)` per
 blocker and exits 4 while any is not `met`; it checks the blocker's branch head
 with `git merge-base --is-ancestor <head> <base>` (for a dossier with `batch: X`

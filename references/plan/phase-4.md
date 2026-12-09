@@ -11,6 +11,9 @@ frame's go (Phase 1, or Phase 3 for a batched frame), the front matter, `flow: 2
 every plan**, whatever its size (a kanban dossier omits `## Decisions` when it has no choice to record). A provisional number is settled at Phase 8,
 which re-checks it against the base tip before the push.
 
+With `delivery.flows.branched_work: true`, when the batch's stub PR is already open (`stub_target.py --root <repo> --dossier <ID>
+--dry-run` prints its branch and no `cut`), say in the plan's note that the dossier "joins the open stub" (its PR goes into the
+feature branch and the integration PR grows).
 When the request names a feature batch (a product parent whose issues ship
 together), write `batch: <name>` in the front matter (lowercase words joined by
 dashes; `references/formats/dossier.md`). Write no `batch:` when it names none (a profile with
