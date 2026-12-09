@@ -9,7 +9,7 @@
 // (ASD_PROOF_LOGIN_URL), never in the spec: it is a credential. The login runs in a context with no
 // video, and every flow context starts from its storage state, so no capture shows the login link.
 //
-// Output: one JSON object on stdout, {files, errors, page_errors, console_errors}. Exit 0 when the
+// Output: one JSON object on stdout, {files, errors, page_errors, console_errors, warmup_log}. Exit 0 when the
 // driver ran (step failures are in `errors`), 2 when Playwright or a browser cannot start.
 // No dependency of its own: Playwright comes from the target repository's node_modules.
 import { createRequire } from "node:module"
@@ -139,6 +139,34 @@ async function main() {
     }
     await ctx.close()
   }
+  const warmupLog = []
+  if (Array.isArray(spec.warmup) && spec.warmup.length && spec.viewports.length) {
+    // Throwaway pass: a dev server compiles each route on its first request, which can outlast the step
+    // timeouts. One context (the login state, the first viewport, no video, no screenshots) visits each URL
+    // once; errors are logged and ignored, and the pass stops at its time budget.
+    const vp = spec.viewports[0]
+    const options = { viewport: { width: vp.width, height: vp.height }, ignoreHTTPSErrors: true }
+    if (storageState) options.storageState = storageState
+    const budgetEnd = Date.now() + (spec.warmup_budget_ms || 300000)
+    const each = spec.warmup_url_timeout_ms || 90000
+    const wctx = await browser.newContext(options)
+    const wpage = await wctx.newPage()
+    for (const url of spec.warmup) {
+      const left = budgetEnd - Date.now()
+      if (left <= 0) {
+        warmupLog.push(`budget spent, skipped ${url}`)
+        continue
+      }
+      try {
+        await wpage.goto(target(spec.base_url, url), { waitUntil: "load", timeout: Math.min(each, left) })
+        await wpage.waitForLoadState("networkidle", { timeout: Math.min(10000, Math.max(left, 1)) }).catch(() => {})
+        warmupLog.push(`ok ${url}`)
+      } catch (e) {
+        warmupLog.push(`failed ${url}: ${String(e && e.name || "error")}`)
+      }
+    }
+    await wctx.close().catch(() => {})
+  }
   for (const specFlow of spec.flows) {
     for (const vp of spec.viewports) {
       let flow = specFlow
@@ -204,7 +232,7 @@ async function main() {
     }
   }
   await browser.close()
-  process.stdout.write(JSON.stringify({ files, errors, page_errors: pageErrors, console_errors: consoleErrors }) + "\n")
+  process.stdout.write(JSON.stringify({ files, errors, page_errors: pageErrors, console_errors: consoleErrors, warmup_log: warmupLog }) + "\n")
 }
 
 main().catch((e) => fail(String(e && e.message || e).split("\n")[0]))
