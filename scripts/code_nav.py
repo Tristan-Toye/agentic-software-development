@@ -77,7 +77,7 @@ still parse, and is written atomically (tempfile + os.replace).
 For Rust it asks rust-analyzer first (rows `exact`, hard time limit --timeout for the whole attempt,
 server start included); when it is absent, fails or times out it says so on stderr and falls back
 to a name search over the tree (`name(`, `.name(`, `::name(`, `name::<`; comments and string
-literals skipped; rows `inferred`: a same-named function elsewhere is listed too). TypeScript asks
+literals skipped; rows `inferred`: a same-named function elsewhere is listed too). A C# property or event has no call parentheses: every word use in code counts (`x.P`, `T { P: ... }`, `nameof(P)`). TypeScript asks
 the compiler's LanguageService (the incoming calls of the definition, from the tsconfig nearest the
 defining file, path aliases included; rows `exact`; files outside that project get the name search),
 within --timeout; without the compiler it is the name search. Python and C#
