@@ -15,9 +15,13 @@ contract-is-referee arbitration read them, and they are removed before anything 
 What is removed: a doc comment that this build added (a line the diff from the base adds; a comment that was
 on the base is never touched) to a symbol on the dossier's contract surface (a member of a surface type
 counts). The doc forms: TypeScript/JavaScript JSDoc `/** ... */` and a run of `//` lines, Rust `///` and
-`/** */`, C# `///`, Python docstrings. Also removed: a whole-line `// promise: <id>/<category>` citation
-(`# promise:` in Python) that the build added to any changed or new file of those languages (the test authors'
-citations; a lint that refuses prose comments refuses them too). Only that line goes; the test code stays.
+`/** */`, C# `///`, Python docstrings. Also removed: a `promise: <id>/<category>` citation comment that the build
+added to any changed or new file in TypeScript/JavaScript, Go, Java, Kotlin, C#, Rust, Python or Ruby (the test
+authors' citations; a lint that refuses prose comments refuses them too). The comment forms are `//`, `#` and
+`/* ... */` (nested in Kotlin and Rust). A whole-line citation goes whole; a citation after code on the same
+line (`expect(x).toBe(1); // promise: W-1/edge`) goes alone and the code stays. A scanner skips strings, raw
+strings, text blocks and character literals, so a `//` in a URL or a string starts no comment. The test code
+stays.
 What stays:
 - A line the repository's lint allows: lint directives (`eslint-disable ... -- why`, `oxlint-...`),
   `@ts-expect-error`, `@vitest-environment`, triple-slash references, a JSDoc that is only `@public` or
@@ -511,14 +515,112 @@ def plan(root: str, surface: dict, base: str, ref: str | None) -> list[Edit]:
     return edits
 
 
-CITATION = re.compile(r"^\s*(?://|#)\s*promise:\s*\S")
+# The languages the test authors write citations in (#747): the repository profiles' stacks. A citation
+# is a comment whose text starts `promise:`; the scanner below finds comments, so a `//` inside a string or
+# a URL is never one.
+CITATION_LANG_BY_EXT = {
+    **LANG_BY_EXT,
+    ".go": "go", ".java": "java", ".kt": "kotlin", ".kts": "kotlin", ".rb": "ruby",
+}
+LINE_COMMENT = {"ts": ("//",), "go": ("//",), "java": ("//",), "kotlin": ("//",), "csharp": ("//",), "rust": ("//",),
+                "python": ("#",), "ruby": ("#",)}
+BLOCK_COMMENT = {"ts": ("/*", "*/", False), "go": ("/*", "*/", False), "java": ("/*", "*/", False),
+                 "kotlin": ("/*", "*/", True), "csharp": ("/*", "*/", False), "rust": ("/*", "*/", True)}
+# (opener, closer, backslash escapes, may span lines), longest opener first.
+STRING_FORMS = {
+    "ts": [('"', '"', True, False), ("'", "'", True, False), ("`", "`", True, True)],
+    "go": [('"', '"', True, False), ("'", "'", True, False), ("`", "`", False, True)],
+    "java": [('"""', '"""', True, True), ('"', '"', True, False), ("'", "'", True, False)],
+    "kotlin": [('"""', '"""', False, True), ('"', '"', True, False), ("'", "'", True, False)],
+    "csharp": [('$@"', '"', False, True), ('@$"', '"', False, True), ('@"', '"', False, True),
+               ('"""', '"""', False, True), ('"', '"', True, False), ("'", "'", True, False)],
+    "rust": [('"', '"', True, True)],
+    "python": [('"""', '"""', True, True), ("'''", "'''", True, True), ('"', '"', True, False),
+               ("'", "'", True, False)],
+    "ruby": [('"', '"', True, True), ("'", "'", True, True), ("`", "`", True, True)],
+}
+RUST_RAW = re.compile(r'b?r(#*)"')
+RUST_CHAR = re.compile(r"'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}|.)|[^\\'\n])'")
+PROMISE = re.compile(r"^[\s*]*promise:\s*\S")
+
+
+def _string_end(text: str, i: int, close: str, escapes: bool, multiline: bool, verbatim_quote: bool) -> int:
+    """The offset after the string whose body starts at `i`; an unclosed one ends at its line (or the file)."""
+    n = len(text)
+    while i < n:
+        c = text[i]
+        if escapes and c == "\\":
+            i += 2
+            continue
+        if c == "\n" and not multiline:
+            return i
+        if text.startswith(close, i):
+            if verbatim_quote and text.startswith(close * 2, i):
+                i += 2
+                continue
+            return i + len(close)
+        i += 1
+    return n
+
+
+def scan_comments(text: str, lang: str) -> list[tuple[int, int, str]]:
+    """Every comment of `text` as (start, end, body): the offsets are into `text`, the body is the text
+    between the delimiters. Strings, raw strings and character literals are skipped, so a `//` or `#` inside
+    one starts no comment. A scanner, not a parser: a regex literal or a macro body may fool it."""
+    out: list[tuple[int, int, str]] = []
+    n, i = len(text), 0
+    lines = LINE_COMMENT[lang]
+    block = BLOCK_COMMENT.get(lang)
+    forms = STRING_FORMS[lang]
+    while i < n:
+        opener = next((p for p in lines if text.startswith(p, i)), None)
+        if opener:
+            j = text.find("\n", i)
+            j = n if j < 0 else j
+            out.append((i, j, text[i + len(opener):j]))
+            i = j
+            continue
+        if block and text.startswith(block[0], i):
+            depth, j = 1, i + len(block[0])
+            while j < n and depth:
+                if block[2] and text.startswith(block[0], j):
+                    depth, j = depth + 1, j + len(block[0])
+                elif text.startswith(block[1], j):
+                    depth, j = depth - 1, j + len(block[1])
+                else:
+                    j += 1
+            body_end = j - len(block[1]) if depth == 0 else j
+            out.append((i, j, text[i + len(block[0]):max(i + len(block[0]), body_end)]))
+            i = j
+            continue
+        if lang == "rust":
+            prev_word = i > 0 and (text[i - 1].isalnum() or text[i - 1] == "_")
+            m = None if prev_word else RUST_RAW.match(text, i)
+            if m:
+                close = '"' + m.group(1)
+                j = text.find(close, m.end())
+                i = n if j < 0 else j + len(close)
+                continue
+            if text[i] == "'":
+                m = RUST_CHAR.match(text, i)
+                i = m.end() if m else i + 1
+                continue
+        form = next((f for f in forms if text.startswith(f[0], i)), None)
+        if form:
+            verbatim = form[0] in ('@"', '$@"', '@$"')
+            i = _string_end(text, i + len(form[0]), form[1], form[2], form[3], verbatim)
+            continue
+        i += 1
+    return out
 
 
 def citation_edits(rel: str, text: str, base_text: str | None) -> list[Edit]:
-    """One edit per whole-line `// promise: <id>/<category>` comment (`# promise:` in Python) that the
-    diff from `base_text` adds to a test file. A citation on the base, and any other line, stay."""
-    lang = lang_of(rel)
-    if not lang:
+    """One edit per `promise: <id>/<category>` comment that the diff from `base_text` adds to a test file
+    (#747): a whole-line comment goes entirely; a comment after code on the same line goes alone, and the
+    code stays. Any comment form of the language counts (`//`, `#`, `/* */`). A citation on the base, a
+    string that reads `// promise:` and any other comment stay."""
+    lang = CITATION_LANG_BY_EXT.get(os.path.splitext(rel)[1].lower())
+    if not lang or "promise:" not in text:
         return []
     lines = text.split("\n")
     base_lines = base_text.split("\n") if base_text is not None else []
@@ -526,10 +628,29 @@ def citation_edits(rel: str, text: str, base_text: str | None) -> list[Edit]:
     for tag, _a1, _a2, b1, b2 in difflib.SequenceMatcher(None, base_lines, lines, autojunk=False).get_opcodes():
         if tag in ("insert", "replace"):
             added.update(range(b1, b2))
-    prefix = TAG_PREFIX[lang]
-    return [Edit(rel, k + 1, "promise citation", [k], [])
-            for k in sorted(added)
-            if CITATION.match(lines[k]) and lines[k].lstrip().startswith(prefix)]
+    starts = [0]
+    for line in lines[:-1]:
+        starts.append(starts[-1] + len(line) + 1)
+
+    def line_of(offset: int) -> int:
+        return max(k for k in range(len(starts)) if starts[k] <= offset)
+
+    edits: list[Edit] = []
+    for a, b, body in scan_comments(text, lang):
+        if not PROMISE.match(body):
+            continue
+        first, last = line_of(a), line_of(b - 1)
+        if not all(k in added for k in range(first, last + 1)):
+            continue
+        before = text[starts[first]:a]
+        after = text[b:starts[last] + len(lines[last])]
+        if before.strip():
+            kept = before.rstrip() + ((" " + after.lstrip()) if after.strip() else "")
+        else:
+            kept = (before + after.lstrip()) if after.strip() else ""
+        removed = list(range(first, last + 1))
+        edits.append(Edit(rel, first + 1, "promise citation", removed, [kept] if kept.strip() else [], at=first))
+    return edits
 
 
 def plan_citations(root: str, base: str, ref: str | None) -> list[Edit]:
@@ -545,7 +666,7 @@ def plan_citations(root: str, base: str, ref: str | None) -> list[Edit]:
         files += [f for f in new.splitlines() if f] if rc == 0 else []
     edits: list[Edit] = []
     for rel in sorted(set(files)):
-        if not lang_of(rel):
+        if not CITATION_LANG_BY_EXT.get(os.path.splitext(rel)[1].lower()):
             continue
         if ref:
             text = show(root, ref, rel)
@@ -819,6 +940,40 @@ def selftest() -> int:
     py_spec = "def test_x():\n    # promise: flush/count\n    assert f() == 1\n"
     check("python test: a `# promise:` line is removed",
           apply_edits(py_spec, citation_edits("t.py", py_spec, "")) == "def test_x():\n    assert f() == 1\n")
+
+    cite = {
+        "t.ts": ("it(\"a\", () => {\n  expect(x).toBe(1); // promise: W-1/edge\n  const u = \"http://x.io/a\"; // keep\n"
+                 "  /* promise: W-1/block */\n  f(); /* promise: W-1/mid */ g();\n  const s = `// promise: no`;\n})\n",
+                 "it(\"a\", () => {\n  expect(x).toBe(1);\n  const u = \"http://x.io/a\"; // keep\n"
+                 "  f(); g();\n  const s = `// promise: no`;\n})\n"),
+        "t.go": ("func TestA(t *testing.T) {\n\tgot := f() // promise: W-1/edge\n\turl := \"http://x\" // keep\n"
+                 "\t// promise: W-1/line\n\traw := `// promise: no`\n}\n",
+                 "func TestA(t *testing.T) {\n\tgot := f()\n\turl := \"http://x\" // keep\n\traw := `// promise: no`\n}\n"),
+        "T.java": ("class T {\n  void a() {\n    assertEquals(1, f()); // promise: W-1/edge\n    /* promise: W-1/b */\n"
+                   "    String s = \"// promise: no\";\n    String t = \"\"\"\n    // promise: no\n    \"\"\";\n  }\n}\n",
+                   "class T {\n  void a() {\n    assertEquals(1, f());\n"
+                   "    String s = \"// promise: no\";\n    String t = \"\"\"\n    // promise: no\n    \"\"\";\n  }\n}\n"),
+        "T.kt": ("fun a() {\n  check(f() == 1) // promise: W-1/edge\n  /* promise: W-1/b /* nested */ */\n"
+                 "  val s = \"\"\"// promise: no\"\"\"\n}\n",
+                 "fun a() {\n  check(f() == 1)\n  val s = \"\"\"// promise: no\"\"\"\n}\n"),
+        "T.cs": ("class T {\n  void A() {\n    Assert.Equal(1, F()); // promise: W-1/edge\n    var p = @\"C:\\x // promise: no\";\n"
+                 "    /* promise: W-1/b */\n  }\n}\n",
+                 "class T {\n  void A() {\n    Assert.Equal(1, F());\n    var p = @\"C:\\x // promise: no\";\n  }\n}\n"),
+        "t.rs": ("fn a() {\n    assert_eq!(f(), 1); // promise: W-1/edge\n    let c = '/'; let u = \"//x\"; // keep\n"
+                 "    let r = r#\"// promise: no\"#;\n    /* promise: W-1/b */\n}\n",
+                 "fn a() {\n    assert_eq!(f(), 1);\n    let c = '/'; let u = \"//x\"; // keep\n"
+                 "    let r = r#\"// promise: no\"#;\n}\n"),
+        "t.py": ("def test_a():\n    assert f() == 1  # promise: W-1/edge\n    s = \"# promise: no\"\n    # promise: W-1/line\n"
+                 "    d = \"\"\"\n# promise: no\n\"\"\"\n",
+                 "def test_a():\n    assert f() == 1\n    s = \"# promise: no\"\n    d = \"\"\"\n# promise: no\n\"\"\"\n"),
+        "t.rb": ("it 'a' do\n  expect(f).to eq(1) # promise: W-1/edge\n  s = '# promise: no'\n  # promise: W-1/line\nend\n",
+                 "it 'a' do\n  expect(f).to eq(1)\n  s = '# promise: no'\nend\n"),
+    }
+    for fname, (head, want) in cite.items():
+        got = apply_edits(head, citation_edits(fname, head, None))
+        check("citations (#747): %s: whole-line, trailing and block forms go, strings stay" % fname, got == want, got)
+        check("citations (#747): %s: idempotent, and a base citation stays" % fname,
+              citation_edits(fname, got, None) == [] and citation_edits(fname, head, head) == [])
 
     with tempfile.TemporaryDirectory() as td:
         repo = os.path.join(td, "repo")

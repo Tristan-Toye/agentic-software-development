@@ -47,8 +47,11 @@ roles: [implementer, plan, integration-test-author, reviewer:correctness]
   `unit-test-author`, `integration-test-author`, `reviewer` (every lens), or
   `reviewer:<lens>`. The orchestrator reads every file that applies.
 
-`compose_payloads.py` fills `REPO_KNOWLEDGE` with the paths of the files that
-apply. A test author reads only `.agent-staging/`, so it gets one staged copy.
+`compose_payloads.py` fills `REPO_KNOWLEDGE` with a `# Repository knowledge for
+the <role>` section that holds the text of the files that apply, lint-rules
+files first. A file that does not fit the payload's byte share is listed by
+path in that section. A test author reads only `.agent-staging/`, so it gets
+the same section as one staged copy.
 `compose_payloads.py --standards-for ROLE` lists them for a hand-written
 payload.
 

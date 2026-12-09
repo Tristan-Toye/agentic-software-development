@@ -145,7 +145,11 @@ or no specific field at all.
   `REPO_KNOWLEDGE` holds the area files of the profile's `knowledge` directory
   whose `roles:` take the role and whose `paths:` match the change: facts
   about the repository, not instructions (`references/formats/repo-knowledge.md`).
-  Paths for a free reader, one staged copy for a test author; absent with no
+  The field carries the `# Repository knowledge for the <role>` section with the
+  text of each file inlined (lint-rules files first), so the facts are in the
+  payload itself; an area file past the inline byte share
+  (`KNOWLEDGE_INLINE_BYTES`) is listed by path in the section, and the section
+  says so. A test author gets one staged copy of the same section; absent with no
   `knowledge` or no file in scope. A fix-mode implementer payload and every
   reviewer lens carry it too: the change's scope there is the package rows plus
   the paths the CRs name (`CRS`), the files of a given `SCOPE` and, with

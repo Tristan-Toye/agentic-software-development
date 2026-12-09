@@ -65,9 +65,11 @@ per head, never twice.** Under `ci`: sync first (below). Under the profile's
 `contract_docs: strip_before_push`, strip before the first push, in this
 order: `python3 ${PLUGIN_ROOT}/scripts/strip_contract_docs.py --root <X>
 --dossier <ID>` (it prints each comment it removes, and the `@invariant` and
-`@external-contract` lines it keeps; it also removes the whole-line
-`// promise: <id>/<category>` citations (`# promise:` in Python) that the build
-added to its files, the test authors' citations, and keeps the test code); the ROUND CHECK (`run_gates.py ... --round
+`@external-contract` lines it keeps; it also removes the
+`promise: <id>/<category>` citation comments (`//`, `#` or `/* */`, whole line or
+after code on the same line; TypeScript/JavaScript, Go, Java, Kotlin, C#, Rust,
+Python, Ruby) that the build added to its files, the test authors' citations,
+and keeps the test code); the ROUND CHECK (`run_gates.py ... --round
 --affected-since <sha of the last round's head>`: its lint gates, deferred
 until now, run for the first time and print `CONTRACT-DOCS: none in the tree`;
 fix what they find before the commit); commit the strip
