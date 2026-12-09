@@ -54,8 +54,11 @@ REPO_STANDARDS: |
   <only when the profile's `standards` names files for this role: one absolute
    path per file>
 REPO_KNOWLEDGE: |
-  <only when the profile's `knowledge` has area files for this role and change:
-   one absolute path per file (references/formats/repo-knowledge.md)>
+  <only when the profile's `knowledge` has area files for this role and change
+   (in fix mode and for every lens: the CR and review footprint paths count):
+   one absolute path per file (references/formats/repo-knowledge.md); the
+   field is the payload's Repository knowledge section. Read the files before you act: a
+   repository rule there outranks style taste>
 VOCABULARY: <only with the profile's `glossary`: its absolute path>
 TICKET_KEY: PROJ-142      # the dossier's ticket: (Jira or Linear); the old name JIRA_KEY still reads
 COMMIT_SUBJECT: <when TICKET_KEY is none, or always under the profile's commits.subject:
@@ -133,8 +136,11 @@ REPO_STANDARDS: |
   <only when the profile's `standards` names files for this role: one absolute
    path per file>
 REPO_KNOWLEDGE: |
-  <only when the profile's `knowledge` has area files for this role and change:
-   one absolute path per file (references/formats/repo-knowledge.md)>
+  <only when the profile's `knowledge` has area files for this role and change
+   (in fix mode and for every lens: the CR and review footprint paths count):
+   one absolute path per file (references/formats/repo-knowledge.md); the
+   field is the payload's Repository knowledge section. Read the files before you act: a
+   repository rule there outranks style taste>
 VOCABULARY: <only with the profile's `glossary`: its absolute path>
 TICKET_KEY: PROJ-142
 ```
