@@ -17,6 +17,7 @@ Usage:
     type_coverage.py --repo REPO --changed BASE_REF [--json]  # exit 1: new tier-A type not drawn
     type_coverage.py --repo REPO --ratchet                    # exit 1: undrawn tier-A above baseline
     type_coverage.py --repo REPO --write-baseline             # write the current count into the config
+    type_coverage.py --repo REPO --backfill-evidence          # add path-only source evidence to class nodes that carry none
     type_coverage.py --selftest
 
 Types: every `pub` / `pub(crate)` `struct`, `enum`, `trait` at any module depth (inline `mod` blocks
@@ -57,6 +58,12 @@ Gates (exit 1):
   --ratchet           the count of undrawn, non-exempt tier-A types exceeds baseline.tier_a_undrawn
                       (no baseline: exit 2). `--write-baseline` stores the current count, so the number
                       can only go down by a deliberate edit of the config.
+Every failing gate ends with `run: <command>`: `--hint CMD` replaces the default (this tool with --suggest and the same arguments).
+
+`--backfill-evidence` closes the gap between hand-authored diagrams and `--strict`: a node whose label names a product
+type and whose evidence is only `inferred` gets `{"tier": "source", "path": ...}` (path only, no line). The path comes from
+the type index; when several types share the name, from the file anchors in the diagram's rendered `.md`. A node that stays
+ambiguous is listed and left alone. Run it again after a node is added; it never edits a node that has source evidence.
 Exit codes: 0 ok, 1 finding, 2 usage or unreadable input.
 """
 from __future__ import annotations
@@ -67,6 +74,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -615,6 +623,59 @@ def analyse(repo: Path, changed_base: str | None = None, weight: int | None = No
             "zero_anchor_diagrams": sorted(s for s, d in diagrams.items() if not d["files"] and not d["labels"])}
 
 
+# ------------------------------------------------------------------ backfill evidence
+
+def _has_source_path(node: dict) -> bool:
+    return any(isinstance(ev, dict) and ev.get("tier") == "source" and isinstance(ev.get("path"), str) and ev["path"].strip()
+               for ev in node.get("evidence") or [])
+
+
+def backfill_evidence(repo: Path) -> dict:
+    """Write path-only source evidence into the nodes of `c4-classes-*.json` that carry none.
+
+    A node whose label names a product type gets `{"tier": "source", "path": <file of the type>}`. The file comes from the
+    type index; when several types share the name, from the prose anchors (`path.rs:LINE`) of the rendered `<stem>.md`
+    next to the JSON: the one candidate whose file the prose names. A node that stays ambiguous is left alone and listed.
+    Idempotent: a node with source evidence is never touched. Returns {"files": [..], "added": n, "ambiguous": [..]}."""
+    by_name: dict = {}
+    for rel in source_files(repo):
+        ts, _impls, _n = scan_types(rel, (repo / rel).read_text(encoding="utf-8", errors="replace"))
+        for t in ts:
+            by_name.setdefault(t.name, set()).add(t.path)
+    out = {"files": [], "added": 0, "ambiguous": []}
+    d = repo / DIAGRAM_DIR
+    for p in sorted(d.glob(DIAGRAM_GLOB)) if d.is_dir() else []:
+        try:
+            doc = json.loads(p.read_text(encoding="utf-8"))
+        except ValueError:
+            continue
+        if not isinstance(doc, dict):
+            continue
+        md = p.with_suffix(".md")
+        prose = set()
+        if md.is_file():
+            for m in ANCHOR_RE.finditer(md.read_text(encoding="utf-8", errors="replace")):
+                prose.add(m["file"][2:] if m["file"].startswith("./") else m["file"])
+        added = 0
+        for node in doc.get("nodes", []):
+            if not isinstance(node, dict) or not node.get("label") or _has_source_path(node):
+                continue
+            cands = by_name.get(label_key(node["label"]))
+            if not cands:
+                continue
+            pick = sorted(cands & prose) if len(cands) > 1 else sorted(cands)
+            if len(pick) != 1:
+                out["ambiguous"].append(f"{p.name}: {node.get('id', node['label'])} (candidates: {', '.join(sorted(cands))})")
+                continue
+            node.setdefault("evidence", []).append({"tier": "source", "path": pick[0]})
+            added += 1
+        if added:
+            p.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            out["files"].append(p.name)
+            out["added"] += added
+    return out
+
+
 # ------------------------------------------------------------------ report
 
 def _pct(a: int, b: int) -> str:
@@ -845,6 +906,36 @@ def _selftest() -> int:
         cfgp.unlink()
         w("crates/a/src/lib.rs", lib)
 
+        # --backfill-evidence
+        bf = tempfile.mkdtemp(prefix="tc_bf_")
+        try:
+            broot = Path(bf)
+            (broot / "crates/a/src").mkdir(parents=True)
+            (broot / "crates/b/src").mkdir(parents=True)
+            (broot / "crates/a/src/lib.rs").write_text("pub struct Solo;\npub struct Twin;\n")
+            (broot / "crates/b/src/lib.rs").write_text("pub struct Twin;\n")
+            (broot / DIAGRAM_DIR).mkdir(parents=True)
+            gp = broot / DIAGRAM_DIR / "c4-classes-z.json"
+            gp.write_text(cls({"label": "Solo", "evidence": inferred}, {"label": "Twin", "evidence": inferred},
+                              {"label": "Nope", "evidence": inferred}, {"label": "Done", "evidence": [{"tier": "source", "path": "x.rs"}]}))
+            check("backfill:before-strict-zero", analyse(broot, strict=True)["undrawn_a_count"] == 0 and
+                  not any(t.drawn_by for t in analyse(broot, strict=True)["types"]))
+            r1 = backfill_evidence(broot)
+            nodes = {n["label"]: n for n in json.loads(gp.read_text())["nodes"]}
+            check("backfill:solo-from-index", {"tier": "source", "path": "crates/a/src/lib.rs"} in nodes["Solo"]["evidence"])
+            check("backfill:ambiguous-left-alone", len(nodes["Twin"]["evidence"]) == 1 and len(r1["ambiguous"]) == 1 and r1["added"] == 1)
+            check("backfill:unknown-and-done-untouched", len(nodes["Nope"]["evidence"]) == 1 and nodes["Done"]["evidence"] == [{"tier": "source", "path": "x.rs"}])
+            (broot / DIAGRAM_DIR / "c4-classes-z.md").write_text("Twin is at `crates/b/src/lib.rs:1`.\n")
+            r2 = backfill_evidence(broot)
+            nodes = {n["label"]: n for n in json.loads(gp.read_text())["nodes"]}
+            check("backfill:twin-from-prose-anchor", {"tier": "source", "path": "crates/b/src/lib.rs"} in nodes["Twin"]["evidence"] and r2["added"] == 1)
+            check("backfill:idempotent", backfill_evidence(broot)["added"] == 0)
+            strict_rep = analyse(broot, strict=True)
+            check("backfill:strict-matches-after", {t.name for t in strict_rep["types"] if t.drawn_by} == {"Solo", "Twin"} or
+                  sorted(t.path + t.name for t in strict_rep["types"] if t.drawn_by) == ["crates/a/src/lib.rsSolo", "crates/b/src/lib.rsTwin"])
+        finally:
+            shutil.rmtree(bf, ignore_errors=True)
+
         # --changed (needs git)
         g = lambda *a: subprocess.run(["git", "-C", td, *a], capture_output=True, text=True)
         if g("init", "-q", "-b", "main").returncode == 0:
@@ -915,6 +1006,8 @@ def main(argv=None) -> int:
     ap.add_argument("--changed", metavar="BASE_REF", help="exit 1 when a tier-A type new since BASE_REF is not drawn")
     ap.add_argument("--ratchet", action="store_true", help="exit 1 when undrawn tier-A exceeds the config baseline")
     ap.add_argument("--write-baseline", action="store_true", help="store the current undrawn tier-A count in the config")
+    ap.add_argument("--backfill-evidence", action="store_true",
+                    help="write path-only source evidence into c4-classes-*.json nodes that name a type and carry none (type index, then the prose anchors of the rendered .md), then exit")
     ap.add_argument("--hint", help="the command printed as `run: HINT` when the check fails (default: this tool with --suggest and the same arguments)")
     ap.add_argument("--selftest", action="store_true")
     args = ap.parse_args(argv)
@@ -922,6 +1015,12 @@ def main(argv=None) -> int:
         return _selftest()
     if not args.repo:
         ap.error("--repo is required unless --selftest")
+    if args.backfill_evidence:
+        r = backfill_evidence(Path(args.repo))
+        print(f"type-coverage: backfilled source evidence on {r['added']} node(s) in {len(r['files'])} file(s)")
+        for a in r["ambiguous"]:
+            print(f"  ambiguous, left alone: {a}")
+        return 0
     return run(Path(args.repo), args.json, args.changed, args.suggest, args.top, args.weight, args.strict,
                args.ratchet, args.write_baseline, args.hint)
 
