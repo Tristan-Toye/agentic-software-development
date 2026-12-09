@@ -66,6 +66,7 @@ import bisect
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -675,7 +676,8 @@ def write_baseline(repo: Path, count: int) -> Path:
 
 
 def run(repo: Path, as_json: bool = False, changed: str | None = None, suggest: bool = False, top: int = 40,
-        weight: int | None = None, strict: bool = False, ratchet: bool = False, baseline: bool = False) -> int:
+        weight: int | None = None, strict: bool = False, ratchet: bool = False, baseline: bool = False,
+        hint: str | None = None) -> int:
     try:
         rep = analyse(repo, changed, weight, strict)
     except ConfigError as e:
@@ -710,6 +712,9 @@ def run(repo: Path, as_json: bool = False, changed: str | None = None, suggest: 
                   + ("FAIL (above baseline)" if over else "ok"))
     if (changed and rep["failing"]) or over:
         code = 1
+    if code == 1 and not as_json:
+        default = f"type_coverage.py --repo {shlex.quote(str(repo))}" + (f" --changed {shlex.quote(changed)}" if changed else "") + " --suggest"
+        print("run: " + (hint or default))
     return code
 
 
@@ -856,6 +861,13 @@ def _selftest() -> int:
             rep = analyse(root, "main")
             check("changed:scope-and-fail", [t.name for t in rep["failing"]] == ["Newest"] and [t.name for t in rep["scope"]] == ["Newest", "Plain"])
             check("changed:exit-1", run(root, changed="main") == 1)
+            import contextlib
+            import io
+            _b = io.StringIO()
+            with contextlib.redirect_stdout(_b):
+                run(root, changed="main")
+                run(root, changed="main", hint="make arch")
+            check("changed:run-line-default-and-hint", "--changed main --suggest" in _b.getvalue() and "run: make arch" in _b.getvalue())
             w(d + CONFIG_NAME, json.dumps({"exempt": [{"type": "crates/a/src/new.rs::Newest", "why": "marker"}]}))
             g("add", "-A")
             g("commit", "-qm", "exempt")
@@ -903,6 +915,7 @@ def main(argv=None) -> int:
     ap.add_argument("--changed", metavar="BASE_REF", help="exit 1 when a tier-A type new since BASE_REF is not drawn")
     ap.add_argument("--ratchet", action="store_true", help="exit 1 when undrawn tier-A exceeds the config baseline")
     ap.add_argument("--write-baseline", action="store_true", help="store the current undrawn tier-A count in the config")
+    ap.add_argument("--hint", help="the command printed as `run: HINT` when the check fails (default: this tool with --suggest and the same arguments)")
     ap.add_argument("--selftest", action="store_true")
     args = ap.parse_args(argv)
     if args.selftest:
@@ -910,7 +923,7 @@ def main(argv=None) -> int:
     if not args.repo:
         ap.error("--repo is required unless --selftest")
     return run(Path(args.repo), args.json, args.changed, args.suggest, args.top, args.weight, args.strict,
-               args.ratchet, args.write_baseline)
+               args.ratchet, args.write_baseline, args.hint)
 
 
 if __name__ == "__main__":

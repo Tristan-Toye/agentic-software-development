@@ -80,6 +80,7 @@ import bisect
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -1100,6 +1101,19 @@ def first_difference(name: str, old: str, new: str) -> str:
     return "differs"
 
 
+def refresh_hint(args) -> str:
+    """The `run:` line of a failed check: --hint, else `vr_data.py build` with the arguments of the check."""
+    if getattr(args, "hint", None):
+        return args.hint
+    parts = ["vr_data.py", "build", "--repo", args.repo]
+    if args.name:
+        parts += ["--name", args.name]
+    for m in args.migrations or []:
+        parts += ["--migrations", m]
+    parts += ["--out-dir", args.out_dir, "--stem", args.stem]
+    return " ".join(shlex.quote(p) for p in parts)
+
+
 def cmd_check(args) -> int:
     repo = Path(args.repo).resolve()
     d = derive(repo, args.migrations, args.name)
@@ -1119,6 +1133,8 @@ def cmd_check(args) -> int:
         rc = 1
     if rc == 0:
         print("data model up to date (%d tables)" % len(d["model"].tables))
+    else:
+        print("run: " + refresh_hint(args))
     return rc
 
 
@@ -1369,6 +1385,12 @@ mod tests { fn t() { let _ = "delete from tracks"; } }
         with contextlib.redirect_stdout(buf):
             rc1 = cmd_check(ns)
         check("check names the drifting table", rc1 == 1 and "table trackz" in buf.getvalue())
+        check("check names the refresh command with the same arguments",
+              "run: vr_data.py build --repo %s --out-dir docs/architecture --stem data-model" % tmp in buf.getvalue())
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            main(["check", "--repo", str(tmp), "--hint", "make views"])
+        check("--hint replaces the default run line", "run: make views" in buf.getvalue() and "vr_data.py build" not in buf.getvalue())
         jp = tmp / "docs/architecture/data-model.json"
         jp.write_text(jp.read_text().replace('"table:v_nodes"', '"table:v_nodez"', 1), encoding="utf-8")
         buf = io.StringIO()
@@ -1420,6 +1442,7 @@ def main(argv=None) -> int:
             p.add_argument("--out-dir", default="docs/architecture")
             p.add_argument("--stem", default="data-model")
             p.add_argument("--strict", action="store_true")
+            p.add_argument("--hint", default=None, help="the refresh command `check` prints on drift as `run: HINT` (default: this tool's `build` with the same arguments)")
             p.add_argument("--json", action="store_true")
         else:
             p.add_argument("--max-crates", type=int, required=True)

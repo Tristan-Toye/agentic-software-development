@@ -102,6 +102,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -1715,6 +1716,23 @@ def _strip_commit(g):
     return g
 
 
+def refresh_hint(args) -> str:
+    """The `run:` line of a failed check: --hint, else `vr_state.py build` with the arguments of the check."""
+    if getattr(args, "hint", None):
+        return args.hint
+    parts = ["vr_state.py", "build", "--repo", args.repo]
+    if args.name:
+        parts += ["--name", args.name]
+    parts += ["--out-dir", args.out_dir, "--stem", args.stem]
+    if args.only:
+        parts += ["--only", args.only]
+    if args.name_regex != NAME_RE_DEFAULT:
+        parts += ["--name-regex", args.name_regex]
+    if args.column_regex != COL_RE_DEFAULT:
+        parts += ["--column-regex", args.column_regex]
+    return " ".join(shlex.quote(p) for p in parts)
+
+
 def cmd(args) -> int:
     repo = Path(args.repo).resolve()
     if not repo.is_dir():
@@ -1764,10 +1782,12 @@ def cmd(args) -> int:
             else:
                 status, code = "ok: %s matches" % target, 0
     if args.json:
-        print(json.dumps({"status": status, "summary": summ}, indent=2, sort_keys=True, default=str))
+        print(json.dumps(dict({"status": status, "summary": summ}, **({"hint": refresh_hint(args)} if code == 1 else {})), indent=2, sort_keys=True, default=str))
     else:
         print(status)
         print_summary(summ)
+        if code == 1:
+            print("run: " + refresh_hint(args))
     return code
 
 
@@ -1961,13 +1981,23 @@ mod tests {
             data = json.loads(fpath.read_text())
             data["nodes"].pop()
             fpath.write_text(json.dumps(data))
-            rc3 = cmd(ns)
+            _b = io.StringIO()
+            with contextlib.redirect_stdout(_b):
+                rc3 = cmd(ns)
+            _hint_out = _b.getvalue()
+            ns.hint = "make views"
+            _b = io.StringIO()
+            with contextlib.redirect_stdout(_b):
+                cmd(ns)
+            chk("--hint replaces the default run line", "run: make views" in _b.getvalue() and "vr_state.py build" not in _b.getvalue())
+            ns.hint = None
             fpath.unlink()
             rc4 = cmd(ns)
             ns.repo = str(repo / "nope")
             rc5 = cmd(ns)
             ns.repo, ns.only = str(repo), "("
             rc6 = cmd(ns)
+        chk("check drift prints the refresh command with the same arguments", "run: vr_state.py build --repo %s" % repo in _hint_out, _hint_out)
         chk("build 0, check clean 0, check drift 1, missing file 1, bad repo 2, bad --only 2",
             (rc, rc2, rc3, rc4, rc5, rc6) == (0, 0, 1, 1, 2, 2), (rc, rc2, rc3, rc4, rc5, rc6))
         # name: --name, else the origin remote basename; never the folder name or HEAD
@@ -2023,6 +2053,7 @@ def main(argv=None) -> int:
         p.add_argument("--name-regex", default=NAME_RE_DEFAULT)
         p.add_argument("--column-regex", default=COL_RE_DEFAULT)
         p.add_argument("--json", action="store_true")
+        p.add_argument("--hint", default=None, help="the refresh command `check` prints on drift as `run: HINT` (default: this tool's `build` with the same arguments)")
     args = ap.parse_args(argv)
     if args.selftest:
         return selftest()

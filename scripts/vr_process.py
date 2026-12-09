@@ -71,6 +71,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -615,6 +616,8 @@ def meta_from_cargo_toml(repo: Path) -> Meta:
 
 
 def load_meta(repo: Path, metadata_file: str | None) -> Meta:
+    """cargo metadata (a saved file, or `cargo` looked up on PATH; `$HOME/.cargo/bin` is searched only after every PATH entry),
+    else Cargo.toml read directly. The mode is recorded as meta.link_source, so `check` can tell a mode change from drift."""
     if metadata_file:
         try:
             data = json.loads(Path(metadata_file).read_text(encoding="utf-8"))
@@ -1152,6 +1155,7 @@ def derive(repo: Path, out_dir: Path, metadata_file: str | None, reach: str, nam
     graph = {
         "schema_version": SCHEMA_VERSION, "view": "process", "title": "Process view: binaries, crates, services",
         "meta": {"repo": resolve_name(repo, name), "generated_by": "extractor",
+                 "link_source": "cargo-toml" if meta.source == "Cargo.toml" else "cargo",
                  "tools": [{"name": "vr_process", "version": VERSION}],
                  "mermaid": {"type": "flowchart", "header": "flowchart LR"}},
         "groups": groups,
@@ -1211,6 +1215,21 @@ def print_summary(s: dict, out: str | None = None):
         print(f"wrote {out}")
 
 
+def refresh_hint(args) -> str:
+    """The `run:` line of a failed check: --hint, else `vr_process.py build` with the arguments of the check."""
+    if getattr(args, "hint", None):
+        return args.hint
+    parts = ["vr_process.py", "build", "--repo", args.repo]
+    if args.name:
+        parts += ["--name", args.name]
+    if args.out_dir:
+        parts += ["--out-dir", args.out_dir]
+    if args.metadata:
+        parts += ["--metadata", args.metadata]
+    parts += ["--reach", args.reach]
+    return " ".join(shlex.quote(p) for p in parts)
+
+
 def cmd(args) -> int:
     repo = Path(args.repo).resolve()
     if not repo.is_dir():
@@ -1231,8 +1250,17 @@ def cmd(args) -> int:
         old = json.loads(target.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         print(f"drift: {target} is missing or unreadable")
+        print("run: " + refresh_hint(args))
         return 1
     a, b = stable(old), stable(graph)
+    mode = {"cargo": "built with cargo (`cargo metadata` or --metadata)", "cargo-toml": "built without cargo (Cargo.toml read directly)"}
+    ma, mb = a["meta"].get("link_source"), b["meta"].get("link_source")
+    if ma and mb and ma != mb:
+        flip = {"cargo": "with cargo", "cargo-toml": "without cargo"}
+        print(f"mode differs: {target} was {mode[ma].split(' (')[0]}, checked {flip[mb]}; "
+              f"the resolution values differ by construction, so this is not drift. "
+              f"Check on a machine with cargo on PATH (or pass --metadata FILE) / without cargo to match")
+        return 2
     if a == b:
         print(f"ok: {target} matches a fresh derivation")
         return 0
@@ -1249,6 +1277,7 @@ def cmd(args) -> int:
     else:
         print(f"drift: {target} differs from a fresh derivation ({len(lines)} element(s) added or removed)")
         print("\n".join(lines[:40]) or "  (same elements, different fields)")
+        print("run: " + refresh_hint(args))
     return 1
 
 
@@ -1417,6 +1446,32 @@ def selftest() -> int:
         check("build: exit 0 and file written", _quiet(cmd, ns) == 0 and (out / OUT_NAME).is_file())
         ns.command = "check"
         check("check: no drift exits 0", _quiet(cmd, ns) == 0)
+        check("view records the link source mode: cargo",
+              json.loads((out / OUT_NAME).read_text(encoding="utf-8"))["meta"]["link_source"] == "cargo")
+        _real_load = load_meta
+        try:
+            globals()["load_meta"] = lambda repo, mf: meta_from_cargo_toml(repo)  # a machine with no cargo
+            import contextlib
+            import io
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rmode = cmd(ns)
+            check("check with a different cargo mode says so (exit 2), not drift",
+                  rmode == 2 and "built with cargo, checked without cargo" in buf.getvalue() and not buf.getvalue().startswith("drift"))
+            ns.command = "build"
+            ns.out_dir = str(out / "nocargo")
+            _quiet(cmd, ns)
+            ns.command, ns.out_dir = "check", str(out)
+            globals()["load_meta"] = _real_load
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                ns.out_dir = str(out / "nocargo")
+                rmode2 = cmd(ns)
+            check("the reverse mode says built without cargo, checked with cargo",
+                  rmode2 == 2 and "built without cargo, checked with cargo" in buf.getvalue())
+            ns.out_dir = str(out)
+        finally:
+            globals()["load_meta"] = _real_load
         check("no --name: meta.repo is the origin remote basename, not the folder name",
               json.loads((out / OUT_NAME).read_text(encoding="utf-8"))["meta"]["repo"] == "fixture-repo")
         # --name: replaces the folder name in meta.repo; check with the same name passes from any folder name
@@ -1445,7 +1500,19 @@ def selftest() -> int:
             shutil.rmtree(other, ignore_errors=True)
         ns.name, ns.out_dir = None, str(out)
         _w(root, "crates/app/src/bin/worker.rs", "fn main() {\n    let _ = reqwest::Client::new();\n    let _ = clickhouse::Client::default();\n}\n")
-        check("check: a source change exits 1", _quiet(cmd, ns) == 1)
+        import contextlib
+        import io
+        _b = io.StringIO()
+        with contextlib.redirect_stdout(_b):
+            rsrc = cmd(ns)
+        check("check: a source change exits 1", rsrc == 1)
+        check("drift names the refresh command with the same arguments", "run: vr_process.py build --repo %s" % root in _b.getvalue())
+        ns.hint = "make views"
+        _b = io.StringIO()
+        with contextlib.redirect_stdout(_b):
+            cmd(ns)
+        ns.hint = None
+        check("--hint replaces the default run line", "run: make views" in _b.getvalue() and "vr_process.py build" not in _b.getvalue())
         ns.command = "build"
         _quiet(cmd, ns)
         # reach all
@@ -1530,6 +1597,7 @@ def main(argv=None) -> int:
         p.add_argument("--metadata", default=None, help="saved `cargo metadata` JSON")
         p.add_argument("--reach", choices=("closure", "all"), default="closure")
         p.add_argument("--json", action="store_true")
+        p.add_argument("--hint", default=None, help="the refresh command `check` prints on drift as `run: HINT` (default: this tool's `build` with the same arguments)")
     try:
         args = ap.parse_args(argv)
     except SystemExit as e:
