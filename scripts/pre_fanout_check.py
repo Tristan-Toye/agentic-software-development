@@ -178,7 +178,7 @@ def step_slices(d: dc.Driver, args) -> None:
     sys.path.insert(0, dc.SCRIPTS)
     import build_records
 
-    cl = os.path.join(args.root, ".discovery", "checklists", f"{args.dossier}.md")
+    cl = dc.find_checklist(args.dossier, getattr(args, "live_root", ""), args.worktree and os.path.abspath(args.worktree), args.root)
     if not os.path.isfile(cl):
         raise dc.Surprise(f"checklist file not found: {cl} (build_records.py checklist write ...)")
     whole = build_records.checklist_members(open(cl, encoding="utf-8").read())
@@ -231,8 +231,12 @@ def run(d: dc.Driver, args) -> int:
     path = dc.resolve_dossier(args.root, args.dossier, also=(os.path.abspath(args.worktree),) if args.worktree else ())
     text = open(path, encoding="utf-8").read()
     wt = os.path.abspath(args.worktree) if args.worktree else args.root
-    validator_step(d, "validate", args.root, args, ["--worktree", wt] if args.worktree else [])
-    validator_step(d, "receipts", args.root, args, ["--pre-fanout"] + (["--worktree", wt] if args.worktree else []))
+    # validate the copy that was read: the live one in the build worktree, not the stale main checkout's
+    live_root = dc.dossier_tree(path)
+    args.live_root = live_root
+    d.facts["dossier_read"] = path
+    validator_step(d, "validate", live_root, args, ["--worktree", wt] if args.worktree else [])
+    validator_step(d, "receipts", live_root, args, ["--pre-fanout"] + (["--worktree", wt] if args.worktree else []))
     step_criteria(d, text)
     step_census(d, wt, args)
     step_frozen(d, text, wt)

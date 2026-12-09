@@ -128,14 +128,43 @@ def parse_package_rows(text: str) -> list[dict]:
     return rows
 
 
+def build_log_lines(path: str) -> int:
+    """How many lines the dossier's `## Build log` holds (0 when unreadable or absent)."""
+    try:
+        text = open(path, encoding="utf-8", errors="replace").read()
+    except OSError:
+        return 0
+    m = re.search(r"(?m)^## Build log\s*$", text)
+    if not m:
+        return 0
+    body = re.split(r"(?m)^## ", text[m.end():], maxsplit=1)[0]
+    return sum(1 for ln in body.splitlines() if ln.strip())
+
+
+def dossier_tree(path: str) -> str:
+    """The checkout a dossier file lives in: <tree>/.discovery/dossiers/<file>."""
+    return os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(path))))
+
+
+def find_checklist(dossier: str, *trees: str) -> str:
+    """`.discovery/checklists/<ID>.md` in the first tree that has it (give the live dossier's tree first);
+    the first tree's path when none has it, for the error message."""
+    cands = [os.path.join(t, ".discovery", "checklists", f"{dossier}.md") for t in trees if t]
+    return next((c for c in cands if os.path.isfile(c)), cands[0])
+
+
 def resolve_dossier(root: str, dossier: str | None, explicit: str | None = None, required: bool = True,
                     also: tuple = ()) -> str | None:
     """The dossier file of one ID. Dossiers are named `<ID>-<slug>.md`, so
     `<ID>.md` alone is not enough. Order: an explicit path (`--log`), then in
     `root` (the main checkout) and then in each `also` tree (the build
     worktree) `.discovery/dossiers/<ID>.md`, then exactly one `<ID>-*.md`. The
-    first tree with a match wins. Several matches in one tree are a surprise
-    naming every candidate. No match is a surprise when `required`, else None."""
+    first tree with a match wins, unless a later tree's copy has the longer
+    `## Build log`: during a build the live dossier is the one in the build
+    worktree and the main checkout's copy is stale (W-186, W-237, W-242, W-045,
+    W-050 read the stale copy and reported every receipt missing). Several
+    matches in one tree are a surprise naming every candidate. No match is a
+    surprise when `required`, else None."""
     if explicit:
         return explicit
     if not dossier:
@@ -144,6 +173,7 @@ def resolve_dossier(root: str, dossier: str | None, explicit: str | None = None,
         return None
     plain = os.path.join(root, ".discovery", "dossiers", f"{dossier}.md")
     seen: list[str] = []
+    hits: list[str] = []
     for tree in (root, *[a for a in also if a]):
         folder = os.path.join(tree, ".discovery", "dossiers")
         if folder in seen:
@@ -151,13 +181,16 @@ def resolve_dossier(root: str, dossier: str | None, explicit: str | None = None,
         seen.append(folder)
         one = os.path.join(folder, f"{dossier}.md")
         if os.path.isfile(one):
-            return one
+            hits.append(one)
+            continue
         found = sorted(os.path.join(folder, n) for n in (os.listdir(folder) if os.path.isdir(folder) else [])
                        if n.startswith(dossier + "-") and n.endswith(".md"))
         if len(found) == 1:
-            return found[0]
-        if len(found) > 1:
+            hits.append(found[0])
+        elif len(found) > 1:
             raise Surprise(f"dossier {dossier} is ambiguous, candidates: {', '.join(found)}")
+    if hits:
+        return max(hits, key=lambda h: (build_log_lines(h), -hits.index(h)))
     if required:
         raise Surprise(f"dossier file not found: {plain} (nor {dossier}-*.md, in {len(seen)} tree(s) searched)")
     return None
@@ -629,6 +662,18 @@ def selftest() -> int:
         except Surprise:
             c("resolver: missing raises", True)
         c("resolver: missing optional is None", resolve_dossier(tmp, "W-9", required=False) is None)
+        wt2 = os.path.join(tmp, "wt2")
+        fixture_write(tmp, ".discovery/dossiers/W-5-live.md", "---\nid: W-5\n---\n## Build log\n\n- a\n")
+        fixture_write(wt2, ".discovery/dossiers/W-5-live.md", "---\nid: W-5\n---\n## Build log\n\n- a\n- PAYLOAD-LINT: x\n\n## After\n- z\n")
+        live = resolve_dossier(tmp, "W-5", also=(wt2,))
+        c("resolver: the worktree copy with the longer build log wins over the stale main copy",
+          live == os.path.join(wt2, ".discovery", "dossiers", "W-5-live.md") and dossier_tree(live) == wt2)
+        fixture_write(wt2, ".discovery/dossiers/W-5-live.md", "---\nid: W-5\n---\n## Build log\n\n- a\n")
+        c("resolver: equal logs keep the main checkout first", resolve_dossier(tmp, "W-5", also=(wt2,)) == os.path.join(tmp, ".discovery", "dossiers", "W-5-live.md"))
+        fixture_write(wt2, ".discovery/checklists/W-5.md", "- m\n")
+        c("checklist: found in the second tree when the first has none",
+          find_checklist("W-5", tmp, wt2) == os.path.join(wt2, ".discovery", "checklists", "W-5.md")
+          and find_checklist("W-6", tmp, wt2) == os.path.join(tmp, ".discovery", "checklists", "W-6.md"))
     c("cap bounds lines", len(cap("\n".join(str(i) for i in range(50)), 5)) == 6)
     with tempfile.TemporaryDirectory() as tmp:
         repo = os.path.join(tmp, "r")
