@@ -6,8 +6,8 @@ Derives, with no model in the loop, `process-view.json` (view `process`, Mermaid
 external services it connects to. Python standard library only.
 
 Usage:
-    vr_process.py build  [--repo REPO] [--name NAME] [--out-dir DIR] [--metadata FILE] [--reach closure|all] [--json]
-    vr_process.py check  [--repo REPO] [--name NAME] [--out-dir DIR] [--metadata FILE] [--reach closure|all] [--json]
+    vr_process.py build  [--repo REPO] [--name NAME] [--out-dir DIR] [--metadata FILE] [--reach closure|module|all] [--json]
+    vr_process.py check  [--repo REPO] [--name NAME] [--out-dir DIR] [--metadata FILE] [--reach closure|module|all] [--json]
     vr_process.py --selftest
 
 `--name NAME` is the repository name in meta.repo (default: the basename of the `origin` remote URL; the checkout folder name and HEAD are never used, and with neither the tool refuses); `check` builds with the
@@ -43,16 +43,32 @@ Facts and rules
         "exempt":  [{"bin": "<target name>", "why": "..."}]}
      A signal or an exemption without its text field is an error (exit 2). An exempt bin is
      listed apart from "not deployed by compose".
-     Reachability (default `--reach closure`): the binary's own source file plus every product
+     Reachability, in two steps. (a) Modules: the binary's own source file plus every product
      file that a `use` or a `crate::path::` / `workspace_crate::path::` reference in an already
      reached file resolves to, followed to a fixpoint. `mod x;` declarations of a binary root
      are followed; `pub use` re-exports resolve a path to the module that defines the item but
-     are not themselves references; reachability is per module, so an `http-in`, `http-out` or
-     `subprocess` signal in a reached module can be a false positive for the binary (the edge
-     carries its evidence line; drop it with an `exempt` bin or a `replace` signal); trait-object injection, macros that expand to paths and
-     `#[path]` modules are not followed. `--reach all` (or a binary file outside the candidate
-     set) falls back to every product file of every linked crate, and those `connects` edges
-     carry `resolution: inferred`. A `connects` edge's evidence is the first matching source
+     are not themselves references; trait-object injection, macros that expand to paths and
+     `#[path]` modules are not followed. (b) Functions (default `--reach closure`): in those
+     files a name-based call graph is built over the Rust `fn` items that have a body. A fn
+     reaches every fn its text names: a call `f(`, `path::f(`, `.f(`, or a path used as a value
+     (`get(handler)`). A bare or lowercase-path name matches free fns of that name; `Type::f` and
+     `Self::f` match fns in an `impl`/`trait` block of that type or trait (a capitalised
+     qualifier no impl defines, such as `String::new`, matches nothing); `.f(` matches fns in
+     any impl or trait block. The walk starts at the free `fn main` of the binary's source file.
+     A signal counts only in a reached fn, in the item-level text (statics, type definitions) of
+     the binary's own file or of a file with a reached fn, or in a `use` statement that binds a
+     name reached code uses. The edge's evidence note says `reach: function`. The graph is
+     name-based, so a name shared by a reached and an unreached fn (two `run`, a `.get(`) still
+     over-reaches, and a call through a macro, a closure stored in a field or a trait object is
+     found only by name; the edge carries its evidence line (drop a false one with an `exempt`
+     bin or a `replace` signal). A binary file with no free `fn main` falls back to (a) alone:
+     note `reach: module (no fn main ..)`, `resolution: inferred`. `--reach module` stops after
+     (a) (the earlier behaviour: a signal in any reached module counts); `--reach all` (or a
+     binary file outside the candidate set) skips both and takes every product file of every
+     linked crate. Resolution is `static` for `function` and `module`; `all` edges and the
+     fallback are `inferred`. The summary's `reach` per binary is `function`, `module`,
+     `module-fallback` or `all` (`functions_reached` counts the fns).
+     A `connects` edge's evidence is the first matching source
      line (the binary's own file first, then files by path). Comments are ignored; text inside
      string literals is matched (the vault signal needs it).
   4. Deployment. Docker compose files (`docker-compose*.y*ml` anywhere, `compose*.y*ml` under a
@@ -720,7 +736,7 @@ def expand_use(tree: str) -> list[tuple[list[str], str]]:
 
 
 class RustFile:
-    __slots__ = ("rel", "code", "refs_lines", "uses", "chains", "mods", "reexports", "globs")
+    __slots__ = ("rel", "code", "nostr", "refs_lines", "uses", "chains", "mods", "reexports", "globs")
 
     def __init__(self, rel: str, code: str, nostr: str, cut: int):
         self.rel = rel
@@ -730,6 +746,7 @@ class RustFile:
                      if not re.search(r"cfg\(\s*test\s*\)", m.group(1))]
         code, nostr = code[:cut], nostr[:cut]
         self.code = code
+        self.nostr = nostr
         self.uses: list[tuple[list[str], str]] = []       # private use: (segs, bound)
         self.reexports: dict[str, list[str]] = {}
         self.globs: list[list[str]] = []
@@ -878,6 +895,195 @@ class RustIndex:
                     seen.add(g)
                     todo.append(g)
         return sorted(seen)
+
+
+# ------------------------------------------------------------------ function-level reachability
+
+KEYWORDS = {"if", "else", "match", "while", "for", "loop", "return", "let", "mut", "ref", "move", "async", "await",
+            "fn", "impl", "trait", "struct", "enum", "type", "use", "mod", "pub", "crate", "self", "super", "Self",
+            "where", "as", "in", "dyn", "const", "static", "unsafe", "extern", "break", "continue", "true", "false"}
+_TOKEN_RE = re.compile(r"(\.\s*)?((?<![A-Za-z0-9_])[A-Za-z_]\w*(?:\s*::\s*[A-Za-z_]\w*)*)(?![A-Za-z0-9_])")
+_FN_RE = re.compile(r"(?<![A-Za-z0-9_])fn\s+([A-Za-z_]\w*)")
+_BLOCK_RE = re.compile(r"(?<![A-Za-z0-9_])(impl|trait)\b")
+
+
+class FnDef:
+    __slots__ = ("file", "name", "quals", "start", "end", "open", "tokens", "id")
+
+    def __init__(self, file, name, quals, start, open_, end):
+        self.file, self.name, self.quals, self.start, self.open, self.end = file, name, quals, start, open_, end
+        self.tokens = None
+        self.id = (file, start)
+
+
+class FnGraph:
+    """Name-based call graph over the Rust fns of a set of files. A fn is a definition `fn name`
+    with a body; its qualifiers are the type and trait of the `impl`/`trait` block it sits in. A
+    fn reaches every fn its text names (a call `f(`, `path::f(`, `.f(`, or a path used as a value,
+    as a handler is): a bare or lowercase-path name matches the free fns of that name, `Type::f`
+    and `Self::f` the fns of that type or trait, `.f` the fns that sit in an impl or trait block.
+    A capitalised qualifier that no impl defines (`String::new`) matches nothing."""
+
+    def __init__(self, idx: "RustIndex", files: list[str]):
+        self.idx = idx
+        self.defs: dict[str, list[FnDef]] = {}               # file -> fns
+        self.by_name: dict[str, list[FnDef]] = defaultdict(list)
+        for f in files:
+            rf = idx.get(f)
+            if rf is None:
+                continue
+            ds = self._parse(f, rf)
+            self.defs[f] = ds
+            for d in ds:
+                self.by_name[d.name].append(d)
+
+    @staticmethod
+    def _parse(f: str, rf: RustFile) -> list[FnDef]:
+        ns = rf.nostr
+        match: dict[int, int] = {}
+        stack: list[int] = []
+        for m in re.finditer(r"[{}]", ns):
+            if m.group(0) == "{":
+                stack.append(m.start())
+            elif stack:
+                match[stack.pop()] = m.start()
+        blocks = []                                            # (open, end, {names})
+        for m in _BLOCK_RE.finditer(ns):
+            i = m.end()
+            depth = 0
+            while i < len(ns):
+                c = ns[i]
+                if c in "([":
+                    depth += 1
+                elif c in ")]":
+                    depth -= 1
+                elif depth <= 0 and c in "{;":
+                    break
+                i += 1
+            if i >= len(ns) or ns[i] != "{" or i not in match:
+                continue
+            head = ns[m.end():i]
+            names = set()
+            if m.group(1) == "trait":
+                tm = re.match(r"\s*([A-Za-z_]\w*)", head)
+                if tm:
+                    names.add(tm.group(1))
+            else:
+                head = re.sub(r"(?<![A-Za-z0-9_])where\b.*", "", head, flags=re.S)
+                parts = re.split(r"(?<![A-Za-z0-9_])for(?![A-Za-z0-9_])", head, maxsplit=1)
+                if len(parts) == 2:
+                    parts = [parts[1], parts[0]]
+                else:
+                    parts = [re.sub(r"^\s*<(?:[^<>]|<[^<>]*>)*>", "", parts[0])]
+                for part in parts:
+                    pm = re.match(r"\s*&?\s*(?:mut\s+)?(?:dyn\s+)?((?:[A-Za-z_]\w*\s*::\s*)*[A-Za-z_]\w*)", part)
+                    if pm:
+                        names.add(re.split(r"\s*::\s*", pm.group(1))[-1])
+            blocks.append((i, match[i], names))
+        out = []
+        for m in _FN_RE.finditer(ns):
+            i = m.end()
+            depth = 0
+            while i < len(ns):
+                c = ns[i]
+                if c in "([":
+                    depth += 1
+                elif c in ")]":
+                    depth -= 1
+                elif depth <= 0 and c in "{;":
+                    break
+                i += 1
+            if i >= len(ns) or ns[i] != "{" or i not in match:
+                continue
+            quals: set[str] = set()
+            inner = None
+            for bo, be, names in blocks:
+                if bo < m.start() and match.get(bo, -1) >= i and (inner is None or bo > inner):
+                    inner, quals = bo, set(names)
+            out.append(FnDef(f, m.group(1), frozenset(quals), m.start(), i, match[i]))
+        return out
+
+    def tokens(self, d: FnDef) -> list[tuple[bool, list[str]]]:
+        if d.tokens is None:
+            body = self.idx.get(d.file).nostr[d.open:d.end + 1]
+            out = []
+            for m in _TOKEN_RE.finditer(body):
+                segs = [x.strip() for x in re.split(r"\s*::\s*", m.group(2))]
+                if segs[-1] in KEYWORDS and len(segs) == 1:
+                    continue
+                out.append((bool(m.group(1)), segs))
+            d.tokens = out
+        return d.tokens
+
+    def callees(self, d: FnDef) -> list[FnDef]:
+        out = []
+        for dot, segs in self.tokens(d):
+            name = segs[-1]
+            cands = self.by_name.get(name)
+            if not cands:
+                continue
+            if dot:
+                hit = [c for c in cands if c.quals]
+            elif len(segs) == 1:
+                hit = [c for c in cands if not c.quals]
+            else:
+                q = segs[-2]
+                if q == "Self":
+                    hit = [c for c in cands if c.quals & d.quals]
+                elif q[:1].isupper():
+                    hit = [c for c in cands if q in c.quals]
+                else:
+                    hit = [c for c in cands if not c.quals]
+            out += hit
+        return out
+
+    def reach(self, entry_file: str) -> list[FnDef] | None:
+        """Fns reachable from the free `fn main` of `entry_file`; None when it has none."""
+        start = [d for d in self.defs.get(entry_file, []) if d.name == "main" and not d.quals]
+        if not start:
+            return None
+        seen = {d.id: d for d in start}
+        todo = list(start)
+        while todo:
+            d = todo.pop()
+            for c in self.callees(d):
+                if c.id not in seen:
+                    seen[c.id] = c
+                    todo.append(c)
+        return sorted(seen.values(), key=lambda d: d.id)
+
+    def view(self, f: str, reached: list[FnDef], own: bool) -> str | None:
+        """The code of `f` with every fn that is not reached blanked (newlines kept). Item-level
+        text (statics, signatures of types, attributes) counts only for the binary's own file or a
+        file with a reached fn. A `use` statement counts when reached code uses a name it binds."""
+        rf = self.idx.get(f)
+        ds = self.defs.get(f, [])
+        mine = {d.id for d in reached if d.file == f}
+        if not mine and not own:
+            return None
+        code = rf.code
+        owner: list[int] = [-1] * len(code)
+        for k, d in enumerate(sorted(ds, key=lambda d: d.start)):
+            for i in range(d.start, min(d.end + 1, len(code))):
+                owner[i] = k
+        ordered = sorted(ds, key=lambda d: d.start)
+        keep = [(o >= 0 and ordered[o].id in mine) or o < 0 for o in owner]
+        out = [c if k else (" " if c != "\n" else "\n") for c, k in zip(code, keep)]
+        used: set[str] = set()
+        for d in reached:
+            if d.file == f:
+                used |= set(re.findall(r"[A-Za-z_]\w*", rf.nostr[d.open:d.end + 1]))
+        item_text = "".join(c if (owner[i] < 0) else " " for i, c in enumerate(rf.nostr))
+        used |= set(re.findall(r"[A-Za-z_]\w*", USE_RE.sub(" ", item_text)))
+        for m in USE_RE.finditer(rf.nostr):
+            if owner[m.start()] >= 0:
+                continue                         # a use inside a fn body follows that fn
+            pairs = expand_use(m.group(2))
+            if not any(nm == "*" or nm in used for _, nm in pairs):
+                for i in range(m.start(), m.end()):
+                    if code[i] != "\n":
+                        out[i] = " "
+        return "".join(out)
 
 
 # ------------------------------------------------------------------ config
@@ -1051,6 +1257,9 @@ def derive(repo: Path, out_dir: Path, metadata_file: str | None, reach: str, nam
     bin_services: dict[str, set[str]] = defaultdict(set)
     reached_files: dict[str, list[str]] = {}
     inferred_reach: dict[str, bool] = {}
+    fgraph_cache: dict[tuple, FnGraph] = {}
+    reach_kind: dict[str, str] = {}
+    fn_counts: dict[str, int] = {}
     for b in bins:
         use_all = reach == "all" or b["src"] not in product
         if use_all:
@@ -1062,8 +1271,27 @@ def derive(repo: Path, out_dir: Path, metadata_file: str | None, reach: str, nam
             files = sorted(fs)
         else:
             files = idx.closure(b["src"])
+        kind = "all" if use_all else "module"
+        views: dict[str, str] = {}
+        if not use_all and reach == "closure":
+            key = tuple(files)
+            fg = fgraph_cache.get(key)
+            if fg is None:
+                fg = fgraph_cache[key] = FnGraph(idx, files)
+            fns = fg.reach(b["src"])
+            if fns is not None:
+                kind = "function"
+                fn_counts[b["id"]] = len(fns)
+                for p in files:
+                    v = fg.view(p, fns, p == b["src"])
+                    if v is not None:
+                        views[p] = v
+                files = sorted(views)
+            else:
+                kind = "module-fallback"
         reached_files[b["id"]] = files
-        inferred_reach[b["id"]] = use_all
+        inferred_reach[b["id"]] = kind in ("all", "module-fallback")
+        reach_kind[b["id"]] = kind
         order = sorted(files, key=lambda p: (p != b["src"], p))
         for svc, rx, why in sig_re:
             hit = None
@@ -1072,16 +1300,19 @@ def derive(repo: Path, out_dir: Path, metadata_file: str | None, reach: str, nam
                 rf = idx.get(p)
                 if rf is None:
                     continue
-                for i, line in enumerate(rf.code.split("\n"), 1):
+                text = views[p] if kind == "function" else rf.code
+                for i, line in enumerate(text.split("\n"), 1):
                     if rx.search(line):
                         nfiles += 1
                         if hit is None:
                             hit = (p, i)
                         break
             if hit:
-                ev = src_ev(hit[0], hit[1], ell(f"{why}; {nfiles} reached file(s) match", 120))
+                what = {"function": "reach: function", "module": "reach: module", "all": "reach: all files of linked crates",
+                        "module-fallback": "reach: module (no fn main in the binary file)"}[kind]
+                ev = src_ev(hit[0], hit[1], ell(f"{why}; {what}; {nfiles} reached file(s) match", 120))
                 add_edge(b["id"], f"service:{svc}", "connects", [ev],
-                         resolution="inferred" if use_all else "static")
+                         resolution="inferred" if inferred_reach[b["id"]] else "static")
                 bin_services[b["id"]].add(svc)
                 svc_first.setdefault(svc, {"ev": ev, "rx": rx.pattern})
 
@@ -1176,7 +1407,8 @@ def derive(repo: Path, out_dir: Path, metadata_file: str | None, reach: str, nam
                   "crates_direct": [c for c in direct[b["id"]]],
                   "crates_transitive": transitive[b["id"]],
                   "services": sorted(bin_services[b["id"]]),
-                  "reach": "all" if inferred_reach[b["id"]] else "closure",
+                  "reach": reach_kind[b["id"]],
+                  "functions_reached": fn_counts.get(b["id"]),
                   "files_reached": len(reached_files[b["id"]]),
                   "compose": sorted(compose_bin.get(b["name"], []))} for b in bins],
         "not_deployed": sorted(b["name"] for b in bins if b["name"] not in deployed and b["name"] not in exempt),
@@ -1351,9 +1583,9 @@ def _fixture(root: Path) -> dict:
 def selftest() -> int:
     results: list[tuple[str, bool]] = []
 
-    def check(name, ok):
+    def check(name, ok, detail=""):
         results.append((name, bool(ok)))
-        print(("PASS " if ok else "FAIL ") + name)
+        print(("PASS " if ok else "FAIL ") + name + ("" if ok or detail == "" else "  <- " + str(detail)))
 
     with tempfile.TemporaryDirectory() as td:
         root = Path(td) / "repo"
@@ -1525,6 +1757,69 @@ def selftest() -> int:
         e_all = {e["id"]: e for e in ra["graph"]["edges"]}
         check("--reach all: unreached module now matches and the edge is inferred",
               e_all.get(f"edge:connects:{sv}:service:http-out", {}).get("resolution") == "inferred")
+        # function-level reachability: bins that link the same library but reach different functions
+        froot = Path(td) / "frepo"
+        froot.mkdir()
+        _w(froot, "Cargo.toml", '[workspace]\nmembers = ["crates/*"]\n')
+        _w(froot, "crates/lib/Cargo.toml", '[package]\nname = "lib"\n')
+        _w(froot, "crates/lib/src/lib.rs",
+           "use reqwest::Client;\n"                                           # 1
+           "pub fn fetch() {\n    let _c = Client::new();\n    helper();\n}\n"  # 2-5
+           "fn helper() { let _ = std::process::Command::new(\"x\"); }\n"
+           "pub fn pure() -> u32 { 1 }\n"
+           "pub struct S;\n"
+           "impl S {\n    pub fn new() -> S { S }\n    pub fn serve(&self) { axum::serve(l, r); }\n}\n")
+        _w(froot, "crates/app/Cargo.toml", '[package]\nname = "app"\n[dependencies]\nlib = { path = "../lib" }\n')
+        _w(froot, "crates/app/src/bin/a.rs", "fn main() {\n    lib::fetch();\n}\nfn dead() { axum::serve(l, r); }\n")
+        _w(froot, "crates/app/src/bin/b.rs",
+           "fn main() {\n    let _ = lib::pure();\n    let _ = String::new();\n    let _s = lib::S::new();\n}\n")
+        _w(froot, "crates/app/src/bin/c.rs",
+           "fn main() {\n    route(get(health));\n}\nfn health() { let _ = axum::Router::new(); }\n"
+           "fn unused() { let _ = reqwest::get(\"u\"); }\n")
+        _w(froot, "crates/app/src/bin/d.rs", "pub fn go() { reqwest::get(\"u\"); }\n")
+        fpk = lambda name, d, lib, bins, deps: {  # noqa: E731
+            "id": f"path+file://{froot}/{d}#{name}@0.1.0", "name": name, "manifest_path": f"{froot}/{d}/Cargo.toml",
+            "targets": ([{"name": lib, "kind": ["lib"], "src_path": f"{froot}/{d}/src/lib.rs"}] if lib else []) +
+                       [{"name": bn, "kind": ["bin"], "src_path": f"{froot}/{pp}"} for bn, pp in bins],
+            "dependencies": deps}
+        fpkgs = [fpk("lib", "crates/lib", "lib", [], []),
+                 fpk("app", "crates/app", None,
+                     [(x, f"crates/app/src/bin/{x}.rs") for x in "abcd"],
+                     [{"name": "lib", "kind": None, "path": f"{froot}/crates/lib"}])]
+        fmeta = {"packages": fpkgs, "workspace_members": [p["id"] for p in fpkgs], "workspace_root": str(froot), "resolve": None}
+        fm = Path(td) / "fmeta.json"
+        fm.write_text(json.dumps(fmeta), encoding="utf-8")
+        fr = derive(froot, froot / "docs", str(fm), "closure", "fx")
+
+        def fsv(r, b):
+            return {e["target"].split(":", 1)[1]: e for e in r["graph"]["edges"]
+                    if e["kind"] == "connects" and e["source"] == f"bin:app::bin::{b}"}
+        fa, fb, fc, fd = (fsv(fr, x) for x in "abcd")
+        check("function reach: two bins link the same lib; only the one that calls fetch gets http-out (use + Client::new)",
+              "http-out" in fa and "http-out" not in fb, (sorted(fa), sorted(fb)))
+        check("function reach: a call through a helper fn (fetch -> helper) gives subprocess to a, nothing to b",
+              "subprocess" in fa and "subprocess" not in fb, (sorted(fa), sorted(fb)))
+        check("function reach: an unreached fn in the binary's own file gives no edge (dead -> http-in)",
+              "http-in" not in fa and "http-in" not in fb)
+        check("function reach: String::new and S::new reach no external fn; S::serve is not called by b",
+              sorted(fb) == [], sorted(fb))
+        check("function reach: a fn passed as a value (get(health)) is reached; an unused fn (reqwest::get) is not",
+              "http-in" in fc and "http-out" not in fc, sorted(fc))
+        check("function reach: evidence note says reach: function, line is the use line, resolution static",
+              "reach: function" in fa["http-out"]["evidence"][0]["note"] and fa["http-out"]["evidence"][0]["line"] == 1
+              and fa["http-out"]["evidence"][0]["path"] == "crates/lib/src/lib.rs" and fa["http-out"]["resolution"] == "static", fa.get("http-out"))
+        check("function reach: no fn main in the bin file falls back to module reach, edge inferred and marked",
+              "http-out" in fd and fd["http-out"]["resolution"] == "inferred" and "reach: module" in fd["http-out"]["evidence"][0]["note"], fd)
+        fsum = {b["name"]: b for b in fr["summary"]["bins"]}
+        check("summary reach per bin: function, function, function, module-fallback; functions counted",
+              [fsum[x]["reach"] for x in "abcd"] == ["function", "function", "function", "module-fallback"]
+              and fsum["a"]["functions_reached"] == 3, {x: (fsum[x]["reach"], fsum[x]["functions_reached"]) for x in "abcd"})
+        fmod = derive(froot, froot / "docs", str(fm), "module", "fx")
+        fall = derive(froot, froot / "docs", str(fm), "all", "fx")
+        check("--reach module keeps the module closure (b gets http-out and http-in from lib.rs); --reach all inferred",
+              {"http-out", "http-in", "subprocess"} <= set(fsv(fmod, "b")) and fsv(fmod, "b")["http-out"]["resolution"] == "static"
+              and fsv(fall, "b")["http-out"]["resolution"] == "inferred"
+              and "reach: module" in fsv(fmod, "b")["http-out"]["evidence"][0]["note"], sorted(fsv(fmod, "b")))
         # resolve-graph metadata
         meta2 = json.loads(json.dumps(meta))
         ids = {p["name"]: p["id"] for p in meta2["packages"]}
@@ -1600,7 +1895,7 @@ def main(argv=None) -> int:
         p.add_argument("--name", default=None, help="NAME is the repository name in the title and meta.repo (default: the basename of the `origin` remote URL; the checkout folder name is never used, and with no remote the tool refuses); give `check` the same NAME as `build`")
         p.add_argument("--out-dir", default=None)
         p.add_argument("--metadata", default=None, help="saved `cargo metadata` JSON")
-        p.add_argument("--reach", choices=("closure", "all"), default="closure")
+        p.add_argument("--reach", choices=("closure", "module", "all"), default="closure", help="closure: module closure, then only code reachable from fn main by name; module: module closure only; all: every product file of the linked crates")
         p.add_argument("--json", action="store_true")
         p.add_argument("--hint", default=None, help="the refresh command `check` prints on drift as `run: HINT` (default: this tool's `build` with the same arguments)")
     try:
