@@ -1776,6 +1776,12 @@ def validate_dossier(path: Path, repo_root: Path, anchor_root: Path | None = Non
                                         sec.get("## Acceptance criteria", ""), rows, rep)
         if review_rules:
             check_package_guards(f"{where} ## Work packages", rows, repo_root, rep)
+        if status in ("planned", "ready"):
+            try:
+                for f, kind, loc in byte_pin_findings(path.read_text(), anchor_root or repo_root):
+                    rep.defect(f"{where} ## Work packages", byte_pin_message("the plan", f, kind, loc))
+            except (OSError, RuntimeError):
+                pass
         n = len(implementer_packages(rows))
         if kanban and n != 1:
             rep.defect(f"{where} ## Work packages", f"a kanban dossier has exactly one implementer package, found {n}")
@@ -3442,7 +3448,8 @@ def selftest() -> int:
         caught_lesson = selftest_contract_lessons()
         caught_review_rules = selftest_review_rules()
         caught_receipts = selftest_receipts()
-        caught_sites = selftest_settled_sites() and selftest_settle_flow() and selftest_stub_ownership()
+        caught_sites = (selftest_settled_sites() and selftest_settle_flow() and selftest_stub_ownership()
+                        and selftest_byte_pins())
 
         print("\n--- selftest: done without a deferred record is a DEFECT ---")
         nodeferred = GOOD_DOSSIER.replace("status: ready", "status: done")
@@ -3915,17 +3922,124 @@ def selftest_stub_ownership() -> bool:
 
             rc_bad, out_bad = run(dossier)
             owned = dossier.replace("`src/lookup.py` |", "`src/lookup.py`, `src/error.rs` |")
-            rc_ok, out_ok = run(owned)
+            rc_unnamed, out_unnamed = run(owned)
+
+            def named(line: str) -> tuple[int, str]:
+                return run(owned.replace("\n## Build log", f"\n{line}\n\n## Build log"))
+
+            rc_ok, out_ok = named("P1 fills `count`, `lookup` and `StoreError::fmt`.")
+            rc_dot, out_dot = named("P1: count, lookup, StoreError.fmt")
+            rc_trait, out_trait = named("### P1 members\n\ncount, lookup and the `impl Display for StoreError` body.")
+            rc_other, out_other = named("### P2 members\n\ncount, lookup, fmt")
         except RuntimeError as exc:
             print(f"FAIL  fixture: {exc}")
             return False
     cases = [
         ("a placeholder body in a file no package owns is refused", rc_bad == 1),
         ("the refusal names the file and the member", "src/error.rs" in out_bad and "`fmt`" in out_bad),
-        ("an owned file's placeholder bodies are not refused", rc_ok == 0 and "DEFECT" not in out_ok),
+        ("an owned file's placeholder bodies are not refused once an owner names them",
+         rc_ok == 0 and "DEFECT" not in out_ok),
+        ("an owned file whose member no owner names is refused", rc_unnamed == 1),
+        ("the refusal names the file, the member and the accepted forms",
+         "src/error.rs" in out_unnamed and "`fmt`" in out_unnamed and "`StoreError::fmt`" in out_unnamed
+         and "`Display for StoreError`" in out_unnamed and "no package that owns the file names" in out_unnamed),
+        ("a member named only in a package that does not own the file is refused",
+         rc_other == 1 and "`fmt`" in out_other),
+        ("`Type.member` names the member", rc_dot == 0),
+        ("the `Trait for Type` phrase names a trait-impl member", rc_trait == 0),
         ("an empty placeholder const whose doc names members is warned",
          "CONFORMANCE_CHECKS" in out_ok and out_ok.count("WARNING") == 1),
         ("an empty const with no member named in its doc is not warned", "RETRIES" not in out_ok),
+    ]
+    for name, passed in cases:
+        print(f"{'PASS' if passed else 'FAIL'}  {name}")
+    return all(p for _, p in cases)
+
+
+def selftest_byte_pins() -> bool:
+    """#736: a checksum manifest, mirror copy or byte-identity test of a file a package changes is refused
+    when no package owns it, at plan time (`validate_dossier`) and before the fan-out."""
+    if not shutil.which("git"):
+        print("SKIP  git not found; the byte-pin scenario was not run")
+        return True
+    plan = GOOD_DOSSIER
+    flush_row = "| P1 drain lock | src/flush.py | — |"
+    if flush_row not in plan:
+        print("FAIL  fixture: GOOD_DOSSIER has no P1 row to extend")
+        return False
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        try:
+            _git_fixture(root)
+            (root / "src").mkdir()
+            (root / "tests").mkdir()
+            (root / "mirror").mkdir()
+            body = "a\nb\nc\nd\n"
+            (root / "src" / "flush.py").write_text(body)
+            (root / "mirror" / "flush.py").write_text(body)
+            (root / "src" / "SHA256SUMS").write_text("0" * 64 + "  flush.py\n")
+            (root / "tests" / "test_identity.py").write_text(
+                "import filecmp\nassert filecmp.cmp('src/flush.py', 'mirror/flush.py')\n")
+            dd = root / ".discovery" / "dossiers"
+            dd.mkdir(parents=True)
+            git_out(root, "add", "-A")
+            git_out(root, "commit", "-q", "-m", "base")
+        except RuntimeError as exc:
+            print(f"FAIL  fixture: {exc}")
+            return False
+        f = dd / "W-014-flush.md"
+
+        def pre(text: str) -> tuple[int, str]:
+            f.write_text(text, encoding="utf-8")
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = check_byte_pins(f, text, root, None)
+            return rc, buf.getvalue()
+
+        def plan_defects(text: str) -> list[str]:
+            f.write_text(text, encoding="utf-8")
+            return [d for d in validate_dossier(f, root).defects if "no package owns that path" in d]
+
+        rc_bad, out_bad = pre(plan)
+        owns = plan.replace(flush_row, "| P1 drain lock | src/flush.py, src/SHA256SUMS, mirror/flush.py, tests/test_identity.py | — |")
+        rc_ok, out_ok = pre(owns)
+        part = plan.replace(flush_row, "| P1 drain lock | src/flush.py, src/SHA256SUMS | — |")
+        rc_part, out_part = pre(part)
+        cleared = plan.replace("## Build log\n", "## Build log\n\n- PIN-OK: src/SHA256SUMS — the manifest is generated in CI\n"
+                               "- PIN-OK: mirror/flush.py — a fixture the test rewrites\n"
+                               "- PIN-OK: tests/test_identity.py — compares to a golden, not the file\n", 1)
+        rc_clear, _ = pre(cleared)
+        log = ("## Build log\n- PAYLOAD-LINT: 5 payloads, 1 defect fixed — P1\n"
+               "- SUITE-RUNNER: ci — .github/workflows/ci.yml, on push; push and draft PR: yes\n"
+               "- GATES: g.txt — 3 gates; axes: default\n- CENSUS: none — grepped for X\n"
+               "- CHECKLIST-IDS: none — no coverage script\n")
+        wp = "## Work packages\n\n| Package | Owned paths | Depends on |\n|---|---|---|\n| P1 x | {} | — |\n\n"
+        f.write_text(RECEIPTS_FM + wp.format("src/flush.py") + log, encoding="utf-8")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            fan_bad = check_pre_fanout(f, root)
+        f.write_text(RECEIPTS_FM + wp.format("src/flush.py, src/SHA256SUMS, mirror/flush.py, tests/test_identity.py") + log,
+                     encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()):
+            fan_ok = check_pre_fanout(f, root)
+        plan_bad = plan_defects(plan)
+        plan_ok = plan_defects(owns)
+        building = plan_defects(plan.replace("status: ready", "status: done"))
+    cases = [
+        ("a changed file with a manifest line, a mirror and an identity test, none owned, is refused", rc_bad == 1),
+        ("the refusal names the manifest, the mirror and the test",
+         "src/SHA256SUMS" in out_bad and "mirror/flush.py" in out_bad and "tests/test_identity.py" in out_bad),
+        ("the refusal says which kind of pin each is",
+         "checksum manifest" in out_bad and "same bytes" in out_bad and "byte-identity test" in out_bad),
+        ("owning the manifest, the mirror and the test passes", rc_ok == 0 and "DEFECT" not in out_ok),
+        ("owning only the manifest still refuses the mirror and the test",
+         rc_part == 1 and "src/SHA256SUMS" not in out_part and "mirror/flush.py" in out_part),
+        ("PIN-OK lines with a reason clear the pins", rc_clear == 0),
+        ("--pre-fanout refuses unowned pins", fan_bad == 1 and "no package owns that path" in buf.getvalue()),
+        ("--pre-fanout passes once the pins are owned", fan_ok == 0),
+        ("the plan-time check refuses a ready dossier with unowned pins", len(plan_bad) == 3),
+        ("the plan-time check passes once every pin has an owner", not plan_ok),
+        ("the plan-time check skips a finished dossier", not building),
     ]
     for name, passed in cases:
         print(f"{'PASS' if passed else 'FAIL'}  {name}")
@@ -4524,19 +4638,45 @@ def placeholder_regex(root: Path) -> re.Pattern:
     return re.compile("|".join(pats))
 
 
-def _stub_member(lines: list[str], idx: int) -> str:
-    """The member whose body holds line `idx` (0-based): the nearest signature above it."""
+def _stub_member_at(lines: list[str], idx: int) -> tuple[str, int]:
+    """(member, its line index) of the body that holds line `idx` (0-based): the nearest signature above it."""
     for i in range(idx, max(idx - 40, -1), -1):
         ln = lines[i]
         if ln.lstrip().startswith(("//", "#", "*", "/*")):
             continue
         m = MEMBER_DEF_RE.search(ln)
         if m:
-            return m.group(1)
+            return m.group(1), i
         for c in MEMBER_CALL_RE.finditer(ln):
             if c.group(1) not in NOT_MEMBERS:
-                return c.group(1)
-    return "?"
+                return c.group(1), i
+    return "?", idx
+
+
+def _stub_member(lines: list[str], idx: int) -> str:
+    """The member whose body holds line `idx` (0-based): the nearest signature above it."""
+    return _stub_member_at(lines, idx)[0]
+
+
+IMPL_HEAD_RE = re.compile(r"^\s*(?:pub\s+)?impl\b(?:\s*<[^>]*>)?\s+(?:(?P<trait>[\w:]+(?:<[^>]*>)?)\s+for\s+)?(?P<type>[\w:]+)")
+CLASS_HEAD_RE = re.compile(r"^\s*(?:(?:public|internal|private|protected|static|sealed|abstract|partial|export)\s+)*"
+                           r"(?:class|struct|interface|record)\s+(?P<type>\w+)")
+
+
+def _stub_owner_type(lines: list[str], idx: int) -> tuple[str, str]:
+    """(type, trait) that encloses the member at line `idx`: the nearest `impl [Trait for] Type` or
+    `class Type` header above it with less indentation. Empty strings for a free function."""
+    own = len(lines[idx]) - len(lines[idx].lstrip())
+    for i in range(idx - 1, max(idx - 200, -1), -1):
+        ln = lines[i]
+        if not ln.strip() or len(ln) - len(ln.lstrip()) >= own and own:
+            continue
+        m = IMPL_HEAD_RE.match(ln) or CLASS_HEAD_RE.match(ln)
+        if m:
+            return m.group("type"), (m.groupdict().get("trait") or "")
+        if not own:
+            break
+    return "", ""
 
 
 def commit_added_lines(cwd: Path, sha: str) -> dict[str, list[int]]:
@@ -4556,24 +4696,92 @@ def commit_added_lines(cwd: Path, sha: str) -> dict[str, list[int]]:
     return out
 
 
-def unowned_stub_bodies(cwd: Path, root: Path, sha: str, rows: list[tuple[str, list[str]]]) -> list[tuple[str, str]]:
-    """(file, member) of each placeholder body the contract commit `sha` writes in a file no work package
-    owns (#715). Each member is listed once."""
+def stub_bodies(cwd: Path, root: Path, sha: str) -> list[tuple[str, str, str, str]]:
+    """(file, member, type, trait) of each placeholder body the contract commit `sha` writes. `type` and
+    `trait` name the enclosing `impl [Trait for] Type` or class, '' for a free function. Listed once each."""
     pat = placeholder_regex(root)
-    owned = [p for _, ps in rows for p in ps]
-    found: list[tuple[str, str]] = []
+    found: list[tuple[str, str, str, str]] = []
     for fpath, nums in commit_added_lines(cwd, sha).items():
-        if _path_owned(fpath, owned):
-            continue
         try:
             lines = git_out(cwd, "show", f"{sha}:{fpath}").splitlines()
         except RuntimeError:
             continue
         for n in nums:
             if 0 < n <= len(lines) and pat.search(lines[n - 1]):
-                item = (fpath, _stub_member(lines, n - 1))
+                member, at = _stub_member_at(lines, n - 1)
+                typ, trait = _stub_owner_type(lines, at)
+                item = (fpath, member, typ, trait)
                 if item not in found:
                     found.append(item)
+    return found
+
+
+def unowned_stub_bodies(cwd: Path, root: Path, sha: str, rows: list[tuple[str, list[str]]]) -> list[tuple[str, str]]:
+    """(file, member) of each placeholder body the contract commit `sha` writes in a file no work package
+    owns (#715). Each member is listed once."""
+    owned = [p for _, ps in rows for p in ps]
+    found: list[tuple[str, str]] = []
+    for fpath, member, _, _ in stub_bodies(cwd, root, sha):
+        if not _path_owned(fpath, owned) and (fpath, member) not in found:
+            found.append((fpath, member))
+    return found
+
+
+def package_texts(wp_text: str, rows: list[tuple[str, list[str]]]) -> dict[str, str]:
+    """{package label: its text}: the package's table row, plus every following line of `## Work packages`
+    that belongs to it (a heading, list item or paragraph that starts with the package ID, and the lines
+    under it up to the next package or heading)."""
+    ids = {label: label.split(" ", 1)[0] for label, _ in rows}
+    texts = {label: "" for label in ids}
+    by_id = {i: label for label, i in ids.items()}
+    start_re = re.compile(r"^\s*(?:#+\s*|[-*]\s+|\*\*)?`?\(?([A-Za-z][\w.-]*)\b")
+    current: str | None = None
+    for line in wp_text.split("\n"):
+        if line.strip().startswith("|"):
+            first = line.strip().strip("|").split("|")[0].strip().split(" ", 1)[0]
+            if first in by_id:
+                texts[by_id[first]] += line + "\n"
+            continue
+        m = start_re.match(line)
+        if m and m.group(1) in by_id:
+            current = by_id[m.group(1)]
+        elif line.lstrip().startswith("#"):
+            current = None
+        if current:
+            texts[current] += line + "\n"
+    return texts
+
+
+def member_named(text: str, member: str, typ: str, trait: str) -> bool:
+    """Does a package's text name the member? Accepted: the bare name (`fmt`), the name qualified by its type
+    (`StoreError::fmt`, `StoreError.fmt`; the bare-name match covers both), or for a trait impl the phrase
+    `Trait for Type` (also `impl Trait for Type`)."""
+    if member != "?" and re.search(rf"(?<![\w]){re.escape(member)}(?![\w])", text):
+        return True
+    if trait and typ:
+        base = trait.split("<", 1)[0].split("::")[-1]
+        return bool(re.search(rf"(?<!\w){re.escape(base)}(?:<[^>]*>)?\s+for\s+{re.escape(typ.split('::')[-1])}(?!\w)", text))
+    return False
+
+
+def unnamed_stub_bodies(cwd: Path, root: Path, sha: str, rows: list[tuple[str, list[str]]],
+                        wp_text: str) -> list[tuple[str, str, str]]:
+    """(file, member, accepted forms) of each placeholder body in an owned file whose owning packages' text
+    names no such member (#715). A file no package owns is `unowned_stub_bodies`' finding, not this one."""
+    texts = package_texts(wp_text, rows)
+    found: list[tuple[str, str, str]] = []
+    for fpath, member, typ, trait in stub_bodies(cwd, root, sha):
+        owners = [label for label, ps in rows if _path_owned(fpath, ps)]
+        if not owners or any(member_named(texts.get(o, ""), member, typ, trait) for o in owners):
+            continue
+        forms = [f"`{member}`"]
+        if typ:
+            forms.append(f"`{typ}::{member}`")
+        if trait and typ:
+            forms.append(f"`{trait} for {typ}`")
+        item = (fpath, member, " or ".join(forms))
+        if item not in found:
+            found.append(item)
     return found
 
 
@@ -4616,8 +4824,9 @@ def check_contract_stub_bodies(path: Path, text: str, root: Path, worktree: Path
     """Two checks over the contract commit's diff, before the fan-out:
 
     * every placeholder body (`unimplemented!`, `todo!`, `NotImplementedError`, `throw new Error('not
-      implemented')`, the repo's placeholder) sits in a file some work package owns; a body in a file no
-      package owns is a DEFECT naming file and member, since no implementer will fill it (#715);
+      implemented')`, the repo's placeholder) sits in a file some work package owns, and a package that owns
+      the file names the member; a body in a file no package owns, or a member no owner names, is a DEFECT
+      naming file and member, since no implementer will fill it (#715);
     * a contract constant added with an empty placeholder value whose doc comment names members is a WARNING:
       a constant described by content is written at its final value (#714).
 
@@ -4641,6 +4850,12 @@ def check_contract_stub_bodies(path: Path, text: str, root: Path, worktree: Path
                   f"{fpath}, a file no work package owns. Add the file to a package's owned paths (and name "
                   f"`{member}` in its row), or remove the stub.")
             rc = 1
+        wp_text = sections(text).get("## Work packages", "")
+        for fpath, member, forms in unnamed_stub_bodies(cwd, root, sha, rows, wp_text):
+            print(f"DEFECT  {path.name}: the contract commit {sha[:8]} writes a placeholder body for `{member}` in "
+                  f"{fpath}, and no package that owns the file names the member. Name it in the owning package's "
+                  f"row or section as {forms}.")
+            rc = 1
         for fpath, const in empty_placeholder_consts(cwd, sha):
             print(f"WARNING {path.name}: contract constant `{const}` in {fpath} holds an empty placeholder, but its "
                   f"doc comment names members. Write it at its final value in the contract commit, and test its "
@@ -4650,6 +4865,62 @@ def check_contract_stub_bodies(path: Path, text: str, root: Path, worktree: Path
     if not rc:
         print(f"ok      {path.name}: every contract stub body sits in an owned file")
     return rc
+
+
+PIN_OK_RE = re.compile(r"^\s*[-*]?\s*PIN-OK:\s*(\S+)\s*[—-]\s*\S", re.M)
+MAX_PIN_FILES = 200
+
+
+def byte_pin_findings(text: str, root: Path) -> list[tuple[str, str, str]]:
+    """(changed file, kind, pin location) of each byte-identity pin of a file the dossier's packages change
+    that no package owns (#736). The scan is `plan_flow.scan_byte_pins`, the same one `plan_flow.py pins`
+    prints. The changed files are the tracked files under the owned paths and the contract's files; a
+    `PIN-OK: <pin path> — <reason>` line in the build log clears one pin judged a false positive."""
+    import plan_flow  # noqa: E402  (a sibling script; the scan lives there)
+
+    secs = sections(text)
+    rows = parse_packages(secs.get("## Work packages", ""))
+    owned = [p for _, ps in rows for p in ps]
+    if not owned or not root.is_dir():
+        return []
+    git_out(root, "rev-parse", "--is-inside-work-tree")  # raises outside a work tree: the scan reads tracked files
+    files = plan_flow.tracked_files(str(root))
+    changed = [f for f in files if _path_owned(f, owned)]
+    for c in _dossier_contract_paths(text):
+        if c in files and c not in changed:
+            changed.append(c)
+    cleared = set(PIN_OK_RE.findall(secs.get("## Build log", "")))
+    found: list[tuple[str, str, str]] = []
+    for f in changed[:MAX_PIN_FILES]:
+        for kind, where, _ in plan_flow.scan_byte_pins(str(root), f, files):
+            pin = where.split(":")[0]
+            if _path_owned(pin, owned) or pin in cleared or (f, kind, where) in found:
+                continue
+            found.append((f, kind, where))
+    return found
+
+
+def byte_pin_message(name: str, f: str, kind: str, where: str) -> str:
+    what = {"checksum": "a checksum manifest lists it", "mirror": "a tracked copy holds the same bytes",
+            "identity-test": "a byte-identity test names it"}.get(kind, kind)
+    return (f"{name}: a work package changes `{f}`, {what} at `{where}`, and no package owns that path. A stale "
+            f"copy or hash fails CI after the merge. Add `{where.split(':')[0]}` to the package that edits `{f}` "
+            f"(and say in the contract that it changes), or log `PIN-OK: {where.split(':')[0]} — <why it stays valid>`.")
+
+
+def check_byte_pins(path: Path, text: str, root: Path, worktree: Path | None) -> int:
+    """A DEFECT for each checksum manifest, mirror copy or byte-identity test of a file a package changes
+    when no package owns the pin (#736). A defect, not a warning: the dossier claims to edit the file, so the
+    manifest line, copy or test is stale the moment the edit lands. Silent without git or a tree."""
+    try:
+        found = byte_pin_findings(text, worktree or root)
+    except (OSError, RuntimeError):
+        return 0
+    for f, kind, where in found:
+        print(f"DEFECT  {byte_pin_message(path.name, f, kind, where)}")
+    if not found:
+        print(f"ok      {path.name}: every byte-identity pin of a changed file has an owner")
+    return 1 if found else 0
 
 
 def check_pre_fanout(
@@ -4674,6 +4945,9 @@ def check_pre_fanout(
     * ``CHECKLIST-IDS: <script> parsed <N>/<N> lines | none — no coverage
       script`` — the draft checklist parses in the repo's own promise-line
       grammar; a ``parsed 0/`` line is refused, not recorded.
+
+    Also refuses a checksum manifest, mirror copy or byte-identity test of a
+    file a package changes when no package owns it (``check_byte_pins``, #736).
 
     Also refuses a ``## Contract`` prose promise (env var, route, binary) that
     no ``## Acceptance criteria`` item names (a WARNING, ``PROSE-PROMISES:``), and a ``### Definitions`` term (under ``## Contract``) found in no
@@ -4734,6 +5008,7 @@ def check_pre_fanout(
     rc |= check_receipts(path, text, root, worktree)
     rc |= check_definitions(path, text, body[1], root, worktree)
     rc |= check_contract_stub_bodies(path, text, root, worktree)
+    rc |= check_byte_pins(path, text, root, worktree)
     rc |= check_prose_promises(path, text)
     rc |= check_it_slice_carried(path, text, root)
 

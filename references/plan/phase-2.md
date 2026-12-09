@@ -82,6 +82,9 @@ row in Phase 3. Log `SPIKE: <question> — <result>` in the findings file.
    file with the same bytes) and a test that asserts two files are identical.
    Copy the `adr: none` lines and every byte-identity line into the findings
    file: they feed the R-PINS and R-BOUNDS rows.
+   The Phase 5 check (`validate_pipeline.py`) refuses a package that changes a
+   file while its manifest, copy or identity test has no owner, so each such
+   line must end up in a package's owned paths.
 3. **Learn the shape from the diagrams first.** When the target repo has
    `docs/architecture/`, call `arch_find` on each file path and symbol the
    change will touch before reading code: it returns the containers, classes

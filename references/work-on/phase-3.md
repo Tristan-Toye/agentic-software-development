@@ -33,13 +33,33 @@ reviewer read; never move it to a settle commit. Any change to code in between
 is still stale. `contract_paths` reads the path of a a `### New:` or `### Changed:` heading without its label and without a trailing
 parenthetical.
 
-**Every stub body has an owner.** `--pre-fanout` lists each placeholder body
-(`unimplemented!`, `todo!`, `NotImplementedError`, `throw new Error('not
-implemented')`, and the placeholder of `.agentic/stubs.json`) that the contract
-commit writes. It refuses one in a file no package's owned paths contain, and
-names file and member: no implementer would fill it, and a package minted after
-the fan-out starts leaves every dependent package written against the stub.
-Add the file to a package, or remove the stub, before the fan-out.
+**Every stub body has an owner, and the owner names the member.**
+`--pre-fanout` lists each placeholder body (`unimplemented!`, `todo!`,
+`NotImplementedError`, `throw new Error('not implemented')`, and the
+placeholder of `.agentic/stubs.json`) that the contract commit writes. It
+refuses one in a file no package's owned paths contain, and it refuses one in
+an owned file when the text of the owning packages does not name the member.
+The text of a package is its table row plus the section, list item or
+paragraph under `## Work packages` that starts with its ID. A member counts as
+named by its bare name (`fmt`), by the name qualified by its type
+(`StoreError::fmt`, `StoreError.fmt`), or, for a trait impl block, by the
+phrase `Display for StoreError` (also `impl Display for StoreError`). The
+refusal names file and member: no implementer would fill a body nobody owns or
+names, and a package minted after the fan-out starts leaves every dependent
+package written against the stub. Add the file or the member to a package, or
+remove the stub, before the fan-out.
+
+**Every byte-identity pin of a changed file has an owner (#736).**
+`--pre-fanout` reads the files the packages own (and the contract's files)
+with the scan of `plan_flow.py pins`. It refuses a checksum manifest line
+(`SHA256SUMS`, `*.sha256`, `checksums*`), a tracked copy with the same bytes
+or a byte-identity test of such a file when no package owns the manifest, copy
+or test. It is a defect, not a warning: the dossier claims to edit the file,
+so the line, copy or test is stale once the edit lands, and CI fails after
+the merge. The same check runs on a `planned` or `ready` dossier in
+`validate_pipeline.py --dossier`. Add the pin to the package that edits the
+file, or log `PIN-OK: <pin path> — <why it stays valid>` where the scan
+misjudged (a test that names the file without comparing its bytes).
 
 ### Rules that hold in this phase
 
