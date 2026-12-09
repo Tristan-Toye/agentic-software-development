@@ -202,7 +202,9 @@ def step_scope(d: dc.Driver, wt: str, test_paths: list[str]) -> None:
     if st["operation"]:
         raise dc.Surprise(f"{wt} is mid-operation ({', '.join(st['operation'])})")
     changed = [ln[3:].strip().split(" -> ")[-1] for ln in st["tracked_changes"] + st["untracked"]]
-    staging = [p for p in changed if p.startswith(".agent-staging")]
+    # the orchestrator's own records (.agent-staging payloads, the live dossier and checklists under .discovery/)
+    # change while tests are written; they are not test-author output
+    staging = [p for p in changed if p.startswith((".agent-staging", ".discovery/"))]
     outside = [p for p in changed if p not in staging and not mp.inside(p, test_paths)]
     uncommitted_tests = [p for p in changed if p not in staging and mp.inside(p, test_paths)]
     d.facts["uncommitted_test_paths"] = uncommitted_tests[:30]
@@ -223,7 +225,8 @@ def step_coverage(d: dc.Driver, args, wt: str) -> None:
     sys.path.insert(0, dc.SCRIPTS)
     import build_records
 
-    cl = os.path.join(args.root, ".discovery", "checklists", f"{args.dossier}.md")
+    live = dc.resolve_dossier(args.root, args.dossier, required=False, also=(wt,))
+    cl = dc.find_checklist(args.dossier, live and dc.dossier_tree(live), wt, args.root)
     if args.report:
         if not os.path.isfile(cl):
             raise dc.Surprise(f"checklist file not found: {cl}")
@@ -409,6 +412,10 @@ def selftest() -> int:
         c("a setup-class red is a RED-RUN-SETUP finding", rc == 1 and "RED-RUN-SETUP: vacuous_one" in out and "ParseError" in out)
         data = json.load(open(os.path.join(ev, sorted(os.listdir(ev))[-1])))
         c("evidence carries the class counts", data["facts"]["red_run"]["failure_classes"] == {"stub": 1, "assert": 0, "setup": 1, "unknown": 0})
+        dc.fixture_write(wt, ".discovery/dossiers/W-1-live.md", "---\nid: W-1\n---\n## Build log\n- x\n")
+        rc, out = dc.run_self("strength_gate_prep.py", *args, env=env)
+        c("the live dossier edited in the worktree is not a scope finding", "outside the named TEST_PATHS" not in out)
+        os.remove(os.path.join(wt, ".discovery", "dossiers", "W-1-live.md"))
         dc.fixture_write(wt, "tests/extra.rs", "x\n")
         rc, out = dc.run_self("strength_gate_prep.py", *args, env=env)
         c("an uncommitted path outside TEST_PATHS is a scope finding", "outside the named TEST_PATHS" in out)
