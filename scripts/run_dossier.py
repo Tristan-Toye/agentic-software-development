@@ -811,6 +811,26 @@ def output_unheld(path: str) -> bool:
     return r.returncode == 1 and not r.stdout.strip()
 
 
+ERRED_HOLD_MAX = 2   # errored turns one stage rides out while its background work is still in flight
+
+
+def result_shape(ev: dict) -> str:
+    """What an errored `result` event says about itself, for the run log: the text of a result is the model's last
+    words when the CLI gives no `result` string, and those words name no cause."""
+    parts = [f"subtype {ev.get('subtype', '?')}", f"is_error {bool(ev.get('is_error'))}"]
+    if ev.get("stop_reason"):
+        parts.append(f"stop_reason {ev['stop_reason']}")
+    if not (isinstance(ev.get("result"), str) and ev.get("result")):
+        parts.append("no result text")
+    errs = ev.get("errors")
+    if isinstance(errs, list) and errs:
+        parts.append("errors: " + "; ".join(str(e)[:160] for e in errs[:3]))
+    den = ev.get("permission_denials")
+    if isinstance(den, list) and den:
+        parts.append(f"{len(den)} permission denial(s)")
+    return ", ".join(parts)
+
+
 HOLD_STAGE = ("RUNNER: the stage cannot end yet. Background work you started is still running and would die with this "
               "process, with no notice to the next stage: {what}. Wait for its notification (end this turn with no RUNNER: "
               "line; Claude Code re-invokes you when it finishes), take its result, then end the stage again. If it will "
@@ -2858,6 +2878,7 @@ class Runner:
                     continue
                 text = ev.get("result") if isinstance(ev.get("result"), str) and ev.get("result") else last_text
                 err = bool(ev.get("is_error")) or str(ev.get("subtype", "success")) != "success"
+                self.result_shape = result_shape(ev) if err else ""
                 result = (text or "", err)
                 if not extra:
                     return "result", result
@@ -3311,6 +3332,7 @@ class Runner:
         quiet = False   # the last turn ended without a RUNNER: line
         nudges = 0
         holds = 0       # stage ends held while background work ran
+        erred = 0       # errored turns ridden out while background work ran
         bg_max = float(os.environ.get("ASD_RUNNER_BG_MAX") or 14400)
         bg_waited = 0.0  # quiet seconds spent waiting on background work the transcript shows in flight
         env_msgs = 0     # RUNNER: ENV lines this stage
@@ -3409,9 +3431,25 @@ class Runner:
                 self.end_process()
                 return "fresh", text.strip().splitlines()[-1][:200]
             if err:
+                shape = getattr(self, "result_shape", "")
+                if shape:
+                    self.log("the turn's result is an error: " + shape)
+                bg = self.background() if erred < ERRED_HOLD_MAX and self.proc is not None and self.proc.poll() is None else []
+                if bg:
+                    # The CLI can mark a turn's result as an error although the turn ended normally, when a
+                    # background workflow of that turn hit a refused tool call as the turn ended (seen twice on
+                    # 2026-12-09: "Classifier unavailable" in a sub-agent, end_turn in the transcript). Failing the
+                    # stage here kills that workflow and every agent in it. The session is alive and is re-invoked
+                    # when the work reports, so this is a quiet turn; a session that is really broken stays quiet
+                    # and meets the nudges, and a third errored turn in one stage fails it.
+                    erred += 1
+                    self.log(f"turn ended in an error with {len(bg)} background task(s) still running ({erred}/{ERRED_HOLD_MAX}): "
+                             + "; ".join(bg[:4]) + "; not failing the stage, waiting for them to re-invoke the session")
+                    quiet = True
+                    continue
                 kill_group(self.proc)
                 self.end_process()
-                return "failed", "the turn ended in an error" + (f": {text.strip().splitlines()[-1][:300]}" if text.strip() else "")
+                return "failed", "the turn ended in an error" + (f": {text.strip().splitlines()[-1][:300]}" if text.strip() else "") + (f" ({shape})" if shape else "")
             mk = parse_marker(text)
             if mk is None:
                 # Not a failure yet: a turn that ends while a background command or
@@ -5958,6 +5996,28 @@ def selftest() -> int:
         check("quiet while a workflow runs: no nudge until it is done, then the run finishes",
               rc == 0 and any("background task(s) still running" in t for t in tw)
               and sum(1 for t in tw if "nudge" in t) == 1 and len(msgs(1)) == 2)
+
+        # ---- an errored result while a workflow runs: the stage is not failed, the workflow is not killed ----
+        with open(os.path.join(tdir2, "sess-1.jsonl"), "w") as fh:
+            fh.write("".join(json.dumps(o) + "\n" for o in launch))
+        scenario([{"turns": [[{"error": "I'm waiting for both workflow runs to finish."}], [{"final": "RUNNER: DONE"}]]}])
+        env.update(ASD_TRANSCRIPTS_DIR=os.path.join(tmp, "projects2"), ASD_RUNNER_IDLE="0.5")
+        threading.Thread(target=finish_wf, daemon=True).start()
+        p = start("W-39e")
+        rc = p.wait(timeout=60)
+        env["ASD_TRANSCRIPTS_DIR"] = tproj0; env["ASD_RUNNER_IDLE"] = "1"
+        tw = texts("W-39e")
+        check("errored turn while a workflow runs: logged with its shape, waited out, the run finishes in one process",
+              rc == 0 and any("turn ended in an error with 1 background task(s) still running (1/2)" in t for t in tw)
+              and any("subtype error_during_execution, is_error True" in t for t in tw)
+              and not any("failed" in t for t in tw) and os.path.exists(os.path.join(fdir, "pid.1")) and not os.path.exists(os.path.join(fdir, "pid.2")))
+        scenario([{"turns": [[{"error": "I'm waiting for both workflow runs to finish."}]]}])
+        p = start("W-39f")
+        asked = until(lambda: any("asked" in t for t in texts("W-39f")), 30)
+        check("errored turn with no background work: the stage fails as before, with the result's shape in the reason",
+              bool(asked) and any("the turn ended in an error" in t and "(subtype error_during_execution" in t for t in texts("W-39f")))
+        owner_line((state_of("W-39f").get("questions") or [""])[0], "answer", "Stop", "B")
+        p.wait(timeout=30)
 
         # ---- plan: one routed deferred item, under its own key beside the source dossier's run ----
         scenario([{"turns": [[{"final": "planned W-50\nRUNNER: DONE"}]]}])
