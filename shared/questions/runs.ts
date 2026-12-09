@@ -5,7 +5,8 @@ import { homedir } from "node:os"
 import { basename, dirname, join, relative } from "node:path"
 import type { Question } from "./store.ts"
 import { emitChange } from "./events.ts"
-import { blockedByOf, controlsFor, resolveTicketBlockers, type Controls } from "./controls.ts"
+import { blockedByOf, controlsFor, isPrBlocker, prBlockerStatus, resolveTicketBlockers, type Controls } from "./controls.ts"
+import { branchedWork } from "./deliveryflows.ts"
 import { applyPending } from "./pending.ts"
 import { planningRunsAsync } from "./planning.ts"
 import { IO_CONCURRENCY, mapLimit, readText } from "./asyncio.ts"
@@ -34,7 +35,7 @@ export type Run = {
   phase: string; phaseName: string; lastActivity: string; logLines: number
   session: Session; pr: Pr | null; questions: string[]; answered: QA[]
   running: boolean; summary: string; updates: Update[]; runner: RunnerState | null
-  main: string; blockedBy: string[]; controls: Controls; planningRun?: { key: string; state: string } | null; view: "run" | "dossier"
+  main: string; blockedBy: string[]; prBlockers?: Record<string, string>; controls: Controls; planningRun?: { key: string; state: string } | null; view: "run" | "dossier"
   /** Delivery lane from the dossier front matter (`kanban`); empty for the stub flow. */
   delivery?: string
   deferred: Deferred; deferredOpen: number; runnerLog: string
@@ -861,6 +862,18 @@ export function answeredBy(questions: Question[], inRepo: (q: Question) => boole
 const qaOf = (q: Question): QA => ({ id: q.id, text: q.text, answer: q.answer?.text ?? "", option: q.answer?.option as string ?? "", asked: q.ts, answeredAt: q.answer?.ts ?? "" })
 
 // ---- PR / CI ----
+const prBlockerCache = new Map<string, { at: number; v: { state?: string } | null }>()
+/** A PR merged: the cached states of the `PR-<n>` blockers are stale (the merge detector calls this before it wakes the waiting runners and auto work). */
+export const forgetPrBlockers = (): void => prBlockerCache.clear()
+/** `gh pr view <n> --json state` of a `PR-<n>` blocker, cached for a minute; null when gh cannot say. */
+export async function prBlockerInfo(main: string, id: string): Promise<{ state?: string } | null> {
+  const k = `${main}#${id}`, c = prBlockerCache.get(k)
+  if (c && Date.now() - c.at < 60_000) return c.v
+  let v: { state?: string } | null = null
+  try { v = JSON.parse(await sh([...GIT_HOST, "pr", "view", id.slice(3), "--json", "state,headRefName,baseRefName,mergedAt"], main, 10_000)) } catch { /* no such PR or gh failed: unknown */ }
+  prBlockerCache.set(k, { at: Date.now(), v })
+  return v
+}
 const prCache = new Map<string, { at: number; pr: Pr | null }>()
 export async function prFor(worktree: string): Promise<Pr | null> {
   if (process.env.ASD_RUNS_NO_GH === "1") return null
@@ -1122,6 +1135,15 @@ export async function getRuns(questions: () => Question[], opts: { fresh?: boole
   // A blocker named by ticket key counts through the dossier carrying that ticket: its id replaces the key in `blockedBy`.
   const idByTicket = new Map<string, string>()
   for (const x of live) if (x.ticket) { const k = `${x.repo}/${x.ticket}`; if (!idByTicket.has(k)) idByTicket.set(k, x.id) }
+  // `PR-<n>` blockers: a pull request of the repository, its state read through gh (cached) and counted like a blocker's status.
+  const prBy = new Map<string, string | undefined>()
+  if (process.env.ASD_RUNS_NO_GH !== "1") {
+    const want = new Map<string, { main: string; id: string }>()
+    for (const x of live) for (const b of x.blockedBy) if (isPrBlocker(b) && (x.main || x.root)) want.set(`${x.repo}/${b}`, { main: x.main || x.root, id: b })
+    await Promise.all([...want].map(async ([k, w]) => { prBy.set(k, prBlockerStatus(await prBlockerInfo(w.main, w.id), branchedWork(w.main))) }))
+    for (const [k, v] of prBy) if (v) statusBy.set(k, v)
+  }
+  const prOf = (r: { repo: string; blockedBy: string[] }) => Object.fromEntries(r.blockedBy.filter(isPrBlocker).flatMap((b) => { const v = prBy.get(`${r.repo}/${b}`); return v ? [[b, v]] : [] }))
   // A pressed run button stays hidden while its run starts (pending.ts): the server-side marker outlives re-renders and tabs.
   const now = Date.now()
   // A dossier a live seed / plan-from-deferred run claimed is being planned there: no Start, the card names that run.
@@ -1130,5 +1152,5 @@ export async function getRuns(questions: () => Question[], opts: { fresh?: boole
     const p = planByRepo.get(r.repo)![r.id.toUpperCase()]
     return p && p.key !== r.runKey ? p : null
   }
-  return { ...cached, refreshing: !scannedLive || inflight !== null, runs: live.map((r0) => { const r = { ...r0, blockedBy: resolveTicketBlockers(r0.blockedBy, (k) => idByTicket.get(`${r0.repo}/${k}`)) }; const planningRun = planningOf(r); return applyPending({ ...r, planningRun, controls: controlsFor({ ...r, planning: planningRun }, statusOf(r.repo)) }, now) }) }
+  return { ...cached, refreshing: !scannedLive || inflight !== null, runs: live.map((r0) => { const r = { ...r0, blockedBy: resolveTicketBlockers(r0.blockedBy, (k) => (isPrBlocker(k) ? undefined : idByTicket.get(`${r0.repo}/${k}`))) }; const planningRun = planningOf(r); return applyPending({ ...r, prBlockers: prOf(r), planningRun, controls: controlsFor({ ...r, planning: planningRun }, statusOf(r.repo)) }, now) }) }
 }

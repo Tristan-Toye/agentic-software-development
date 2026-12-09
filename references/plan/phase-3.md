@@ -210,10 +210,15 @@ express, because a dossier has one branch. Nothing else forces a split:
 - **Paths that cannot be made disjoint?** One dossier. Sequence the packages
   with `Depends on` instead.
 
+When the dependency is a pull request of this repository that has no dossier and no ticket (a colleague's open PR your
+change needs), write it `PR-<n>` in `blocked_by` (`blocked_by: [W-014, PR-4165]`): it is met once merged into the base, and
+under `delivery.flows.branched_work` an open one is stacked on (`stub_target.py --contract-base` gives the branch this plan
+reads and cuts its contract from). A closed, unmerged one is never met.
+
 When a split really is forced, make the prerequisite its own dossier and put its
 ID in the dependent's `blocked_by`. The blockers Phase 1 read from the ticket's
 tracker relations are in `blocked_by` already (a dossier ID, or a ticket key
-while that ticket has no dossier); keep them (a blocker the tracker shows finished was never written: it is
+while that ticket has no dossier, or `PR-<n>` for an external pull request of this repository); keep them (a blocker the tracker shows finished was never written: it is
 history), and when this plan creates the
 dossier for such a key, replace the key by the new ID in the dependents you can
 see. State the split and the merge-ordering

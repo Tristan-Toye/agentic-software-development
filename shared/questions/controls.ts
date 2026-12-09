@@ -14,13 +14,20 @@ export function runTarget(repo: string, id: string, runKey?: string, action?: st
   return m ? { dossier: m[1], stop: k } : { dossier: id, stop: id }
 }
 
-/** Dossier ids and tracker ticket keys named in a `blocked_by` front-matter value such as `[W-1, ENG-783]`. */
+/** Dossier ids, tracker ticket keys and `PR-<n>` (a pull request of the dossier's own repository) named in a `blocked_by` front-matter value such as `[W-1, ENG-783, PR-4165]`. */
 export function blockedByOf(v: string | undefined): string[] {
   return [...new Set((v ?? "").match(/\b[A-Z][A-Z0-9]*-\d+\b/g) ?? [])]
 }
 /** A `blocked_by` entry that is a tracker ticket key (`ENG-783`) becomes the id of the dossier whose `ticket:` (or `jira:`) it is; `idOfTicket` knows that. A key no dossier carries stays a key, which no status calls `done`, so it keeps blocking. */
 export function resolveTicketBlockers(blockedBy: string[], idOfTicket: (key: string) => string | undefined): string[] {
   return [...new Set(blockedBy.map((b) => idOfTicket(b) ?? b))]
+}
+/** A `blocked_by` entry `PR-<n>`: a pull request of the repository. It looks like a ticket key and is read first, so no dossier carries it. */
+export const isPrBlocker = (b: string): boolean => /^PR-\d+$/i.test(b)
+/** The status a PR blocker counts as, from `gh pr view --json state`: `done` when merged, or open under branched-work (a stack candidate, like a done dossier: stub_target.py decides the base); `open` when open without it; `closed` when closed unmerged (never done); undefined when gh could not say, which keeps blocking. */
+export function prBlockerStatus(pr: { state?: string } | null | undefined, branched: boolean): string | undefined {
+  const s = String(pr?.state ?? "").toUpperCase()
+  return s === "MERGED" ? "done" : s === "OPEN" ? (branched ? "done" : "open") : s === "CLOSED" ? "closed" : undefined
 }
 const active = (r: RunnerState | null): boolean => r?.state === "running" || r?.state === "testing" || r?.state === "waiting" || r?.state === "paused" || r?.state === "queued"
 
@@ -36,7 +43,7 @@ export function controlsFor(d: { status: string; blockedBy: string[]; runner: Ru
   const stale = stopped && startable && (d.runner?.command || "work-on") !== next
   // A seed or plan-from-deferred run that claimed this id is still writing the dossier: it reads planned, but its /plan is live.
   const planned = !!d.planning
-  const start: Ctl = { show: !planned && startable && !active(d.runner) && (!stopped || stale), ok: d.status === "planned" || open.length === 0, reason: d.status === "ready" && open.length ? `blocked by ${open.join(", ")}` : "", command: next }
+  const start: Ctl = { show: !planned && startable && !active(d.runner) && (!stopped || stale), ok: d.status === "planned" || open.length === 0, reason: d.status === "ready" && open.length ? `blocked by ${open.map((id) => (isPrBlocker(id) && statusOf(id) === "closed" ? `${id} (closed, not merged)` : id)).join(", ")}` : "", command: next }
   // Resume picks up the flow that stopped, whichever it was.
   const resume: Ctl = { show: !planned && d.status !== "done" && d.status !== "dropped" && stopped && !stale, ok: !!d.runner?.root, reason: d.runner?.root ? "" : "no root recorded in the runner state", command: d.runner?.command || "work-on" }
   const stop: Ctl = { show: active(d.runner), ok: true, reason: "" }

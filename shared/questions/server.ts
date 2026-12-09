@@ -37,7 +37,7 @@ import { api, apiGet, channelNameFor, keychainAsync, pageLink, POINTER_TEXT, que
 import { agentCounts, openerBlocks, statusBlocks, type StatusRun } from "./runstatus.ts"
 import { readAccounts, readAccountsAsync, usageDir } from "./accounts.ts"
 import { freshMerges, mergeDetectorEnabled, nextMerges, readMergedPrs, readMergeSeen, touchMergeWake, writeMergedPrs, writeMergeSeen, type MergedPr } from "./merges.ts"
-import { sh } from "./runs.ts"
+import { forgetPrBlockers, sh } from "./runs.ts"
 import { enableScanWorker } from "./scanpool.ts"
 import { branchedWork, flowsFile, flowViewsAsync, setFlow } from "./deliveryflows.ts"
 import { trustViews } from "./trustreport.ts"
@@ -1302,7 +1302,7 @@ async function checkMerges(): Promise<void> {
           log(`merge detector: ${rr.repo} PR ${p.number} (${p.headRefName}) merged into ${p.base} — restack: ${o.trim().split("\n").pop() || "nothing stacked on it"}`)
         }
         writeMergedPrs(rr.repo, m.seen)
-        if (m.fresh.length) { try { touchMergeWake(rr.repo) } catch { /* a wait polls on its own interval */ } kickAutoWork(); emitChange("runs") }
+        if (m.fresh.length) { forgetPrBlockers(); try { touchMergeWake(rr.repo) } catch { /* a wait polls on its own interval */ } kickAutoWork(); emitChange("runs") }
       }
       const mine = runs.filter((r) => r.repo === rr.repo)
       const dossiers = mine.map((r) => ({ id: r.id, pr: r.pr ? String(r.pr.number) : undefined }))

@@ -34,7 +34,16 @@ blocked_by: []         # dossier IDs that must reach `done` first; a done
                        # /plan writes the dossier ID when a dossier for the ticket
                        # exists, the key otherwise. A blocker ticket the tracker
                        # shows finished (done, completed, canceled) is never
-                       # written: `RELATION:` in the Build log only
+                       # written: `RELATION:` in the Build log only.
+                       # A third kind, `PR-<n>` (`PR-4165`): a pull request of this
+                       # repository that has no dossier or ticket (a colleague's
+                       # work). It is read before the ticket-key rule. Met when the PR
+                       # is merged into the build's base line; an open PR (or one
+                       # merged into a branch not merged yet) is built, not merged,
+                       # a stack candidate like a done dossier with an open PR
+                       # (`delivery.flows.branched_work`: base on the one branch that
+                       # holds them all, else wait); a PR closed without merging is
+                       # never met and is reported on the run as `closed, not merged`
 adrs: []               # ADR IDs this build produced; /work-on fills it
 flow: 2                # the /plan v9 flow wrote it: `## Decisions` present, criterion
                        # shapes enforced; absent on older dossiers

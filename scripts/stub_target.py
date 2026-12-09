@@ -53,6 +53,13 @@ runs it with `--moment integrate` before its full run (a receipt is bound to one
 `<id>: not done (<status>)` or `<id>: built, not merged (<branch>)`. A blocker counts as met only when its status is
 `done` AND its branch head is an ancestor of `--base` (`git merge-base --is-ancestor`); a branch that is gone (deleted
 on merge) reads as merged. Exit 0 when every blocker is met, 4 when any is not.
+
+A `blocked_by` entry `PR-<n>` is a pull request of the dossier's own repository (read before the ticket-key rule; state from
+`gh pr view <n> --json state,headRefName,baseRefName,mergedAt`). It is `met` when merged into the base line (or a branch the
+base already holds); `built, not merged (<branch>)` when open (its head) or merged into another branch not merged yet (that
+branch), a stack candidate exactly like a done dossier with an open PR; `closed, not merged` when closed unmerged (never met:
+the runner parks on it and the owner sees it); `not done (missing)` when gh cannot find it. With branched_work, `--contract-base`
+returns the stack branch too, so a /plan investigates what its dependants will build on.
 """
 from __future__ import annotations
 
@@ -197,6 +204,14 @@ def contract_base(root: str, dossier: str | None, fork: str | None = None) -> st
     """The commit-ish /plan cuts the contract worktree from: `origin/<batch branch>` when the dossier has a batch and that
     branch is on origin (a plan of a later issue sees the earlier issues' merged code), else the branch a `stack_on:` dossier is
     stacked on, else `fork`, else `origin/<target>`."""
+    if dossier and branches.branched_work(root):   # the same met/stack decision as the build: blockers built, not merged, on one branch
+        try:
+            tip = stack_target(root, dossier, build_base(root, batch_of(root, dossier) or None))[0]
+        except RuntimeError:
+            tip = ""
+        if tip:
+            sh(["git", "-C", root, "fetch", "-q", "origin", tip])
+            return f"origin/{tip}"
     name = batch_of(root, dossier)
     b = _open_batch_branch(root, name) or (stack_base(root, dossier) if name else "")   # a stacked dossier not cut yet plans on what it stacks on
     if b:
@@ -289,11 +304,59 @@ def _dossier_front(root: str, did: str) -> str | None:
         return None
 
 
+def pr_blocker_number(b: str) -> int:
+    """The pull request number of a `PR-<n>` blocker (a PR of this repository), else 0. Read before the ticket-key rule."""
+    m = re.fullmatch(r"PR-(\d+)", b.strip(), re.I)
+    return int(m.group(1)) if m else 0
+
+
+def pr_info(root: str, n: int) -> dict | None:
+    """`gh pr view <n> --json state,headRefName,baseRefName,mergedAt` as a dict, None when gh cannot say (no such PR, gh down)."""
+    rc, out = gh(root, "pr", "view", str(n), "--json", "state,headRefName,baseRefName,mergedAt")
+    try:
+        d = json.loads(out) if rc == 0 else None
+    except ValueError:
+        return None
+    return d if isinstance(d, dict) else None
+
+
+def branch_in(root: str, branch: str, base: str) -> bool:
+    """Whether `branch` is held by `base` (its head is an ancestor); a branch that is gone from origin counts as held."""
+    for ref in (f"refs/remotes/origin/{branch}", f"refs/heads/{branch}"):
+        rc, sha = sh(["git", "-C", root, "rev-parse", "--verify", "-q", ref + "^{commit}"])
+        if rc == 0:
+            rc, msg = sh(["git", "-C", root, "merge-base", "--is-ancestor", sha.strip(), base])
+            if rc not in (0, 1):
+                raise RuntimeError(f"merge-base --is-ancestor {sha.strip()[:9]} {base} failed: {msg[:150]}")
+            return rc == 0
+    return True
+
+
+def pr_blocker(root: str, n: int, base: str) -> tuple[str, str]:
+    """(state, branch) of a PR blocker against `base`: `met` (merged into the base line, or into a branch the base already
+    holds), `built, not merged (<branch>)` (open: its head; merged into another branch not merged yet: that branch),
+    `closed, not merged`, or `not done (missing)` when gh cannot find it. `branch` is the one a dependent stacks on."""
+    d = pr_info(root, n)
+    if d is None:
+        return "not done (missing)", ""
+    state, head, tgt = str(d.get("state") or "").upper(), str(d.get("headRefName") or ""), str(d.get("baseRefName") or "")
+    if state == "OPEN":
+        return f"built, not merged ({head})", head
+    if state != "MERGED":
+        return "closed, not merged", ""
+    if tgt == base.removeprefix("origin/") or branch_in(root, tgt, base):
+        return "met", ""
+    return f"built, not merged ({tgt})", tgt
+
+
 def blocker_states(root: str, dossier: str, base: str) -> list[tuple[str, str]]:
     """(blocker id, state) for each `blocked_by` entry: `met`, `not done (<status>)` or `built, not merged (<branch>)`.
-    `done` alone is not met: the blocker's head must be an ancestor of `base` (#631)."""
+    `done` alone is not met: the blocker's head must be an ancestor of `base` (#631). A `PR-<n>` entry is a pull request of this
+    repository: also `closed, not merged` (never met)."""
     out = []
     for b in _blocked_by(_dossier_front(root, dossier) or ""):
+        if pr_blocker_number(b):
+            out.append((b, pr_blocker(root, pr_blocker_number(b), base)[0])); continue
         fm = _dossier_front(root, b)
         status = (re.search(r"(?m)^status:[ \t]*(\S+)", fm) or [None, ""])[1] if fm is not None else "missing"
         if status != "done":
@@ -348,6 +411,18 @@ def stack_target(root: str, dossier: str, base: str) -> tuple[str, list[str], st
     when one has no open PR or the blockers sit on branches that do not contain each other: the wait stays, `why` names them."""
     heads: list[tuple[str, str, int]] = []
     for b in _blocked_by(_dossier_front(root, dossier) or ""):
+        if pr_blocker_number(b):   # a PR: open, it is its own stack candidate; merged into an unmerged branch, that branch (needs an open PR)
+            n = pr_blocker_number(b)
+            st, branch = pr_blocker(root, n, base)
+            if not st.startswith("built, not merged"):
+                continue
+            d = pr_info(root, n) or {}
+            if str(d.get("state")).upper() != "OPEN":
+                n = open_pr_number(root, branch)
+                if not n:
+                    return "", [], f"{b} is built, not merged, and {branch} has no open PR to stack on"
+            heads.append((b, branch, n))
+            continue
         fm = _dossier_front(root, b)
         if fm is None or (re.search(r"(?m)^status:[ \t]*(\S+)", fm) or [None, ""])[1] != "done":
             continue
@@ -515,6 +590,10 @@ if a[:2] == ["pr", "list"]:
     h = a[a.index("--head") + 1]
     if "--json" in a and a[a.index("--json") + 1] == "number": print(st.get("_pr:" + h, "")); sys.exit(0)
     print(st.get(h, "")); sys.exit(0)
+if a[:2] == ["pr", "view"]:
+    v = st.get("_view:" + a[2])
+    if v is None: sys.stderr.write("no such pr\n"); sys.exit(1)
+    print(json.dumps(v)); sys.exit(0)
 if a[:1] == ["api"]:
     if st.get("_api_down"): sys.stderr.write("gh down\n"); sys.exit(1)
     pre = a[1].split("/heads/", 1)[1]
@@ -781,6 +860,46 @@ def selftest() -> int:
                   out.returncode == 0 and out.stdout.strip().endswith("stack: feat/w2") and "W-1: built, not merged (feat/w1)" in out.stdout, out.stdout)
             out = subprocess.run([sys.executable, os.path.abspath(__file__), "--root", w, "--blockers", "W-6", "--base", "stub"], capture_output=True, text=True)
             check("the CLI: --blockers still exits 4 when they cannot", out.returncode == 4 and "stack: none" in out.stdout, out.stdout)
+            # PR-<n> blockers (a PR of this repository): states, stacking, the CLI and the contract base
+            json.dump({"_pr:feat/w1": "11", "_pr:feat/w2": "12", "_pr:feat/w3": "13"}, open(os.path.join(tmp, "states.json"), "w"))
+            def views(**v): json.dump({**{"_pr:feat/w1": "11", "_pr:feat/w2": "12", "_pr:feat/w3": "13"}, **{"_view:" + k: x for k, x in v.items()}}, open(os.path.join(tmp, "states.json"), "w"))
+            pv = lambda state, head, base, merged=None: {"state": state, "headRefName": head, "baseRefName": base, "mergedAt": merged}
+            doc(20, "", "ready", "[PR-101]"); doc(21, "", "ready", "[PR-101, PR-102]"); doc(22, "", "ready", "[PR-103]"); doc(23, "", "ready", "[PR-104]"); doc(24, "", "ready", "[PR-105, PR-106]")
+            views(**{"101": pv("OPEN", "feat/w1", "stub"), "102": pv("OPEN", "feat/w2", "feat/w1"), "103": pv("MERGED", "feat/w9", "stub", "t"),
+                     "104": pv("CLOSED", "feat/w3", "stub"), "105": pv("OPEN", "feat/w1", "stub"), "106": pv("OPEN", "feat/w3", "stub")})
+            check("PR blocker: an open PR is built, not merged on its head (a stack candidate, not the ticket-key `missing`)",
+                  dict(blocker_states(w, "W-20", "stub")) == {"PR-101": "built, not merged (feat/w1)"}, str(blocker_states(w, "W-20", "stub")))
+            check("PR blocker: merged into the base line is met", dict(blocker_states(w, "W-22", "stub")) == {"PR-103": "met"}, str(blocker_states(w, "W-22", "stub")))
+            check("PR blocker: merged into the base line, named origin/<base>, is met", dict(blocker_states(w, "W-22", "origin/stub")) == {"PR-103": "met"})
+            check("PR blocker: closed without merging is never met", dict(blocker_states(w, "W-23", "stub")) == {"PR-104": "closed, not merged"})
+            check("PR blocker: gh cannot find it: missing", pr_blocker(w, 999, "stub")[0] == "not done (missing)")
+            views(**{"107": pv("MERGED", "feat/w2", "feat/w1", "t")}); doc(25, "", "ready", "[PR-107]")
+            check("PR blocker: merged into another branch that is not merged yet is built, not merged (that branch)",
+                  dict(blocker_states(w, "W-25", "stub")) == {"PR-107": "built, not merged (feat/w1)"}, str(blocker_states(w, "W-25", "stub")))
+            views(**{"108": pv("MERGED", "feat/w2", "feat/gone", "t")}); doc(26, "", "ready", "[PR-108]")
+            check("PR blocker: merged into a branch that is gone from origin counts as merged", dict(blocker_states(w, "W-26", "stub")) == {"PR-108": "met"})
+            views(**{"101": pv("OPEN", "feat/w1", "stub"), "102": pv("OPEN", "feat/w2", "feat/w1"), "103": pv("MERGED", "feat/w9", "stub", "t"), "105": pv("OPEN", "feat/w1", "stub"), "106": pv("OPEN", "feat/w3", "stub"), "104": pv("CLOSED", "feat/w3", "stub")})
+            tip, notes, why = stack_target(w, "W-20", "stub")
+            check("PR stack: one open PR stacks on its head", tip == "feat/w1" and "#101" in notes[0], f"{tip} {notes} {why}")
+            tip, notes, why = stack_target(w, "W-21", "stub")
+            check("PR stack: a stacked PR chain (#102 on #101) stacks on the top head", tip == "feat/w2" and why == "", f"{tip} {notes} {why}")
+            tip, notes, why = stack_target(w, "W-24", "stub")
+            check("PR stack: two open PRs on branches that do not contain each other wait", tip == "" and "do not contain each other" in why and "feat/w3" in why, why)
+            check("PR stack: a merged-into-target or closed PR gives nothing to stack on", stack_target(w, "W-22", "stub") == ("", [], "") and stack_target(w, "W-23", "stub") == ("", [], ""))
+            os.environ["ASD_PROFILE"] = ""
+            out = subprocess.run([sys.executable, os.path.abspath(__file__), "--root", w, "--blockers", "W-20", "--base", "stub"], capture_output=True, text=True)
+            check("PR flag off: --blockers keeps the wait on an open PR (exit 4), no stack line", out.returncode == 4 and "PR-101: built, not merged (feat/w1)" in out.stdout and "stack:" not in out.stdout, out.stdout)
+            out = subprocess.run([sys.executable, os.path.abspath(__file__), "--root", w, "--blockers", "W-22", "--base", "stub"], capture_output=True, text=True)
+            check("PR flag off: a PR merged into the target is met (exit 0)", out.returncode == 0 and "PR-103: met" in out.stdout, out.stdout)
+            os.environ["ASD_PROFILE"] = prof_bw
+            out = subprocess.run([sys.executable, os.path.abspath(__file__), "--root", w, "--blockers", "W-21", "--base", "stub"], capture_output=True, text=True)
+            check("PR CLI: --blockers stacks on the chain's top head (exit 0)", out.returncode == 0 and out.stdout.strip().endswith("stack: feat/w2"), out.stdout)
+            out = subprocess.run([sys.executable, os.path.abspath(__file__), "--root", w, "--blockers", "W-24", "--base", "stub"], capture_output=True, text=True)
+            check("PR CLI: --blockers waits (exit 4, stack: none) on two branches", out.returncode == 4 and "stack: none" in out.stdout, out.stdout)
+            out = subprocess.run([sys.executable, os.path.abspath(__file__), "--root", w, "--blockers", "W-23", "--base", "stub"], capture_output=True, text=True)
+            check("PR CLI: a closed PR exits 4 and says `closed, not merged`", out.returncode == 4 and "PR-104: closed, not merged" in out.stdout, out.stdout)
+            check("PR contract base: a /plan cuts from the stack branch", contract_base(w, "W-21", "origin/stub") == "origin/feat/w2", contract_base(w, "W-21", "origin/stub"))
+            check("PR contract base: nothing to stack on keeps the fork", contract_base(w, "W-22", "origin/stub") == "origin/stub")
             check("common_tip: one branch, and unrelated ones", common_tip(w, ["feat/w1"]) == "feat/w1" and common_tip(w, ["feat/w1", "feat/w3"]) == "" and common_tip(w, []) == "")
         finally:
             for k, v in saved.items():

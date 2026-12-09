@@ -4119,7 +4119,7 @@ def was_built_before(updates_path: str) -> bool:
 
 def blocked_by_of(text: str) -> list[str]:
     """The ids in the front matter's `blocked_by` (an inline list or a block list); comments dropped. An entry is a
-    dossier id or a tracker ticket key."""
+    dossier id, a tracker ticket key or `PR-<n>`, a pull request of this repository."""
     m = re.match(r"---\n(.*?)\n---\n", text or "", re.S)
     if not m:
         return []
@@ -4135,7 +4135,10 @@ def blocked_by_of(text: str) -> list[str]:
 
 def open_blockers(root: str, dossier: str) -> list[str]:
     """The dossier's blockers that are not done yet, each as `W-023 (building)`; a blocker with no dossier file counts
-    as `missing`. The same rule as the dossier graph (generate_open_work.py): only `done` frees a dependant."""
+    as `missing`. The same rule as the dossier graph (generate_open_work.py): only `done` frees a dependant. A `PR-<n>` blocker
+    (read before the ticket-key rule) is free once merged into the build's base, and, with `delivery.flows.branched_work`, while it
+    is open or merged into another unmerged branch (a stack candidate like a done dossier: stub_target.py --blockers decides);
+    closed unmerged it stays `PR-<n> (closed, not merged)`, a PR gh cannot find `PR-<n> (missing)`."""
     d = os.path.join(root, ".discovery", "dossiers")
 
     def text_of(did: str) -> str | None:
@@ -4154,6 +4157,16 @@ def open_blockers(root: str, dossier: str) -> list[str]:
     own = text_of(dossier)
     out = []
     for b in blocked_by_of(own or ""):
+        if re.fullmatch(r"PR-\d+", b, re.I):
+            import stub_target
+            try:
+                base = stub_target.build_base(root, stub_target.batch_of(root, dossier) or None)
+                st = stub_target.pr_blocker(root, int(b[3:]), base)[0]
+            except RuntimeError:
+                st = "not done (missing)"
+            if st != "met" and not (st.startswith("built, not merged") and branches.branched_work(root)):
+                out.append(f"{b} ({st[len('not done ('):-1] if st.startswith('not done (') else st})")
+            continue
         t = text_of(b)
         st = front_status(t) if t is not None else "missing"
         if st != "done":
@@ -5096,6 +5109,27 @@ def selftest() -> int:
         open(os.path.join(ddir, "W-96-x.md"), "w").write("---\nid: W-96\nstatus: ready\nblocked_by: [W-97]\n---\n")
         check("open_blockers: a blocker with no dossier file counts as missing", open_blockers(root, "W-96") == ["W-97 (missing)"])
         os.remove(os.path.join(ddir, "W-96-x.md"))
+        # PR-<n> blockers: read before the ticket-key rule; merged into the target frees, open waits unless branched_work, closed never frees
+        import stub_target as _st
+        _tgt = branches.stub_target(root)
+        _fake = os.path.join(tmp, "gh_pr_view.py")
+        open(_fake, "w").write("import json, sys\nv = {'1': ('MERGED', 'f/a', %r), '2': ('OPEN', 'f/b', %r), '3': ('CLOSED', 'f/c', %r)}.get(sys.argv[3])\n"
+                               "if not v: sys.exit(1)\nprint(json.dumps(dict(zip(('state', 'headRefName', 'baseRefName'), v))))\n" % (_tgt, _tgt, _tgt))
+        _prof = os.path.join(tmp, "pr_bw.json")
+        json.dump({"delivery": {"flows": {"stub": True, "branched_work": True}}}, open(_prof, "w"))
+        _sv = {k: os.environ.get(k) for k in ("ASD_GH_BIN", "ASD_PROFILE")}
+        try:
+            os.environ["ASD_GH_BIN"] = f"{sys.executable} {_fake}"
+            open(os.path.join(ddir, "W-98-x.md"), "w").write("---\nid: W-98\nstatus: ready\nblocked_by: [PR-1, PR-2, PR-3, PR-9]\n---\n")
+            check("open_blockers: PR-<n> (flag off): merged into the target frees; open, closed and unknown wait",
+                  open_blockers(root, "W-98") == ["PR-2 (built, not merged (f/b))", "PR-3 (closed, not merged)", "PR-9 (missing)"])
+            os.environ["ASD_PROFILE"] = _prof
+            check("open_blockers: PR-<n> (branched_work): an open PR is a stack candidate and frees; closed and unknown still wait",
+                  open_blockers(root, "W-98") == ["PR-3 (closed, not merged)", "PR-9 (missing)"])
+        finally:
+            for k, v in _sv.items():
+                os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+        os.remove(os.path.join(ddir, "W-98-x.md"))
         # ---- a /work-on of a dossier whose PR already merged builds nothing and asks nothing (W-173) ----
         open(os.path.join(ddir, "W-188-x.md"), "w").write("---\nid: W-188\nstatus: ready\n---\n# W-188\n")
         write_json(os.path.join(rdir, "repo.W-188.merge.json"), {"state": "merged", "prs": [594], "base": "stub/2026-11-18", "ts": now()})

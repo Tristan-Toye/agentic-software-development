@@ -122,7 +122,9 @@ Switch: `$ASD_STUB_AUTOMERGE_FILE` (default `~/.agentic/stub-auto-merge.json`, l
 next to that repository's `enabled` (the scripted stub merge) and `eager_merge` (the eager-merge switch). State: `<runs dir>/<repo>.auto-work.json`, written
 atomically: `{cycle, phase, step, started, stub, paused, members: [{id, stage, state, error}], ...}`.
 Facts (from the dashboard): `{"repos": {"<repo>": {"root", "runs": [{id, status, blockedBy, runner, deferred}],
-"stubs": [{branch, state, canIntegrate}]}}}`.
+"stubs": [{branch, state, canIntegrate}], "prBlockers": {"PR-4165": "done"}}}}`. A `blockedBy` entry `PR-<n>` is a pull request of
+the repository (`blocked_by: [PR-4165]`): `prBlockers` holds its state as the dashboard read it (`done` = merged, or open / merged
+into another branch as a stack candidate like a done dossier; `closed`; absent = unknown), and only `done` frees a dependant.
 
 # A parked member whose blockers nothing in the cycle builds
 
@@ -339,11 +341,16 @@ def dossier_file_status(root: str, did: str) -> str | None:
     return None
 
 
+def pr_done(facts: dict) -> set[str]:
+    """The `PR-<n>` blockers the facts call done (see the module doc): they free a dependant like a done dossier."""
+    return {k for k, v in (facts.get("prBlockers") or {}).items() if v == "done"}
+
+
 def kanban_pull(repo: str, root: str, facts: dict) -> list[str]:
     """Continuous pull, plain queue order (by id): /plan for a planned dossier, /work-on for a ready kanban one, every
     blocker done, no live run. Starts go through the runner (slot cap, queue, account, owner questions). Returns "ID:command"."""
     runs = facts.get("runs") or []
-    done = {r["id"] for r in runs if r.get("status") == "done"}
+    done = {r["id"] for r in runs if r.get("status") == "done"} | pr_done(facts)
     kan = kanban_ids(repo, root)
     path = os.path.join(runs_dir(), f"{repo}.kanban.json")
     state = read_json(path, {}) or {}
@@ -856,11 +863,11 @@ def in_flight(r: dict, handoff: bool = False) -> bool:
     return status in ("pr", "done") and bool(open_items(r)) and not handoff   # handoff: deferred items are never fixed here, so they adopt nothing
 
 
-def frontier(runs: list[dict], skip: frozenset | set = frozenset(), handoff: bool = False) -> list[dict]:
+def frontier(runs: list[dict], skip: frozenset | set = frozenset(), handoff: bool = False, ext_done: frozenset | set = frozenset()) -> list[dict]:
     """Who is worked this cycle: `ready` and `planned` dossiers whose blockers are all `done`, plus every dossier already
     in flight (`in_flight`). A blocker not known is not done, and neither is one adopted this cycle (a `done` build whose
     deferred items are still open): the dependent waits for the cycle after, when the blocker's fixes are in development."""
-    done = {r["id"] for r in runs if r.get("status") == "done" and not in_flight(r, handoff)}
+    done = {r["id"] for r in runs if r.get("status") == "done" and not in_flight(r, handoff)} | set(ext_done)
     out = []
     for r in sorted(runs, key=lambda r: r["id"]):
         if r["id"].upper() in skip:   # a kanban dossier belongs to the pull
@@ -1224,13 +1231,14 @@ ASK_TEXT = ("The runner's check: /work-on ended, but the dossier front matter re
 
 def start_cycle(st: dict, facts: dict, trigger: str, stub: str) -> None:
     st.update(cycle=st["cycle"] + 1, step="work", started=now(), stub=stub, trigger=trigger, paused=None, docs={}, integrate={}, note="", request=None,
-              members=frontier(facts.get("runs") or [], kanban_ids(st["repo"], st["root"])))
+              members=frontier(facts.get("runs") or [], kanban_ids(st["repo"], st["root"]), ext_done=pr_done(facts)))
     st["seen"] = sorted(set(st["seen"]) | set(merged_triggers(st["root"], facts)))
 
 
 def step_cycle(st: dict, facts: dict) -> bool:
     """One transition at most. True when the state moved on and the next step may be looked at in the same tick."""
     step, runs = st["step"], {r["id"]: r for r in facts.get("runs") or []}
+    runs.update({k: {"id": k, "status": "done"} for k in pr_done(facts) if k not in runs})   # a done PR blocker is not open work (stranded_blockers)
     if step == "idle":
         merged = merged_triggers(st["root"], facts)
         if not st.get("baseline", True):   # the first look after the switch went on: what merged before it never starts a cycle
@@ -1369,7 +1377,7 @@ def handoff_adopt(st: dict, facts: dict) -> None:
         r = runs.get(m["id"])
         if m.get("parked") and r and (r.get("runner") or {}).get("state") != "parked":
             m.update(stage=STAGE_OF.get(r.get("status"), "build"), state="pending", parked=False, launch=None, lag=0)
-    for f in frontier(facts.get("runs") or [], kanban_ids(st["repo"], st["root"]), handoff=True):
+    for f in frontier(facts.get("runs") or [], kanban_ids(st["repo"], st["root"]), handoff=True, ext_done=pr_done(facts)):
         if f["id"] not in have:
             f["batch"] = batch_of(st["root"], f["id"])
             st["members"].append(f)
@@ -1382,7 +1390,7 @@ def batch_pending(st: dict, facts: dict, name: str, taken: set[str]) -> list[str
     next cut. A dossier already handed off (`taken`) is not pending."""
     out = []
     runs = facts.get("runs") or []
-    done = {r["id"] for r in runs if r.get("status") == "done"}
+    done = {r["id"] for r in runs if r.get("status") == "done"} | pr_done(facts)
     unfinished = {m["id"] for m in st["members"] if m["stage"] != "finished"}
     for r in runs:
         i = r["id"]
@@ -2100,6 +2108,14 @@ def selftest() -> int:
               {"id": "K", "status": "pr", "deferred": [item("deprecated"), item("fixed")]},
               {"id": "Q", "status": "pr"}, {"id": "X", "status": "done", "deferred": [item("open")]}, {"id": "Y", "status": "done", "deferred": [item("fixed")]},
               {"id": "Z", "status": "dropped"}]) == ["B", "L", "P", "R", "X"])
+    # PR-<n> blockers (a pull request of the repository): only the facts' `prBlockers` call one done; open, closed and unknown wait
+    prf = lambda pr_, runs_=None: sorted(m["id"] for m in frontier(runs_ or [{"id": "P1", "status": "ready", "blockedBy": ["PR-4165", "PR-4166"]}, {"id": "P2", "status": "planned", "blockedBy": ["PR-4180"]}], ext_done=pr_done({"prBlockers": pr_})))
+    check("frontier: PR blockers merged or stackable (done in the facts) free the dependant; one unknown or closed keeps it waiting",
+          prf({"PR-4165": "done", "PR-4166": "done", "PR-4180": "done"}) == ["P1", "P2"] and prf({"PR-4165": "done"}) == [] and prf({"PR-4165": "done", "PR-4166": "closed", "PR-4180": "closed"}) == []
+          and prf({}) == [] and pr_done({"prBlockers": {"PR-1": "done", "PR-2": "closed"}}) == {"PR-1"} and pr_done({}) == set())
+    check("frontier: a dossier blocker and a PR blocker together need both",
+          prf({"PR-4165": "done"}, [{"id": "P3", "status": "ready", "blockedBy": ["PR-4165", "W-1"]}, {"id": "W-1", "status": "building"}]) == ["W-1"]
+          and prf({"PR-4165": "done"}, [{"id": "P3", "status": "ready", "blockedBy": ["PR-4165", "W-1"]}, {"id": "W-1", "status": "done"}]) == ["P3"])
     check("frontier: a dependent of a blocker adopted this cycle (done, deferred still open) waits for the cycle after",
           fr([{"id": "B8", "status": "done", "deferred": [item("open")]}, {"id": "B9", "status": "ready", "blockedBy": ["B8"]},
               {"id": "C1", "status": "done", "deferred": [item("fixed")]}, {"id": "C2", "status": "ready", "blockedBy": ["C1"]}]) == ["B8", "C2"])
@@ -3147,6 +3163,13 @@ def kanban_selftest(check) -> None:
             facts["runs"][2]["status"] = "ready"   # K-3 planned -> ready; its dossier says kanban only once /plan wrote it
             dossier("K-3", "kanban", "ready"); tick_repo(repo, facts)
             check("a plan that made the dossier ready kanban is pulled into /work-on next", calls()[n:] == [f"runner K-3 --root {root} --command work-on"], calls()[n:])
+            # PR-<n> blockers: the facts' prBlockers frees one (merged, or open as a stack candidate); a closed or unknown one keeps the wait
+            facts["runs"] += [run_("K-30", "planned", ["PR-4165"]), run_("K-31", "planned", ["PR-4166"]), run_("K-32", "planned", ["PR-4165", "PR-4167"])]
+            facts["prBlockers"] = {"PR-4165": "done", "PR-4166": "closed"}
+            n = len(calls()); tick_repo(repo, facts)
+            check("kanban pull: a PR blocker the facts call done frees the planned dossier (/plan); closed, unknown or one of two not done wait",
+                  [l for l in calls()[n:] if l.startswith("runner")] == [f"runner K-30 --root {root} --command plan"], calls()[n:])
+            facts["runs"] = [r_ for r_ in facts["runs"] if r_["id"] not in ("K-30", "K-31", "K-32")]; facts.pop("prBlockers")
             json.dump({repo: {"stub": False, "kanban": True}}, open(os.environ["ASD_DELIVERY_FLOWS"], "w"))
             n = len(calls()); tick_repo(repo, facts)
             check("kanban only: a ready dossier without `delivery:` is not pulled (/work-on and merge_dossier.py would treat it as stub)",

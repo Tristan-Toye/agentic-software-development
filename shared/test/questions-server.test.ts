@@ -15,7 +15,7 @@ import { mergeSpawns, inTimeline } from "../questions/timeline.ts"
 import { nextMerges, dossierOfPr, freshMerges, readMergedPrs, writeMergedPrs, touchMergeWake, mergeWakeFile } from "../questions/merges.ts"
 import { agentCounts, runStatusText, statusBlocks, openerBlocks } from "../questions/runstatus.ts"
 import { mergeTimeline, parseRecord, logEntries, classify, groupByPhase, nowPanel, splitSections, commandStep } from "../questions/timeline.ts"
-import { blockedByOf, controlsFor, resolveTicketBlockers, runTarget } from "../questions/controls.ts"
+import { blockedByOf, controlsFor, isPrBlocker, prBlockerStatus, resolveTicketBlockers, runTarget } from "../questions/controls.ts"
 import { readAccounts } from "../questions/accounts.ts"
 import { execFileSync } from "node:child_process"
 import { planningRuns, planningRunsAsync } from "../questions/planning.ts"
@@ -791,6 +791,19 @@ check("timeline: a step line and a counted suite result are on the timeline; a b
     const met = controlsFor({ status: "ready", blockedBy: ["W-9"], runner: null }, () => "done")
     return JSON.stringify(bb) === '["W-9","ENG-900","W-3"]' && !done.start.ok && done.start.reason === "blocked by ENG-900" && met.start.ok
   })())
+  check("controls: PR-<n> in blocked_by is its own kind: never resolved as a ticket key, merged or stackable frees, closed or unknown blocks", (() => {
+    const bb = resolveTicketBlockers(blockedByOf("[PR-4165, PR-4166, ENG-1]"), (k) => (k === "PR-4165" || k === "ENG-1" ? "W-9" : undefined))
+    const idOfNoPr = resolveTicketBlockers(blockedByOf("[PR-4165]"), (k) => (isPrBlocker(k) ? undefined : "W-9"))
+    const st = (m: Record<string, string>) => (id: string) => m[id]
+    const free = controlsFor({ status: "ready", blockedBy: ["PR-4165", "PR-4166"], runner: null }, st({ "PR-4165": prBlockerStatus({ state: "MERGED" }, false)!, "PR-4166": prBlockerStatus({ state: "OPEN" }, true)! }))
+    const closed = controlsFor({ status: "ready", blockedBy: ["PR-4165", "PR-4166"], runner: null }, st({ "PR-4165": prBlockerStatus({ state: "MERGED" }, false)!, "PR-4166": prBlockerStatus({ state: "CLOSED" }, true)! }))
+    const unknown = controlsFor({ status: "ready", blockedBy: ["PR-4180"], runner: null }, st({ "PR-4180": prBlockerStatus(null, true) as any }))
+    return JSON.stringify(blockedByOf("[PR-4165, W-1]")) === '["PR-4165","W-1"]' && bb.includes("PR-4165") === false && JSON.stringify(idOfNoPr) === '["PR-4165"]'
+      && isPrBlocker("PR-4165") && !isPrBlocker("ENG-1") && !isPrBlocker("W-12")
+      && prBlockerStatus({ state: "MERGED" }, false) === "done" && prBlockerStatus({ state: "OPEN" }, true) === "done" && prBlockerStatus({ state: "OPEN" }, false) === "open"
+      && prBlockerStatus({ state: "CLOSED" }, true) === "closed" && prBlockerStatus(null, true) === undefined
+      && free.start.ok && !closed.start.ok && closed.start.reason === "blocked by PR-4166 (closed, not merged)" && !unknown.start.ok && unknown.start.reason === "blocked by PR-4180"
+  })())
   check("controls: blocked_by ids are read from a list value", JSON.stringify(blockedByOf("[W-1, W-22]")) === '["W-1","W-22"]' && blockedByOf("[]").length === 0 && blockedByOf(undefined).length === 0)
   check("controls: start needs ready and every blocker done", controlsFor(run("ready", []), st({})).start.ok && controlsFor(run("ready", ["W-1"]), st({ "W-1": "done" })).start.ok && !controlsFor(run("ready", ["W-1"]), st({ "W-1": "building" })).start.ok && controlsFor(run("ready", ["W-1", "W-2"]), st({ "W-1": "done" })).start.reason === "blocked by W-2" && !controlsFor(run("building", []), st({})).start.show)
   check("controls: a planned dossier's Start plans it, a ready one's builds it; resume reruns the flow that stopped", controlsFor(run("planned", []), st({})).start.show && controlsFor(run("planned", []), st({})).start.command === "plan" && controlsFor(run("planned", ["W-9"]), st({ "W-9": "building" })).start.ok
@@ -1236,6 +1249,9 @@ try {
   check("auto work: facts carry status, blockers, the runner's launch fingerprint and every deferred item with its state",
     facts.repos.on.root === "/x/on" && facts.repos.on.runs.length === 2 && facts.repos.on.runs[1].blockedBy[0] === "A" && facts.repos.on.runs[1].runner.pid === 7
     && facts.repos.on.runs[1].deferred[0].state === "deprecated" && facts.repos.on.runs[1].deferred[1].state === "open", JSON.stringify(facts))
+  const pf = buildFacts([run("on", "W-20", "ready", { blockedBy: ["PR-4165", "PR-4166"], prBlockers: { "PR-4165": "done", "PR-4166": "closed" } }), run("on", "W-22", "planned", { blockedBy: ["PR-4180"], prBlockers: { "PR-4180": "done" } }), run("on", "A", "ready")], [], (r) => r === "on")
+  check("auto work: facts carry the states of the PR-<n> blockers per repository (auto_work.py frees a dependant on `done` only)",
+    JSON.stringify(pf.repos.on.prBlockers) === '{"PR-4165":"done","PR-4166":"closed","PR-4180":"done"}' && pf.repos.on.runs[0].blockedBy.join() === "PR-4165,PR-4166" && !("prBlockers" in pf.repos.on.runs[0]), JSON.stringify(pf.repos.on))
   check("auto work: facts list the open stubs only, with whether they can be integrated", facts.repos.on.stubs.length === 1 && facts.repos.on.stubs[0].canIntegrate === true)
   const hand = buildFacts([run("on", "A", "ready")], [{ repo: "on", main: "/x/on", stubs: [{ branch: "stub/1", state: "accepting" }, { branch: "stub/0", state: "merged" }] }], (r) => r === "on")
   check("auto work: facts name the stubs GitHub shows merged, so a hand merge starts the next cycle", hand.repos.on.mergedStubs.join() === "stub/0" && hand.repos.on.stubs.length === 1, JSON.stringify(hand))
