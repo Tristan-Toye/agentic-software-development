@@ -1516,10 +1516,46 @@ def tree_source_files(root: str, ref: str | None, skip: set[str]) -> list[str]:
                   and not (TYPE_SKIP_DIRS & set(n.split("/")[:-1])))
 
 
+_CAT_FILE: dict[str, subprocess.Popen] = {}
+_TREE_CACHE: dict[tuple[str, str, str], str] = {}
+
+
+def _cat_file_read(root: str, spec: str) -> str | None:
+    """One blob through a long-lived `git cat-file --batch` per root: a type scan reads thousands of files, and a
+    `git show` process per file cost minutes per payload. None when git cannot serve it (the caller falls back)."""
+    proc = _CAT_FILE.get(root)
+    try:
+        if proc is None or proc.poll() is not None:
+            proc = subprocess.Popen(["git", "-C", root, "cat-file", "--batch"], stdin=subprocess.PIPE,
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            _CAT_FILE[root] = proc
+        proc.stdin.write(spec.encode("utf-8") + b"\n")
+        proc.stdin.flush()
+        header = proc.stdout.readline().decode("utf-8", "replace").split()
+        if len(header) < 3 or header[-1] == "missing":
+            return ""
+        size = int(header[2])
+        data = proc.stdout.read(size)
+        proc.stdout.read(1)  # the newline after each object
+        if header[1] != "blob" or size > TYPE_MAX_FILE_BYTES:
+            return ""
+        return data.decode("utf-8", "replace")
+    except (OSError, ValueError):
+        _CAT_FILE.pop(root, None)
+        return None
+
+
 def tree_read(root: str, ref: str | None, rel: str) -> str:
     if ref:
-        rc, out = git_out(root, "show", "%s:%s" % (ref, rel))
-        return out if rc == 0 and len(out) <= TYPE_MAX_FILE_BYTES else ""
+        key = (root, ref, rel)
+        if key in _TREE_CACHE:
+            return _TREE_CACHE[key]
+        out = _cat_file_read(root, "%s:%s" % (ref, rel))
+        if out is None:
+            rc, out = git_out(root, "show", "%s:%s" % (ref, rel))
+            out = out if rc == 0 and len(out) <= TYPE_MAX_FILE_BYTES else ""
+        _TREE_CACHE[key] = out
+        return out
     path = os.path.join(root, rel)
     try:
         if os.path.getsize(path) > TYPE_MAX_FILE_BYTES:
