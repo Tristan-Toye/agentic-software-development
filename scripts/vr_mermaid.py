@@ -116,6 +116,7 @@ REF_DIR = os.environ.get("VR_REF_DIR") or os.path.normpath(os.path.join(HERE, ".
 sys.path.insert(0, HERE)
 
 SCHEMA_VERSION = "1.0.0"  # of graphs made by import; the schema file is 1.2.0 and accepts them
+SUPPORTED_SCHEMA = (1, 2)  # newest schema (major, minor) this renderer reads; 1.2.0 adds the views data, process and state
 MARK_RE = re.compile(r"^<!-- generated from (\S+) by vr_mermaid\.py render; edit the JSON, not this block -->$")
 END_MARK = "<!-- end generated -->"
 EVIDENCE_NOTE = "diagram source authored as JSON (imported from Mermaid)"
@@ -726,7 +727,8 @@ def render(g: dict) -> str:
     mm = mm_of(g)
     typ = mm.get("type")
     if typ not in ("flowchart", "classDiagram", "sequenceDiagram", "erDiagram", "stateDiagram"):
-        raise MermaidError("graph has no meta.mermaid.type (flowchart, classDiagram, sequenceDiagram, erDiagram or stateDiagram)")
+        raise MermaidError("graph (view %s, schema_version %s) has no supported meta.mermaid.type %r (flowchart, classDiagram, sequenceDiagram, erDiagram or stateDiagram)"
+                           % (g.get("view"), g.get("schema_version"), typ))
     out = list(mm.get("preamble") or []) + [mm.get("header") or ("stateDiagram-v2" if typ == "stateDiagram" else typ)]
     if typ == "sequenceDiagram":
         out += render_sequence(g)
@@ -1212,6 +1214,15 @@ def md_files(d: str) -> list:
     return sorted(os.path.join(d, f) for f in os.listdir(d) if f.endswith(".md"))
 
 
+def check_supported(g: dict) -> None:
+    """Refuse a graph of a schema version newer than this renderer, naming the version and the view."""
+    ver = g.get("schema_version") if isinstance(g, dict) else None
+    m = re.match(r"^(\d+)\.(\d+)\.\d+$", ver) if isinstance(ver, str) else None
+    if m and (int(m.group(1)), int(m.group(2))) > SUPPORTED_SCHEMA:
+        raise MermaidError("schema_version %s (view %s) is not supported: this vr_mermaid reads schema up to %d.%d.x; "
+                           "update vr_mermaid.py from the plugin" % (ver, g.get("view"), SUPPORTED_SCHEMA[0], SUPPORTED_SCHEMA[1]))
+
+
 def process_dir(d: str, fix: bool) -> list:
     """Problems of every .md of d; with fix=True rewrites the marked blocks that differ."""
     problems: list = []
@@ -1233,7 +1244,9 @@ def process_dir(d: str, fix: bool) -> list:
                 problems.append("%s: marker names %s, which does not exist" % (where, b["json"]))
                 continue
             try:
-                want = render(json.loads(read(jp)))
+                gj = json.loads(read(jp))
+                check_supported(gj)
+                want = render(gj)
             except (ValueError, KeyError, MermaidError) as exc:
                 problems.append("%s: cannot render %s: %s" % (where, b["json"], exc))
                 continue
@@ -1642,6 +1655,12 @@ def _selftest(corpus: str | None) -> int:
                 check("sync:%s" % nm, not [x for x in process_dir(d, fix=True) if nm in x] and
                       not [x for x in process_dir(d, fix=False) if nm in x], str(process_dir(d, fix=False)))
             check("check:new-types-clean", process_dir(d, fix=False) == [])
+            write(os.path.join(d, "st-future.json"), dump_json(dict(st, schema_version="1.9.0")))
+            write(os.path.join(d, "st-future.md"), "# t\n\n" + "\n".join(generated_lines("st-future.json", "stale")) + "\n")
+            pf = [x for x in process_dir(d, fix=True) if "st-future" in x]
+            check("sync:names-unsupported-schema-version-and-view", len(pf) == 1 and "1.9.0" in pf[0] and "view state" in pf[0] and "not supported" in pf[0], str(pf))
+            os.remove(os.path.join(d, "st-future.md"))
+            os.remove(os.path.join(d, "st-future.json"))
             os.rename(os.path.join(d, "er-demo.md"), os.path.join(d, "er-demo.keep"))
             write(os.path.join(d, "raw.md"), "```mermaid\nerDiagram\n    A ||--o{ B : x\n```\n")
             before = sorted(os.listdir(d))

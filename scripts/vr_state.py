@@ -14,8 +14,8 @@ Usage:
                                         fresh derivation (a meta.commit from older builds is ignored)
     vr_state.py --selftest
 
---name NAME replaces the checkout folder name in the title ("State machines of NAME") and meta.repo; default is the
-folder name. check builds with the NAME it is given, so build --name X then check --name X reports no drift from any
+--name NAME is the repository name in the title ("State machines of NAME") and meta.repo; default is the basename of the
+`origin` remote URL (never the checkout folder name or HEAD; with neither the tool refuses, exit 2). check builds with the NAME it is given, so build --name X then check --name X reports no drift from any
 folder (needed by a copy of this script in a consumer repo).
 
 HONESTY RULE. States are facts. A transition is reported only together with the
@@ -70,6 +70,13 @@ TRANSITIONS
     CTE of the same literal selects `from T where col = ..`, those states are the
     from-states with `inferred`. Otherwise the arrow starts at the pseudo node
     `any` (stereotype `any`) and is listed as UNGUARDED.
+    Every status write also carries a `guard` (summary key `guards`, printed as "status
+    writes by guard"): `in-statement` (state condition in the where clause), `cte` (the
+    condition is in a subquery or CTE of the literal), `locked-read` (no condition, but an
+    earlier literal of the same fn runs `select .. col .. from T .. for update`) and `none`.
+    `--guard-aware` lists as UNGUARDED only the writes with guard `none`; without it a
+    locked-read write stays listed, tagged `[guard: locked-read]`. A guard added by a helper fn
+    (an extra where conjunct, a locked read in another fn) is not followed: such a write is `none`.
     Builders: a fn whose literal is `update T set {x} where ..` is a template; a
     call `fn(\"col = 'to', ..\", ..)` in the same file instantiates it, unknown
     `{..}` placeholders blank, resolution `inferred` (a where fragment passed as a
@@ -102,14 +109,15 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 VERSION = "1.0.0"
-SCHEMA_VERSION = "1.1.0"
+SCHEMA_VERSION = "1.2.0"
 SKIP_DIRS = {"target", ".git", "node_modules", "vendor", ".discovery"}
 TEST_DIRS = {"tests", "benches", "examples"}
 NAME_RE_DEFAULT = r"(Status|State|Phase|Stage|Lifecycle)$"
@@ -120,6 +128,26 @@ ANY = "*"
 
 class UsageError(Exception):
     pass
+
+
+def resolve_name(repo: Path, name: str | None) -> str:
+    """The repository name the view prints: --name, else the basename of the `origin` remote URL.
+    The checkout folder name and HEAD are never used, so a renamed copy of the tree gives the same bytes.
+    With neither, refuse (give --name)."""
+    if name:
+        return name
+    try:
+        r = subprocess.run(["git", "-C", str(repo), "remote", "get-url", "origin"], capture_output=True, text=True)
+        url = r.stdout.strip() if r.returncode == 0 else ""
+    except OSError:
+        url = ""
+    base = re.split(r"[/:\\]", url.rstrip("/\\"))[-1] if url else ""
+    if base.endswith(".git"):
+        base = base[:-4]
+    if not base:
+        raise UsageError("no --name given and no git remote `origin` to take the repository name from; "
+                 "the checkout folder name is not used, so pass --name NAME (the same NAME to `build` and `check`)")
+    return base
 
 
 # ------------------------------------------------------------------ files
@@ -1309,7 +1337,22 @@ def _rel_ok(s: set, m: set) -> bool:
     return (s <= m or m <= s) and len(inter) >= 2
 
 
-def derive(repo: Path, name_re: str = NAME_RE_DEFAULT, col_re: str = COL_RE_DEFAULT) -> dict:
+def _locked_read(rf, groups, start: int, table: str, col: str) -> bool:
+    """True when an earlier SQL literal of the same fn reads `table.col` under lock: `select .. col .. from table .. for update`."""
+    fn = rf.fn_at(start)
+    if fn is None:
+        return False
+    for g in groups:
+        if not (fn["open"] <= g["start"] < start) or rf.fn_at(g["start"]) is not fn:
+            continue
+        txt = _normalize(g["parts"])[0]
+        if re.search(r"\bselect\b", txt, re.I) and re.search(r"\bfor\s+update\b", txt, re.I) \
+                and re.search(r"\bfrom\s+(?:\w+\.)?%s\b" % re.escape(table), txt, re.I) and re.search(r"\b%s\b" % re.escape(col), txt, re.I):
+            return True
+    return False
+
+
+def derive(repo: Path, name_re: str = NAME_RE_DEFAULT, col_re: str = COL_RE_DEFAULT, guard_aware: bool = False) -> dict:
     """The whole derivation: dict with machines and findings (pre-output)."""
     try:
         nrx, crx = re.compile(name_re), re.compile(col_re)
@@ -1418,7 +1461,7 @@ def derive(repo: Path, name_re: str = NAME_RE_DEFAULT, col_re: str = COL_RE_DEFA
     # ---- SQL literals
     mstates = {tc: list(m.states) for tc, m in by_tc.items()}
     bound = defaultdict(list)           # "table.col" -> [(path, line, fn, what)]
-    unguarded, undeclared = [], []
+    unguarded, undeclared, writes = [], [], []
     for rel in rs_files:
         rf = rust[rel]
         groups = literal_groups(rf)
@@ -1467,10 +1510,15 @@ def derive(repo: Path, name_re: str = NAME_RE_DEFAULT, col_re: str = COL_RE_DEFA
                     continue
                 res = "inferred" if (builder or f["how"] == "inferred") else "static"
                 if f["from"] is None:
-                    ev = (rel, line, "update %s set %s = '%s' with no state condition%s (fn %s)" % (f["table"], f["col"], f["to"], note_b, fn))
+                    locked = _locked_read(rf, groups, start, f["table"], f["col"])
+                    guard = "locked-read" if locked else "none"
+                    ev = (rel, line, "update %s set %s = '%s' with no state condition%s%s (fn %s)" % (
+                        f["table"], f["col"], f["to"], " (guard: locked-read)" if locked else "", note_b, fn))
                     m.add_trans(ANY, f["to"], res, ev, fn)
-                    unguarded.append("%s: any -> %s at %s (fn %s)%s" % (m.label, f["to"], site, fn, note_b))
+                    if not (locked and guard_aware):
+                        unguarded.append("%s: any -> %s at %s (fn %s)%s%s" % (m.label, f["to"], site, fn, note_b, " [guard: locked-read]" if locked else ""))
                 else:
+                    guard = "cte" if f["how"] == "inferred" else "in-statement"
                     for fr in sorted(f["from"]):
                         if fr not in m.states:
                             undeclared.append("%s: where-state '%s' at %s (fn %s) is not a declared state" % (m.label, fr, site, fn))
@@ -1478,6 +1526,7 @@ def derive(repo: Path, name_re: str = NAME_RE_DEFAULT, col_re: str = COL_RE_DEFA
                         how = " (guard in subquery or CTE)" if f["how"] == "inferred" else ""
                         ev = (rel, line, "update %s set %s: '%s' -> '%s'%s%s (fn %s)" % (f["table"], f["col"], fr, f["to"], how, note_b, fn))
                         m.add_trans(fr, f["to"], res, ev, fn)
+                writes.append({"machine": m.label, "to": f["to"], "site": site, "fn": fn, "guard": guard})
     # ---- rust match arms
     by_name = defaultdict(list)
     for e in enums:
@@ -1509,7 +1558,7 @@ def derive(repo: Path, name_re: str = NAME_RE_DEFAULT, col_re: str = COL_RE_DEFA
                     a, b = sp.get(frm, frm), sp.get(to, to)
                     if a in m.states and b in m.states:
                         m.add_trans(a, b, "inferred", (rel, line, "match arm %s::%s => %s::%s (fn %s)" % (e["name"], frm, e["name"], to, fname)), fname)
-    return {"machines": machines, "mismatches": mismatches, "unguarded": sorted(set(unguarded)),
+    return {"machines": machines, "mismatches": mismatches, "unguarded": sorted(set(unguarded)), "writes": writes,
             "bound": bound, "undeclared": sorted(set(undeclared)), "enums": enums,
             "ambiguous": sorted(set("%s (%s:%d): %s" % (e["name"], e["path"], e["line"], why) for e, why in unpaired_ambiguous)
                                 | set("%s (%s:%d): candidates %s" % (e["name"], e["path"], e["line"], ", ".join(e["ambiguous"]))
@@ -1553,7 +1602,7 @@ def select(res: dict, only: str, col_rx) -> list:
 
 
 def build_graph(repo: Path, res: dict, only: str = None, name: str = None) -> dict:
-    view_name = name or repo.name
+    view_name = resolve_name(repo, name)
     sel = select(res, only, res["col_rx"])
     groups, nodes, edges = [], [], []
     for m in sel:
@@ -1653,6 +1702,7 @@ def summarize(res: dict, graph: dict, only: str = None) -> dict:
         "per_machine": per,
         "mismatch": [x for x in res["mismatches"] if not only or re.search(only, x["machine"])],
         "unguarded": [u for u in res["unguarded"] if not only or re.search(only, u)],
+        "guards": dict(sorted(Counter(w["guard"] for w in res["writes"] if not only or re.search(only, w["machine"])).items())),
         "bound": {k: sorted(set(v)) for k, v in sorted(res["bound"].items()) if not only or re.search(only, k)},
         "no_transitions": sorted(m.label for m in sel if not m.trans),
         "undeclared": res["undeclared"], "ambiguous": res["ambiguous"],
@@ -1669,6 +1719,7 @@ def print_summary(s: dict) -> None:
     print("MISMATCH (%d):" % len(s["mismatch"]))
     for x in s["mismatch"]:
         print("  %s: only in SQL %s [%s]; only in Rust %s [%s]" % (x["machine"], x["only_sql"], x["sql_ev"], x["only_rust"], x["rust_ev"]))
+    print("status writes by guard: %s" % (", ".join("%s %d" % kv for kv in s["guards"].items()) or "none"))
     print("UNGUARDED (%d):" % len(s["unguarded"]))
     for u in s["unguarded"]:
         print("  " + u)
@@ -1695,6 +1746,25 @@ def _strip_commit(g):
     return g
 
 
+def refresh_hint(args) -> str:
+    """The `run:` line of a failed check: --hint, else `vr_state.py build` with the arguments of the check."""
+    if getattr(args, "hint", None):
+        return args.hint
+    parts = ["vr_state.py", "build", "--repo", args.repo]
+    if args.name:
+        parts += ["--name", args.name]
+    parts += ["--out-dir", args.out_dir, "--stem", args.stem]
+    if args.only:
+        parts += ["--only", args.only]
+    if getattr(args, "guard_aware", False):
+        parts += ["--guard-aware"]
+    if args.name_regex != NAME_RE_DEFAULT:
+        parts += ["--name-regex", args.name_regex]
+    if args.column_regex != COL_RE_DEFAULT:
+        parts += ["--column-regex", args.column_regex]
+    return " ".join(shlex.quote(p) for p in parts)
+
+
 def cmd(args) -> int:
     repo = Path(args.repo).resolve()
     if not repo.is_dir():
@@ -1707,11 +1777,15 @@ def cmd(args) -> int:
             print("vr_state: bad --only regex: %s" % e, file=sys.stderr)
             return 2
     try:
-        res = derive(repo, args.name_regex, args.column_regex)
+        res = derive(repo, args.name_regex, args.column_regex, getattr(args, "guard_aware", False))
     except UsageError as e:
         print("vr_state: %s" % e, file=sys.stderr)
         return 2
-    graph = build_graph(repo, res, args.only, args.name)
+    try:
+        graph = build_graph(repo, res, args.only, args.name)
+    except UsageError as e:
+        print("vr_state: %s" % e, file=sys.stderr)
+        return 2
     summ = summarize(res, graph, args.only)
     out_dir = Path(args.out_dir)
     if not out_dir.is_absolute():
@@ -1740,10 +1814,12 @@ def cmd(args) -> int:
             else:
                 status, code = "ok: %s matches" % target, 0
     if args.json:
-        print(json.dumps({"status": status, "summary": summ}, indent=2, sort_keys=True, default=str))
+        print(json.dumps(dict({"status": status, "summary": summ}, **({"hint": refresh_hint(args)} if code == 1 else {})), indent=2, sort_keys=True, default=str))
     else:
         print(status)
         print_summary(summ)
+        if code == 1:
+            print("run: " + refresh_hint(args))
     return code
 
 
@@ -1852,6 +1928,11 @@ async fn run(pool: &Pool) {
     sqlx::query("update other set status = 'zzz' where id = $1").execute(pool).await;
 }
 
+async fn locked(pool: &Pool) {
+    let row = sqlx::query("select status from jobs where id = $1 for update").fetch_one(pool).await;
+    sqlx::query("update jobs set status = 'failed' where id = $1").execute(pool).await;
+}
+
 const NOTE: &str = "update docs set state = 'old' where state = 'live'";
 
 fn fenced(set: &str) -> String {
@@ -1868,6 +1949,7 @@ mod tests {
 ''')
         w("crates/a/tests/it.rs", "fn t(){ sqlx::query(\"update docs set state = 'old'\"); }\n")
         subprocess.run(["git", "init", "-q", str(repo)], capture_output=True)
+        subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", "https://example.com/org/fixture-repo.git"], capture_output=True)
         res = derive(repo)
         ms = res["machines"]
 
@@ -1894,6 +1976,14 @@ mod tests {
         t = tr("jobs.status")
         chk("update: from literal -> to, static", ("queued", "running") in t and "static" in t[("queued", "running")]["res"], t.keys())
         chk("update: from in (..) with line continuation", ("running", "done") in t and ("queued", "done") in t)
+        gw = {(w["to"], w["fn"]): w["guard"] for w in res["writes"] if w["machine"] == "jobs.status"}
+        chk("guard field: in-statement, cte, locked-read, none",
+            (gw.get(("running", "run")), gw.get(("failed", "run")), gw.get(("failed", "locked"))) != (None, None, None) and
+            set(gw.values()) == {"in-statement", "cte", "locked-read", "none"}, gw)
+        chk("locked-read write is listed UNGUARDED (tagged) by default, not with guard_aware",
+            any("any -> failed" in u and "(fn locked)" in u and "[guard: locked-read]" in u for u in res["unguarded"]) and
+            not any("(fn locked)" in u for u in derive(repo, guard_aware=True)["unguarded"]) and
+            any("any -> failed" in u and "(fn run)" in u for u in derive(repo, guard_aware=True)["unguarded"]))
         chk("update: no state condition -> any (UNGUARDED)", (ANY, "failed") in t and any("any -> failed" in u for u in res["unguarded"]), res["unguarded"])
         chk("bound parameter is no edge, listed", not any(f == "queued" and to == "failed" for (f, to) in t) and
             any("a bound parameter" in x[3] for x in res["bound"].get("jobs.status", [])), dict(res["bound"]))
@@ -1936,20 +2026,30 @@ mod tests {
             data = json.loads(fpath.read_text())
             data["nodes"].pop()
             fpath.write_text(json.dumps(data))
-            rc3 = cmd(ns)
+            _b = io.StringIO()
+            with contextlib.redirect_stdout(_b):
+                rc3 = cmd(ns)
+            _hint_out = _b.getvalue()
+            ns.hint = "make views"
+            _b = io.StringIO()
+            with contextlib.redirect_stdout(_b):
+                cmd(ns)
+            chk("--hint replaces the default run line", "run: make views" in _b.getvalue() and "vr_state.py build" not in _b.getvalue())
+            ns.hint = None
             fpath.unlink()
             rc4 = cmd(ns)
             ns.repo = str(repo / "nope")
             rc5 = cmd(ns)
             ns.repo, ns.only = str(repo), "("
             rc6 = cmd(ns)
+        chk("check drift prints the refresh command with the same arguments", "run: vr_state.py build --repo %s" % repo in _hint_out, _hint_out)
         chk("build 0, check clean 0, check drift 1, missing file 1, bad repo 2, bad --only 2",
             (rc, rc2, rc3, rc4, rc5, rc6) == (0, 0, 1, 1, 2, 2), (rc, rc2, rc3, rc4, rc5, rc6))
-        # --name: replaces the folder name in title and meta.repo; check from another folder name passes
+        # name: --name, else the origin remote basename; never the folder name or HEAD
         import shutil
         g_def = build_graph(repo, derive(repo))
-        chk("no --name: title and meta.repo carry the folder name",
-            g_def["meta"]["repo"] == repo.name and g_def["title"] == "State machines of " + repo.name)
+        chk("no --name: title and meta.repo carry the origin remote basename",
+            g_def["meta"]["repo"] == "fixture-repo" and g_def["title"] == "State machines of fixture-repo")
         other = repo.parent / (repo.name + "-other-folder")
         try:
             with contextlib.redirect_stdout(io.StringIO()):
@@ -1957,12 +2057,23 @@ mod tests {
             gn = json.loads((repo / "docs/named/state-machines.json").read_text())
             chk("--name sets title and meta.repo", rn == 0 and gn["meta"]["repo"] == "stable-name"
                 and gn["title"] == "State machines of stable-name")
+            with contextlib.redirect_stdout(io.StringIO()):
+                main(["build", "--repo", str(repo)])
             shutil.copytree(repo, other)
             with contextlib.redirect_stdout(io.StringIO()):
                 rsame = main(["check", "--repo", str(other), "--name", "stable-name", "--out-dir", "docs/named"])
-                rnone = main(["check", "--repo", str(other), "--out-dir", "docs/named"])
-            chk("check --name from a differently named folder passes; without --name it reports drift",
-                (rsame, rnone) == (0, 1), (rsame, rnone))
+                rnone = main(["check", "--repo", str(other)])
+                rbuild = main(["build", "--repo", str(other), "--out-dir", "docs/copy"])
+            chk("renamed tree copy: check passes with and without --name", (rsame, rnone) == (0, 0), (rsame, rnone))
+            chk("renamed tree copy builds a byte-identical file without flags",
+                rbuild == 0 and (other / "docs/copy/state-machines.json").read_bytes()
+                == (repo / "docs/architecture/state-machines.json").read_bytes())
+            subprocess.run(["git", "-C", str(other), "remote", "remove", "origin"], capture_output=True)
+            err = io.StringIO()
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                rref = main(["build", "--repo", str(other), "--out-dir", "docs/refused"])
+            chk("no origin and no --name: refuses with exit 2 and names --name",
+                rref == 2 and "--name" in err.getvalue() and not (other / "docs/refused").exists())
         finally:
             shutil.rmtree(other, ignore_errors=True)
         res2 = derive(repo)
@@ -1980,13 +2091,15 @@ def main(argv=None) -> int:
     for name, h in (("build", "write the state-machine graph"), ("check", "exit 1 when the committed file drifts")):
         p = sub.add_parser(name, help=h)
         p.add_argument("--repo", default=".")
-        p.add_argument("--name", default=None, help="NAME replaces the checkout folder name in the title and meta.repo (default: the folder name); give `check` the same NAME as `build`")
+        p.add_argument("--name", default=None, help="NAME is the repository name in the title and meta.repo (default: the basename of the `origin` remote URL; the checkout folder name is never used, and with no remote the tool refuses); give `check` the same NAME as `build`")
         p.add_argument("--out-dir", default="docs/architecture")
         p.add_argument("--stem", default="state-machines")
         p.add_argument("--only", help="regex: restrict to machines whose label matches")
         p.add_argument("--name-regex", default=NAME_RE_DEFAULT)
         p.add_argument("--column-regex", default=COL_RE_DEFAULT)
         p.add_argument("--json", action="store_true")
+        p.add_argument("--guard-aware", action="store_true", help="UNGUARDED lists only writes whose guard is `none`: a write after a locked read of the column in the same fn (`select .. for update`) is not listed")
+        p.add_argument("--hint", default=None, help="the refresh command `check` prints on drift as `run: HINT` (default: this tool's `build` with the same arguments)")
     args = ap.parse_args(argv)
     if args.selftest:
         return selftest()

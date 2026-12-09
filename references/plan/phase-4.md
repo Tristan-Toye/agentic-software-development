@@ -106,6 +106,16 @@ that will never see the tests. The contract is the only thing they share.
   case, the invalid case. A private member may leave it out — and a private
   member that later becomes public meets the same standard, through a
   contract update.
+- **A member that writes a committed, drift-checked generated file lists
+  every input outside the source.** The contract names (1) the repository
+  name the output prints and where it comes from (a flag, a remote URL; never
+  the checkout folder name), (2) each tool the member finds on `PATH` and the
+  order of the search (the caller's `PATH` first; a home-directory toolchain
+  only after it), and (3) whether a missing toolchain changes the output or
+  makes the member refuse. The file carries no commit stamp, checkout path or
+  folder name. Without these lines, two worktrees commit different bytes and
+  the difference shows in arbitration. The integration author gets a
+  renamed-tree-copy case for the member (`references/payloads/integration-test-author.md`).
 - **Delete any promise no test can observe.** `Efficiently drains the queue` is
   not a promise. `Drains at most `batchSize` items per call, oldest first` is.
 - **Every promise is deliverable from its inputs.** For each documented

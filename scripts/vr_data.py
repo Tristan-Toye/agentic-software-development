@@ -9,9 +9,10 @@ Usage:
     vr_data.py owners --repo REPO --max-crates N --max-modules M [--allow FILE] [--migrations DIR]...
     vr_data.py --selftest
 
---name NAME replaces the checkout folder name in the view title ("Data model of NAME") and meta.repo; default is the
-folder name. check builds with the NAME it is given, so build --name X then check --name X reports no drift from any
-folder (a copy of this script in a consumer repo needs it, as folder names differ between checkouts).
+--name NAME is the repository name in the view title ("Data model of NAME") and meta.repo; default is the basename of the
+`origin` remote URL. The checkout folder name and HEAD are never used, so two copies of one tree under different folder
+names give the same bytes. With no --name and no `origin` remote the tool refuses (exit 2). check builds with the NAME it
+is given (or the same default).
 
 Outputs of build (in OUT_DIR):
     <stem>.json           graph of view `data` (meta.mermaid.type erDiagram), one group per table domain
@@ -79,6 +80,7 @@ import bisect
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -105,6 +107,26 @@ def git_files(repo: Path):
     if r.returncode != 0:
         return None
     return sorted({f for f in r.stdout.split("\0") if f and (repo / f).is_file()})
+
+
+def resolve_name(repo: Path, name: str | None) -> str:
+    """The repository name the view prints: --name, else the basename of the `origin` remote URL.
+    The checkout folder name and HEAD are never used, so a renamed copy of the tree gives the same bytes.
+    With neither, refuse (give --name)."""
+    if name:
+        return name
+    try:
+        r = subprocess.run(["git", "-C", str(repo), "remote", "get-url", "origin"], capture_output=True, text=True)
+        url = r.stdout.strip() if r.returncode == 0 else ""
+    except OSError:
+        url = ""
+    base = re.split(r"[/:\\]", url.rstrip("/\\"))[-1] if url else ""
+    if base.endswith(".git"):
+        base = base[:-4]
+    if not base:
+        raise FileNotFoundError("no --name given and no git remote `origin` to take the repository name from; "
+                 "the checkout folder name is not used, so pass --name NAME (the same NAME to `build` and `check`)")
+    return base
 
 
 def candidate_files(repo: Path) -> list:
@@ -826,7 +848,7 @@ def derive(repo: Path, mig_dirs: list = None, name: str = None) -> dict:
     replay(model, repo, dirs)
     # tables that a later migration touched keep order; children never become tables
     accesses, unmatched = scan_access(repo, files, model)
-    return {"repo": repo, "name": name or repo.name, "model": model, "accesses": accesses, "unmatched": unmatched, "dirs": dirs}
+    return {"repo": repo, "name": name, "model": model, "accesses": accesses, "unmatched": unmatched, "dirs": dirs}
 
 
 def trunc(s: str, n: int) -> str:
@@ -874,7 +896,7 @@ def member_strings(t: Table) -> list:
 
 def build_graph(d: dict) -> dict:
     model, repo = d["model"], d["repo"]
-    view_name = d.get("name") or repo.name
+    view_name = resolve_name(repo, d.get("name"))
     own = owners_of(d)
     nodes, edges, groups = [], [], {}
     domain_of = {}
@@ -930,7 +952,7 @@ def build_graph(d: dict) -> dict:
     nodes.extend(modules[k] for k in sorted(modules))
     edges.sort(key=lambda e: e["id"])
     return {
-        "schema_version": "1.1.0", "view": "data", "title": trunc("Data model of %s" % view_name, 100),
+        "schema_version": "1.2.0", "view": "data", "title": trunc("Data model of %s" % view_name, 100),
         "meta": {"repo": view_name, "generated_by": "extractor",
                  "tools": [{"name": "vr_data", "version": VERSION}],
                  "mermaid": {"type": "erDiagram", "header": "erDiagram"}},
@@ -1038,8 +1060,9 @@ def cmd_build(args) -> int:
     repo = Path(args.repo).resolve()
     d = derive(repo, args.migrations, args.name)
     out = repo / args.out_dir
+    texts = outputs(d, args.stem)
     out.mkdir(parents=True, exist_ok=True)
-    for name, text in outputs(d, args.stem).items():
+    for name, text in texts.items():
         (out / name).write_text(text, encoding="utf-8")
     print_summary(d, args.json)
     return 1 if args.strict and d["model"].unparsed else 0
@@ -1078,6 +1101,19 @@ def first_difference(name: str, old: str, new: str) -> str:
     return "differs"
 
 
+def refresh_hint(args) -> str:
+    """The `run:` line of a failed check: --hint, else `vr_data.py build` with the arguments of the check."""
+    if getattr(args, "hint", None):
+        return args.hint
+    parts = ["vr_data.py", "build", "--repo", args.repo]
+    if args.name:
+        parts += ["--name", args.name]
+    for m in args.migrations or []:
+        parts += ["--migrations", m]
+    parts += ["--out-dir", args.out_dir, "--stem", args.stem]
+    return " ".join(shlex.quote(p) for p in parts)
+
+
 def cmd_check(args) -> int:
     repo = Path(args.repo).resolve()
     d = derive(repo, args.migrations, args.name)
@@ -1097,6 +1133,8 @@ def cmd_check(args) -> int:
         rc = 1
     if rc == 0:
         print("data model up to date (%d tables)" % len(d["model"].tables))
+    else:
+        print("run: " + refresh_hint(args))
     return rc
 
 
@@ -1236,6 +1274,8 @@ mod tests { fn t() { let _ = "delete from tracks"; } }
         w("crates/a/src/bin/tool.rs", 'fn main() { let _ = "delete from nodes"; }\n')
         w("crates/a/tests/it.rs", 'fn t() { let _ = "delete from nodes"; }\n')
         w("crates/b/src/main.rs", 'fn main() { let _ = "insert into nodes (node_id) values (1)"; let _ = "select * from nodes"; }\n')
+        subprocess.run(["git", "init", "-q", str(tmp)], capture_output=True)
+        subprocess.run(["git", "-C", str(tmp), "remote", "add", "origin", "https://example.com/org/fixture-repo.git"], capture_output=True)
         d = derive(tmp)
         M = d["model"]
         T = M.tables
@@ -1304,10 +1344,10 @@ mod tests { fn t() { let _ = "delete from tracks"; } }
             rb = cmd_build(ns)
             rc0 = cmd_check(ns)
         check("build then check passes", rb == 0 and rc0 == 0)
-        # --name: replaces the folder name in title and meta.repo; check from another folder with the same name passes
+        # name: --name, else the origin remote basename; never the folder name or HEAD
         g0 = json.loads((tmp / "docs/architecture/data-model.json").read_text(encoding="utf-8"))
-        check("no --name: title and meta.repo carry the folder name",
-              g0["meta"]["repo"] == tmp.name and g0["title"] == "Data model of " + tmp.name)
+        check("no --name: title and meta.repo carry the origin remote basename",
+              g0["meta"]["repo"] == "fixture-repo" and g0["title"] == "Data model of fixture-repo")
         other = tmp.parent / (tmp.name + "-other-folder")
         quiet = io.StringIO()
         try:
@@ -1319,9 +1359,19 @@ mod tests { fn t() { let _ = "delete from tracks"; } }
             shutil.copytree(tmp, other)
             with contextlib.redirect_stdout(quiet):
                 rsame = main(["check", "--repo", str(other), "--name", "stable-name", "--out-dir", "docs/named"])
-                rnone = main(["check", "--repo", str(other), "--out-dir", "docs/named"])
-            check("check --name from a differently named folder passes; without --name it reports drift",
-                  rsame == 0 and rnone == 1)
+                rnone = main(["check", "--repo", str(other)])
+                rbuild = main(["build", "--repo", str(other), "--out-dir", "docs/copy"])
+            check("renamed tree copy: check passes with and without --name", rsame == 0 and rnone == 0)
+            check("renamed tree copy builds byte-identical files without flags",
+                  all((other / "docs/copy" / f).read_bytes() == (tmp / "docs/architecture" / f).read_bytes()
+                      for f in ("data-model.json", "table-ownership.md")) and rbuild == 0)
+            # no origin and no --name: refuse (exit 2), never fall back to the folder name
+            subprocess.run(["git", "-C", str(other), "remote", "remove", "origin"], capture_output=True)
+            errb = io.StringIO()
+            with contextlib.redirect_stdout(quiet), contextlib.redirect_stderr(errb):
+                rref = main(["build", "--repo", str(other), "--out-dir", "docs/refused"])
+            check("no origin and no --name: refuses with exit 2 and names --name",
+                  rref == 2 and "--name" in errb.getvalue() and not (other / "docs/refused").exists())
         finally:
             shutil.rmtree(other, ignore_errors=True)
         ns.strict = True
@@ -1335,6 +1385,12 @@ mod tests { fn t() { let _ = "delete from tracks"; } }
         with contextlib.redirect_stdout(buf):
             rc1 = cmd_check(ns)
         check("check names the drifting table", rc1 == 1 and "table trackz" in buf.getvalue())
+        check("check names the refresh command with the same arguments",
+              "run: vr_data.py build --repo %s --out-dir docs/architecture --stem data-model" % tmp in buf.getvalue())
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            main(["check", "--repo", str(tmp), "--hint", "make views"])
+        check("--hint replaces the default run line", "run: make views" in buf.getvalue() and "vr_data.py build" not in buf.getvalue())
         jp = tmp / "docs/architecture/data-model.json"
         jp.write_text(jp.read_text().replace('"table:v_nodes"', '"table:v_nodez"', 1), encoding="utf-8")
         buf = io.StringIO()
@@ -1380,12 +1436,13 @@ def main(argv=None) -> int:
         p = sub.add_parser(name)
         p.add_argument("--repo", default=".")
         if name != "owners":
-            p.add_argument("--name", default=None, help="NAME replaces the checkout folder name in the title and meta.repo (default: the folder name); give `check` the same NAME as `build`")
+            p.add_argument("--name", default=None, help="NAME is the repository name in the title and meta.repo (default: the basename of the `origin` remote URL; the checkout folder name is never used, and with no remote the tool refuses); give `check` the same NAME as `build`")
         p.add_argument("--migrations", action="append")
         if name != "owners":
             p.add_argument("--out-dir", default="docs/architecture")
             p.add_argument("--stem", default="data-model")
             p.add_argument("--strict", action="store_true")
+            p.add_argument("--hint", default=None, help="the refresh command `check` prints on drift as `run: HINT` (default: this tool's `build` with the same arguments)")
             p.add_argument("--json", action="store_true")
         else:
             p.add_argument("--max-crates", type=int, required=True)

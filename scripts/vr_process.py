@@ -10,7 +10,7 @@ Usage:
     vr_process.py check  [--repo REPO] [--name NAME] [--out-dir DIR] [--metadata FILE] [--reach closure|all] [--json]
     vr_process.py --selftest
 
-`--name NAME` replaces the checkout folder name in meta.repo (default: the folder name); `check` builds with the
+`--name NAME` is the repository name in meta.repo (default: the basename of the `origin` remote URL; the checkout folder name and HEAD are never used, and with neither the tool refuses); `check` builds with the
 NAME it is given (it already ignores meta.repo, but a stored file then compares equal field for field).
 `--repo` defaults to the current directory, `--out-dir` to `<repo>/docs/architecture`.
 `build` writes `<out-dir>/process-view.json` and prints a summary. `check` derives afresh,
@@ -20,7 +20,10 @@ exits 1 on drift. Exit codes: 0 ok, 1 drift, 2 usage or unreadable input.
 Facts and rules
   1. Binaries. `cargo metadata --format-version 1` (run in the repo; cargo is looked up on PATH first,
      then `$HOME/.cargo/bin`) or `--metadata FILE` (a saved metadata JSON; paths are made relative to
-     its `workspace_root`). Every target of kind `bin` of a workspace member is a `bin` node.
+     its `workspace_root`). The mode is recorded as `meta.link_source` (`cargo`, or `cargo-toml` when
+     the fallback below ran); `check` against a view of the other mode says "built with cargo,
+     checked without" (or the reverse) and exits 2: the `resolution` values differ by
+     construction, so it is not drift. `$HOME/.cargo/bin` is never put ahead of PATH. Every target of kind `bin` of a workspace member is a `bin` node.
      test, example and bench targets are skipped.
   2. Links. The `resolve` graph (when present) gives each package's direct workspace
      dependencies through normal (non-dev, non-build) edges; without `resolve` (a `--no-deps`
@@ -44,7 +47,9 @@ Facts and rules
      file that a `use` or a `crate::path::` / `workspace_crate::path::` reference in an already
      reached file resolves to, followed to a fixpoint. `mod x;` declarations of a binary root
      are followed; `pub use` re-exports resolve a path to the module that defines the item but
-     are not themselves references; trait-object injection, macros that expand to paths and
+     are not themselves references; reachability is per module, so an `http-in`, `http-out` or
+     `subprocess` signal in a reached module can be a false positive for the binary (the edge
+     carries its evidence line; drop it with an `exempt` bin or a `replace` signal); trait-object injection, macros that expand to paths and
      `#[path]` modules are not followed. `--reach all` (or a binary file outside the candidate
      set) falls back to every product file of every linked crate, and those `connects` edges
      carry `resolution: inferred`. A `connects` edge's evidence is the first matching source
@@ -71,6 +76,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -86,7 +92,7 @@ except ImportError:  # pragma: no cover
 VERSION = "1.0.0"
 OUT_NAME = "process-view.json"
 CONFIG_NAME = "process-view.config.json"
-SCHEMA_VERSION = "1.1.0"
+SCHEMA_VERSION = "1.2.0"
 SKIP_DIRS = {"target", ".git", "node_modules", "vendor", ".discovery"}
 TEST_DIRS = {"tests", "benches", "examples"}
 EXCLUDED_CRATES = {"workspace-hack"}
@@ -113,6 +119,27 @@ IMAGE_ALIASES = [
 
 class Usage(Exception):
     """Usage or unreadable input (exit 2)."""
+
+
+def resolve_name(repo: Path, name: str | None) -> str:
+    """The repository name the view prints: --name, else the basename of the `origin` remote URL.
+    The checkout folder name and HEAD are never used, so a renamed copy of the tree gives the same bytes.
+    With neither, refuse (give --name)."""
+    if name:
+        return name
+    try:
+        r = subprocess.run(["git", "-C", str(repo), "remote", "get-url", "origin"], capture_output=True, text=True)
+        url = r.stdout.strip() if r.returncode == 0 else ""
+    except OSError:
+        url = ""
+    base = re.split(r"[/:\\]", url.rstrip("/\\"))[-1] if url else ""
+    if base.endswith(".git"):
+        base = base[:-4]
+    if not base:
+        raise Usage("no --name given and no git remote `origin` to take the repository name from; "
+                 "the checkout folder name is not used, so pass --name NAME (the same NAME to `build` and `check`)")
+    return base
+
 
 
 # ------------------------------------------------------------------ small helpers
@@ -594,6 +621,8 @@ def meta_from_cargo_toml(repo: Path) -> Meta:
 
 
 def load_meta(repo: Path, metadata_file: str | None) -> Meta:
+    """cargo metadata (a saved file, or `cargo` looked up on PATH; `$HOME/.cargo/bin` is searched only after every PATH entry),
+    else Cargo.toml read directly. The mode is recorded as meta.link_source, so `check` can tell a mode change from drift."""
     if metadata_file:
         try:
             data = json.loads(Path(metadata_file).read_text(encoding="utf-8"))
@@ -1130,7 +1159,8 @@ def derive(repo: Path, out_dir: Path, metadata_file: str | None, reach: str, nam
 
     graph = {
         "schema_version": SCHEMA_VERSION, "view": "process", "title": "Process view: binaries, crates, services",
-        "meta": {"repo": name or repo.name, "generated_by": "extractor",
+        "meta": {"repo": resolve_name(repo, name), "generated_by": "extractor",
+                 "link_source": "cargo-toml" if meta.source == "Cargo.toml" else "cargo",
                  "tools": [{"name": "vr_process", "version": VERSION}],
                  "mermaid": {"type": "flowchart", "header": "flowchart LR"}},
         "groups": groups,
@@ -1190,6 +1220,21 @@ def print_summary(s: dict, out: str | None = None):
         print(f"wrote {out}")
 
 
+def refresh_hint(args) -> str:
+    """The `run:` line of a failed check: --hint, else `vr_process.py build` with the arguments of the check."""
+    if getattr(args, "hint", None):
+        return args.hint
+    parts = ["vr_process.py", "build", "--repo", args.repo]
+    if args.name:
+        parts += ["--name", args.name]
+    if args.out_dir:
+        parts += ["--out-dir", args.out_dir]
+    if args.metadata:
+        parts += ["--metadata", args.metadata]
+    parts += ["--reach", args.reach]
+    return " ".join(shlex.quote(p) for p in parts)
+
+
 def cmd(args) -> int:
     repo = Path(args.repo).resolve()
     if not repo.is_dir():
@@ -1210,8 +1255,17 @@ def cmd(args) -> int:
         old = json.loads(target.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         print(f"drift: {target} is missing or unreadable")
+        print("run: " + refresh_hint(args))
         return 1
     a, b = stable(old), stable(graph)
+    mode = {"cargo": "built with cargo (`cargo metadata` or --metadata)", "cargo-toml": "built without cargo (Cargo.toml read directly)"}
+    ma, mb = a["meta"].get("link_source"), b["meta"].get("link_source")
+    if ma and mb and ma != mb:
+        flip = {"cargo": "with cargo", "cargo-toml": "without cargo"}
+        print(f"mode differs: {target} was {mode[ma].split(' (')[0]}, checked {flip[mb]}; "
+              f"the resolution values differ by construction, so this is not drift. "
+              f"Check on a machine with cargo on PATH (or pass --metadata FILE) / without cargo to match")
+        return 2
     if a == b:
         print(f"ok: {target} matches a fresh derivation")
         return 0
@@ -1228,6 +1282,7 @@ def cmd(args) -> int:
     else:
         print(f"drift: {target} differs from a fresh derivation ({len(lines)} element(s) added or removed)")
         print("\n".join(lines[:40]) or "  (same elements, different fields)")
+        print("run: " + refresh_hint(args))
     return 1
 
 
@@ -1304,6 +1359,8 @@ def selftest() -> int:
         root = Path(td) / "repo"
         root.mkdir()
         meta = _fixture(root)
+        subprocess.run(["git", "init", "-q", str(root)], capture_output=True)
+        subprocess.run(["git", "-C", str(root), "remote", "add", "origin", "https://example.com/org/fixture-repo.git"], capture_output=True)
         mfile = Path(td) / "meta.json"
         mfile.write_text(json.dumps(meta), encoding="utf-8")
         out = root / "docs" / "architecture"
@@ -1394,8 +1451,34 @@ def selftest() -> int:
         check("build: exit 0 and file written", _quiet(cmd, ns) == 0 and (out / OUT_NAME).is_file())
         ns.command = "check"
         check("check: no drift exits 0", _quiet(cmd, ns) == 0)
-        check("no --name: meta.repo is the folder name",
-              json.loads((out / OUT_NAME).read_text(encoding="utf-8"))["meta"]["repo"] == root.name)
+        check("view records the link source mode: cargo",
+              json.loads((out / OUT_NAME).read_text(encoding="utf-8"))["meta"]["link_source"] == "cargo")
+        _real_load = load_meta
+        try:
+            globals()["load_meta"] = lambda repo, mf: meta_from_cargo_toml(repo)  # a machine with no cargo
+            import contextlib
+            import io
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rmode = cmd(ns)
+            check("check with a different cargo mode says so (exit 2), not drift",
+                  rmode == 2 and "built with cargo, checked without cargo" in buf.getvalue() and not buf.getvalue().startswith("drift"))
+            ns.command = "build"
+            ns.out_dir = str(out / "nocargo")
+            _quiet(cmd, ns)
+            ns.command, ns.out_dir = "check", str(out)
+            globals()["load_meta"] = _real_load
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                ns.out_dir = str(out / "nocargo")
+                rmode2 = cmd(ns)
+            check("the reverse mode says built without cargo, checked with cargo",
+                  rmode2 == 2 and "built without cargo, checked with cargo" in buf.getvalue())
+            ns.out_dir = str(out)
+        finally:
+            globals()["load_meta"] = _real_load
+        check("no --name: meta.repo is the origin remote basename, not the folder name",
+              json.loads((out / OUT_NAME).read_text(encoding="utf-8"))["meta"]["repo"] == "fixture-repo")
         # --name: replaces the folder name in meta.repo; check with the same name passes from any folder name
         ns.command, ns.name, ns.out_dir = "build", "stable-name", str(out / "named")
         check("--name build: exit 0 and meta.repo is the name",
@@ -1408,11 +1491,33 @@ def selftest() -> int:
             ns2 = argparse.Namespace(**dict(vars(ns), repo=str(other), out_dir=str(other / "out" / "named"), metadata=str(mfile)))
             shutil.copytree(out / "named", other / "out" / "named")
             check("--name check from a differently named folder passes", _quiet(cmd, ns2) == 0)
+            ns3 = argparse.Namespace(**dict(vars(ns2), name=None, out_dir=str(other / "out"), command="build"))
+            check("renamed tree copy builds a byte-identical view without --name",
+                  _quiet(cmd, ns3) == 0 and (other / "out" / OUT_NAME).read_bytes() == (out / OUT_NAME).read_bytes())
+            subprocess.run(["git", "-C", str(other), "remote", "remove", "origin"], capture_output=True)
+            try:
+                _quiet(cmd, ns3)
+                refused = False
+            except Usage as e:
+                refused = "--name" in str(e)
+            check("no origin and no --name: refuses and names --name", refused)
         finally:
             shutil.rmtree(other, ignore_errors=True)
         ns.name, ns.out_dir = None, str(out)
         _w(root, "crates/app/src/bin/worker.rs", "fn main() {\n    let _ = reqwest::Client::new();\n    let _ = clickhouse::Client::default();\n}\n")
-        check("check: a source change exits 1", _quiet(cmd, ns) == 1)
+        import contextlib
+        import io
+        _b = io.StringIO()
+        with contextlib.redirect_stdout(_b):
+            rsrc = cmd(ns)
+        check("check: a source change exits 1", rsrc == 1)
+        check("drift names the refresh command with the same arguments", "run: vr_process.py build --repo %s" % root in _b.getvalue())
+        ns.hint = "make views"
+        _b = io.StringIO()
+        with contextlib.redirect_stdout(_b):
+            cmd(ns)
+        ns.hint = None
+        check("--hint replaces the default run line", "run: make views" in _b.getvalue() and "vr_process.py build" not in _b.getvalue())
         ns.command = "build"
         _quiet(cmd, ns)
         # reach all
@@ -1492,11 +1597,12 @@ def main(argv=None) -> int:
     for name in ("build", "check"):
         p = sub.add_parser(name)
         p.add_argument("--repo", default=".")
-        p.add_argument("--name", default=None, help="NAME replaces the checkout folder name in the title and meta.repo (default: the folder name); give `check` the same NAME as `build`")
+        p.add_argument("--name", default=None, help="NAME is the repository name in the title and meta.repo (default: the basename of the `origin` remote URL; the checkout folder name is never used, and with no remote the tool refuses); give `check` the same NAME as `build`")
         p.add_argument("--out-dir", default=None)
         p.add_argument("--metadata", default=None, help="saved `cargo metadata` JSON")
         p.add_argument("--reach", choices=("closure", "all"), default="closure")
         p.add_argument("--json", action="store_true")
+        p.add_argument("--hint", default=None, help="the refresh command `check` prints on drift as `run: HINT` (default: this tool's `build` with the same arguments)")
     try:
         args = ap.parse_args(argv)
     except SystemExit as e:
