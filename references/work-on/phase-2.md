@@ -180,6 +180,14 @@ This is the step everything else depends on.
     code map and a seed are the usual misses). Add the file to a package's
     owned paths now; Phase 3 refuses one that nobody owns.
 
+   **A measured pin is never planned (#774).** A size, token, byte or query
+   budget that a test pins is a measured value. Assign the budget spec to the
+   work package that changes the measured artifact (its owned paths), and write
+   the value as `measure at merge`: never a guessed number in a contract, a
+   work-package row or a payload. The package's return sets the value from a
+   measurement of the merged code. An author never treats the pin as a `GAP:`.
+   `check_payload.py` warns on a numeric budget beside a `*budget*` spec.
+
 3. **Refine the contract AND the packages while you write.** Materialising a
    contract exposes what a text section hides: a missing type, an unstated
    error, a return value that cannot express the promise, or a file that turns
@@ -256,6 +264,18 @@ This is the step everything else depends on.
      commit, so its fix lands in the first fan-out and not as a row-3
      arbitration after it. Never hand a blind author an affected test's old
      literal; the owning implementer package updates it.
+   - **Factory-mocked specs of changed imports are a required CENSUS row
+     kind.** For each module whose imports the contract changes (it now calls
+     a member, or a module, it did not call before), list every existing spec
+     that replaces that dependency with a factory mock and does not name the
+     new member: `vi.mock(path, () => ({...}))`, `jest.mock` with a factory,
+     `mock.patch` with `spec`. Such a spec fails with `<member> is not a
+     function` before any assertion, and Phase 6 would arbitrate it as
+     test-wrong. Run `python3 ${PLUGIN_ROOT}/scripts/affected_literals.py
+     factory-mocks --root X --module <path of the dependency> --member <new
+     member> [--member ...]` once per changed dependency. Record each
+     `FACTORY_MOCK:` row as a `CENSUS:` row assigned to a package or to a
+     correction author of the same wave (exit 1 means rows exist).
 
 4. **Commit it on `X`.** Prefix with the Jira key. Every fan-out branch forks
    from this commit, so the contract is the one thing all of them share. In
@@ -350,7 +370,8 @@ This is the step everything else depends on.
    a `uses:` step that checks the source is a gate too, `crate-ci/typos` becomes
    `typos .`, and an unknown non-setup action is listed `# skipped:` by name —
    commits made with `LEFTHOOK=0` skip the repo's hooks, so the gate list is the
-   only local cover of a hook check),
+   only local cover of a hook check; `run_gates.py <file> --ci-coverage <workflow files>`
+   lists every CI quality gate the file lacks as `CI-GAP:`, exit 5),
    or write them by hand in `run_gates.py`'s format to `.discovery/analysis/gates-<ID>.txt`, run
    `python3 ${PLUGIN_ROOT}/scripts/run_gates.py <file> --root <X> --compile-lint-only`
    before the contract commit (stubs fail loudly, so only compile and lint can

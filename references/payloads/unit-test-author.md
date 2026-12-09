@@ -246,6 +246,12 @@ staged contract can never leak into a commit.
   types the signature names. `check_payload.py` refuses a type the repo
   declares and no staged text does, naming it. Fixture files a seeding recipe
   names are staged the same way.
+- **A measured pin is never guessed, and is not a `GAP:` (#774).** A size,
+  token, byte or query budget that a test pins is set by measuring the merged
+  code, by the package that changes the measured artifact. A payload that
+  carries a number for it is a guess: write `measure at merge` and have the
+  author assert against the budget spec's own constant, not a literal.
+  `check_payload.py` warns on a numeric budget beside a `*budget*` spec.
 - **A staged surface is the source file's bytes, never navigation output
   (#519).** `scripts/stage_surface.py stage --root X --ref <contract sha>
   --name <n> PATH[:A-B]` writes `contract-support/surface-<n>.md` from

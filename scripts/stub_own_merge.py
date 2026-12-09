@@ -21,7 +21,8 @@ became an owner question that an answer could never unlock. The runner allows th
 3. Its head branch is one of the run's own: `fix/<ID>-stub<slug>-<round>` (Step 8),
    `chore/map-refresh-<slug>` or `chore/map-refresh-<slug>-integrate` (Step 4, map_refresh_pr.py),
    `chore/preflight-<slug>-<n>` (Step 3a, a stub_preflight.py repair), or
-   `chore/stub-<slug>-sync-dev` (Step 1), each optionally with a `-<n>` retry suffix.
+   `chore/stub-<slug>-sync-dev` (Step 1), each optionally with a `-<n>` retry suffix, or
+   `sync/<stub-with-dashes>-<date>[-n]` (stub_sync_pr.py's side branch, also the `--repair` ancestry commit).
 4. It is open, not a draft, not `CONFLICTING`, has no `CHANGES_REQUESTED` review, and its checks on the head are all
    in SUCCESS, SKIPPED or NEUTRAL (at least one check).
 5. The merge is `gh pr merge <pr> --merge --match-head-commit <head>`, so a push after the check is never merged.
@@ -71,18 +72,23 @@ STUB_RE = re.compile(r"^stub/(\d{4}-\d{2}-\d{2}(?:-\d+)?)$")
 FIELDS = "number,state,isDraft,baseRefName,headRefName,headRefOid,mergeable,reviewDecision,statusCheckRollup"
 
 
-def own_head(head: str, slug: str) -> bool:
-    """True when `head` is a branch the /stub run for stub/<slug> opens itself."""
+def own_head(head: str, slug: str, stub: str = "") -> bool:
+    """True when `head` is a branch the /stub run for stub/<slug> opens itself (`stub` adds the side branch
+    `sync/<stub-with-dashes>-<date>[-n]` of stub_sync_pr.py)."""
     s = re.escape(slug)
     pats = (rf"fix/[A-Za-z]+-\d+-stub{s}-\d+", rf"chore/map-refresh-{s}(?:-integrate)?(?:-\d+)?",
             rf"chore/preflight-{s}-\d+",
             rf"chore/stub-{s}-sync-dev(?:-\d+)?")
+    if stub:
+        pats += (rf"sync/{re.escape(stub.replace('/', '-'))}-\d{{4}}-\d{{2}}-\d{{2}}(?:-\d+)?",)
     return any(re.fullmatch(p, head or "") for p in pats)
 
 
-def is_sync_head(head: str, slug: str) -> bool:
+def is_sync_head(head: str, slug: str, stub: str = "") -> bool:
     """True for the stub's own sync pull request: the base branch merged into the stub."""
-    return bool(slug) and re.fullmatch(rf"chore/stub-{re.escape(slug)}-sync-dev(?:-\d+)?", head or "") is not None
+    if bool(slug) and re.fullmatch(rf"chore/stub-{re.escape(slug)}-sync-dev(?:-\d+)?", head or ""):
+        return True
+    return bool(stub) and re.fullmatch(rf"sync/{re.escape(stub.replace('/', '-'))}-\d{{4}}-\d{{2}}-\d{{2}}(?:-\d+)?", head or "") is not None
 
 
 def git(root: str, *args: str) -> tuple[int, str]:
@@ -149,7 +155,7 @@ def refusals(pr: dict, stub: str, root: str = ".") -> list[str]:
     out = []
     if pr.get("baseRefName") != stub:
         out.append(f"base is {pr.get('baseRefName') or '?'}, not {stub}")
-    if not own_head(pr.get("headRefName", ""), slug):
+    if not own_head(pr.get("headRefName", ""), slug, stub):
         out.append(f"head {pr.get('headRefName') or '?'} is not one of this run's own branches")
     if pr.get("state") != "OPEN":
         out.append(f"state is {pr.get('state')}")
@@ -364,12 +370,13 @@ def selftest() -> int:
         rc, out, calls = run()
         check("a green own fix PR merges", rc == 0 and out.startswith("MERGED #7") and "--match-head-commit abc123" in calls, out)
         for head in ("chore/map-refresh-2026-11-18", "chore/map-refresh-2026-11-18-integrate", "chore/stub-2026-11-18-sync-dev",
-                     "chore/preflight-2026-11-18-1"):
+                     "chore/preflight-2026-11-18-1", "sync/stub-2026-11-18-2026-12-09", "sync/stub-2026-11-18-2026-12-09-2"):
             rc, out, _ = run(headRefName=head)
             check(f"own branch {head} merges", rc == 0, out)
         for name, over, want in [
             ("another dossier's PR", {"headRefName": "feat/W-185-thing"}, "not one of this run's own"),
             ("another stub's fix branch", {"headRefName": "fix/W-185-stub2026-11-24-1"}, "not one of this run's own"),
+            ("another stub's sync branch", {"headRefName": "sync/stub-2026-11-24-2026-12-09"}, "not one of this run's own"),
             ("base development", {"baseRefName": "development"}, "base is development"),
             ("base another stub", {"baseRefName": "stub/2026-11-24"}, "base is stub/2026-11-24"),
             ("a red check", {"statusCheckRollup": [{"name": "Rust", "conclusion": "FAILURE"}]}, "check Rust reads FAILURE"),

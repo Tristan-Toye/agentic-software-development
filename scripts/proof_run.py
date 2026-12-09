@@ -4,11 +4,11 @@ check the proofs, and attach them to the PR and the ticket.
 
     proof_run.py applies --root R --dossier ID [--base REV]       does the proof phase apply; is it a GUI dossier
     proof_run.py stack up|down|url|status --root R                 the local stack, from the profile's commands
-    proof_run.py capture --root R --dossier ID --phase before|after [--steps F] [--out DIR] [--keep-stack]
+    proof_run.py capture --root R --dossier ID --phase before|after [--steps F] [--out DIR] [--keep-stack] [--no-warmup]
     proof_run.py itest   --root R --dossier ID [--tests a,b] [--out DIR] [--with-stack]
     proof_run.py verify  --root R --dossier ID [--bundle DIR] [--log DOSSIER]
     proof_run.py vrt     --root R (--local | --pr URL) [--log DOSSIER]
-    proof_run.py replay  --root R --dossier ID --out DIR           rerun the saved proofs on this checkout
+    proof_run.py replay  --root R --dossier ID --out DIR [--no-warmup]  rerun the saved proofs on this checkout
     proof_run.py attach  --root R --dossier ID --bundle DIR [--pr URL] [--log DOSSIER] [--dry-run]
     proof_run.py skip    --root R --dossier ID --log DOSSIER --reason TEXT [--owner-ruling REF]
                                        record `PROOFS: skipped — <reason>`: only when there is nothing to prove
@@ -672,8 +672,48 @@ def fresh_bundle(out: str) -> None:
     os.makedirs(out, exist_ok=True)
 
 
+WARMUP_BUDGET_MS = 300000
+WARMUP_URL_TIMEOUT_MS = 90000
+GLOB_CHARS = set("*?{}[]()|\\^$+")
+
+
+def warmup_urls(flows: list[dict], phase: str, seen: set[str] | None = None) -> list[str]:
+    """The URLs a throwaway pass visits before recording, so a dev server compiles each route once, outside
+    the step timeouts: the `goto` targets and the concrete `wait_for_url` targets (no glob or regex
+    characters) of the flows that run in `phase` (replay runs the `after` flows), in step order, each once.
+    A `before` flow counts only up to its `before` screenshot. `seen` is the set already warmed in this
+    process; it is updated."""
+    seen = set() if seen is None else seen
+    ph = "after" if phase == "replay" else phase
+    out: list[str] = []
+    for flow in flows:
+        if isinstance(flow.get("phases"), list) and ph not in flow["phases"]:
+            continue
+        steps = list(flow.get("steps") or [])
+        if ph == "before" and flow.get("before"):
+            for i, s in enumerate(steps):
+                shot = s.get("screenshot")
+                if shot == flow["before"] or (isinstance(shot, dict) and shot.get("name") == flow["before"]):
+                    steps = steps[:i + 1]
+                    break
+        for step in steps:
+            action, arg = next(iter(step.items()))
+            if action not in ("goto", "wait_for_url") or not isinstance(arg, str):
+                continue
+            target = arg.split("#", 1)[0].strip()
+            if not (target.startswith("/") or re.match(r"^https?://", target)) or target.startswith("//"):
+                continue
+            if action == "wait_for_url" and GLOB_CHARS & set(target.split("?", 1)[0]):
+                continue
+            if target not in seen:
+                seen.add(target)
+                out.append(target)
+    return out
+
+
 def capture(root: str, did: str, phase: str, steps: str | None = None, out: str | None = None,
-            keep_stack: bool = False, pdir: str | None = None, driver_env: dict | None = None) -> dict:
+            keep_stack: bool = False, pdir: str | None = None, driver_env: dict | None = None,
+            warmup: bool = True) -> dict:
     conf = proofs_conf(root)
     home = proofs_dir(root, did, pdir)
     steps = steps or os.path.join(home, "steps.json")
@@ -698,7 +738,9 @@ def capture(root: str, did: str, phase: str, steps: str | None = None, out: str 
                 env["ASD_PROOF_LOGIN_URL"] = login_url
         run_spec = {"base_url": url, "out": out, "viewports": conf["gui"]["viewports"],
                     "playwright_from": os.path.join(os.path.abspath(root), conf["gui"]["playwright_from"]),
-                    "login": spec.get("login", True), "flows": spec["flows"], "phase": phase}
+                    "login": spec.get("login", True), "flows": spec["flows"], "phase": phase,
+                    "warmup": warmup_urls(spec["flows"], phase) if warmup else [],
+                    "warmup_budget_ms": WARMUP_BUDGET_MS, "warmup_url_timeout_ms": WARMUP_URL_TIMEOUT_MS}
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
             json.dump(run_spec, f)
             spec_file = f.name
@@ -713,6 +755,8 @@ def capture(root: str, did: str, phase: str, steps: str | None = None, out: str 
             raise Failure(f"the driver printed no result (exit {r.returncode}): {r.stderr.strip()[:300]}")
         if result.get("fatal"):
             raise Failure(f"the driver did not run: {result['fatal']}")
+        for line in result.get("warmup_log", []):
+            print(f"warmup: {line}", file=sys.stderr)
     finally:
         stop(login_proc)
         if st.get("started") and not keep_stack:
@@ -963,7 +1007,8 @@ def vrt_line(res: dict) -> str:
 # replay and attach
 # ---------------------------------------------------------------------------------------------------------
 
-def replay(root: str, did: str, out: str, pdir: str | None = None, driver_env: dict | None = None) -> dict:
+def replay(root: str, did: str, out: str, pdir: str | None = None, driver_env: dict | None = None,
+           warmup: bool = True) -> dict:
     """The saved proofs of one dossier, run again on this checkout (a combined batch branch): the GUI steps, the
     integration tests the proof ran, then the checks. The bundle lands in `out` with its manifest."""
     home = proofs_dir(root, did, pdir)
@@ -972,7 +1017,8 @@ def replay(root: str, did: str, out: str, pdir: str | None = None, driver_env: d
     result: dict = {"bundle": out, "dossier": did}
     ran = False
     if os.path.isfile(os.path.join(home, "steps.json")):
-        result["capture"] = capture(root, did, "replay", out=out, keep_stack=False, pdir=pdir, driver_env=driver_env)
+        result["capture"] = capture(root, did, "replay", out=out, keep_stack=False, pdir=pdir, driver_env=driver_env,
+                                   warmup=warmup)
         ran = True
     else:
         fresh_bundle(out)
@@ -1563,6 +1609,19 @@ if sys.argv[1] == "attach":
                 {"flows": [{"name": "a", "criterion": 1, "before": "x", "steps": [{"goto": "/"}]}]})))
             check("steps: an unknown phase is refused", any("phases" in p for p in steps_problems(
                 {"flows": [{"name": "a", "criterion": 1, "phases": ["during"], "steps": [{"goto": "/"}]}]})))
+            wf = [{"name": "a", "steps": [{"goto": "/x"}, {"wait_for_url": "/y?z=1#h"}, {"wait_for_url": "**/glob/*"},
+                                          {"goto": "x"}, {"click": "a"}, {"goto": "/x"}, {"goto": "//evil.test/"},
+                                          {"goto": "https://h.test/p"}, {"screenshot": "s1"}, {"goto": "/late"}],
+                   "before": "s1"},
+                  {"name": "b", "phases": ["after"], "steps": [{"goto": "/b"}, {"goto": "/y?z=1"}]}]
+            check("warmup: goto and concrete wait_for_url, once each, no globs or relative paths",
+                  warmup_urls(wf, "after") == ["/x", "/y?z=1", "https://h.test/p", "/late", "/b"], str(warmup_urls(wf, "after")))
+            check("warmup: before phase stops at the before shot and skips after-only flows",
+                  warmup_urls(wf, "before") == ["/x", "/y?z=1", "https://h.test/p"], str(warmup_urls(wf, "before")))
+            check("warmup: replay warms the after flows", warmup_urls(wf, "replay") == warmup_urls(wf, "after"))
+            warmed = {"/x"}
+            check("warmup: a URL already warmed in this process is skipped",
+                  "/x" not in warmup_urls(wf, "after", warmed) and "/late" in warmed)
             check("steps: an unknown action is refused", any("step 1" in p for p in steps_problems(
                 {"flows": [{"name": "a", "criterion": 1, "steps": [{"drag": "x"}]}]})))
             try:
@@ -1713,6 +1772,7 @@ def main() -> int:
     p.add_argument("--steps")
     p.add_argument("--out")
     p.add_argument("--keep-stack", action="store_true")
+    p.add_argument("--no-warmup", action="store_true", help="skip the throwaway pass that compiles dev-server routes")
     p = sub.add_parser("itest")
     common(p)
     p.add_argument("--tests", help="comma list; default: the criteria's owner test files")
@@ -1768,7 +1828,8 @@ def main() -> int:
             else:
                 print(json.dumps(stack_status(a.root)))
         elif a.cmd == "capture":
-            res = capture(a.root, a.dossier, a.phase, a.steps, a.out, a.keep_stack, a.proofs_dir)
+            res = capture(a.root, a.dossier, a.phase, a.steps, a.out, a.keep_stack, a.proofs_dir,
+                          warmup=not a.no_warmup)
             print(json.dumps(res, indent=2))
             return 0 if not res["errors"] else 1
         elif a.cmd == "itest":
@@ -1788,7 +1849,7 @@ def main() -> int:
                 log_lines(a.log, [vrt_line(res)])
             return rc
         elif a.cmd == "replay":
-            res = replay(a.root, a.dossier, a.out, a.proofs_dir)
+            res = replay(a.root, a.dossier, a.out, a.proofs_dir, warmup=not a.no_warmup)
             print(json.dumps(res, indent=2))
             return 0 if res["verify"]["ok"] else 1
         elif a.cmd == "attach":
