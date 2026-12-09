@@ -1169,6 +1169,39 @@ def stage_text(root: str, name: str, text: str) -> str:
     return path
 
 
+# The bytes of area-file text one free reader's payload carries inline (#750). The payload as a whole
+# stays under READ_GUARD_BYTES (stage_oversized); this share keeps the knowledge from crowding out the
+# contract and the CRs. A file past it is named by path, in the section.
+KNOWLEDGE_INLINE_BYTES = 6_000
+
+
+def knowledge_section(root: str, role: str, knowledge: list[dict], budget: int | None) -> tuple[str, list[dict]]:
+    """The `# Repository knowledge for the <role>` section: the text of each area file, lint-rules files
+    first (a rule the lint enforces is the fact an agent breaks most). `budget` is the most bytes of
+    area-file text to inline (None: all, for a staged copy); a file that does not fit is listed by path and
+    the section says so. Returns the section and the files left as paths."""
+    ordered = sorted(knowledge, key=lambda k: 0 if "lint" in k["name"] else 1)
+    inlined, left, used = [], [], 0
+    for k in ordered:
+        size = len(k["body"].encode("utf-8"))
+        if budget is None or (not left and used + size <= budget):
+            inlined.append(k)
+            used += size
+        else:
+            left.append(k)
+    out = ["# Repository knowledge for the %s" % role, "",
+           "Facts about this repository (references/formats/repo-knowledge.md), staged by "
+           "compose_payloads.py. A fact the code contradicts is reported, never followed: "
+           "`KNOWLEDGE-STALE: <file> <fact> — <what the code shows>`."]
+    for k in inlined:
+        out += ["", "<!-- knowledge: %s (%s) -->" % (os.path.relpath(k["path"], root), k["why"]), k["body"]]
+    if left:
+        out += ["", "These area files did not fit the %d-byte share of this payload; read each before you act:"
+                % budget]
+        out += ["- %s (%s)" % (k["path"], k["why"]) for k in left]
+    return "\n".join(out), left
+
+
 def add_standards(ctx: dict, fields: dict, role: str, staged: bool) -> None:
     """Fill STANDARDS, PACKS, REPO_STANDARDS, REPO_KNOWLEDGE and VOCABULARY for one role.
 
@@ -1203,14 +1236,9 @@ def add_standards(ctx: dict, fields: dict, role: str, staged: bool) -> None:
             fields["REPO_STANDARDS"] = Field("REPO_STANDARDS",
                                              stage_text(root, "repo-standards-%s.md" % tag, "\n".join(repo) + "\n"))
         if knowledge:
-            kn = ["# Repository knowledge for the %s" % role, "",
-                  "Facts about this repository (references/formats/repo-knowledge.md), staged by "
-                  "compose_payloads.py. A fact the code contradicts is reported, never followed: "
-                  "`KNOWLEDGE-STALE: <file> <fact> — <what the code shows>`."]
-            for k in knowledge:
-                kn += ["", "<!-- knowledge: %s (%s) -->" % (os.path.relpath(k["path"], root), k["why"]), k["body"]]
+            kn, _rest = knowledge_section(root, role, knowledge, None)
             fields["REPO_KNOWLEDGE"] = Field("REPO_KNOWLEDGE",
-                                             stage_text(root, "repo-knowledge-%s.md" % tag, "\n".join(kn) + "\n"))
+                                             stage_text(root, "repo-knowledge-%s.md" % tag, kn + "\n"))
     else:
         fields["STANDARDS"] = Field("STANDARDS", core)
         if sel["packs"]:
@@ -1218,7 +1246,8 @@ def add_standards(ctx: dict, fields: dict, role: str, staged: bool) -> None:
         if sel["repo"]:
             fields["REPO_STANDARDS"] = Field("REPO_STANDARDS", "\n".join(sel["repo"]), block=True)
         if knowledge:
-            fields["REPO_KNOWLEDGE"] = Field("REPO_KNOWLEDGE", "\n".join(k["path"] for k in knowledge), block=True)
+            kn, _rest = knowledge_section(root, role, knowledge, KNOWLEDGE_INLINE_BYTES)
+            fields["REPO_KNOWLEDGE"] = Field("REPO_KNOWLEDGE", kn, block=True)
     glossary = profile.get("glossary")
     wants_vocab = role in TEST_AUTHOR_ROLES or role in ("implementer", "reviewer:style")
     if glossary and wants_vocab and "VOCABULARY" not in sets:
@@ -3586,25 +3615,43 @@ def selftest_standards(failures: list[str]) -> None:
             rc, text = compose_to("impl-kn.md", ["--kind", "implementer", "--package", "P3", "--contract-paths",
                                                  "src/flush.py", "--test-command", "pytest -q", "--hooks", "none"])
             check("knowledge: the implementer gets REPO_KNOWLEDGE paths, apart from REPO_STANDARDS",
-                  rc == 0 and "REPO_KNOWLEDGE: |" in text and os.path.join(kdir, "web-ui.md") in text
+                  rc == 0 and "REPO_KNOWLEDGE: |" in text and "Pages live in `web/`" in text
                   and "REPO_STANDARDS" not in text and "README.md" not in text, text)
             cr_doc = ("# Change requests\n\n## CR-1: drop the comment\n- Location: lib/core/x.ts:12\n"
                       "- Problem: p\n- Fix: f\n")
             rc, text = compose_to("impl-kn-fix.md", ["--kind", "implementer", "--set", "MODE=fix", "--set",
                                                       "CRS=" + cr_doc, "--test-command", "pytest -q",
                                                       "--hooks", "none"])
-            check("knowledge (#750): a fix-mode implementer payload names the area file its CR paths reach",
-                  rc == 0 and "REPO_KNOWLEDGE: |" in text and os.path.join(kdir, "lib-core.md") in text, text)
+            check("knowledge (#750): a fix-mode implementer payload CONTAINS the facts of the area file its CR paths reach",
+                  rc == 0 and "REPO_KNOWLEDGE: |" in text and "# Repository knowledge for the implementer" in text
+                  and "No prose comments." in text, text)
             rc, text = compose_to("rv-kn-style.md", ["--kind", "reviewer", "--set", "LENS=style", "--set",
                                                      "SCOPE=lib/core/x.ts :: run (changed)"])
-            check("knowledge (#750): a style reviewer payload names the area file its footprint reaches",
-                  rc == 0 and "REPO_KNOWLEDGE: |" in text and os.path.join(kdir, "lib-core.md") in text
-                  and os.path.join(kdir, "overview.md") in text, text)
+            check("knowledge (#750): a style reviewer payload CONTAINS the facts of the area files its footprint reaches",
+                  rc == 0 and "REPO_KNOWLEDGE: |" in text and "# Repository knowledge for the reviewer:style" in text
+                  and "No prose comments." in text and "`make dev`" in text, text)
             rc, text = compose_to("rv-kn-arch.md", ["--kind", "reviewer", "--set", "LENS=architecture", "--set",
                                                     "SCOPE=lib/core/x.ts :: run (changed)"])
             check("knowledge (#750): the architecture lens takes only the files whose roles reach it",
-                  rc == 0 and os.path.join(kdir, "overview.md") in text
-                  and os.path.join(kdir, "lib-core.md") not in text, text)
+                  rc == 0 and "`make dev`" in text and "No prose comments." not in text, text)
+            fake = [{"path": "/k/%s.md" % n, "name": n, "why": "every change", "body": b}
+                    for n, b in (("a-web", "- **Web.** %s" % ("w" * 40)), ("z-lint-rules", "- **Lint.** no prose"),
+                                 ("b-api", "- **Api.** %s" % ("x" * 400)))]
+            sec, left = knowledge_section("/k", "reviewer:style", fake, 120)
+            check("knowledge (#750): over the byte share, lint-rules files are inlined first and the rest listed as paths",
+                  "no prose" in sec and "**Web.**" in sec and "**Api.**" not in sec
+                  and [k["name"] for k in left] == ["b-api"] and "- /k/b-api.md (every change)" in sec
+                  and "did not fit" in sec, sec)
+            sec, left = knowledge_section("/k", "reviewer:style", fake, None)
+            check("knowledge (#750): with no byte share every file is inlined and none is listed",
+                  not left and "**Api.**" in sec and "did not fit" not in sec, sec)
+            for kind_name, fname in (("implementer", "impl-kn-fix.md"), ("reviewer", "rv-kn-style.md")):
+                lint = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "check_payload.py"),
+                                       os.path.join(root, ".agent-staging", "payloads", fname),
+                                       "--kind", kind_name, "--host", "claude"], capture_output=True, text=True)
+                check("knowledge (#750): check_payload.py finds no defect in the %s payload's inlined section (only the unfilled tokens of the test)" % kind_name,
+                      not [l for l in lint.stdout.splitlines() if "DEFECT" in l and "@@FILL_" not in l],
+                      lint.stdout + lint.stderr)
             rc, text = compose_to("ut-kn.md", ["--kind", "unit-test-author", "--contract-paths", "src/flush.py"])
             kstaged = os.path.join(root, ".agent-staging", "repo-knowledge-unit-test-author.md")
             ktext = read_text(kstaged) if os.path.isfile(kstaged) else ""

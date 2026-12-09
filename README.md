@@ -370,7 +370,8 @@ switches (exit 3), so the script fallback and the tools give the same answer.
 One key changes the build itself: `contract_docs: strip_before_push`. The
 contract's doc comments still exist during the build, for the blind agents and
 for arbitration. `scripts/strip_contract_docs.py` removes them, and the
-whole-line `// promise:` citations the test authors added to the build's files,
+`promise:` citation comments the test authors added to the build's files (whole
+line or after code, in TypeScript/JavaScript, Go, Java, Kotlin, C#, Rust, Python and Ruby),
 before the first push, and the Bash guard, `gate_commit.py --push` and
 `fix_deferred_pr.py` refuse a push that still carries them. After the strip,
 the dossier's `## Contract` section is the contract. While the docs exist the

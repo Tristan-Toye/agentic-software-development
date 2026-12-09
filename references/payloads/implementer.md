@@ -56,9 +56,10 @@ REPO_STANDARDS: |
 REPO_KNOWLEDGE: |
   <only when the profile's `knowledge` has area files for this role and change
    (in fix mode and for every lens: the CR and review footprint paths count):
-   one absolute path per file (references/formats/repo-knowledge.md); the
-   field is the payload's Repository knowledge section. Read the files before you act: a
-   repository rule there outranks style taste>
+   the `# Repository knowledge for the <role>` section with the text of each
+   file inlined, lint-rules files first (references/formats/repo-knowledge.md);
+   a file past the inline byte share is listed by path in that section.
+   Read the section before you act: a repository rule there outranks style taste>
 VOCABULARY: <only with the profile's `glossary`: its absolute path>
 TICKET_KEY: PROJ-142      # the dossier's ticket: (Jira or Linear); the old name JIRA_KEY still reads
 COMMIT_SUBJECT: <when TICKET_KEY is none, or always under the profile's commits.subject:
@@ -138,9 +139,10 @@ REPO_STANDARDS: |
 REPO_KNOWLEDGE: |
   <only when the profile's `knowledge` has area files for this role and change
    (in fix mode and for every lens: the CR and review footprint paths count):
-   one absolute path per file (references/formats/repo-knowledge.md); the
-   field is the payload's Repository knowledge section. Read the files before you act: a
-   repository rule there outranks style taste>
+   the `# Repository knowledge for the <role>` section with the text of each
+   file inlined, lint-rules files first (references/formats/repo-knowledge.md);
+   a file past the inline byte share is listed by path in that section.
+   Read the section before you act: a repository rule there outranks style taste>
 VOCABULARY: <only with the profile's `glossary`: its absolute path>
 TICKET_KEY: PROJ-142
 ```
