@@ -15,7 +15,10 @@ contract-is-referee arbitration read them, and they are removed before anything 
 What is removed: a doc comment that this build added (a line the diff from the base adds; a comment that was
 on the base is never touched) to a symbol on the dossier's contract surface (a member of a surface type
 counts). The doc forms: TypeScript/JavaScript JSDoc `/** ... */` and a run of `//` lines, Rust `///` and
-`/** */`, C# `///`, Python docstrings. What stays:
+`/** */`, C# `///`, Python docstrings. Also removed: a whole-line `// promise: <id>/<category>` citation
+(`# promise:` in Python) that the build added to any changed or new file of those languages (the test authors'
+citations; a lint that refuses prose comments refuses them too). Only that line goes; the test code stays.
+What stays:
 - A line the repository's lint allows: lint directives (`eslint-disable ... -- why`, `oxlint-...`),
   `@ts-expect-error`, `@vitest-environment`, triple-slash references, a JSDoc that is only `@public` or
   `@internal`, `# noqa`, `# type:`.
@@ -504,6 +507,53 @@ def plan(root: str, surface: dict, base: str, ref: str | None) -> list[Edit]:
         if text is None:
             continue
         edits += plan_text(rel, text, show(root, base, rel), by_file[rel])
+    edits += plan_citations(root, base, ref)
+    return edits
+
+
+CITATION = re.compile(r"^\s*(?://|#)\s*promise:\s*\S")
+
+
+def citation_edits(rel: str, text: str, base_text: str | None) -> list[Edit]:
+    """One edit per whole-line `// promise: <id>/<category>` comment (`# promise:` in Python) that the
+    diff from `base_text` adds to a test file. A citation on the base, and any other line, stay."""
+    lang = lang_of(rel)
+    if not lang:
+        return []
+    lines = text.split("\n")
+    base_lines = base_text.split("\n") if base_text is not None else []
+    added: set[int] = set()
+    for tag, _a1, _a2, b1, b2 in difflib.SequenceMatcher(None, base_lines, lines, autojunk=False).get_opcodes():
+        if tag in ("insert", "replace"):
+            added.update(range(b1, b2))
+    prefix = TAG_PREFIX[lang]
+    return [Edit(rel, k + 1, "promise citation", [k], [])
+            for k in sorted(added)
+            if CITATION.match(lines[k]) and lines[k].lstrip().startswith(prefix)]
+
+
+def plan_citations(root: str, base: str, ref: str | None) -> list[Edit]:
+    """The promise citations the build added to the files it changed or added (the test authors' `// promise:`
+    lines, #747): a repository whose lint refuses prose comments refuses them too, so they are
+    stripped with the contract docs. The working tree also counts a file git does not track yet."""
+    rc, out = git(root, "diff", "--name-only", "--diff-filter=AMR", base, *([ref] if ref else []))
+    if rc != 0:
+        return []
+    files = [f for f in out.splitlines() if f]
+    if not ref:
+        rc, new = git(root, "ls-files", "--others", "--exclude-standard")
+        files += [f for f in new.splitlines() if f] if rc == 0 else []
+    edits: list[Edit] = []
+    for rel in sorted(set(files)):
+        if not lang_of(rel):
+            continue
+        if ref:
+            text = show(root, ref, rel)
+        else:
+            full = os.path.join(root, rel)
+            text = open(full, encoding="utf-8", errors="replace").read() if os.path.isfile(full) else None
+        if text is not None and "promise:" in text:
+            edits += citation_edits(rel, text, show(root, base, rel))
     return edits
 
 
@@ -698,6 +748,27 @@ pub fn open() -> bool { true }
 """
 
 
+SPEC_HEAD = """import { add } from "./a"
+
+// promise: add/return-meaning
+it("adds", () => {
+  // promise: add/boundary (v2)
+  expect(add(1, 2)).toBe(3)
+  // keep: a plain comment is not a citation
+  expect("// promise: in a string").toBeTruthy()
+})
+"""
+
+SPEC_STRIPPED = """import { add } from "./a"
+
+it("adds", () => {
+  expect(add(1, 2)).toBe(3)
+  // keep: a plain comment is not a citation
+  expect("// promise: in a string").toBeTruthy()
+})
+"""
+
+
 def selftest() -> int:
     bad: list[str] = []
 
@@ -740,6 +811,15 @@ def selftest() -> int:
     me = plan_text("y.ts", mixed2_head, mixed2_base, {"y"})
     check("added delimiters around a base line are MIXED, left alone", len(me) == 1 and me[0].mixed)
 
+    spec = apply_edits(SPEC_HEAD, citation_edits("a.spec.ts", SPEC_HEAD, None))
+    check("ts spec: whole-line promise citations are removed, test code and other comments stay (#747)",
+          spec == SPEC_STRIPPED, spec)
+    check("ts spec: a citation already on the base is never touched",
+          citation_edits("a.spec.ts", SPEC_HEAD, SPEC_HEAD) == [])
+    py_spec = "def test_x():\n    # promise: flush/count\n    assert f() == 1\n"
+    check("python test: a `# promise:` line is removed",
+          apply_edits(py_spec, citation_edits("t.py", py_spec, "")) == "def test_x():\n    assert f() == 1\n")
+
     with tempfile.TemporaryDirectory() as td:
         repo = os.path.join(td, "repo")
         env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
@@ -763,6 +843,8 @@ def selftest() -> int:
             fh.write("---\nid: W-9\n---\n## Contract\n\n### `src/a.ts`\n\n```ts\n"
                      "export function add(a: number, b: number): number;\nexport class Box {\n  size(): number;\n}\n```\n\n"
                      "## Work packages\n")
+        with open(os.path.join(repo, "src", "a.spec.ts"), "w") as fh:
+            fh.write(SPEC_HEAD)
         g("add", "src")
         g("commit", "-q", "--no-gpg-sign", "-m", "build")
         surface = contract_surface(repo, dossier)
@@ -779,6 +861,9 @@ def selftest() -> int:
         check("CLI strip prints what it removed", r.returncode == 0 and "STRIP src/a.ts:1 add" in r.stdout, r.stdout + r.stderr)
         text = open(os.path.join(repo, "src", "a.ts")).read()
         check("CLI strip leaves the other symbol's doc (off the dossier surface)", "A helper outside" in text)
+        spec = open(os.path.join(repo, "src", "a.spec.ts")).read()
+        check("CLI strip removes the promise citations of the added spec file and keeps its test code (#747)",
+              spec == SPEC_STRIPPED, spec)
         r = subprocess.run([sys.executable, __file__, "--root", repo, "--dossier", dossier, "--base", "main",
                             "--worktree-check"], capture_output=True, text=True)
         check("--worktree-check after the strip is clean", r.returncode == 0, r.stdout + r.stderr)

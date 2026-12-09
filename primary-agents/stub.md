@@ -251,7 +251,10 @@ development merges the ADR index and other stubs. When it did, state the
 divergence and merge `origin/development` into the stub **as a pull request
 into the stub**, never a direct push, before anything else runs: a side branch
 and a sync pull request with auto-merge on, as `/resolve-merge` Step 4 "The
-stub's own pull request" says (one call: `stub_sync_pr.py --root <worktree> --stub <stub>`), with no owner question. A conflicted
+stub's own pull request" says (one call: `stub_sync_pr.py --root <worktree> --stub <stub>`; in a repository that allows no merge commit it
+turns auto-merge off and the pull request lands with `stub_own_merge.py <pr>` as a fast-forward, never a squash),
+with no owner question. After it landed, `stub_sync_pr.py --verify` must read `ANCESTRY: ok` (the base's head is an
+ancestor of the stub); on `missing` run `--repair`, as `/resolve-merge` Step 4 says. A conflicted
 sync is resolved as `/resolve-merge` Step 2 says, and `python3 ${PLUGIN_ROOT}/scripts/merge_guard.py`
 must exit 0 before the merge is committed.
 
@@ -348,6 +351,31 @@ Run the script again after every merge into the stub that this run makes (a
 repair, a fix round), before the next Step 6: a fix can introduce the same
 kinds of defect. A failure of the script itself (exit 2, a timeout) is logged
 as `PREFLIGHT: failed — <why>` and never blocks the integration.
+
+## Step 3b — The local gates cover what CI checks
+
+A stub PR went ready on green local gates and CI then failed `pnpm lint:types`,
+a quality check CI runs and no local gate did. The local gate set must cover
+every quality check CI runs, before the pull request is marked ready.
+
+1. The local set is the union of the census dossiers' gates files
+   (`.discovery/analysis/gates-<ID>.txt`, or the repository's own list) in
+   one file, `.discovery/analysis/gates-stub-<date>.txt`.
+2. `python3 ${PLUGIN_ROOT}/scripts/run_gates.py <that file> --ci-coverage
+   <the repository's .github/workflows/*.yml>`. Each `CI-GAP: <name>: <command>`
+   line is a CI quality check no local gate runs; exit 5 means at least one.
+3. Add each gap line to the file as a gate and run the file on the stub head
+   (`run_gates.py <file> --root <checkout> --only <gap names>`). A red gap gate
+   is a Step 8 round, attributed like any failure. A gap that cannot run locally
+   (a service, a secret) is waived with `--skip-step <name>` only on the owner's
+   ruling, logged `CI-WAIVED: <name> — <why>`; never waive one to go on.
+4. Record `CI-COVERAGE: <n> of <m> covered, 0 gap(s) on <head>`. Re-run it
+   after each fix round that touches a workflow or a gates file.
+
+Step 9 does not mark the pull request ready without that line for the final
+head. A repository with no workflow files has nothing to cover: record
+`CI-COVERAGE: none — no workflows`. Tell the owner when the repository profile
+or its gate lists lack a gap's command, so the list is fixed at its source.
 
 ## Step 4 — Refresh the architecture map
 
@@ -531,7 +559,27 @@ table on a green run ends the loop before it starts.
 One round fixes one attributed failure group; rounds repeat until Step 6
 reports a green full run:
 
-1. **Attribute.** Failing tests → owning crates → census rows. One dossier
+1. **Isolate, then attribute.** A failure of the full run is not yet a
+   dossier's. First, for every failing spec file (`FILE`, or `FILE::NAME`
+   for one test), in this order and before any attribution:
+   `python3 ${PLUGIN_ROOT}/scripts/isolate_failures.py --root <checkout>
+   --base origin/<target> --test-cmd '<the repo's per-file test command>'
+   <spec> ...` (`--log <dossier>` records it; the command is the profile's
+   `proofs.integration_tests`, else the one `AGENTS.md` names; with `--vm`
+   add `--workdir`, `--base-root`, `--base-workdir`). It (a) reruns the spec
+   alone on the stub head: green is `flake`, a load failure no dossier
+   owns; (b) reruns it alone on the target at its SHA: red there too is
+   `pre-existing`; (c) leaves `attribute` for a spec red alone on the head and
+   green alone on the target. Baseline results are cached per target SHA,
+   so a spec runs on the target once. Only `attribute` specs continue below.
+   `pre-existing` specs are never attributed or fixed here: report them
+   apart (`PRE-EXISTING:` in the report, with the script's
+   `TICKET-SUGGESTED:` line, offered as a ticket, never filed unasked) and name
+   them as waivers in the receipt. A `flake` is not fixed from this
+   run either; the flake rule below applies to it. `unknown` (no baseline)
+   stops the run and is reported. Do not attribute from the full-run log
+   alone, even when a failure looks owned.
+   Then attribute the rest: failing tests → owning crates → census rows. One dossier
    owns it: that dossier. Two or more do: resolve it with evidence — merge
    order, `git log -S`, a focused re-run against each candidate's
    merge-base — never a coin flip or a majority. Unresolved stays
@@ -616,7 +664,8 @@ session, if one was opened.
    writes its own `## Proofs — <ID>` section, so the members do not overwrite
    each other on the one pull request.
 2. Write the report and the `STUB-RESULT` block below.
-3. Mark the pull request ready: `gh pr ready <N>`. This puts it in reach of
+3. Check `CI-COVERAGE` (Step 3b) is recorded with no gap for this head; run
+   it now when it is not. Then mark the pull request ready: `gh pr ready <N>`. This puts it in reach of
    the target's merge queue. Adding it to the queue and merging it stay the
    owner's. A red run leaves the pull request a draft.
 4. Remove the proof checkout:
@@ -671,6 +720,8 @@ report and needs none.
   tiers is not green; every `SKIP` is inspected and named.
 - **Attribution is evidence or it is nothing.** An ambiguous failure stops
   the run; it never selects a convenient dossier.
+  A failure is isolated first (rerun alone, then alone on the target);
+  only one red alone on the head and green alone on the target is attributed.
 - **The pipeline merges only its own fix, preflight-repair and map-refresh pull requests.** The stub pull
   request into `development` is the user's, or `land_stub.py`'s where the user turned it
   on and every check it makes holds; never an agent's.

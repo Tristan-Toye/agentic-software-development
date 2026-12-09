@@ -146,7 +146,12 @@ or no specific field at all.
   whose `roles:` take the role and whose `paths:` match the change: facts
   about the repository, not instructions (`references/formats/repo-knowledge.md`).
   Paths for a free reader, one staged copy for a test author; absent with no
-  `knowledge` or no file in scope.
+  `knowledge` or no file in scope. A fix-mode implementer payload and every
+  reviewer lens carry it too: the change's scope there is the package rows plus
+  the paths the CRs name (`CRS`), the files of a given `SCOPE` and, with
+  `--review-base`, the files the build changed. An implementer and a reviewer
+  that skip the section can break a rule the repository states (a lint rule, a
+  naming rule) or ask for what the lint forbids.
 - **`OWNED_PATHS` is assigned by the orchestrator from `## Work packages`**,
   never negotiated by the agent, and disjoint across every concurrent spawn.
   `scripts/validate_pipeline.py` checks the disjointness before the fan-out.

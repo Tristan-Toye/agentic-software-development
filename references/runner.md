@@ -413,7 +413,7 @@ the recorded checkpoints.
   it after the merge queue has merged the stub's finished dossiers. Its
   sessions get `ASD_STUB_BRANCH=<branch>` and an allow rule for
   `scripts/stub_own_merge.py`, the one way the run merges: only its own fix,
-  map-refresh and development-sync pull requests, only into that stub, only
+  map-refresh and development-sync pull requests (the sync's `sync/<stub>-<date>` side branch included; a squash-only repository lands them by fast-forward so the base stays an ancestor), only into that stub, only
   green (`gh pr merge` stays in the deny list of every session).
 - **`--command plan`:** runs `/plan <ID>` for a planned dossier, under its own
   key; the dashboard's Plan button starts it.
