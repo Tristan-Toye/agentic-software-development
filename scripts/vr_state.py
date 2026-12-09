@@ -72,11 +72,22 @@ TRANSITIONS
     `any` (stereotype `any`) and is listed as UNGUARDED.
     Every status write also carries a `guard` (summary key `guards`, printed as "status
     writes by guard"): `in-statement` (state condition in the where clause), `cte` (the
-    condition is in a subquery or CTE of the literal), `locked-read` (no condition, but an
-    earlier literal of the same fn runs `select .. col .. from T .. for update`) and `none`.
+    condition is in a subquery or CTE of the literal), `helper-conjunct` (the where clause has
+    none, but a helper adds one, see below), `locked-read` (no condition, but an earlier read of
+    the column under lock, see below) and `none`.
     `--guard-aware` lists as UNGUARDED only the writes with guard `none`; without it a
-    locked-read write stays listed, tagged `[guard: locked-read]`. A guard added by a helper fn
-    (an extra where conjunct, a locked read in another fn) is not followed: such a write is `none`.
+    locked-read write stays listed, tagged `[guard: locked-read]`. A helper-conjunct write has
+    from-states, so it is no `any` arrow and never UNGUARDED.
+    Helpers are followed by name within the crate (the dir above `src/`; a name defined twice is
+    followed only when the file of the write defines it once), to depth 3 (a helper that calls a helper).
+      helper-conjunct: a string literal that holds no `update/select/insert/delete` and states a
+      condition on the column (`and status = 'running'`, also `status in (..)`), found in the fn of
+      the write, in a `const`/`static` that fn names, or in a fn it calls (and the consts and fns
+      those name). The condition gives the from-states, resolution `inferred`, evidence names the
+      fragment's place. A fragment on another column is no guard.
+      locked-read: an earlier SQL literal of the same fn, or of a helper the fn calls before the
+      write (depth 3), runs `select .. col .. from T .. for update`. The tool does not check that
+      the caller then tests the state: the lock is the guard. A helper called after the write is none.
     Builders: a fn whose literal is `update T set {x} where ..` is a template; a
     call `fn(\"col = 'to', ..\", ..)` in the same file instantiates it, unknown
     `{..}` placeholders blank, resolution `inferred` (a where fragment passed as a
@@ -1337,6 +1348,12 @@ def _rel_ok(s: set, m: set) -> bool:
     return (s <= m or m <= s) and len(inter) >= 2
 
 
+def _is_locked_select(txt: str, table: str, col: str) -> bool:
+    return bool(re.search(r"\bselect\b", txt, re.I) and re.search(r"\bfor\s+update\b", txt, re.I)
+                and re.search(r"\bfrom\s+(?:\w+\.)?%s\b" % re.escape(table), txt, re.I)
+                and re.search(r"\b%s\b" % re.escape(col), txt, re.I))
+
+
 def _locked_read(rf, groups, start: int, table: str, col: str) -> bool:
     """True when an earlier SQL literal of the same fn reads `table.col` under lock: `select .. col .. from table .. for update`."""
     fn = rf.fn_at(start)
@@ -1345,11 +1362,147 @@ def _locked_read(rf, groups, start: int, table: str, col: str) -> bool:
     for g in groups:
         if not (fn["open"] <= g["start"] < start) or rf.fn_at(g["start"]) is not fn:
             continue
-        txt = _normalize(g["parts"])[0]
-        if re.search(r"\bselect\b", txt, re.I) and re.search(r"\bfor\s+update\b", txt, re.I) \
-                and re.search(r"\bfrom\s+(?:\w+\.)?%s\b" % re.escape(table), txt, re.I) and re.search(r"\b%s\b" % re.escape(col), txt, re.I):
+        if _is_locked_select(_normalize(g["parts"])[0], table, col):
             return True
     return False
+
+
+HELPER_DEPTH = 3
+_STMT_RE = re.compile(r"\b(update|select|insert|delete)\b", re.I)
+_CALL_RE = re.compile(r"(?<![A-Za-z0-9_])([A-Za-z_]\w*)\s*(?:::\s*<[^>]*>\s*)?\(")
+_ID_RE = re.compile(r"(?<![A-Za-z0-9_])([A-Za-z_]\w*)(?![A-Za-z0-9_])")
+
+
+def _crate_key(rel: str) -> str:
+    i = rel.find("/src/")
+    if i >= 0:
+        return rel[:i]
+    return rel.rsplit("/", 1)[0] if "/" in rel else ""
+
+
+class HelperIndex:
+    """Name-based view of the fns and `&str` consts of each crate, to follow a guard added by a helper."""
+
+    def __init__(self, rust: dict):
+        self.rust = rust
+        self.fns = defaultdict(list)        # (crate, name) -> [(rel, rf, fn)]
+        self.crate_fns = defaultdict(list)  # crate -> [(rel, rf, fn)]
+        self.consts = defaultdict(list)     # (crate, name) -> [(rel, line, text)]
+        self._groups = {}
+        for rel, rf in sorted(rust.items()):
+            c = _crate_key(rel)
+            for fn in rf.fns():
+                self.fns[(c, fn["name"])].append((rel, rf, fn))
+                self.crate_fns[c].append((rel, rf, fn))
+            for g in self.groups(rel):
+                if rf.fn_at(g["start"]) is None:
+                    name = rf.label_at(g["start"])
+                    if name != "-":
+                        self.consts[(c, name)].append((rel, g["line"], _normalize(g["parts"])[0]))
+
+    def groups(self, rel):
+        if rel not in self._groups:
+            self._groups[rel] = literal_groups(self.rust[rel])
+        return self._groups[rel]
+
+    def resolve(self, rel: str, name: str):
+        """The one fn `name` of the crate of `rel` (the one in `rel` itself when several), else None."""
+        c = _crate_key(rel)
+        cands = self.fns.get((c, name), [])
+        if len(cands) > 1:
+            cands = [x for x in cands if x[0] == rel]
+        return cands[0] if len(cands) == 1 else None
+
+    def fn_groups(self, rel, rf, fn):
+        return [g for g in self.groups(rel) if fn["open"] <= g["start"] <= fn["end"] and rf.fn_at(g["start"]) is fn]
+
+    def callees(self, rel, rf, fn, a=None, b=None):
+        """Fns called by name in the body of `fn` between offsets a and b."""
+        a = fn["open"] if a is None else a
+        b = fn["end"] if b is None else b
+        out = []
+        for m in _CALL_RE.finditer(rf.code, a, b):
+            r = self.resolve(rel, m.group(1))
+            if r is not None and r[2] is not fn and r not in out:
+                out.append(r)
+        return out
+
+    def locked_read_via_helper(self, rel, rf, start, table, col) -> str | None:
+        """Name of a helper fn, called before `start` in the same fn (depth <= HELPER_DEPTH), that reads `table.col` under lock."""
+        fn = rf.fn_at(start)
+        if fn is None:
+            return None
+        seen = {id(fn)}
+
+        def walk(r, depth):
+            crel, crf, cfn = r
+            if id(cfn) in seen:
+                return None
+            seen.add(id(cfn))
+            for g in self.fn_groups(crel, crf, cfn):
+                if _is_locked_select(_normalize(g["parts"])[0], table, col):
+                    return cfn["name"]
+            if depth < HELPER_DEPTH:
+                for r2 in self.callees(crel, crf, cfn):
+                    hit = walk(r2, depth + 1)
+                    if hit:
+                        return hit
+            return None
+        for r in self.callees(rel, rf, fn, fn["open"], start):
+            hit = walk(r, 1)
+            if hit:
+                return hit
+        return None
+
+    def conjuncts(self, rel, rf, start, table, col, states, quals):
+        """(states, note) of a state condition added to the statement at `start` by a helper: a fragment literal
+        (`and status = 'x'`) in the fn, or in a const or fn it names (depth <= HELPER_DEPTH). None when there is none."""
+        c = _crate_key(rel)
+        fn = rf.fn_at(start)
+        if fn is not None:
+            ctx = [(rel, rf, fn)]
+        else:
+            name = rf.label_at(start)
+            ctx = [(r, f, x) for (r, f, x) in self.crate_fns[c]
+                   if name != "-" and re.search(r"(?<![A-Za-z0-9_])%s(?![A-Za-z0-9_])" % re.escape(name), f.code[x["open"]:x["end"]])]
+        found = []
+        seen = set()
+
+        def frag(txt, where, depth_note):
+            if _STMT_RE.search(txt):
+                return
+            t = re.sub(r"^\s*(and|or|where)\s+", "", txt, flags=re.I)
+            t = re.sub(r"(?<![A-Za-z0-9_])\w+\.(?=%s\b)" % re.escape(col), "", t, flags=re.I)
+            r = eval_cond(t, mask_quotes(t), 0, len(t), col, quals | {""}, states)
+            if r:
+                found.append((frozenset(r), "%s at %s" % (depth_note, where)))
+
+        def walk(r, depth, direct):
+            crel, crf, cfn = r
+            if id(cfn) in seen:
+                return
+            seen.add(id(cfn))
+            for g in self.fn_groups(crel, crf, cfn):
+                if direct and g["start"] == start:
+                    continue
+                frag(_normalize(g["parts"])[0], "%s:%d" % (crel, g["line"]), "helper fn %s" % cfn["name"] if not direct else "same-fn fragment")
+            body = crf.code[cfn["open"]:cfn["end"]]
+            for m in _ID_RE.finditer(body):
+                for crel2, cline, ctxt in self.consts.get((_crate_key(crel), m.group(1)), []):
+                    frag(ctxt, "%s:%d" % (crel2, cline), "const %s" % m.group(1))
+            if depth < HELPER_DEPTH:
+                for r2 in self.callees(crel, crf, cfn):
+                    walk(r2, depth + 1, False)
+        for r in ctx:
+            walk(r, 0, r[2] is fn)
+        if not found:
+            return None
+        st = found[0][0]
+        for s2, _ in found[1:]:
+            st = st & s2
+        if not st:
+            return None
+        return st, "; ".join(sorted({n for _, n in found}))
 
 
 def derive(repo: Path, name_re: str = NAME_RE_DEFAULT, col_re: str = COL_RE_DEFAULT, guard_aware: bool = False) -> dict:
@@ -1462,6 +1615,7 @@ def derive(repo: Path, name_re: str = NAME_RE_DEFAULT, col_re: str = COL_RE_DEFA
     mstates = {tc: list(m.states) for tc, m in by_tc.items()}
     bound = defaultdict(list)           # "table.col" -> [(path, line, fn, what)]
     unguarded, undeclared, writes = [], [], []
+    hidx = HelperIndex(rust)
     for rel in rs_files:
         rf = rust[rel]
         groups = literal_groups(rf)
@@ -1508,22 +1662,33 @@ def derive(repo: Path, name_re: str = NAME_RE_DEFAULT, col_re: str = COL_RE_DEFA
                 if f["kind"] == "initial":
                     m.initial[f["to"]].append((rel, line, "insert into %s%s (fn %s)" % (f["table"], note_b, fn)))
                     continue
-                res = "inferred" if (builder or f["how"] == "inferred") else "static"
+                hnote = None
+                if f["from"] is None and not builder:
+                    hc = hidx.conjuncts(rel, rf, start, f["table"], f["col"], mstates[(f["table"], f["col"])], {f["table"]})
+                    if hc:
+                        f = dict(f, **{"from": hc[0], "how": "helper"})
+                        hnote = hc[1]
+                res = "inferred" if (builder or f["how"] in ("inferred", "helper")) else "static"
                 if f["from"] is None:
+                    lnote = None
                     locked = _locked_read(rf, groups, start, f["table"], f["col"])
+                    if not locked:
+                        lnote = hidx.locked_read_via_helper(rel, rf, start, f["table"], f["col"])
+                        locked = lnote is not None
                     guard = "locked-read" if locked else "none"
+                    gtxt = "locked-read%s" % (" via helper fn %s" % lnote if lnote else "")
                     ev = (rel, line, "update %s set %s = '%s' with no state condition%s%s (fn %s)" % (
-                        f["table"], f["col"], f["to"], " (guard: locked-read)" if locked else "", note_b, fn))
+                        f["table"], f["col"], f["to"], " (guard: %s)" % gtxt if locked else "", note_b, fn))
                     m.add_trans(ANY, f["to"], res, ev, fn)
                     if not (locked and guard_aware):
-                        unguarded.append("%s: any -> %s at %s (fn %s)%s%s" % (m.label, f["to"], site, fn, note_b, " [guard: locked-read]" if locked else ""))
+                        unguarded.append("%s: any -> %s at %s (fn %s)%s%s" % (m.label, f["to"], site, fn, note_b, " [guard: %s]" % gtxt if locked else ""))
                 else:
-                    guard = "cte" if f["how"] == "inferred" else "in-statement"
+                    guard = "helper-conjunct" if f["how"] == "helper" else ("cte" if f["how"] == "inferred" else "in-statement")
                     for fr in sorted(f["from"]):
                         if fr not in m.states:
                             undeclared.append("%s: where-state '%s' at %s (fn %s) is not a declared state" % (m.label, fr, site, fn))
                             continue
-                        how = " (guard in subquery or CTE)" if f["how"] == "inferred" else ""
+                        how = " (guard in subquery or CTE)" if f["how"] == "inferred" else (" (guard: helper-conjunct, %s)" % hnote if hnote else "")
                         ev = (rel, line, "update %s set %s: '%s' -> '%s'%s%s (fn %s)" % (f["table"], f["col"], fr, f["to"], how, note_b, fn))
                         m.add_trans(fr, f["to"], res, ev, fn)
                 writes.append({"machine": m.label, "to": f["to"], "site": site, "fn": fn, "guard": guard})
@@ -2079,6 +2244,86 @@ mod tests {
         res2 = derive(repo)
         only = build_graph(repo, res2, "jobs")
         chk("--only restricts machines", [gg["label"] for gg in only["groups"]] == ["jobs.status"], [gg["label"] for gg in only["groups"]])
+    with tempfile.TemporaryDirectory() as td:
+        hrepo = Path(td) / "hrepo"
+        (hrepo / "migrations").mkdir(parents=True)
+        (hrepo / "crates/h/src").mkdir(parents=True)
+        (hrepo / "migrations/0001.sql").write_text(
+            "create table jobs (id text primary key, status text not null default 'queued' "
+            "check (status in ('queued','running','done','failed','held')), owner text);\n", encoding="utf-8")
+        (hrepo / "crates/h/src/lib.rs").write_text(r'''
+const ACTIVE: &str = " and status = 'running'";
+
+fn running_only() -> &'static str { "and status = 'running'" }
+fn wrap_guard(sql: &str) -> String { format!("{sql} {}", running_only()) }
+fn other_col() -> &'static str { "and owner = 'bob'" }
+
+async fn via_helper_fn(pool: &Pool) {
+    let q = format!("update jobs set status = 'done' where id = $1 {}", running_only());
+    sqlx::query(&q).execute(pool).await;
+}
+async fn via_const(pool: &Pool) {
+    let q = String::from("update jobs set status = 'failed' where id = $1") + ACTIVE;
+    sqlx::query(&q).execute(pool).await;
+}
+async fn via_push(pool: &Pool) {
+    let mut q = String::from("update jobs set status = 'held' where id = $1");
+    q.push_str(" and status = 'queued'");
+    sqlx::query(&q).execute(pool).await;
+}
+async fn via_transitive(pool: &Pool) {
+    let q = wrap_guard("update jobs set status = 'queued' where id = $1");
+    sqlx::query(&q).execute(pool).await;
+}
+async fn unrelated_helper(pool: &Pool) {
+    let q = format!("update jobs set status = 'held' where id = $1 {}", other_col());
+    sqlx::query(&q).execute(pool).await;
+}
+
+async fn read_locked(pool: &Pool) {
+    sqlx::query("select status from jobs where id = $1 for update").fetch_one(pool).await;
+}
+async fn read_locked_outer(pool: &Pool) { read_locked(pool).await; }
+async fn locked_direct_helper(pool: &Pool) {
+    let st = read_locked(pool).await;
+    match st { _ => {} }
+    sqlx::query("update jobs set status = 'done' where id = $1").execute(pool).await;
+}
+async fn locked_two_levels(pool: &Pool) {
+    read_locked_outer(pool).await;
+    sqlx::query("update jobs set status = 'failed' where id = $1").execute(pool).await;
+}
+async fn locked_after_write(pool: &Pool) {
+    sqlx::query("update jobs set status = 'held' where id = $1").execute(pool).await;
+    read_locked(pool).await;
+}
+async fn truly_unguarded(pool: &Pool) {
+    sqlx::query("update jobs set status = 'done' where id = $1 and owner = $2").execute(pool).await;
+}
+''', encoding="utf-8")
+        subprocess.run(["git", "init", "-q", str(hrepo)], capture_output=True)
+        subprocess.run(["git", "-C", str(hrepo), "remote", "add", "origin", "https://example.com/org/h.git"], capture_output=True)
+        hres = derive(hrepo)
+        hg = {(w["to"], w["fn"]): w["guard"] for w in hres["writes"]}
+        chk("helper conjunct: fragment fn, const, same-fn push_str, transitive wrapper",
+            (hg.get(("done", "via_helper_fn")), hg.get(("failed", "via_const")), hg.get(("held", "via_push")),
+             hg.get(("queued", "via_transitive"))) == ("helper-conjunct",) * 4, hg)
+        hm = hres["machines"]["jobs.status"]
+        chk("helper conjunct gives the from-state edge (inferred), not an any edge",
+            ("running", "done") in hm.trans and ("running", "failed") in hm.trans and ("queued", "held") in hm.trans
+            and ("running", "queued") in hm.trans and "inferred" in hm.trans[("running", "done")]["res"], list(hm.trans))
+        chk("a helper fragment on another column is no state guard",
+            hg.get(("held", "unrelated_helper")) == "none", hg)
+        chk("locked read in a helper (one level and two levels) is guard locked-read",
+            hg.get(("done", "locked_direct_helper")) == "locked-read" and hg.get(("failed", "locked_two_levels")) == "locked-read", hg)
+        chk("a locked read in a helper called AFTER the write is no guard", hg.get(("held", "locked_after_write")) == "none", hg)
+        ga = derive(hrepo, guard_aware=True)["unguarded"]
+        chk("a genuinely unguarded write is still guard none and UNGUARDED with --guard-aware",
+            hg.get(("done", "truly_unguarded")) == "none" and any("(fn truly_unguarded)" in u for u in ga), ga)
+        chk("--guard-aware: only guard none is UNGUARDED (helper locked reads and conjuncts are not)",
+            sorted(re.search(r"\(fn (\w+)\)", u).group(1) for u in ga) == ["locked_after_write", "truly_unguarded", "unrelated_helper"], ga)
+        chk("without --guard-aware a helper locked read stays listed, tagged with the helper",
+            any("(fn locked_direct_helper)" in u and "locked-read via helper fn read_locked" in u for u in hres["unguarded"]), hres["unguarded"])
     bad = results.count(False)
     print("%d checks, %d failed" % (len(results), bad))
     return 0 if bad == 0 else 1
@@ -2098,7 +2343,7 @@ def main(argv=None) -> int:
         p.add_argument("--name-regex", default=NAME_RE_DEFAULT)
         p.add_argument("--column-regex", default=COL_RE_DEFAULT)
         p.add_argument("--json", action="store_true")
-        p.add_argument("--guard-aware", action="store_true", help="UNGUARDED lists only writes whose guard is `none`: a write after a locked read of the column in the same fn (`select .. for update`) is not listed")
+        p.add_argument("--guard-aware", action="store_true", help="UNGUARDED lists only writes whose guard is `none`: a write after a locked read of the column (`select .. for update`) in the same fn or a helper it calls, and a write with a helper-conjunct, are not listed")
         p.add_argument("--hint", default=None, help="the refresh command `check` prints on drift as `run: HINT` (default: this tool's `build` with the same arguments)")
     args = ap.parse_args(argv)
     if args.selftest:
