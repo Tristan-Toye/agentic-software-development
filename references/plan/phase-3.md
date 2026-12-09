@@ -64,7 +64,11 @@ Always present; `n/a, because …` is a valid Choice.
   checksum manifest line, mirror copy and byte-identity test the scan lists
   for a file the change edits is named here too, and the contract states for
   each whether it changes. A copy that changes is owned by the same work
-  package as the file, with its checksum line.
+  package as the file, with its checksum line, and its path sits in that
+  package's owned paths: `validate_pipeline.py` refuses a `planned` or `ready`
+  dossier whose package changes a file while a checksum manifest, a mirror copy
+  or a byte-identity test of it has no owner (#736). A pin that stays valid is
+  logged `PIN-OK: <pin path> — <why>` in `## Build log`.
 - **R-BOUNDS** — every bound states its unit and how many units exist; a
   claimed ceiling writes `total = units x per-unit`. Units unknown → CONFIRM.
 - **R-STAGES** — for every worker, stage or task, list EVERY distinct product

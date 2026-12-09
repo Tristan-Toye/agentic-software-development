@@ -131,54 +131,68 @@ This is the step everything else depends on.
      member, and run them before the first push: they are repository-wide gates
      (below).
 
-    **With the plan's stubs reused (`CONTRACT-REUSED:` above)**, the files
-    already hold the contract: run the build check (`BUILD_CHECK`) on `X`,
-    diff the stubs against `## Contract` for any drift since the plan, and go
-    on to step 3. Everything below about materialising applies only when
-    nothing was reused.
+   **With the plan's stubs reused (`CONTRACT-REUSED:` above)**, the files
+   already hold the contract: run the build check (`BUILD_CHECK`) on `X`,
+   diff the stubs against `## Contract` for any drift since the plan, and go
+   on to step 3. Everything below about materialising applies only when
+   nothing was reused.
 
-    Then materialise `## Contract` in `X` as actual source: the types, the
-    signatures, and the documentation comments, in the language's own
-    documentation form. Bodies are stubs that fail loudly —
-    `raise NotImplementedError`, `unimplemented!()`,
-    `throw new NotImplementedException()` — and nothing else; `todo!()` reads
-    as unfinished work, so the failing-loud marker is the default unless this
-    repo's rules file names another.
+   Then materialise `## Contract` in `X` as actual source: the types, the
+   signatures, and the documentation comments, in the language's own
+   documentation form. Bodies are stubs that fail loudly —
+   `raise NotImplementedError`, `unimplemented!()`,
+   `throw new NotImplementedException()` — and nothing else; `todo!()` reads
+   as unfinished work, so the failing-loud marker is the default unless this
+   repo's rules file names another.
 
-    Detail: `ref_section` with `phase-2-conditional` and the heading "A new test file's runner registration is contract wiring you own". (when the contract creates a test file the target's gates require to be registered; log `RUNNER-REG:` either way.)
+   Detail: `ref_section` with `phase-2-conditional` and the heading "A new test file's runner registration is contract wiring you own". (when the contract creates a test file the target's gates require to be registered; log `RUNNER-REG:` either way.)
 
-    **Restate a borrowed rule in place; never cite it by name only.** A
-    documentation comment that says a member follows a rule defined elsewhere
-    (a rule of an earlier change, an ADR, "the edit-required rule of X") also
-    states that rule's observable clauses in the comment: which calls, how many
-    times, in what order relative to status writes and events. A blind test
-    author and an implementer cannot read the earlier dossier, so a by-name
-    reference gets the call left out. The contract reviewer reports a member
-    documented by reference only as an `AMBIGUITY`.
+   **Restate a borrowed rule in place; never cite it by name only.** A
+   documentation comment that says a member follows a rule defined elsewhere
+   (a rule of an earlier change, an ADR, "the edit-required rule of X") also
+   states that rule's observable clauses in the comment: which calls, how many
+   times, in what order relative to status writes and events. A blind test
+   author and an implementer cannot read the earlier dossier, so a by-name
+   reference gets the call left out. The contract reviewer reports a member
+   documented by reference only as an `AMBIGUITY`.
 
-    **Never cite an `(inferred)` comment as the contract.** A comment that
-    starts with `(inferred)` is a guess about the code. A member the contract
-    relies on needs an authored comment: write it here, and it replaces the
-    marker. The stub materialiser keeps any marker you leave byte-identical.
+   **Never cite an `(inferred)` comment as the contract.** A comment that
+   starts with `(inferred)` is a guess about the code. A member the contract
+   relies on needs an authored comment: write it here, and it replaces the
+   marker. The stub materialiser keeps any marker you leave byte-identical.
 
-    **Carry the definitions.** Every term `### Definitions` (under `## Contract`)
-    defines goes into the documentation of each type or member that uses it: a
-    blind author and the contract reviewer read the stubs alone. A term meant
-    for the dossier only is logged `DOSSIER-ONLY-TERMS: <term>, <term>`.
-    `--pre-fanout` refuses a term found in no owned stub file.
+   **Carry the definitions.** Every term `### Definitions` (under `## Contract`)
+   defines goes into the documentation of each type or member that uses it: a
+   blind author and the contract reviewer read the stubs alone. A term meant
+   for the dossier only is logged `DOSSIER-ONLY-TERMS: <term>, <term>`.
+   `--pre-fanout` refuses a term found in no owned stub file.
 
-    **Write a constant that the documentation describes by content at its
-    final value.** A `const` or `static` whose doc comment names its members (a
-    list of check names, a column list, a table of codes) holds that value in
-    the contract commit, never a placeholder (`&[]`, `""`, `0`): no package owns
-    the constant, so no implementer will fill it, and a blind test author who
-    reads the empty stub and the doc together finds them in conflict and
-    returns `GAP:`. `--pre-fanout` warns on such a constant.
+   **Write a constant that the documentation describes by content at its
+   final value.** A `const` or `static` whose doc comment names its members (a
+   list of check names, a column list, a table of codes) holds that value in
+   the contract commit, never a placeholder (`&[]`, `""`, `0`): no package owns
+   the constant, so no implementer will fill it, and a blind test author who
+   reads the empty stub and the doc together finds them in conflict and
+   returns `GAP:`. `--pre-fanout` warns on such a constant.
 
-    **Every stub body has an owner.** Each placeholder body the contract commit
-    writes must sit in a file that some package owns (a shared error type, a
-    code map and a seed are the usual misses). Add the file to a package's
-    owned paths now; Phase 3 refuses one that nobody owns.
+   **Every stub body has an owner, and the owner names the member.** Each
+   placeholder body the contract commit writes must sit in a file that some
+   package owns (a shared error type, a code map and a seed are the usual
+   misses), and the text of an owning package must name the member: its table
+   row, or the section or list item under `## Work packages` that starts with
+   the package ID. Write the bare name (`fmt`), the name qualified by its type
+   (`StoreError::fmt`, `StoreError.fmt`), or, for a trait impl block, the
+   phrase `Display for StoreError`. Add the file or the member to a package
+   now; Phase 3 refuses a body whose file nobody owns and a body whose member
+   no owner names.
+
+   **Every changed file's byte-identity pins have an owner (#736).** A file a
+   package changes may sit in a checksum manifest (`SHA256SUMS`, `*.sha256`,
+   `checksums*`), have a tracked copy with the same bytes, or be named in a
+   test that asserts two files are identical. `/plan` lists these pins
+   (`plan_flow.py pins`); give each one to the package that edits the file, so
+   the copy and its hash change in the same package. Phase 3 refuses a pin no
+   package owns. A pin that stays valid is logged `PIN-OK: <pin path> — <why>`.
 
    **A measured pin is never planned (#774).** A size, token, byte or query
    budget that a test pins is a measured value. Assign the budget spec to the
