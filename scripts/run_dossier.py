@@ -2245,11 +2245,13 @@ class Runner:
             self.log(f"headroom pick failed: {e}")
 
     def wait_for_stub(self) -> str | None:
-        """Poll scripts/stub_target.py until a stub can be built on (the integrated one merged, the next one cut)."""
-        self.save(state="waiting", questions=[], waiting_for="stub")
-        self.event("waiting for the stub being integrated to merge into development; a new stub is cut then", "waiting")
+        """Poll scripts/stub_target.py until a stub can be built on (the integrated one merged, the next one cut). A named
+        batch is never waited for while its stub PR is open: stub_target.py hands back that branch and the build joins it (the
+        stub PR grows and is re-verified); the wait is for the dated stub flow, and its event names the branch and PR, e.g.
+        "waiting for stub/2026-11-03 (#4028) to merge into development"."""
         poll = float(os.environ.get("ASD_STUB_POLL") or 300)
         script = os.environ.get("ASD_STUB_TARGET_BIN") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "stub_target.py")
+        announced = ""
         while not self.stopping:
             # --dossier: the dossier's `batch:` scopes the wait to its own batch's branch (stub_target.py)
             r = subprocess.run([sys.executable, script, "--root", self.root, "--dossier", str(self.dossier)], capture_output=True, text=True)
@@ -2257,7 +2259,18 @@ class Runner:
                 branch = r.stdout.strip().splitlines()[-1]
                 self.event(f"stub ready: {branch}", "running")
                 return branch
-            if r.returncode not in (0, 3):
+            if r.returncode == 3 and r.stdout.strip():
+                what = r.stdout.strip().splitlines()[-1].split()[-1]
+                if what != announced:
+                    announced = what
+                    try:
+                        import stub_target
+                        label, tgt = stub_target.stub_pr_label(self.root, what), branches.stub_target(self.root)
+                    except Exception:   # the label is a courtesy: the wait never fails over it
+                        label, tgt = what, "its target"
+                    self.save(state="waiting", questions=[], waiting_for="stub")
+                    self.event(f"waiting for {label} to merge into {tgt}; a new stub is cut then", "waiting")
+            elif r.returncode not in (0, 3):
                 self.log(f"stub_target failed: {(r.stderr or r.stdout).strip()[:200]}; trying again")
             end = time.time() + poll
             while time.time() < end and not self.stopping:
@@ -5793,7 +5806,7 @@ def selftest() -> int:
         rc = p.wait(timeout=60)
         env.pop("ASD_STUB_TARGET_BIN"); env.pop("ASD_STUB_POLL")
         check("stub breakpoint: waits without a question, then sends STUB READY with the new stub",
-              rc == 0 and any(t.startswith("waiting for the stub being integrated") for t in texts("W-39"))
+              rc == 0 and any(t.startswith("waiting for stub/2026-11-03") and "to merge into" in t for t in texts("W-39"))
               and any(m.startswith("STUB READY: stub/2026-11-09") for m in msgs(1)) and not any("asked" in t for t in texts("W-39")))
         check("stub breakpoint: the runner asks for the dossier's own branch (--dossier, so `batch:` scopes the wait)",
               all(l.endswith("--dossier W-39") for l in open(os.path.join(tmp, "st.args")).read().splitlines()) and os.path.getsize(os.path.join(tmp, "st.args")) > 0)
