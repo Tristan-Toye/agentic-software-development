@@ -67,7 +67,7 @@ function autoStateOf(repo: string, s: any): AutoState | null {
   }
 }
 
-type RunLike = { repo: string; root: string; main?: string; id: string; status: string; blockedBy: string[]; runner: { state: string; command?: string; pid: number; started: string } | null; deferred: { items: { id: string; state: string }[] }; followUps?: { parent: string; key: string; kind: string; summary: string; seed: string; planKey: string; src?: string; item?: string; dossier: string; legacy: boolean; updated: string }[] }
+type RunLike = { repo: string; root: string; main?: string; id: string; status: string; blockedBy: string[]; prBlockers?: Record<string, string>; runner: { state: string; command?: string; pid: number; started: string } | null; deferred: { items: { id: string; state: string }[] }; followUps?: { parent: string; key: string; kind: string; summary: string; seed: string; planKey: string; src?: string; item?: string; dossier: string; legacy: boolean; updated: string }[] }
 type StubLike = { branch: string; state: string; canIntegrate?: boolean }
 
 /** The facts `auto_work.py --tick` reads: per repository its root, its dossiers (status, blockers, runner, deferred items) and its open stubs. */
@@ -76,7 +76,8 @@ export function buildFacts(runs: RunLike[], stubs: { repo: string; main: string;
   for (const r of runs) {
     const root = r.main || r.root   // the repository's main checkout, as Start and Fix all deferred use
     if (!on(r.repo) || !root) continue
-    const f = (repos[r.repo] ??= { root, runs: [], stubs: [], mergedStubs: [], followUps: [] as any[] })
+    const f = (repos[r.repo] ??= { root, runs: [], stubs: [], mergedStubs: [], followUps: [] as any[], prBlockers: {} as Record<string, string> })
+    Object.assign(f.prBlockers, r.prBlockers ?? {})   // `PR-<n>` blockers' states (auto_work.py: only `done` frees a dependant)
     f.runs.push({
       id: r.id, status: r.status, blockedBy: r.blockedBy,
       runner: r.runner ? { state: r.runner.state, command: r.runner.command ?? "", pid: r.runner.pid, started: r.runner.started } : null,

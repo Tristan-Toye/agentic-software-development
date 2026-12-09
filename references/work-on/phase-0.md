@@ -91,7 +91,12 @@ from `origin/<branch>` and open this build's PR into `<branch>`, not into the ba
 --dossier <ID>` returns the same branch. Without a common branch it prints `stack: none` and exits 4: wait until
 the blockers are merged into one branch.
 
-It prints `<id>: met | not done (<status>) | built, not merged (<branch>)` per
+A `blocked_by` entry `PR-<n>` is a pull request of this repository (`gh pr view <n>`): `met` when merged into
+the base, `built, not merged (<head>)` when open (its head is a stack candidate exactly like a done dossier's open PR; merged into
+a branch that is not merged yet: that branch), `closed, not merged` when closed unmerged (never met, exit 4: tell the owner),
+`not done (missing)` when gh cannot find it.
+
+It prints `<id>: met | not done (<status>) | built, not merged (<branch>) | closed, not merged` per
 blocker and exits 4 while any is not `met`; it checks the blocker's branch head
 with `git merge-base --is-ancestor <head> <base>` (for a dossier with `batch: X`
 the base is `feature/X`, so a blocker of the same batch is met once its head is

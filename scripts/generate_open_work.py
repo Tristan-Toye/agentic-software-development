@@ -299,7 +299,8 @@ def resolve_ticket_blockers(dossiers: list[dict]) -> None:
     """Rewrite each ticket key in `blocked_by` to the id of the dossier whose
     `ticket:` (or `jira:`) is that key, in place. A key no dossier carries
     stays a key and is listed in the dossier's `blocked_tickets`: a ticket not
-    planned yet, which keeps blocking. Dossier ids (`W-014`) are left alone."""
+    planned yet, which keeps blocking. Dossier ids (`W-014`) and `PR-<n>` (a pull request of the repository, whose state only gh
+    knows: here it is an open blocker with the status `pull request`) are left alone."""
     by_id = {d["id"] for d in dossiers}
     by_ticket: dict[str, str] = {}
     for d in dossiers:
@@ -311,7 +312,7 @@ def resolve_ticket_blockers(dossiers: list[dict]) -> None:
         for b in d["blocked_by"]:
             if b not in by_id and b in by_ticket:
                 b = by_ticket[b]
-            elif b not in by_id and TICKET_KEY_RE.fullmatch(b) and not b.startswith("W-"):
+            elif b not in by_id and TICKET_KEY_RE.fullmatch(b) and not b.startswith(("W-", "PR-")):
                 d["blocked_tickets"].append(b)
             if b not in resolved:
                 resolved.append(b)
@@ -340,7 +341,7 @@ def classify(dossiers: list[dict], errors: list[dict], root: Path,
         status = d["status"]
 
         blockers = [{"id": b, "status": (by_id.get(b) or {}).get(
-            "status", "not planned" if b in d["blocked_tickets"] else "missing")}
+            "status", "not planned" if b in d["blocked_tickets"] else "pull request" if re.fullmatch(r"PR-\d+", b) else "missing")}
             for b in d["blocked_by"]]
         open_blockers = [b for b in blockers if b["status"] != "done"]
 
@@ -987,6 +988,11 @@ def selftest() -> int:
         check(keyed[1]["blocked_by"] == ["W-010", "ENG-99"], f"ticket keys resolved: {keyed[1]['blocked_by']}")
         check(keyed[1]["blocked_tickets"] == ["ENG-99"], f"unplanned ticket: {keyed[1]['blocked_tickets']}")
         check(keyed[1]["batch"] == "rfq", "batch is carried to the report")
+        prd = [dossier_from_text(_dossier("W-012", blocked_by=["PR-4165"], status="ready"), "c.md")]
+        resolve_ticket_blockers(prd)
+        check(prd[0]["blocked_by"] == ["PR-4165"] and prd[0]["blocked_tickets"] == [], f"PR-<n> is no ticket: {prd[0]}")
+        check(classify(prd, [], root, dt.datetime(2026, 8, 11).date())["sections"]["blocked"] == ["W-012"],
+              "a PR blocker keeps a ready dossier blocked in the overview")
         check(classify(keyed, [], root, dt.datetime(2026, 8, 11).date())["sections"]["blocked"] == ["W-011"],
               "an unplanned ticket blocks a ready dossier")
 

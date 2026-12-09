@@ -121,7 +121,9 @@ the recorded checkpoints.
       **Parking.** A `/work-on` started fresh (requeued, pressed, or started
       by automatic work) whose `blocked_by` names a dossier that is not
       `done` (the same rule as the dossier graph; a blocker with no dossier
-      file counts as missing) never opens a session or takes a slot: the run
+      file counts as missing; a `PR-<n>` entry is a pull request of the repository: met once merged
+      into the base, a stack candidate while open under `delivery.flows.branched_work` (else it waits),
+      `PR-<n> (closed, not merged)` and `PR-<n> (missing)` park and show on the card) never opens a session or takes a slot: the run
       ends `parked`, its record holding `parked.blockers` (`W-023
       (building)`), and the dashboard shows "parked · waits for W-023". The
       2-minute `revive` tick checks every parked run, with no age limit, and
@@ -398,7 +400,8 @@ the recorded checkpoints.
   branch and the build joins it (the event names the branch and the PR, e.g.
   "stub feature/x (#12) is being integrated; joining it"). A dossier whose
   blockers are built but not merged builds on the one branch that holds them all
-  (`stub: <branch>`), or waits until they are merged into one. A wait polls every
+  (`stub: <branch>`), or waits until they are merged into one; a blocker `PR-<n>` counts like a done
+  dossier with an open PR (its head is the branch), and a merged PR wakes the dependants like any merge. A wait polls every
   `ASD_STUB_POLL` / `ASD_PR_POLL` seconds as before, and also at once when
   `<repo>.merged.wake` in the runs directory changes: the dashboard's merge detector
   stamps it on every merged PR (Rule B), so no runner polls for minutes. The runner never merges
