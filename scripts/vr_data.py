@@ -951,7 +951,7 @@ def build_graph(d: dict) -> dict:
     nodes.extend(modules[k] for k in sorted(modules))
     edges.sort(key=lambda e: e["id"])
     return {
-        "schema_version": "1.1.0", "view": "data", "title": trunc("Data model of %s" % view_name, 100),
+        "schema_version": "1.2.0", "view": "data", "title": trunc("Data model of %s" % view_name, 100),
         "meta": {"repo": view_name, "generated_by": "extractor",
                  "tools": [{"name": "vr_data", "version": VERSION}],
                  "mermaid": {"type": "erDiagram", "header": "erDiagram"}},

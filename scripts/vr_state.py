@@ -109,7 +109,7 @@ from collections import defaultdict
 from pathlib import Path
 
 VERSION = "1.0.0"
-SCHEMA_VERSION = "1.1.0"
+SCHEMA_VERSION = "1.2.0"
 SKIP_DIRS = {"target", ".git", "node_modules", "vendor", ".discovery"}
 TEST_DIRS = {"tests", "benches", "examples"}
 NAME_RE_DEFAULT = r"(Status|State|Phase|Stage|Lifecycle)$"

@@ -86,7 +86,7 @@ except ImportError:  # pragma: no cover
 VERSION = "1.0.0"
 OUT_NAME = "process-view.json"
 CONFIG_NAME = "process-view.config.json"
-SCHEMA_VERSION = "1.1.0"
+SCHEMA_VERSION = "1.2.0"
 SKIP_DIRS = {"target", ".git", "node_modules", "vendor", ".discovery"}
 TEST_DIRS = {"tests", "benches", "examples"}
 EXCLUDED_CRATES = {"workspace-hack"}
