@@ -467,8 +467,11 @@ the recorded checkpoints.
   dossier whose Build log names one of its own questions (`<run key>.Qn`, the
   structural link that holds whatever wording its updates use), and an
   empty `<ID>-<slug>.md` created after it started, matched by its seed slug
-  (or the only live planning run). No second `/plan` or `/work-on` of such an
-  id starts: the launch refuses it, and a run that queued before the claim
+  (or the only live planning run). A `/plan` started from a ticket runs as
+  `<repo>.<TICKET>` (a bare id that names no dossier file of the repository)
+  and claims the same way, plus every dossier whose front matter names its
+  ticket (`ticket: ENG-799`), which /plan writes with the first draft. No
+  second `/plan` or `/work-on` of such an id starts: the launch refuses it, and a run that queued before the claim
   checks again once it has a slot and ends done, "not started", with no session.
 - **The product summary:** after the deferred report, one more short
   process runs `/product-summary <ID>` (`commands/product-summary.md`) on

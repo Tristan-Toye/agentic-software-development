@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Which dossier ids a LIVE /plan run has claimed but whose own run name does not carry them.
 
-A /plan started from a free-text seed runs as `<repo>.seed-<slug>`, and a plan-from-deferred run as
-`<repo>.<ID>.plan-D-n`. /plan claims the dossier id in Phase 1 and every later `stage` event of the run's jsonl names it
+A /plan started from a free-text seed runs as `<repo>.seed-<slug>`, a plan-from-deferred run as `<repo>.<ID>.plan-D-n`,
+and a /plan started from a ticket as `<repo>.<TICKET>` (envoy ENG-797/ENG-799/ENG-800, 2026-12-08: the kanban pull started a
+second /plan of W-016, W-017 and W-018 while the ticket-keyed runs were still writing them). /plan claims the dossier id in Phase 1 and every later `stage` event of the run's jsonl names it
 ("W-218 (claimed, final), key ..."); that is the one structured link from such a run to its dossier, and the dossier reads
 `planned` while the run is still at work. The dashboard (shared/questions/planning.ts) ports this parsing; both are pinned
 against the fixture shared/test/fixtures/planning-runs by their tests. Used by auto_work.py and run_dossier.py.
@@ -18,6 +19,8 @@ import re
 import datetime as dt
 import sys
 
+ID_RE = re.compile(r"^[A-Z][A-Z0-9]*-\d+$")
+TICKET_FM_RE = re.compile(r"^ticket:\s*[\"']?([A-Za-z][A-Za-z0-9]*-\d+)", re.M)
 LIVE = ("running", "testing", "waiting", "queued", "paused", "parked")
 LEADING_RE = re.compile(r"^\s*(?:Dossier\s+)?([A-Z][A-Z0-9]*-\d+)\b")   # "Dossier W-035 (minted ...", "W-035, local mode": two stage events opening with one id claim it
 CLAIMED_RE = re.compile(r"\b([A-Z][A-Z0-9]*-\d+)\s*\(?(?:claimed|minted)")   # "W-218 (claimed, final)", "W-219 claimed (claim_id exit 0)", "Dossier id W-037 minted locally"
@@ -39,18 +42,24 @@ def _question_ids(repo: str, text: str) -> list[str]:
 
 
 def planning_runs(repo: str, runs_dir: str) -> dict[str, dict]:
-    """{dossier id: {"key": run key, "state": runner state}} for every id a live seed run (`<repo>.seed-*`) or
-    plan-from-deferred run (`<repo>.<ID>.plan-D-n`) claimed. Never start a second /plan (or /work-on) on such an id."""
+    """{dossier id: {"key": run key, "state": runner state}} for every id a live seed run (`<repo>.seed-*`),
+    plan-from-deferred run (`<repo>.<ID>.plan-D-n`) or ticket-keyed run (`<repo>.<TICKET>`) claimed. Never start a second
+    /plan (or /work-on) on such an id."""
     out: dict[str, dict] = {}
     cands: list[tuple[str, str, dict]] = []
     for path in sorted(glob.glob(os.path.join(runs_dir, f"{glob.escape(repo)}.*.runner.json"))):
         key = os.path.basename(path)[: -len(".runner.json")]
         short = key[len(repo) + 1:]
-        if not (short.startswith("seed-") or re.search(r"\.plan-D-\d+$", short)):
+        st = _read_json(path) if ID_RE.match(short) else None
+        ticket = st is not None and _is_ticket_key(short, st)
+        if not (short.startswith("seed-") or re.search(r"\.plan-D-\d+$", short) or ticket):
             continue
-        st = _read_json(path)
+        st = st if st is not None else _read_json(path)
         if st.get("command") != "plan" or st.get("state") not in LIVE:
             continue
+        if ticket:
+            for m in _ticket_dossier_ids(short, st):
+                out.setdefault(m, {"key": key, "state": st.get("state")})
         for m in _question_ids(repo, " ".join(str(q) for q in st.get("questions") or [])):
             out.setdefault(m.upper(), {"key": key, "state": st.get("state")})
         try:
@@ -93,6 +102,44 @@ def planning_runs(repo: str, runs_dir: str) -> dict[str, dict]:
         pick = named or (fits if len(fits) == 1 else [])
         if pick:
             out[pid] = {"key": pick[0][0], "state": pick[0][1].get("state")}
+    return out
+
+
+def _dossier_names(st: dict) -> list[str]:
+    root = str(st.get("root") or "")
+    if not root:
+        return []
+    try:
+        return sorted(os.listdir(os.path.join(root, ".discovery", "dossiers")))
+    except OSError:
+        return []
+
+
+def _is_ticket_key(short: str, st: dict) -> bool:
+    """A run keyed by a bare id that names no dossier of its repository is keyed by a ticket (`/plan ENG-799`): the id it
+    claims is a new dossier's, never its own key. A run whose root is unknown, or whose key is a dossier's, is not."""
+    names = _dossier_names(st)
+    if not names:
+        return False
+    return not any(n == short + ".md" or n.startswith(short + "-") and n.endswith(".md") for n in names)
+
+
+def _ticket_dossier_ids(ticket: str, st: dict) -> list[str]:
+    """Ids of the dossiers whose front matter names this ticket (`ticket: ENG-799`): /plan writes it with the first
+    draft, before any claim wording, so it links the ticket-keyed run to the dossier it is writing."""
+    root, out = str(st.get("root") or ""), []
+    for name in _dossier_names(st):
+        m = re.match(r"([A-Z][A-Z0-9]*-\d+)(?:-.*)?\.md$", name)
+        if not m:
+            continue
+        try:
+            with open(os.path.join(root, ".discovery", "dossiers", name), encoding="utf-8", errors="replace") as fh:
+                text = fh.read(20000)
+        except OSError:
+            continue
+        fm = text.split("\n---", 1)[0] if text.startswith("---") else ""
+        if any(t.upper() == ticket.upper() for t in TICKET_FM_RE.findall(fm)):
+            out.append(m.group(1).upper())
     return out
 
 
@@ -217,6 +264,28 @@ def selftest() -> int:
         check("a dossier whose Build log names a live seed run's own question is that run's claim, whatever the wording "
               "(envoy W-009); a longer key that only starts with it is not",
               got.get("W-041", {}).get("key") == "q.seed-cognito-oidc-provider" and "W-042" not in got, got)
+        # A /plan keyed by a ticket (envoy ENG-799, 2026-12-08): the dossier naming the ticket is its claim while it lives.
+        with open(os.path.join(dd, "W-050-approver-routing.md"), "w") as fh:
+            fh.write("---\nid: W-050\nstatus: planned\nticket: ENG-799\n---\n\nticket: ENG-800 in the body is no link\n")
+        with open(os.path.join(dd, "W-051-labels.md"), "w") as fh:
+            fh.write("---\nid: W-051\nstatus: planned\nticket: \"ENG-800\"\n---\n")
+
+        def run(key: str, state: str = "running", root_: str = root) -> None:
+            with open(os.path.join(runs, f"q.{key}.runner.json"), "w") as fh:
+                json.dump({"command": "plan", "state": state, "root": root_, "started": "2020-01-01T00:00:00Z"}, fh)
+        run("ENG-799")
+        got = planning_runs("q", runs)
+        check("a live ticket-keyed /plan claims the dossier whose front matter names its ticket (envoy W-016)",
+              got.get("W-050", {}).get("key") == "q.ENG-799" and "W-051" not in got, got)
+        check("claimed_why refuses a second /plan of that dossier, and lets the ticket run itself go on",
+              "q.ENG-799" in claimed_why("q", runs, "W-050", "q.W-050") and claimed_why("q", runs, "W-050", "q.ENG-799") == "")
+        run("ENG-799", "done")
+        check("the ticket-keyed run finished: the dossier is free", "W-050" not in planning_runs("q", runs))
+        run("W-050")
+        run("W-051", root_="")
+        got = planning_runs("q", runs)
+        check("a run keyed by a dossier's own id is no ticket run (its key names a dossier file), nor one with no root",
+              "W-050" not in got and "W-051" not in got, got)
     return 1 if bad else 0
 
 
