@@ -167,6 +167,19 @@ This is the step everything else depends on.
     for the dossier only is logged `DOSSIER-ONLY-TERMS: <term>, <term>`.
     `--pre-fanout` refuses a term found in no owned stub file.
 
+    **Write a constant that the documentation describes by content at its
+    final value.** A `const` or `static` whose doc comment names its members (a
+    list of check names, a column list, a table of codes) holds that value in
+    the contract commit, never a placeholder (`&[]`, `""`, `0`): no package owns
+    the constant, so no implementer will fill it, and a blind test author who
+    reads the empty stub and the doc together finds them in conflict and
+    returns `GAP:`. `--pre-fanout` warns on such a constant.
+
+    **Every stub body has an owner.** Each placeholder body the contract commit
+    writes must sit in a file that some package owns (a shared error type, a
+    code map and a seed are the usual misses). Add the file to a package's
+    owned paths now; Phase 3 refuses one that nobody owns.
+
 3. **Refine the contract AND the packages while you write.** Materialising a
    contract exposes what a text section hides: a missing type, an unstated
    error, a return value that cannot express the promise, or a file that turns
