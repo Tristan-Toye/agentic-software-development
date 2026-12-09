@@ -58,6 +58,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import json
 import os
 import re
 import shlex
@@ -102,11 +103,13 @@ def stubs(root: str) -> list[str]:
 
 
 def into_dev(root: str, branch: str) -> str:
-    rc, out = gh(root, "pr", "list", "--head", branch, "--base", branches.stub_target(root), "--state", "all", "--json", "state", "-q", '[.[].state] | join(",")')
+    """The state of the branch's pull request into the target, the newest PR deciding: "open", "merged", "closed" (closed
+    without merging: a superseded branch, no work joins it and the batch's next branch is used, as after a merge), or ""
+    when it never had one (it still accepts work)."""
+    rc, out = gh(root, "pr", "list", "--head", branch, "--base", branches.stub_target(root), "--state", "all", "--json", "number,state", "-q", "sort_by(.number) | .[-1].state // empty")
     if rc != 0:
         raise RuntimeError("gh pr list failed: " + out[:200])
-    states = out.split(",") if out else []
-    return "open" if "OPEN" in states else "merged" if "MERGED" in states else ""
+    return {"OPEN": "open", "MERGED": "merged", "CLOSED": "closed"}.get(out.strip().upper(), "")
 
 
 def batch_of(root: str, dossier: str | None) -> str:
@@ -156,12 +159,20 @@ def _open_batch_branch(root: str, name: str) -> str:
     """The newest branch of batch `name` on origin whose PR into the target is not merged, or "" (none, or all merged)."""
     for b in sorted((x for x in (stubs(root) if name else []) if in_batch(root, name, x)), key=lambda x: -_family_rank(root, name, x)):
         try:
-            merged = into_dev(root, b) == "merged"   # an open batch PR keeps its branch the base; a merged one is behind the target
+            merged = into_dev(root, b) in ("merged", "closed")   # an open batch PR keeps its branch the base; a merged one is behind the target, a closed one superseded
         except RuntimeError:
             merged = False
         if not merged:
             return b
     return ""
+
+
+def joins(root: str) -> bool:
+    """Whether a build may merge into a batch branch whose stub PR is open: with a `<name>` pattern it joins (the stub grows)."""
+    try:
+        return "<name>" in branches.stub_pattern(root)
+    except Exception:
+        return False
 
 
 def stack_base(root: str, dossier: str | None) -> str:
@@ -362,6 +373,62 @@ def stack_target(root: str, dossier: str, base: str) -> tuple[str, list[str], st
     return tip, [f"stacking on {tip}: blockers {label} are done with open PRs on it; the PR takes {tip} as its base, and is retargeted when theirs merge"], ""
 
 
+# A dossier with one of these statuses has still to be built (or re-built); the others are built (`pr`: its PR is the merge
+# queue's to merge) or over (`done`, `dropped`, `abandoned`, `superseded`).
+BUILT_OR_OVER = ("pr", "done", "dropped", "abandoned", "superseded")
+LIVE_RUN = ("running", "testing", "waiting", "paused", "queued")
+
+
+def batch_waits(root: str, branch: str) -> list[str]:
+    """What keeps the named batch of `branch` from being integrated: `W-012 (building)` for each dossier whose `batch:` puts
+    it on this branch and whose status is not built or over, and `W-013 (plan run live)` for each live /plan run that targets
+    the batch (its run record's `batch`, else its dossier's). [] for an unnamed batch or a pattern without `<name>`: the
+    dated `stub/<date>` flow has no batch to wait for. The one rule behind auto work, Integrate and `merge_dossier.py --integrate`."""
+    if "<name>" not in branches.stub_pattern(root):
+        return []
+    out: list[str] = []
+    d = os.path.join(root, ".discovery", "dossiers")
+    try:
+        names = sorted(n for n in os.listdir(d) if n.endswith(".md"))
+    except OSError:
+        names = []
+    def mine(did: str, fm: str) -> bool:
+        name = branches.dossier_batch(root, os.path.join(d, did), fm)
+        return bool(name) and in_batch(root, name, branch)
+    for n in names:
+        try:
+            fm = _front(open(os.path.join(d, n), encoding="utf-8").read())
+        except OSError:
+            continue
+        i = re.search(r"(?m)^id:[ \t]*(\S+)", fm)
+        did = i.group(1) if i else (re.match(r"[A-Za-z]+-\d+", n) or [n[:-3]])[0]
+        status = (re.search(r"(?m)^status:[ \t]*([^\s#]+)", fm) or [None, ""])[1]
+        if status and status not in BUILT_OR_OVER and mine(n, fm):
+            out.append(f"{did} ({status})")
+    try:
+        import merge_dossier as md
+        rdir, repo = md.runs_dir(), md.repo_name(root)
+        runs = sorted(f for f in os.listdir(rdir) if f.startswith(repo + ".") and f.endswith(".runner.json"))
+    except Exception:
+        return out
+    for f in runs:
+        try:
+            st = json.load(open(os.path.join(rdir, f)))
+        except (OSError, ValueError):
+            continue
+        key = f[len(repo) + 1:-len(".runner.json")]
+        did = key.split(".", 1)[0]
+        pid = st.get("pid")
+        live = st.get("state") in LIVE_RUN and isinstance(pid, int) and pid > 0 and md.alive(pid)
+        if st.get("command") != "plan" or not live or any(x.startswith(did + " ") for x in out):
+            continue
+        fm = _dossier_front(root, did) or ""
+        name = st.get("batch") or branches.dossier_batch(root, did, fm)
+        if name and in_batch(root, str(name), branch):
+            out.append(f"{did} (plan run live)")
+    return out
+
+
 def build_base(root: str, name: str | None) -> str:
     """The ref a build's blockers must be in to count as merged: the batch's open branch, else the target."""
     try:
@@ -381,6 +448,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--contract-base", action="store_true", help="print the commit-ish /plan cuts the contract worktree from (needs --dossier)")
     ap.add_argument("--fork", help="with --contract-base: the answer when the dossier has no batch branch yet")
     ap.add_argument("--blockers", metavar="DOSSIER")
+    ap.add_argument("--integration-holds", metavar="BRANCH", help="print what keeps the batch of BRANCH from being integrated (dossiers not built yet, live plan runs), one per line; exit 4 when any")
     ap.add_argument("--base")
     ap.add_argument("--selftest", action="store_true")
     a = ap.parse_args(argv)
@@ -389,6 +457,11 @@ def main(argv: list[str] | None = None) -> int:
     if not a.root:
         ap.print_usage(sys.stderr); return 2
     try:
+        if a.integration_holds:
+            holds = batch_waits(a.root, a.integration_holds)
+            for h in holds:
+                print(h)
+            return 4 if holds else 0
         if a.blockers:
             if not a.base:
                 ap.print_usage(sys.stderr); return 2
@@ -415,6 +488,14 @@ def main(argv: list[str] | None = None) -> int:
             rc, out = target(a.root, a.dry_run, name)
             if rc == 0 and name and not a.dry_run and "<name>" in branches.stub_pattern(a.root) and into_dev(a.root, out) == "open":
                 print(f"joining {out}: its stub PR into {branches.stub_target(a.root)} is open and grows with this PR; the stub is re-verified on the new head", file=sys.stderr)
+                if a.dossier:
+                    try:
+                        import merge_dossier
+                        why = merge_dossier.pause_stub(a.root, out, a.dossier)
+                        if why:
+                            print(why, file=sys.stderr)
+                    except Exception as e:   # the pause is bookkeeping: a failure never stops the build from starting
+                        print(f"stub_target: could not pause the integration of {out}: {e}", file=sys.stderr)
             if rc == 0 or not a.wait:
                 print(out); return rc
             time.sleep(float(os.environ.get("ASD_STUB_POLL") or 300))
@@ -540,7 +621,8 @@ def selftest() -> int:
             put({"feature/alpha": "OPEN", "_pr:feature/alpha": "4028"})
             check("a wait text names the branch and its PR", stub_pr_label(w, "feature/alpha") == "feature/alpha (#4028)" and stub_pr_label(w, "feature/beta") == "feature/beta")
             put({"feature/alpha": "CLOSED"})
-            check("a closed (never merged) stub PR is no wait and no join: the branch takes work as before", integration_branch(w, "W-1") == (0, "feature/alpha"))
+            check("a branch whose newest PR is CLOSED is superseded: no work joins it, the batch's next branch is cut (as after a merge)",
+                  integration_branch(w, "W-1", True) == (0, "cut feature/alpha-2") and into_dev(w, "feature/alpha") == "closed" and _open_batch_branch(w, "alpha") == "")
             put({"feature/alpha": "OPEN"})
             put({"feature/alpha": "MERGED"})
             rc2, a2 = integration_branch(w, "W-1")

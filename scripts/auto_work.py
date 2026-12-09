@@ -1281,6 +1281,9 @@ def step_cycle(st: dict, facts: dict) -> bool:
             it.update(branch=pick["branch"], launched="" if not mine else now(), adopted=bool(mine))
         key = f"{st['repo']}.{it['branch'].replace('/', '-')}"
         if not it.get("launched"):
+            holds = integrate_holds(st["root"], it["branch"])
+            if holds:
+                st["note"] = f"not integrating {it['branch']}: waiting for {', '.join(holds[:6])}"; return False
             ok, out = start_integrate(st["root"], it["branch"])
             if not ok:
                 pause(st, "could not start Integrate: " + out, "integrate"); return False
@@ -1317,6 +1320,17 @@ LAND = land_stub.land_all
 
 
 # ---------------------------------------------------------------- handoff mode (auto_work.mode: handoff)
+def integrate_holds(root: str, branch: str) -> list[str]:
+    """What a named batch still waits for before it may be integrated: dossiers with that `batch:` not built yet (planned, ready,
+    building, review: blocked or not) and live /plan runs for it (`stub_target.batch_waits`, the one rule Integrate, `--integrate`
+    and the dashboard share). [] when nothing, or for an unnamed batch."""
+    try:
+        import stub_target
+        return stub_target.batch_waits(root, branch)
+    except Exception:
+        return []
+
+
 def batch_of(root: str, did: str) -> str:
     """A dossier's batch name ("" = the shared unnamed batch), the one derivation (`stub_target.batch_of`)."""
     try:
@@ -1401,6 +1415,10 @@ def handoff_launch(st: dict, facts: dict) -> list[str]:
             notes.append(f"{label}: waiting for a stub that can be integrated")
             continue
         b = pick["branch"]
+        holds = integrate_holds(root, b)
+        if holds:
+            notes.append(f"{label}: not integrated, waiting for {', '.join(holds[:6])}")
+            continue
         mine = (read_json(os.path.join(runs_dir(), f"{st['repo']}.{b.replace('/', '-')}.integrate.json"), {}) or {}).get("state") in ("merging", "stub")
         st["handoff"][b] = {"batch": name, "members": sorted(m["id"] for m in ms), "phase": "integrate" if mine else "docs", "docs": {},
                             "integrate": {"branch": b, "launched": now() if mine else "", "adopted": mine}, "started": now(), "note": ""}
@@ -1453,6 +1471,8 @@ def orphan_batches(st: dict, facts: dict) -> list[tuple[str, str, list[str]]]:
             continue
         cuts = sorted((s_["branch"] for s_ in facts.get("stubs") or [] if s_.get("branch") and stub_target.in_batch(root, name, s_["branch"])), reverse=True)
         b = cuts[0] if cuts else branches.batch_branch(root, name)
+        if integrate_holds(root, b):
+            continue
         if not branches.is_batch(root, b) or b in st["handoff"] or b in gone or b in merged_stubs or b in (st.get("seen") or []):
             continue
         slug = f"{repo}.{b.replace('/', '-')}"
@@ -1512,6 +1532,9 @@ def handoff_record_step(st: dict, facts: dict, branch: str, rec: dict) -> bool:
     if rec["phase"] == "integrate":
         it = rec["integrate"]
         if not it.get("launched"):
+            holds = integrate_holds(st["root"], branch)
+            if holds:
+                rec["note"] = f"not integrating {branch}: waiting for {', '.join(holds[:6])}"; return False
             ok, out = start_integrate(st["root"], branch)
             if not ok:
                 pause(st, f"{branch}: could not start Integrate: " + out, "integrate", batch=branch); return False
@@ -1522,6 +1545,18 @@ def handoff_record_step(st: dict, facts: dict, branch: str, rec: dict) -> bool:
             rec["phase"], rec["note"] = "waiting", ""
             return False
         rec["note"] = f"Integrate of {branch}: " + (ig.get("note") or "merging the finished dossiers")
+        return False
+    if ig.get("paused"):
+        # A dossier joined the batch while its stub PR was open and its /stub run was stopped (merge_dossier.pause_stub): not a failure.
+        # Once no dossier of the batch is left to build, Integrate starts again (it merges the joiners' PRs, then /stub proves the new head).
+        holds = integrate_holds(st["root"], branch)
+        if holds:
+            rec["note"] = f"integration of {branch} paused: waiting for {', '.join(holds[:6])}"; return False
+        ok, out = start_integrate(st["root"], branch)
+        if not ok:
+            pause(st, f"{branch}: could not start Integrate again after a joiner: " + out, "integrate", batch=branch); return False
+        rec["phase"], rec["note"] = "integrate", ""
+        rec["integrate"] = {**rec.get("integrate", {}), "branch": branch, "launched": now(), "adopted": False}
         return False
     sr = read_json(os.path.join(runs_dir(), key + ".runner.json"), {}) or {}   # waiting for the owner: the /stub run, then the merge
     if sr.get("command") == "stub" and sr.get("state") in ("failed", "stopped"):
@@ -2686,6 +2721,7 @@ def selftest() -> int:
     plan_blocked_selftest(check)
     batch_selftest(check)
     handoff_selftest(check)
+    holds_selftest(check)
     land_dirs_ok = [land_stub.settings_path(), runs_dir()] != real_dirs
     check("the selftest used its own settings and runs directory", land_dirs_ok)
     print("FAILED: " + ", ".join(fails) if fails else "all ok")
@@ -2843,6 +2879,54 @@ def batch_selftest(check) -> None:
 
 
 
+def holds_selftest(check) -> None:
+    """A batch is integrated only when nothing of it is left to build (integrate_holds), and an integration paused by a joiner starts
+    again once nothing is (handoff_record_step)."""
+    global start_integrate
+    keys = ("ASD_RUNS_DIR", "ASD_PROFILE")
+    saved = {k: os.environ.get(k) for k in keys}
+    real = start_integrate
+    with tempfile.TemporaryDirectory() as tmp:
+        runs, root = os.path.join(tmp, "runs"), os.path.join(tmp, "hold-repo")
+        dd = os.path.join(root, ".discovery", "dossiers")
+        os.makedirs(runs); os.makedirs(dd)
+        prof = os.path.join(tmp, "profile.json")
+        json.dump({"branches": {"base": "main", "release": None},
+                   "delivery": {"stub": {"branch": "feature/<name>", "target": "main", "verify": "ci"}}}, open(prof, "w"))
+        os.environ.update(ASD_RUNS_DIR=runs, ASD_PROFILE=prof)
+        repo = repo_name(root)
+        doc = lambda f, status, batch="alpha": open(os.path.join(dd, f + ".md"), "w").write(f"---\nid: {f[:4]}\nstatus: {status}\nbatch: {batch}\n---\n")
+        calls: list[str] = []
+        try:
+            doc("W-01-a", "done"); doc("W-02-b", "pr"); doc("W-03-c", "dropped"); doc("W-04-d", "ready", "beta")
+            check("holds: built (pr), done and dropped dossiers of the batch hold nothing; another batch's does not count", integrate_holds(root, "feature/alpha") == [])
+            doc("W-05-e", "planned"); doc("W-06-f", "building")
+            check("holds: a planned or building dossier of the batch holds the integration, and the note names it",
+                  integrate_holds(root, "feature/alpha") == ["W-05 (planned)", "W-06 (building)"], str(integrate_holds(root, "feature/alpha")))
+            doc("W-05-e", "done"); doc("W-06-f", "done")
+            write_atomic(os.path.join(runs, f"{repo}.W-07.runner.json"), {"state": "running", "command": "plan", "pid": os.getpid(), "batch": "alpha"})
+            check("holds: a live /plan run for the batch holds it", integrate_holds(root, "feature/alpha") == ["W-07 (plan run live)"], str(integrate_holds(root, "feature/alpha")))
+            os.remove(os.path.join(runs, f"{repo}.W-07.runner.json"))
+            check("holds: nothing left, nothing held", integrate_holds(root, "feature/alpha") == [])
+            # the paused integration (a dossier joined the open batch and its /stub run was stopped)
+            start_integrate = lambda r, b: (calls.append(b) or (True, ""))
+            st = {"repo": repo, "root": root, "seen": [], "members": [], "handoff": {}, "paused": False, "done_batches": []}
+            rec = {"batch": "alpha", "members": ["W-01"], "phase": "waiting", "docs": {}, "integrate": {"branch": "feature/alpha", "launched": "t", "adopted": False}, "note": ""}
+            write_atomic(os.path.join(runs, f"{repo}.feature-alpha.integrate.json"), {"state": "paused", "paused": {"joiners": ["W-08"]}})
+            write_atomic(os.path.join(runs, f"{repo}.feature-alpha.runner.json"), {"state": "stopped", "command": "stub"})
+            doc("W-08-j", "building")
+            handoff_record_step(st, {}, "feature/alpha", rec)
+            check("paused: the joiner is still building: no relaunch, no failure pause, the note says what it waits for",
+                  calls == [] and not st["paused"] and "paused" in rec["note"] and "W-08 (building)" in rec["note"] and rec["phase"] == "waiting", str((calls, rec, st["paused"])))
+            doc("W-08-j", "pr")
+            handoff_record_step(st, {}, "feature/alpha", rec)
+            check("paused: once the joiner is built, Integrate (and with it /stub) starts again, once", calls == ["feature/alpha"] and rec["phase"] == "integrate" and not st["paused"], str((calls, rec)))
+        finally:
+            start_integrate = real
+            for k, v in saved.items():
+                os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+
+
 def handoff_selftest(check) -> None:
     """auto_work.mode: handoff, end to end through tick_repo with fake runner, merge and docs scripts: no fix-deferred, no land,
     one Integrate per whole batch, batches independent, the frontier pulled after a handoff, the owner's merge ends a batch;
@@ -2885,6 +2969,11 @@ def handoff_selftest(check) -> None:
                 return {"id": id_, "status": status, "blockedBy": list(blocked), "runner": rn, "deferred": [{"id": d, "state": "open"} for d in deferred]}
             stubs = [{"branch": f"feature/{n}", "state": "accepting", "canIntegrate": True} for n in ("one", "two", "shared")]
             def tk(runs_, **kw):
+                for r_ in runs_:   # the dossier files say what the facts say: integrate_holds reads them
+                    for fn in os.listdir(dd):
+                        if fn.startswith(r_["id"] + "-"):
+                            txt = open(os.path.join(dd, fn)).read()
+                            open(os.path.join(dd, fn), "w").write(re.sub(r"(?m)^status:.*$", "status: " + str(r_["status"]), txt, 1))
                 tick_repo(repo, {"root": root, "runs": runs_, "stubs": kw.get("stubs", stubs), "mergedStubs": kw.get("merged", [])})
                 time.sleep(0.6)   # Integrate is a detached process: let the fake one write its line
             state = lambda: read_json(state_path(repo), {}) or {}

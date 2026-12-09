@@ -358,6 +358,9 @@ def plan(root: str, dossier: str) -> tuple[list[dict], str]:
         drafts = [p for p in chain if p.get("isDraft")]
         return ([], "still a draft: " + ", ".join(f"#{p['number']}" for p in drafts) + "; mark it ready for review first") if drafts else (chain, "")
     if not is_stub(base, root):
+        under = next((p for p in prs if p.get("headRefName") == base), None)
+        if under:   # a dossier stacked on a done blocker's open PR: it merges once that PR has (restack then moves it to that PR's base)
+            return [], f"#{chain[0]['number']} is stacked on #{under['number']} ({base}); it merges once that pull request has merged and been retargeted"
         # Deleting a merged stub's branch (delete-on-merge) makes GitHub move its open PRs to development: such a PR
         # still belongs on a stub and moves to the accepting one below, like a PR whose old stub branch is kept.
         was = moved_off(root, chain[0]["number"]) if base == branches.stub_target(root) else ""
@@ -376,7 +379,7 @@ def plan(root: str, dossier: str) -> tuple[list[dict], str]:
     # development: before that, the next stub lacks the old batch and the retargeted PR would carry it along.
     state = stub_into_dev(root, base)
     picked = (read_json(os.path.join(runs_dir(), f"{repo_name(root)}.{base.replace('/', '-')}.integrate.json"), {}) or {}).get("finished") or []
-    if state == "open" and dossier not in picked:
+    if state == "open" and dossier not in picked and not stub_target.joins(root):
         return [], f"its stub {base} is being integrated into {branches.stub_target(root)}; it moves to the next stub once that merges"
     if state == "merged":
         nxt, why = accepting_stub(root, base, dossier)
@@ -425,6 +428,67 @@ def stub_into_dev(root: str, stub: str) -> str:
     rc, out = gh(root, "pr", "list", "--head", stub, "--base", branches.stub_target(root), "--state", "all", "--json", "state", "-q", "[.[].state] | join(\",\")")
     states = out.split(",") if rc == 0 and out else []
     return "open" if "OPEN" in states else "merged" if "MERGED" in states else ""
+
+
+def pause_stub(root: str, branch: str, joiner: str) -> str:
+    """A dossier joined the batch `branch` while its stub PR is open: the stub's head is about to change, so a /stub run
+    that is still verifying it is stopped (the runner's own `stop`, never a kill), and the integration record says
+    `integration paused: <joiner> joined; re-runs when the batch's dossiers are done` (`paused` with the joiners, `reverify`).
+    The stub PR stays open. Auto work (handoff) starts Integrate again, and with it /stub, once no dossier of the batch is
+    left to build (`stub_target.batch_waits`). Returns the line it wrote, "" when it had nothing to do (the stub is not
+    being integrated, or this dossier was recorded before)."""
+    if stub_into_dev(root, branch) != "open":
+        return ""
+    key = f"{repo_name(root)}.{branch.replace('/', '-')}"
+    path = os.path.join(runs_dir(), key + ".integrate.json")
+    cur = read_json(path, {}) or {}
+    paused = cur.get("paused") or {}
+    if joiner in (paused.get("joiners") or []):
+        return ""
+    sr = read_json(os.path.join(runs_dir(), key + ".runner.json"), {}) or {}
+    stopped = ""
+    if sr.get("command") == "stub" and run_live(key):
+        r = subprocess.run([sys.executable, RUNNER, "stop", branch.replace("/", "-"), "--root", root], capture_output=True, text=True, timeout=120)
+        stopped = " The live /stub run was stopped: it verified a head that is about to change." if r.returncode == 0 else f" Stopping the live /stub run failed: {(r.stdout + r.stderr).strip()[:120]}."
+    text = f"integration paused: {joiner} joined; re-runs when the batch's dossiers are done"
+    write_json(path, {**cur, "state": "paused", "paused": {"joiners": sorted(set(paused.get("joiners") or []) | {joiner}), "since": paused.get("since") or now()},
+                      "reverify": f"new head: {joiner} joined {branch}", "note": text, "error": "", "ts": now()})
+    append_line(os.path.join(runs_dir(), key + ".jsonl"), {"ts": now(), "kind": "update", "text": text + "." + stopped + " The stub's pull request stays open and its receipt is stale (re-verify: new head)."})
+    return text
+
+
+def mark_reverify(root: str, base: str, dossier: str) -> None:
+    """A dossier's PR merged into `base`, a stub whose PR into the target is open: the stub's head moved, so its receipt
+    (bound to one head SHA) is stale. The integration record says `re-verify: new head`; `land_stub.py` refuses the stub until
+    the PR body's STUB-HEAD names the new head, i.e. until /stub has run again."""
+    if not is_stub(base, root) or stub_into_dev(root, base) != "open":
+        return
+    key = f"{repo_name(root)}.{base.replace('/', '-')}"
+    path = os.path.join(runs_dir(), key + ".integrate.json")
+    cur = read_json(path, {}) or {}
+    write_json(path, {**cur, "reverify": f"new head: {dossier} merged into {base}", "ts": now()})
+    append_line(os.path.join(runs_dir(), key + ".jsonl"), {"ts": now(), "kind": "update", "text": f"re-verify: new head. {dossier} merged into {base} while its pull request into {branches.stub_target(root)} is open; the earlier /stub receipt names the old head."})
+
+
+def restack(root: str, merged_heads: list[str], new_base: str) -> list[str]:
+    """A pull request merged and its head branches are `merged_heads`: every open PR whose base is one of them (a dossier stacked
+    on a done blocker) is retargeted to `new_base`, the merged PR's own base, and `new_base` is merged into its branch (a merge,
+    never a rebase or a force-push: with squash merges it brings the same content under a new commit, which merges trivially).
+    One line per PR; a conflict is left as it is for /after-merge or /resolve-merge to settle."""
+    rc, out = gh(root, "pr", "list", "--state", "open", "--limit", "200", "--json", "number,headRefName,baseRefName")
+    if rc != 0:
+        return [f"gh pr list failed: {out[:160]}"]
+    prs = json.loads(out or "[]")
+    lines = []
+    for p in prs:
+        if p.get("baseRefName") not in merged_heads or p.get("headRefName") in merged_heads:
+            continue
+        rc, o = move_base(root, stacked_on(prs, p["number"]), new_base)
+        if rc != 0:
+            lines.append(f"could not retarget #{p['number']} to {new_base}: {o[:160]}"); continue
+        why = merge_base_in(root, p["headRefName"], new_base)
+        lines.append(f"retargeted #{p['number']} {p['headRefName']} from {p['baseRefName']} to {new_base}" + (f"; merging {new_base} into it: {why}" if why else f" and merged {new_base} into it"))
+    return lines
 
 
 def accepting_stub(root: str, old: str, dossier: str | None = None) -> tuple[str, str]:
@@ -610,6 +674,9 @@ def merge(root: str, dossier: str, method: str, dry: bool, no_cleanup: bool = Fa
     close_failure_questions(key)
     append_line(os.path.join(d, key + ".jsonl"), {"ts": now(), "kind": "runner", "text": f"merged {label} into {base}" + (" as one stack" if len(nums) > 1 else "") + f" ({source_text(by)})"})
     mark_detector(repo, chain, dossier)
+    mark_reverify(root, base, dossier)
+    for ln in restack(root, [p["headRefName"] for p in chain], base):
+        append_line(os.path.join(d, key + ".jsonl"), {"ts": now(), "kind": "runner", "text": ln})
     if no_cleanup:
         print(f"merge_dossier: merged {label} into {base}")
         return 0
@@ -2076,7 +2143,9 @@ def kanban_dossiers(root: str) -> list[str]:
     return [i for i in stub_dossiers(root, branches.kanban_target(root)) if i in kanban_ids(root)]
 
 
-def integrate(root: str, branch: str) -> int:
+def integrate(root: str, branch: str, override: bool = False) -> int:
+    """Merge the finished dossiers on the batch through the queue, then start /stub. Refused while a dossier of the named batch
+    is still to be built or a plan run for it is live (`stub_target.batch_waits`), unless `override` (the owner's force)."""
     repo = repo_name(root); slug = branch.replace("/", "-"); key = f"{repo}.{slug}"
     log = os.path.join(runs_dir(), key + ".jsonl")
     st_path = os.path.join(runs_dir(), key + ".integrate.json")
@@ -2092,6 +2161,13 @@ def integrate(root: str, branch: str) -> int:
         write_json(st_path, {**(read_json(st_path, {}) or {}), "ts": now(), "pid": os.getpid(), **kw})
     def line(text, kind="runner"):
         append_line(log, {"ts": now(), "kind": kind, "text": text})
+    sys.path.insert(0, HERE)
+    import stub_target
+    holds = [] if override else stub_target.batch_waits(root, branch)
+    if holds:
+        why = f"not integrating {branch}: still to come for its batch: " + ", ".join(holds) + " (--override-pending forces it)"
+        line(why[0].upper() + why[1:], "update")
+        state(state="failed", error=why); return 1
     line(f"start /merge-queue {branch}")
     # Step 1: the stub's pull request into development. Opening it closes the stub: new work goes to the next one.
     # A stub nothing was merged into yet has no commits beyond development, and GitHub refuses that PR: it then
@@ -2142,7 +2218,7 @@ def integrate(root: str, branch: str) -> int:
                + (f"; still in flight: {', '.join(inflight)}" if inflight else ""))
         line(why[0].upper() + why[1:] + ".", "update")
         state(state="failed", error=why); return 1
-    state(state="merging", finished=finished, inflight=inflight, error="", root=root, branch=branch)
+    state(state="merging", finished=finished, inflight=inflight, error="", root=root, branch=branch, paused=None)
     line(("Integrating " + branch + ". Merging the finished dossiers first, in order: " + (", ".join(finished) or "none") + "."
           + (f" Still in flight, so they move to the next stub once this one is in {target}: " + ", ".join(inflight) + "." if inflight else "")
           + (" Not part of this integration, because no dossier owns them: " + ", ".join(f"#{p['number']} {p['headRefName']}" for p in others) + f". A PR that changes only documents can go straight to {branches.base(root)}; any other goes to the next stub." if others else "")), "update")
@@ -2165,6 +2241,10 @@ def integrate(root: str, branch: str) -> int:
         ok, out = open_pr()
         if not ok:
             state(state="failed", error=f"could not open the stub's PR into {target}: " + out[-200:]); return 1
+    if (read_json(st_path, {}) or {}).get("paused"):   # a dossier joined the batch while the queue was merging: its stub head is about to change again
+        line("Not starting /stub: a dossier joined the batch meanwhile; the integration re-runs when the batch's dossiers are done.", "update")
+        return 0
+    state(reverify="")
     run = {"stack-suite": "the full stack run", "proofs": "the local proof run", "ci": "the CI wait"}[verify]
     line("All finished dossiers are merged into " + branch + f". Starting /stub: {run}, the audit and the stub's PR into {target}.", "update")
     start_stub(root, branch, slug)
@@ -3480,6 +3560,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--revive", action="store_true", help="restart any merge queue with work whose worker is gone")
     ap.add_argument("--enqueue-pr", metavar="N", type=int, help="add a non-code PR into development to the merge queue")
     ap.add_argument("--integrate", metavar="STUB", help="merge every finished dossier on the stub through the queue, then start /stub")
+    ap.add_argument("--override-pending", action="store_true", help="with --integrate: integrate although dossiers of the batch are still to be built or a plan run for it is live")
+    ap.add_argument("--restack", metavar="MERGED_HEAD", action="append", help="after a PR with this head branch merged (repeat for a stack): retarget the open PRs stacked on it to --into and merge --into into their branches")
+    ap.add_argument("--into", help="with --restack: the merged PR's base")
     ap.add_argument("--stub-dossiers", metavar="STUB", help="print the dossiers with an open pull request into the stub, one per line")
     ap.add_argument("--stub-title", metavar="STUB", help="print the title of the stub's pull request: type(scope): summary of its dossiers")
     ap.add_argument("--kanban-dossiers", action="store_true", help="print the kanban dossiers with an open pull request into development, one per line")
@@ -3536,7 +3619,11 @@ def main(argv: list[str] | None = None) -> int:
     if a.integrate and a.root:
         if not branches.stub_branch_ok(os.path.abspath(a.root), a.integrate):
             print("merge_dossier: --integrate takes a stub branch, e.g. stub/2026-11-03 (or the profile's batch prefix, feature/<name>)", file=sys.stderr); return 2
-        return integrate(os.path.abspath(a.root), a.integrate)
+        return integrate(os.path.abspath(a.root), a.integrate, a.override_pending)
+    if a.restack and a.into and a.root:
+        lines = restack(os.path.abspath(a.root), a.restack, a.into)
+        print("\n".join(lines) or "nothing stacked on it")
+        return 1 if any(l.startswith(("could not", "gh pr list failed")) or l.rstrip().endswith("conflict") for l in lines) else 0
     if not a.id or not a.root or not re.fullmatch(r"[A-Za-z][A-Za-z0-9]*-\d+", a.id):
         ap.print_usage(sys.stderr)
         return 2
