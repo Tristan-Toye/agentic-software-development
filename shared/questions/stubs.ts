@@ -161,10 +161,15 @@ export function stubStage(text: string): string {
   for (const m of text.matchAll(/^#{2,3}\s+((?:Step\s+\d+|Round\b).*?)\s*$/gm)) last = m[1]
   return last
 }
-export function stubState(pr: { state: string } | null): Stub["state"] {
+/**
+ * The stub's state from its newest PR into the target. A PR closed without merging (`CLOSED`: superseded or abandoned,
+ * e.g. #4031 closed for #4143) is `closed`: the dashboard hides that branch and takes no work into it. A later PR
+ * for the same branch is newer, so a re-opened integration shows again.
+ */
+export function stubState(pr: { state: string } | null): Stub["state"] | "closed" {
   if (!pr) return "accepting"
   const s = pr.state.toUpperCase()
-  return s === "MERGED" ? "merged" : s === "OPEN" ? "integrating" : "accepting"
+  return s === "MERGED" ? "merged" : s === "OPEN" ? "integrating" : s === "CLOSED" ? "closed" : "accepting"
 }
 export const stubDate = (branch: string): string => branch.match(/\d{4}-\d{2}-\d{2}/)?.[0] ?? ""
 export function summarizeChecks(rollup: any[]): { green: number; red: number; pending: number } {
@@ -342,6 +347,7 @@ export async function buildStubsWithRoots(questions: Question[], now = Date.now(
       const ids = dossiersOnMerges(subjects, prToDossier, new Set(byId.keys()))
       const dossiers = ids.map((id) => mk(id, "merged"))
       const state = stubState(pr)
+      if (state === "closed") continue
       stubs.push({
         branch, cut: stubDate(branch) || recordDate(recordFile(main, branch)) || date.slice(0, 10), state, stage: state === "integrating" ? recordStage(main, branch) : "",
         refAge: date, pr, dossiers, members: [],
