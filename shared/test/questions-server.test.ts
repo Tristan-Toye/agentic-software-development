@@ -769,6 +769,20 @@ check("timeline: a step line and a counted suite result are on the timeline; a b
     check("planning: a dossier whose Build log names a live seed run's own question is its claim (envoy W-009); a longer key is not (same case as planning_runs.py)",
       bl["W-041"]?.key === "q.seed-cognito-oidc-provider" && !bl["W-042"], JSON.stringify(bl))
     check("planning: the async read gives the same build-log claims", (await planningRunsAsync("q", pruns))["W-041"]?.key === "q.seed-cognito-oidc-provider")
+    // A /plan keyed by a ticket (envoy ENG-799, 2026-12-08): the dossier whose front matter names the ticket is its claim.
+    writeFileSync(join(pdd, "W-050-approver-routing.md"), "---\nid: W-050\nstatus: planned\nticket: ENG-799\n---\n\nticket: ENG-800 in the body is no link\n")
+    writeFileSync(join(pdd, "W-051-labels.md"), "---\nid: W-051\nstatus: planned\nticket: \"ENG-800\"\n---\n")
+    const tRun = (key: string, state = "running", root = proot) =>
+      writeFileSync(join(pruns, `q.${key}.runner.json`), JSON.stringify({ command: "plan", state, root, started: "2020-01-01T00:00:00Z" }))
+    tRun("ENG-799")
+    const tk = planningRuns("q", pruns)
+    check("planning: a live ticket-keyed /plan claims the dossier whose front matter names its ticket (envoy W-016)",
+      tk["W-050"]?.key === "q.ENG-799" && !tk["W-051"], JSON.stringify(tk))
+    check("planning: the async read gives the same ticket claim", (await planningRunsAsync("q", pruns))["W-050"]?.key === "q.ENG-799")
+    tRun("ENG-799", "done"); tRun("W-050"); tRun("W-051", "running", "")
+    const tk2 = planningRuns("q", pruns)
+    check("planning: a finished ticket run frees the dossier; a run keyed by a dossier's own id, or with no root, is no ticket run",
+      !tk2["W-050"] && !tk2["W-051"], JSON.stringify(tk2))
     rmSync(ptmp, { recursive: true, force: true })
   }
   check("controls: a ticket key in blocked_by resolves to its dossier; an unplanned one stays and keeps blocking", (() => {

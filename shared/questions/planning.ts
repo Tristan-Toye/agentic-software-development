@@ -1,5 +1,6 @@
 // Dossier ids a LIVE /plan run has claimed under another run name. Contract: references/runner.md.
-// A /plan started from a free-text seed runs as `<repo>.seed-<slug>` (a plan-from-deferred run as `<repo>.<ID>.plan-D-n`),
+// A /plan started from a free-text seed runs as `<repo>.seed-<slug>` (a plan-from-deferred run as `<repo>.<ID>.plan-D-n`,
+// one started from a ticket as `<repo>.<TICKET>`: envoy ENG-799, 2026-12-08),
 // claims the dossier id in Phase 1 and names it in every later `stage` event ("W-218 (claimed, final), key ..."). The
 // dossier reads `planned` meanwhile, so no Start/Plan start may be offered for it. A faithful port of
 // scripts/planning_runs.py; both are pinned against test/fixtures/planning-runs by their tests.
@@ -68,6 +69,39 @@ async function placeholderIdsAsync(st: RunnerRec): Promise<Placeholder[]> {
   return out.sort()
 }
 
+const ID = /^[A-Z][A-Z0-9]*-\d+$/
+const TICKET_FM = /^ticket:\s*["']?([A-Za-z][A-Za-z0-9]*-\d+)/gm
+/** A run keyed by a bare id that names no dossier of its repository is keyed by a ticket (`/plan ENG-799`); one whose
+ *  root is unknown, or whose key is a dossier's own id, is not. */
+const isTicketKey = (short: string, names: string[]) =>
+  ID.test(short) && names.length > 0 && !names.some((n) => n === `${short}.md` || (n.startsWith(`${short}-`) && n.endsWith(".md")))
+/** Ids of the dossiers whose front matter names the ticket (`ticket: ENG-799`): /plan writes it with the first draft. */
+function ticketIdsFrom(ticket: string, files: [name: string, text: string | null][]): string[] {
+  const out: string[] = []
+  for (const [name, text] of files) {
+    const m = name.match(PH_NAME); if (!m || text === null) continue
+    const fm = text.startsWith("---") ? text.slice(0, 20000).split("\n---", 1)[0] : ""
+    if ([...fm.matchAll(TICKET_FM)].some((t) => t[1].toUpperCase() === ticket.toUpperCase())) out.push(m[1].toUpperCase())
+  }
+  return out
+}
+function ticketIds(short: string, st: RunnerRec): string[] {
+  if (!st.root) return []
+  let names: string[] = []
+  try { names = readdirSync(dossierDir(st)).sort() } catch { return [] }
+  if (!isTicketKey(short, names)) return []
+  return ticketIdsFrom(short, names.map((n) => { try { return [n, readFileSync(join(dossierDir(st), n), "utf8")] } catch { return [n, null] } }))
+}
+async function ticketIdsAsync(short: string, st: RunnerRec): Promise<string[]> {
+  if (!st.root) return []
+  let names: string[] = []
+  try { names = (await readdir(dossierDir(st))).sort() } catch { return [] }
+  if (!isTicketKey(short, names)) return []
+  return ticketIdsFrom(short, await Promise.all(names.map(async (n): Promise<[string, string | null]> => [n, await readText(join(dossierDir(st), n))])))
+}
+/** Whether a bare-id run key may be a ticket's: decided on the runner record's root (no root, no ticket run). */
+const ticketCandidate = (short: string) => ID.test(short)
+
 /** Ids of the dossiers whose file names one of this run's own questions (`<key>.Qn`): /plan logs every owner question in
  *  the dossier's Build log, so this links a seed run to its dossier whatever wording its updates use (envoy W-009). */
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
@@ -121,10 +155,17 @@ export function planningRuns(repo: string, dir = runsDir()): Record<string, Plan
   for (const n of names) {
     const key = n.slice(0, -".runner.json".length)
     const short = key.slice(repo.length + 1)
-    if (!(short.startsWith("seed-") || /\.plan-D-\d+$/.test(short))) continue
+    if (!(short.startsWith("seed-") || /\.plan-D-\d+$/.test(short) || ticketCandidate(short))) continue
     let st: RunnerRec = {}
     try { st = JSON.parse(readFileSync(join(dir, n), "utf8")) || {} } catch { continue }
     if (st.command !== "plan" || !st.state || !LIVE.includes(st.state)) continue
+    if (ticketCandidate(short)) {
+      const ids = ticketIds(short, st)
+      let names: string[] = []
+      try { names = readdirSync(dossierDir(st)) } catch { /* no root */ }
+      if (!isTicketKey(short, names)) continue
+      for (const id of ids) out[id] ??= { key, state: st.state }
+    }
     cands.push({ key, state: st.state, ph: placeholderIds(st) })
     for (const id of buildLogIds(key, st)) out[id] ??= { key, state: st.state }
     for (const id of questionIds(repo, (st.questions ?? []).join(" "))) out[id.toUpperCase()] ??= { key, state: st.state }
@@ -148,12 +189,18 @@ export async function planningRunsAsync(repo: string, dir = runsDir()): Promise<
   for (const n of names) {
     const key = n.slice(0, -".runner.json".length)
     const short = key.slice(repo.length + 1)
-    if (!(short.startsWith("seed-") || /\.plan-D-\d+$/.test(short))) continue
+    if (!(short.startsWith("seed-") || /\.plan-D-\d+$/.test(short) || ticketCandidate(short))) continue
     const rtext = await readText(join(dir, n))
     if (rtext === null) continue
     let st: RunnerRec = {}
     try { st = JSON.parse(rtext) || {} } catch { continue }
     if (st.command !== "plan" || !st.state || !LIVE.includes(st.state)) continue
+    if (ticketCandidate(short)) {
+      let names: string[] = []
+      try { names = st.root ? await readdir(dossierDir(st)) : [] } catch { /* no root */ }
+      if (!isTicketKey(short, names)) continue
+      for (const id of await ticketIdsAsync(short, st)) out[id] ??= { key, state: st.state }
+    }
     cands.push({ key, state: st.state, ph: await placeholderIdsAsync(st) })
     for (const id of await buildLogIdsAsync(key, st)) out[id] ??= { key, state: st.state }
     for (const id of questionIds(repo, (st.questions ?? []).join(" "))) out[id.toUpperCase()] ??= { key, state: st.state }
