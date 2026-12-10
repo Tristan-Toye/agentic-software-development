@@ -1281,6 +1281,19 @@ async function checkMerges(): Promise<void> {
     const runs = (await getRunsA(true)).runs
     for (const rr of st.repos) {
       const bw = branchedWork(rr.main)   // delivery.flows.branched_work: every merged PR is a trigger, whatever its base
+      // The draft rule (scripts/pr_draft_state.py), decided here and not by an agent: a done dossier's PR into a short-lived
+      // branch is ready (stacked layers too); a stub's PR into the long-lived target is a draft while its tree holds a draft
+      // or its card a dossier still to build, and until /stub's receipt passed on its head. Main checkouts only; ASD_DRAFT_RULE=0 turns it off.
+      if (process.env.ASD_DRAFT_RULE !== "0") {
+        try {
+          if (statSync(join(rr.main, ".git")).isDirectory()) {
+            const o = await sh(["python3", join(import.meta.dir, "..", "..", "scripts", "pr_draft_state.py"), "--root", rr.main, "--apply"], rr.main, 120_000)
+            const moved = o.split("\n").filter((ln) => ln.startsWith("#"))
+            for (const ln of moved) log(`draft rule: ${rr.repo} ${ln}`)
+            if (moved.length) emitChange("stubs")
+          }
+        } catch { /* the next tick tries again */ }
+      }
       if (!rr.open.length && !bw) continue
       // Only a main checkout: a scan that took a worktree for a repo (its `.git` is a file) must not baseline or start runs.
       try { if (!statSync(join(rr.main, ".git")).isDirectory()) continue } catch { continue }

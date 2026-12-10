@@ -197,12 +197,19 @@
    each one with its what, why and how to reverse, so the owner can overrule
    after the fact. The PR itself is covered by the standing authority
    (`references/owner-questions.md`); nobody approves the description first.
-4. **Push the branch and open the PR — or, under `ci`, finish the draft.**
-   Under `ci` the branch is already on the remote and the draft PR already
-   open from Phase 6: set the description as its body (`gh pr edit
+4. **Push the branch and open the PR — or, under `ci` and `stub`, finish the draft.**
+   Under `ci` and `stub` the branch is already on the remote and the draft PR
+   already open from Phase 6: set the description as its body (`gh pr edit
    --body-file <draft>`) and mark it ready (`gh pr ready`); on a Bitbucket
    repository (`delivery.host`) both go through
-   `python3 ${PLUGIN_ROOT}/scripts/git_host.py` with the same arguments. Under `local`,
+   `python3 ${PLUGIN_ROOT}/scripts/git_host.py` with the same arguments. Then
+   run `python3 ${PLUGIN_ROOT}/scripts/pr_draft_state.py --root <repo> --apply`
+   (**the draft rule**): draft is a signal only on a PR into a long-lived
+   branch. Every done dossier's PR into a stub or a stacked branch is ready,
+   and a stub's PR into the target is a draft while its tree holds a draft or
+   its card a dossier still to build (then the stub is due for /stub), and
+   until /stub's receipt passed on its current head. The runner applies it again after every
+   finished command. Under `local`,
    open it programmatically now when the host supports it. Under the
    profile's `contract_docs: strip_before_push` this is the first push:
    strip the contract docs first, exactly as Phase 6 says for `ci` (strip,
@@ -217,9 +224,9 @@
    before the push, so the PR opens with the build record in it.
    **A stacked PR** (this build on an open plan PR, or a `/fix-deferred` PR
    on this one) keeps the stack's order. The foundation PR sits at the
-   bottom and merges first. An upper layer stays a draft until the layer
-   below it merges or is marked ready: the merge queue refuses a stack with
-   a draft in it. Move a stack onto a new base with the stack tool
+   bottom and merges first. A finished layer is ready whatever the layer
+   below it is (the draft rule): the stack into a short-lived branch is
+   active work, and the merge queue refuses a stack with a draft in it. Move a stack onto a new base with the stack tool
    (`gh stack rebase`, or `git rebase --update-refs`), never one branch at a
    time by hand; a sync of one branch with its base stays a merge (step 1).
    Never flatten a stack into one PR, or retarget an upper layer to the

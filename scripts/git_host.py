@@ -22,7 +22,7 @@ Vocabulary (Bitbucket backend; anything else exits 2 with `git_host: not support
   pr list [--head B] [--base B] [--state open|closed|merged|all] [--limit N] [--json FIELDS] [--jq EXPR]
   pr create --title T (--body B | --body-file F) [--base B] [--head B] [--draft]        prints the PR's URL
   pr edit <number|branch> [--title T] [--body B | --body-file F] [--base B]
-  pr ready <number|branch>            pr close <number|branch> [--comment C] [--delete-branch]
+  pr ready <number|branch> [--undo]   pr close <number|branch> [--comment C] [--delete-branch]
   pr comment <number|branch> (--body B | --body-file F)
   pr merge <number|branch> [--merge|--squash|--rebase] [--delete-branch] [--match-head-commit SHA] [--subject S] [--body B]
   pr checks <number|branch> [--json FIELDS]      one check per pipeline step of the PR's head commit
@@ -363,7 +363,7 @@ def emit(data, fields_given: bool, expr: str | None) -> None:
 class Args:
     """gh-style argv: positionals, `--flag value`, `--flag=value` and bare switches."""
     SWITCHES = {"--draft", "--delete-branch", "--merge", "--squash", "--rebase", "--auto", "--failed", "--log", "--log-failed",
-                "--admin", "--watch", "--fill"}
+                "--admin", "--watch", "--fill", "--undo"}
 
     def __init__(self, argv: list[str]):
         self.pos: list[str] = []
@@ -457,7 +457,7 @@ def cmd_pr(bb: Bitbucket, verb: str, a: Args, root: str) -> int:
         if verb == "edit" and "--base" in a.opt:
             payload["destination"] = {"branch": {"name": a.opt["--base"]}}
         if verb == "ready":
-            payload["draft"] = False
+            payload["draft"] = "--undo" in a.sw
         out = bb.call("PUT", f"/pullrequests/{number}", payload)
         print(bb.pr_fields(out, ["url"])["url"])
         return 0
@@ -706,6 +706,9 @@ def selftest() -> int:
     calls.clear()
     rc, _, _ = go("pr", "ready", "7")
     check("pr ready clears draft", rc == 0 and [c[2] for c in calls if c[0] == "PUT"] == [{"title": "T", "draft": False}])
+    calls.clear()
+    rc, _, _ = go("pr", "ready", "7", "--undo")
+    check("pr ready --undo sets draft", rc == 0 and [c[2] for c in calls if c[0] == "PUT"] == [{"title": "T", "draft": True}])
     calls.clear()
     rc, _, _ = go("pr", "merge", "7", "--squash", "--delete-branch", "--match-head-commit", "abc123abc123" + "0" * 28)
     check("pr merge --squash", rc == 0 and [c[2] for c in calls if c[1].endswith("/merge")] == [

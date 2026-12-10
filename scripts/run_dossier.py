@@ -3804,6 +3804,7 @@ class Runner:
                 self.deferred_report()
                 self.product_summary()
                 self.ready_fix_pr()
+                self.sync_draft_states()
                 rc = self.finish("done", "done", 0)
                 self.requeue_build()
                 return rc
@@ -3926,6 +3927,19 @@ class Runner:
                 self.log(f"marked fix/{self.dossier}-deferred ready for review")
         except (OSError, subprocess.TimeoutExpired) as e:
             self.log(f"could not mark fix/{self.dossier}-deferred ready: {e}")
+
+    def sync_draft_states(self) -> None:
+        """After any finished command, every open PR follows the draft rule (scripts/pr_draft_state.py): a done dossier's PR
+        into a short-lived branch is ready (stacked layers too), and a stub's PR into the long-lived target is a draft while
+        its tree holds a draft, its card a dossier still to build, or its receipt does not pass on its head. Best effort: a git host that cannot be read changes nothing."""
+        try:
+            p = subprocess.run([sys.executable, os.path.join(HERE, "pr_draft_state.py"), "--root", self.root, "--apply"], cwd=self.root,
+                               capture_output=True, text=True, timeout=600, stdin=subprocess.DEVNULL)
+            for ln in (p.stdout or "").splitlines():
+                if ln.startswith("#"):
+                    self.log("draft rule: " + ln)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            self.log(f"could not apply the draft rule: {e}")
 
     def replan(self, why: str) -> int:
         """`RUNNER: REPLAN`: the dossier goes back to /plan. Not a failure and not a question: the run ends done, the
