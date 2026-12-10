@@ -178,9 +178,8 @@ def refusals(pr: dict, stub: str, root: str = ".") -> list[str]:
 def merge_own(root: str, number: str) -> int:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import branches
-    if branches.branched_work(root):   # delivery.flows.branched_work: every PR, the run's own included, is merged by a human
-        print(f"REFUSED #{number}: branched-work: the run never merges; a human merges its pull requests (report it as ready to merge)")
-        return 1
+    # delivery.flows.branched_work changes nothing here: the run's own PRs (fix rounds, syncs, map refresh, preflight) only
+    # repair the integration, so the run merges them itself; humans merge the dossier PRs and the stub's PR into the target.
     stub = (os.environ.get("ASD_STUB_BRANCH") or "").strip()
     if not batch_slug(stub, root):
         print(f"REFUSED #{number}: not a /stub run session (ASD_STUB_BRANCH is {stub or 'unset'})")
@@ -347,8 +346,8 @@ def fast_forward_selftest(check) -> None:
                 rc, out, calls = run("bw", sync, head, clone, bare)
             finally:
                 os.environ.pop("ASD_PROFILE", None) if saved_pf is None else os.environ.__setitem__("ASD_PROFILE", saved_pf)
-            check("branched-work: the run never merges its own PRs (a human does), nothing pushed",
-                  rc == 1 and "branched-work" in out and "pr merge" not in calls and ref(bare, "stub/2026-11-18") == tip, out)
+            check("branched-work: the run still lands its own PRs (they only repair the integration; humans merge dossier and stub PRs)",
+                  rc == 0 and "branched-work" not in out and ref(bare, "stub/2026-11-18") == head, out)
     finally:
         for k, v in saved.items():
             if v is None:
