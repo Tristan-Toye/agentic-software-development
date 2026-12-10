@@ -22,7 +22,7 @@ export type Stub = {
   /** Set per request by the server from the integration and run files, which move faster than the scan. */
   canIntegrate?: boolean
 }
-export type RepoStubs = { repo: string; label: string; main: string; stubs: Stub[]; open: string[]; outside: OutsideDossier[] }
+export type RepoStubs = { repo: string; label: string; main: string; stubs: Stub[]; open: string[]; outside: OutsideDossier[]; batchPattern: string }
 /** A dossier's open PRs that target no open stub (development, a release, or a stack on such a PR). */
 export type OutsidePr = { number: number; url: string; base: string; mergeable?: string }
 export type OutsideDossier = { id: string; prs: OutsidePr[] }
@@ -70,13 +70,7 @@ export function stubMembers(
       if (hit) { add(b, { id: hit.id, noPr: false }); placed.add(hit.id) }
     }
   }
-  const accepting = open.find((s) => s.pr === null) ?? open[0]
-  // A dossier with `batch: X` (and a `<name>` pattern) parks under the accepting branch of its own batch only, never another batch's.
-  const acceptingFor = (d: { batch?: string }) => {
-    if (!d.batch || !batchPattern?.includes("<name>")) return accepting
-    const own = open.filter((s) => inBatch(batchPattern, d.batch!, s.branch))
-    return own.find((s) => s.pr === null) ?? own[0]
-  }
+  const acceptingFor = (d: { batch?: string }) => acceptingStubFor(open, d.batch ?? "", batchPattern ?? "")
   for (const d of eligible) {
     const acc = acceptingFor(d)
     if (!acc || placed.has(d.id)) continue
@@ -230,11 +224,27 @@ export function dossierBatch(batch: string | undefined, file: string, unbatched:
  * later cut of the same batch (after its PR merged) is `feature/x-2`. False when the pattern has no `<name>`.
  * The rule of scripts/stub_target.py (`in_batch`).
  */
+// No template literals or dollar-brace: the dashboard page inlines this function (page.ts) into its raw template.
 export function inBatch(pattern: string, name: string, branch: string): boolean {
   if (!name || !pattern.includes("<name>")) return false
   const base = pattern.replace("<date>", "").replace("<name>", name)
-  const escaped = base.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-  return branch === base || new RegExp(`^${escaped}-\\d+$`).test(branch)
+  if (branch === base) return true
+  return branch.startsWith(base + "-") && /^\d+$/.test(branch.slice(base.length + 1))
+}
+/**
+ * The open stub that work of batch `batch` parks under: with a batch and a `<name>` pattern, the accepting branch of that
+ * batch only (none when the batch has no open branch); otherwise the accepting branch (the first open stub with no PR,
+ * else the first open stub). `open` is in openStubs order. The dashboard page inlines it, so the same rules as inBatch.
+ */
+export function acceptingStubFor<S extends { branch: string; pr: unknown }>(open: S[], batch: string, pattern: string): S | undefined {
+  if (!batch || !pattern.includes("<name>")) return open.find((s) => s.pr === null) ?? open[0]
+  const own = open.filter((s) => inBatch(pattern, batch, s.branch))
+  return own.find((s) => s.pr === null) ?? own[0]
+}
+/** The batch a free-form /plan brief names (`batch: <name>` anywhere in it), else "": a seed run's batch before its dossier exists. */
+export function briefBatch(brief: string): string {
+  const m = brief.match(/\bbatch:\s*([A-Za-z0-9_-]+)/)
+  return m && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(m[1]) ? m[1] : ""
 }
 const lastFetch = new Map<string, number>()
 export async function fetchStubRefs(main: string, now = Date.now()): Promise<boolean> {
@@ -361,7 +371,7 @@ export async function buildStubsWithRoots(questions: Question[], now = Date.now(
       for (const s of stubs) s.members = mem[s.branch] ?? []
     }
     const outside = outsideStubPrs(openStubs(stubs).map((s) => s.branch), dinfo, await openPrs(main))
-    if (stubs.length || outside.length) { const sorted = stubs.sort((a, b) => b.cut.localeCompare(a.cut) || b.branch.localeCompare(a.branch)); repos.push({ repo: baseName(main), label: repoLabel(main), main, stubs: sorted, open: openStubs(sorted).map((s) => s.branch), outside }) }
+    if (stubs.length || outside.length) { const sorted = stubs.sort((a, b) => b.cut.localeCompare(a.cut) || b.branch.localeCompare(a.branch)); repos.push({ repo: baseName(main), label: repoLabel(main), main, stubs: sorted, open: openStubs(sorted).map((s) => s.branch), outside, batchPattern: batchBranches(main).pattern }) }
   }
   repos.sort((a, b) => a.repo.localeCompare(b.repo))
   return { view: { scannedAt: new Date(now).toISOString(), repos, openWork: [] }, groups: [...byMain] }

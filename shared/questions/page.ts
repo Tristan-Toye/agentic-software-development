@@ -6,6 +6,7 @@ import { vrDecisionStats } from "./vrdecision.ts"
 import { VR_TEXT, vrFitLabel } from "./vrtext.ts"
 import { packetBody, packetModel } from "./packet.ts"
 import { paneDefault, paneRead, paneSlug, paneWrite, splitSections } from "./panes.ts"
+import { acceptingStubFor, inBatch } from "./stubs.ts"
 import { fbCounts, fbEmpty, fbIsViewed, fbNote, fbPayload, fbPending, fbRead, fbSetNote, fbSetViewed, fbSettle, fbWrite } from "./feedback.ts"
 
 export const PAGE = String.raw`<!doctype html>
@@ -300,6 +301,8 @@ const VR_PASS = { diff: () => true, before: (s) => s !== 'added', after: (s) => 
 const VR_MODES = [['before', 'Before'], ['after', 'After'], ['diff', 'Diff']];
 const VR_TABS = { L0: 'Features', L1: 'Flow', decision: 'Decisions', L2: 'Code changes' }; /* L1 (Flow) is named only for a committed diagram; a change review has no Flow tab */
 ${vrWalkOrder.toString()}
+${inBatch.toString()}
+${acceptingStubFor.toString()}
 ${vrDecisionStats.toString()}
 ${paneRead.toString()}
 ${paneWrite.toString()}
@@ -1227,6 +1230,9 @@ function nowLine(r) {
 function latestDoing(r) { const u = r.updates.find(x => !x.auto && x.event !== 'owner-message') || r.updates[0]; return u ? u.text : (r.lastActivity || ''); }
 function stageOf9(r) { return /^\d+$/.test(r.phase || '') ? 'Stage ' + r.phase + '/9' + (r.phaseName ? ' · ' + r.phaseName : '') : stageText(r); }
 function openStubs(repo) { const rr = S.stubs.repos.find(x => x.repo === repo); if (!rr) return []; return (rr.open || []).map(b => rr.stubs.find(s => s.branch === b)).filter(Boolean); }
+/* The open stub a numbered /plan run sits on before its dossier file exists: the accepting branch of the batch its brief
+   names, else the accepting branch (stubs.ts acceptingStubFor, the rule a dossier's batch: follows). Null: none open for it. */
+function planStubOf(repo, p) { const rr = S.stubs.repos.find(x => x.repo === repo); const acc = acceptingStubFor(openStubs(repo), p.batch || '', (rr && rr.batchPattern) || ''); return acc ? acc.branch : null; }
 function fitFrame(f) {
   try {
     const d = f.contentDocument; if (!d || !d.documentElement) return;
@@ -1360,10 +1366,10 @@ function stubTree(repo, s) {
     if (r.runner) return ['running', 'testing', 'waiting', 'paused', 'queued'].includes(r.runner.state);
     return !!(r.session && r.session.state === 'active'); };
   const mem = s.members || [];
-  // A /plan run that already numbered its dossier (a seed plan's claimed id) is new work for the current stub, before its
+  // A /plan run that already numbered its dossier (a seed plan's claimed id) is new work for its batch's stub, before its
   // dossier file exists anywhere the stub list reads: it is a Working row here, not only a row of the Planning section.
-  const memIds = new Set(mem.map(m => m.id)), os0 = openStubs(repo)[0];
-  const planning = os0 && os0.branch === s.branch ? (S.plans || []).filter(p => p.repo === repo && p.claimed && !memIds.has(p.claimed)).map(planStubRow) : [];
+  const memIds = new Set(mem.map(m => m.id));
+  const planning = (S.plans || []).filter(p => p.repo === repo && p.claimed && !memIds.has(p.claimed) && planStubOf(repo, p) === s.branch).map(planStubRow);
   const busy = planning.concat(mem.filter(m => working(m.id)).map(m => stubRow(repo, m.id, { noPr: m.noPr, working: true })));
   const idle = mem.filter(m => !working(m.id)).map(m => stubRow(repo, m.id, { noPr: m.noPr }));
   const merged = s.dossiers.map(d => stubRow(repo, d.id, { merged: true, title: d.title }));
@@ -1505,8 +1511,8 @@ function repoView(repo) {
   if (oq.length) kids.push(section('Waiting on you', oq.length, h('div', {}, oq.map(q => qCard(q, { thread: true }))), 'oq'));
   const frame = ow ? h('iframe', { class: 'report', 'data-repo': repo, src: '/open-work/' + enc(repo) + '?theme=dark&v=' + enc(ow.updated), title: 'Open work', scrolling: 'no', style: S.frameH[repo] ? 'height:' + S.frameH[repo] + 'px' : null }) : h('div', { class: 'empty' }, ['The open-work report is not generated yet.']);
   // A /plan run writing a new dossier has no dossier file yet, so neither the stubs nor Open work list it: show it here.
-  // One that already numbered its dossier sits on the current stub's card instead (planStubRow), when there is an open stub.
-  const pl = (S.plans || []).filter(p => p.repo === repo && !(p.claimed && os.length));
+  // One that already numbered its dossier sits on its batch's stub card instead (planStubRow), when that stub is open.
+  const pl = (S.plans || []).filter(p => p.repo === repo && !(p.claimed && planStubOf(repo, p)));
   if (pl.length) kids.push(section('Planning', pl.length, h('div', { class: 'srows' }, pl.map(planRow)), 'plans'));
   // The stubs (the current one and the next) first, then Open work, each full width, one under the other.
   kids.push(sideColumn(repo));
