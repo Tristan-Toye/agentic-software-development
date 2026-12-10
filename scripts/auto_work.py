@@ -1008,6 +1008,16 @@ def launch(st: dict, m: dict, command: str, runner: dict, items: str = "") -> bo
     return True
 
 
+def member_blockers(st: dict, did: str) -> list[str]:
+    """The member dossier's blockers that are not done (`run_dossier.open_blockers`, the rule the runner parks on); [] when
+    none or when they cannot be read."""
+    try:
+        import run_dossier
+        return run_dossier.open_blockers(st["root"], did)
+    except Exception:
+        return []
+
+
 def fresh(m: dict, r: dict) -> bool:
     """Whether the runner's file already shows the run this cycle started (not the one it replaced)."""
     L = m["launch"]
@@ -1117,6 +1127,8 @@ def step_member(st: dict, m: dict, run: dict | None, all_runs: dict | None = Non
                       "parked": "waiting for its blockers"}.get(r["state"], "running")
         m["lag"], m["retried"] = 0, False
         m.pop("restarting", None)
+        if r["state"] == "parked":
+            m.pop("held_relaunch", None)   # it parked as it should: a later refusal may relaunch it again
         return
     if r.get("state") == "failed" and (q := own_question(st, m["id"], r)):
         # The run failed and asked the owner itself (run-failure question) and its process waits on the answer: no pause,
@@ -1145,6 +1157,13 @@ def step_member(st: dict, m: dict, run: dict | None, all_runs: dict | None = Non
         if age(since) <= grace():
             m["state"] = "restarting"
             return
+    if L and L["command"] == "work-on" and r.get("state") == "failed" and not m.get("held_relaunch") and (waits := member_blockers(st, m["id"])):
+        # The build refused on a hold (a blocker not done: a dossier, an unmerged PR, an owner-only entry such as a
+        # production check), it did not fail. Start it once more: the runner parks it (no slot, no session) and `revive`
+        # starts it by itself once every blocker is done. A run the owner stopped is never restarted here.
+        if launch(st, m, "work-on", r):
+            m["held_relaunch"], m["state"] = True, f"parking: waits for {', '.join(waits[:4])}"
+        return
     if L and r.get("state") in ("failed", "stopped"):
         pause(st, f"{m['id']}: the /{L['command']} run ended {r['state']}", "member", m["id"]); return
     m["stage"] = STAGE_OF.get(status, m["stage"])
@@ -2772,6 +2791,7 @@ def selftest() -> int:
     handoff_selftest(check)
     holds_selftest(check)
     stub_early_selftest(check)
+    held_member_selftest(check)
     land_dirs_ok = [land_stub.settings_path(), runs_dir()] != real_dirs
     check("the selftest used its own settings and runs directory", land_dirs_ok)
     print("FAILED: " + ", ".join(fails) if fails else "all ok")
@@ -2927,6 +2947,42 @@ def batch_selftest(check) -> None:
             for k, v in saved_env.items():
                 os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
 
+
+
+def held_member_selftest(check) -> None:
+    """A /work-on member that failed while its dossier has an open blocker (an owner-only hold) is started once more, to
+    park, instead of pausing the cycle; a second refusal before it ever parked, a stopped run, or no blocker: pause as before."""
+    global member_blockers, start_runner
+    real_b, real_s = member_blockers, start_runner
+    waits: list[str] = ["PASTEBACK-PROD-810 (missing)"]
+    started: list[str] = []
+    member_blockers = lambda st, did: list(waits)
+    start_runner = lambda root, d, c, i="": (started.append(f"{c} {d}"), (True, ""))[1]
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            saved = os.environ.get("ASD_RUNS_DIR"); os.environ["ASD_RUNS_DIR"] = tmp
+            try:
+                L = {"command": "work-on", "items": "", "ts": "2026-12-10T00:00:00Z", "pid": 1, "started": "a"}
+                mk = lambda: ({"repo": "r", "root": tmp, "paused": None, "mode": "handoff", "members": [], "step": "work"},
+                              {"id": "W-32", "stage": "build", "state": "", "launch": dict(L), "lag": 0, "accepted": False})
+                run = {"status": "ready", "runner": {"command": "work-on", "state": "failed", "pid": 2, "started": "b"}}
+                st, m = mk(); step_member(st, m, run)
+                check("held member: a refused build with an open blocker is started again, no pause",
+                      st["paused"] is None and started == ["work-on W-32"] and m.get("held_relaunch") and "PASTEBACK" in m["state"], (st["paused"], started, m))
+                step_member(st, m, {"status": "ready", "runner": {"command": "work-on", "state": "failed", "pid": 3, "started": "c"}})   # the relaunch refused too
+                check("held member: refused again before it ever parked: pause", (st["paused"] or {}).get("kind") == "member", st["paused"])
+                started.clear(); st, m = mk()
+                step_member(st, m, {"status": "ready", "runner": {"command": "work-on", "state": "stopped", "pid": 2, "started": "b"}})
+                check("held member: a run the owner stopped is never restarted", not started and st["paused"], (started, st["paused"]))
+                waits.clear(); st, m = mk(); step_member(st, m, run)
+                check("held member: no blocker left: a failure pauses as before", not started and (st["paused"] or {}).get("kind") == "member")
+            finally:
+                if saved is None:
+                    os.environ.pop("ASD_RUNS_DIR", None)
+                else:
+                    os.environ["ASD_RUNS_DIR"] = saved
+    finally:
+        member_blockers, start_runner = real_b, real_s
 
 
 def stub_early_selftest(check) -> None:
