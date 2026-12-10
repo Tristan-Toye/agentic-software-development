@@ -1363,6 +1363,16 @@ def integrate_holds(root: str, branch: str) -> list[str]:
     except Exception:
         return []
 
+def stub_pr_exists(root: str, branch: str) -> bool:
+    """Whether the branch ever had a pull request into the target (`stub_target.into_dev`). True when gh cannot tell, so
+    an outage never undoes a handoff."""
+    try:
+        import stub_target
+        return stub_target.into_dev(root, branch) != ""
+    except Exception:
+        return True
+
+
 def stub_refused_early(root: str, branch: str, it: dict) -> str:
     """A /stub run that failed or stopped while its batch still waits on something (an unmerged PR into the branch, a dossier
     not built, a live /plan run) did not fail: it started too early (an outage, a manual start, a resume) and refused, as it
@@ -1609,6 +1619,16 @@ def handoff_record_step(st: dict, facts: dict, branch: str, rec: dict) -> bool:
         if early:   # no question: Integrate starts again by itself once the batch is whole
             rec["phase"], rec["note"] = "integrate", early; return False
         pause(st, f"the /stub run of {branch} ended {sr['state']}", "stub-run", batch=branch); return False
+    if sr.get("command") == "stub" and sr.get("state") == "done" and not rec.get("pr_seen"):
+        rec["pr_seen"] = stub_pr_exists(st["root"], branch)   # once seen, never asked again (one gh call per handoff, not per tick)
+    if sr.get("command") == "stub" and sr.get("state") == "done" and not rec.get("pr_seen"):
+        # The /stub run ended done but opened no PR into the target: it refused (the batch was not whole) and reported it as
+        # done. Not a handoff: back to Integrate when something still holds the batch, which starts it by itself later.
+        rec["integrate"] = dict(rec.get("integrate") or {})
+        early = stub_refused_early(st["root"], branch, rec["integrate"])
+        if early:
+            rec.pop("pr_seen", None)
+            rec["phase"], rec["note"] = "integrate", early; return False
     rec["note"] = (f"handed off: the PR of {branch} is ready for you to merge" if sr.get("command") == "stub" and sr.get("state") == "done"
                    else f"the /stub run of {branch} is going; the PR is yours to merge when it is ready")
     return False
@@ -3023,7 +3043,22 @@ def stub_early_selftest(check) -> None:
             handoff_record_step(st, {}, b, rec)
             check("resume of a stub-run pause on a whole batch starts /stub as before",
                   resume_state(st, tmp) == "" and started == [f"stub {b}"], started)
-            started.clear(); holds.append("W-024 (building)")
+            global stub_pr_exists
+            real_pr = stub_pr_exists
+            try:
+                json.dump({"command": "stub", "state": "done"}, open(os.path.join(tmp, "r.feature-voice.runner.json"), "w"))
+                holds[:] = ["PR #4219 (feat/y) not merged"]; started.clear()
+                stub_pr_exists = lambda root, branch: False
+                st = mk(); rec = st["handoff"][b]; handoff_record_step(st, {}, b, rec)
+                check("handoff: a /stub that ended done with no PR on a held batch goes back to Integrate, not handed off",
+                      st["paused"] is None and rec["phase"] == "integrate" and rec["integrate"]["launched"] == "" and "#4219" in rec["note"], rec)
+                stub_pr_exists = lambda root, branch: True
+                st = mk(); rec = st["handoff"][b]; handoff_record_step(st, {}, b, rec)
+                check("handoff: a /stub done with its PR open stays handed off", rec["phase"] == "waiting" and "handed off" in rec["note"], rec)
+            finally:
+                stub_pr_exists = real_pr
+                json.dump({"command": "stub", "state": "failed"}, open(os.path.join(tmp, "r.feature-voice.runner.json"), "w"))
+            started.clear(); holds[:] = ["W-024 (building)"]
             fs = {"repo": "r", "root": tmp, "paused": {"kind": "stub-run", "reason": "x", "action": "relaunch"}, "seen": [], "members": [],
                   "integrate": {"branch": b, "launched": "t"}, "step": "land", "stub": ""}
             check("full mode: resume on a batch that is not whole goes back to the integrate step, no /stub",
