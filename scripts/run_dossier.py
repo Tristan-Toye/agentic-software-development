@@ -3705,12 +3705,13 @@ class Runner:
                 # Never a second build of a merged change, whoever started it (auto_work, a button, revive): no session,
                 # no slot, no question to the owner.
                 return self.finish("done", built, 0)
-        if self.command == "work-on" and not self.items and not resuming and os.environ.get("ASD_RUNNER_PARK", "1") != "0":
+        if self.command == "work-on" and not self.items and os.environ.get("ASD_RUNNER_PARK", "1") != "0":
             waits = open_blockers(self.root, self.dossier)
             if waits:
-                # A blocker is not done (a re-plan that added one, a start pressed too early): no session, no slot. The
-                # run parks; `revive` starts it again by itself once every blocker is done.
-                self.save(parked={"blockers": waits, "since": now()})
+                # A blocker is not done (a re-plan that added one, a start pressed too early, an owner ruling that added a
+                # hold while the run waited on a question): no session, no slot. The run parks; `revive` starts it again by
+                # itself once every blocker is done. A resumed run parks too, keeping its session so the unpark resumes it.
+                self.save(parked={"blockers": waits, "since": now(), **({"session": prev.get("session")} if resuming else {})})
                 return self.finish("parked", "parked: waits for " + ", ".join(waits) + "; /work-on starts by itself once they are done", 0)
         self.save()
         self.event(f"start /{self.command} {self.dossier} in {self.root}", "running")
@@ -4076,7 +4077,7 @@ def unpark(path: str, st: dict) -> bool:
         argv += ["--model", st["model"]]
     st["state"] = "queued"
     st["pid"] = None
-    st["session"] = ""   # a fresh build on the new base: never the old session
+    st["session"] = (st.get("parked") or {}).get("session") or ""   # a fresh build on the new base, unless it parked mid-run (then that session resumes)
     write_json(path, st)
     append_line(os.path.join(runs_dir(), key + ".jsonl"), {"ts": now(), "kind": "runner", "text": "every blocker is done: /work-on starts again (it starts when a slot frees)", "state": "queued"})
     try:
@@ -5184,6 +5185,18 @@ def selftest() -> int:
         check("unpark: a done blocker starts /work-on again, which builds", in_env(lambda: unpark(spath, state_of("W-94"))) is True
               and bool(until(lambda: state_of("W-94").get("state") == "done", 60)) and msgs(2)[0] == f"/{PLUGIN}:work-on W-94"
               and any("every blocker is done" in t for t in texts("W-94")))
+        # A run resumed after an owner answer (queued, its session recorded) whose dossier gained a blocker meanwhile (an
+        # owner ruling's hold): it parks too, never a session that refuses and fails, and the unpark resumes that session.
+        open(bpath, "w").write("---\nid: W-95\nstatus: building\n---\n")
+        write_json(spath, {**state_of("W-94"), "command": "work-on", "state": "queued", "session": "sess-held", "pid": None})
+        p = start("W-94")
+        check("park: a resumed run with an open blocker parks too, keeping its session for the unpark",
+              p.wait(timeout=60) == 0 and state_of("W-94").get("state") == "parked"
+              and (state_of("W-94").get("parked") or {}).get("session") == "sess-held")
+        open(bpath, "w").write("---\nid: W-95\nstatus: done\n---\n")
+        scenario([{"turns": [[{"final": "RUNNER: DONE"}]]}])
+        check("unpark: the parked resumed run starts again and finishes",
+              in_env(lambda: unpark(spath, state_of("W-94"))) is True and bool(until(lambda: state_of("W-94").get("state") == "done", 60)))
         env["ASD_RUNNER_PARK"] = "0"
         open(bpath, "w").write("---\nid: W-95\nstatus: building\n---\n")
         scenario([{"turns": [[{"final": "RUNNER: DONE"}]]}])
