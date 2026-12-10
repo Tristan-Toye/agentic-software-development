@@ -3649,6 +3649,13 @@ print("started")
             check("branched-work: integrate is refused while a pull request into the branch is open, the error names it",
                   rc_o == 1 and "PR #12" in ist["error"], str(ist))
             open_into[0] = []
+            _st.gh = lambda r, *a, **k: (1, "error connecting to api.github.com") if a[:2] == ("pr", "list") else fake_j(r, *a, **k)
+            with _c.redirect_stdout(_i.StringIO()):
+                rc_g = integrate(root_j, "feature/alpha")
+            _st.gh = fake_j
+            ist = read_json(os.path.join(rdj, keyj + ".integrate.json"), {})
+            check("branched-work: integrate is refused when the open PRs into the branch cannot be listed (gh fails), it never reads as all merged",
+                  rc_g == 1 and "unknown (gh failed" in ist["error"], str(ist))
             started: list[tuple] = []
             saved_ss = globals()["start_stub"]
             globals()["start_stub"] = lambda r, b, sl: started.append((b, sl))
