@@ -7,7 +7,7 @@ import { appendOwner, cut, parseQuestion, readAll, writeSidecar, idForThread, An
 import { channelNameFor, interpretEnvelope, isDuplicate, runSocket, questionBlocks, replyKind } from "../questions/slack.ts"
 import { remindersDue } from "../questions/server.ts"
 import { undecidedDeferred, parseFrontMatter, lastPhase, stagePhase, lastLine, buildLog, pickDossiers, pickDossiersByRepo, questionRepo, viewFor, tailTranscript, transcriptCwd, loadPhaseNames, phaseNameOf, isRunning, answeredBy, repoLabel, parseDeferred, readDeferredRecord, deferredSince, parseReportTable, withReport, withBranchCopies, isBuildBranch, readDossier, activityOf, toolLabel, linkPlannedItems, deferredSources, withOwnerRulings, ownerRulingsFile } from "../questions/runs.ts"
-import { prNumberOf, prFieldNumber, prFieldNumbers, dossiersOnMerges, stubStage, stubState, recordFile, openStubs, stubMembers, inBatch, dossierBatch, acceptingStubFor, briefBatch, outsideStubPrs, fetchStubRefs, stubBranches } from "../questions/stubs.ts"
+import { prNumberOf, prFieldNumber, prFieldNumbers, dossiersOnMerges, stubStage, stubState, recordFile, openStubs, stubMembers, inBatch, dossierBatch, acceptingStubFor, planStubFor, briefBatch, outsideStubPrs, fetchStubRefs, stubBranches } from "../questions/stubs.ts"
 import { slackMessageFor, pendingSlack } from "../questions/runslack.ts"
 import { canIntegrate, integrationPhase, integrationStopped, markIntegrating, readIntegrate, readUpdates, readRunner, summaryOf, renderMarkdown, readConversation, readBlocks, checkRule, runnerActive } from "../questions/runstore.ts"
 import { blockedTarget } from "../claude/permission-denied.ts"
@@ -718,8 +718,10 @@ check("timeline: a step line and a counted suite result are on the timeline; a b
         check("briefBatch: the brief's `batch: <name>`, anywhere in it; none or a malformed name is no batch",
           briefBatch("Slice 3 of the lifecycle. batch: rfq-last-mile. Part of Rik's plan") === "rfq-last-mile" && briefBatch("# Title\n\nbatch: global-search\n") === "global-search"
           && briefBatch("no batch here") === "" && briefBatch("batch: Bad_Name") === "" && briefBatch("the batch:rfq-last-mile") === "rfq-last-mile")
+        check("planStubFor: with unbatched own, a plan run that names no batch gets its own branch later, so it sits on no open stub yet",
+          planStubFor(ob, "", pat, "own") === undefined && planStubFor(ob, "rfq-last-mile", pat, "own")?.branch === "feature/rfq-last-mile" && planStubFor(ob, "", pat, "shared")?.branch === "feature/outlook")
         const page = readFileSync(join(import.meta.dir, "..", "questions", "page.ts"), "utf8")
-        check("page: a numbered /plan run is placed by its batch, not on the newest open stub", page.includes("acceptingStubFor(") && !page.includes("os0.branch === s.branch"))
+        check("page: a numbered /plan run is placed by its batch, not on the newest open stub", page.includes("planStubFor(") && !page.includes("os0.branch === s.branch"))
       }
       const f = ".discovery/dossiers/W-001-organization-specific-impact-types.md"
       check("dossierBatch: shared keeps no batch as none, own derives it from the file name, `batch:` wins either way",
