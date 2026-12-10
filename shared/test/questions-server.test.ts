@@ -7,7 +7,7 @@ import { appendOwner, cut, parseQuestion, readAll, writeSidecar, idForThread, An
 import { channelNameFor, interpretEnvelope, isDuplicate, runSocket, questionBlocks, replyKind } from "../questions/slack.ts"
 import { remindersDue } from "../questions/server.ts"
 import { undecidedDeferred, parseFrontMatter, lastPhase, stagePhase, lastLine, buildLog, pickDossiers, pickDossiersByRepo, questionRepo, viewFor, tailTranscript, transcriptCwd, loadPhaseNames, phaseNameOf, isRunning, answeredBy, repoLabel, parseDeferred, readDeferredRecord, deferredSince, parseReportTable, withReport, withBranchCopies, isBuildBranch, readDossier, activityOf, toolLabel, linkPlannedItems, deferredSources, withOwnerRulings, ownerRulingsFile } from "../questions/runs.ts"
-import { prNumberOf, prFieldNumber, prFieldNumbers, dossiersOnMerges, stubStage, stubState, recordFile, openStubs, stubMembers, inBatch, dossierBatch, outsideStubPrs, fetchStubRefs, stubBranches } from "../questions/stubs.ts"
+import { prNumberOf, prFieldNumber, prFieldNumbers, dossiersOnMerges, stubStage, stubState, recordFile, openStubs, stubMembers, inBatch, dossierBatch, acceptingStubFor, briefBatch, outsideStubPrs, fetchStubRefs, stubBranches } from "../questions/stubs.ts"
 import { slackMessageFor, pendingSlack } from "../questions/runslack.ts"
 import { canIntegrate, integrationPhase, integrationStopped, markIntegrating, readIntegrate, readUpdates, readRunner, summaryOf, renderMarkdown, readConversation, readBlocks, checkRule, runnerActive } from "../questions/runstore.ts"
 import { blockedTarget } from "../claude/permission-denied.ts"
@@ -708,6 +708,19 @@ check("timeline: a step line and a counted suite result are on the timeline; a b
       check("stubMembers: a later cut of the batch (feature/alpha-2) is the batch's accepting branch", nx["feature/alpha-2"]?.[0]?.id === "W-1" && !nx["feature/alpha"], JSON.stringify(nx))
       check("inBatch: feature/alpha and feature/alpha-2 are batch alpha, feature/alpha-beta and feature/beta are not; a date pattern has no batch",
         inBatch(pat, "alpha", "feature/alpha") && inBatch(pat, "alpha", "feature/alpha-2") && !inBatch(pat, "alpha", "feature/alpha-beta") && !inBatch(pat, "alpha", "feature/beta") && !inBatch("stub/<date>", "alpha", "stub/2026-11-03"))
+      {
+        // A numbered /plan run (no dossier file yet) parks by the batch its brief names, like a dossier with `batch:`.
+        const ob = [{ branch: "feature/outlook", pr: null }, { branch: "feature/rfq-last-mile", pr: { number: 4028 } }]
+        check("acceptingStubFor: a batch parks under its own batch's branch, even when another branch is newer and accepting",
+          acceptingStubFor(ob, "rfq-last-mile", pat)?.branch === "feature/rfq-last-mile", JSON.stringify(acceptingStubFor(ob, "rfq-last-mile", pat)))
+        check("acceptingStubFor: no batch, or no batch pattern, falls back to the accepting branch; a batch with no open branch has none",
+          acceptingStubFor(ob, "", pat)?.branch === "feature/outlook" && acceptingStubFor(ob, "rfq-last-mile", "stub/<date>")?.branch === "feature/outlook" && acceptingStubFor(ob, "gamma", pat) === undefined)
+        check("briefBatch: the brief's `batch: <name>`, anywhere in it; none or a malformed name is no batch",
+          briefBatch("Slice 3 of the lifecycle. batch: rfq-last-mile. Part of Rik's plan") === "rfq-last-mile" && briefBatch("# Title\n\nbatch: global-search\n") === "global-search"
+          && briefBatch("no batch here") === "" && briefBatch("batch: Bad_Name") === "" && briefBatch("the batch:rfq-last-mile") === "rfq-last-mile")
+        const page = readFileSync(join(import.meta.dir, "..", "questions", "page.ts"), "utf8")
+        check("page: a numbered /plan run is placed by its batch, not on the newest open stub", page.includes("acceptingStubFor(") && !page.includes("os0.branch === s.branch"))
+      }
       const f = ".discovery/dossiers/W-001-organization-specific-impact-types.md"
       check("dossierBatch: shared keeps no batch as none, own derives it from the file name, `batch:` wins either way",
         dossierBatch(undefined, f, "shared") === "" && dossierBatch(undefined, f, "own") === "organization-specific-impact-types"
