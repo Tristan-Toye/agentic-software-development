@@ -2922,6 +2922,9 @@ def holds_selftest(check) -> None:
         repo = repo_name(root)
         doc = lambda f, status, batch="alpha": open(os.path.join(dd, f + ".md"), "w").write(f"---\nid: {f[:4]}\nstatus: {status}\nbatch: {batch}\n---\n")
         calls: list[str] = []
+        import stub_target as _st
+        saved_gh = _st.gh
+        _st.gh = lambda r, *a, **k: (0, "") if a[:2] == ("pr", "list") else saved_gh(r, *a, **k)   # no open PRs into the branch (a gh failure is a hold)
         try:
             doc("W-05-e", "planned")
             check("flag off: a planned dossier of the batch holds nothing (today's behaviour)", integrate_holds(root, "feature/alpha") == [])
@@ -2961,6 +2964,7 @@ def holds_selftest(check) -> None:
             handoff_record_step(st, {}, "feature/alpha", rec)
             check("paused: once the joiner is built, Integrate (and with it /stub) starts again, once", calls == ["feature/alpha"] and rec["phase"] == "integrate" and not st["paused"], str((calls, rec)))
         finally:
+            _st.gh = saved_gh
             start_integrate = real
             for k, v in saved.items():
                 os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)

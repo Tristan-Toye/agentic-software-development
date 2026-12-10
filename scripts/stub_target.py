@@ -458,7 +458,8 @@ def batch_waits(root: str, branch: str) -> list[str]:
     """What keeps the named batch of `branch` from being integrated: `W-012 (building)` for each dossier whose `batch:` puts
     it on this branch and whose status is not built or over, and `W-013 (plan run live)` for each live /plan run that targets
     the batch (its run record's `batch`, else its dossier's). [] for an unnamed batch or a pattern without `<name>`: the
-    dated `stub/<date>` flow has no batch to wait for. The one rule behind auto work, Integrate and `merge_dossier.py --integrate`."""
+    dated `stub/<date>` flow has no batch to wait for. When the open PRs into the branch cannot be listed (gh fails), that is a
+    hold too, so an outage never reads as "every PR merged". The one rule behind auto work, Integrate and `merge_dossier.py --integrate`."""
     if "<name>" not in branches.stub_pattern(root) or not branches.branched_work(root):
         return []
     out: list[str] = []
@@ -483,6 +484,8 @@ def batch_waits(root: str, branch: str) -> list[str]:
     rc, prs = gh(root, "pr", "list", "--base", branch, "--state", "open", "--json", "number,headRefName", "-q", '.[] | "#\\(.number) \\(.headRefName)"')
     if rc == 0:   # the PRs whose base is the branch right now (one a human re-pointed elsewhere is no longer among them)
         out += [f"PR {l.split()[0]} ({l.split()[1] if len(l.split()) > 1 else '?'}) not merged" for l in prs.splitlines() if l.startswith("#")]
+    else:   # fail closed: an unreadable PR list (network down, laptop waking up) is a hold, never "no open PRs"; the next pass retries
+        out.append(f"open pull requests into {branch} unknown (gh failed: {(prs.strip().splitlines() or ['no output'])[-1][:120]})")
     try:
         import merge_dossier as md
         rdir, repo = md.runs_dir(), md.repo_name(root)
