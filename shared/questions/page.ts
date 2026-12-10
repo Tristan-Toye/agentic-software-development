@@ -6,7 +6,7 @@ import { vrDecisionStats } from "./vrdecision.ts"
 import { VR_TEXT, vrFitLabel } from "./vrtext.ts"
 import { packetBody, packetModel } from "./packet.ts"
 import { paneDefault, paneRead, paneSlug, paneWrite, splitSections } from "./panes.ts"
-import { acceptingStubFor, inBatch } from "./stubs.ts"
+import { acceptingStubFor, inBatch, planStubFor } from "./stubs.ts"
 import { fbCounts, fbEmpty, fbIsViewed, fbNote, fbPayload, fbPending, fbRead, fbSetNote, fbSetViewed, fbSettle, fbWrite } from "./feedback.ts"
 
 export const PAGE = String.raw`<!doctype html>
@@ -303,6 +303,7 @@ const VR_TABS = { L0: 'Features', L1: 'Flow', decision: 'Decisions', L2: 'Code c
 ${vrWalkOrder.toString()}
 ${inBatch.toString()}
 ${acceptingStubFor.toString()}
+${planStubFor.toString()}
 ${vrDecisionStats.toString()}
 ${paneRead.toString()}
 ${paneWrite.toString()}
@@ -1231,8 +1232,8 @@ function latestDoing(r) { const u = r.updates.find(x => !x.auto && x.event !== '
 function stageOf9(r) { return /^\d+$/.test(r.phase || '') ? 'Stage ' + r.phase + '/9' + (r.phaseName ? ' · ' + r.phaseName : '') : stageText(r); }
 function openStubs(repo) { const rr = S.stubs.repos.find(x => x.repo === repo); if (!rr) return []; return (rr.open || []).map(b => rr.stubs.find(s => s.branch === b)).filter(Boolean); }
 /* The open stub a numbered /plan run sits on before its dossier file exists: the accepting branch of the batch its brief
-   names, else the accepting branch (stubs.ts acceptingStubFor, the rule a dossier's batch: follows). Null: none open for it. */
-function planStubOf(repo, p) { const rr = S.stubs.repos.find(x => x.repo === repo); const acc = acceptingStubFor(openStubs(repo), p.batch || '', (rr && rr.batchPattern) || ''); return acc ? acc.branch : null; }
+   names, else the accepting branch; none for a run with no batch when unbatched work gets its own branch (stubs.ts planStubFor). */
+function planStubOf(repo, p) { const rr = S.stubs.repos.find(x => x.repo === repo); const acc = planStubFor(openStubs(repo), p.batch || '', (rr && rr.batchPattern) || '', (rr && rr.unbatched) || 'shared'); return acc ? acc.branch : null; }
 function fitFrame(f) {
   try {
     const d = f.contentDocument; if (!d || !d.documentElement) return;
