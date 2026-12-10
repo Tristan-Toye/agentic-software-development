@@ -1320,6 +1320,9 @@ def step_cycle(st: dict, facts: dict) -> bool:
             return True
         sr = read_json(os.path.join(runs_dir(), key + ".runner.json"), {}) or {}
         if sr.get("command") == "stub" and sr.get("state") in ("failed", "stopped"):
+            early = stub_refused_early(st["root"], it["branch"], it)
+            if early:
+                st["step"], st["note"] = "integrate", early; return False
             pause(st, f"the /stub run of {it['branch']} ended {sr['state']}", "stub-run"); return False
         land = read_json(os.path.join(runs_dir(), key + ".land.json"), {}) or {}
         st["note"] = f"waiting to merge {it['branch']}: " + ("; ".join(land.get("reasons") or []) or "the /stub run is going")
@@ -1340,6 +1343,17 @@ def integrate_holds(root: str, branch: str) -> list[str]:
         return stub_target.batch_waits(root, branch)
     except Exception:
         return []
+
+def stub_refused_early(root: str, branch: str, it: dict) -> str:
+    """A /stub run that failed or stopped while its batch still waits on something (an unmerged PR into the branch, a dossier
+    not built, a live /plan run) did not fail: it started too early (an outage, a manual start, a resume) and refused, as it
+    must. Puts `it` (the batch's integrate record) back to not launched, so Integrate starts again by itself once the batch is
+    whole, and returns the note naming what it waits for; "" when nothing holds the batch (a real failure: pause as before)."""
+    holds = integrate_holds(root, branch)
+    if not holds:
+        return ""
+    it.update(branch=branch, launched="")
+    return f"not integrating {branch}: waiting for {', '.join(holds[:6])}"
 
 
 def batch_of(root: str, did: str) -> str:
@@ -1571,6 +1585,10 @@ def handoff_record_step(st: dict, facts: dict, branch: str, rec: dict) -> bool:
         return False
     sr = read_json(os.path.join(runs_dir(), key + ".runner.json"), {}) or {}   # waiting for the owner: the /stub run, then the merge
     if sr.get("command") == "stub" and sr.get("state") in ("failed", "stopped"):
+        rec["integrate"] = dict(rec.get("integrate") or {})
+        early = stub_refused_early(st["root"], branch, rec["integrate"])
+        if early:   # no question: Integrate starts again by itself once the batch is whole
+            rec["phase"], rec["note"] = "integrate", early; return False
         pause(st, f"the /stub run of {branch} ended {sr['state']}", "stub-run", batch=branch); return False
     rec["note"] = (f"handed off: the PR of {branch} is ready for you to merge" if sr.get("command") == "stub" and sr.get("state") == "done"
                    else f"the /stub run of {branch} is going; the PR is yours to merge when it is ready")
@@ -2050,9 +2068,14 @@ def resume_state(st: dict, root: str, action: str | None = None) -> str:
     elif rec is not None and p["kind"] == "integrate":
         rec["integrate"] = {**rec["integrate"], "launched": ""}
     elif rec is not None and p["kind"] == "stub-run":
-        ok, out = start_runner(root, p["batch"].replace("/", "-"), "stub", p["batch"])
-        if not ok:
-            return "could not resume /stub: " + out
+        rec["integrate"] = dict(rec.get("integrate") or {})
+        early = stub_refused_early(root, p["batch"], rec["integrate"])
+        if early:   # resuming must not start /stub on a batch that is not whole: it would only refuse again
+            rec["phase"], rec["note"] = "integrate", early
+        else:
+            ok, out = start_runner(root, p["batch"].replace("/", "-"), "stub", p["batch"])
+            if not ok:
+                return "could not resume /stub: " + out
     elif p["kind"] == "docs":
         st["docs"] = {}
     elif p["kind"] == "integrate":
@@ -2060,9 +2083,13 @@ def resume_state(st: dict, root: str, action: str | None = None) -> str:
     elif p["kind"] == "stub-run":
         # The /stub run is keyed by the stub being integrated (the dashboard's slug), not the one the cycle started after.
         b = st["integrate"].get("branch") or st["stub"]
-        ok, out = start_runner(root, b.replace("/", "-"), "stub", b)
-        if not ok:
-            return "could not resume /stub: " + out
+        early = stub_refused_early(root, b, st["integrate"])
+        if early:   # the batch is not whole: back to Integrate, which waits for it, instead of a /stub that refuses again
+            st["step"], st["note"] = "integrate", early
+        else:
+            ok, out = start_runner(root, b.replace("/", "-"), "stub", b)
+            if not ok:
+                return "could not resume /stub: " + out
     close_pause_question(p, "The cycle was resumed" + (f" ({action})" if action != p["action"] else "") + "; this question is closed.")
     st["paused"], st["phase"], st["ts"] = None, "", now()
     st["phase"] = phase_of(st)
@@ -2744,6 +2771,7 @@ def selftest() -> int:
     batch_selftest(check)
     handoff_selftest(check)
     holds_selftest(check)
+    stub_early_selftest(check)
     land_dirs_ok = [land_stub.settings_path(), runs_dir()] != real_dirs
     check("the selftest used its own settings and runs directory", land_dirs_ok)
     print("FAILED: " + ", ".join(fails) if fails else "all ok")
@@ -2899,6 +2927,57 @@ def batch_selftest(check) -> None:
             for k, v in saved_env.items():
                 os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
 
+
+
+def stub_early_selftest(check) -> None:
+    """A /stub run that refused because its batch is not whole (an unmerged PR into the branch) sends the batch back to
+    Integrate with no question, and resuming a stub-run pause never starts /stub on such a batch; with nothing holding the
+    batch, both behave as before (pause; resume starts /stub)."""
+    global integrate_holds, start_runner
+    real_holds, real_start = integrate_holds, start_runner
+    holds: list[str] = ["PR #4173 (feat/x) not merged"]
+    started: list[str] = []
+    saved = os.environ.get("ASD_RUNS_DIR")
+    integrate_holds = lambda root, branch: list(holds)
+    start_runner = lambda root, d, c, i="": (started.append(f"{c} {i}"), (True, ""))[1]
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            os.environ["ASD_RUNS_DIR"] = tmp
+            b = "feature/voice"
+            json.dump({"command": "stub", "state": "failed"}, open(os.path.join(tmp, "r.feature-voice.runner.json"), "w"))
+            json.dump({"state": "stub"}, open(os.path.join(tmp, "r.feature-voice.integrate.json"), "w"))
+            mk = lambda: {"repo": "r", "root": tmp, "paused": None, "seen": [], "members": [], "step": "work", "mode": "handoff", "integrate": {}, "docs": {}, "handoff": {b: {
+                "batch": "voice", "members": ["W-1"], "phase": "waiting", "docs": {}, "integrate": {"branch": b, "launched": "t", "adopted": False}}}}
+            st = mk(); rec = st["handoff"][b]
+            handoff_record_step(st, {}, b, rec)
+            check("handoff: a /stub refused for an unmerged PR does not pause the cycle", st["paused"] is None, st["paused"])
+            check("handoff: the batch goes back to Integrate, not launched, the note names the hold",
+                  rec["phase"] == "integrate" and rec["integrate"]["launched"] == "" and "PR #4173" in rec["note"], rec)
+            handoff_record_step(st, {}, b, rec)
+            check("handoff: while the hold stands, nothing starts", st["paused"] is None and not started and rec["integrate"]["launched"] == "", rec)
+            holds.clear(); st = mk(); rec = st["handoff"][b]
+            handoff_record_step(st, {}, b, rec)
+            check("handoff: a /stub that failed on a whole batch still pauses", (st["paused"] or {}).get("kind") == "stub-run", st["paused"])
+            holds.append("PR #4173 (feat/x) not merged")
+            st["paused"]["kind"] = "stub-run"
+            check("resume of a stub-run pause on a batch that is not whole: no /stub, back to Integrate",
+                  resume_state(st, tmp) == "" and not started and rec["phase"] == "integrate" and rec["integrate"]["launched"] == "" and st["paused"] is None,
+                  (started, rec))
+            holds.clear(); st = mk(); rec = st["handoff"][b]
+            handoff_record_step(st, {}, b, rec)
+            check("resume of a stub-run pause on a whole batch starts /stub as before",
+                  resume_state(st, tmp) == "" and started == [f"stub {b}"], started)
+            started.clear(); holds.append("W-024 (building)")
+            fs = {"repo": "r", "root": tmp, "paused": {"kind": "stub-run", "reason": "x", "action": "relaunch"}, "seen": [], "members": [],
+                  "integrate": {"branch": b, "launched": "t"}, "step": "land", "stub": ""}
+            check("full mode: resume on a batch that is not whole goes back to the integrate step, no /stub",
+                  resume_state(fs, tmp) == "" and not started and fs["step"] == "integrate" and fs["integrate"]["launched"] == "", fs)
+    finally:
+        integrate_holds, start_runner = real_holds, real_start
+        if saved is None:
+            os.environ.pop("ASD_RUNS_DIR", None)
+        else:
+            os.environ["ASD_RUNS_DIR"] = saved
 
 
 def holds_selftest(check) -> None:
