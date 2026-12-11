@@ -200,16 +200,19 @@
 4. **Push the branch and open the PR — or, under `ci` and `stub`, finish the draft.**
    Under `ci` and `stub` the branch is already on the remote and the draft PR
    already open from Phase 6: set the description as its body (`gh pr edit
-   --body-file <draft>`) and mark it ready (`gh pr ready`); on a Bitbucket
-   repository (`delivery.host`) both go through
-   `python3 ${PLUGIN_ROOT}/scripts/git_host.py` with the same arguments. Then
-   run `python3 ${PLUGIN_ROOT}/scripts/pr_draft_state.py --root <repo> --apply`
-   (**the draft rule**): draft is a signal only on a PR into a long-lived
-   branch. Every done dossier's PR into a stub or a stacked branch is ready,
-   and a stub's PR into the target is a draft while its tree holds a draft or
-   its card a dossier still to build (then the stub is due for /stub), and
-   until /stub's receipt passed on its current head. The runner applies it again after every
-   finished command. Under `local`,
+   --body-file <draft>`; on a Bitbucket repository (`delivery.host`) through
+   `python3 ${PLUGIN_ROOT}/scripts/git_host.py` with the same arguments).
+   **Never mark it ready yourself** (no `gh pr ready`): draft or ready is
+   **the draft rule** (`scripts/pr_draft_state.py`), and it keys on the
+   dossier's `status: done`, which step 5 writes. Draft is a signal only on
+   a PR into a long-lived branch. Every done dossier's PR into a stub or a
+   stacked branch is ready, and a stub's PR into the target is a draft while
+   its tree holds a draft or its card a dossier still to build (then the stub
+   is due for /stub), and until /stub's receipt passed on its current head.
+   Under the runner the runner applies it after the run ends (a session's own
+   `gh pr ready` is refused by the auto-mode check, and would be a question
+   for nothing); in an interactive session run it once after step 5 (below).
+   Under `local`,
    open it programmatically now when the host supports it. Under the
    profile's `contract_docs: strip_before_push` this is the first push:
    strip the contract docs first, exactly as Phase 6 says for `ci` (strip,
@@ -261,7 +264,10 @@
 5. **Record the URL and remove the worktree.** Once the URL is in hand, write it
    to the front matter as `pr: [<url>]` (the canonical form: a list of full PR URLs, `dossier_edit.py set <dossier> pr=<url>` writes it) and set `status: done`. Committed mode: commit that
    final state on `X` and push it — the branch is yours, the PR picks the
-   commit up, and the record would otherwise die with the worktree. The
+   commit up, and the record would otherwise die with the worktree. In an
+   interactive session (no runner) then run
+   `python3 ${PLUGIN_ROOT}/scripts/pr_draft_state.py --root <repo> --apply`
+   once, so the PR leaves draft; under the runner, leave it to the runner. The
    terminal write (`status`, `pr`, `adrs`, the closing build-log line) goes on
    the branch that ships, as the last commit before the PR, never only into
    the main checkout, where a later copy of the branch's file over it reverts
