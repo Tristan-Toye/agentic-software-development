@@ -298,8 +298,10 @@ base is the feature branch is merged, no dossier of the batch is still to be bui
 the feature branch's head, before any pull request into the target exists: the steps below that need the PR (CI on the PR, marking it
 ready) move to its end. Open the integration PR last, when the run is green: `python3 ${PLUGIN_ROOT}/scripts/merge_dossier.py
 --open-stub-pr <branch> --root <repo>`, then continue from "mark ready". A dossier that joins the batch meanwhile stops this run
-(the runner's `stop`); the run re-runs once the conditions hold again, and the next run re-verifies the new head. Nothing is merged by
-this run or by `land_stub.py`: the owner merges.
+(the runner's `stop`); the run re-runs once the conditions hold again, and the next run re-verifies the new head. The run's own pull
+requests into the feature branch (fix rounds, the sync, map refresh, preflight repairs) only repair the integration: merge them
+yourself as in every flow (`stub_own_merge.py`, `stub_sync_pr.py`), never ask the owner to. The integration PR into the target is
+never merged by this run or by `land_stub.py`: the owner merges it.
 
 Push the stub when origin lacks it. Open the pull request —
 `gh pr create --base development --head stub/<date>`, titled like every
