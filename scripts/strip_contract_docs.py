@@ -46,7 +46,13 @@ guard of `git push`, used by hooks/bash_guard.py, gate_commit.py --push and fix_
 `docs_present(root)` (read by run_gates.py to defer the lint gates). Both of the last two act only when the
 profile says `contract_docs: strip_before_push`, and fail open on any error.
 
-Exit codes: 0 stripped or clean; 1 `--check` found contract docs (or a MIXED block); 2 unusable input.
+After the strip the same check that `docs_present()` reads (`leftovers()`: every contract member whose doc block
+is still on disk, whatever the diff says) runs on the working tree. Each member found is printed `LEFT file:line
+name`, and the exit is 1. `docs_present()` and `--check` read the same predicate, so a stripped tree is
+reported clean to `run_gates.py` auto mode, and a tree with a block left is never reported clean.
+
+Exit codes: 0 stripped or clean; 1 `--check` found contract docs, a MIXED block, or a block still on disk after
+the strip; 2 unusable input.
 No third-party imports.
 """
 from __future__ import annotations
@@ -493,26 +499,84 @@ def show(root: str, ref: str, path: str) -> str | None:
     return out if rc == 0 else None
 
 
-def plan(root: str, surface: dict, base: str, ref: str | None) -> list[Edit]:
-    """Every edit over the surface files. `ref` None reads the working tree, else that commit."""
+def _by_file(surface: dict) -> dict[str, set[str] | None]:
+    """The surface files, each with its member names (None: every symbol in the file)."""
     by_file: dict[str, set[str] | None] = {f: None for f in surface.get("files", [])}
     for s in surface.get("symbols", []):
         f, name = s.get("file"), s.get("name")
         if f and name:
             current = by_file.get(f)
             by_file[f] = (current or set()) | {name}
+    return by_file
+
+
+def _read(root: str, ref: str | None, rel: str) -> str | None:
+    if ref:
+        return show(root, ref, rel)
+    full = os.path.join(root, rel)
+    return open(full, encoding="utf-8", errors="replace").read() if os.path.isfile(full) else None
+
+
+def plan(root: str, surface: dict, base: str, ref: str | None) -> list[Edit]:
+    """Every edit over the surface files. `ref` None reads the working tree, else that commit."""
+    by_file = _by_file(surface)
     edits: list[Edit] = []
     for rel in sorted(by_file):
-        if ref:
-            text = show(root, ref, rel)
-        else:
-            full = os.path.join(root, rel)
-            text = open(full, encoding="utf-8", errors="replace").read() if os.path.isfile(full) else None
+        text = _read(root, ref, rel)
         if text is None:
             continue
         edits += plan_text(rel, text, show(root, base, rel), by_file[rel])
     edits += plan_citations(root, base, ref)
     return edits
+
+
+def leftover_text(rel: str, text: str, base_text: str | None, names: set[str] | None) -> list[Edit]:
+    """The contract members of one file whose doc block is on disk now, whatever the diff says: a block with
+    at least one line the base does not have, on a surface member, that the lint would refuse. The one
+    check the strip's report and `run_gates.py` auto mode share. Lint directives, a JSDoc that is only
+    `@public`/`@internal` and the single-line `// @invariant` form are allowed, so they never count."""
+    lang = lang_of(rel)
+    if not lang:
+        return []
+    lines = text.split("\n")
+    base_set = {ln.strip() for ln in (base_text or "").split("\n") if ln.strip()}
+    out: list[Edit] = []
+    for block in doc_blocks(lines, lang):
+        if not on_surface(block, names):
+            continue
+        span = range(block.start, block.end + 1)
+        if all(lines[k].strip() in base_set for k in span):
+            continue  # the base's own comment: the strip never touches it
+        texts = {k: comment_text(lines[k], lang) for k in span}
+        if block.kind == "line":
+            bad = [k for k in span if lines[k].strip() not in base_set and not _kept(texts[k], lang)
+                   and not (TAG.match(texts[k]) and not lines[k].lstrip().startswith("///"))]
+            if bad:
+                out.append(Edit(rel, block.start + 1, block.name or "?", bad, []))
+            continue
+        whole = " ".join(t for t in texts.values() if t).strip()
+        if block.kind == "delimited" and JSDOC_DIRECTIVE.match(whole):
+            continue
+        out.append(Edit(rel, block.start + 1, block.name or "?", list(span), []))
+    return out
+
+
+def leftovers(root: str, surface: dict, base: str, ref: str | None) -> list[Edit]:
+    """`leftover_text` over every surface file; `ref` None reads the working tree, else that commit."""
+    by_file = _by_file(surface)
+    out: list[Edit] = []
+    for rel in sorted(by_file):
+        text = _read(root, ref, rel)
+        if text is not None:
+            out += leftover_text(rel, text, show(root, base, rel), by_file[rel])
+    return out
+
+
+def outstanding(root: str, surface: dict, base: str, ref: str | None) -> list[Edit]:
+    """What a strip still owes: the planned edits plus every contract doc block left on disk."""
+    found = plan(root, surface, base, ref)
+    seen = {(e.file, e.line) for e in found}
+    return found + [e for e in leftovers(root, surface, base, ref) if (e.file, e.line) not in seen]
 
 
 # The languages the test authors write citations in (#747): the repository profiles' stacks. A citation
@@ -733,7 +797,7 @@ def push_refusal(root: str) -> str | None:
         base = merge_base(root, default_base(root))
         dossier = _derive_dossier(root)
         surface = contract_surface(root, dossier) if dossier else changed_surface(root, base, "HEAD")
-        found = plan(root, surface, base, "HEAD")
+        found = outstanding(root, surface, base, "HEAD")
     except Exception:  # noqa: BLE001 - a guard never blocks on its own failure
         return None
     if not found:
@@ -756,7 +820,7 @@ def docs_present(root: str) -> bool | None:
         base = merge_base(root, default_base(root))
         dossier = _derive_dossier(root)
         surface = contract_surface(root, dossier) if dossier else changed_surface(root, base, None)
-        return bool(plan(root, surface, base, None))
+        return bool(outstanding(root, surface, base, None))
     except Exception:  # noqa: BLE001
         return None
 
@@ -890,6 +954,64 @@ it("adds", () => {
 """
 
 
+SHAPES_HEAD = """/**
+ * Parses a string.
+ * Second line.
+ */
+export function parse(a: string): string
+/**
+ * Parses a number.
+ * Second line.
+ */
+export function parse(a: number): number
+export function parse(a: unknown): unknown {
+  return a
+}
+
+/**
+ * A pair.
+ * Two fields.
+ */
+export type Pair<T> = {
+  a: T
+  b: T
+}
+
+/**
+ * The config.
+ * Second line.
+ */
+export const config: Readonly<Config> = {
+  a: 1,
+}
+
+/**
+ * The handler.
+ */
+export const handler: (req: Request) => Response =
+  (req) => new Response()
+"""
+
+SHAPES_STRIPPED = """export function parse(a: string): string
+export function parse(a: number): number
+export function parse(a: unknown): unknown {
+  return a
+}
+
+export type Pair<T> = {
+  a: T
+  b: T
+}
+
+export const config: Readonly<Config> = {
+  a: 1,
+}
+
+export const handler: (req: Request) => Response =
+  (req) => new Response()
+"""
+
+
 def selftest() -> int:
     bad: list[str] = []
 
@@ -931,6 +1053,21 @@ def selftest() -> int:
     mixed2_head = "/**\n * Old text.\n */\nexport function y(): void {}\n"
     me = plan_text("y.ts", mixed2_head, mixed2_base, {"y"})
     check("added delimiters around a base line are MIXED, left alone", len(me) == 1 and me[0].mixed)
+
+    # #803: the multi-line shapes a stub carries: overloads, an exported type alias, a `const` with a type annotation
+    shapes = SHAPES_HEAD
+    shape_names = {"parse", "Pair", "config", "handler"}
+    check("shapes: every doc block is on disk before the strip", len(leftover_text("s.ts", shapes, "", shape_names)) == 5)
+    shaped = apply_edits(shapes, plan_text("s.ts", shapes, "", shape_names))
+    check("shapes: the strip removes overload, type alias and typed const docs", shaped == SHAPES_STRIPPED, shaped)
+    check("shapes: no contract member keeps a doc block after the strip", leftover_text("s.ts", shaped, "", shape_names) == [])
+    check("shapes: a block the strip cannot remove is reported (MIXED stays on disk)",
+          len(leftover_text("y.ts", mixed2_head, mixed2_base, {"y"})) == 1)
+    check("shapes: a base comment and a lint directive are no leftover",
+          leftover_text("z.ts", jsdoc_base, jsdoc_base, {"z"}) == []
+          and leftover_text("d.ts", "// oxlint-disable-next-line x -- why\nexport const k = 1\n", "", {"k"}) == [])
+    check("shapes: the single-line `// @invariant` form is no leftover",
+          leftover_text("t.ts", "// @invariant z never throws\nexport function z(): void {}\n", "", {"z"}) == [])
 
     spec = apply_edits(SPEC_HEAD, citation_edits("a.spec.ts", SPEC_HEAD, None))
     check("ts spec: whole-line promise citations are removed, test code and other comments stay (#747)",
@@ -1079,7 +1216,7 @@ def main(argv: list[str] | None = None) -> int:
         ref = "HEAD" if a.check else None
         surface = surface_for(root, a.dossier, a.all_changed, base, ref)
         if a.check or a.worktree_check:
-            found = plan(root, surface, base, ref)
+            found = outstanding(root, surface, base, ref)
             for line in report(found, "DOC"):
                 print(line)
             where = "HEAD" if a.check else "the working tree"
@@ -1094,12 +1231,18 @@ def main(argv: list[str] | None = None) -> int:
             print(line)
         done = [e for e in edits if e.removed]
         mixed = [e for e in edits if e.mixed]
+        left = leftovers(root, surface, base, None)  # the same check run_gates.py auto mode reads
+        for line in report(left, "LEFT"):
+            print(line)
         if not edits:
             print(f"CONTRACT-DOCS: nothing to strip ({len(surface['files'])} surface file(s))")
         else:
             print(f"CONTRACT-DOCS: stripped {len(done)} comment(s) in {len({e.file for e in done})} file(s)"
                   + (f"; {len(mixed)} MIXED left for a hand edit" if mixed else ""))
-        return 1 if mixed else 0
+        if left:
+            print(f"CONTRACT-DOCS: FAIL — {len(left)} contract member(s) still carry a doc block on disk "
+                  f"({len({e.file for e in left})} file(s)); remove them by hand")
+        return 1 if mixed or left else 0
     except Unusable as err:
         print(f"strip_contract_docs: UNUSABLE — {err}", file=sys.stderr)
         return 2

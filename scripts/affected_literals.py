@@ -43,6 +43,19 @@ Usage:
                          [--literal TEXT ...]
     affected_literals.py --selftest
 
+Phase 6's affected tests are chosen by the importer graph, not by file names next to the
+changed files (#805):
+
+    affected_literals.py importers --root X (--changed FILE ... | --base REF [--head REF])
+
+It reads the tracked source files, resolves every import, re-export, `require`, dynamic
+`import()`, `vi.mock`/`jest.mock` target (TypeScript/JavaScript) and Python import to a
+tracked file, and selects every spec that imports a changed file, directly or through one
+re-export (a file that `export ... from`s it). A `preview-server.spec.ts` that builds the
+config from `server.ts` is selected although it is not next to `server.spec.ts`. One row per
+spec with the reason; a changed file no spec imports is listed `NO-IMPORTER` (read it as
+"covered by CI only"). Exit 0, 2 on a usage or git surprise.
+
 `--base` defaults to the dossier's `baseline_commit`; without `--head` the
 working tree is compared (the sweep runs before the contract commit). Output is
 one `AFFECTED_TESTS:` block (paste it into `## Build log`). Exit 0 when every
@@ -309,6 +322,137 @@ def run_factory_mocks(root: str, module: str, members: list[str]) -> tuple[int, 
     return 1, "\n".join([head] + rows)
 
 
+IMPORT_EXTS = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".py")
+JS_EXT_RE = re.compile(r"\.(?:[mc]?[jt]sx?)$")
+JS_SPEC_RES = (
+    re.compile(r"""\b(?:import|export)\b[^'"`;]*?\bfrom\s*(['"])([^'"\n]+)\1"""),
+    re.compile(r"""\bimport\s*(['"])([^'"\n]+)\1"""),
+    re.compile(r"""\b(?:require|import)\s*\(\s*(['"])([^'"\n]+)\1\s*\)"""),
+    re.compile(r"""\b(?:vi|jest)\.(?:mock|doMock|importActual|requireActual)\s*\(\s*(['"])([^'"\n]+)\1"""),
+)
+JS_REEXPORT_RE = re.compile(r"""\bexport\b[^'"`;]*?\bfrom\s*(['"])([^'"\n]+)\1""")
+PY_IMPORT_RE = re.compile(r"^\s*(?:from\s+([\w.]+)\s+import\b|import\s+([\w.]+))", re.M)
+
+
+def _tracked_sources(root: str) -> list[str]:
+    try:
+        files = git(root, "ls-files").splitlines()
+    except Surprise:
+        files = []
+        for d, dirs, names in os.walk(root):
+            dirs[:] = [x for x in dirs if x not in (".git", "node_modules")]
+            files += [os.path.relpath(os.path.join(d, n), root) for n in names]
+    return sorted(f for f in files if f.endswith(IMPORT_EXTS))
+
+
+def _stem(path: str) -> str:
+    return re.sub(r"\.(?:[mc]?[jt]sx?|py)$", "", path)
+
+
+def resolve_specifier(spec: str, from_rel: str, known: set[str], stems: dict[str, list[str]]) -> list[str]:
+    """The tracked files a module specifier names, from the file `from_rel`. A relative specifier resolves by the
+    disk rules (extension, `index`); an alias (`@/x`, `~/x`, `src/x`) or a dotted Python path by its path suffix."""
+    py = from_rel.endswith(".py")
+    if spec.startswith("."):
+        if py:
+            dots = len(spec) - len(spec.lstrip("."))
+            base = os.path.dirname(from_rel)
+            for _ in range(dots - 1):
+                base = os.path.dirname(base)
+            rel = os.path.join(base, spec[dots:].replace(".", "/")) if spec[dots:] else base
+        else:
+            rel = JS_EXT_RE.sub("", os.path.normpath(os.path.join(os.path.dirname(from_rel), spec)))
+        cands = [rel + e for e in IMPORT_EXTS] + [os.path.join(rel, "index" + e) for e in IMPORT_EXTS]
+        cands.append(os.path.join(rel, "__init__.py"))
+        return [f for f in cands if f in known]
+    if not py and "/" not in spec:
+        return []  # a bare package name
+    tail = spec.replace(".", "/") if py else JS_EXT_RE.sub("", re.sub(r"^(?:@|~)/", "", spec))
+    out: list[str] = []
+    for stem, files in stems.items():
+        for form in (tail, tail + "/index", tail + "/__init__"):
+            if stem == form or stem.endswith("/" + form):
+                out += files
+                break
+    return out
+
+
+def import_graph(root: str, files: list[str]) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
+    """(imports, reexports): per tracked file, the tracked files it imports, and the ones it re-exports."""
+    known = set(files)
+    stems: dict[str, list[str]] = {}
+    for f in files:
+        stems.setdefault(_stem(f), []).append(f)
+    imports: dict[str, set[str]] = {}
+    reexports: dict[str, set[str]] = {}
+    for rel in files:
+        try:
+            with open(os.path.join(root, rel), encoding="utf-8") as fh:
+                text = fh.read()
+        except (OSError, UnicodeDecodeError):
+            continue
+        specs: list[str] = []
+        res: list[str] = []
+        if rel.endswith(".py"):
+            specs = [a or b for a, b in PY_IMPORT_RE.findall(text)]
+        else:
+            for rx in JS_SPEC_RES:
+                specs += [m.group(2) for m in rx.finditer(text)]
+            res = [m.group(2) for m in JS_REEXPORT_RE.finditer(text)]
+        for spec in specs:
+            imports.setdefault(rel, set()).update(t for t in resolve_specifier(spec, rel, known, stems) if t != rel)
+        for spec in res:
+            reexports.setdefault(rel, set()).update(t for t in resolve_specifier(spec, rel, known, stems) if t != rel)
+    return imports, reexports
+
+
+def affected_by_importers(files: list[str], imports: dict[str, set[str]], reexports: dict[str, set[str]],
+                          changed: list[str]) -> tuple[dict[str, list[str]], list[str]]:
+    """({spec: [reason, ...]}, changed files no spec imports). A spec is selected for a changed file it imports,
+    or imports through one re-export (a file that `export ... from`s the changed file)."""
+    reasons: dict[str, list[str]] = {}
+    unreached: list[str] = []
+    specs = [f for f in files if is_test(f)]
+    for ch in changed:
+        hit = False
+        via = {r for r, targets in reexports.items() if ch in targets and r != ch}
+        for spec in specs:
+            if spec == ch:
+                continue
+            deps = imports.get(spec, set())
+            if ch in deps:
+                reasons.setdefault(spec, []).append("imports %s" % ch)
+                hit = True
+            for r in sorted(via & deps):
+                reasons.setdefault(spec, []).append("imports %s, which re-exports %s" % (r, ch))
+                hit = True
+        if not hit and not is_test(ch):
+            unreached.append(ch)
+    return reasons, unreached
+
+
+def run_importers(root: str, changed: list[str], base: str | None, head: str | None) -> tuple[int, str]:
+    if not changed:
+        if not base:
+            raise Surprise("name the changed files (--changed) or a --base")
+        names = git(root, "diff", "--name-only", "--diff-filter=ACMR", base, *([head] if head else [])).splitlines()
+        changed = [n for n in names if n.endswith(IMPORT_EXTS)]
+    files = _tracked_sources(root)
+    for c in changed:
+        if c not in files and os.path.isfile(os.path.join(root, c)):
+            files.append(c)  # a new, not yet tracked file
+    imports, reexports = import_graph(root, files)
+    reasons, unreached = affected_by_importers(files, imports, reexports, changed)
+    out = ["AFFECTED_SPECS: %d spec(s) import %d changed file(s) (importer graph, one re-export deep)" % (
+        len(reasons), len(changed))]
+    if not reasons:
+        out[0] = "AFFECTED_SPECS: none — no spec imports a changed file"
+    for spec in sorted(reasons):
+        out.append("- %s (%s)" % (spec, "; ".join(dict.fromkeys(reasons[spec]))))
+    out += ["- NO-IMPORTER %s (no spec imports it; CI covers it)" % u for u in unreached]
+    return 0, "\n".join(out)
+
+
 def selftest() -> int:
     failures: list[str] = []
 
@@ -389,6 +533,40 @@ def selftest() -> int:
         check("python patch with a spec omitting the member is listed", "tests/test_users.py:3  patch-spec" in text)
         code, text = run_factory_mocks(tmp, "src/repo/users.ts", ["findUser"])
         check("a member every factory names gives none and exit 0", code == 0 and text.startswith("FACTORY_MOCK: none"))
+    # #805: the importer graph selects a sibling spec that builds the changed module's config under another file name
+    with tempfile.TemporaryDirectory() as tmp:
+        def put(rel: str, text: str) -> None:
+            os.makedirs(os.path.dirname(os.path.join(tmp, rel)), exist_ok=True)
+            with open(os.path.join(tmp, rel), "w") as fh:
+                fh.write(text)
+
+        put("src/auth/server.ts", "export const authConfig = { plugins: ['a', 'b'] };\n")
+        put("src/auth/server.spec.ts", "import { authConfig } from './server';\nit('pins plugins', () => {});\n")
+        put("src/auth/preview-server.spec.ts", "import { authConfig } from './server.js';\nit('pins preview plugins', () => {});\n")
+        put("src/auth/index.ts", "export * from './server';\n")
+        put("src/app.spec.ts", "import { authConfig } from './auth';\nit('x', () => {});\n")
+        put("src/alias.spec.ts", "import { authConfig } from '@/auth/server';\nit('x', () => {});\n")
+        put("src/mocked.spec.ts", "vi.mock('./auth/server', () => ({}));\n")
+        put("src/lazy.spec.ts", "const m = await import('./auth/server');\n")
+        put("src/unrelated.spec.ts", "import { x } from './other';\nimport { vi } from 'vitest';\n")
+        put("src/other.ts", "export const x = 1;\n")
+        put("src/orphan.ts", "export const o = 1;\n")
+        put("app/svc.py", "X = 1\n")
+        put("tests/test_svc.py", "from app.svc import X\n")
+        code, text = run_importers(tmp, ["src/auth/server.ts"], None, None)
+        check("importers: the spec next to the file is selected", "src/auth/server.spec.ts (imports src/auth/server.ts)" in text)
+        check("importers: a preview-server.spec.ts sibling with another name is selected",
+              "src/auth/preview-server.spec.ts (imports src/auth/server.ts)" in text and code == 0)
+        check("importers: a spec importing through one re-export is selected, with the reason",
+              "src/app.spec.ts (imports src/auth/index.ts, which re-exports src/auth/server.ts)" in text)
+        check("importers: an alias import, a mock target and a dynamic import are selected",
+              "src/alias.spec.ts" in text and "src/mocked.spec.ts" in text and "src/lazy.spec.ts" in text)
+        check("importers: an unrelated spec is not selected", "unrelated.spec" not in text and "test_svc" not in text)
+        code, text = run_importers(tmp, ["src/orphan.ts"], None, None)
+        check("importers: a changed file no spec imports is listed NO-IMPORTER",
+              text.startswith("AFFECTED_SPECS: none") and "NO-IMPORTER src/orphan.ts" in text)
+        code, text = run_importers(tmp, ["app/svc.py"], None, None)
+        check("importers: a Python test importing the changed module is selected", "tests/test_svc.py (imports app/svc.py)" in text)
     print("selftest: %d failure(s)" % len(failures))
     return 1 if failures else 0
 
@@ -404,7 +582,25 @@ def main_factory_mocks(argv: list[str]) -> int:
     return code
 
 
+def main_importers(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(prog="affected_literals.py importers")
+    ap.add_argument("--root", default=".")
+    ap.add_argument("--changed", action="append", default=[], help="a changed file, repo-relative (repeat)")
+    ap.add_argument("--base", help="diff base: the changed files are the diff of BASE (to HEAD)")
+    ap.add_argument("--head")
+    args = ap.parse_args(argv)
+    try:
+        code, text = run_importers(args.root, args.changed, args.base, args.head)
+    except Surprise as exc:
+        print("affected_literals: %s" % exc, file=sys.stderr)
+        return 2
+    print(text)
+    return code
+
+
 def main() -> int:
+    if len(sys.argv) > 1 and sys.argv[1] == "importers":
+        return main_importers(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] == "factory-mocks":
         return main_factory_mocks(sys.argv[2:])
     ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])

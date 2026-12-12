@@ -215,20 +215,25 @@ def whole_run_lines(whole_runs: list[dict], total_runs: int) -> list[str]:
     return out
 
 
+def runner_command(args, logp: str) -> list[str]:
+    """The run_tests.py command line up to `--`. `--env-script` and `--path-prepend` go in for a local run and a VM run alike."""
+    cmd = [sys.executable, os.path.join(HERE, "run_tests.py"), "--log", logp]
+    if args.vm:
+        cmd += ["--vm", args.vm, "--workdir", args.workdir]
+    else:
+        cmd += ["--cwd", args.root]
+    if args.env_script:
+        cmd += ["--env-script", args.env_script]
+    if args.path_prepend:
+        cmd += ["--path-prepend", args.path_prepend]
+    return cmd
+
+
 def make_runner(args, prefix: list[str]):
     """The real runner: run_tests.py (`--vm`, `--cwd`, log) around the throttled command."""
     def runner(argv: list[str]) -> tuple[int, str]:
         logp = os.path.join(tempfile.mkdtemp(prefix="asd-flakeloop-"), "run.log")
-        cmd = [sys.executable, os.path.join(HERE, "run_tests.py"), "--log", logp]
-        if args.vm:
-            cmd += ["--vm", args.vm, "--workdir", args.workdir]
-            if args.env_script:
-                cmd += ["--env-script", args.env_script]
-            if args.path_prepend:
-                cmd += ["--path-prepend", args.path_prepend]
-        else:
-            cmd += ["--cwd", args.root]
-        cmd += ["--", *prefix, *argv]
+        cmd = runner_command(args, logp) + ["--", *prefix, *argv]
         try:
             proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=args.timeout)
             rc = proc.returncode
@@ -449,6 +454,41 @@ def selftest() -> int:
         with open(dossier) as fh:
             logged = fh.read()
         check("--log appends the line", rc == 0 and "FLAKE-LOOP: clean — 1 tests x 1 repeats; throttle " in logged)
+
+    # #818: --env-script and --path-prepend reach run_tests.py in both branches, and a local `nice` run resolves a prepended binary
+    class B:
+        pass
+
+    b = B()
+    b.root, b.vm, b.workdir, b.env_script, b.path_prepend = "/r", None, None, "/e.sh", "/p"
+    local = runner_command(b, "/l")
+    check("local run passes --env-script", local[local.index("--env-script") + 1] == "/e.sh" and "--cwd" in local)
+    check("local run passes --path-prepend", local[local.index("--path-prepend") + 1] == "/p")
+    b.vm, b.workdir = "vm1", "/w"
+    remote = runner_command(b, "/l")
+    check("VM run passes both flags", "--env-script" in remote and "--path-prepend" in remote and "--vm" in remote and "--cwd" not in remote)
+    b.env_script = b.path_prepend = None
+    check("no flag given, none passed", "--env-script" not in runner_command(b, "/l") and "--path-prepend" not in runner_command(b, "/l"))
+    with tempfile.TemporaryDirectory() as tmp:
+        bindir = os.path.join(tmp, "bin")
+        os.makedirs(bindir)
+        tool = os.path.join(bindir, "zz-flake-tool")
+        with open(tool, "w") as fh:
+            fh.write("#!/bin/sh\necho 'zz.py::test_tool PASSED'\n")
+        os.chmod(tool, 0o755)
+        envf = os.path.join(tmp, "env.sh")
+        with open(envf, "w") as fh:
+            fh.write(f'export PATH="{bindir}:$PATH"\n')
+        for label, kw in (("--path-prepend", {"path_prepend": bindir}), ("--env-script", {"env_script": envf})):
+            c = B()
+            c.root, c.vm, c.workdir, c.timeout, c.env_script, c.path_prepend = tmp, None, None, 60, None, None
+            for k, v in kw.items():
+                setattr(c, k, v)
+            rc, text = make_runner(c, throttle_argv("nice"))(["zz-flake-tool"])
+            check(f"local nice run resolves a binary only on the {label} path", rc == 0 and "test_tool" in text)
+        c.env_script = c.path_prepend = None
+        rc, _ = make_runner(c, throttle_argv("nice"))(["zz-flake-tool"])
+        check("without the flags the same binary is not found", rc != 0)
 
     if failures:
         print("flake_loop selftest FAILED: " + "; ".join(failures))
