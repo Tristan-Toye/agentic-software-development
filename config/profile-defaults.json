@@ -116,6 +116,9 @@
   "closeout_review": {
     "command": null
   },
+  "review": {
+    "frame_reviewers": []
+  },
   "auto_work": {
     "mode": "full",
     "plan_blocked": true

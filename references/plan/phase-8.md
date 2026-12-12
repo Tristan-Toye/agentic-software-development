@@ -74,6 +74,39 @@ approved product rule into `docs/product/model.md` with the dossier ID as its
 source. A changed contract or approach re-runs the Phase 5 check; it does not
 re-open the review unless a change is a new subject.
 
+**The reviewer frame gate.** `review.frame_reviewers` in the profile
+(`repo_profile.py get review.frame_reviewers --root ${RUN_ROOT}`) names the
+repository's code reviewers. When it is not `[]` and the dossier does any of
+these, the owner's approval is not enough:
+
+- adds or redefines a product-model or glossary concept;
+- adds a page or route, or a user-visible state (a status, a mode, a
+  permission outcome);
+- adds a cross-cutting mechanism (a feature-flag or settings system, a
+  new permission layer, a shared pipeline others will build on).
+
+The reviewer approves the **frame** before `ready`: the problem, the
+approach in a few lines, the new term or mechanism and why the existing
+ones do not cover it, and, for a UI change, a mock, a sketch or a screenshot
+of the main state. Write it into `.agent-staging/plan-<key>/reviewer-frame.md`
+as soon as Phase 4 has written `## Approach` (the review and owner cards run
+while the reviewer reads). Owner questions cannot address another person, so
+the question reaches the reviewer through the tracker:
+
+```bash
+python3 ${PLUGIN_ROOT}/scripts/tracker.py comment --root ${RUN_ROOT} --ticket <KEY> \
+  --body-file ${RUN_ROOT}/.agent-staging/plan-<key>/reviewer-frame.md
+```
+
+Without a ticket, the file's text is the thing the owner forwards. Then add
+one block to `final-card.md`, `### Frame review by <handle>`, with the
+options a) the reviewer approved (the owner pastes the reply), b) the
+reviewer asked for changes (the owner pastes them: apply them, then re-post),
+c) go on without the reviewer's answer (an owner waiver). Recommend a), or c)
+only when the reviewer has not answered and the owner has said waiting is
+unwanted. Log the outcome as `FRAME-REVIEW (<date>): <handle> — <approved |
+changes | waived by owner>`. `ready` waits for a) or c). `[]` skips all of it.
+
 Kanban: when the repo has kanban on (`delivery_flows.py --root ${RUN_ROOT}`),
 read `${PLUGIN_ROOT}/references/plan/kanban.md` ("Phase 8") now: it classifies
 the dossier and puts the verdict and gate evidence on this card.
