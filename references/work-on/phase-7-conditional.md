@@ -251,7 +251,8 @@ workflow with only the lenses that have an open CR, each payload carrying its
 2. `reviewer` `LENS: architecture` — cohesion, coupling, boundaries, dependency
    direction, duplicated knowledge, and **security at the trust boundaries**
    (input validation, authorisation, secrets, injection) — the security
-   question lives in this lens and nowhere else.
+   question lives in this lens, with one exception: `correctness` files a
+   proven defect where a delegated context reaches more than its parent.
 3. `reviewer` `LENS: performance` — complexity, work amplification, allocation
    and copying, memory movement, blocking.
 4. `reviewer` `LENS: tests` — **only when it is due**: Phase 6 logged a

@@ -198,7 +198,8 @@
    touches (`plan_flow.py overlap --root <repo> --files <the PR's changed
    paths>`, dossiers not `done`, and the retiring ones among them: "W-0NN
    retires the device-code flow this PR also hardens"), so a reviewer sees
-   what is temporary. The PR title is `<TICKET-KEY>: <title>`; under the profile's `commits.subject:
+   what is temporary. Add one line per `DEP-AUDIT:` advisory the build log
+   records as new (Phase 7). The PR title is `<TICKET-KEY>: <title>`; under the profile's `commits.subject:
    conventional` it is `type(scope): summary`, and the key goes in the body
    only. **In local mode scrub the dossier ID and every
    `.discovery/` path** — they are local and gitignored. In committed mode

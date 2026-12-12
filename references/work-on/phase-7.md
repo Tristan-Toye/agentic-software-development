@@ -49,6 +49,22 @@ only, each proven red before anyone fixes it.
 with `--review-base <baseline>`: `SIGNALS` is then filled by the same script, as
 current-state locations, and you never retype it. A check round carries no `SIGNALS`.
 
+**Audit the dependencies when a lockfile changed.** When
+`SECURITY-TRIGGERS:` (above) lists the `deps` category for a lockfile
+(`pnpm-lock.yaml`, `package-lock.json`, `yarn.lock`, `Cargo.lock`,
+`poetry.lock`, `uv.lock`, `go.sum`), run the repository's own audit
+command (`pnpm audit --json`, `npm audit --json`, `cargo audit --json`,
+`pip-audit -f json`, `govulncheck`; the one its CI or `AGENTS.md` names) on
+the head and on a checkout of the baseline, and compare the advisory IDs.
+Log `DEP-AUDIT: new <n> — <id> <package>@<version> <severity>; …` for the
+advisories only the head has, or `DEP-AUDIT: none new (<n> already on the
+base)`; `DEP-AUDIT: skipped — <reason>` when the tool or the network is
+missing. A new advisory at high or critical severity on a package this change
+added or bumped is a blocker: move to a version without it, or drop the
+package; the PR description names every new advisory it ships. An advisory
+the base already has is not this change's, and goes to the PR description's
+one-line note only. The audit never blocks on the base's advisories.
+
 **Build the context map, once per sweep.** `compose_payloads.py --review-base
 <baseline>` runs `review_context.py` for the first lens and reuses its file for
 the others and for later rounds while the scope files are unchanged: one file

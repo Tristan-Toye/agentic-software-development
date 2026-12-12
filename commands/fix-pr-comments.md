@@ -1,7 +1,8 @@
 ---
 description: >-
   Address the unresolved review threads on a dossier's open pull request:
-  triage each thread (fix, reply with a reason, or escalate to the owner),
+  triage each thread, bot findings (Aikido, code scanning) included (fix,
+  reply with a reason, or escalate to the owner),
   fix the kept threads through the implementer and reviewer flow with one
   commit per thread, reply on each thread with the commit, and resolve it.
   Never resolves a thread it did not fix or answer, never force-pushes,
@@ -39,7 +40,7 @@ query($owner: String!, $repo: String!, $pr: Int!) {
     pullRequest(number: $pr) {
       reviewThreads(first: 100) {
         nodes { id isResolved isOutdated path line
-          comments(first: 20) { nodes { author { login } body url } } }
+          comments(first: 20) { nodes { author { login __typename } body url } } }
       }
     }
   }
@@ -51,7 +52,10 @@ and the resolve need it.
 
 ## Step 2 — Triage each thread
 
-Read the whole thread, not only its first comment. Each thread gets one
+Read the whole thread, not only its first comment. A thread opened by a bot
+(`author.__typename` is `Bot`: Aikido and other security or code-scanning
+bots) is triaged like any other, on the same evidence bar: open the code it
+points to and decide whether the finding is real. Each thread gets one
 verdict:
 
 - **Fix** — the comment asks for a change inside this PR's scope that changes
@@ -60,7 +64,12 @@ verdict:
   an outdated thread (`isOutdated`) whose point no longer applies, or a
   request that is wrong. The reply cites the evidence (`path:line`, a test, a
   commit). An approval or acknowledgement with nothing to do gets no verdict
-  and stays as it is.
+  and stays as it is. A **bot false positive** is this verdict: the reply
+  names why the finding does not apply, with `path:line` evidence (the input
+  is validated at `<site>`, the path is a constant, the sink is not
+  reachable). A bot finding that is real (a vulnerable dependency this PR
+  added, a missing authorization check, an unsafe path) is a **fix**, however
+  the bot phrased it.
 - **Escalate to the owner** — the fix would change product behaviour or an
   external contract, or the comment conflicts with the dossier's contract.
   One `ask_owner.py ask --root <R> --dossier <ID> --kind product --question $'<decision?>\n**Recommendation:** A — <why>\n- <context>' --option 'A|<label>|<consequence>' --option 'B|…|…' --recommend A --blocks '<thread url>'`
@@ -109,7 +118,9 @@ Then, per thread:
   resolve the thread.
 - **Answered**: reply with the reason. Resolve it only when the reply settles
   the point with evidence (outdated, already fixed in `<sha>`); a
-  disagreement stays open for the reviewer.
+  disagreement stays open for the reviewer. A bot thread answered as a false
+  positive is resolved with its reply: no person is waiting on it, and an
+  unanswered bot thread reads as an ignored finding.
 - **Escalated and still open**: no reply and no resolve.
 
 ```bash
@@ -132,7 +143,8 @@ or `RUNNER: WAITING <ids>` while an escalation is open.
 
 ## Rules
 
-- Never resolve a thread you did not fix or answer.
+- Never resolve a thread you did not fix or answer. Never resolve a bot
+  thread without a reply that cites the code.
 - Never force-push, amend or rebase a published commit.
 - Never merge, close or approve the pull request.
 - Never widen a fix past its thread. Name what you notice on the way in the
