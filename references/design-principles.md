@@ -47,8 +47,8 @@ When two principles pull apart, the earlier one wins.
    it adds anything beside it.
 8. **In this dossier when possible.** Work the change needs, or that touches
    the same files, goes in: more packages, not a follow-up. A follow-up
-   dossier is for work that a hard merge-ordering dependency forces out
-   (`/plan` Phase 3, "Scope: one dossier by default"), or that is a
+   dossier is for work that a hard merge-ordering dependency or the size
+   budget forces out (`/plan` Phase 3, "Scope: one dossier by default"), or that is a
    feature of its own; then log it (`FOLLOW-UP-DOSSIER:`), so it is planned
    and not only mentioned.
 

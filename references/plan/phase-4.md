@@ -38,6 +38,10 @@ surface that sits beside a similar one is a rejected option's twin: the
 alternative "extend the existing one" is written down and loses on a stated
 cost.
 
+State the size next to the census: `Size: ~<n> production lines (<per
+package>), budget <plan.max_production_lines>`. Over the budget, the split or
+the decision row of Phase 3 ("Scope") is already made; the line names it.
+
 End `## Approach` with one line, `Diagrams affected: <file stems>` (the
 `docs/architecture/` files, stem without extension, that this change makes
 stale: `c4-classes-ports, seq-boot`) or `Diagrams affected: none — <why>`

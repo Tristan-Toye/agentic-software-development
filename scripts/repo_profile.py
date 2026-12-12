@@ -189,6 +189,7 @@ SCHEMA = {
     "command_runs": ("session", "runner"),
     "knowledge": _NULL_STR,
     "closeout_review": {"command": _NULL_STR},
+    "plan": {"max_production_lines": _positive_int},
     "review": {"frame_reviewers": _str_list},
     "auto_work": {"mode": ("full", "handoff"), "plan_blocked": bool},
 }
@@ -451,6 +452,7 @@ def selftest() -> int:
                     ({"auto_work": {"mode": "half"}}, "auto_work.mode"),
                     ({"auto_work": {"plan_blocked": "yes"}}, "auto_work.plan_blocked"),
                     ({"glossary": 3}, "glossary"),
+                    ({"plan": {"max_production_lines": 0}}, "plan.max_production_lines"),
                     ({"review": {"frame_reviewers": "alice"}}, "review.frame_reviewers"),
                     ({"knowledge": ["docs"]}, "knowledge"),
                     ({"proofs": {"data_check": "maybe"}}, "proofs.data_check"),

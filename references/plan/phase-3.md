@@ -205,8 +205,18 @@ express, because a dossier has one branch. Nothing else forces a split:
 - **Many files, or parallel workstreams?** One dossier. That is what
   `## Work packages` is for — the fan-out runs them concurrently inside this
   one dossier.
-- **A large change?** One dossier, more packages. Size is a packaging question,
-  not a scoping question.
+- **A large change?** One dossier, more packages, **up to the size budget**:
+  `plan.max_production_lines` in the profile (`repo_profile.py get
+  plan.max_production_lines --root ${RUN_ROOT}`, default 800 added and
+  changed lines of production code: tests and docs do not count). A
+  reviewer reads a PR; a very large one is read badly. Estimate the
+  production lines per package from the contract and the files it owns. An
+  estimate over the budget means the dossier **splits** along its seams (a
+  mergeable first slice that works alone, the rest in a follow-up that
+  `blocked_by` the first), or a DECIDE row says why the whole stays one (`against
+  8: …` is not needed, the row names what a split would break). The
+  split needs no merge-ordering dependency in this case: size is the reason,
+  and the first slice must be useful alone.
 - **Paths that cannot be made disjoint?** One dossier. Sequence the packages
   with `Depends on` instead.
 

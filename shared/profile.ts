@@ -41,6 +41,7 @@ export type Profile = {
   command_runs: "session" | "runner"
   knowledge: string | null
   closeout_review: { command: string | null }
+  plan: { max_production_lines: number }
   review: { frame_reviewers: string[] }
   auto_work: { mode: "full" | "handoff"; plan_blocked: boolean }
 }

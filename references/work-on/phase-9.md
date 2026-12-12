@@ -183,7 +183,8 @@
     leaked dossier id is a leaked local path. Two sections:
    `## Summary` — the problem and what this change does, from `## Problem` and
    `## Approach`, for a reviewer who has never seen the dossier.    `## What
-   changed` — grouped by theme, with the non-obvious choices explained and the
+   changed` — opens with the `Size:` line (production and test lines apart,
+   `phase-9-review-packet`), then grouped by theme, with the non-obvious choices explained and the
    verification stated. When Phase 8b drafted a rule, add a `## Pending
    ratification` section carrying the rule text, why, and its trail. Reference
    the **ticket** (its key, and its URL under `tracker.kind: linear`).

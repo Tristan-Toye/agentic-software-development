@@ -39,6 +39,13 @@ the added and removed lines:
 - **Net concepts.** New exported names, types, modules and config keys, minus the
   removed ones, each listed by name.
 
+Report production and test lines apart: **production** is every added and
+changed line outside tests (docs counted on their own), **test** is the test
+files. The PR description's `## What changed` opens with `Size: +<p> production,
++<t> test, +<d> docs (budget <plan.max_production_lines>)`, so a reviewer sees
+the real size at once; a production count over the budget names the dossier's
+decision row that kept it whole.
+
 Write one `COMPLEXITY: runtime +a/-r; config, schema, types, tests, docs +/- each;
 concepts +n/-m (net k): <names>` line in `## Build log` and in the PR description's
 `## What changed`. The reviewer reads it against the change's claim. Declarative growth

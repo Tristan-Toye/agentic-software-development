@@ -95,6 +95,12 @@ Check, in this order:
     whose `STANDARD:` line gives no `default:` and `gap:` with evidence, is
     BLOCKING: the plan uses the default, or records what it lacks.
 
+13. **Size.** Read `Size:` in `## Approach` and `plan.max_production_lines`
+    (`repo_profile.py get plan.max_production_lines`). Sum the production
+    lines the packages' owned paths imply. A dossier over the budget with no
+    split and no decision row that says why it stays whole is BLOCKING; an
+    estimate far below what the owned paths and contract imply is a P5.
+
 ### Product coherence — when `PRODUCT_MODEL` is in your payload
 
 Read the product model, the dossier's `## Decisions` register, the dossier,
