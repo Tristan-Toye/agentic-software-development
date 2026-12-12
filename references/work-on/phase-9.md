@@ -205,7 +205,7 @@
    refuses a description with no `Size:` line (production and test lines
    apart, within 10 percent of the diff, saying `over budget` when it is), with
    no `## Why not the built-in / simplest option` section when the dossier's
-   `Built-in:` line is not `none`, or a knowledge file over 80 lines, test lines over `plan.max_test_ratio` times the production lines with no `over ratio` reason, and a
+   `Built-in:` line is not `none`, or a knowledge file over 80 lines (under `delivery.tests_pr: stacked` add `--tests-head`/`--tests-body`, see the stacked block below), test lines over `plan.max_test_ratio` times the production lines with no `over ratio` reason, and a
    `MOVED-CRITERION:` build-log line with no comment URL. The PR title is `<TICKET-KEY>: <title>`; under the profile's `commits.subject:
    conventional` it is `type(scope): summary`, and the key goes in the body
    only. **In local mode scrub the dossier ID and every
@@ -283,8 +283,52 @@
    proofs go to the PR's `## Proofs` section and to the ticket, and the build
    log gets its `PROOFS:` line. The validator refuses `status: pr` without it.
    The ticket comment of step 6 then names the proofs too.
+   **Stacked tests PR (profile `delivery.tests_pr: stacked`).** `python3
+   ${PLUGIN_ROOT}/scripts/repo_profile.py get delivery.tests_pr --root <repo>`
+   says which; `inline` (the default) skips this block and the PR is one, as
+   above. Under `stacked`, do it in this step, before the functional PR is
+   marked ready:
+
+   ```bash
+   python3 "${PLUGIN_ROOT}/scripts/split_tests_pr.py" --worktree <X> \
+     --target origin/<target> --tests-branch <branch>-tests \
+     --subject "test(<scope>): tests for the change" --verify "<the repository's check, e.g. pnpm check>"
+   ```
+
+   It adds one commit to the functional branch that takes the test files
+   off (a file the build added is removed; a test file that already existed
+   on the base and was modified or deleted is restored to its base version,
+   never deleted), cuts the tests branch from that commit with one commit that
+   brings the tests back, runs `--verify` on the functional branch (`pnpm
+   check` and knip must stay green there: an export only a test used is fixed
+   on the functional branch, never by keeping a test on it) and prints
+   `TEST-LINES:`, `PRODUCTION-LINES:` and `RATIO:`. `TESTS-BRANCH: none` means
+   the build changed no test file: there is no tests PR. Then:
+
+   1. Open the functional PR as step 4 says (its description's `## What
+      changed` opens with the `Size:` line; the test lines are the tests PR's).
+   2. Push `<branch>-tests` and open the tests PR **ready, never draft**
+      (`pr_draft_state.py` does not own it), with base = the functional branch,
+      title `test(<scope>): tests for #N` (N the functional PR), the **same
+      scrutiny label** as the functional PR (`gh pr view N --json labels`,
+      then `gh pr edit M --add-label`), and a description with the test lines,
+      the production lines and the ratio to `plan.max_test_ratio`; over the
+      ratio it says `over ratio` and why.
+   3. Edit the functional PR's description to add `Tests: #M (stacked on
+      this PR)`.
+   4. Run the PR gate with the tests branch: `--pr-gate ... --tests-head
+      <branch>-tests --tests-body <tests PR description>`.
+   5. A PR that builds on this one (a `/fix-deferred` PR, a blocked dossier under
+      `delivery.flows.branched_work`) stacks on the **tests branch**, not the
+      functional one; the tests PR merges into the functional branch first
+      (`merge_dossier.py`), and the merge retargets what stacked on it.
+
+   A functional branch whose existing tests the change breaks keeps them red:
+   that is the finding, reported in the PR description, never a reason to
+   keep test files on the functional branch. Proofs (`features.proofs`) stay on
+   the functional PR.
 5. **Record the URL and remove the worktree.** Once the URL is in hand, write it
-   to the front matter as `pr: [<url>]` (the canonical form: a list of full PR URLs, `dossier_edit.py set <dossier> pr=<url>` writes it) and set `status: done`. Committed mode: commit that
+   to the front matter as `pr: [<url>]` (the canonical form: a list of full PR URLs, `dossier_edit.py set <dossier> pr=<url>` writes it) and set `status: done`. Under a stacked tests PR also `dossier_edit.py set <dossier> tests_pr=<url>` (`pr:` stays the functional PR). Committed mode: commit that
    final state on `X` and push it — the branch is yours, the PR picks the
    commit up, and the record would otherwise die with the worktree. The
    terminal write (`status`, `pr`, `adrs`, the closing build-log line) goes on
@@ -360,7 +404,7 @@
     sources. Defend it or do not write it. The D-IDs are minted here, once; the `/deferred` run that
     follows — normally the very next command — reuses them and appends what
     its own recall adds. Capture only; `/deferred` renders the report.
- 9. **Report**: the ticket, the branch, the PR URL, the suite runner and
+ 9. **Report**: the ticket, the branch, the PR URL (and the tests PR's, when stacked), the suite runner and
     its final run (the CI run URL, or `local`), the arbitration count by
     kind, the review rounds spent, the mutation kill table (mutants killed and
     survived, or skipped and why), the ADRs extracted, the drafted rules
