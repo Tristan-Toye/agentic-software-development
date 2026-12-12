@@ -155,7 +155,7 @@ def edit_log(a, *lines):
 
 def run_check(a, ready):
     did = a.dossier
-    rc1, o1 = run(tool("validate_pipeline.py", "--root", a.root, "--dossier", did))
+    rc1, o1 = run(tool("validate_pipeline.py", "--root", a.root, "--dossier", did, *(["--ready"] if ready else [])))
     reg = ["register", "--root", a.root, "--dossier", did] + (["--ready"] if ready else [])
     rc2, o2 = run(tool("plan_flow.py", *reg))
     defects, warns = [], []
@@ -827,6 +827,9 @@ def selftest():
         # ready
         rc, out = call("ready", "--root", plan, "--dossier", "W-001")
         dtxt = open(dfile).read()
+        vcalls = [c for c in calls() if c[0] == "validate_pipeline.py" and "--dossier" in c]
+        check("ready asks the validator for the ready-only checks, a plain check does not",
+              vcalls and "--ready" in vcalls[-1] and any("--ready" not in c for c in vcalls[:-1]))
         check("ready stamps status and baseline", rc == 0 and "status: ready" in dtxt and "baseline_commit: " in dtxt and "ready: ok" in out)
         os.environ["FAKE_VALIDATE_RC"] = "1"; os.environ["FAKE_VALIDATE"] = "DEFECT [x] bad"
         rc, out = call("ready", "--root", plan, "--dossier", "W-001")

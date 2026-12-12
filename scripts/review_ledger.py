@@ -51,9 +51,9 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
 
-LENSES = ("style", "architecture", "performance", "tests")
+LENSES = ("style", "architecture", "performance", "tests", "ux")
 LENS_ALIAS = {"style": "style", "architecture": "architecture", "arch": "architecture",
-              "performance": "performance", "perf": "performance", "tests": "tests", "test": "tests"}
+              "performance": "performance", "perf": "performance", "tests": "tests", "test": "tests", "ux": "ux"}
 FINALS = ("resolved", "accepted", "demoted", "merged", "not-resolved", "proven", "refuted",
           "deferred", "overruled", "unknown")
 LENS_RE = "|".join(LENS_ALIAS)

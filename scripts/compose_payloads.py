@@ -2120,8 +2120,8 @@ def compose_reviewer(ctx: dict) -> list[Field]:
     only the orchestrator makes; @@FILL unless --set."""
     root, dossier_text, args, sets = ctx["root"], ctx["dossier_text"], ctx["args"], ctx["sets"]
     lens = sets.get("LENS")
-    if lens not in ("plan", "style", "architecture", "performance", "correctness", "tests", "proof"):
-        raise Refusal("reviewer needs --set LENS=plan|style|architecture|performance|correctness|tests|proof")
+    if lens not in ("plan", "style", "architecture", "performance", "correctness", "tests", "proof", "ux"):
+        raise Refusal("reviewer needs --set LENS=plan|style|architecture|performance|correctness|tests|proof|ux")
 
     fields: dict[str, Field] = {
         "LENS": Field("LENS", lens),
@@ -2198,6 +2198,9 @@ def compose_reviewer(ctx: dict) -> list[Field]:
         else:
             fields["CONTEXT_MAP"] = Field("CONTEXT_MAP", placeholder(
                 "CONTEXT_MAP", "the file review_context.py wrote for this sweep, or pass --review-base"))
+        if lens == "ux" and sets.get("CAPTURES"):
+            # The ux lens reads the proof screenshots when the proof phase took them.
+            fields["CAPTURES"] = Field("CAPTURES", sets["CAPTURES"])
         if lens == "correctness":
             # The one lens that sees the change. The diff is a file, never payload text: it
             # can be large, and the other lenses' payloads must not carry it by accident.
@@ -2245,7 +2248,7 @@ def compose_reviewer(ctx: dict) -> list[Field]:
         "ARBITRATIONS", "PRIOR_CRS", "SIGNALS", "PACKS", "REPO_STANDARDS", "REPO_KNOWLEDGE",
     })
     order = ["LENS", "LENS_DOC", "DOSSIER", "DIFF", "WORKTREE_DIR", "SCOPE", "CONTRACT", "RUN_EVIDENCE",
-             "CRITERIA", "STANDARDS", "PACKS", "REPO_STANDARDS", "REPO_KNOWLEDGE", "VOCABULARY", "RULES", "SIGNALS", "CONTEXT_MAP", "CONTEXT_DOCS", "ARBITRATIONS",
+             "CRITERIA", "STANDARDS", "PACKS", "REPO_STANDARDS", "REPO_KNOWLEDGE", "VOCABULARY", "RULES", "SIGNALS", "CONTEXT_MAP", "CAPTURES", "CONTEXT_DOCS", "ARBITRATIONS",
              "PRIOR_CRS", "ROUND"]
     return ordered(fields, order)
 
@@ -3731,7 +3734,7 @@ def selftest() -> int:
                   "w", encoding="utf-8") as fh:
             fh.write("# engineering standards fixture\n")
         os.makedirs(os.path.join(plugin_root, "references", "reviewer-lenses"), exist_ok=True)
-        for lens_name in ("plan", "style", "architecture", "performance", "correctness", "tests", "proof"):
+        for lens_name in ("plan", "style", "architecture", "performance", "correctness", "tests", "proof", "ux"):
             with open(os.path.join(plugin_root, "references", "reviewer-lenses", lens_name + ".md"),
                       "w", encoding="utf-8") as fh:
                 fh.write("## LENS: %s\n" % lens_name)
@@ -4490,8 +4493,14 @@ def selftest() -> int:
               rc == 0 and parsed_field(rvp_text, "DATA_CHECK").strip() == "warn"
               and "@@FILL" in parsed_field(rvp_text, "CAPTURES")
               and all(f not in rvp_text for f in ("DIFF:", "SCOPE:", "CONTRACT:")), out)
+        rc, rvu_path, out = run_with(dossier2_path, "RVu.md", ["reviewer", "--host", "claude", "--set", "LENS=ux",
+                                                               "--set", "CAPTURES=/x/manifest.json"])
+        rvu_text = read_text(rvu_path) if rc == 0 else ""
+        check("the ux lens is a code lens that may also read the captures, never a diff",
+              rc == 0 and parsed_field(rvu_text, "CAPTURES").strip() == "/x/manifest.json"
+              and "SCOPE:" in rvu_text and "DIFF:" not in rvu_text, out)
         rc, _p, out = run_with(dossier2_path, "RVx.md", ["reviewer", "--host", "claude", "--set", "LENS=flaky"])
-        check("an unknown lens is refused", rc == 1 and "LENS=plan|style|architecture|performance|correctness|tests|proof" in out, out)
+        check("an unknown lens is refused", rc == 1 and "LENS=plan|style|architecture|performance|correctness|tests|proof|ux" in out, out)
         rc, r2_path, out = run_with(dossier2_path, "RVr2.md", ["reviewer", "--host", "claude", "--set", "LENS=architecture",
                                                                "--set", "ROUND=2", "--set", "PRIOR_CRS=CR-1: split the cache",
                                                                "--review-base", "HEAD"])

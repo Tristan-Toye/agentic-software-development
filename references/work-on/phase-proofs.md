@@ -214,6 +214,10 @@ captures, with `ROUND` raised.
 
 ### Phase 9 — the VRT result and the attachment
 
+Under the profile's `delivery.tests_pr: stacked` the proofs, the VRT result and
+the `## Proofs` section belong to the **functional PR** (`pr:`): `--pr <URL>` is
+that PR's URL, never the tests PR's, which has no code change to prove.
+
 After the PR exists and its CI has run (Phase 9, step 4), before `status: pr`:
 
 1. **CI's visual-regression result**, when the profile names
@@ -230,7 +234,8 @@ After the PR exists and its CI has run (Phase 9, step 4), before `status: pr`:
    It uploads every capture of the before and after bundles to the ticket
    (the `ticket:` front-matter field, or `jira:` in an older dossier) through
    `scripts/tracker.py attach`, writes or replaces the PR body's `## Proofs`
-   section, and comments on the ticket once with the same summary. The PR
+   section (a new section goes at the top of the body, above `## Summary`,
+   so the screenshots are the first thing a reviewer sees), and comments on the ticket once with the same summary. The PR
    section depends on `proofs.attach`:
    - `ticket-links`: the section links each capture's ticket attachment. GitHub
      has no API that uploads an image to a PR.

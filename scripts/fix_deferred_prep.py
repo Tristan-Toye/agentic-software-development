@@ -189,8 +189,14 @@ def resolve_base(fm: dict[str, str], root: str, pr_json: str | None) -> dict:
     if nums:
         st = pr_state(root, nums[-1], pr_json)
         if str(st.get("state", "")).upper() == "OPEN":
-            return {"kind": "open", "base": st["headRefName"], "stack_base": st["baseRefName"],
-                    "pr": nums[-1], "pr_state": "open"}
+            res = {"kind": "open", "base": st["headRefName"], "stack_base": st["baseRefName"],
+                   "pr": nums[-1], "pr_state": "open"}
+            tnums = pr_numbers(fm.get("tests_pr", ""))
+            if tnums:   # `delivery.tests_pr: stacked`: a PR built on this one stacks on its open tests branch
+                ts = pr_state(root, tnums[-1], pr_json)
+                if str(ts.get("state", "")).upper() == "OPEN" and ts.get("baseRefName") == st["headRefName"]:
+                    res.update(base=ts["headRefName"], tests_pr=tnums[-1])
+            return res
         return {"kind": "merged", "base": st["baseRefName"], "stack_base": st["baseRefName"],
                 "pr": nums[-1], "pr_state": str(st.get("state", "merged")).lower()}
     branch = fm.get("branch", "").strip().strip("`")
@@ -713,7 +719,7 @@ def prepare(args) -> int:
     if log_failed:
         out.append(f"LOG-COMMIT REFUSED (not bypassed; the lines stay uncommitted in the worktree): {log_failed}")
     st = {"id": did, "root": root, "worktree": wt, "branch": branch, "base": base["base"], "kind": base["kind"],
-          "stack_base": base["stack_base"], "dossier_pr": base["pr"], "fork": fork, "dossier": wt_dossier,
+          "stack_base": base["stack_base"], "dossier_pr": base["pr"], "tests_pr": base.get("tests_pr"), "fork": fork, "dossier": wt_dossier,
           "direct": sorted({*(i["id"] for i in direct), *_old(state_path(root, did))}), "asked": asked,
           "checks": checks, "dropped": dropped, "covered": covered}
     rc = 0
@@ -956,6 +962,16 @@ def selftest() -> int:
         check("kanban dossier merged into development: fix branch forks from and targets development",
               rc == 0 and "base development" in buf.getvalue() and "stack base development" in buf.getvalue() and sh(wt2, "branch", "--show-current") == "fix/W-10-deferred"
               and "delivery: kanban" in open(find_dossier(wt2, "W-10")).read(), buf.getvalue())
+        saved_state = globals()["pr_state"]
+        try:
+            globals()["pr_state"] = lambda _r, n, _j: ({"state": "OPEN", "baseRefName": "stub", "headRefName": "feat/W-9"} if n == 9
+                                                      else {"state": "OPEN", "baseRefName": "feat/W-9", "headRefName": "feat/W-9-tests"})
+            rb = resolve_base({"pr": "[https://github.com/o/r/pull/9]", "tests_pr": "[https://github.com/o/r/pull/10]"}, main, None)
+            ro = resolve_base({"pr": "[https://github.com/o/r/pull/9]"}, main, None)
+        finally:
+            globals()["pr_state"] = saved_state
+        check("a stacked tests PR: the new branch stacks on the tests branch, the stack records the tests PR",
+              rb["base"] == "feat/W-9-tests" and rb["tests_pr"] == 10 and rb["stack_base"] == "stub" and ro["base"] == "feat/W-9" and "tests_pr" not in ro, str((rb, ro)))
         check("pr: every shape gives its numbers (bare, list, URL, block list, null)",
               pr_numbers("621") == [621] and pr_numbers("[79, 80]") == [79, 80] and pr_numbers("[https://github.com/o/r/pull/7]") == [7]
               and pr_numbers("  - https://github.com/o/r/pull/5\n  - https://github.com/o/r/pull/6\n") == [5, 6] and pr_numbers("null") == [])

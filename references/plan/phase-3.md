@@ -171,6 +171,17 @@ row whose premise turns out not to hold goes back to the owner, as one
 question on that row that states the corrected fact first; a premise that
 holds needs no question.
 
+### A state layered over separately stored states
+
+When the findings hold `## State sources` and the plan derives a new state over
+two or more stored states (`derived-new` beside two `stored` rows), or the
+inventory ends `Guards: disagree`, the register has a DECIDE row for it:
+either **remodel first** (the model becomes one state source, in a separate
+dossier that this one `blocked_by`), or **layer on top**, with the reason the
+states cannot be reconciled now. The row's Choice names `remodel` or `layer`;
+`validate_pipeline.py` refuses a `touches_state: true` dossier without it.
+Without a row, the plan patches over a model that contradicts itself.
+
 ### The cap and the self-check
 
 **At most 6 CONFIRM rows.** Before you finish: for each CONFIRM, write its
@@ -205,8 +216,19 @@ express, because a dossier has one branch. Nothing else forces a split:
 - **Many files, or parallel workstreams?** One dossier. That is what
   `## Work packages` is for — the fan-out runs them concurrently inside this
   one dossier.
-- **A large change?** One dossier, more packages. Size is a packaging question,
-  not a scoping question.
+- **A large change?** One dossier, more packages, **up to the size budget**:
+  `plan.max_production_lines` in the profile (`repo_profile.py get
+  plan.max_production_lines --root ${RUN_ROOT}`, default 800 added and
+  changed lines of production code: tests and docs do not count). A
+  reviewer reads a PR; a very large one is read badly. Estimate the
+  production lines per package from the contract and the files it owns. An
+  estimate over the budget means the dossier **splits** along its seams (a
+  mergeable first slice that works alone, the rest in a follow-up that
+  `blocked_by` the first), or a DECIDE row says why the whole stays one. The row's text
+  names the size (it says "size", "budget" or "production lines") and what a
+  split would break; it needs no `against 8:` tag. A split of this kind needs
+  no merge-ordering dependency: size is the reason, and the first slice must
+  be useful alone.
 - **Paths that cannot be made disjoint?** One dossier. Sequence the packages
   with `Depends on` instead.
 

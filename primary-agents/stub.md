@@ -271,7 +271,10 @@ merge in `git log --merges --reverse origin/development..<stub>`:
 - the pull request number, from the merge message;
 - the dossier, by matching that number against the PR numbers in the `pr:` front
   matter (a list of PR URLs; the number is the end of each URL) of
-  `.discovery/dossiers/*.md` — read front matter only, never a dossier
+  `.discovery/dossiers/*.md`; a `tests_pr:` number (a stacked tests PR,
+  `delivery.tests_pr: stacked`) belongs to the same dossier, though its merge
+  is into the functional branch, so the stub's log shows only the functional
+  merge, which carries the tests commits: count the dossier's test files from it — read front matter only, never a dossier
   whole (`dossier_edit.py section` when a section is needed);
 - the paths the merge touched — `git diff --name-only <merge>^ <merge>`,
   collapsed to crates and top-level dirs;

@@ -175,6 +175,35 @@ set the flow up so each rule holds.
   criterion.
 - Name each test after the flow and the outcome, in the project's vocabulary.
 
+## Test budget — the fewest tests that cover the promise
+
+Write the fewest tests that cover each acceptance criterion of the flow (once) and keep the file within the profile's
+`plan.max_test_ratio` (test lines per production line; the payload's `TEST_RATIO`
+when given). Every line of a test is a line a reviewer reads and a change must
+keep green.
+
+- **Table-driven.** One `it.each` / parametrised test over the rows of a field
+  set, an enum or a boundary list, never one test per field or per value. The
+  rows differ in the data that matters; a row that would pass beside the row
+  before it adds nothing.
+- **No library or framework behaviour.** Do not test that the schema library
+  rejects a wrong type, that the ORM stores a column, that the router routes. Test
+  what this code decides.
+- **No repeats with other data.** A second test that drives the same branch with
+  a different value is a row in the first one, or it is deleted. (The
+  `at least twice, with different expected outputs` rule above is two rows of one
+  table.)
+- ****No DB spec that repeats a unit spec.** A criterion a unit spec already proves from the contract (a validation, a branch of a pure function) is not driven again through the database or the route; the flow test covers the wiring, the persisted result and the criteria only the whole flow shows.**
+- **Small builders.** A `make<Thing>({ overrides })` helper beside the file
+  replaces a large inline fixture; the test states only the field it is about.
+- **Keep every security, authorization and regression test.** A test that pins a
+  permission check, a tenant boundary, an input that must be refused or a bug
+  that happened is never cut for size; it may be one row of a table.
+
+When the budget forces a choice, cut the test that duplicates another and keep the
+one nearer the promise. Name in your report the checklist lines or criteria that
+share a test and the count of test lines you wrote.
+
 ## Stability — the flow test passes or fails the same way on every run
 
 Real dependencies make an integration test slow and shared, and that is

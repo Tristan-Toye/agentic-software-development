@@ -49,11 +49,11 @@ def pr_numbers(value: str) -> list[int]:
     return [int(n) for n in _BARE.findall(v)]
 
 
-def _pr_raw(front_matter: str) -> str:
-    """The `pr:` value text: the line's rest, plus the items of a block list under it."""
+def _pr_raw(front_matter: str, key: str = "pr") -> str:
+    """The `pr:` (or KEY:) value text: the line's rest, plus the items of a block list under it."""
     lines = front_matter.split("\n")
     for i, line in enumerate(lines):
-        m = re.match(r"^pr:[ \t]*(.*)$", line)
+        m = re.match(rf"^{key}:[ \t]*(.*)$", line)
         if not m:
             continue
         parts = [m.group(1)]
@@ -69,6 +69,16 @@ def _pr_raw(front_matter: str) -> str:
 def pr_field(front_matter: str) -> list[int]:
     """The PR numbers of the `pr:` field in a dossier's front matter text (no fences needed); [] when absent."""
     return pr_numbers(_pr_raw(front_matter))
+
+
+def tests_pr_field(front_matter: str) -> list[int]:
+    """The PR numbers of the `tests_pr:` field (the stacked tests PR of `delivery.tests_pr: stacked`); [] when absent."""
+    return pr_numbers(_pr_raw(front_matter, "tests_pr"))
+
+
+def all_pr_field(front_matter: str) -> list[int]:
+    """Every PR of the dossier: the functional PRs of `pr:` first, then its `tests_pr:`."""
+    return pr_field(front_matter) + [n for n in tests_pr_field(front_matter) if n not in pr_field(front_matter)]
 
 
 def is_canonical(value: str) -> bool:
@@ -175,6 +185,10 @@ def selftest() -> int:
     check("pr_field reads the line", pr_field(f"id: W-1\npr: {u}83\nbranch: x") == [83])
     check("pr_field reads a block list", pr_field(f"id: W-1\npr:\n  - {u}83\n  - {u}84\nbranch: x") == [83, 84])
     check("pr_field absent", pr_field("id: W-1") == [])
+    check("tests_pr_field reads its own key", tests_pr_field(f"pr: [{u}83]\ntests_pr: [{u}84]\nbranch: x") == [84])
+    check("pr_field ignores tests_pr", pr_field(f"tests_pr: [{u}84]\nbranch: x") == [])
+    check("tests_pr_field absent or null", tests_pr_field("id: W-1") == [] and tests_pr_field("tests_pr: null") == [])
+    check("all_pr_field: functional first, tests after", all_pr_field(f"pr: [{u}83]\ntests_pr: [{u}84]") == [83, 84])
     check("pr_field empty", pr_field("pr:\nbranch: x") == [])
     for val, ok in [("null", True), (f"[{u}83]", True), (f"[{u}83, {u}84]", True), (f"[{u}83]  # c", True),
                     (u + "83", False), ("79", False), ("[79]", False), ("", False), (f"{u}83, {u}84", False),

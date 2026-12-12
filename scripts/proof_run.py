@@ -1049,12 +1049,13 @@ def tracker(root: str, *args: str) -> tuple[int, str]:
 
 def pr_body_with(body: str, section_text: str) -> str:
     """`body` with the section that has `section_text`'s heading (`## Proofs`, or `## Proofs — <ID>` for one member
-    of a batch) replaced by `section_text`, or with it appended. Other members' sections are kept."""
+    of a batch) replaced by `section_text`, or with it put first: the proof images are the top of the PR body, where a
+    reviewer looks first. Other members' sections are kept."""
     lines = body.split("\n")
     heading = section_text.split("\n", 1)[0].strip()
     start = next((i for i, l in enumerate(lines) if l.strip() == heading), None)
     if start is None:
-        return body.rstrip("\n") + "\n\n" + section_text.rstrip("\n") + "\n"
+        return section_text.rstrip("\n") + ("\n\n" + body.lstrip("\n") if body.strip() else "\n")
     end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
     return "\n".join(lines[:start] + section_text.rstrip("\n").split("\n") + [""] + lines[end:]).rstrip("\n") + "\n"
 
@@ -1345,6 +1346,9 @@ def selftest() -> int:
     b2 = pr_body_with(b1, "## Proofs — W-1\nnew one\n")
     check("batch members keep their own PR sections", "new two" in b2 and "new one" in b2 and "old one" not in b2
           and "## Notes\nkeep" in b2, b2)
+    check("a new proofs section goes to the top of the body",
+          pr_body_with("## Summary\nx\n", "## Proofs\nnew\n").startswith("## Proofs\nnew\n\n## Summary")
+          and pr_body_with("", "## Proofs\nnew\n") == "## Proofs\nnew\n")
     check("a single dossier still replaces `## Proofs`",
           pr_body_with("x\n\n## Proofs\nold\n", "## Proofs\nnew\n").count("## Proofs") == 1)
     saved = {k: os.environ.get(k) for k in ("ASD_PROFILE", "ASD_PROFILES_DIR", "ASD_GH", "ASD_TRACKER_SCRIPT", "PATH")}

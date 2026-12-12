@@ -79,6 +79,44 @@ Check, in this order:
    A new interface needs two real cases (for example, the production adapter
    and a test adapter); one case is a hypothetical seam.
 
+11. **A layer on top.** Read `Existing surfaces:` in `## Approach`, then open
+    the UI surfaces, models and mechanisms it names and search for one it
+    misses. A new surface, panel, flag or mechanism that does what an existing
+    one does (or renders what another already renders) with an `add` verdict
+    that gives no cost of extending is BLOCKING. A change that patches display,
+    permission or status logic around related states modelled apart (the
+    states of an entity and of the entities it belongs to, each stored and
+    checked on its own) instead of reconciling the model is BLOCKING unless
+    a decision row says why the model stays.
+
+12. **Built-in first.** For each capability `## Approach` adds, open the
+    library or framework the repository already uses for that area and its
+    default configuration. A capability the default already provides, or one
+    whose `Built-in:` line (or `STANDARD:` line) gives no `default:` and `gap:` with evidence, is
+    BLOCKING: the plan uses the default, or records what it lacks.
+
+13. **Size.** Read `Size:` in `## Approach` and `plan.max_production_lines`
+    (`repo_profile.py get plan.max_production_lines`). Sum the production
+    lines the packages' owned paths imply. A dossier over the budget with no
+    split and no decision row that says why it stays whole is BLOCKING; an
+    estimate far below what the owned paths and contract imply is a P5.
+
+14. **Documentation budget.** For each work package that writes a document
+    into the repository (knowledge, product model, guide, rules file): does it
+    restate what the implementation shows, or add several files where one
+    short, dense document would do? Either is BLOCKING; name the lines or files
+    to drop or merge (`formats/repo-knowledge.md`, "Rules for the text").
+
+15. **State sources.** When the dossier adds or changes a status, stage, mode
+    or user-visible state, open `### State sources` in `## Approach` and check
+    it against the code: a stored or derived state of the entity, its parents
+    or its children that the table misses (search the schema and the guards
+    for the entity's name) is BLOCKING. Derived state laid over two or more
+    stored states, or guards that disagree (one state blocks an action that a
+    related state does not), with no DECIDE row that says `remodel first` or
+    why to layer on top, is BLOCKING. `touches_state: false` on a dossier that
+    changes a status is BLOCKING.
+
 ### Product coherence — when `PRODUCT_MODEL` is in your payload
 
 Read the product model, the dossier's `## Decisions` register, the dossier,
@@ -123,7 +161,7 @@ OWNER-LOAD: <CONFIRM rows> + <OWNER-QUESTIONs> + <PROMOTEs> = <n>
 ```
 
 - **BLOCKING** — a product or architecture defect that makes the plan wrong
-  (a failed check 1–10 that changes what is built is BLOCKING). Not for text
+  (a failed numbered check that changes what is built is BLOCKING). Not for text
   consistency.
 - **OWNER-QUESTION** — at most 3; only what the owner alone can decide. Never
   repeat a register CONFIRM; cite its ID instead.
@@ -131,7 +169,7 @@ OWNER-LOAD: <CONFIRM rows> + <OWNER-QUESTIONs> + <PROMOTEs> = <n>
   one-way trigger AND the owner would notice the outcome.
 - **P5** — a mechanical issue: criterion against contract, a missing contract
   block, front matter, the ADR list, an unreachable criterion, an anchor that
-  does not hold (a failed check 1–10 the planner fixes without changing what is
+  does not hold (a failed numbered check the planner fixes without changing what is
   built).
 - **NOTE** — everything else.
 
@@ -139,7 +177,7 @@ OWNER-LOAD: <CONFIRM rows> + <OWNER-QUESTIONs> + <PROMOTEs> = <n>
 may still follow it. On a re-review (`PRIOR_CRS`), answer each prior finding:
 `BLOCKING-1: resolved` or `BLOCKING-1: not resolved — <what is still wrong>`.
 The `UNREACHED:` and `NOTICED:` lines end the reply as for every lens. Without
-`PRODUCT_MODEL` in the payload, report the eight checks as BLOCKING and P5
+`PRODUCT_MODEL` in the payload, report the numbered checks as BLOCKING and P5
 lines in the same shape.
 
 Do not design the solution. Do not propose your own approach. You judge whether

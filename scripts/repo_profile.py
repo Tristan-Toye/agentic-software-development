@@ -37,7 +37,7 @@ DEFAULTS_FILE = os.path.join(PLUGIN_ROOT, "config", "profile-defaults.json")
 LANGUAGES = ("rust", "python", "csharp", "typescript")
 ROLES = ("orchestrator", "plan", "implementer", "unit-test-author", "integration-test-author", "reviewer",
          "reviewer:plan", "reviewer:style", "reviewer:architecture", "reviewer:performance",
-         "reviewer:correctness", "reviewer:tests", "document-drafter")
+         "reviewer:correctness", "reviewer:tests", "reviewer:ux", "document-drafter")
 
 # Every key a profile may set, with its check. A dict value is a nested section; a tuple is an enum;
 # a type is an isinstance check; a callable returns an error text or None.
@@ -74,6 +74,10 @@ def _str_list_or_empty(v):
 
 def _positive_int(v):
     return None if isinstance(v, int) and not isinstance(v, bool) and v > 0 else "is a positive integer"
+
+
+def _positive_number(v):
+    return None if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 else "is a positive number"
 
 
 def _viewports(v):
@@ -164,6 +168,7 @@ SCHEMA = {
                  "unbatched": ("shared", "own")},
         "kanban": {"target": str, "verify": ("ci", "proofs")},
         "merge_method": ("merge", "squash", "rebase"),
+        "tests_pr": ("stacked", "inline"),
         "host": ("github", "bitbucket"),
         "token_file": _NULL_STR,
         "token_var": _NULL_STR,
@@ -189,6 +194,8 @@ SCHEMA = {
     "command_runs": ("session", "runner"),
     "knowledge": _NULL_STR,
     "closeout_review": {"command": _NULL_STR},
+    "plan": {"max_production_lines": _positive_int, "max_test_ratio": _positive_number},
+    "review": {"frame_reviewers": _str_list},
     "auto_work": {"mode": ("full", "handoff"), "plan_blocked": bool},
 }
 
@@ -450,6 +457,11 @@ def selftest() -> int:
                     ({"auto_work": {"mode": "half"}}, "auto_work.mode"),
                     ({"auto_work": {"plan_blocked": "yes"}}, "auto_work.plan_blocked"),
                     ({"glossary": 3}, "glossary"),
+                    ({"delivery": {"tests_pr": "separate"}}, "delivery.tests_pr"),
+                    ({"plan": {"max_production_lines": 0}}, "plan.max_production_lines"),
+                    ({"plan": {"max_test_ratio": 0}}, "plan.max_test_ratio"),
+                    ({"plan": {"max_test_ratio": "1.5"}}, "plan.max_test_ratio"),
+                    ({"review": {"frame_reviewers": "alice"}}, "review.frame_reviewers"),
                     ({"knowledge": ["docs"]}, "knowledge"),
                     ({"proofs": {"data_check": "maybe"}}, "proofs.data_check"),
                     ({"proofs": {"attach": "commit:../x"}}, "proofs.attach"),

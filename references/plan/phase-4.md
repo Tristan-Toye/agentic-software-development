@@ -30,6 +30,31 @@ prints `"kanban": true`, read `${PLUGIN_ROOT}/references/plan/kanban.md`
 FIX row** before you write the contract: the fix lands in `## Contract` or
 `## Work packages`, and the row's `Trigger or where` names it in backticks.
 
+`## Approach` states the census result (`## Census` of the findings file) in
+one `Existing surfaces:` line before the rejected options: what the change
+extends, and what it adds beside something that exists, each with its
+reason; `Existing surfaces: none — <what was searched>` otherwise. An added
+surface that sits beside a similar one is a rejected option's twin: the
+alternative "extend the existing one" is written down and loses on a stated
+cost.
+
+Say what the built-in option is in one `Built-in:` line, from the `STANDARD:`
+lines of the findings file: `Built-in: <capability> — default: <what the
+library or framework provides>; gap: <what is missing, with the evidence>`, or
+`Built-in: none — <why no library in use covers it>`. A line that is not
+`none` makes the PR open with `## Why not the built-in / simplest option`
+(`/work-on` Phase 9).
+
+State the size next to the census: `Size: ~<n> production lines (<per
+package>), budget <plan.max_production_lines>`. Over the budget, the split or
+the decision row of Phase 3 ("Scope") is already made; the line names it.
+
+Write `touches_state: true|false` in the front matter. When `true`, copy the
+findings file's `## State sources` into `## Approach` as `### State sources`
+(its table and the `Guards:` line); `validate_pipeline.py` refuses a `true`
+dossier without it, and without the Phase 3 DECIDE row when the plan layers a
+new state over two or more stored ones.
+
 End `## Approach` with one line, `Diagrams affected: <file stems>` (the
 `docs/architecture/` files, stem without extension, that this change makes
 stale: `c4-classes-ports, seq-boot`) or `Diagrams affected: none — <why>`

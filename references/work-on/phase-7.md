@@ -49,6 +49,22 @@ only, each proven red before anyone fixes it.
 with `--review-base <baseline>`: `SIGNALS` is then filled by the same script, as
 current-state locations, and you never retype it. A check round carries no `SIGNALS`.
 
+**Audit the dependencies when a lockfile changed.** When
+`SECURITY-TRIGGERS:` (above) lists the `deps` category for a lockfile
+(`pnpm-lock.yaml`, `package-lock.json`, `yarn.lock`, `Cargo.lock`,
+`poetry.lock`, `uv.lock`, `go.sum`), run the repository's own audit
+command (`pnpm audit --json`, `npm audit --json`, `cargo audit --json`,
+`pip-audit -f json`, `govulncheck`; the one its CI or `AGENTS.md` names) on
+the head and on a checkout of the baseline, and compare the advisory IDs.
+Log `DEP-AUDIT: new <n> — <id> <package>@<version> <severity>; …` for the
+advisories only the head has, or `DEP-AUDIT: none new (<n> already on the
+base)`; `DEP-AUDIT: skipped — <reason>` when the tool or the network is
+missing. A new advisory at high or critical severity on a package this change
+added or bumped is a blocker: move to a version without it, or drop the
+package; the PR description names every new advisory it ships. An advisory
+the base already has is not this change's, and goes to the PR description's
+one-line note only. The audit never blocks on the base's advisories.
+
 **Build the context map, once per sweep.** `compose_payloads.py --review-base
 <baseline>` runs `review_context.py` for the first lens and reuses its file for
 the others and for later rounds while the scope files are unchanged: one file
@@ -61,7 +77,7 @@ reason; that never blocks the round.
 
 Spawn the round's lenses — the four code lenses (`style`, `architecture`,
 `performance`, `correctness`), plus `tests` when it is due
-(below), plus `proof` when the proof phase took captures (`ref_section` with
+(below), plus `ux` when the change touches GUI paths (below), plus `proof` when the proof phase took captures (`ref_section` with
 `phase-proofs` and the heading "Phase 7 — the proof lens") — in **one message**
 so they run concurrently. There is no chain,
 no short-circuit, and no restart: they review the same green state and return
@@ -162,19 +178,20 @@ Detail: `ref_section` with `phase-7-conditional` and the heading "The style lens
 
 | Round | Spawns | Who | Answers |
 |---|---|---|---|
-| **1 — sweep** | **4–5**, concurrent | the four code lenses, plus `tests` when due | Fresh subject matter, full `SCOPE`, **one pass**. |
+| **1 — sweep** | **4–6**, concurrent | the four code lenses, plus `tests` when due and `ux` for a GUI change | Fresh subject matter, full `SCOPE`, **one pass**. |
 | proof | 0–k | `unit-test-author`, one per `DEFECT` | a failing test, `--expect red`, before the fix |
 | fix | 1 | `implementer MODE: fix` | the merged open CRs, proven defects, any arbitration |
 | — | 0 | you | the runner's verdict on the fixed head; red means the fix was not behaviour-preserving |
-| **2 — check** | **0–5**, concurrent | **only lenses with an open CR** | own CRs: resolved / not resolved |
+| **2 — check** | **0–6**, concurrent | **only lenses with an open CR** | own CRs: resolved / not resolved |
 | fix | 1 | `implementer MODE: fix` | what is still open |
-| **3 — check** | **0–5**, concurrent | only lenses still open | same |
+| **3 — check** | **0–6**, concurrent | only lenses still open | same |
 | stop | — | — | escalate with the round history |
 
 **A lens with every CR resolved and no structural follow-up is done, and you
 never re-spawn it.** A clean run costs 4 spawns (5 with `tests`
-due); one lens filing, fixed and confirmed costs 6; the worst case is 14, or 17
-with `tests` open every round. Re-spawning a satisfied lens buys
+or `ux` due, 6 with both); one lens filing, fixed and confirmed costs 6 (7 or 8 with
+one or both due); the worst case is 14 (four lenses open in rounds 1 to 3, two
+fix rounds), 17 with `tests` or `ux` open every round, and 20 with both. Re-spawning a satisfied lens buys
 nothing — it has no question left to answer, and its one pass is already spent.
 
 **Checkpoint after each round.** When a round's CRs are ruled, its fixes have

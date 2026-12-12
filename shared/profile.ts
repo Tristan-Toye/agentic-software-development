@@ -20,6 +20,7 @@ export type Profile = {
     stub: { branch: string; target: string; verify: string; unbatched: "shared" | "own" }
     kanban: { target: string; verify: string }
     merge_method: "merge" | "squash" | "rebase"
+    tests_pr: "stacked" | "inline"
   }
   worktree: { create: string | null; create_package: string | null; remove: string | null }
   commits: { subject: "key-prefix" | "conventional" }
@@ -41,6 +42,8 @@ export type Profile = {
   command_runs: "session" | "runner"
   knowledge: string | null
   closeout_review: { command: string | null }
+  plan: { max_production_lines: number; max_test_ratio: number }
+  review: { frame_reviewers: string[] }
   auto_work: { mode: "full" | "handoff"; plan_blocked: boolean }
 }
 

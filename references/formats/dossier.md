@@ -24,6 +24,9 @@ branch: fix/PROJ-142-flush-coalescing
 worktree: ../repo-W-014
 pr: null               # null until a PR exists, then a list of full PR URLs, bottom of a stack
                        # first: [https://github.com/o/r/pull/83]; readers match by the number in the URL
+tests_pr: null         # optional; only under the profile's `delivery.tests_pr: stacked`: the tests PR,
+                       # stacked on the functional PR (`pr:`), as a list of full PR URLs like `pr:`.
+                       # Written by `/work-on` Phase 9 once the tests PR exists (`dossier_edit.py set <dossier> tests_pr=<url>`)
 blocked_by: []         # dossier IDs that must reach `done` first; a done
                        # blocker stays (removal: blocker done, or `--reason`).
                        # An entry is a dossier ID (`W-014`) or, while no dossier
@@ -67,6 +70,14 @@ stack_on: W-001        # optional: the dossier ID this one is stacked on (an own
                        # cut from the other dossier's open batch branch, reviewed against it). Its batch
                        # branch is then cut from that branch, and /plan forks from it, instead of the
                        # target; once that branch is merged, the target holds its code and is used again.
+frame_review: required # optional; needed on `ready` only when the profile's `review.frame_reviewers` is not
+                       # empty: `required` (a build-log line `FRAME-REVIEW (<date>): <handle> — approved`
+                       # or `waived by owner` must exist) or `not-needed`, which needs
+                       # `frame_review_reason: <why>`. `validate_pipeline.py --ready`
+touches_state: false   # `true` | `false`, written by /plan Phase 2 on a dossier created on or after
+                       # 2026-12-13 (`plan_gates.SINCE`): `true` when the change adds or changes a status,
+                       # stage, mode or other user-visible state; it then needs `### State sources` in
+                       # `## Approach` (below). Older dossiers are exempt from every plan_gates.py check
 delivery: kanban       # optional, stub (absent) | kanban; classify_delivery.py sets it. A kanban
                        # dossier may omit `## Decisions` and has one implementer package
 delivery_gates:        # optional block list, `G2|G3|G4 pass|fail: <evidence>`, the planner's
@@ -102,7 +113,7 @@ whole documents never land in the dossier, only their outcomes as lines.
 | # | Heading | Content | Writer |
 |---|---|---|---|
 | 1 | `## Problem` | What is wrong or missing, with evidence labels. | `/plan` |
-| 2 | `## Approach` | One sentence, then the reasons. Then the rejected options (a line that starts `Rejected` or `Alternatives`; `validate_pipeline.py` refuses a `planned` or `ready` dossier with none: `[approach-rejected]`). Last lines: `Diagrams affected: <file stems of docs/architecture/, comma-separated>` or `Diagrams affected: none — <why>`. Then `Diagrams new: <proposed stem> — <one line: the flow>` (comma-separated for several) or `Diagrams new: none — <why>` (the reason is mandatory; an older dossier's bare `none` is still accepted and the stage-3 author supplies it): a diagram the change must add (a flow across crates, processes or containers that no existing sequence diagram shows, or a new external system). | `/plan` |
+| 2 | `## Approach` | One sentence, then the reasons. Then an `Existing surfaces:` line (what the change extends and what it adds beside something similar, each with its reason, or `none — <what was searched>`), then a `Size: ~<n> production lines (<per package>), budget <n>` line (over the profile's budget, a DECIDE row in `## Decisions` that names the size), a `Built-in: <capability> — default: <what it provides>; gap: <what is missing>` line (or `Built-in: none — <reason>`), then the rejected options (a line that starts `Rejected` or `Alternatives`; `validate_pipeline.py` refuses a `planned` or `ready` dossier with none: `[approach-rejected]`). Last lines: `Diagrams affected: <file stems of docs/architecture/, comma-separated>` or `Diagrams affected: none — <why>`. Then `Diagrams new: <proposed stem> — <one line: the flow>` (comma-separated for several) or `Diagrams new: none — <why>` (the reason is mandatory; an older dossier's bare `none` is still accepted and the stage-3 author supplies it): a diagram the change must add (a flow across crates, processes or containers that no existing sequence diagram shows, or a new external system). | `/plan` |
 | 3 | `## Decisions` | The decision register: one row per choice the plan makes (`flow: 2` only). | `/plan`; the owner's rulings land in its `Ruling` column |
 | 4 | `## Contract` | Signatures and documentation comments. No bodies. | `/plan`, then `/work-on` until the fan-out |
 | 5 | `## Work packages` | Table: package, owned paths, depends on. | `/plan`, then `/work-on` until the fan-out |

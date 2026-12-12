@@ -27,6 +27,16 @@ Ask the owner only through `scripts/ask_owner.py`, under
 uncertainty only, each ask passing `--kind`. Post one short note per
 step that changes something, in plain sentences.
 
+**Stacked tests PR (profile `delivery.tests_pr: stacked`).** A dossier has two
+PRs: the functional one (`pr:`) and a tests PR (`tests_pr:`) whose base is the
+functional branch. The tests PR merges into the functional branch **before**
+the functional PR merges (the merge queue, `merge_dossier.py`, does it in that
+order and then waits for the functional PR's checks); the functional PR then
+carries the tests into the stub. A merged tests PR therefore has a base that is
+not a stub, and that is correct: settle it with its dossier, never as an extra.
+A functional PR merged while its tests PR is still open is a discrepancy: say so
+in the note, and leave the tests PR open (it is the owner's to retarget or close).
+
 ## Step 1 — Fetch and confirm
 
 `git fetch origin --prune`. For each pull request: its base (the stub), head
@@ -40,7 +50,8 @@ stub's copy is the record. Read it from the stub
 (`git show origin/<stub>:.discovery/dossiers/<file>`):
 
 - `status: done` and `pr:` set (a list of PR URLs, matched by the number
-  taken from each URL): nothing to write.
+  taken from each URL): nothing to write. Under a stacked tests PR `tests_pr:`
+  is set too and names the tests PR's number.
 - A stacked `/fix-deferred` pull request: its `DEFERRED-FIXED:` lines came
   with it; nothing to write.
 - A discrepancy (status not `done`, `pr:` missing or listing another PR number): never
@@ -74,7 +85,10 @@ one):
 - With `delivery.flows.branched_work: true` the detector has already run `merge_dossier.py --restack <merged head> --into <base>`:
   a PR stacked on the merged branch is retargeted and the base merged into it (never a rebase, never a force-push); check it and say so.
 - **A stacked pull request on the merged branch**: retarget it to the stub
-  (`gh pr edit <n> --base <stub>`), if GitHub has not already.
+  (`gh pr edit <n> --base <stub>`), if GitHub has not already. A pull request
+  stacked on the merged **tests** branch was already moved to the functional
+  branch by the queue before the functional PR merged; it then goes to the stub
+  like any other.
 - **Mergeable**: nothing to do; it is the owner's to merge.
 - **Conflicting, and the stub is being integrated** (`gh pr list --head <stub>
   --base development --state open` lists a pull request): do nothing and ask

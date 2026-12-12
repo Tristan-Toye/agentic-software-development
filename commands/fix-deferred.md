@@ -380,7 +380,10 @@ commit sha when you have it. It does what this step always required:
   `--base`**: without it, linking moves the dossier's PR to the repository's
   default branch, so a code PR would skip the stub. When the dossier's PR is
   already merged there is no stack to join: it opens the PR against the base
-  from Step 3;
+  from Step 3. Under the profile's `delivery.tests_pr: stacked` the dossier has
+  an open tests PR (`tests_pr:`) on top of its PR: the fix branch stacks on the
+  **tests branch** (Step 3 forks from it) and the link is `... <dossier PR
+  number> <tests PR number> fix/<ID>-deferred`;
 - the title is `fix(<ID>): deferred issues D-…`; the body has one row per item
   (D-ID, kind, title, `fixed (<sha>)` or `→ dossier (/plan <ID> D-n)`), each
   fixed item's proving test, and the gates and suite summary; the owner's

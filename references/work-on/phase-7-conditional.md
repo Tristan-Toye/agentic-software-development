@@ -251,7 +251,8 @@ workflow with only the lenses that have an open CR, each payload carrying its
 2. `reviewer` `LENS: architecture` — cohesion, coupling, boundaries, dependency
    direction, duplicated knowledge, and **security at the trust boundaries**
    (input validation, authorisation, secrets, injection) — the security
-   question lives in this lens and nowhere else.
+   question lives in this lens, with one exception: `correctness` files a
+   proven defect where a delegated context reaches more than its parent.
 3. `reviewer` `LENS: performance` — complexity, work amplification, allocation
    and copying, memory movement, blocking.
 4. `reviewer` `LENS: tests` — **only when it is due**: Phase 6 logged a
@@ -261,7 +262,18 @@ workflow with only the lenses that have an open CR, each payload carrying its
    and its `RUN_EVIDENCE` carries the `STABILITY:` line. It reviews whether
    each test observes its promise reliably under load — never coverage, never
    what is asserted. When it is not due, log `TESTS-LENS: not due —
-   FLAKE-RISK none, no observed flake` and spawn three.
+   FLAKE-RISK none, no observed flake` and spawn three, or four with `ux`.
+
+5. `reviewer` `LENS: ux` — **only when the change touches GUI paths**: a
+   changed or added path matches `proofs.gui.paths` of the profile
+   (`repo_profile.py get proofs.gui.paths --root X`), or a criterion is tagged
+   `env: gui`. Its `SCOPE` is the changed UI files and their direct callers;
+   when the proof phase took captures, pass the after bundle as
+   `--set CAPTURES=<after bundle>/manifest.json` so it opens the screenshots.
+   It asks whether a user can tell what they can do and why a result
+   appears, whether the screen overwhelms, and whether it adds a second surface
+   where one exists. When it is not due, log `UX-LENS: not due — no GUI path
+   changed`.
 
 ### Resolve RULES once, narrow it four ways, and the evidence bars
 
@@ -292,7 +304,7 @@ aside for one of those says so in its notes.
 **Each lens carries its own evidence bar** (`references/reviewer-lenses/`): performance
 states the input scale that makes the cost matter, correctness states the
 broken promise and a concrete input, style states the observable
-reading cost, architecture states the concrete future change or misuse. A CR
+reading cost, ux states the user question left unanswered, architecture states the concrete future change or misuse. A CR
 without its lens's evidence is a note, not a change request — **a matched
 `RULES` item is not evidence and never substitutes for it.**
 
