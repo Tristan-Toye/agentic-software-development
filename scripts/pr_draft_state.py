@@ -22,6 +22,10 @@ Draft is a signal only on a pull request into a **long-lived branch** (the profi
      the new one.
    A due stub without a receipt for its head is reported `stub due` (the JSON's `stub_due`) and stays a draft.
 
+**Owner hold.** A PR carrying the label `draft-hold` (`HOLD_LABEL`) is a draft whatever the rules above say: the owner
+parked it (a reviewer questioned the change), and nothing here readies it until the label is gone. A stub PR whose tree
+holds one is not due.
+
 Any other PR (no dossier owns its head: a `plan/*`, `fix/*-deferred`, sync or hand-made PR, or a kanban PR straight
 into the target) is never touched, nor a second PR of a head that has its own PR into a long-lived branch (a
 review-only copy of a stub's PR: the owner decides about it).
@@ -47,6 +51,12 @@ import git_host  # noqa: E402
 import land_stub  # noqa: E402
 
 FINISHED = ("done", "dropped")
+HOLD_LABEL = "draft-hold"
+
+
+def held(p: dict) -> bool:
+    """Whether the owner parked the PR with the `draft-hold` label."""
+    return any((l.get("name") if isinstance(l, dict) else l) == HOLD_LABEL for l in p.get("labels") or [])
 
 
 def gh(root: str, *args: str) -> tuple[int, str]:
@@ -124,8 +134,9 @@ def plan(root: str, prs: list[dict], ds: list[dict], due: list[dict] | None = No
         if not d:
             continue
         done = d["status"] == "done"
-        want[p["number"]] = not done
-        why[p["number"]] = f"{d['id']} is {d['status'] or 'without a status'}; into short-lived {p['baseRefName']}"
+        want[p["number"]] = not done or held(p)
+        why[p["number"]] = (f"{d['id']} is held by the owner ({HOLD_LABEL})" if done and held(p)
+                            else f"{d['id']} is {d['status'] or 'without a status'}; into short-lived {p['baseRefName']}")
     try:
         named = "<name>" in branches.stub_pattern(root)
     except Exception:
@@ -156,6 +167,10 @@ def plan(root: str, prs: list[dict], ds: list[dict], due: list[dict] | None = No
                 reasons = ["stub due, no passing receipt on this head: " + "; ".join(missing)]
                 if due is not None:
                     due.append({"number": p["number"], "head": head, "why": reasons[0]})
+        if held(p):
+            reasons = [f"held by the owner ({HOLD_LABEL})"] + [r for r in reasons if not r.startswith("stub due")]
+            if due is not None:
+                due[:] = [x for x in due if x["number"] != p["number"]]
         want[p["number"]] = bool(reasons)
         why[p["number"]] = "; ".join(reasons) or f"tree ready, card {slug or head} finished, receipt passed on this head"
     out = []
@@ -168,7 +183,7 @@ def plan(root: str, prs: list[dict], ds: list[dict], due: list[dict] | None = No
 
 
 def run(root: str, apply: bool, as_json: bool) -> int:
-    rc, out = gh(root, "pr", "list", "--state", "open", "--limit", "300", "--json", "number,headRefName,baseRefName,isDraft,headRefOid,body")
+    rc, out = gh(root, "pr", "list", "--state", "open", "--limit", "300", "--json", "number,headRefName,baseRefName,isDraft,headRefOid,body,labels")
     if rc != 0:
         print(f"pr_draft_state: cannot list pull requests: {out[:200]}", file=sys.stderr)
         return 2
@@ -254,6 +269,10 @@ def selftest() -> int:
             {"number": 51, "headRefName": "feature/fk", "baseRefName": "feature/old", "isDraft": True},
             {"number": 50, "headRefName": "feature/fk", "baseRefName": "main", "isDraft": False},
         ]
+        dossier("W-11", "held", "done", "feat/w11", 71, "flags")
+        prs += [{"number": 71, "headRefName": "feat/w11", "baseRefName": "feature/flags", "isDraft": True, "labels": [{"name": "draft-hold"}]},
+                {"number": 72, "headRefName": "feat/w12", "baseRefName": "feature/flags", "isDraft": False, "labels": [{"name": "draft-hold"}]}]
+        dossier("W-12", "held-ready", "done", "feat/w12", 72, "flags")
         dossier("W-8", "fk", "done", "feature/fk", 51, None)
         dossier("W-10", "finished", "done", "feat/w10", 61, "done")
         due: list[dict] = []
@@ -271,6 +290,9 @@ def selftest() -> int:
               got.get(60, {}).get("want_draft") is True and sorted(d["number"] for d in due) == [50, 60], str(got.get(60)) + str(due))
         check("a stub PR with a building dossier on its tree goes back to draft",
               got.get(30, {}).get("want_draft") is True and "#32" in got[30]["why"], str(got.get(30)))
+        check("a done dossier's draft PR with the draft-hold label stays a draft", 71 not in got, str(got.get(71)))
+        check("a done dossier's ready PR with the draft-hold label goes back to draft",
+              got.get(72, {}).get("want_draft") is True and "draft-hold" in got[72]["why"], str(got.get(72)))
         check("PRs no dossier owns are never touched", 40 not in got and 41 not in got)
         check("the done dossier's ready PR is left alone", 11 not in got)
         check("a review-only copy of a stub's PR is left alone", 51 not in got, str(got.get(51)))
@@ -284,7 +306,8 @@ def selftest() -> int:
         calls = open(os.path.join(tmp, "calls.txt")).read().splitlines() if os.path.exists(os.path.join(tmp, "calls.txt")) else []
         check("--apply readies and un-readies through the git host",
               rc == 0 and sorted(calls) == sorted(["pr ready 12", "pr ready 22", "pr ready 21", "pr ready 31", "pr ready 20",
-                                                   "pr ready 10 --undo", "pr ready 30 --undo", "pr ready 60 --undo", "pr ready 50 --undo"]), str(calls))
+                                                   "pr ready 10 --undo", "pr ready 30 --undo", "pr ready 60 --undo", "pr ready 50 --undo",
+                                                   "pr ready 72 --undo"]), str(calls))
         os.environ.pop("ASD_GH_BIN"); os.environ.pop("ASD_PROFILE")
     print(f"pr_draft_state selftest: {'ok' if not fails else f'{len(fails)} failure(s)'}")
     return 1 if fails else 0
