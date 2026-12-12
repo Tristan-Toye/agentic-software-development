@@ -210,6 +210,11 @@
    after the fact. The PR itself is covered by the standing authority
    (`references/owner-questions.md`); nobody approves the description first.
 4. **Push the branch and open the PR — or, under `ci` and `stub`, finish the draft.**
+   Before the PR is marked ready, check the build log for a `MOVED-CRITERION:`
+   or `FOLLOW-UP-DOSSIER:` line with no PR comment yet, and read the PR's
+   earlier comments for a condition on a moved item ("stays draft until X"):
+   post the comment `primary-agents/work-on.md` ("Say where a moved criterion
+   went") describes first, so the state change never contradicts a comment.
    Under `ci` and `stub` the branch is already on the remote and the draft PR
    already open from Phase 6: set the description as its body (`gh pr edit
    --body-file <draft>`) and mark it ready (`gh pr ready`); on a Bitbucket
