@@ -253,7 +253,7 @@ FIELDS: dict[str, dict[str, set[str]]] = {
         # one for a Read-less agent. One of the two is required (GROUPS below).
         # SUPPORT is the pasted form of SUPPORT_PATHS.
         "optional": {
-            "SHARED_IDIOM", "SEAM_FACTS", "STYLE_PATHS", "STYLE_SAMPLE", "SUPPORT_PATHS",
+            "SHARED_IDIOM", "SEAM_FACTS", "STYLE_PATHS", "STYLE_SAMPLE", "SUPPORT_PATHS", "BASE_LINES",
             "SUPPORT", "DELIVERY_CHANGE", "FAILURES", "CORRECTION", "CENSUS",
             "BASELINE_COUNTS_FROM", "TEST_FORM_RULES", "PROPERTY_LIBRARY",
             # the layered standards, staged under .agent-staging/ (skills/standards/packs/README.md)
@@ -272,7 +272,7 @@ FIELDS: dict[str, dict[str, set[str]]] = {
         # / CORRECTION are the corrective-round pair for a Phase 6 row-1 ruling
         # on a pre-existing test (issue #82) — never folded into DELIVERY_CHANGE.
         "optional": {
-            "SHARED_IDIOM", "SEAM_FACTS", "DELIVERY_CHANGE", "PROMISE_CHECKLIST",
+            "SHARED_IDIOM", "SEAM_FACTS", "BASE_LINES", "DELIVERY_CHANGE", "PROMISE_CHECKLIST",
             "SUPPORT_PATHS", "SUPPORT", "FAILURES", "CORRECTION", "CENSUS",
             "BASELINE_COUNTS_FROM", "CITATION", "CI_ENVIRONMENT", "TEST_FORM_RULES",
             "PROPERTY_LIBRARY", "SUPPORT_DIGEST", "STANDARDS", "REPO_STANDARDS", "REPO_KNOWLEDGE", "VOCABULARY",
@@ -666,7 +666,7 @@ ASSIGNMENT = re.compile(r"\b(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*[:=]\s*(?P<value>
 VERBATIM_FIELDS = (
     "CRITERIA", "CONTRACT", "DOSSIER-EXCERPTS", "STYLE_SAMPLE", "SUPPORT",
     "FAILURES", "CRS", "CR_EXCERPTS", "PRIOR_CRS", "RUN_EVIDENCE", "CHECKLIST_RULES", "FORMAT",
-    "PROBLEM", "APPROACH", "ERRORS",
+    "PROBLEM", "APPROACH", "ERRORS", "BASE_LINES",
 )
 # #362: the fields whose text is quoted material (verbatim contract text, evidence, excerpts):
 # neither the path-existence check nor the partial-read heuristic reads it as an instruction.
@@ -1648,6 +1648,17 @@ def env_claim_findings(lines: list[str]) -> list[str]:
     return out
 
 
+def unproven_findings(lines: list[str], kind: str | None) -> list[str]:
+    """#806: a test author gets no contract line marked `(unproven)`: its dependency failure-path promise has no
+    `PROBE:` output yet. Run the probe, or drop the promise, before the fan-out."""
+    if kind not in ("unit-test-author", "integration-test-author"):
+        return []
+    return ["line %d: %r is marked `(unproven)`: a promise about a dependency's failure path with no `PROBE:` output "
+            "is never handed to a test author. Run the probe against the locked version and paste its output, or "
+            "drop the promise (references/plan/phase-4.md, `## Contract`)." % (n, ln.strip()[:80])
+            for n, ln in enumerate(lines, 1) if "(unproven)" in ln]
+
+
 def assertion_form_findings(lines: list[str], kind: str | None, strict: bool = False) -> list[str]:
     """A checklist line that states the whole result names its assertion form.
 
@@ -2171,6 +2182,9 @@ def lint(lines: list[str], kind: str | None, worktree: str | None,
     # 14. an unverified env-var / fixture-mechanism claim
     warnings.extend(env_claim_findings(lines))
 
+    # 14b. #806: a contract promise still marked `(unproven)`
+    defects.extend(unproven_findings(lines, kind))
+
     # 15. a malformed or owned-path-overlapping EXPECTED_HOOK_OUTPUTS sub-list
     defects.extend(hook_output_findings(lines, kind))
     defects.extend(owned_path_findings(lines, kind))
@@ -2352,6 +2366,10 @@ def _selftest_cases() -> int:
         "CONTRACT_HASH: 3f2611f0a91c4d8e\n"
     )
     case("unit author clean", unit_ok, "unit-test-author", False, host="claude")
+    # --- #806: an `(unproven)` contract promise is never handed to a test author ---
+    case("unproven: a marked contract line is a defect", unit_ok.replace(
+         "flush — return meaning: count\n", "flush — error: surfaces the broker refusal (unproven)\n"),
+         "unit-test-author", True, "unproven", host="claude")
     # --- contract-quality item 4: a checklist line quotes its doc comment ---
     inline_contract = ("CONTRACT: |\n  # path: src/flush.py\n  def flush(queue):\n"
                        "      # Returns the number of items written, oldest first.\n"
