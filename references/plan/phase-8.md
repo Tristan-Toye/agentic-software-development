@@ -147,7 +147,12 @@ treats an unresolved anchor as a re-point to make at Phase 2, not a plan
 defect. A `baseline_commit` that exists in no repository of the build
 checkout was stamped against the wrong one. For that case pass
 `--build-repo <the build checkout>`: the sha resolves there and
-`planning_repo` is written for you.
+`planning_repo` is written for you. `ready` then resolves every `anchors:`
+entry at that sha in the build repository (`git cat-file -e <sha>:<path>`), never
+in `--root`: when `--root` sits on `main` and the dossier builds on a batch
+stub, pass `--baseline-ref origin/feature/<batch>` (the branch
+`stub_target.py` prints), and an anchor that only an earlier dossier of the
+batch added passes. An anchor missing at that sha is a defect.
 
 ### 5. Committed mode: commit, push, PR
 

@@ -607,7 +607,8 @@ def check_headings(where: str, body: str, expected: list[str], rep: Report) -> N
             )
 
 
-def check_anchors(where: str, fm: dict, repo_root: Path, rep: Report, body: str = "", status: str = "") -> None:
+def check_anchors(where: str, fm: dict, repo_root: Path, rep: Report, body: str = "", status: str = "",
+                  resolve: bool = True) -> None:
     anchors = fm.get("anchors") or []
     if not isinstance(anchors, list):
         rep.defect(where, "'anchors' must be a list")
@@ -617,7 +618,7 @@ def check_anchors(where: str, fm: dict, repo_root: Path, rep: Report, body: str 
     # build repository at Phase 2; until then the mismatch is a warning that
     # names the re-point, never a DEFECT that fails validation.
     planning_repo = str(fm.get("planning_repo") or "").strip()
-    for a in anchors:
+    for a in anchors if resolve else []:  # `resolve` off: plan_mechanics ready checks them at the baseline commit (#823)
         if ":" not in str(a):
             rep.defect(where, f"anchor '{a}' is not in path:line form")
             continue
@@ -1697,7 +1698,8 @@ def check_pr_field(where: str, text: str, rep: Report) -> None:
                      + ("`validate_pipeline.py --normalize-pr` rewrites it" if key == "pr" else "write the full URL"))
 
 
-def validate_dossier(path: Path, repo_root: Path, anchor_root: Path | None = None, ready: bool = False) -> Report:
+def validate_dossier(path: Path, repo_root: Path, anchor_root: Path | None = None, ready: bool = False,
+                     resolve_anchors: bool = True) -> Report:
     # `anchor_root`: the tree the dossier's `path:line` anchors resolve against. The dossier file is read from
     # `repo_root` (local mode keeps `.discovery/` in the main checkout), but the code it cites lives in the
     # build worktree, and the main checkout may sit on another branch.
@@ -1753,7 +1755,7 @@ def validate_dossier(path: Path, repo_root: Path, anchor_root: Path | None = Non
         # K5: a kanban dossier is sized to the change; `## Decisions` is optional (none to record).
         expected = DOSSIER_SECTIONS
     check_headings(where, body, expected, rep)
-    check_anchors(where, fm, anchor_root or repo_root, rep, body, str(status))
+    check_anchors(where, fm, anchor_root or repo_root, rep, body, str(status), resolve_anchors)
     check_pr_field(where, path.read_text(), rep)
 
     sec = sections(body)
@@ -1775,6 +1777,8 @@ def validate_dossier(path: Path, repo_root: Path, anchor_root: Path | None = Non
         budget, reviewers, _knowledge = plan_gates.profile_values(str(repo_root))
         for msg in plan_gates.plan_problems(fm, sec, ready=ready or status == "ready", budget=budget, reviewers=reviewers):
             rep.defect(f"{where} ## Approach", f"[plan-gate] {msg}")
+        for msg in plan_gates.plan_warnings(fm, sec):
+            rep.warn(f"{where} ## Contract", msg)
     if str(status) in ("review", "pr", "done"):
         for msg in plan_gates.moved_criterion_problems(sec.get("## Build log", "")):
             rep.defect(f"{where} ## Build log", f"[moved-criterion] {msg}")
@@ -6623,6 +6627,12 @@ def main(argv: list[str] | None = None) -> int:
         "matter field is used when the flag is not given)",
     )
     ap.add_argument(
+        "--skip-anchors",
+        action="store_true",
+        help="do not resolve the dossier's `path:line` anchors in --root: the caller resolves them at the "
+        "baseline commit of the build repository (plan_mechanics.py ready --build-repo)",
+    )
+    ap.add_argument(
         "--c3-gate",
         action="store_true",
         help="the Phase 9 close gate for a Rust repo with docs/architecture/c3-components-*.md: every "
@@ -6801,7 +6811,8 @@ def main(argv: list[str] | None = None) -> int:
 
     for p in targets_d:
         rep.merge(validate_dossier(p, root, Path(args.worktree).resolve() if args.worktree else None,
-                                   ready=bool(args.ready and args.dossier)))
+                                   ready=bool(args.ready and args.dossier),
+                                   resolve_anchors=not args.skip_anchors))
     check_blocker_removals(root, targets_d, args.base or default_base(root), rep)
     for p in targets_a:
         rep.merge(validate_envoy_adr(p, root) if envoy_adr else validate_adr(p, root))

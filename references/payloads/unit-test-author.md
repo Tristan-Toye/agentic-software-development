@@ -26,6 +26,12 @@ PROMISE_CHECKLIST: |
           store exactly one time
   flush — order: any queue drains in queue order [property: model]
           domain: 0..20 distinct items, queued in generated order
+BASE_LINES: |
+  <only for a dossier that moves code and promises no behaviour change: under
+   each `KEPT:` checklist line, the base body it cites, pasted verbatim —
+   `src/old.rs:38-44` and its lines. The author reads the line next to the
+   cited base, never the planner's paraphrase alone. Omit for any other
+   dossier. A `KEPT:` line with no citation is not a promise: do not send it.>
 TEST_PATHS: /abs/path/repo-W-014/tests/unit/test_flush_queue.py
 TEST_FRAMEWORK: pytest; plain `assert`; run with `pytest tests/unit -q`
 MAX_SINGLE_EDIT: 350 lines — the cap for one Write or Edit; a larger

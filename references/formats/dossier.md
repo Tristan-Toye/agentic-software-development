@@ -216,6 +216,46 @@ them needs to see the others.
 - Only the orchestrator writes this section. An implementer that cannot satisfy
   a signature returns `CONTRACT-CHANGE:` and stops.
 
+#### Lines the plan checks in `## Contract`
+
+Each line below is one plain line of `## Contract`, written beside the signatures.
+`plan_gates.py` checks them (`validate_pipeline.py`, `plan_mechanics.py check`);
+they bind a dossier created on or after its `SINCE` date.
+
+- **`Registries:`** — the call-site list's registry line. A new member of an
+  enumerated kind (a table, a route or page, a permission, a tool) is also an
+  entry in every file that lists all members of that kind (a seed policy, a map of
+  shared pages, a permission table). Find them: grep the repository for an
+  existing sibling's identifier; each hit that holds the sibling only as one entry
+  of a list or a map is a registry. Write `Registries: <path> — <what it lists>;
+  <path> — <what it lists>`, or `Registries: none — <what was grepped>`. A plan
+  that adds a table, route, page or permission with no such line is a defect.
+  No package owns a registry by default: give each one to a work package, or make
+  it a contract-commit item.
+- **`Importers:`** — one line per exported member: `Importers: <member> — <non-test
+  production path>`. A member with no importer outside its own file and the tests
+  is not exported: it stays module-local, or `Unused-export ignore: <member> — <why>`
+  names the ignore entry that covers it. The repository's dead-export gate (knip
+  `--production`, `ts-prune`) fails on an export that only tests read, so the
+  amendment would cost an arbitration round after the fan-out. The check is a
+  warning (`[unused-export]`): it reads `export` declarations of the contract's
+  code blocks, so it covers TypeScript and JavaScript only; for other languages the
+  contract reviewer asks the same question.
+- **`KEPT:`** — a behaviour-preserving move. Each behaviour the move keeps is one
+  line: `KEPT: <behaviour> — base <path:line>`. The citation is the base body's
+  line. Copy the base doc comment's words, or check your words against the cited
+  lines before the fan-out. A sentence with no base citation is not a promise. The
+  check is a warning (`[move-citation]`) for a dossier whose approach says
+  "no behaviour change".
+- **`PROBE:`** — a dependency's failure path. A promise about what a third-party
+  library returns, raises or delays on a failure path (which error, its text or
+  class, when it arrives) carries, next to its source citation, one line `PROBE:
+  <command or test> -> <observed output> (<crate or package>@<locked version>)`.
+  The probe is a test or scratch binary built with the repository's lockfile. A
+  promise with no probe output is marked `(unproven)`. An `(unproven)` mark is a
+  defect at `ready`, and `check_payload.py` refuses a test-author payload that
+  carries it.
+
 #### The observability checklist
 
 `validate_pipeline.py` checks two rows mechanically for a dossier that is not yet `done`: a member that can fail or
@@ -249,6 +289,9 @@ the fan-out:
 | Does a sentence that **derives rows or counts from source text** state the line-anchored pattern it means? | `"the count of const NAME: Duration items"` — which indent, do digits belong in a name, does a comment count |
 | Does a contract that states an end state for an object **wider than the thing that creates it** (a cluster-wide role, a shared queue) say the attributes hold at creation only? | a guarded create runs once per cluster, every later run swallows the duplicate and its attributes; check what correctness needs at the point of use |
 | Does every documentation link resolve **with the stub scaffolding gone and again after the implementer's own imports**? | a bare link fails at the contract commit, an explicit path becomes a redundant-link lint once the body imports the type: decide per link by whether the finished file imports the type, and run the docs gate at both commits |
+| Does a promise about a **dependency's failure path** carry a `PROBE:` line with the observed output, or an `(unproven)` mark? | the contract cites the library's source line and promises the typed error survives; a second file (a wrapper, an async completion) replaces it, and the test author's test cannot pass |
+| Does each behaviour a **move** keeps carry a base `path:line`: **cited from the base body, or paraphrased?** | "register the new instance, then retire the old one" where the base retires first — the test author asserts the paraphrase |
+| Does every **exported** member have a named non-test importer outside its own file, or is it module-local? | a domain constant only tests read: the dead-export gate fails after the fan-out and the contract is amended |
 
 A promise that survives this list is one a blind test author can turn into an
 assertion. A promise that does not is a row-3 arbitration waiting to happen

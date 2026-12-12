@@ -12,9 +12,17 @@ before the rules existed stays valid. They need the lines the rules already requ
   Existing surfaces:  `## Approach` line, non-empty; `none` needs `— <reason>`.
   Built-in:           `## Approach` line, `Built-in: <capability> — default: <...>; gap: <...>` or `Built-in: none — <reason>`.
   touches_state:      front matter `true|false`; `true` needs `### State sources` in `## Approach` (see state_problems).
+  Registries:         `## Contract` line, needed when the plan adds a table, route, page or permission:
+                      `Registries: <path> — <what it lists>; ...` or `Registries: none — <what was grepped>`.
+  (unproven):         at `ready`, a `## Contract` line marked `(unproven)` (a dependency failure-path promise with
+                      no `PROBE:` output) is a defect.
   frame_review:       with `review.frame_reviewers` not empty, `ready` needs front matter `frame_review: required|not-needed`
                       (`not-needed` needs `frame_review_reason:`); `required` needs a `FRAME-REVIEW (<date>): <handle> —
                       approved|waived by owner` build-log line.
+
+Warnings (`plan_warnings`, never a defect): an `export` member of the contract no `Importers:` line names, and a
+behaviour-preserving move whose `## Contract` has no `KEPT: <behaviour> — base <path:line>` line, or a `KEPT:`
+line with no `path:line`.
 
 The PR-time checks (`pr_problems`) read the dossier, the PR description and `git diff --numstat`:
 
@@ -185,9 +193,72 @@ def plan_problems(fm: dict, sec: dict, *, ready: bool, budget: int, reviewers: l
     approach, decisions = sec.get("## Approach", ""), sec.get("## Decisions", "")
     out = size_problems(approach, decisions, budget) + census_problems(approach) + builtin_problems(approach)
     out += state_problems(fm, approach, decisions)
+    out += registry_problems(sec)
     if ready:
+        out += unproven_problems(sec)
         out += frame_problems(fm, sec.get("## Build log", ""), reviewers)
     return out
+
+
+ENUM_ADD_RE = re.compile(r"\b(?:new|adds?|added|introduces?)\s+(?:[\w-]+\s+){0,2}(?:tables?|routes?|pages?|permissions?)\b"
+                         r"|\bCREATE TABLE\b|\b(?:pgTable|sqliteTable|mysqlTable)\(", re.I)
+MOVE_RE = re.compile(r"behaviou?r[- ]preserving|no behaviou?r change|pure (?:code )?move|without (?:any )?behaviou?r change", re.I)
+EXPORT_RE = re.compile(r"^\s*export\s+(?:declare\s+)?(?:default\s+)?(?:async\s+)?(?:abstract\s+)?"
+                       r"(?:const|let|function\*?|class|type|interface|enum)\s+([A-Za-z_$][\w$]*)", re.M)
+
+
+def registry_problems(sec: dict) -> list[str]:
+    """A plan that adds a table, route, page or permission names every whole-kind registry (the files that list
+    all members of that kind) on one `Registries:` line of `## Contract`."""
+    contract = sec.get("## Contract", "")
+    if not ENUM_ADD_RE.search(contract + "\n" + sec.get("## Work packages", "")):
+        return []
+    value = line_value(contract, "Registries")
+    if not value:
+        return ["the plan adds a table, route, page or permission: `## Contract` needs a `Registries: <path> — <what it lists>; ...` "
+                "line (grep a sibling's identifier; every file that holds it as one entry of a list or map is a registry) "
+                "or `Registries: none — <what was grepped>`"]
+    if value.lower().startswith("none") and not REASON_RE.match(value):
+        return ["`Registries: none` needs `— <what was grepped>`"]
+    return []
+
+
+def unproven_problems(sec: dict) -> list[str]:
+    """Only for `ready`: a contract line still marked `(unproven)` has no `PROBE:` output."""
+    return [f"`## Contract` line `{ln.strip()[:70]}` is marked `(unproven)`: run the probe against the locked version, "
+            "add its `PROBE:` output, and drop the mark (or drop the promise)"
+            for ln in sec.get("## Contract", "").splitlines() if "(unproven)" in ln]
+
+
+def export_warnings(sec: dict) -> list[str]:
+    """An `export` member of the contract that no `Importers:` line names (or covers with `unused-export ignore`)."""
+    contract = sec.get("## Contract", "")
+    names = sorted(set(EXPORT_RE.findall(contract)))
+    if not names:
+        return []
+    lines = "\n".join(ln for ln in contract.splitlines() if re.match(r"\s*(?:[-*]\s*)?(?:\*\*)?(Importers|Unused-export ignore):", ln))
+    return [f"[unused-export] exported member `{n}` has no non-test importer named: add it to an `Importers: {n} — <production path>` line, "
+            f"make it module-local, or name its `Unused-export ignore: {n}`" for n in names
+            if not re.search(r"(?<![\w$])%s(?![\w$])" % re.escape(n), lines)]
+
+
+def move_warnings(sec: dict) -> list[str]:
+    """A behaviour-preserving move cites the base body: every `KEPT:` line carries a `path:line`."""
+    contract = sec.get("## Contract", "")
+    if not MOVE_RE.search(sec.get("## Approach", "")):
+        return []
+    kept = [ln for ln in contract.splitlines() if re.match(r"\s*(?:[-*]\s*)?(?:\*\*)?KEPT:", ln)]
+    if not kept:
+        return ["[move-citation] the approach promises no behaviour change but `## Contract` has no `KEPT: <behaviour> — base <path:line>` line"]
+    return [f"[move-citation] `{ln.strip()[:70]}` has no base `path:line` citation: a sentence with none is not a promise"
+            for ln in kept if not ANCHOR_RE.search(ln)]
+
+
+def plan_warnings(fm: dict, sec: dict) -> list[str]:
+    """Warnings of the plan-time rules (a dossier created on or after SINCE); they never fail the check."""
+    if not applies(fm):
+        return []
+    return export_warnings(sec) + move_warnings(sec)
 
 
 def moved_criterion_problems(log: str) -> list[str]:
@@ -376,6 +447,33 @@ def selftest() -> int:
     check("a dossier with no created date is exempt", not plan_problems({}, sec, ready=True, budget=800, reviewers=rv))
     check("a new dossier is held to every line", len(plan_problems({"created": SINCE, "touches_state": "false"}, sec, ready=False, budget=800, reviewers=[])) == 3)
     check("frame review only at ready", not frame_problems_at(False))
+
+    reg_sec = {"## Contract": "New table `chat_drafts` in db/schema.ts.\n", "## Work packages": ""}
+    check("registries: a new table with no line", len(registry_problems(reg_sec)) == 1)
+    check("registries: a Registries line passes", not registry_problems({"## Contract": reg_sec["## Contract"] + "Registries: db/seed.ts — every table\n"}))
+    check("registries: none needs a reason", len(registry_problems({"## Contract": reg_sec["## Contract"] + "Registries: none\n"})) == 1)
+    check("registries: none with a reason passes", not registry_problems({"## Contract": reg_sec["## Contract"] + "Registries: none — grepped `drafts`, one hit\n"}))
+    check("registries: a plan adding no member needs none", not registry_problems({"## Contract": "Renames `flush`.\n"}))
+    check("registries: a new route in the packages counts", len(registry_problems({"## Contract": "x", "## Work packages": "adds a new settings page"})) == 1)
+    check("registries: reached by plan_problems", any("Registries" in p for p in plan_problems(
+        {"created": SINCE, "touches_state": "false"}, {**sec, **reg_sec}, ready=False, budget=800, reviewers=[])))
+    probe = {"## Contract": "Returns the typed error.\nThe broker refusal surfaces from `publish` (unproven)\n"}
+    check("unproven: a marked line is named", len(unproven_problems(probe)) == 1)
+    check("unproven: a probed line passes", not unproven_problems({"## Contract": "PROBE: publish -> Ok(()) on enqueue (async-nats 0.38)\n"}))
+    check("unproven: only a ready check refuses", not any("unproven" in p for p in plan_problems(
+        {"created": SINCE, "touches_state": "false"}, {**sec, **probe}, ready=False, budget=800, reviewers=[]))
+          and any("unproven" in p for p in plan_problems({"created": SINCE, "touches_state": "false"}, {**sec, **probe}, ready=True, budget=800, reviewers=[])))
+    exp = {"## Contract": "```ts\nexport const PAGE_SIZE = 20;\nexport function load(): void;\n```\nImporters: load — src/app/page.ts\n"}
+    got = export_warnings(exp)
+    check("exports: a member with no importer is named, one with an importer is not", len(got) == 1 and "PAGE_SIZE" in got[0], str(got))
+    check("exports: an ignore line covers a member", not export_warnings({"## Contract": exp["## Contract"] + "Unused-export ignore: PAGE_SIZE — read by tests only\n"}))
+    check("exports: a contract with no export is silent", not export_warnings({"## Contract": "def load(): ..."}))
+    mv = {"## Approach": "A pure move. No behaviour changes.", "## Contract": "KEPT: retire first, then register — base src/old.rs:40\nKEPT: error text unchanged\n"}
+    got = move_warnings(mv)
+    check("move: a KEPT line with no citation is named", len(got) == 1 and "error text" in got[0], str(got))
+    check("move: no KEPT line at all", len(move_warnings({**mv, "## Contract": "x"})) == 1)
+    check("move: a dossier that is no move is silent", not move_warnings({"## Approach": "Add a flag.", "## Contract": "x"}))
+    check("move: warnings reach plan_warnings only for a new dossier", len(plan_warnings({"created": SINCE}, mv)) == 1 and not plan_warnings({"created": "2026-12-12"}, mv))
 
     check("moved criterion without a URL", len(moved_criterion_problems("- MOVED-CRITERION: 19 → W-012\n")) == 1)
     check("moved criterion with a URL", not moved_criterion_problems("- MOVED-CRITERION: 19 → W-012 — https://github.com/o/r/pull/5#issuecomment-1\n"))
