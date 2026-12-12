@@ -61,7 +61,7 @@ reason; that never blocks the round.
 
 Spawn the round's lenses — the four code lenses (`style`, `architecture`,
 `performance`, `correctness`), plus `tests` when it is due
-(below), plus `proof` when the proof phase took captures (`ref_section` with
+(below), plus `ux` when the change touches GUI paths (below), plus `proof` when the proof phase took captures (`ref_section` with
 `phase-proofs` and the heading "Phase 7 — the proof lens") — in **one message**
 so they run concurrently. There is no chain,
 no short-circuit, and no restart: they review the same green state and return
@@ -162,18 +162,18 @@ Detail: `ref_section` with `phase-7-conditional` and the heading "The style lens
 
 | Round | Spawns | Who | Answers |
 |---|---|---|---|
-| **1 — sweep** | **4–5**, concurrent | the four code lenses, plus `tests` when due | Fresh subject matter, full `SCOPE`, **one pass**. |
+| **1 — sweep** | **4–6**, concurrent | the four code lenses, plus `tests` when due and `ux` for a GUI change | Fresh subject matter, full `SCOPE`, **one pass**. |
 | proof | 0–k | `unit-test-author`, one per `DEFECT` | a failing test, `--expect red`, before the fix |
 | fix | 1 | `implementer MODE: fix` | the merged open CRs, proven defects, any arbitration |
 | — | 0 | you | the runner's verdict on the fixed head; red means the fix was not behaviour-preserving |
-| **2 — check** | **0–5**, concurrent | **only lenses with an open CR** | own CRs: resolved / not resolved |
+| **2 — check** | **0–6**, concurrent | **only lenses with an open CR** | own CRs: resolved / not resolved |
 | fix | 1 | `implementer MODE: fix` | what is still open |
-| **3 — check** | **0–5**, concurrent | only lenses still open | same |
+| **3 — check** | **0–6**, concurrent | only lenses still open | same |
 | stop | — | — | escalate with the round history |
 
 **A lens with every CR resolved and no structural follow-up is done, and you
 never re-spawn it.** A clean run costs 4 spawns (5 with `tests`
-due); one lens filing, fixed and confirmed costs 6; the worst case is 14, or 17
+or `ux` due); one lens filing, fixed and confirmed costs 6; the worst case is 14, or 17
 with `tests` open every round. Re-spawning a satisfied lens buys
 nothing — it has no question left to answer, and its one pass is already spent.
 

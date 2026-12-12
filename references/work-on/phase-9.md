@@ -189,7 +189,8 @@
    ratification` section carrying the rule text, why, and its trail. Reference
    the **ticket** (its key, and its URL under `tracker.kind: linear`).
    **Open with `## Why not the built-in / simplest option`** (before `##
-   Summary`) when the dossier's `STANDARD:` lines or decision rows record a
+   Summary`, and under the `## Proofs` section of a GUI change, which
+   `proof_run.py attach` puts first) when the dossier's `STANDARD:` lines or decision rows record a
    choice against a library default or a smaller shape: what the default or
    simplest option provides, what it lacks, in three lines at most, each
    with its evidence. No such decision → no section. In the same section

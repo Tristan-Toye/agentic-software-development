@@ -37,7 +37,7 @@ DEFAULTS_FILE = os.path.join(PLUGIN_ROOT, "config", "profile-defaults.json")
 LANGUAGES = ("rust", "python", "csharp", "typescript")
 ROLES = ("orchestrator", "plan", "implementer", "unit-test-author", "integration-test-author", "reviewer",
          "reviewer:plan", "reviewer:style", "reviewer:architecture", "reviewer:performance",
-         "reviewer:correctness", "reviewer:tests", "document-drafter")
+         "reviewer:correctness", "reviewer:tests", "reviewer:ux", "document-drafter")
 
 # Every key a profile may set, with its check. A dict value is a nested section; a tuple is an enum;
 # a type is an isinstance check; a callable returns an error text or None.

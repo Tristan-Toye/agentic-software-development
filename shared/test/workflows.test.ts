@@ -341,7 +341,7 @@ const fakeReview = (prompt: string, opts: Opts) => {
   check("review: an unparseable args string is refused with the args-shape message, not a field error", await (async () => { const r = await run(review, "[{lens:", () => null); return r.result[0].verdict === "died" && r.result[0].notes.includes("args is a string; pass the object") && !r.result[0].notes.includes("lacks") && r.calls.length === 0 })())
   check("review: a string that parses to the wrong shape is refused with the args-shape message", await (async () => { const r = await run(review, JSON.stringify({ lenses: [lens("style")] }), () => null); return r.result[0].verdict === "died" && r.result[0].notes.includes("args is a string; pass the object") && r.calls.length === 0 })())
   check("review: bad args refused", (await run(review, [{ lens: "style" }], () => null)).result[0].verdict === "died")
-  check("review: six lenses refused", (await run(review, ["style", "architecture", "performance", "correctness", "tests", "style"].map(lens), () => null)).result[0].verdict === "died")
+  check("review: seven lenses refused", (await run(review, ["style", "architecture", "performance", "correctness", "tests", "ux", "style"].map(lens), () => null)).result[0].verdict === "died")
 }
 
 console.log(fails.length ? "FAIL " + fails.join(" | ") : "PASS (all cases)")

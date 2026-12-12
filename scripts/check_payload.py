@@ -300,7 +300,7 @@ FIELDS: dict[str, dict[str, set[str]]] = {
             "CONTEXT_DOCS", "ARBITRATIONS", "PRIOR_CRS", "RULES", "SIGNALS",
             # the code lenses' context map, and the correctness lens's diff file
             "CONTEXT_MAP", "DIFF",
-            # LENS: proof — the captures, the base captures and the customer-data level
+            # LENS: proof (and ux, optionally) — the captures, the base captures and the customer-data level
             "CAPTURES", "BEFORE", "DATA_CHECK",
             # LENS: plan, the /plan Phase 7 product-coherence review
             "PRODUCT_MODEL", "ADR_INDEX", "RELATED_DOSSIERS", "READER",
@@ -548,6 +548,9 @@ CONDITIONAL: dict[tuple[str, str, str], tuple[set[str], list[set[str]]]] = {
     ("reviewer", "LENS", "correctness"): (
         {"SCOPE", "CONTRACT", "RUN_EVIDENCE", "CRITERIA", "CONTEXT_DOCS", "ARBITRATIONS",
          "RULES", "DOSSIER", "DIFF", "CONTEXT_MAP"}, []),
+    ("reviewer", "LENS", "ux"): (
+        {"SCOPE", "CONTRACT", "RUN_EVIDENCE", "CRITERIA", "CONTEXT_DOCS", "ARBITRATIONS",
+         "RULES"}, []),
     ("reviewer", "LENS", "tests"): (
         {"SCOPE", "CONTRACT", "RUN_EVIDENCE", "CRITERIA", "CONTEXT_DOCS", "ARBITRATIONS",
          "RULES"}, []),

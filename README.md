@@ -40,7 +40,8 @@ kinds of agent work at the same time without seeing each other's output:
                                      │
               ┌──────────────────────┼──────────────────────┐
         reviewer:style       reviewer:architecture   reviewer:performance
-                  (+ reviewer:tests when the new tests carry flake risk)
+                  (+ reviewer:tests when the new tests carry flake risk,
+                     reviewer:ux when the change touches GUI paths)
               └──────────────── all concurrently ───────────┘
                                      │
                         extract ADRs · open the PR
@@ -199,7 +200,7 @@ release's `SHASUMS256.txt`. The setup refuses an archive whose sum differs.
 | `implementer` | Read, Grep, Glob, Bash, Edit, Write | Fills bodies against the contract. Never changes a signature — returns `CONTRACT-CHANGE:` and stops. |
 | `unit-test-author` | Read, Write, Edit — permission-scoped to `.agent-staging/` and the test families | A test written by someone who has seen the implementation re-derives the expected value the way the code does, and then it can never disagree with the code. |
 | `integration-test-author` | Read, Grep, Glob, Write | A flow test needs intent, so it reads the dossier. It still cannot read a body. |
-| `reviewer` | Read, Grep, Glob | Six lenses: `plan`, `style`, `architecture`, `performance`, `correctness` (the one lens handed the diff; files defects only), and `tests` (test stability under load, only when due). No write tools at all, so it cannot change what it reviews; every reply names the scope it did not reach. |
+| `reviewer` | Read, Grep, Glob | Eight lenses: `plan`, `style`, `architecture`, `performance`, `correctness` (the one lens handed the diff; files defects only), `tests` (test stability under load, only when due), `ux` (discoverability, density and duplicate surfaces, only for a GUI change) and `proof`. No write tools at all, so it cannot change what it reviews; every reply names the scope it did not reach. |
 
 Three **support agents** (flash, size-gated) carry mechanical work off the
 orchestrator's context. Each returns a guidance doc — pointers, verbatim
