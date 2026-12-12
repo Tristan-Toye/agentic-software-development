@@ -23,11 +23,19 @@ agent's tool list makes impossible.
         [--file-gates FILE [--file-gate NAMES]] [--log DOSSIER --agent ID] [--print-line --agent ID]
         [--report FILE --kind KIND [--host claude] [--mode build|fix]] [--uncommitted]
         [--preexisting FILE] [--orchestrator-paths p1,p2]
+        [--guard-root DIR --guard-head SHA [--guard-branch B]]
     verify_return.py --root DIR --snapshot FILE
     verify_return.py --selftest
 
 `--root` is the worktree the agent worked in; `--branch` the branch it was told
 to commit on; `--base` the sha that worktree forked from.
+
+`--guard-root DIR --guard-head SHA [--guard-branch B]` (#799) is the base-worktree guard.
+`DIR` is a worktree the agent only reads (the base worktree `X` under a review lens or a
+wave); `SHA` and `B` are its HEAD and branch recorded at the launch. When `DIR` now sits on
+another commit or branch, the return is flagged `base-moved`: the agent read a tree that moved
+under it, so its return may be partial. Never move that checkout while an agent runs; a
+capture of another commit uses a throwaway worktree.
 
 `--census-paths p1,p2` (#392) judges a census-edit author (a `CENSUS` payload: the
 Phase 3 rows on existing test files). The census paths are the agent's `--owned`
@@ -565,6 +573,22 @@ def sweep_check(report: str) -> tuple[list[str], list[str]]:
     return problems, opened
 
 
+def base_moved(root: str, head: str, branch: str = "") -> list[str]:
+    """#799: the findings when the base worktree `root` is no longer at the HEAD (and branch) recorded at launch."""
+    root = os.path.abspath(root)
+    rc, now = git(root, "rev-parse", "HEAD")
+    if rc != 0:
+        return [f"BASE-MOVED: cannot read HEAD of {root}"]
+    found: list[str] = []
+    if head and now != head and not now.startswith(head):
+        found.append(f"BASE-MOVED: {root} HEAD was {head[:12]} at launch, now {now[:12]}")
+    if branch:
+        _, cur = git(root, "rev-parse", "--abbrev-ref", "HEAD")
+        if cur != branch:
+            found.append(f"BASE-MOVED: {root} was on {branch} at launch, now on {cur}")
+    return found
+
+
 def verify(args: argparse.Namespace) -> tuple[list[str], list[str], list[str]]:
     """(report lines, flags, the pieces of the RETURNED line)."""
     root = os.path.abspath(args.root)
@@ -582,6 +606,13 @@ def verify(args: argparse.Namespace) -> tuple[list[str], list[str], list[str]]:
     if branch != args.branch:
         out.append(f"BRANCH: HEAD is on {branch}, expected {args.branch}")
         flags.append("branch")
+
+    if getattr(args, "guard_root", None) and getattr(args, "guard_head", None):
+        moved = base_moved(args.guard_root, args.guard_head, getattr(args, "guard_branch", "") or "")
+        out += moved
+        if moved:
+            parts.append("BASE MOVED")
+            flags.append("base-moved")
 
     rc, log = git(root, "log", "--format=%h %s", f"{args.base}..HEAD")
     commits = log.splitlines() if rc == 0 else []
@@ -891,6 +922,9 @@ def main(argv: list[str] | None = None) -> int:
                     help="a --snapshot taken before the launch: paths dirty then and unchanged in content are not the agent's")
     ap.add_argument("--orchestrator-paths", default="",
                     help="comma list of paths the orchestrator itself writes during the run (dossier, ADRs it amends): not judged")
+    ap.add_argument("--guard-root", metavar="DIR", help="a worktree the agent only reads (the base worktree): flagged base-moved when its HEAD or branch changed")
+    ap.add_argument("--guard-head", metavar="SHA", help="with --guard-root: its HEAD at the launch")
+    ap.add_argument("--guard-branch", metavar="B", default="", help="with --guard-root: its branch at the launch")
     ap.add_argument("--snapshot", metavar="FILE", help="with --root: write the tree's dirty paths and content hashes to FILE and exit")
     ap.add_argument("--selftest", action="store_true", help="check the checker")
     args = ap.parse_args(sys.argv[1:] if argv is None else argv)
@@ -919,6 +953,8 @@ def main(argv: list[str] | None = None) -> int:
                  "it whole from .agent-staging/wave-*.hashes" % len(args.payload_sha256))
     if args.report and not args.kind:
         ap.error("--report needs --kind")
+    if bool(args.guard_root) != bool(args.guard_head):
+        ap.error("--guard-root and --guard-head go together")
     if (args.log or args.print_line) and not args.agent:
         ap.error("--log and --print-line need --agent")
     rc, text = git(os.path.abspath(args.root), "rev-parse", "--is-inside-work-tree")
@@ -1107,6 +1143,19 @@ def selftest() -> int:
         check("unknown kinds and hosts have no tool list", agent_tools("writer", "other", agents) is None and agent_tools("nope", "claude", agents) is None)
         check("shell_claims finds a test run and skips quotes and fences",
               shell_claims("ran pytest\nexit code 1") == ["a test run", "an exit code"] and shell_claims("> 12 passed\n```\nexit code 0\n```\n") == [])
+        # --- #799: the base worktree moved while the agent ran ---
+        _, p1_head = git(root, "rev-parse", "HEAD")
+        _, p1_branch = git(root, "rev-parse", "--abbrev-ref", "HEAD")
+        guard = ["--root", root, "--branch", p1_branch, "--base", base, "--guard-root", root]
+        rc, out = call(guard + ["--guard-head", p1_head, "--guard-branch", p1_branch])
+        check("an unmoved base worktree is not flagged base-moved", "base-moved" not in out.splitlines()[0])
+        rc, out = call(guard + ["--guard-head", "0" * 40, "--guard-branch", p1_branch])
+        check("a base worktree whose HEAD changed is flagged base-moved",
+              "base-moved" in out.splitlines()[0] and "BASE-MOVED" in out)
+        rc, out = call(guard + ["--guard-head", p1_head, "--guard-branch", "feat/elsewhere"])
+        check("a base worktree on another branch is flagged base-moved", "base-moved" in out.splitlines()[0])
+        rc, out = call(["--root", root, "--branch", p1_branch, "--base", base, "--guard-root", root])
+        check("--guard-root without --guard-head is a usage error", rc == 2)
         report_args = ["--root", root, "--branch", "feat/p1", "--base", base]
         global AGENTS_DIR
         saved_dir, AGENTS_DIR = AGENTS_DIR, agents

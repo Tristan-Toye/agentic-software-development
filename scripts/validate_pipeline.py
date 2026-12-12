@@ -2033,6 +2033,20 @@ def envoy_adr_targets(root: Path, adr_dir: Path, base: str | None) -> list[Path]
     return [p for p in sorted(adr_dir.glob("[0-9]*.md")) if p.name not in ENVOY_ADR_SKIP_FILES]
 
 
+def check_envoy_adr_ids(targets: list[Path], rep: Report) -> None:
+    """#808: `bin/adr new` takes its id from the clock to the minute, so two ADRs the branch added in one minute
+    share an id and `bin/adr link` cannot tell them apart. Each added ADR needs its own minute."""
+    by_id: dict[str, list[str]] = {}
+    for p in targets:
+        m = ENVOY_ADR_NAME.match(p.name)
+        if m:
+            by_id.setdefault(m.group(1), []).append(p.name)
+    for ts, names in sorted(by_id.items()):
+        if len(names) > 1:
+            rep.defect(ts, f"{len(names)} ADRs share the id {ts} ({', '.join(sorted(names))}); create each ADR in its "
+                       "own minute: delete the later scaffold, wait for the minute to turn and run `bin/adr new` again")
+
+
 # --------------------------------------------------------------------------
 # index
 # --------------------------------------------------------------------------
@@ -2826,6 +2840,13 @@ def selftest_envoy_adr() -> bool:
         d = validate_envoy_adr(bad, root).defects
         for want in ("front matter", "H1", "Status", "Date", "Alternatives", "Consequences", "scaffold comment"):
             check(f"a bad bin/adr ADR is caught: {want}", any(want in x for x in d), str(d))
+        twin = Path(tmp) / "202612061200-second-decision.md"
+        dup = Report()
+        check_envoy_adr_ids([good, twin], dup)
+        check("two ADRs of one minute are a DEFECT (#808)", any("share the id 202612061200" in x for x in dup.defects), str(dup.defects))
+        other = Report()
+        check_envoy_adr_ids([good, adrs / "202612061201-bad.md"], other)
+        check("ADRs of different minutes are clean (#808)", not other.defects, str(other.defects))
         (adrs / "INDEX.md").write_text("# ADR Index\n")
         prof = root / "envoy.json"
         prof.write_text(json.dumps({"adr": {"format": "envoy-bin-adr", "dir": "docs/adrs"}}))
@@ -6816,6 +6837,8 @@ def main(argv: list[str] | None = None) -> int:
     check_blocker_removals(root, targets_d, args.base or default_base(root), rep)
     for p in targets_a:
         rep.merge(validate_envoy_adr(p, root) if envoy_adr else validate_adr(p, root))
+    if envoy_adr:
+        check_envoy_adr_ids(targets_a, rep)
     if adr_dir.exists() and not envoy_adr and (args.all or args.adr or not args.dossier):
         check_index(adr_dir, rep)
     if dossier_dir.exists() and (args.all or not (args.dossier or args.adr)):

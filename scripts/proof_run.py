@@ -69,6 +69,8 @@ URL_RE = re.compile(r"https?://[^\s'\"<>]+")
 FLOW_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
 ACTIONS = {"goto", "click", "fill", "press", "hover", "select", "check", "wait_for", "wait_for_url", "wait",
            "expect_text", "screenshot", "scroll_to"}
+# #811: a wait or scroll selector sits inside the page's main region, never page-wide.
+MAIN_REGION = re.compile(r"^(?:css=)?(?:main|\[role=[\"']?main[\"']?\]|role=main|#main(?:-content)?)(?=$|[\s>\[.:#]|\s*>>)")
 CRITERION_ENV = re.compile(r"\(owner:\s*([\w./-]+)\s*;\s*env:\s*([\w-]+)\s*\)")
 CRITERION_NUM = re.compile(r"^\s*(\d+)\.\s")
 
@@ -614,6 +616,39 @@ def steps_problems(spec) -> list[str]:
         for j, step in enumerate(steps, 1):
             if not isinstance(step, dict) or len(step) != 1 or next(iter(step)) not in ACTIONS:
                 out.append(f"flow {name} step {j}: one of {', '.join(sorted(ACTIONS))}")
+        out += steps_lint(name, steps)
+    return out
+
+
+def steps_lint(name, steps: list) -> list[str]:
+    """#811: a shot is framed on the criterion's element. Every `wait_for` and `scroll_to` selector sits inside the
+    main region (`main >> ...`, `[role=main] ...`), and every shot, the flow's last one included, follows a
+    `wait_for` since the previous shot: a `wait` (a timeout) alone never counts."""
+    out: list[str] = []
+    waited = False   # a scoped wait_for since the previous shot
+    pending = False  # a step since the previous shot that changed the page
+    for j, step in enumerate(steps, 1):
+        if not isinstance(step, dict) or len(step) != 1:
+            continue
+        action, value = next(iter(step.items()))
+        if action in ("wait_for", "scroll_to"):
+            sel = value if isinstance(value, str) else ""
+            if not MAIN_REGION.match(sel.strip()):
+                out.append(f"flow {name} step {j}: `{action}` selector {sel!r} is not scoped to the main region "
+                           "(start it with `main >> ` or `[role=main] `; a page-wide text or role selector can match a sidebar)")
+            elif action == "wait_for":
+                waited = True
+        elif action == "screenshot":
+            if not waited:
+                out.append(f"flow {name} step {j}: a screenshot with no `wait_for` of the criterion's element before it "
+                           "since the previous shot (a `wait` timeout alone is refused)")
+            waited = False
+            pending = False
+        elif action in ("goto", "click", "fill", "press", "select", "check", "hover"):
+            pending = True
+            waited = False if action != "hover" else waited
+    if pending and not waited and not any(isinstance(s, dict) and "screenshot" in s for s in steps[-1:]):
+        out.append(f"flow {name}: the flow ends with no `wait_for` of the criterion's element before its closing shot")
     return out
 
 
@@ -1381,8 +1416,8 @@ def selftest() -> int:
             site = os.path.join(td, "site")
             os.makedirs(site)
             with open(os.path.join(site, "index.html"), "w") as f:
-                f.write("<html><body><h1>Settings</h1><button id='save' onclick=\"document.getElementById('msg')"
-                        ".textContent='Saved'\">Save</button><p id='msg'></p></body></html>")
+                f.write("<html><body><main><h1>Settings</h1><button id='save' onclick=\"document.getElementById('msg')"
+                        ".textContent='Saved'\">Save</button><p id='msg'></p></main></body></html>")
             port_probe = http.server.ThreadingHTTPServer(("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler)
             port = port_probe.server_address[1]
             port_probe.server_close()
@@ -1628,6 +1663,27 @@ if sys.argv[1] == "attach":
                   "/x" not in warmup_urls(wf, "after", warmed) and "/late" in warmed)
             check("steps: an unknown action is refused", any("step 1" in p for p in steps_problems(
                 {"flows": [{"name": "a", "criterion": 1, "steps": [{"drag": "x"}]}]})))
+            # #811: the steps.json lint
+            def lint(steps):
+                return steps_problems({"flows": [{"name": "a", "criterion": 1, "steps": steps}]})
+            check("lint: a shot after a wait_for scoped to main passes",
+                  lint([{"goto": "/x"}, {"wait_for": "main >> role=button[name='Save']"}, {"screenshot": "s"}]) == [])
+            check("lint: [role=main] and css=main scopes pass",
+                  lint([{"goto": "/x"}, {"wait_for": "[role=main] .card"}, {"scroll_to": "css=main button"}, {"screenshot": "s"}]) == [])
+            check("lint: a shot whose only wait is a timeout is refused",
+                  any("wait_for" in p and "timeout" in p for p in lint([{"goto": "/x"}, {"wait": 2000}, {"screenshot": "s"}])))
+            check("lint: a page-wide text selector is refused",
+                  any("not scoped" in p for p in lint([{"goto": "/x"}, {"wait_for": "text=Waiting for Ann"}, {"screenshot": "s"}])))
+            check("lint: a bare role selector is refused",
+                  any("not scoped" in p for p in lint([{"goto": "/x"}, {"wait_for": "role=heading[name='Settings']"}, {"screenshot": "s"}])))
+            check("lint: a scroll_to outside main is refused",
+                  any("scroll_to" in p for p in lint([{"goto": "/x"}, {"wait_for": "main >> h1"}, {"scroll_to": "#sidebar"}, {"screenshot": "s"}])))
+            check("lint: each shot needs its own wait_for",
+                  len(lint([{"goto": "/x"}, {"wait_for": "main >> h1"}, {"screenshot": "a"}, {"click": "#b"}, {"screenshot": "b"}])) == 1)
+            check("lint: a flow ending on a click with no wait_for is refused",
+                  any("closing shot" in p for p in lint([{"goto": "/x"}, {"wait_for": "main >> h1"}, {"screenshot": "a"}, {"click": "#b"}])))
+            check("lint: `main` is not matched by a longer tag name",
+                  any("not scoped" in p for p in lint([{"goto": "/x"}, {"wait_for": "mainframe >> h1"}, {"screenshot": "s"}])))
             try:
                 capture(repo, "W-901", "before")
                 check("capture without steps.json is bad input", False)
@@ -1677,8 +1733,8 @@ if sys.argv[1] == "attach":
                     json.dump(profile_doc, f)
                 write_json(os.path.join(home, "steps.json"), {"login": False, "flows": [{
                     "name": "save", "criterion": 1, "before": "start", "steps": [
-                        {"goto": "/index.html"}, {"screenshot": "start"}, {"click": "#save"},
-                        {"expect_text": "Saved"}, {"screenshot": "done"}]}]})
+                        {"goto": "/index.html"}, {"wait_for": "main >> h1"}, {"screenshot": "start"}, {"click": "#save"},
+                        {"wait_for": "main >> #msg:has-text('Saved')"}, {"screenshot": "done"}]}]})
                 res = capture(repo, "W-901", "before")
                 m = read_json(os.path.join(res["bundle"], "manifest.json"))
                 shots = sorted(f["file"] for f in m["files"])
@@ -1697,7 +1753,7 @@ if sys.argv[1] == "attach":
                       and rep["itest"]["exit"] == 0 and rep["capture"]["files"] == 4, json.dumps(rep)[:300])
                 write_json(os.path.join(home, "steps.json"), {"login": False, "flows": [{
                     "name": "timing", "criterion": 1, "video": True, "viewports": ["desktop"], "steps": [
-                        {"goto": "/index.html"}, {"click": "#save"}, {"wait": 300}]}]})
+                        {"goto": "/index.html"}, {"click": "#save"}, {"wait": 300}, {"wait_for": "main >> #msg"}]}]})
                 res = capture(repo, "W-901", "after")
                 m = read_json(os.path.join(res["bundle"], "manifest.json"))
                 kinds = sorted(f["kind"] for f in m["files"])

@@ -118,6 +118,14 @@ index steps of the list above:
   prints the path, `<adr.dir>/<YYYYMMDDHHMM>-<slug>.md`, with the scaffold.
   The timestamp is the id. Do not run `claim_id.py`; there is no number to
   claim and no collision to settle at Phase 9.
+- **The id is per minute: one scaffold per minute.** `bin/adr new` takes its
+  id from the local clock to the minute. Two calls in one minute print the same
+  id, and `bin/adr link` and `bin/adr supersede` cannot tell the records apart.
+  Create the scaffolds one at a time. After each call, check its printed id
+  against the ids already under `adr.dir`; on a match, delete that scaffold,
+  wait until the minute turns and create it again. Create every scaffold
+  before any drafter fills one. `validate_pipeline.py --base origin/<target>`
+  reports a DEFECT when two ADRs this branch added share one id.
 - **The drafter fills the scaffold.** Give `document-drafter` that path as
   `TARGET_PATHS` and `ADR_FORMAT: envoy-bin-adr`. It replaces the three
   scaffold comments and keeps the H1, the Status line and the Date line.

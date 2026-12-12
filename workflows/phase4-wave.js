@@ -53,6 +53,11 @@ const modelFor = (agentType) => AGENT_MODELS[agentType] || { model: 'sonnet', ef
 //                 orchestratorPaths (comma list or array) names paths the orchestrator keeps
 //                 writing during the run (live dossier, an ADR it amends). Neither hides a path
 //                 under owned or a path the agent changed.
+//   baseRoot, baseHead, baseBranch   optional, together (#799): a worktree the agent only reads (the base
+//                 worktree X, when the agent works in another) with its HEAD and branch recorded at
+//                 the launch. A return whose baseRoot sits on another HEAD or branch is flagged
+//                 `base-moved` (verify_return.py --guard-root). Never move that checkout while
+//                 an agent runs.
 //   kind          the agent kind, for verify_return.py --report
 //   mode          `fix` for an implementer in MODE: fix (compose_payloads.py --crs sets it): its report must carry SWEEP: lines
 //   contractHash, contractFiles   both together or neither, for the contract-hash check;
@@ -172,6 +177,7 @@ function verifyArgs(item, reportPath, report) {
     '--print-line', '--agent', item.label]
   const owned = csv(item.owned)
   if (owned) cmd.push('--owned', owned)
+  if (item.baseRoot && item.baseHead) cmd.push('--guard-root', item.baseRoot, '--guard-head', item.baseHead, '--guard-branch', item.baseBranch || '')
   const shared = siblingsOwned(item)
   if (shared.length) cmd.push('--shared-tree', shared.join(','))
   if (item.preexisting) cmd.push('--preexisting', item.preexisting)
