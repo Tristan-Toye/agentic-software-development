@@ -246,6 +246,16 @@ staged contract can never leak into a commit.
   types the signature names. `check_payload.py` refuses a type the repo
   declares and no staged text does, naming it. Fixture files a seeding recipe
   names are staged the same way.
+- **The closure is bounded per symbol (#825).** It starts at the types the
+  `CONTRACT` and `SUPPORT` signatures name. It follows a type only through
+  its own declaration, a type-alias chain included. It never follows an
+  import line, an unused export, or the other declarations of a staged file.
+  So a surface that uses one type from a large shared file needs that type's
+  declaration chain, not the file's import tree. A `SUPPORT_PATHS` file is a
+  pool to look declarations up in, never a source of required names. Stage a
+  slice, not a whole file: `stage_surface.py stage --root X --ref <sha>
+  --name <n> PATH#Type[,Type2]` writes only those declarations and the
+  same-file declarations they reach, with their doc comments.
 - **A measured pin is never guessed, and is not a `GAP:` (#774).** A size,
   token, byte or query budget that a test pins is set by measuring the merged
   code, by the package that changes the measured artifact. A payload that
