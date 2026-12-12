@@ -42,6 +42,11 @@ CITATION: |
    One comment per test, the line above the test, in exactly this shape —
    `promise: <checklist id>/<category>`. One citation vocabulary per build;
    authors inventing their own shape diverge per file.
+COMMENT_RULE: |
+   <only when a knowledge area file says `prose_comments: refused`: the repository's lint
+   refuses prose comments. compose_payloads.py writes it and then sets CITATION to `none: ...`;
+   the checklist id goes in the test's title. check_payload.py warns when CITATION still asks
+   for a comment beside it>
 CONVENTIONS: |
    Derive Debug on every constructed type. The spelling checker accepts
    "coalesce", "backfill". Checklist ids are <member>/<category>, lowercase,

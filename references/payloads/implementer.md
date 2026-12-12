@@ -60,6 +60,10 @@ REPO_KNOWLEDGE: |
    file inlined, lint-rules files first (references/formats/repo-knowledge.md);
    a file past the inline byte share is listed by path in that section.
    Read the section before you act: a repository rule there outranks style taste>
+COMMENT_RULE: |
+  <MODE fix only, and only when a knowledge area file says `prose_comments: refused` (the
+   repository's lint refuses prose comments): written by compose_payloads.py. Add no comment
+   and no doc comment on a new helper; the gate round refuses it>
 VOCABULARY: <only with the profile's `glossary`: its absolute path>
 TICKET_KEY: PROJ-142      # the dossier's ticket: (Jira or Linear); the old name JIRA_KEY still reads
 COMMIT_SUBJECT: <when TICKET_KEY is none, or always under the profile's commits.subject:
