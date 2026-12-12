@@ -89,6 +89,12 @@ Check, in this order:
     checked on its own) instead of reconciling the model is BLOCKING unless
     a decision row says why the model stays.
 
+12. **Built-in first.** For each capability `## Approach` adds, open the
+    library or framework the repository already uses for that area and its
+    default configuration. A capability the default already provides, or one
+    whose `STANDARD:` line gives no `default:` and `gap:` with evidence, is
+    BLOCKING: the plan uses the default, or records what it lacks.
+
 ### Product coherence — when `PRODUCT_MODEL` is in your payload
 
 Read the product model, the dossier's `## Decisions` register, the dossier,

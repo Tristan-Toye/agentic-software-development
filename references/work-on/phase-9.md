@@ -186,8 +186,17 @@
    changed` — grouped by theme, with the non-obvious choices explained and the
    verification stated. When Phase 8b drafted a rule, add a `## Pending
    ratification` section carrying the rule text, why, and its trail. Reference
-   the **ticket** (its key, and its URL under `tracker.kind: linear`). The
-   PR title is `<TICKET-KEY>: <title>`; under the profile's `commits.subject:
+   the **ticket** (its key, and its URL under `tracker.kind: linear`).
+   **Open with `## Why not the built-in / simplest option`** (before `##
+   Summary`) when the dossier's `STANDARD:` lines or decision rows record a
+   choice against a library default or a smaller shape: what the default or
+   simplest option provides, what it lacks, in three lines at most, each
+   with its evidence. No such decision → no section. In the same section
+   name every other dossier that will remove or replace code this PR
+   touches (`plan_flow.py overlap --root <repo> --files <the PR's changed
+   paths>`, dossiers not `done`, and the retiring ones among them: "W-0NN
+   retires the device-code flow this PR also hardens"), so a reviewer sees
+   what is temporary. The PR title is `<TICKET-KEY>: <title>`; under the profile's `commits.subject:
    conventional` it is `type(scope): summary`, and the key goes in the body
    only. **In local mode scrub the dossier ID and every
    `.discovery/` path** — they are local and gitignored. In committed mode

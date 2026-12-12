@@ -135,6 +135,17 @@ row in Phase 3. Log `SPIKE: <question> — <result>` in the findings file.
    couples modules that are separate today, or hides a failure is `awkward`:
    Phase 3 then names it on the card as considered and does not recommend it.
    Not a solved problem → `STANDARD: none — <why this is specific to the product>`.
+
+   **Built-in first.** When a library or framework the repository already
+   uses provides the capability (an auth library's rate limiting, lockout and
+   session rules, a framework's caching or validation, the ORM's constraints),
+   open its documentation for the **default** configuration and add to the
+   line what the default does and why that is not enough:
+   `default: <what it provides>; gap: <what is missing, with the evidence>`.
+   A gap you did not verify (the default was read from a name or from memory)
+   is not a gap: the plan uses the default. Where the gap is real, the plan
+   adds the smallest configuration or code that closes it, and not a parallel
+   mechanism.
 8. **Verify every external fact online.** A claim about something outside the
    repository (what a library, a cloud service, an API or a protocol does,
    costs or limits; its licence; its current version) is a `FACT` only with

@@ -41,7 +41,10 @@ When two principles pull apart, the earlier one wins.
    known way to do it; know it before you design one. Fit decides, not fame:
    the standard is proposed when it integrates with the code as it is and
    follows principles 1 to 6. When it fits awkwardly it is named as
-   considered, with what does not fit, and not proposed.
+   considered, with what does not fit, and not proposed. A library or
+   framework already in use comes first: its default is the plan, and the
+   dossier records what the default provides and why it is not enough before
+   it adds anything beside it.
 8. **In this dossier when possible.** Work the change needs, or that touches
    the same files, goes in: more packages, not a follow-up. A follow-up
    dossier is for work that a hard merge-ordering dependency forces out
