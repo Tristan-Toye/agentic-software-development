@@ -228,7 +228,8 @@ def execute(args, say=print) -> int:
         rows.append((k, byid[k].get("kind") or "-", byid[k].get("title") or prep.one_line(byid[k].get("evidence"), 80), "dropped (won't fix)"))
     title = title_for(did, [r[0] for r in rows])
     body = body_for(did, rows, tests, args.gates, args.suite)
-    link = (["gh", "stack", "link", "--open", "--base", st["stack_base"], str(st["dossier_pr"]), branch]
+    link = (["gh", "stack", "link", "--open", "--base", st["stack_base"], str(st["dossier_pr"])]
+            + ([str(st["tests_pr"])] if st.get("tests_pr") else []) + [branch]
             if st["kind"] == "open"
             else ["gh", "pr", "create", "--base", st["base"], "--head", branch, "--title", title, "--body", body])
     if args.dry_run:
@@ -394,6 +395,13 @@ def selftest() -> int:
             json.dump(stack, fh)
         buf = io.StringIO()
         execute(ns2, say=lambda s: buf.write(s + "\n"))
+        with open(prep.state_path(main, "W-9"), "w") as fh:
+            json.dump(dict(stack, tests_pr=8), fh)
+        buf2 = io.StringIO()
+        execute(ns2, say=lambda s: buf2.write(s + "\n"))
+        check("a stacked tests PR sits between the functional PR and the fix branch", "gh stack link --open --base stub 7 8 fix/W-9-deferred" in buf2.getvalue(), buf2.getvalue())
+        with open(prep.state_path(main, "W-9"), "w") as fh:
+            json.dump(stack, fh)
         check("an open dossier PR links the stack with --base", "gh stack link --open --base stub 7 fix/W-9-deferred" in buf.getvalue(), buf.getvalue())
         # record-only: the old fix branch is stale (its PR merged); the record lands on a fresh docs/ branch from the base
         with open(prep.state_path(main, "W-9"), "w") as fh:

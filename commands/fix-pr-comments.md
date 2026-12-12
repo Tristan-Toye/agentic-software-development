@@ -29,6 +29,16 @@ uncertainty only, each ask passing `--kind`.
 `<R>` is the main checkout, `<WT>` this run's worktree, `<DOSSIER>` the
 dossier file in `<WT>`, `<S>` is `${PLUGIN_ROOT}/scripts`.
 
+**Two PRs under `delivery.tests_pr: stacked`.** A dossier has a functional PR
+(`pr:`) and a tests PR (`tests_pr:`, base = the functional branch). The run takes
+either number and covers **both**: fetch the threads of each (Step 1 once per PR),
+triage them together, and fix each in the branch that owns it: a thread on a test
+file (`TESTISH` path) is a commit on the tests branch, any other a commit on the
+functional branch. After a functional fix, merge the functional branch into the
+tests branch (`git merge`, never a rebase) so the tests PR keeps holding it, then
+push both with a plain push. Reply on, and resolve, each thread on the PR it came
+from. A tests-branch fix never adds a test file to the functional branch.
+
 ## Step 1 — Fetch the unresolved threads
 
 `gh pr view` does not show whether a thread is resolved; use GraphQL:

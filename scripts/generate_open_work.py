@@ -148,6 +148,7 @@ def dossier_from_text(text: str, name: str) -> dict:
         "branch": fm.get("branch"),
         "worktree": fm.get("worktree"),
         "pr": fm.get("pr"),
+        "tests_pr": fm.get("tests_pr"),
         "blocked_by": _as_list(fm.get("blocked_by")),
         "blocks": _as_list(fm.get("blocks")),
         "batch": fm.get("batch"),
@@ -656,7 +657,7 @@ def _dossier(id_: str, **kw: object) -> str:
           "created": "2026-08-01", "updated": kw.get("updated", "2026-08-10"),
           "baseline_commit": "abc1234", "jira": kw.get("jira", "PROJ-1"),
           "branch": kw.get("branch", f"feat/{id_}"),
-          "worktree": kw.get("worktree"), "pr": kw.get("pr")}
+          "worktree": kw.get("worktree"), "pr": kw.get("pr"), **({"tests_pr": kw["tests_pr"]} if kw.get("tests_pr") else {})}
     lines = ["---"]
     for k, v in fm.items():
         lines.append(f"{k}: {'null' if v is None else v}")
@@ -988,6 +989,11 @@ def selftest() -> int:
         check(keyed[1]["blocked_by"] == ["W-010", "ENG-99"], f"ticket keys resolved: {keyed[1]['blocked_by']}")
         check(keyed[1]["blocked_tickets"] == ["ENG-99"], f"unplanned ticket: {keyed[1]['blocked_tickets']}")
         check(keyed[1]["batch"] == "rfq", "batch is carried to the report")
+        stacked = dossier_from_text(_dossier("W-013", status="pr", pr="[https://github.com/o/r/pull/7]",
+                                             tests_pr="[https://github.com/o/r/pull/8]"), "d.md")
+        check(stacked["tests_pr"] == ["https://github.com/o/r/pull/8"] and stacked["pr"] == ["https://github.com/o/r/pull/7"],
+              f"the stacked tests PR is carried beside pr: {stacked['tests_pr']}")
+        check(dossier_from_text(_dossier("W-014"), "e.md")["tests_pr"] is None, "no tests_pr stays null")
         prd = [dossier_from_text(_dossier("W-012", blocked_by=["PR-4165"], status="ready"), "c.md")]
         resolve_ticket_blockers(prd)
         check(prd[0]["blocked_by"] == ["PR-4165"] and prd[0]["blocked_tickets"] == [], f"PR-<n> is no ticket: {prd[0]}")

@@ -214,6 +214,10 @@ captures, with `ROUND` raised.
 
 ### Phase 9 — the VRT result and the attachment
 
+Under the profile's `delivery.tests_pr: stacked` the proofs, the VRT result and
+the `## Proofs` section belong to the **functional PR** (`pr:`): `--pr <URL>` is
+that PR's URL, never the tests PR's, which has no code change to prove.
+
 After the PR exists and its CI has run (Phase 9, step 4), before `status: pr`:
 
 1. **CI's visual-regression result**, when the profile names
