@@ -971,13 +971,14 @@ def candidate_files(worktree: str) -> list[str]:
 
 def closure_findings(lines: list[str], kind: str | None, worktree: str | None) -> list[str]:
     """#534: a blind unit author's world holds every repo type its staged signatures reach,
-    transitively. A PascalCase name in a non-comment line of CONTRACT, SUPPORT or a
-    SUPPORT_PATHS file that no staged text declares, but a source file of the worktree
-    does (a record parameter, a property type, a generic argument), is a DEFECT: the
-    spawn would return `GAP: <Type>`. Names only the repository declares count."""
+    transitively. A PascalCase name a signature of CONTRACT or SUPPORT reaches (#825: through the
+    staged declarations that name leads to, one declaration at a time, never a whole staged
+    file) that no staged text declares, but a source file of the worktree does (a record
+    parameter, a property type, a generic argument), is a DEFECT: the spawn would return
+    `GAP: <Type>`. Names only the repository declares count."""
     if kind != "unit-test-author" or not worktree or not os.path.isdir(worktree):
         return []
-    sig: list[str] = []
+    seeds: list[str] = []
     decl: list[str] = []
     for field in ("CONTRACT", "SUPPORT_PATHS", "SUPPORT", "STYLE_SAMPLE", "FIXTURES", "SHARED_IDIOM"):
         body = field_body(lines, field)
@@ -992,15 +993,13 @@ def closure_findings(lines: list[str], kind: str | None, worktree: str | None) -
                 except OSError:
                     pass
         decl.extend(texts)
-        if field in ("CONTRACT", "SUPPORT_PATHS", "SUPPORT"):
-            sig.extend(texts)
-    names: set[str] = set()
-    for text in sig:
-        for raw in text.splitlines():
-            code = re.sub(r'"[^"]*"|//.*$', "", raw)
-            if code.lstrip().startswith(("//", "#", "*", "/*", "--")):
-                continue
-            names.update(PASCAL.findall(code))
+        if field in ("CONTRACT", "SUPPORT"):
+            seeds.extend(texts)
+    # #825: per symbol, not per file. Only the names a signature of CONTRACT / SUPPORT reaches, through
+    # the declarations of the staged text (a SUPPORT_PATHS file is a pool, never a seed), are required.
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from stage_surface import reach
+    names, _declared = reach(seeds, decl)
     world = "\n".join(decl)
     names = {n for n in names if n not in NOT_A_SURFACE
              and not re.search(r"\b%s\s+%s\b" % (DECL_KEYWORDS, re.escape(n)), world)}
@@ -2381,6 +2380,38 @@ def _selftest_cases() -> int:
     case("#534: the closure is clean once the reached type is staged too",
          unit_ok + closure_sup + "  public record WorkOutputRevision(string Id);\n", "unit-test-author", False,
          host="claude", repo_files=closure_src, worktree=True)
+    # --- #825: the closure is per symbol, bounded to the declarations the surface reaches ---
+    groups += 1
+    with tempfile.TemporaryDirectory() as tmp:
+        subprocess.run(["git", "-C", tmp, "init", "-q"], capture_output=True, check=False)
+        os.makedirs(os.path.join(tmp, "src"))
+        # a large shared file: one used type, one unused export whose type reaches a 60-file import tree
+        shared = ("import { ChainRoot } from './tree0';\n"
+                  "export type UsedId = 'a' | 'b';\n"
+                  "export type UnusedExport = ChainRoot;\n")
+        files = {"src/shared.ts": shared}
+        for i in range(60):
+            nxt = "ChainRoot%d" % (i + 1) if i < 59 else "string"
+            files["src/tree%d.ts" % i] = "export type %s = %s;\n" % ("ChainRoot" if i == 0 else "ChainRoot%d" % i, nxt)
+        files["src/Lone.ts"] = "export interface LoneHolder { x: UsedLeaf }\nexport interface UsedLeaf { y: number }\n"
+        for rel, content in files.items():
+            with open(os.path.join(tmp, rel), "w") as fh:
+                fh.write(content)
+        base = (unit_ok.replace("CONTRACT: {REAL}/tests/unit/test_retry.py\n", "")
+                + "CONTRACT: |\n  export function load(id: UsedId): number;\n"
+                + "SUPPORT_PATHS: src/shared.ts\n")
+        got = closure_findings(base.replace("{REAL}", tmp).splitlines(), "unit-test-author", tmp)
+        if got:
+            failures.append("#825: an unused export reaching a 60-file tree must not be required: %s" % got)
+        deep = base.replace("load(id: UsedId)", "load(id: UsedId, h: LoneHolder)")
+        got = closure_findings(deep.replace("{REAL}", tmp).splitlines(), "unit-test-author", tmp)
+        if not any("LoneHolder" in g for g in got):
+            failures.append("#825: a type the surface names and no staged text declares is a finding: %s" % got)
+        staged = deep + "SUPPORT: |\n  export interface LoneHolder { x: UsedLeaf }\n"
+        got = closure_findings(staged.replace("{REAL}", tmp).splitlines(), "unit-test-author", tmp)
+        if not any("UsedLeaf" in g for g in got) or any("ChainRoot" in g for g in got):
+            failures.append("#534 via #825: a type reached only through a staged signature must still fail, "
+                            "and only that one: %s" % got)
     # --- #621: a git-ignored directory (a Python .venv) never feeds the closure check ---
     groups += 1
     with tempfile.TemporaryDirectory() as tmp:
