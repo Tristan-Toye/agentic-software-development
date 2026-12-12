@@ -38,6 +38,13 @@ surface that sits beside a similar one is a rejected option's twin: the
 alternative "extend the existing one" is written down and loses on a stated
 cost.
 
+Say what the built-in option is in one `Built-in:` line, from the `STANDARD:`
+lines of the findings file: `Built-in: <capability> — default: <what the
+library or framework provides>; gap: <what is missing, with the evidence>`, or
+`Built-in: none — <why no library in use covers it>`. A line that is not
+`none` makes the PR open with `## Why not the built-in / simplest option`
+(`/work-on` Phase 9).
+
 State the size next to the census: `Size: ~<n> production lines (<per
 package>), budget <plan.max_production_lines>`. Over the budget, the split or
 the decision row of Phase 3 ("Scope") is already made; the line names it.

@@ -67,6 +67,10 @@ stack_on: W-001        # optional: the dossier ID this one is stacked on (an own
                        # cut from the other dossier's open batch branch, reviewed against it). Its batch
                        # branch is then cut from that branch, and /plan forks from it, instead of the
                        # target; once that branch is merged, the target holds its code and is used again.
+frame_review: required # optional; needed on `ready` only when the profile's `review.frame_reviewers` is not
+                       # empty: `required` (a build-log line `FRAME-REVIEW (<date>): <handle> — approved`
+                       # or `waived by owner` must exist) or `not-needed`, which needs
+                       # `frame_review_reason: <why>`. `validate_pipeline.py --ready`
 delivery: kanban       # optional, stub (absent) | kanban; classify_delivery.py sets it. A kanban
                        # dossier may omit `## Decisions` and has one implementer package
 delivery_gates:        # optional block list, `G2|G3|G4 pass|fail: <evidence>`, the planner's
@@ -102,7 +106,7 @@ whole documents never land in the dossier, only their outcomes as lines.
 | # | Heading | Content | Writer |
 |---|---|---|---|
 | 1 | `## Problem` | What is wrong or missing, with evidence labels. | `/plan` |
-| 2 | `## Approach` | One sentence, then the reasons. Then an `Existing surfaces:` line (what the change extends and what it adds beside something similar, each with its reason, or `none — <what was searched>`), then a `Size: ~<n> production lines (<per package>), budget <n>` line, then the rejected options (a line that starts `Rejected` or `Alternatives`; `validate_pipeline.py` refuses a `planned` or `ready` dossier with none: `[approach-rejected]`). Last lines: `Diagrams affected: <file stems of docs/architecture/, comma-separated>` or `Diagrams affected: none — <why>`. Then `Diagrams new: <proposed stem> — <one line: the flow>` (comma-separated for several) or `Diagrams new: none — <why>` (the reason is mandatory; an older dossier's bare `none` is still accepted and the stage-3 author supplies it): a diagram the change must add (a flow across crates, processes or containers that no existing sequence diagram shows, or a new external system). | `/plan` |
+| 2 | `## Approach` | One sentence, then the reasons. Then an `Existing surfaces:` line (what the change extends and what it adds beside something similar, each with its reason, or `none — <what was searched>`), then a `Size: ~<n> production lines (<per package>), budget <n>` line (over the profile's budget, a DECIDE row in `## Decisions` that names the size), a `Built-in: <capability> — default: <what it provides>; gap: <what is missing>` line (or `Built-in: none — <reason>`), then the rejected options (a line that starts `Rejected` or `Alternatives`; `validate_pipeline.py` refuses a `planned` or `ready` dossier with none: `[approach-rejected]`). Last lines: `Diagrams affected: <file stems of docs/architecture/, comma-separated>` or `Diagrams affected: none — <why>`. Then `Diagrams new: <proposed stem> — <one line: the flow>` (comma-separated for several) or `Diagrams new: none — <why>` (the reason is mandatory; an older dossier's bare `none` is still accepted and the stage-3 author supplies it): a diagram the change must add (a flow across crates, processes or containers that no existing sequence diagram shows, or a new external system). | `/plan` |
 | 3 | `## Decisions` | The decision register: one row per choice the plan makes (`flow: 2` only). | `/plan`; the owner's rulings land in its `Ruling` column |
 | 4 | `## Contract` | Signatures and documentation comments. No bodies. | `/plan`, then `/work-on` until the fan-out |
 | 5 | `## Work packages` | Table: package, owned paths, depends on. | `/plan`, then `/work-on` until the fan-out |

@@ -18,6 +18,8 @@ Usage:
     validate_pipeline.py --finalize-ids --base origin/development
     validate_pipeline.py --c3-gate --base origin/development
     validate_pipeline.py --diagram-gate --base origin/development [--dossier W-014] [--pr-body FILE]
+    validate_pipeline.py --dossier W-014 --ready
+    validate_pipeline.py --pr-gate --dossier W-014 --base origin/development --pr-body FILE
     validate_pipeline.py --mode
     validate_pipeline.py --selftest
 
@@ -47,6 +49,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import driver_common as dc  # noqa: E402
 import repo_profile  # noqa: E402
+import plan_gates  # noqa: E402
 from dossier_pr import is_canonical as pr_is_canonical, normalize_repo as normalize_pr_repo  # noqa: E402
 
 # --------------------------------------------------------------------------
@@ -105,8 +108,11 @@ DOSSIER_KEYS = [
     "delivery_gates",
     "batch",
     "parent",
+    "frame_review",
+    "frame_review_reason",
 ]
-DOSSIER_OPTIONAL_KEYS = ["planning_repo", "flow", "contract_commit", "delivery", "delivery_gates", "batch", "parent"]
+DOSSIER_OPTIONAL_KEYS = ["planning_repo", "flow", "contract_commit", "delivery", "delivery_gates", "batch", "parent",
+                         "frame_review", "frame_review_reason"]
 # A `blocked_by` entry is a dossier id (`W-014`) or the key of a tracker ticket with no dossier yet (`ENG-783`);
 # `parent:` is the key of the ticket's parent ticket. /plan writes the dossier id once a dossier for the ticket exists.
 TICKET_KEY_RE = re.compile(r"[A-Z][A-Z0-9]*-\d+")
@@ -1688,7 +1694,7 @@ def check_pr_field(where: str, text: str, rep: Report) -> None:
                  "`validate_pipeline.py --normalize-pr` rewrites it")
 
 
-def validate_dossier(path: Path, repo_root: Path, anchor_root: Path | None = None) -> Report:
+def validate_dossier(path: Path, repo_root: Path, anchor_root: Path | None = None, ready: bool = False) -> Report:
     # `anchor_root`: the tree the dossier's `path:line` anchors resolve against. The dossier file is read from
     # `repo_root` (local mode keeps `.discovery/` in the main checkout), but the code it cites lives in the
     # build worktree, and the main checkout may sit on another branch.
@@ -1760,6 +1766,15 @@ def validate_dossier(path: Path, repo_root: Path, anchor_root: Path | None = Non
             )
         if review_rules:
             check_approach(f"{where} ## Approach", sec["## Approach"], rep, str(fm.get("created") or ""))
+    if review_rules or ready:
+        # plan_gates.py: the lines the plan rules require, for a dossier created on or after plan_gates.SINCE;
+        # `ready` (plan_mechanics.py ready, --ready) adds the checks that need the owner's and the reviewer's answers.
+        budget, reviewers, _knowledge = plan_gates.profile_values(str(repo_root))
+        for msg in plan_gates.plan_problems(fm, sec, ready=ready or status == "ready", budget=budget, reviewers=reviewers):
+            rep.defect(f"{where} ## Approach", f"[plan-gate] {msg}")
+    if str(status) in ("review", "pr", "done"):
+        for msg in plan_gates.moved_criterion_problems(sec.get("## Build log", "")):
+            rep.defect(f"{where} ## Build log", f"[moved-criterion] {msg}")
     if "## Contract" in sec:
         check_contract(f"{where} ## Contract", sec["## Contract"], rep)
         if review_rules:
@@ -3509,6 +3524,7 @@ def selftest() -> int:
         mode_ok = selftest_mode()
         blockers_ok = selftest_blocker_removal()
         proofs_ok = selftest_proofs()
+        plan_gates_ok = selftest_plan_gate_wiring() and plan_gates.selftest() == 0
         envoy_adr_ok = selftest_envoy_adr()
         return (
             rc
@@ -3531,6 +3547,7 @@ def selftest() -> int:
                 and visual_ok
                 and c3_ok
                 and diagram_ok
+                and plan_gates_ok
                 and mode_ok
                 and blockers_ok
                 and proofs_ok
@@ -5414,6 +5431,62 @@ def selftest_proofs() -> bool:
     return ok
 
 
+def selftest_plan_gate_wiring() -> bool:
+    """validate_dossier applies plan_gates.py to a dossier created on or after plan_gates.SINCE, `--ready` adds the
+    reviewer-frame answer, and a MOVED-CRITERION line needs its comment URL from `review` on."""
+    ok = True
+
+    def case(name: str, cond: bool) -> None:
+        nonlocal ok
+        print(("PASS  " if cond else "FAIL  ") + "plan gates: " + name)
+        ok = ok and cond
+
+    saved = os.environ.get("ASD_PROFILE")
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "src").mkdir()
+        (root / "src" / "flush.py").write_text("a\nb\nc\nd\n")
+        dd = root / ".discovery" / "dossiers"
+        dd.mkdir(parents=True)
+        prof = root / "profile.json"
+        try:
+            os.environ["ASD_PROFILE"] = str(prof)
+            prof.write_text(json.dumps({}))
+            new = GOOD_DOSSIER.replace("created: 2026-08-10", "created: " + plan_gates.SINCE, 1).replace("status: ready", "status: planned", 1)
+            path = dd / "W-014-flush.md"
+
+            def defects(text: str, ready: bool = False) -> list[str]:
+                path.write_text(text)
+                return [d for d in validate_dossier(path, root, ready=ready).defects if "[plan-gate]" in d or "[moved-criterion]" in d]
+
+            case("an older dossier is not held to the new lines", not defects(GOOD_DOSSIER))
+            got = defects(new)
+            case("a new dossier with none of the lines is refused", any("Size:" in d for d in got) and any("Existing surfaces" in d for d in got)
+                 and any("Built-in" in d for d in got))
+            lines = ("Existing surfaces: none — searched the queue code\nBuilt-in: none — the language has no queue\n"
+                     "Size: ~40 production lines (P1 40), budget 800\n\n")
+            full = new.replace("Rejected options:", lines + "Rejected options:", 1)
+            case("a new dossier with the lines passes", not defects(full))
+            prof.write_text(json.dumps({"review": {"frame_reviewers": ["rik"]}}))
+            case("frame reviewers listed: planned is not held to the answer", not defects(full))
+            case("frame reviewers listed: --ready needs frame_review", any("frame_review" in d for d in defects(full, ready=True)))
+            ready_ok = full.replace("adrs: []\n", "adrs: []\nframe_review: not-needed\nframe_review_reason: a bug fix\n", 1)
+            case("frame_review: not-needed with a reason passes --ready", not defects(ready_ok, ready=True))
+            prof.write_text(json.dumps({"plan": {"max_production_lines": 30}}))
+            case("over the profile's budget with no DECIDE row is refused", any("budget" in d for d in defects(full)))
+            prof.write_text(json.dumps({}))
+            moved = full.replace("status: planned", "status: review", 1).replace("## Build log\n", "## Build log\n\n- MOVED-CRITERION: 3 → W-020\n", 1)
+            case("a MOVED-CRITERION line with no URL is refused at review", any("moved-criterion" in d for d in defects(moved)))
+            case("the same line with its comment URL passes", not defects(moved.replace("W-020", "W-020 — https://github.com/o/r/pull/1#issuecomment-2", 1)))
+            case("the same line at planned is not checked", not any("moved-criterion" in d for d in defects(moved.replace("status: review", "status: planned", 1))))
+        finally:
+            if saved is None:
+                os.environ.pop("ASD_PROFILE", None)
+            else:
+                os.environ["ASD_PROFILE"] = saved
+    return ok
+
+
 def selftest_census_gates() -> bool:
     """#647 / #643: the post-sync census warning and the row-3 library evidence shape."""
     sync = "- SYNC: merged production@abc1234 mid-run, 0 conflicts\n"
@@ -6472,6 +6545,25 @@ def selftest_diagram_gate() -> bool:
     return not fails
 
 
+def run_pr_gate(root: Path, base: str, dossier_id: str, pr_body: str) -> int:
+    """Phase 9, before the PR is marked ready: the PR-time checks of plan_gates.py on the dossier and the description."""
+    rep = Report()
+    found = sorted((root / ".discovery" / "dossiers").glob(f"{dossier_id}-*.md"))
+    if not found:
+        print(f"DEFECT  no dossier matches '{dossier_id}'")
+        return 1
+    try:
+        fm, body, _ = split_front_matter(found[0].read_text())
+        text = Path(pr_body).read_text()
+        problems = plan_gates.pr_problems(str(root), base, "HEAD", fm, sections(body), text)
+    except Exception as exc:
+        print(f"DEFECT  --pr-gate: {exc}")
+        return 1
+    for msg in problems:
+        rep.defect(f"{dossier_id} PR", f"[pr-gate] {msg}")
+    return rep.emit()
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -6535,6 +6627,19 @@ def main(argv: list[str] | None = None) -> int:
         metavar="FILE",
         help="with --diagram-gate: the PR description; a diagram the dossier lists but the branch left alone "
         "is a DEFECT when this text does not mention it",
+    )
+    ap.add_argument(
+        "--ready",
+        action="store_true",
+        help="with --dossier: check as `ready` although the status is still `planned` (plan_mechanics.py ready): the "
+        "reviewer-frame answer is then required too",
+    )
+    ap.add_argument(
+        "--pr-gate",
+        action="store_true",
+        help="the Phase 9 gate before the PR is marked ready: --dossier W-NNN, --base REF and --pr-body FILE; the "
+        "description's Size line, the why-not-built-in section when the dossier records one, a PR comment for every "
+        "MOVED-CRITERION line, and the knowledge files' length (plan_gates.py)",
     )
     ap.add_argument(
         "--mode",
@@ -6620,6 +6725,12 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         return run_diagram_gate(root, args.base, args.dossier, args.pr_body)
 
+    if args.pr_gate:
+        if not (args.base and args.dossier and args.pr_body):
+            print("DEFECT  --pr-gate requires --dossier, --base <ref> and --pr-body FILE")
+            return 1
+        return run_pr_gate(root, args.base, args.dossier, args.pr_body)
+
     if args.finalize_ids:
         if not args.base:
             print("DEFECT  --finalize-ids requires --base <ref>")
@@ -6663,7 +6774,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
     for p in targets_d:
-        rep.merge(validate_dossier(p, root, Path(args.worktree).resolve() if args.worktree else None))
+        rep.merge(validate_dossier(p, root, Path(args.worktree).resolve() if args.worktree else None,
+                                   ready=bool(args.ready and args.dossier)))
     check_blocker_removals(root, targets_d, args.base or default_base(root), rep)
     for p in targets_a:
         rep.merge(validate_envoy_adr(p, root) if envoy_adr else validate_adr(p, root))

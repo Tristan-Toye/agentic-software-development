@@ -199,7 +199,14 @@
    paths>`, dossiers not `done`, and the retiring ones among them: "W-0NN
    retires the device-code flow this PR also hardens"), so a reviewer sees
    what is temporary. Add one line per `DEP-AUDIT:` advisory the build log
-   records as new (Phase 7). The PR title is `<TICKET-KEY>: <title>`; under the profile's `commits.subject:
+   records as new (Phase 7). Check the written description before it is
+   posted: `python3 ${PLUGIN_ROOT}/scripts/validate_pipeline.py --root <X>
+   --pr-gate --dossier <ID> --base origin/<target> --pr-body <draft>`. It
+   refuses a description with no `Size:` line (production and test lines
+   apart, within 10 percent of the diff, saying `over budget` when it is), with
+   no `## Why not the built-in / simplest option` section when the dossier's
+   `Built-in:` line is not `none`, or a knowledge file over 80 lines, and a
+   `MOVED-CRITERION:` build-log line with no comment URL. The PR title is `<TICKET-KEY>: <title>`; under the profile's `commits.subject:
    conventional` it is `type(scope): summary`, and the key goes in the body
    only. **In local mode scrub the dossier ID and every
    `.discovery/` path** — they are local and gitignored. In committed mode
@@ -210,8 +217,9 @@
    after the fact. The PR itself is covered by the standing authority
    (`references/owner-questions.md`); nobody approves the description first.
 4. **Push the branch and open the PR — or, under `ci` and `stub`, finish the draft.**
-   Before the PR is marked ready, check the build log for a `MOVED-CRITERION:`
-   or `FOLLOW-UP-DOSSIER:` line with no PR comment yet, and read the PR's
+   Before the PR is marked ready, the PR gate above must pass: it refuses a
+   `MOVED-CRITERION:` line with no comment URL. Check the build log for a
+   `FOLLOW-UP-DOSSIER:` line with no PR comment yet too, and read the PR's
    earlier comments for a condition on a moved item ("stays draft until X"):
    post the comment `primary-agents/work-on.md` ("Say where a moved criterion
    went") describes first, so the state change never contradicts a comment.

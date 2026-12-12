@@ -105,7 +105,10 @@ reviewer asked for changes (the owner pastes them: apply them, then re-post),
 c) go on without the reviewer's answer (an owner waiver). Recommend a), or c)
 only when the reviewer has not answered and the owner has said waiting is
 unwanted. Log the outcome as `FRAME-REVIEW (<date>): <handle> — <approved |
-changes | waived by owner>`. `ready` waits for a) or c). `[]` skips all of it.
+changes | waived by owner>`. `ready` waits for a) or c). `[]` skips all of it. With frame reviewers
+listed, write `frame_review: required` (or `not-needed` with
+`frame_review_reason:`) into the front matter, and the `FRAME-REVIEW` line
+into `## Build log`; `plan_mechanics.py ready` refuses without them.
 
 Kanban: when the repo has kanban on (`delivery_flows.py --root ${RUN_ROOT}`),
 read `${PLUGIN_ROOT}/references/plan/kanban.md` ("Phase 8") now: it classifies
@@ -122,7 +125,11 @@ writes the state:
 python3 ${PLUGIN_ROOT}/scripts/plan_mechanics.py ready --root ${RUN_ROOT} --dossier W-NNN [--baseline-ref origin/<base>] [--build-repo <path>]
 ```
 
-It sets `status: ready`, bumps `updated` and stamps `baseline_commit` (the
+Before it writes anything, the check requires what the plan rules name as
+lines: in `## Approach` the `Size:`, `Existing surfaces:` and `Built-in:` lines
+and the reviewer-frame
+answer above. They bind a dossier created on or after 2026-12-13
+(`scripts/plan_gates.py`); an older dossier stays valid as it is. It sets `status: ready`, bumps `updated` and stamps `baseline_commit` (the
 resolved `--baseline-ref`, default `HEAD`), last, so a run that fails part way
 never installs a baseline for code nobody checked. A failing check prints the
 defects and writes nothing. In committed mode pass `--baseline-ref

@@ -92,7 +92,7 @@ Check, in this order:
 12. **Built-in first.** For each capability `## Approach` adds, open the
     library or framework the repository already uses for that area and its
     default configuration. A capability the default already provides, or one
-    whose `STANDARD:` line gives no `default:` and `gap:` with evidence, is
+    whose `Built-in:` line (or `STANDARD:` line) gives no `default:` and `gap:` with evidence, is
     BLOCKING: the plan uses the default, or records what it lacks.
 
 13. **Size.** Read `Size:` in `## Approach` and `plan.max_production_lines`
