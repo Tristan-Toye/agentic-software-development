@@ -19,7 +19,7 @@ Usage:
     validate_pipeline.py --c3-gate --base origin/development
     validate_pipeline.py --diagram-gate --base origin/development [--dossier W-014] [--pr-body FILE]
     validate_pipeline.py --dossier W-014 --ready
-    validate_pipeline.py --pr-gate --dossier W-014 --base origin/development --pr-body FILE
+    validate_pipeline.py --pr-gate --dossier W-014 --base origin/development --pr-body FILE [--tests-head REF --tests-body FILE]
     validate_pipeline.py --mode
     validate_pipeline.py --selftest
 
@@ -6546,7 +6546,8 @@ def selftest_diagram_gate() -> bool:
     return not fails
 
 
-def run_pr_gate(root: Path, base: str, dossier_id: str, pr_body: str) -> int:
+def run_pr_gate(root: Path, base: str, dossier_id: str, pr_body: str,
+                tests_head: str | None = None, tests_body: str | None = None) -> int:
     """Phase 9, before the PR is marked ready: the PR-time checks of plan_gates.py on the dossier and the description."""
     rep = Report()
     found = sorted((root / ".discovery" / "dossiers").glob(f"{dossier_id}-*.md"))
@@ -6556,7 +6557,8 @@ def run_pr_gate(root: Path, base: str, dossier_id: str, pr_body: str) -> int:
     try:
         fm, body, _ = split_front_matter(found[0].read_text())
         text = Path(pr_body).read_text()
-        problems = plan_gates.pr_problems(str(root), base, "HEAD", fm, sections(body), text)
+        tests_text = Path(tests_body).read_text() if tests_body else None
+        problems = plan_gates.pr_problems(str(root), base, "HEAD", fm, sections(body), text, tests_head, tests_text)
     except Exception as exc:
         print(f"DEFECT  --pr-gate: {exc}")
         return 1
@@ -6640,7 +6642,18 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="the Phase 9 gate before the PR is marked ready: --dossier W-NNN, --base REF and --pr-body FILE; the "
         "description's Size line, the why-not-built-in section when the dossier records one, a PR comment for every "
-        "MOVED-CRITERION line, and the knowledge files' length (plan_gates.py)",
+        "MOVED-CRITERION line, the knowledge files' length, and the test-to-production ratio against plan.max_test_ratio (plan_gates.py)",
+    )
+    ap.add_argument(
+        "--tests-head",
+        metavar="REF",
+        help="with --pr-gate under `delivery.tests_pr: stacked`: the tests branch (it carries the functional "
+        "change and the tests); the test-to-production ratio is counted on base..REF",
+    )
+    ap.add_argument(
+        "--tests-body",
+        metavar="FILE",
+        help="with --pr-gate and --tests-head: the tests PR's description, where an `over ratio` reason belongs",
     )
     ap.add_argument(
         "--mode",
@@ -6730,7 +6743,7 @@ def main(argv: list[str] | None = None) -> int:
         if not (args.base and args.dossier and args.pr_body):
             print("DEFECT  --pr-gate requires --dossier, --base <ref> and --pr-body FILE")
             return 1
-        return run_pr_gate(root, args.base, args.dossier, args.pr_body)
+        return run_pr_gate(root, args.base, args.dossier, args.pr_body, args.tests_head, args.tests_body)
 
     if args.finalize_ids:
         if not args.base:

@@ -21,6 +21,8 @@ The PR-time checks (`pr_problems`) read the dossier, the PR description and `git
   Size line           the description's `Size:` line reports production and test lines apart, within 10 percent of the
                       count made here; over the budget the line says `over budget`.
   Why not the built-in  the section is required when the dossier's `Built-in:` line is not `none`.
+  Test ratio          test lines per production line stay within the profile's `plan.max_test_ratio` (default 1.5);
+                      over it, the description of the PR that carries the tests says `over ratio` and why.
   Moved criterion     every `MOVED-CRITERION:` build-log line carries the URL of its PR comment.
   Knowledge files     a changed file of the profile's `knowledge` directory has at most 80 lines.
 
@@ -39,6 +41,7 @@ sys.path.insert(0, HERE)
 
 SINCE = "2026-12-13"
 DEFAULT_BUDGET = 800
+DEFAULT_TEST_RATIO = 1.5
 KNOWLEDGE_MAX_LINES = 80
 TOLERANCE = 0.10
 WHY_NOT_HEADING = "## Why not the built-in / simplest option"
@@ -206,6 +209,15 @@ def profile_values(root: str) -> tuple[int, list[str], str | None]:
         return DEFAULT_BUDGET, [], None
 
 
+def test_ratio(root: str) -> float:
+    """plan.max_test_ratio of the repository profile; the default when the profile does not load."""
+    try:
+        import repo_profile
+        return float(repo_profile.load(root)["plan"]["max_test_ratio"])
+    except Exception:
+        return DEFAULT_TEST_RATIO
+
+
 # ---------------------------------------------------------------------------------------------- PR time
 
 DOCS_RE = re.compile(r"(\.(md|mdx|rst|txt)$)|(^|/)docs/")
@@ -248,6 +260,19 @@ def size_line_problems(body: str, counts: dict[str, int], budget: int) -> list[s
     return out
 
 
+def ratio_problems(counts: dict[str, int], ratio: float, body: str) -> list[str]:
+    """Test lines per production line against the ratio. COUNTS holds the whole change (functional and tests).
+    Over the ratio the description says `over ratio` and gives the reason; no production lines, no ratio."""
+    prod, test = counts["production"], counts["test"]
+    if prod <= 0 or test <= prod * ratio:
+        return []
+    if re.search(r"over (the )?ratio", body.lower()):
+        return []
+    return [f"{test} test lines for {prod} production lines is {test / prod:.1f} per line, over the ratio of {ratio:g} "
+            f"(`plan.max_test_ratio`): the description says `over ratio` and why the tests need the lines "
+            f"(or cut the tests: table-driven cases, no repeats, no library behaviour)"]
+
+
 def knowledge_problems(root: str, base: str, head: str, knowledge: str | None) -> list[str]:
     if not knowledge:
         return []
@@ -265,8 +290,11 @@ def knowledge_problems(root: str, base: str, head: str, knowledge: str | None) -
     return out
 
 
-def pr_problems(root: str, base: str, head: str, fm: dict, sec: dict, body: str) -> list[str]:
-    """The PR-time problems. The Size and Built-in checks apply to a dossier created on or after SINCE."""
+def pr_problems(root: str, base: str, head: str, fm: dict, sec: dict, body: str,
+                tests_head: str | None = None, tests_body: str | None = None) -> list[str]:
+    """The PR-time problems. The Size, Built-in and ratio checks apply to a dossier created on or after SINCE.
+    Stacked tests (`delivery.tests_pr`): BODY is the functional PR's, TESTS_HEAD the tests branch (it carries
+    both), TESTS_BODY the tests PR's description, where the ratio reason belongs."""
     import review_packet
     budget, _reviewers, knowledge = profile_values(root)
     out = moved_criterion_problems(sec.get("## Build log", ""))
@@ -274,6 +302,8 @@ def pr_problems(root: str, base: str, head: str, fm: dict, sec: dict, body: str)
     if applies(fm):
         counts = count_lines(review_packet.diff_files(root, base, head))
         out += size_line_problems(body, counts, budget)
+        whole = count_lines(review_packet.diff_files(root, base, tests_head)) if tests_head else counts
+        out += ratio_problems(whole, test_ratio(root), tests_body if tests_head and tests_body is not None else body)
         builtin = line_value(sec.get("## Approach", ""), "Built-in")
         if builtin and not builtin.lower().startswith("none") and WHY_NOT_HEADING not in body:
             out.append(f"the dossier records a built-in decision (`Built-in:`): the PR description opens with `{WHY_NOT_HEADING}`")
@@ -359,6 +389,10 @@ def selftest() -> int:
     check("size line: missing", len(size_line_problems("x", counts, 800)) == 1)
     check("size line: wrong count", any("diff has" in p for p in size_line_problems(body.replace("+900", "+300"), counts, 800)))
     check("size line: over budget unsaid", any("over the budget" in p for p in size_line_problems(body.split(" —")[0], counts, 800)))
+    check("ratio: within", not ratio_problems({"production": 100, "test": 150, "docs": 0}, 1.5, "x"))
+    check("ratio: over, unsaid", len(ratio_problems({"production": 100, "test": 151, "docs": 0}, 1.5, "x")) == 1)
+    check("ratio: over, said", not ratio_problems({"production": 100, "test": 400, "docs": 0}, 1.5, "Size: ... over ratio: a parser with 40 cases"))
+    check("ratio: no production lines, no ratio", not ratio_problems({"production": 0, "test": 50, "docs": 0}, 1.5, "x"))
     check("size line: no test split", len(size_line_problems("Size: +900 production", counts, 800)) == 1)
 
     with tempfile.TemporaryDirectory() as td:
@@ -384,6 +418,18 @@ def selftest() -> int:
         check("pr: a built-in decision needs the why-not section", any("Why not" in p for p in got), str(got))
         got = pr_problems(td, base, "HEAD", head_fm, dossier_sec, WHY_NOT_HEADING + "\n\nSize: +20 production, +0 test, +100 docs (budget 800)\n")
         check("pr: section and size line present", not got, str(got))
+        os.makedirs(os.path.join(td, "tests"), exist_ok=True)
+        open(os.path.join(td, "tests", "x.test.py"), "w").write("t\n" * 60)
+        git("add", "-A"); git("commit", "-qm", "tests")
+        ok_body = WHY_NOT_HEADING + "\n\nSize: +20 production, +60 test, +100 docs (budget 800)\n"
+        got = pr_problems(td, base, "HEAD", head_fm, dossier_sec, ok_body)
+        check("pr: tests over the ratio need the reason", any("ratio" in p for p in got), str(got))
+        got = pr_problems(td, base, "HEAD", head_fm, dossier_sec, ok_body + "over ratio: a table of 40 cases\n")
+        check("pr: the reason clears it", not got, str(got))
+        got = pr_problems(td, base, "HEAD", head_fm, dossier_sec, ok_body, tests_head="HEAD", tests_body="Tests for #1: 60 lines\n")
+        check("pr: stacked, the reason belongs in the tests PR", any("ratio" in p for p in got), str(got))
+        got = pr_problems(td, base, "HEAD", head_fm, dossier_sec, ok_body, tests_head="HEAD", tests_body="over ratio: a table of 40 cases\n")
+        check("pr: stacked, the tests PR gives it", not got, str(got))
         check("pr: an older dossier skips size and built-in", not pr_problems(td, base, "HEAD", {"created": "2026-01-01"}, dossier_sec, "x"), "")
 
     print(f"selftest: {len(bad)} failure(s)")

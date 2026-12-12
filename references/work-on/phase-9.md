@@ -205,7 +205,7 @@
    refuses a description with no `Size:` line (production and test lines
    apart, within 10 percent of the diff, saying `over budget` when it is), with
    no `## Why not the built-in / simplest option` section when the dossier's
-   `Built-in:` line is not `none`, or a knowledge file over 80 lines, and a
+   `Built-in:` line is not `none`, or a knowledge file over 80 lines, test lines over `plan.max_test_ratio` times the production lines with no `over ratio` reason, and a
    `MOVED-CRITERION:` build-log line with no comment URL. The PR title is `<TICKET-KEY>: <title>`; under the profile's `commits.subject:
    conventional` it is `type(scope): summary`, and the key goes in the body
    only. **In local mode scrub the dossier ID and every

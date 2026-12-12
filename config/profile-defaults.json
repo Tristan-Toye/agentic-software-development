@@ -117,7 +117,8 @@
     "command": null
   },
   "plan": {
-    "max_production_lines": 800
+    "max_production_lines": 800,
+    "max_test_ratio": 1.5
   },
   "review": {
     "frame_reviewers": []

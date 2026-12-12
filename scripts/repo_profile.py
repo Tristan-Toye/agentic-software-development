@@ -76,6 +76,10 @@ def _positive_int(v):
     return None if isinstance(v, int) and not isinstance(v, bool) and v > 0 else "is a positive integer"
 
 
+def _positive_number(v):
+    return None if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 else "is a positive number"
+
+
 def _viewports(v):
     if not isinstance(v, list) or not v:
         return "is a non-empty list of {\"name\": str, \"width\": int, \"height\": int}"
@@ -189,7 +193,7 @@ SCHEMA = {
     "command_runs": ("session", "runner"),
     "knowledge": _NULL_STR,
     "closeout_review": {"command": _NULL_STR},
-    "plan": {"max_production_lines": _positive_int},
+    "plan": {"max_production_lines": _positive_int, "max_test_ratio": _positive_number},
     "review": {"frame_reviewers": _str_list},
     "auto_work": {"mode": ("full", "handoff"), "plan_blocked": bool},
 }
@@ -453,6 +457,8 @@ def selftest() -> int:
                     ({"auto_work": {"plan_blocked": "yes"}}, "auto_work.plan_blocked"),
                     ({"glossary": 3}, "glossary"),
                     ({"plan": {"max_production_lines": 0}}, "plan.max_production_lines"),
+                    ({"plan": {"max_test_ratio": 0}}, "plan.max_test_ratio"),
+                    ({"plan": {"max_test_ratio": "1.5"}}, "plan.max_test_ratio"),
                     ({"review": {"frame_reviewers": "alice"}}, "review.frame_reviewers"),
                     ({"knowledge": ["docs"]}, "knowledge"),
                     ({"proofs": {"data_check": "maybe"}}, "proofs.data_check"),
