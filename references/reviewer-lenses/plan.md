@@ -101,6 +101,12 @@ Check, in this order:
     split and no decision row that says why it stays whole is BLOCKING; an
     estimate far below what the owned paths and contract imply is a P5.
 
+14. **Documentation budget.** For each work package that writes a document
+    into the repository (knowledge, product model, guide, rules file): does it
+    restate what the implementation shows, or add several files where one
+    short, dense document would do? Either is BLOCKING; name the lines or files
+    to drop or merge (`formats/repo-knowledge.md`, "Rules for the text").
+
 ### Product coherence — when `PRODUCT_MODEL` is in your payload
 
 Read the product model, the dossier's `## Decisions` register, the dossier,

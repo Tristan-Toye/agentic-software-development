@@ -154,8 +154,9 @@ later phase needs it.
 a draft from what the repository already records: the ADRs
 (`docs/adr/index.md`), `README` and `docs/`, the research notes under
 `.discovery/analysis/`, and the owner's earlier rulings (`OWNER-RULING` lines
-in the dossiers' `## Build log`). Every concept and rule cites its source;
-mark the file `status: draft` on its first line. The draft goes on this
+in the dossiers' `## Build log`). Every concept and rule cites its source and
+carries no more than the code does not already say (`formats/product-model.md`,
+"Short"); mark the file `status: draft` on its first line. The draft goes on this
 phase's frame step as a card of its own (below). After the owner approves it,
 change the first line to `status: confirmed`. Later plans do not rewrite it:
 Phase 8 proposes each new product rule on the final card and adds it only
