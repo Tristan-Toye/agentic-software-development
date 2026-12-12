@@ -79,7 +79,10 @@ Spawn the round's lenses — the four code lenses (`style`, `architecture`,
 `performance`, `correctness`), plus `tests` when it is due
 (below), plus `ux` when the change touches GUI paths (below), plus `proof` when the proof phase took captures (`ref_section` with
 `phase-proofs` and the heading "Phase 7 — the proof lens") — in **one message**
-so they run concurrently. There is no chain,
+so they run concurrently. Under Claude Code the `phase7-review` workflow call
+takes the code lenses only, at most six; the `proof` lens is always its own
+spawn in the same message, beside the workflow call, and the round table counts
+it. There is no chain,
 no short-circuit, and no restart: they review the same green state and return
 their change requests together. Each payload's `CONTRACT` is the dossier's
 `## Contract` (`compose_payloads.py` reads it; never `--contract-paths`, whose
@@ -174,11 +177,20 @@ Detail: `ref_section` with `phase-7-conditional` and the heading "The style lens
 - **Check rounds append to the same ledger.** One line per answer:
   `- r<k> <lens>: CR-<lens>-<n> resolved | not resolved (<what is still wrong>)`.
   A structural follow-up CR gets a fresh ledger line, like round 1.
+**Keep the base worktree still.** From a lens launch until its return, never
+move the checkout of the base worktree `X` (no `checkout`, no detach, no
+`reset`) while any lens or agent reads it. Record `git -C <X> rev-parse HEAD`
+and its branch at the launch. A step that needs another commit (a proof
+re-capture of the base state, a probe of the stub tip) runs in a separate
+throwaway worktree. Under the workflow, pass `baseRoot`, `baseHead` and
+`baseBranch` on each lens: a return whose base worktree moved is `incomplete`
+with `base_moved: true`, and you re-run that lens whole.
+
 ### The round setup
 
 | Round | Spawns | Who | Answers |
 |---|---|---|---|
-| **1 — sweep** | **4–6**, concurrent | the four code lenses, plus `tests` when due and `ux` for a GUI change | Fresh subject matter, full `SCOPE`, **one pass**. |
+| **1 — sweep** | **4–6** code lenses, **+1** `proof` when proofs took captures (a separate spawn, up to 7), concurrent | the four code lenses, plus `tests` when due and `ux` for a GUI change | Fresh subject matter, full `SCOPE`, **one pass**. |
 | proof | 0–k | `unit-test-author`, one per `DEFECT` | a failing test, `--expect red`, before the fix |
 | fix | 1 | `implementer MODE: fix` | the merged open CRs, proven defects, any arbitration |
 | — | 0 | you | the runner's verdict on the fixed head; red means the fix was not behaviour-preserving |

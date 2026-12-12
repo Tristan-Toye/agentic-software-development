@@ -25,6 +25,13 @@ SPEC is a sequence of sections:
     <the returned text, verbatim, any number of lines>
     @@ASD-END
 
+`guard` (optional, #799) is `{"root": DIR, "head": SHA, "branch": B}`, the base worktree a lens
+or agent only reads, as recorded at the launch. A section with it also prints
+
+    GUARD {"label": ..., "verdict": "clean"|"flagged", "flags": ["base-moved"], "detail": "..."}
+
+and a moved base worktree is `flagged`: the return read a tree that changed under it.
+
 `path` (optional) is where the body is written (parent directories created).
 `argv` (optional) is a verify_return.py argument list, run with the Python that runs
 this script; a section without `argv` is only written (a reviewer document). A
@@ -125,6 +132,22 @@ def handle(meta: dict, body: str) -> tuple[str, bool]:
     return "RESULT " + json.dumps({"label": label, "verdict": verdict, "flags": flags, "returned_line": line}), ok and "verify-error" not in flags
 
 
+def guard_line(meta: dict) -> str:
+    """The GUARD line of a section with a `guard` (the base worktree's HEAD and branch at launch), else ''."""
+    g = meta.get("guard")
+    if not isinstance(g, dict):
+        return ""
+    label = str(meta.get("label", "?"))
+    sys.path.insert(0, HERE)
+    try:
+        from verify_return import base_moved
+        found = base_moved(str(g.get("root", "")), str(g.get("head", "")), str(g.get("branch", "")))
+    except (ImportError, OSError, ValueError) as err:
+        found = ["BASE-MOVED: guard could not run: " + str(err)[:100]]
+    return "GUARD " + json.dumps({"label": label, "verdict": "flagged" if found else "clean",
+                                  "flags": ["base-moved"] if found else [], "detail": "; ".join(found)[:300]})
+
+
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     if args == ["--selftest"]:
@@ -143,6 +166,9 @@ def main(argv: list[str] | None = None) -> int:
     for meta, body in sections:
         line, ok = handle(meta, body)
         print(line)
+        guard = guard_line(meta)
+        if guard:
+            print(guard)
         if not ok:
             rc = 1
     if manifest is not None:
@@ -217,6 +243,19 @@ def selftest() -> int:
         check("no-commit return is flagged", results.get("P1", ("", {}))[1].get("verdict") == "flagged")
         check("verifier error is flagged", results.get("bad", ("", {}))[1].get("flags") == ["verify-error"])
         check("exit 1 when a verifier did not run", proc.returncode == 1)
+        # #799: the base worktree's HEAD at the launch against now.
+        head = git(root, "rev-parse", "HEAD")
+        branch = git(root, "rev-parse", "--abbrev-ref", "HEAD")
+
+        def guarded(h: str, b: str) -> dict:
+            sp = HEAD + json.dumps({"label": "g", "path": os.path.join(tmp, "g.md"),
+                                    "guard": {"root": root, "head": h, "branch": b}}) + "\nx\n" + END + "\n"
+            run = subprocess.run([sys.executable, os.path.abspath(__file__)], input=sp, capture_output=True, text=True)
+            line = next((l for l in run.stdout.splitlines() if l.startswith("GUARD ")), "GUARD {}")
+            return json.loads(line[len("GUARD "):])
+        check("an unmoved base worktree is a clean GUARD", guarded(head, branch).get("verdict") == "clean")
+        check("a moved HEAD is a flagged GUARD", guarded("0" * 40, branch).get("flags") == ["base-moved"])
+        check("a moved branch is a flagged GUARD", guarded(head, "other").get("verdict") == "flagged")
         check("parse: unterminated section is bad", parse(HEAD + '{"label": "z"}\nabc')[0][0].get("bad") is not None)
         # LRN-0101: the manifest's spawn count against the returned sections.
         man = os.path.join(tmp, "wave.txt")

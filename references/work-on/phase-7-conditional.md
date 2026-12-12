@@ -190,8 +190,16 @@ one object per lens in this round:
 { "lens": "style | architecture | performance | correctness | tests", "label": "r1 style",
   "payloadPath": "<the linted reviewer final, absolute, under <X>/.agent-staging/>",
   "payloadSha256": "<its hash>", "round": 1,
-  "reportDir": "<X>/.agent-staging/reviews", "pluginRoot": "<${PLUGIN_ROOT}, absolute>" }
+  "reportDir": "<X>/.agent-staging/reviews", "pluginRoot": "<${PLUGIN_ROOT}, absolute>",
+  "baseRoot": "<X>", "baseHead": "<git -C X rev-parse HEAD at the launch>", "baseBranch": "<X's branch>" }
 ```
+
+The call takes at most six items, the code lenses. Never put the `proof` lens
+in it: spawn that one beside the call (`phase-proofs`, "Phase 7 — the proof
+lens"). `baseRoot`, `baseHead` and `baseBranch` (with `pluginRoot`) record the
+base worktree at the launch; the round's script call checks it at the return,
+and a lens whose base worktree moved comes back `incomplete` with
+`base_moved: true`. Never move that checkout while the round runs.
 
 Pass `args` as a JSON value, never as quoted text. A JSON-encoded string of the
 array is parsed; a string that does not parse, or parses to something other

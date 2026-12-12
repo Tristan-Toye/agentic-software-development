@@ -278,7 +278,9 @@ wave table — and then, instead of one `Agent` call per spawn followed by one
 one object per spawn (or `{ "pluginRoot": ..., "items": [<that array>] }`, the one
 object form accepted; `pluginRoot` may then be set once on the object; any other
 wrapper key dies as `bad-args`). Pass `args` as a JSON value, never as quoted text. A JSON-encoded string of either form is parsed; a string that does not parse is refused with "args is a string; pass the object". Every field but `contractHash`, `contractFiles`
-and `reportDir` is required:
+and `reportDir` is required (`baseRoot`, `baseHead` and `baseBranch` are optional, together: the base
+worktree an agent only reads, at the launch; its return is flagged `base-moved` when that checkout moved
+before the return, so never move it while a wave runs):
 
 ```
 { "agentType": "agentic-software-development:implementer", "label": "P1",
