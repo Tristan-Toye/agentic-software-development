@@ -100,6 +100,7 @@ One fix payload per package carries every CR of the round routed to it, from eve
 is never spawned twice in one round. Each payload also carries `CR_EXCERPTS`: the lines now at each CR's
 Location (a few before, a few after, line-numbered, bounded), read from the tree under --root, so the
 fix implementer opens the spot instead of searching for it; `CRS` stays the authority.
+A Location path may hold `[ ] ( )` (Next.js `app/(app)/[orgSlug]/page.tsx:177`): `footprint_paths.py` reads it as one literal path (#822).
 Each fix package's OWNED_PATHS is its row plus every Location path its CRs name (#217; #620: never a
 Siblings entry, which is a search note) ; a path two fix packages would both own prints `CONFLICT: ...` and
 nothing is written. A CR's `- Tests:` entries (the proving test's file or project directory) are owned too.
@@ -211,6 +212,7 @@ dc = _load("driver_common")   # parse_package_rows(): the one work-packages tabl
 pwh = _load("payload_hash")   # the one CONTRACT_HASH recipe, shared with verify_return.py
 sdg = _load("support_digest")  # SUPPORT_DIGEST: signatures + doc comments of the readable support code
 rp = _load("repo_profile")    # the repository profile: commits.subject
+fpp = _load("footprint_paths")  # footprints(): the one `path:line` reader; `[ ] ( )` are literal path characters (#822)
 
 MARKER = "# compose_payloads.py: generated payload — re-run with --force to overwrite by hand"
 
@@ -1077,9 +1079,9 @@ def parse_knowledge(text: str, name: str) -> dict:
                 value = value[1:-1]
             meta[key].append(value)  # type: ignore[union-attr]
             continue
-        kv = re.match(r"^([a-z]+):\s*(.*)$", line)
-        if not kv or kv.group(1) not in ("area", "summary", "paths", "roles"):
-            raise Refusal("%s: front-matter line %r is not one of area, summary, paths, roles" % (what, line))
+        kv = re.match(r"^([a-z_]+):\s*(.*)$", line)
+        if not kv or kv.group(1) not in ("area", "summary", "paths", "roles", "prose_comments"):
+            raise Refusal("%s: front-matter line %r is not one of area, summary, paths, roles, prose_comments" % (what, line))
         key, value = kv.group(1), kv.group(2)
         meta[key] = _fm_items(value) if key in ("paths", "roles") else value.strip()
     if meta.get("area") != name:
@@ -1089,11 +1091,14 @@ def parse_knowledge(text: str, name: str) -> dict:
     if not roles or bad:
         raise Refusal("%s: roles %s; a role is one of %s or reviewer:<lens>"
                       % (what, bad or "missing", ", ".join(PACK_ROLES)))
+    comments = meta.get("prose_comments", "allowed")
+    if comments not in ("allowed", "refused"):
+        raise Refusal("%s: `prose_comments:` is %r; write `refused` or leave the key out" % (what, comments))
     paths = meta.get("paths")
     if paths is not None and not paths:
         raise Refusal("%s: `paths:` is empty; leave the key out for a file that applies to every change" % what)
     return {"name": name, "summary": meta.get("summary", ""), "paths": paths, "roles": roles,
-            "body": body.strip("\n")}
+            "prose_comments": comments, "body": body.strip("\n")}
 
 
 def knowledge_dir(root: str, profile: dict) -> str | None:
@@ -1104,6 +1109,32 @@ def knowledge_dir(root: str, profile: dict) -> str | None:
     if not os.path.isdir(path):
         raise Refusal("repo profile: knowledge directory %s does not exist under %s" % (rel, root))
     return path
+
+
+COMMENT_RULE_TEXT = (
+    "This repository's lint refuses prose comments (knowledge area `%s`). Write no comment of your "
+    "own: no citation comment, no criterion-number comment, no doc comment on a new helper. Say it in "
+    "names and test titles. Only the comment kinds the lint admits may stay; REPO_KNOWLEDGE names them."
+)
+CITATION_NO_COMMENTS = (
+    "none: write no citation comment (COMMENT_RULE). Put the checklist id in the test's own title as "
+    "`<member>/<category>`, so a grep for it still finds the test. One title vocabulary per build."
+)
+
+
+def prose_comment_rule(root: str, profile: dict) -> str | None:
+    """The COMMENT_RULE text when a knowledge area file of the profile's `knowledge` directory
+    says `prose_comments: refused` (the repository's lint refuses prose comments), else None.
+    Repo-wide: the file's `paths:` and `roles:` do not gate it (#802)."""
+    kdir = knowledge_dir(root, profile)
+    if kdir is None:
+        return None
+    for f in sorted(os.listdir(kdir)):
+        if f.endswith(".md") and f != "README.md":
+            area = parse_knowledge(read_text(os.path.join(kdir, f)), f[:-3])
+            if area["prose_comments"] == "refused":
+                return COMMENT_RULE_TEXT % area["name"]
+    return None
 
 
 def select_knowledge(root: str, role: str, scope: list[str], profile: dict) -> list[dict]:
@@ -1248,6 +1279,11 @@ def add_standards(ctx: dict, fields: dict, role: str, staged: bool) -> None:
         if knowledge:
             kn, _rest = knowledge_section(root, role, knowledge, KNOWLEDGE_INLINE_BYTES)
             fields["REPO_KNOWLEDGE"] = Field("REPO_KNOWLEDGE", kn, block=True)
+    rule = prose_comment_rule(root, profile)
+    if rule and (role in TEST_AUTHOR_ROLES or (role == "implementer" and sets.get("MODE") == "fix")):
+        fields["COMMENT_RULE"] = Field("COMMENT_RULE", rule, block=True)
+        if role in TEST_AUTHOR_ROLES and "CITATION" not in sets:
+            fields["CITATION"] = Field("CITATION", CITATION_NO_COMMENTS, block=True)
     glossary = profile.get("glossary")
     wants_vocab = role in TEST_AUTHOR_ROLES or role in ("implementer", "reviewer:style")
     if glossary and wants_vocab and "VOCABULARY" not in sets:
@@ -1481,7 +1517,7 @@ def compose_implementer(ctx: dict) -> list[Field]:
     order = (["WORKTREE_DIR", "BRANCH", "MODE", "CONTRACT"]
              + (["PACKAGE", "SHARED_IDIOM", "OWNED_PATHS", "CRITERIA"] if mode == "build"
                 else ["CRS", "CR_EXCERPTS", "FAILURES", "OWNED_PATHS"])
-             + ["TEST_COMMAND", "HOOKS", "COMMIT_ENV", "VERIFY_EMBEDDED", "STANDARDS", "PACKS", "REPO_STANDARDS", "REPO_KNOWLEDGE", "VOCABULARY",
+             + ["TEST_COMMAND", "HOOKS", "COMMIT_ENV", "VERIFY_EMBEDDED", "STANDARDS", "PACKS", "REPO_STANDARDS", "REPO_KNOWLEDGE", "COMMENT_RULE", "VOCABULARY",
                 "TICKET_KEY", "COMMIT_SUBJECT"])
     return ordered(fields, order)
 
@@ -1846,7 +1882,7 @@ def compose_unit_test_author(ctx: dict) -> list[Field]:
     # test file is a run of scoped in-place edits under the default cap; the #361 whole-file cap
     # raise (one Write of a long file) is gone.
     order = ["CONTRACT", "PROMISE_CHECKLIST", "TEST_PATHS", "TEST_FRAMEWORK",
-             "MAX_SINGLE_EDIT", "CITATION", "CONVENTIONS",
+             "MAX_SINGLE_EDIT", "CITATION", "COMMENT_RULE", "CONVENTIONS",
              "STYLE_PATHS", "STYLE_SAMPLE", "SUPPORT_PATHS", "SUPPORT",
              "NAMING", "STANDARDS", "REPO_STANDARDS", "REPO_KNOWLEDGE", "TEST_FORM_RULES", "PROPERTY_LIBRARY", "VOCABULARY", "FIXTURES",
              "SHARED_IDIOM", "SEAM_FACTS", "DELIVERY_CHANGE", "FAILURES", "CORRECTION", "CENSUS",
@@ -2059,7 +2095,7 @@ def compose_integration_test_author(ctx: dict) -> list[Field]:
             "BASELINE_COUNTS_FROM", "the sha the FAILURES counts were taken at, or "
             "`pre-change tree re-run` — never an earlier phase's numbers"))
     order = ["WORKTREE_DIR", "DOSSIER", "CONTRACT", "PROMISE_CHECKLIST", "TEST_PATHS",
-             "TEST_FRAMEWORK", "CITATION", "HARNESS", "CI_ENVIRONMENT", "STANDARDS", "REPO_STANDARDS", "REPO_KNOWLEDGE",
+             "TEST_FRAMEWORK", "CITATION", "COMMENT_RULE", "HARNESS", "CI_ENVIRONMENT", "STANDARDS", "REPO_STANDARDS", "REPO_KNOWLEDGE",
              "VOCABULARY", "TEST_FORM_RULES",
              "STYLE_SAMPLE", "SUPPORT_DIGEST", "SUPPORT_PATHS", "SUPPORT",
              "BOUNDARIES", "SHARED_IDIOM", "SEAM_FACTS", "DELIVERY_CHANGE", "FAILURES", "CORRECTION", "CENSUS",
@@ -2634,16 +2670,18 @@ def _owns(entry: str, path: str) -> bool:
     if not entry:
         return False
     entry = entry[2:] if entry.startswith("./") else entry
+    if path == entry or path.startswith(entry.rstrip("/") + "/"):
+        return True  # #822: a literal entry first, so `app/[id]/page.tsx` owns itself, not a character class
     if any(ch in entry for ch in "*?["):
         return fnmatch.fnmatchcase(path, entry)
-    return path == entry or path.startswith(entry.rstrip("/") + "/")
+    return False
 
 
 def cr_test_paths(body: str) -> list[str]:
     """The CR's `- Tests:` entries: where the proving test lives (a file, or a test project
     directory with a trailing `/`), written by fix_deferred_prep.py. The fix package owns
     them, so its implementer may write the failing test the CR asks for first."""
-    value = re.sub(r"\([^)]*\)", " ", cc.fields(body).get("Tests", ""))
+    value = re.sub(r"(?<!\S)\([^)]*\)(?=\s|,|;|$)", " ", cc.fields(body).get("Tests", ""))  # a note, never a `(app)/` segment (#822)
     return [t for t in (x.strip().strip("`'\"") for x in re.split(r"[\s,;]+", value))
             if t and t.lower() not in ("none", "n/a", "-")]
 
@@ -2664,7 +2702,7 @@ def cr_named_paths(body: str, root: str) -> list[str]:
         rel = rel[2:] if rel.startswith("./") else rel
         if rel not in out and not rel.startswith(".."):
             out.append(rel)
-    for raw in re.findall(r"([^\s,;`()\[\]]+):\d+", fs.get("Location", "")):
+    for raw, _a, _b in fpp.footprints(fs.get("Location", "")):
         add(raw)
     for raw in cr_test_paths(body):
         add(raw)
@@ -2690,12 +2728,12 @@ def cr_excerpts(crs: list[tuple[str, str]], root: str) -> str:
         head = re.search(r"^##\s+(\S+?):", body, re.M)
         cid = head.group(1) if head else "CR"
         loc = cc.fields(body).get("Location", "")
-        for raw, a, b in re.findall(r"([^\s,;`()\[\]]+):(\d+)(?:-(\d+))?", loc):
+        for raw, a, b in fpp.footprints(loc):
             rel = os.path.relpath(raw, root) if os.path.isabs(raw) else raw
             rel = rel[2:] if rel.startswith("./") else rel
             if rel.startswith(".."):
                 continue
-            first, last = int(a), int(b or a)
+            first, last = a, b
             lo, hi = max(1, first - CR_EXCERPT_BEFORE), last + CR_EXCERPT_AFTER
             hi = min(hi, lo + 24)
             if rel not in windows:
@@ -2785,7 +2823,7 @@ def route_crs(docs: list[tuple[str, str]], packages: list[list[str]], root: str,
                 continue
             loc = cc.fields(body).get("Location", "")
             paths = []
-            for raw in re.findall(r"([^\s,;`()\[\]]+):\d+", loc):
+            for raw, _a, _b in fpp.footprints(loc):
                 rel = os.path.relpath(raw, root) if os.path.isabs(raw) else raw
                 paths.append(rel[2:] if rel.startswith("./") else rel)
             shown = paths[0] if paths else (loc or "-")
@@ -3661,6 +3699,39 @@ def selftest_standards(failures: list[str]) -> None:
             check("knowledge: the unit author gets one staged copy with the stale-fact line",
                   rc == 0 and "REPO_KNOWLEDGE: %s" % kstaged in text and "`make dev`" in ktext
                   and "KNOWLEDGE-STALE:" in ktext and "Shell." not in ktext, ktext or text)
+            # --- #802: a repository whose lint refuses prose comments tells every code-writing agent ---
+            def comment_cases(label: str, refuses: bool) -> None:
+                kinds = (("ut", ["--kind", "unit-test-author", "--contract-paths", "src/flush.py"]),
+                         ("it", ["--kind", "integration-test-author", "--contract-paths", "src/flush.py"]),
+                         ("fix", ["--kind", "implementer", "--set", "MODE=fix", "--set", "CRS=" + cr_doc,
+                                  "--test-command", "pytest -q", "--hooks", "none"]),
+                         ("build", ["--kind", "implementer", "--package", "P1", "--contract-paths", "src/flush.py",
+                                    "--test-command", "pytest -q", "--hooks", "none"]))
+                for tag, argv in kinds:
+                    rc, text = compose_to("cm-%s-%s.md" % (label, tag), argv)
+                    has = "COMMENT_RULE: |" in text and "lint refuses prose comments" in text
+                    if tag == "build":
+                        check("#802 (%s): a build-mode implementer, whose contract docs are expected, gets no COMMENT_RULE" % label,
+                              rc == 0 and "COMMENT_RULE" not in text, text)
+                        continue
+                    check("#802 (%s): the %s payload %s the rule" % (label, tag, "states" if refuses else "omits"),
+                          rc == 0 and has == refuses, text[-700:])
+                    if tag in ("ut", "it"):
+                        cit = "// promise:" in text
+                        check("#802 (%s): the %s payload %s a citation comment" % (label, tag, "asks for no" if refuses else "asks for"),
+                              rc == 0 and cit != refuses and (not refuses or "CITATION: |\n  none:" in text), text[-900:])
+            comment_cases("lint allows comments", False)
+            with open(os.path.join(kdir, "lint-rules.md"), "w") as fh:
+                fh.write("---\narea: lint-rules\nsummary: the lint\nprose_comments: refused\nroles: [implementer]\n---\n\n"
+                         "# Lint\n\n- **Comments.** Only `@invariant` and `@external-contract`. Source: `lint.json`.\n")
+            comment_cases("lint refuses comments", True)
+            for bad in ("maybe", ""):
+                try:
+                    parse_knowledge("---\narea: x\nprose_comments: %s\nroles: [plan]\n---\nx" % bad, "x")
+                    check("#802: prose_comments %r is refused" % bad, False)
+                except Refusal as err:
+                    check("#802: prose_comments %r is refused" % bad, "prose_comments" in str(err), err)
+            os.remove(os.path.join(kdir, "lint-rules.md"))
             check("knowledge: --standards-for lists the area files",
                   "knowledge: %s — every change" % os.path.join(kdir, "overview.md")
                   in standards_report(root, plugin, "implementer", []))
@@ -4663,6 +4734,31 @@ def selftest() -> int:
         alt_routed, alt_unrouted = route_crs([("arch", crs_head + sec1 + sec2)], alt_rows, root, {})
         check("#589: CRs route by the alt-header table without --assign",
               not alt_unrouted and sorted(alt_routed) == ["P1 flush coalescing", "P2 reload guard"], str((alt_routed.keys(), alt_unrouted)))
+        # --- #822: a footprint with Next.js `[ ] ( )` segments is one literal path and routes with no --assign ---
+        nx_rel = "apps/web/app/(app)/[orgSlug]/chat/[id]/page.tsx"
+        os.makedirs(os.path.join(root, os.path.dirname(nx_rel)), exist_ok=True)
+        with open(os.path.join(root, nx_rel), "w", encoding="utf-8") as fh:
+            fh.write("\n".join("line %d" % i for i in range(1, 200)) + "\n")
+        nx_rows = [["P1 flush coalescing", "src/flush.py", "—"], ["P3 web chat", "`%s`, apps/web/app/(app)/[orgSlug]/chat/[id]/loading.tsx" % nx_rel, "—"]]
+        nx_doc = crs_head + cr_section(11, nx_rel + ":177")
+        nx_routed, nx_unrouted = route_crs([("arch", nx_doc)], nx_rows, root, {})
+        check("#822: a bracketed, parenthesised footprint routes to the package whose OWNED_PATHS lists it, no --assign",
+              not nx_unrouted and list(nx_routed) == ["P3 web chat"], str((nx_routed.keys(), nx_unrouted)))
+        nx_added, nx_conf = fix_owned_paths(nx_routed, nx_rows, root)
+        check("#822: the owned row already covers the literal path, so none is added and none conflicts",
+              nx_added == {"P3 web chat": []} and not nx_conf, str((nx_added, nx_conf)))
+        nx_body = cr_section(12, nx_rel + ":177-180")
+        check("#822: cr_named_paths keeps the bracketed path whole, line suffix removed", cr_named_paths(nx_body, root) == [nx_rel],
+              str(cr_named_paths(nx_body, root)))
+        nx_ex = cr_excerpts([("arch", nx_body)], root)
+        check("#822: cr_excerpts opens the bracketed file at its line", nx_ex.startswith("# %s:175-187 (CR-12)\n175: line 175" % nx_rel), nx_ex[:120])
+        check("#822: a literal bracket entry owns itself, a glob entry still globs",
+              _owns(nx_rel, nx_rel) and _owns("apps/web/app/(app)/[orgSlug]", nx_rel) and _owns("apps/*/app/**/page.tsx", nx_rel)
+              and not _owns("apps/web/app/(app)/[orgSlug]/chat/[id]/loading.tsx", nx_rel))
+        check("#822: a Tests: note in parentheses is dropped, a (group) path segment is kept",
+              cr_test_paths("- Location: x:1\n- Tests: tests/(app)/a.test.ts (new), `tests/b.test.ts`\n") == ["tests/(app)/a.test.ts", "tests/b.test.ts"],
+              str(cr_test_paths("- Location: x:1\n- Tests: tests/(app)/a.test.ts (new), `tests/b.test.ts`\n")))
+
         wave_json = os.path.join(root, ".agent-staging", "fixwave", "wave.json")
         route_base = ["--kind", "implementer", "--dossier", dossier_path, "--root", root, "--host", "claude",
                       "--plugin-root", plugin_root, "--hooks", "none", "--test-command", "pytest -q",

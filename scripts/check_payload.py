@@ -257,7 +257,7 @@ FIELDS: dict[str, dict[str, set[str]]] = {
             "SUPPORT", "DELIVERY_CHANGE", "FAILURES", "CORRECTION", "CENSUS",
             "BASELINE_COUNTS_FROM", "TEST_FORM_RULES", "PROPERTY_LIBRARY",
             # the layered standards, staged under .agent-staging/ (skills/standards/packs/README.md)
-            "STANDARDS", "REPO_STANDARDS", "REPO_KNOWLEDGE",
+            "STANDARDS", "REPO_STANDARDS", "REPO_KNOWLEDGE", "COMMENT_RULE",
         },
     },
     "integration-test-author": {
@@ -276,6 +276,7 @@ FIELDS: dict[str, dict[str, set[str]]] = {
             "SUPPORT_PATHS", "SUPPORT", "FAILURES", "CORRECTION", "CENSUS",
             "BASELINE_COUNTS_FROM", "CITATION", "CI_ENVIRONMENT", "TEST_FORM_RULES",
             "PROPERTY_LIBRARY", "SUPPORT_DIGEST", "STANDARDS", "REPO_STANDARDS", "REPO_KNOWLEDGE", "VOCABULARY",
+            "COMMENT_RULE",
         },
     },
     "implementer": {
@@ -290,7 +291,7 @@ FIELDS: dict[str, dict[str, set[str]]] = {
             "VERIFY_EMBEDDED", "BASELINE_COUNTS_FROM", "COMMIT_ENV", "COMMIT_SUBJECT",
             # layers 2 and 3 of the standards, and the profile's glossary
             "PACKS", "REPO_STANDARDS", "REPO_KNOWLEDGE", "VOCABULARY",
-            "TICKET_KEY", "JIRA_KEY",
+            "TICKET_KEY", "JIRA_KEY", "COMMENT_RULE",
         },
     },
     "reviewer": {
@@ -475,6 +476,16 @@ def skeleton_findings(lines: list[str], kind: str | None) -> tuple[list[str], li
                     break
     if kind in ("unit-test-author", "integration-test-author") and "CENSUS" in names:
         defects.extend(census_findings(lines))
+    # #802: COMMENT_RULE is set only for a repository whose lint refuses prose comments. A CITATION
+    # that still asks for a comment shape then costs a gate round to strip it by hand.
+    if kind in ("unit-test-author", "integration-test-author") and "COMMENT_RULE" in names and "CITATION" in names:
+        citation = field_body(lines, "CITATION").strip()
+        if not citation.lower().startswith("none") and re.search(r"//|promise:", citation, re.I):
+            warnings.append(
+                "CITATION asks for a citation comment, but COMMENT_RULE says this repository's lint refuses prose "
+                "comments: the author's comments will fail the gate. Compose it again with compose_payloads.py, "
+                "or set `CITATION: none` and cite the checklist id in the test's title."
+            )
     if (kind == "integration-test-author" and "PROMISE_CHECKLIST" in names
             and "CITATION" not in names
             and not field_value(lines, "PROMISE_CHECKLIST").strip().lower().startswith("none")):
@@ -2789,6 +2800,21 @@ def _selftest_cases() -> int:
          integ + "PROMISE_CHECKLIST: |\n  flush — return meaning: count\n"
          "CITATION: |\n  // promise: x\n",
          "integration-test-author", False, host="claude", tools=rw,
+         live="{REAL}/.discovery/dossiers/W-014-x.md")
+
+    # --- #802: a repository whose lint refuses prose comments (COMMENT_RULE) gets no citation comment ---
+    rule = "COMMENT_RULE: |\n  This repository's lint refuses prose comments. Write no comment of your own.\n"
+    case("#802: COMMENT_RULE with a `// promise:` CITATION warns",
+         integ + "PROMISE_CHECKLIST: |\n  flush — return meaning: count\nCITATION: |\n  // promise: x\n" + rule,
+         "integration-test-author", False, must_warn="lint refuses prose comments", host="claude", tools=rw,
+         live="{REAL}/.discovery/dossiers/W-014-x.md")
+    case("#802: COMMENT_RULE with `CITATION: none` does not warn",
+         integ + "PROMISE_CHECKLIST: |\n  flush — return meaning: count\nCITATION: |\n  none: cite the id in the title\n" + rule,
+         "integration-test-author", False, must_warn="", host="claude", tools=rw,
+         live="{REAL}/.discovery/dossiers/W-014-x.md")
+    case("#802: no COMMENT_RULE, a `// promise:` CITATION does not warn (the repo allows comments)",
+         integ + "PROMISE_CHECKLIST: |\n  flush — return meaning: count\nCITATION: |\n  // promise: x\n",
+         "integration-test-author", False, must_warn="", host="claude", tools=rw,
          live="{REAL}/.discovery/dossiers/W-014-x.md")
 
     # --- issue #78: a routed checklist is checked the same way as the unit

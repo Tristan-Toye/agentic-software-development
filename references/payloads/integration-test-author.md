@@ -43,6 +43,11 @@ CITATION: |
   planning id (the dossier id is local and gitignored). The Phase 5 index is
   built by grepping these citations across all new test files. The composer
   fills it; check_payload.py warns when a PROMISE_CHECKLIST has none.
+COMMENT_RULE: |
+  <only when a knowledge area file says `prose_comments: refused`: the repository's lint
+   refuses prose comments. compose_payloads.py writes it and then sets CITATION to `none: ...`;
+   the checklist id goes in the test's title. check_payload.py warns when CITATION still asks
+   for a comment beside it>
 HARNESS: |
   The `app_client` fixture in tests/integration/conftest.py stands up the real
   app against a throwaway Postgres from testcontainers. Seed with
