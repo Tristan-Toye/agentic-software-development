@@ -149,6 +149,27 @@ row in Phase 3. Log `SPIKE: <question> — <result>` in the findings file.
    the runtime the repository ships (its deploy files, VM, compose stack) and
    say what you searched.
 
+10. **Census the existing surfaces.** Before the approach adds anything,
+    list what the repository already has that does something similar: the UI
+    surfaces (pages, panels, cards, menus), the models and states (an entity
+    and the related entities whose states interact with it), and the
+    mechanisms (a flag, a setting, a queue, a renderer, a permission check).
+    Search by what a user or caller sees, not only by the name you would give
+    the new thing. One line each:
+
+    ```
+    EXISTS: <surface, model or mechanism> at <path:line> — <what it already does>; verdict: <extend | add>, because …
+    ```
+
+    `extend` says what changes in the existing one. `add` says what the
+    existing one cannot do and why changing it costs more. No similar thing
+    → `EXISTS: none — searched <what>`. When the request is a fix for a
+    behaviour that comes from several related states modelled apart (an
+    archived chat that blocks editing its request while a closed project does
+    not), name the states and where each is stored: Phase 3 then decides
+    whether the model is the fix, and a patch over it is a row that says why
+    the model stays.
+
 ### Phase 2 ends by writing the findings file
 
 Under the runner Phase 3 starts in a fresh session that reads this file and not
@@ -164,6 +185,7 @@ order, and nothing else:
 - `## Unknown` — each `UNKNOWN`, with who or what answers it.
 - `## Spike` — each `SPIKE:` result, or `none`.
 - `## Standard` — each `STANDARD:` line (step 7), or `none — <why>`.
+- `## Census` — each `EXISTS:` line (step 10).
 - `## Pins` — the `adr: none` lines from the pin scan.
 - `## Constraints` — the ADRs that bind the plan, the product-model contradictions
   (CONFIRM rows for Phase 3), and the overlap result.

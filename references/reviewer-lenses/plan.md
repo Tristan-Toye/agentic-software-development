@@ -79,6 +79,16 @@ Check, in this order:
    A new interface needs two real cases (for example, the production adapter
    and a test adapter); one case is a hypothetical seam.
 
+11. **A layer on top.** Read `Existing surfaces:` in `## Approach`, then open
+    the UI surfaces, models and mechanisms it names and search for one it
+    misses. A new surface, panel, flag or mechanism that does what an existing
+    one does (or renders what another already renders) with an `add` verdict
+    that gives no cost of extending is BLOCKING. A change that patches display,
+    permission or status logic around related states modelled apart (the
+    states of an entity and of the entities it belongs to, each stored and
+    checked on its own) instead of reconciling the model is BLOCKING unless
+    a decision row says why the model stays.
+
 ### Product coherence — when `PRODUCT_MODEL` is in your payload
 
 Read the product model, the dossier's `## Decisions` register, the dossier,
@@ -123,7 +133,7 @@ OWNER-LOAD: <CONFIRM rows> + <OWNER-QUESTIONs> + <PROMOTEs> = <n>
 ```
 
 - **BLOCKING** — a product or architecture defect that makes the plan wrong
-  (a failed check 1–10 that changes what is built is BLOCKING). Not for text
+  (a failed numbered check that changes what is built is BLOCKING). Not for text
   consistency.
 - **OWNER-QUESTION** — at most 3; only what the owner alone can decide. Never
   repeat a register CONFIRM; cite its ID instead.
@@ -131,7 +141,7 @@ OWNER-LOAD: <CONFIRM rows> + <OWNER-QUESTIONs> + <PROMOTEs> = <n>
   one-way trigger AND the owner would notice the outcome.
 - **P5** — a mechanical issue: criterion against contract, a missing contract
   block, front matter, the ADR list, an unreachable criterion, an anchor that
-  does not hold (a failed check 1–10 the planner fixes without changing what is
+  does not hold (a failed numbered check the planner fixes without changing what is
   built).
 - **NOTE** — everything else.
 
@@ -139,7 +149,7 @@ OWNER-LOAD: <CONFIRM rows> + <OWNER-QUESTIONs> + <PROMOTEs> = <n>
 may still follow it. On a re-review (`PRIOR_CRS`), answer each prior finding:
 `BLOCKING-1: resolved` or `BLOCKING-1: not resolved — <what is still wrong>`.
 The `UNREACHED:` and `NOTICED:` lines end the reply as for every lens. Without
-`PRODUCT_MODEL` in the payload, report the eight checks as BLOCKING and P5
+`PRODUCT_MODEL` in the payload, report the numbered checks as BLOCKING and P5
 lines in the same shape.
 
 Do not design the solution. Do not propose your own approach. You judge whether

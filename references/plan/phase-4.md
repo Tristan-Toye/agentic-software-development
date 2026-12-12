@@ -30,6 +30,14 @@ prints `"kanban": true`, read `${PLUGIN_ROOT}/references/plan/kanban.md`
 FIX row** before you write the contract: the fix lands in `## Contract` or
 `## Work packages`, and the row's `Trigger or where` names it in backticks.
 
+`## Approach` states the census result (`## Census` of the findings file) in
+one `Existing surfaces:` line before the rejected options: what the change
+extends, and what it adds beside something that exists, each with its
+reason; `Existing surfaces: none — <what was searched>` otherwise. An added
+surface that sits beside a similar one is a rejected option's twin: the
+alternative "extend the existing one" is written down and loses on a stated
+cost.
+
 End `## Approach` with one line, `Diagrams affected: <file stems>` (the
 `docs/architecture/` files, stem without extension, that this change makes
 stale: `c4-classes-ports, seq-boot`) or `Diagrams affected: none — <why>`
