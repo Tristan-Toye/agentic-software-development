@@ -20,6 +20,7 @@ export type Profile = {
     stub: { branch: string; target: string; verify: string; unbatched: "shared" | "own" }
     kanban: { target: string; verify: string }
     merge_method: "merge" | "squash" | "rebase"
+    tests_pr: "stacked" | "inline"
   }
   worktree: { create: string | null; create_package: string | null; remove: string | null }
   commits: { subject: "key-prefix" | "conventional" }

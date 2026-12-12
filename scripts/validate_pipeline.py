@@ -100,6 +100,7 @@ DOSSIER_KEYS = [
     "branch",
     "worktree",
     "pr",
+    "tests_pr",
     "blocked_by",
     "adrs",
     "flow",
@@ -112,7 +113,7 @@ DOSSIER_KEYS = [
     "frame_review",
     "frame_review_reason",
 ]
-DOSSIER_OPTIONAL_KEYS = ["planning_repo", "flow", "contract_commit", "delivery", "delivery_gates", "batch", "parent",
+DOSSIER_OPTIONAL_KEYS = ["tests_pr", "planning_repo", "flow", "contract_commit", "delivery", "delivery_gates", "batch", "parent",
                          "touches_state", "frame_review", "frame_review_reason"]
 # A `blocked_by` entry is a dossier id (`W-014`) or the key of a tracker ticket with no dossier yet (`ENG-783`);
 # `parent:` is the key of the ticket's parent ticket. /plan writes the dossier id once a dossier for the ticket exists.
@@ -1688,11 +1689,12 @@ def check_contract_id(where: str, dossier_id: str, contract: str, rep: Report) -
 
 def check_pr_field(where: str, text: str, rep: Report) -> None:
     """`pr:` is `null` or a flow list of full PR URLs (scripts/dossier_pr.py); legacy shapes still read, but are found."""
-    m = re.search(r"^pr:[ \t]*(.*)$", text.split("\n---\n", 1)[0], re.M)
-    if m and not pr_is_canonical(m.group(1)):
-        rep.warn(where, f"`pr: {m.group(1).strip()}` is not canonical; write `pr: null`, or a list of full PR URLs "
-                 "like `pr: [https://github.com/o/r/pull/83]` (bottom of a stack first). "
-                 "`validate_pipeline.py --normalize-pr` rewrites it")
+    for key in ("pr", "tests_pr"):
+        m = re.search(rf"^{key}:[ \t]*(.*)$", text.split("\n---\n", 1)[0], re.M)
+        if m and not pr_is_canonical(m.group(1)):
+            rep.warn(where, f"`{key}: {m.group(1).strip()}` is not canonical; write `{key}: null`, or a list of full PR URLs "
+                     f"like `{key}: [https://github.com/o/r/pull/83]` (bottom of a stack first). "
+                     + ("`validate_pipeline.py --normalize-pr` rewrites it" if key == "pr" else "write the full URL"))
 
 
 def validate_dossier(path: Path, repo_root: Path, anchor_root: Path | None = None, ready: bool = False) -> Report:
@@ -3300,6 +3302,16 @@ def selftest() -> int:
             pr_checks[f"pr field {label}: {'accepted' if canon else 'warns with the canonical form'}"] = (
                 not r_pr.warnings if canon else any("pr: [https://" in w for w in r_pr.warnings)
             ) and not r_pr.defects
+        r_tp = Report()
+        check_pr_field("W-014", GOOD_DOSSIER.replace("pr: null", "pr: null\ntests_pr: [https://github.com/o/r/pull/84]"), r_tp)
+        pr_checks["tests_pr: a list of full URLs is accepted"] = not r_tp.warnings and not r_tp.defects
+        r_tp = Report()
+        check_pr_field("W-014", GOOD_DOSSIER.replace("pr: null", "pr: null\ntests_pr: 84"), r_tp)
+        pr_checks["tests_pr: a bare number warns"] = any("tests_pr" in w for w in r_tp.warnings)
+        r_tp = Report()
+        (d / "W-099-tp.md").write_text(GOOD_DOSSIER.replace("W-014", "W-099").replace("pr: null", "pr: null\ntests_pr: null"))
+        pr_checks["tests_pr is a known optional front-matter key"] = "tests_pr" in DOSSIER_KEYS and "tests_pr" in DOSSIER_OPTIONAL_KEYS
+        (d / "W-099-tp.md").unlink()
         with tempfile.TemporaryDirectory() as ntmp:
             nd = Path(ntmp) / ".discovery" / "dossiers"
             nd.mkdir(parents=True)

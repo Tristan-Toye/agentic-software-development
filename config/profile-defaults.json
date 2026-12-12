@@ -51,6 +51,7 @@
       "verify": "ci"
     },
     "merge_method": "merge",
+    "tests_pr": "inline",
     "host": "github",
     "token_file": null,
     "token_var": null

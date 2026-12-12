@@ -511,6 +511,7 @@ BLOCKER_KEY = "blocked_by"
 # commit (`none` or `<hook> — <policy>`), the contract commit's SHA, the SHA the contract review read, and
 # `visual_review: required`, which Phase 3's visual-review step sets to switch its gate on for the dossier, and
 # `delivery: stub|kanban`, which classify_delivery.py --write sets.
+PR_KEYS = ("pr", "tests_pr")   # `tests_pr:` is the stacked tests PR (delivery.tests_pr: stacked)
 CREATABLE_KEYS = {"hooks", "contract_commit", "contract_review", "visual_review", "delivery"}
 # The tracker relations /plan intake records: `parent: ENG-700` (a ticket key, or null) and the display-only
 # `blocks: [ENG-784, W-009]` (ticket keys or dossier ids). Created on first `set`, value shape checked.
@@ -629,14 +630,20 @@ def set_fields(text: str, pairs: list[tuple[str, str]], ctx: dict | None = None)
     changes: list[str] = []
     for key, value in pairs:
         index = key_index(fm, key)
-        if key == "pr" and index is not None:  # one canonical form: null, or a list of full PR URLs (dossier_pr.py)
+        if key in PR_KEYS and index is not None:  # one canonical form: null, or a list of full PR URLs (dossier_pr.py)
             canon = canonical_pr(value)
             if canon is not None:
                 rest = KEY_RE.match(fm[index]).group("rest")  # type: ignore[union-attr]
                 _, _, comment = rest.partition(" #")
                 _, _, end, _ = read_list(fm, index)
-                fm[index:end] = [f"pr: {canon}" + (f"  #{comment}" if comment else "")]
-                changes.append(f"pr: {rest.partition(' #')[0].strip() or '(empty)'} -> {canon}")
+                fm[index:end] = [f"{key}: {canon}" + (f"  #{comment}" if comment else "")]
+                changes.append(f"{key}: {rest.partition(' #')[0].strip() or '(empty)'} -> {canon}")
+                continue
+        if key == "tests_pr" and index is None:  # created on first `set`, canonical like `pr:`
+            canon = canonical_pr(value)
+            if canon is not None:
+                fm.append(f"tests_pr: {canon}")
+                changes.append(f"tests_pr: (new) -> {canon}")
                 continue
         if index is None and key in RELATION_KEYS:
             check_relation_value(key, value)
@@ -1523,6 +1530,9 @@ def selftest() -> int:
     check("set pr writes the canonical URL list", "\npr: [https://github.com/o/r/pull/83]\n" in pnew and pch == ["pr: null -> [https://github.com/o/r/pull/83]"])
     pnew2, _ = set_fields(pnew, [("pr", "[https://github.com/o/r/pull/83, https://github.com/o/r/pull/84]")])
     check("set pr keeps a stack list", "\npr: [https://github.com/o/r/pull/83, https://github.com/o/r/pull/84]\n" in pnew2)
+    tnew, tch = set_fields(SAMPLE, [("tests_pr", "https://github.com/o/r/pull/84")])
+    check("set tests_pr creates the key in the canonical form", "\ntests_pr: [https://github.com/o/r/pull/84]\n" in tnew)
+    check("set tests_pr again rewrites it", "\ntests_pr: [https://github.com/o/r/pull/85]\n" in set_fields(tnew, [("tests_pr", "https://github.com/o/r/pull/85")])[0])
     check("set pr null stays null", "\npr: null\n" in set_fields(pnew, [("pr", "null")])[0])
     check("set keeps the comment", "status: building  # planned | ready" in new)
     check("set reports old and new", changes[0] == "status: ready -> building")

@@ -24,6 +24,9 @@ branch: fix/PROJ-142-flush-coalescing
 worktree: ../repo-W-014
 pr: null               # null until a PR exists, then a list of full PR URLs, bottom of a stack
                        # first: [https://github.com/o/r/pull/83]; readers match by the number in the URL
+tests_pr: null         # optional; only under the profile's `delivery.tests_pr: stacked`: the tests PR,
+                       # stacked on the functional PR (`pr:`), as a list of full PR URLs like `pr:`.
+                       # Written by `/work-on` Phase 9 once the tests PR exists (`dossier_edit.py set <dossier> tests_pr=<url>`)
 blocked_by: []         # dossier IDs that must reach `done` first; a done
                        # blocker stays (removal: blocker done, or `--reason`).
                        # An entry is a dossier ID (`W-014`) or, while no dossier
