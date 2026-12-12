@@ -11,6 +11,7 @@ before the rules existed stays valid. They need the lines the rules already requ
                       `plan.max_production_lines` it needs a DECIDE row in `## Decisions` that names the size.
   Existing surfaces:  `## Approach` line, non-empty; `none` needs `— <reason>`.
   Built-in:           `## Approach` line, `Built-in: <capability> — default: <...>; gap: <...>` or `Built-in: none — <reason>`.
+  touches_state:      front matter `true|false`; `true` needs `### State sources` in `## Approach` (see state_problems).
   frame_review:       with `review.frame_reviewers` not empty, `ready` needs front matter `frame_review: required|not-needed`
                       (`not-needed` needs `frame_review_reason:`); `required` needs a `FRAME-REVIEW (<date>): <handle> —
                       approved|waived by owner` build-log line.
@@ -110,6 +111,53 @@ def builtin_problems(approach: str) -> list[str]:
     return []
 
 
+def state_sources(approach: str) -> tuple[bool, list[list[str]]]:
+    """(the `### State sources` heading exists, its table rows as cells)."""
+    m = re.search(r"^###\s+State sources\s*$(.*?)(?=^#{1,3}\s|\Z)", approach, re.M | re.S)
+    if not m:
+        return False, []
+    rows = []
+    for ln in m.group(1).splitlines():
+        s = ln.strip()
+        if s.startswith("|") and not re.fullmatch(r"\|[\s:|-]+\|?", s):
+            rows.append([c.strip() for c in s.strip("|").split("|")])
+    return True, rows[1:] if rows else []  # the first row is the header
+
+
+def state_problems(fm: dict, approach: str, decisions: str) -> list[str]:
+    """`touches_state: true` needs the inventory; a layered or disagreeing design needs the way-out DECIDE row.
+
+    Table columns: state | kind (stored, derived, derived-new) | where (path:line) | guards that read it."""
+    flag = str(fm.get("touches_state") or "").lower()
+    if flag not in ("true", "false"):
+        return ["front matter needs `touches_state: true|false` (true when the change adds or changes a status, stage, mode or other user-visible state)"]
+    if flag == "false":
+        return []
+    found, rows = state_sources(approach)
+    if not found:
+        return ["`touches_state: true` needs a `### State sources` section in `## Approach`: every stored field and derived expression for the entity, its parents and children, with `path:line` and the guards that read them"]
+    out = []
+    if not rows:
+        out.append("`### State sources` has no table row (state | kind | where | guards)")
+    kinds = []
+    for r in rows:
+        kind = (r[1] if len(r) > 1 else "").lower()
+        kinds.append(kind)
+        if kind not in ("stored", "derived", "derived-new"):
+            out.append(f"`### State sources` row {r[0][:30]!r}: kind is `stored`, `derived` or `derived-new`, not {kind!r}")
+        if not ANCHOR_RE.search(r[2] if len(r) > 2 else ""):
+            out.append(f"`### State sources` row {r[0][:30]!r} has no `path:line`")
+    guards = line_value(approach, "Guards")
+    if guards is None or not re.match(r"(agree|disagree)\b", guards, re.I):
+        out.append("`### State sources` ends with `Guards: agree` or `Guards: disagree — <which state blocks what the other allows>`")
+    layered = "derived-new" in kinds and kinds.count("stored") >= 2
+    disagree = bool(guards) and guards.lower().startswith("disagree")
+    if (layered or disagree) and not _has_decide(decisions, r"remodel|layer"):
+        out.append("the change derives a new state over two or more stored states, or the guards disagree: "
+                   "add a DECIDE row that says `remodel first` (a separate dossier) or why to layer on top")
+    return out
+
+
 def frame_problems(fm: dict, log: str, reviewers: list[str]) -> list[str]:
     """Only for `ready`, and only when the profile lists frame reviewers."""
     if not reviewers:
@@ -133,6 +181,7 @@ def plan_problems(fm: dict, sec: dict, *, ready: bool, budget: int, reviewers: l
         return []
     approach, decisions = sec.get("## Approach", ""), sec.get("## Decisions", "")
     out = size_problems(approach, decisions, budget) + census_problems(approach) + builtin_problems(approach)
+    out += state_problems(fm, approach, decisions)
     if ready:
         out += frame_problems(fm, sec.get("## Build log", ""), reviewers)
     return out
@@ -261,6 +310,24 @@ def selftest() -> int:
     check("built-in: default and gap", not builtin_problems("Built-in: lockout — default: auth lib locks after 5; gap: none per ip"))
     check("built-in: no gap", len(builtin_problems("Built-in: lockout — default: auth lib locks")) == 1)
     check("built-in: bare none", len(builtin_problems("Built-in: none")) == 1)
+
+    fm = {"touches_state": "true"}
+    inv = ("### State sources\n\n| state | kind | where | guards |\n|---|---|---|---|\n"
+           "| rfqs.lifecycleStatus | stored | db/schema.ts:10 | edit.ts:5 |\n"
+           "| chats.archivedAt | stored | db/schema.ts:40 | edit.ts:9 |\n"
+           "| rfqOutcome | derived-new | lib/outcome.ts:1 | none |\n\nGuards: agree\n")
+    check("state: no flag", len(state_problems({}, "x", "")) == 1)
+    check("state: false needs nothing", not state_problems({"touches_state": "false"}, "x", ""))
+    check("state: true without the section", len(state_problems(fm, "x", "")) == 1)
+    check("state: a layered state needs the DECIDE row", len(state_problems(fm, inv, "")) == 1)
+    way = "| DR-3 | DECIDE | remodel first, in a separate dossier | the states contradict | — | |"
+    check("state: the remodel DECIDE row is the way out", not state_problems(fm, inv, way))
+    one = inv.replace("| chats.archivedAt | stored | db/schema.ts:40 | edit.ts:9 |\n", "")
+    check("state: one stored state needs no row", not state_problems(fm, one, ""))
+    check("state: disagreeing guards need the row", len(state_problems(fm, one.replace("Guards: agree", "Guards: disagree — archive blocks edit, close does not"), "")) == 1)
+    check("state: a row with no path:line", any("path:line" in p for p in state_problems(fm, inv.replace("db/schema.ts:10", "db"), way)))
+    check("state: a bad kind", any("kind" in p for p in state_problems(fm, inv.replace("derived-new", "computed"), way)))
+    check("state: missing Guards line", any("Guards" in p for p in state_problems(fm, inv.replace("\nGuards: agree\n", ""), way)))
 
     rv = ["rik"]
     log = "- FRAME-REVIEW (2026-12-13): rik — approved\n"

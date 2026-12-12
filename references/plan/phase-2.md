@@ -181,6 +181,30 @@ row in Phase 3. Log `SPIKE: <question> — <result>` in the findings file.
     whether the model is the fix, and a patch over it is a row that says why
     the model stays.
 
+11. **Inventory the state sources when the change touches a state.** When
+    the change adds or changes a status, stage, mode or other user-visible
+    state of an entity, write `touches_state: true` in the dossier's front
+    matter later (Phase 4; `false` otherwise) and, now, a `## State sources`
+    inventory in the findings file: every stored field and every derived
+    expression that holds a state of that entity **and of its parents and
+    children** (the chat, the project, the external system's status), each
+    with `path:line`, and the guards that read it (the checks that block or
+    allow an action). One row per state:
+
+    ```
+    | state | kind | where | guards |
+    | rfqs.lifecycleStatus | stored | lib/db/schema.ts:412 | rfq-edit.ts:30 blocks edit when closed |
+    | chats.archivedAt | stored | lib/db/schema.ts:230 | rfq-edit.ts:41 blocks edit when set |
+    ```
+
+    `kind` is `stored`, `derived` (an expression that exists) or
+    `derived-new` (one this change adds). End with `Guards: agree` or
+    `Guards: disagree — <which state blocks an action that a related state
+    allows>`. Two states that mean nearly the same thing and are stored apart,
+    or guards that disagree, are a modelling problem: Phase 3 decides whether
+    to fix the model first (a separate dossier) or to layer on top, in a
+    DECIDE row.
+
 ### Phase 2 ends by writing the findings file
 
 Under the runner Phase 3 starts in a fresh session that reads this file and not
@@ -197,6 +221,7 @@ order, and nothing else:
 - `## Spike` — each `SPIKE:` result, or `none`.
 - `## Standard` — each `STANDARD:` line (step 7), or `none — <why>`.
 - `## Census` — each `EXISTS:` line (step 10).
+- `## State sources` — the inventory of step 11, or `none — no state touched`.
 - `## Pins` — the `adr: none` lines from the pin scan.
 - `## Constraints` — the ADRs that bind the plan, the product-model contradictions
   (CONFIRM rows for Phase 3), and the overlap result.

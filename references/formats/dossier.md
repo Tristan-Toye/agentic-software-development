@@ -71,6 +71,10 @@ frame_review: required # optional; needed on `ready` only when the profile's `re
                        # empty: `required` (a build-log line `FRAME-REVIEW (<date>): <handle> — approved`
                        # or `waived by owner` must exist) or `not-needed`, which needs
                        # `frame_review_reason: <why>`. `validate_pipeline.py --ready`
+touches_state: false   # `true` | `false`, written by /plan Phase 2 on a dossier created on or after
+                       # 2026-12-13 (`plan_gates.SINCE`): `true` when the change adds or changes a status,
+                       # stage, mode or other user-visible state; it then needs `### State sources` in
+                       # `## Approach` (below). Older dossiers are exempt from every plan_gates.py check
 delivery: kanban       # optional, stub (absent) | kanban; classify_delivery.py sets it. A kanban
                        # dossier may omit `## Decisions` and has one implementer package
 delivery_gates:        # optional block list, `G2|G3|G4 pass|fail: <evidence>`, the planner's

@@ -107,6 +107,16 @@ Check, in this order:
     short, dense document would do? Either is BLOCKING; name the lines or files
     to drop or merge (`formats/repo-knowledge.md`, "Rules for the text").
 
+15. **State sources.** When the dossier adds or changes a status, stage, mode
+    or user-visible state, open `### State sources` in `## Approach` and check
+    it against the code: a stored or derived state of the entity, its parents
+    or its children that the table misses (search the schema and the guards
+    for the entity's name) is BLOCKING. Derived state laid over two or more
+    stored states, or guards that disagree (one state blocks an action that a
+    related state does not), with no DECIDE row that says `remodel first` or
+    why to layer on top, is BLOCKING. `touches_state: false` on a dossier that
+    changes a status is BLOCKING.
+
 ### Product coherence — when `PRODUCT_MODEL` is in your payload
 
 Read the product model, the dossier's `## Decisions` register, the dossier,

@@ -127,7 +127,7 @@ python3 ${PLUGIN_ROOT}/scripts/plan_mechanics.py ready --root ${RUN_ROOT} --doss
 
 Before it writes anything, the check requires what the plan rules name as
 lines: in `## Approach` the `Size:`, `Existing surfaces:` and `Built-in:` lines
-and the reviewer-frame
+(and `### State sources` when `touches_state: true`), and the reviewer-frame
 answer above. They bind a dossier created on or after 2026-12-13
 (`scripts/plan_gates.py`); an older dossier stays valid as it is. It sets `status: ready`, bumps `updated` and stamps `baseline_commit` (the
 resolved `--baseline-ref`, default `HEAD`), last, so a run that fails part way

@@ -49,6 +49,12 @@ State the size next to the census: `Size: ~<n> production lines (<per
 package>), budget <plan.max_production_lines>`. Over the budget, the split or
 the decision row of Phase 3 ("Scope") is already made; the line names it.
 
+Write `touches_state: true|false` in the front matter. When `true`, copy the
+findings file's `## State sources` into `## Approach` as `### State sources`
+(its table and the `Guards:` line); `validate_pipeline.py` refuses a `true`
+dossier without it, and without the Phase 3 DECIDE row when the plan layers a
+new state over two or more stored ones.
+
 End `## Approach` with one line, `Diagrams affected: <file stems>` (the
 `docs/architecture/` files, stem without extension, that this change makes
 stale: `c4-classes-ports, seq-boot`) or `Diagrams affected: none — <why>`

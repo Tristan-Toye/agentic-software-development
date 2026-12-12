@@ -171,6 +171,17 @@ row whose premise turns out not to hold goes back to the owner, as one
 question on that row that states the corrected fact first; a premise that
 holds needs no question.
 
+### A state layered over separately stored states
+
+When the findings hold `## State sources` and the plan derives a new state over
+two or more stored states (`derived-new` beside two `stored` rows), or the
+inventory ends `Guards: disagree`, the register has a DECIDE row for it:
+either **remodel first** (the model becomes one state source, in a separate
+dossier that this one `blocked_by`), or **layer on top**, with the reason the
+states cannot be reconciled now. The row's Choice names `remodel` or `layer`;
+`validate_pipeline.py` refuses a `touches_state: true` dossier without it.
+Without a row, the plan patches over a model that contradicts itself.
+
 ### The cap and the self-check
 
 **At most 6 CONFIRM rows.** Before you finish: for each CONFIRM, write its

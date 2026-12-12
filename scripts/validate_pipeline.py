@@ -108,11 +108,12 @@ DOSSIER_KEYS = [
     "delivery_gates",
     "batch",
     "parent",
+    "touches_state",
     "frame_review",
     "frame_review_reason",
 ]
 DOSSIER_OPTIONAL_KEYS = ["planning_repo", "flow", "contract_commit", "delivery", "delivery_gates", "batch", "parent",
-                         "frame_review", "frame_review_reason"]
+                         "touches_state", "frame_review", "frame_review_reason"]
 # A `blocked_by` entry is a dossier id (`W-014`) or the key of a tracker ticket with no dossier yet (`ENG-783`);
 # `parent:` is the key of the ticket's parent ticket. /plan writes the dossier id once a dossier for the ticket exists.
 TICKET_KEY_RE = re.compile(r"[A-Z][A-Z0-9]*-\d+")
@@ -5462,15 +5463,15 @@ def selftest_plan_gate_wiring() -> bool:
             case("an older dossier is not held to the new lines", not defects(GOOD_DOSSIER))
             got = defects(new)
             case("a new dossier with none of the lines is refused", any("Size:" in d for d in got) and any("Existing surfaces" in d for d in got)
-                 and any("Built-in" in d for d in got))
+                 and any("Built-in" in d for d in got) and any("touches_state" in d for d in got))
             lines = ("Existing surfaces: none — searched the queue code\nBuilt-in: none — the language has no queue\n"
                      "Size: ~40 production lines (P1 40), budget 800\n\n")
-            full = new.replace("Rejected options:", lines + "Rejected options:", 1)
+            full = new.replace("Rejected options:", lines + "Rejected options:", 1).replace("adrs: []\n---", "adrs: []\ntouches_state: false\n---", 1)
             case("a new dossier with the lines passes", not defects(full))
             prof.write_text(json.dumps({"review": {"frame_reviewers": ["rik"]}}))
             case("frame reviewers listed: planned is not held to the answer", not defects(full))
             case("frame reviewers listed: --ready needs frame_review", any("frame_review" in d for d in defects(full, ready=True)))
-            ready_ok = full.replace("adrs: []\n", "adrs: []\nframe_review: not-needed\nframe_review_reason: a bug fix\n", 1)
+            ready_ok = full.replace("touches_state: false\n", "touches_state: false\nframe_review: not-needed\nframe_review_reason: a bug fix\n", 1)
             case("frame_review: not-needed with a reason passes --ready", not defects(ready_ok, ready=True))
             prof.write_text(json.dumps({"plan": {"max_production_lines": 30}}))
             case("over the profile's budget with no DECIDE row is refused", any("budget" in d for d in defects(full)))
