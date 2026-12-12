@@ -189,8 +189,9 @@ Detail: `ref_section` with `phase-7-conditional` and the heading "The style lens
 
 **A lens with every CR resolved and no structural follow-up is done, and you
 never re-spawn it.** A clean run costs 4 spawns (5 with `tests`
-or `ux` due); one lens filing, fixed and confirmed costs 6; the worst case is 14, or 17
-with `tests` open every round. Re-spawning a satisfied lens buys
+or `ux` due, 6 with both); one lens filing, fixed and confirmed costs 6 (7 or 8 with
+one or both due); the worst case is 14 (four lenses open in rounds 1 to 3, two
+fix rounds), 17 with `tests` or `ux` open every round, and 20 with both. Re-spawning a satisfied lens buys
 nothing — it has no question left to answer, and its one pass is already spent.
 
 **Checkpoint after each round.** When a round's CRs are ruled, its fixes have

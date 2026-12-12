@@ -213,10 +213,11 @@ express, because a dossier has one branch. Nothing else forces a split:
   production lines per package from the contract and the files it owns. An
   estimate over the budget means the dossier **splits** along its seams (a
   mergeable first slice that works alone, the rest in a follow-up that
-  `blocked_by` the first), or a DECIDE row says why the whole stays one (`against
-  8: …` is not needed, the row names what a split would break). The
-  split needs no merge-ordering dependency in this case: size is the reason,
-  and the first slice must be useful alone.
+  `blocked_by` the first), or a DECIDE row says why the whole stays one. The row's text
+  names the size (it says "size", "budget" or "production lines") and what a
+  split would break; it needs no `against 8:` tag. A split of this kind needs
+  no merge-ordering dependency: size is the reason, and the first slice must
+  be useful alone.
 - **Paths that cannot be made disjoint?** One dossier. Sequence the packages
   with `Depends on` instead.
 
