@@ -24,7 +24,11 @@ export type Stub = {
   /** Set per request by the server from the integration and run files, which move faster than the scan. */
   canIntegrate?: boolean
 }
-export type RepoStubs = { repo: string; label: string; main: string; stubs: Stub[]; open: string[]; outside: OutsideDossier[]; batchPattern: string; unbatched: "shared" | "own" }
+export type RepoStubs = {
+  repo: string; label: string; main: string; stubs: Stub[]; open: string[]; outside: OutsideDossier[]; batchPattern: string; unbatched: "shared" | "own"
+  /** Every open PR each dossier owns, whatever its base (stacked PRs included), by number: the PR buttons of the silo rows. */
+  prs?: Record<string, MemberPr[]>
+}
 /** A dossier's open PRs that target no open stub (development, a release, or a stack on such a PR). */
 export type OutsidePr = { number: number; url: string; base: string; mergeable?: string; draft?: boolean }
 export type OutsideDossier = { id: string; prs: OutsidePr[] }
@@ -119,6 +123,20 @@ export function outsideStubPrs(
     out.set(id, l)
   }
   return [...out].map(([id, l]) => ({ id, prs: l.sort((a, b) => a.number - b.number) })).sort((a, b) => a.id.localeCompare(b.id))
+}
+/**
+ * Every open PR that belongs to a dossier (its `pr:` number, its `branch:` field as the head, or its id in the head; `plan/` heads
+ * never count), whatever its base: into a stub, into development, or stacked on another PR. Dossier id -> PRs by number.
+ */
+export function dossierOpenPrs(dossiers: { id: string; pr?: string; branch?: string }[], prs: OpenPr[]): Record<string, MemberPr[]> {
+  const out: Record<string, MemberPr[]> = {}
+  for (const p of prs) {
+    if (/^plan\//.test(p.headRefName) || !p.url) continue
+    const d = dossiers.find((x) => ownsHead(x, p))
+    if (d) (out[d.id] ??= []).push({ number: p.number, url: p.url, draft: p.isDraft === true })
+  }
+  for (const l of Object.values(out)) l.sort((a, b) => a.number - b.number)
+  return out
 }
 export type StubsView = { scannedAt: string; repos: RepoStubs[]; openWork: { repo: string; updated: string }[]; refreshing?: boolean }
 
@@ -363,8 +381,10 @@ export async function buildStubsWithRoots(questions: Question[], now = Date.now(
       const mem = stubMembers(stubs, dinfo, prsByBase, batchBranches(main).pattern)
       for (const s of stubs) s.members = mem[s.branch] ?? []
     }
-    const outside = outsideStubPrs(openStubs(stubs).map((s) => s.branch), dinfo, await openPrs(main))
-    if (stubs.length || outside.length) { const sorted = stubs.sort((a, b) => b.cut.localeCompare(a.cut) || b.branch.localeCompare(a.branch)); repos.push({ repo: baseName(main), label: repoLabel(main), main, stubs: sorted, open: openStubs(sorted).map((s) => s.branch), outside, batchPattern: batchBranches(main).pattern, unbatched: batchBranches(main).unbatched }) }
+    const all = await openPrs(main)
+    const outside = outsideStubPrs(openStubs(stubs).map((s) => s.branch), dinfo, all)
+    const prs = dossierOpenPrs(dinfo, all)
+    if (stubs.length || outside.length) { const sorted = stubs.sort((a, b) => b.cut.localeCompare(a.cut) || b.branch.localeCompare(a.branch)); repos.push({ repo: baseName(main), label: repoLabel(main), main, stubs: sorted, open: openStubs(sorted).map((s) => s.branch), outside, batchPattern: batchBranches(main).pattern, unbatched: batchBranches(main).unbatched, prs }) }
   }
   repos.sort((a, b) => a.repo.localeCompare(b.repo))
   return { view: { scannedAt: new Date(now).toISOString(), repos, openWork: [] }, groups: [...byMain] }
