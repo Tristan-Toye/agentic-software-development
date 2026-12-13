@@ -44,7 +44,7 @@ export type Profile = {
   closeout_review: { command: string | null }
   plan: { max_production_lines: number; max_test_ratio: number }
   review: { frame_reviewers: string[] }
-  auto_work: { mode: "full" | "handoff"; plan_blocked: boolean }
+  auto_work: { mode: "full" | "handoff"; plan_blocked: boolean; followups: "auto" | "approve" }
 }
 
 export type ProfileResult = { profile: Profile; path: string | null } | { error: string; path: string | null }

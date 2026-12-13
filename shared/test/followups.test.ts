@@ -69,6 +69,8 @@ check("view: items of one grouped plan run all follow that run\'s state (the gro
   && st((k) => k === "r.seed-fu-w-9-f-1" ? { state: "running" } : null, { "seed-fu-w-9-f-1": { tries: 1, group: "seed-fu-group-1" } })["W-9 F-1"] === "unplanned")
 check("back-link: the triage's FOLLOW-UP-STALE line closes the item",
   parseFollowUps("- FOLLOW-UP-DOSSIER: W-1 F-1 — a; seed: b\n- FOLLOW-UP-STALE: W-1 F-1 — the parent W-1 is abandoned")[0].dossier === "stale")
+check("back-link: the owner's FOLLOW-UP-DROPPED line closes the item",
+  parseFollowUps("- FOLLOW-UP-DOSSIER: W-1 F-1 — a; seed: b\n- FOLLOW-UP-DROPPED: W-1 F-1 — owner declined")[0].dossier === "stale")
 
 // back-link through the new dossier's own FOLLOW-UP-SOURCE line closes the item
 const r1: any = { ...run(), repo: "r" }

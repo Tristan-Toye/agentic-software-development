@@ -196,7 +196,7 @@ SCHEMA = {
     "closeout_review": {"command": _NULL_STR},
     "plan": {"max_production_lines": _positive_int, "max_test_ratio": _positive_number},
     "review": {"frame_reviewers": _str_list},
-    "auto_work": {"mode": ("full", "handoff"), "plan_blocked": bool},
+    "auto_work": {"mode": ("full", "handoff"), "plan_blocked": bool, "followups": ("auto", "approve")},
 }
 
 
@@ -456,6 +456,7 @@ def selftest() -> int:
                     ({"features": {"closeout_review": True}}, "closeout_review.command"),
                     ({"auto_work": {"mode": "half"}}, "auto_work.mode"),
                     ({"auto_work": {"plan_blocked": "yes"}}, "auto_work.plan_blocked"),
+                    ({"auto_work": {"followups": "ask"}}, "auto_work.followups"),
                     ({"glossary": 3}, "glossary"),
                     ({"delivery": {"tests_pr": "separate"}}, "delivery.tests_pr"),
                     ({"plan": {"max_production_lines": 0}}, "plan.max_production_lines"),
@@ -499,6 +500,11 @@ def selftest() -> int:
             r = subprocess.run([sys.executable, os.path.abspath(__file__), "check", "--file", inrepo],
                                capture_output=True, text=True, env=os.environ)
             check("CLI check on bad file exits 1", r.returncode == 1)
+            os.environ.pop("ASD_PROFILE", None)
+            with open(inrepo, "w") as f:
+                json.dump({"auto_work": {"followups": "approve"}}, f)
+            check("auto_work.followups: approve loads over the default auto",
+                  load(repo)["auto_work"]["followups"] == "approve" and defaults()["auto_work"]["followups"] == "auto")
     finally:
         for k, v in saved.items():
             if v is None:

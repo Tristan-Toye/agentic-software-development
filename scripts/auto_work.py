@@ -107,6 +107,11 @@ group, split only for size or incompatibility): each group is ONE `seed-fu-group
 (`groups`, and `items[planKey].group`); a failed group is retried as the same group. `ASD_FOLLOWUP_GROUP=0` turns grouping off,
 a failed model call means one run per item. A grouped deferred item is closed as its own run closes it
 (`DEFERRED-SOURCE` in the new dossier, `DEFERRED-DOSSIER` in the source).
+With the profile key `auto_work.followups: approve` (default `auto`, all of the above) nothing is planned on a marker alone: for each item
+triage sends to `plan`, `followup_step` posts ONE owner question (id `<repo>.followup-<plan key>.Q1`, posted once; options A "Plan it as a
+dossier", B "Drop it") and starts nothing while it is unanswered. Answer A releases the item into the normal start path above (grouping
+included); answer B records `declined` in `<repo>.follow-ups.json` (never started or asked again) and logs
+`FOLLOW-UP-DROPPED: <key> — owner declined` in the parent dossier's worktree. Items already started before the switch go on.
 
 # The rules it never bends
 
@@ -551,6 +556,75 @@ def followup_group_on() -> bool:
     return os.environ.get("ASD_FOLLOWUP_GROUP") != "0"
 
 
+def followups_approve_on(root: str) -> bool:
+    """The repository profile's `auto_work.followups` is `approve` (default `auto`); a profile that does not load keeps `auto`."""
+    try:
+        import branches
+        return branches.auto_work_followups(root) == "approve"
+    except Exception as e:   # noqa: BLE001
+        print(f"auto_work: profile error: {e}", file=sys.stderr)
+        return False
+
+
+KEPT_ON_START = ("triage", "by", "reason", "question", "approved")   # what a started item's record keeps of its approval history
+
+
+def followup_question(repo: str, root: str, f: dict, pk: str, reason: str) -> str:
+    """The owner question for one follow-up (`approve` mode): plan it as its own dossier, or drop it. The id is stable
+    (`<repo>.followup-<plan key>.Q1`, created exclusively), so it is never posted twice, not even after a lost state file."""
+    import ask_owner
+    key, parent = str(f.get("key") or ""), str(f.get("parent") or "")
+    qid = f"{repo}.followup-{re.sub(r'[^A-Za-z0-9_-]+', '-', pk).strip('-')}.Q1"
+    seed = " ".join(str(f.get("seed") or "").split())
+    summary = " ".join(str(f.get("summary") or "").split())
+    text = (f"Plan follow-up {key} from {parent} as its own dossier? {summary}" + (f" Seed: {seed[:700]}" if seed and seed != summary else "")
+            + f" Triage: no dossier covers it ({reason or 'it needs its own plan'}). Automatic work does not plan a follow-up without your approval.")
+    line = {"ts": now(), "from": "agent", "kind": "question", "text": ask_owner.clip(text), "dossier": f"followup-{pk}", "repo": repo, "root": root,
+            "options": [{"key": "A", "label": "Plan it as a dossier", "consequence": f"A /plan run for {key} starts on the next look and logs FOLLOW-UP-PLANNED in {parent}"},
+                        {"key": "B", "label": "Drop it", "consequence": f"{key} is never planned or asked about again; FOLLOW-UP-DROPPED is logged in {parent}"}],
+            "recommendation": "A", "blocks": f"the plan run of follow-up {key}", "qkind": "product"}
+    try:
+        fd = os.open(ask_owner.path_of(qid), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    except FileExistsError:
+        return qid   # already posted (the state record was lost): adopt it
+    try:
+        os.write(fd, (json.dumps(line, ensure_ascii=False) + "\n").encode("utf-8"))
+    finally:
+        os.close(fd)
+    ask_owner.index_note(qid, "open")
+    return qid
+
+
+def followup_gate(repo: str, root: str, recs: dict, f: dict, pk: str, rec: dict, tries: int) -> str:
+    """`approve` mode, for an item triage sent to `plan`: "go" once the owner answered A (or a run was started before the
+    switch), "wait" while the question is open (posted here, once), "declined" after B (FOLLOW-UP-DROPPED logged in the parent)."""
+    if rec.get("approved") or tries > 0:
+        return "go"
+    import ask_owner
+    qid = str(rec.get("question") or "")
+    if qid:
+        try:
+            a = ask_owner.final_answer(ask_owner.read_lines(qid))
+        except SystemExit:
+            a, qid = None, ""   # the question file is gone: ask again
+        opt = str(a.get("option") or "") if a and a.get("from") == "owner" else ""
+        if opt == "A":
+            recs[pk] = {**rec, "approved": True, "ts": now()}
+            print(f"auto_work: {repo}: follow-up {f.get('parent')} {f.get('key')}: owner approved ({qid})")
+            return "go"
+        if opt == "B":
+            err = followup_triage.log_to_parent(root, str(f.get("parent") or ""), f"FOLLOW-UP-DROPPED: {f.get('key')} — owner declined")
+            recs[pk] = {**rec, "declined": True, "logged": not err, "note": err[:160], "parent": f.get("parent"), "key": f.get("key"), "ts": now()}
+            print(f"auto_work: {repo}: follow-up {f.get('parent')} {f.get('key')}: owner declined ({qid}), no plan run" + (f" ({err})" if err else ""))
+            return "declined"
+        if qid:
+            return "wait"
+    qid = followup_question(repo, root, f, pk, str(rec.get("reason") or ""))
+    recs[pk] = {**rec, "question": qid, "parent": f.get("parent"), "key": f.get("key"), "ts": now()}
+    print(f"auto_work: {repo}: follow-up {f.get('parent')} {f.get('key')}: asked the owner ({qid}), no plan run until approved")
+    return "wait"
+
+
 def followup_step(repo: str, root: str, facts: dict) -> list[str]:
     """Start /plan for every owner-ruled follow-up with no dossier and no plan run that is live, queued, finished or waiting to
     be retried; at most FOLLOWUP_PER_TICK starts per call, a run at most FOLLOWUP_TRIES times, then an alarm in the state file.
@@ -566,6 +640,7 @@ def followup_step(repo: str, root: str, facts: dict) -> list[str]:
     seen: set[str] = set()
     changed = False
     grouping = followup_group_on()
+    approve = followups_approve_on(root)
 
     def full() -> bool:
         return len(out) + (1 if pool or retry else 0) >= FOLLOWUP_PER_TICK
@@ -583,8 +658,8 @@ def followup_step(repo: str, root: str, facts: dict) -> list[str]:
         rstate = str((rs or {}).get("state") or "")
         if rstate in LIVE or rstate == "done":
             continue   # live or queued: it is on it; done and still unlinked: a second run would duplicate the dossier, the dashboard alarms
-        if rec.get("triage") in ("covered", "stale"):
-            continue   # triage settled it: no plan run
+        if rec.get("triage") in ("covered", "stale") or rec.get("declined"):
+            continue   # triage settled it, or the owner dropped it: no plan run
         tries = int(rec.get("tries", 1 if rs else 0))
         if tries >= FOLLOWUP_TRIES:
             if not rec.get("alarm"):
@@ -614,8 +689,15 @@ def followup_step(repo: str, root: str, facts: dict) -> list[str]:
             print(f"auto_work: {repo}: follow-up {f.get('parent')} {f.get('key')}: triage {v.kind} {v.id or v.reason}, no plan run" + (f" ({err})" if err else ""))
             continue
         if v is not None and rec.get("triage") != "plan":
-            rec = recs[pk] = {**rec, "triage": "plan", "by": v.by}   # one triage per item: a retry never asks the model again
+            rec = recs[pk] = {**rec, "triage": "plan", "by": v.by, "reason": v.reason}   # one triage per item: a retry never asks the model again
             changed = True
+        if approve:   # the owner's approval is the go-ahead, never the marker alone
+            before = recs.get(pk)
+            g = followup_gate(repo, root, recs, f, pk, rec, tries)
+            changed |= recs.get(pk) != before
+            if g != "go":
+                continue
+            rec = recs.get(pk) or rec
         if grouping:
             pool.append((f, pk, rec, tries))
             continue
@@ -637,7 +719,7 @@ def start_followup(repo: str, root: str, recs: dict, f: dict, pk: str, tries: in
         with open(seed, "w", encoding="utf-8") as fh:
             fh.write(followup_brief(f))
         ok, msg = run_runner([sys.executable, runner_bin(), pk, "--root", root, "--command", "plan", "--seed", seed])
-    recs[pk] = {**{k: v for k, v in (recs.get(pk) or {}).items() if k in ("triage", "by")},
+    recs[pk] = {**{k: v for k, v in (recs.get(pk) or {}).items() if k in KEPT_ON_START},
                 "tries": tries + 1, "last": now(), "note": "" if ok else msg[:160], "parent": f.get("parent"), "key": f.get("key"), "ts": now()}
     print(f"auto_work: {repo}: follow-up {f.get('parent')} {f.get('key')}: " + (f"plan started ({pk})" if ok else "not started: " + msg))
     out.append(pk)
@@ -661,7 +743,7 @@ def start_group_run(repo: str, root: str, state: dict, members: list[tuple[dict,
         fh.write(followup_group_brief(fs, reason))
     ok, msg = run_runner([sys.executable, runner_bin(), gk, "--root", root, "--command", "plan", "--seed", seed])
     for f, pk, rec, tries in members:
-        recs[pk] = {**{k: v for k, v in rec.items() if k in ("triage", "by")}, "tries": tries + 1, "last": now(), "note": "" if ok else msg[:160],
+        recs[pk] = {**{k: v for k, v in rec.items() if k in KEPT_ON_START}, "tries": tries + 1, "last": now(), "note": "" if ok else msg[:160],
                     "parent": f.get("parent"), "key": f.get("key"), "group": gk, "ts": now()}
     state.setdefault("groups", {})[gk] = {"keys": [str(f.get("key")) for f in fs], "plan_keys": [pk for _f, pk, _r, _t in members], "reason": reason, "ts": now()}
     print(f"auto_work: {repo}: follow-ups {', '.join(str(f.get('key')) for f in fs)}: " + (f"one grouped plan run started ({gk}): {reason}" if ok else "grouped run not started: " + msg))
@@ -3476,7 +3558,7 @@ def plan_blocked_selftest(check) -> None:
 
 def followup_selftest(check) -> None:
     """The follow-up dossier launch: unlinked items only, no double start, the retry cap, the switch, legacy forms left alone."""
-    keys = ("ASD_RUNS_DIR", "ASD_STUB_AUTOMERGE_FILE", "ASD_RUNNER_BIN", "ASD_MERGE_BIN", "ASD_DELIVERY_FLOWS", "ASD_FOLLOWUP_RETRY_AFTER", "ASD_FOLLOWUP_SINCE", "ASD_FOLLOWUP_GROUP")
+    keys = ("ASD_RUNS_DIR", "ASD_STUB_AUTOMERGE_FILE", "ASD_RUNNER_BIN", "ASD_MERGE_BIN", "ASD_DELIVERY_FLOWS", "ASD_FOLLOWUP_RETRY_AFTER", "ASD_FOLLOWUP_SINCE", "ASD_FOLLOWUP_GROUP", "ASD_PROFILE", "ASD_QUESTIONS_DIR")
     saved = {k: os.environ.get(k) for k in keys}
     with tempfile.TemporaryDirectory() as tmp:
         runs, root, log_ = os.path.join(tmp, "runs"), os.path.join(tmp, "fu-repo"), os.path.join(tmp, "calls.txt")
@@ -3621,6 +3703,37 @@ def followup_selftest(check) -> None:
             facts["followUps"] = [fu("W-9 S-1"), fu("W-9 S-2")]
             n = len(calls()); tick_repo(repo, facts)
             check("follow-ups: ASD_FOLLOWUP_GROUP=0 never groups and never asks the model", [c.split()[1] for c in calls()[n:]] == ["seed-fu-w-9-s-1", "seed-fu-w-9-s-2"] and asked == [], (calls()[n:], asked))
+            # owner approval (`auto_work.followups: approve`): a question per item, nothing starts unanswered, A starts, B drops
+            qdir, prof = os.path.join(tmp, "q"), os.path.join(tmp, "profile.json")
+            os.makedirs(qdir); os.environ.update(ASD_QUESTIONS_DIR=qdir, ASD_PROFILE=prof)
+            json.dump({"auto_work": {"followups": "approve"}}, open(prof, "w"))
+            os.remove(followup_state_path(repo)); asked.clear()
+            facts["followUps"] = [fu("W-9 A-1", summary="alpha", seed="seed alpha"), fu("W-9 A-2", summary="beta")]
+            qs = lambda: sorted(x for x in os.listdir(qdir) if x.endswith(".jsonl"))
+            n = len(calls()); tick_repo(repo, facts)
+            ql = [json.loads(open(os.path.join(qdir, x)).readline()) for x in qs()]
+            check("follow-up approval: nothing starts; one owner question per item with the title, summary, seed and options A (plan) and B (drop)",
+                  calls()[n:] == [] and len(ql) == 2 and ql[0]["text"].startswith("Plan follow-up W-9 A-1 from W-9 as its own dossier? alpha Seed: seed alpha")
+                  and [o["key"] for o in ql[0]["options"]] == ["A", "B"] and "Plan it as a dossier" in ql[0]["options"][0]["label"] and ql[0]["options"][1]["label"] == "Drop it", (calls()[n:], ql))
+            tick_repo(repo, facts); tick_repo(repo, facts)
+            check("follow-up approval: unanswered, still nothing starts and the question is never posted twice", calls()[n:] == [] and len(qs()) == 2, (calls()[n:], qs()))
+            qid_of = lambda pk: (read_json(followup_state_path(repo), {}) or {})["items"][pk]["question"]
+            import ask_owner
+            ask_owner.write_line(ask_owner.path_of(qid_of("seed-fu-w-9-a-1")), {"ts": now(), "from": "owner", "kind": "answer", "option": "A"})
+            ask_owner.write_line(ask_owner.path_of(qid_of("seed-fu-w-9-a-2")), {"ts": now(), "from": "owner", "kind": "answer", "option": "B"})
+            tick_repo(repo, facts)
+            rec2 = (read_json(followup_state_path(repo), {}) or {})["items"]["seed-fu-w-9-a-2"]
+            check("follow-up approval: answer A starts the plan run through the normal path; answer B starts nothing",
+                  [c.split()[1] for c in calls()[n:]] == ["seed-fu-w-9-a-1"] and rec2.get("declined") is True, (calls()[n:], rec2))
+            check("follow-up approval: answer B logs FOLLOW-UP-DROPPED in the parent's worktree, never the main checkout",
+                  "FOLLOW-UP-DROPPED: W-9 A-2 — owner declined" in open(os.path.join(wt_, "W-9-x.md")).read()
+                  and "FOLLOW-UP-DROPPED" not in open(os.path.join(dd_, "W-9-x.md")).read())
+            n = len(calls()); tick_repo(repo, facts); tick_repo(repo, facts)
+            check("follow-up approval: the declined item never starts or asks again, the approved one is not started twice", len(calls()) == n and len(qs()) == 2, (calls()[n:], qs()))
+            json.dump({"auto_work": {"followups": "auto"}}, open(prof, "w"))
+            facts["followUps"] = [fu("W-9 A-3")]
+            n = len(calls()); tick_repo(repo, facts)
+            check("follow-up approval: with followups auto (the default) an item starts at once, no question", [c.split()[1] for c in calls()[n:]] == ["seed-fu-w-9-a-3"] and len(qs()) == 2, (calls()[n:], qs()))
             os.environ.pop("ASD_FOLLOWUP_TRIAGE")
             set_switch(repo, False); set_eager(repo, False)
             facts["followUps"].append(fu("W-9 H-1"))
