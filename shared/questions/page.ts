@@ -1423,8 +1423,11 @@ function siloGroups(runs, rr, live, nq) {
     (s.dossiers || []).forEach(d => { merged[d.id] = 1; if (open.has(s.branch)) stubOf[d.id] = s.branch; });
     if (open.has(s.branch)) (s.members || []).forEach(m => { stubOf[m.id] = s.branch; if (!m.noPr) prOn[m.id] = 1; if (m.pr && m.pr.url) prOf[m.id] = m.pr; });
   });
-  // The dossier's open PR: the one into its stub, else the live run's own branch PR (while it is open).
-  const prRow = (r) => prOf[r.id] || (r.pr && r.pr.url && r.pr.state === 'OPEN' ? { number: r.pr.number, url: r.pr.url, draft: !!r.pr.draft } : null);
+  // The dossier's open PRs, by number: the one into its stub, every open PR it owns whatever its base (a stacked PR too),
+  // and the live run's own branch PR while it is open.
+  const ownPrs = (rr && rr.prs) || {};
+  const prsRow = (r) => { const m = {}; [prOf[r.id]].concat(ownPrs[r.id] || [], r.pr && r.pr.url && r.pr.state === 'OPEN' ? [{ number: r.pr.number, url: r.pr.url, draft: !!r.pr.draft }] : [])
+    .forEach(p => { if (p && !m[p.number]) m[p.number] = p; }); return Object.keys(m).map(Number).sort((a, b) => a - b).map(n => m[n]); };
   const silos = new Map();
   const get = (br) => { if (!silos.has(br)) silos.set(br, { branch: br, name: nameOf(br), stub: (open.has(br) && stubs.find(x => x.branch === br)) || null, runs: [] }); return silos.get(br); };
   stubs.filter(s => open.has(s.branch)).forEach(s => get(s.branch));
@@ -1451,7 +1454,7 @@ function siloGroups(runs, rr, live, nq) {
       const ext = (r.blockedBy || []).filter(b => b !== parentOf(r))
         .filter(b => { const o = byId[b] || (siloOfId[b] && siloOfId[b].runs.find(x => x.id === b)); return !(o && (merged[b] || o.status === 'done')) && (r.prBlockers || {})[b] !== 'done'; })
         .map(b => ({ id: b, silo: ids.has(b) ? '' : (siloOfId[b] ? siloOfId[b].name : ''), pr: (r.prBlockers || {})[b] || '' }));
-      rows.push({ id: r.id, r, depth, bucket: bucket(r), waits: ext, pr: merged[r.id] ? null : prRow(r) });
+      rows.push({ id: r.id, r, depth, bucket: bucket(r), waits: ext, prs: merged[r.id] ? [] : prsRow(r) });
       (kids[r.id] || []).sort(byIdOrder).forEach(c => walk(c, depth + 1)); };
     (kids[''] || []).sort(byIdOrder).forEach(r => walk(r, 0));
     g.runs.filter(r => !seen[r.id]).sort(byIdOrder).forEach(r => walk(r, 0)); // a blocker cycle: still listed
@@ -1484,7 +1487,7 @@ function siloCard(repo, g) {
   const integ = s && s.canIntegrate ? integrateBtn(repo, s.branch) : null;
   const noPr = {}; if (s) (s.members || []).forEach(m => { if (m.noPr) noPr[m.id] = 1; });
   const planning = (S.plans || []).filter(p => p.repo === repo && p.claimed && s && planStubOf(repo, p) === s.branch && !g.rows.some(x => x.id === p.claimed)).map(planStubRow);
-  const rows = planning.concat(g.rows.map(x => stubRow(repo, x.id, { merged: x.bucket === 'merged', title: x.r.title, working: x.bucket === 'building' || x.bucket === 'waiting', noPr: !!noPr[x.id], depth: x.depth, prDraft: !!(x.pr && x.pr.draft), extra: x.bucket === 'merged' ? [] : (x.pr ? [prOpenBtn(x.pr)] : []).concat(waitChips(x.waits)) })));
+  const rows = planning.concat(g.rows.map(x => stubRow(repo, x.id, { merged: x.bucket === 'merged', title: x.r.title, working: x.bucket === 'building' || x.bucket === 'waiting', noPr: !!noPr[x.id], depth: x.depth, prDraft: x.prs.length > 0 && x.prs.every(p => p.draft), extra: x.bucket === 'merged' ? [] : x.prs.map(prOpenBtn).concat(waitChips(x.waits)) })));
   const name = s ? h('a', { class: 'title', href: hrefStub(repo, s.branch) }, [g.name]) : h('span', { class: 'title' }, [g.name]);
   const why = (g.why || '').split(/(?<=[.!?])\s/)[0];
   return h('div', { class: 'scard silo', 'data-k': 'silo:' + repo + '/' + (g.branch || '-') }, [

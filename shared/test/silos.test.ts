@@ -63,18 +63,31 @@ check("silo: a run parked on blocker PRs counts as parked, not building",
 check("silo: no batch at all is its own silo", siloGroups([{ id: "W-2", title: "x", status: "ready", batch: "", blockedBy: [] }], { batchPattern: "", open: [], stubs: [] }, live, () => 0)[0].name === "Not in a batch")
 
 {
-  // Each row carries its open PR: the one into the stub (with its draft state), else a live run's own open PR; a merged dossier none.
-  const rr2 = { ...rr, stubs: [{ ...rr.stubs[0], members: [{ id: "W-3", noPr: false, pr: { number: 31, url: "https://x/pull/31", draft: true } }, { id: "W-4", noPr: true }] }, ...rr.stubs.slice(1)] }
+  // Each row carries its open PRs: the one into the stub (with its draft state), any other open PR it owns (a stacked one),
+  // and a live run's own open PR; a merged dossier or a closed PR none.
+  const rr2 = { ...rr, prs: { "W-3": [{ number: 30, url: "https://x/pull/30", draft: false }, { number: 31, url: "https://x/pull/31", draft: true }], "W-5": [{ number: 52, url: "https://x/pull/52", draft: false }] },
+    stubs: [{ ...rr.stubs[0], members: [{ id: "W-3", noPr: false, pr: { number: 31, url: "https://x/pull/31", draft: true } }, { id: "W-4", noPr: true }] }, ...rr.stubs.slice(1)] }
   const rows = siloGroups([runs[0], runs[1], { ...runs[2], pr: { number: 44, url: "https://x/pull/44", state: "OPEN", draft: false } }, { ...runs[3], pr: { number: 50, url: "https://x/pull/50", state: "MERGED" } }], rr2, live, () => 0)
     .find((g: any) => g.branch === "feature/search").rows
-  const pr = (id: string) => rows.find((x: any) => x.id === id).pr
-  check("silo pr: the stub PR with its draft state", JSON.stringify(pr("W-3")) === JSON.stringify({ number: 31, url: "https://x/pull/31", draft: true }), JSON.stringify(pr("W-3")))
-  check("silo pr: a live run's own open PR, ready", JSON.stringify(pr("W-4")) === JSON.stringify({ number: 44, url: "https://x/pull/44", draft: false }), JSON.stringify(pr("W-4")))
-  check("silo pr: no PR for a merged dossier or a closed PR", pr("W-1") === null && pr("W-5") === null)
+  const nums = (id: string) => rows.find((x: any) => x.id === id).prs.map((p: any) => p.number + (p.draft ? "d" : "")).join(",")
+  check("silo pr: the stub PR and a stacked PR, by number, with draft state", nums("W-3") === "30,31d", nums("W-3"))
+  check("silo pr: a live run's own open PR", nums("W-4") === "44", nums("W-4"))
+  check("silo pr: a stacked PR of a dossier not on the stub; a closed run PR is left out", nums("W-5") === "52", nums("W-5"))
+  check("silo pr: no PR for a merged dossier", nums("W-1") === "")
   const btn = PAGE.match(/function prOpenBtn\([\s\S]*?\n\}/)?.[0] ?? ""
   check("silo pr: the row button opens the PR and says draft or ready", btn.includes("'data-act': 'open-url'") && btn.includes("'draft' : 'ready'") && PAGE.includes("act === 'open-url'"))
 }
-
+{
+  // dossierOpenPrs: every open PR a dossier owns, whatever its base; plan/ heads never count.
+  const { dossierOpenPrs } = await import("../questions/stubs.ts")
+  const m = dossierOpenPrs([{ id: "W-40", pr: "[https://x/pull/4243]", branch: "feat/eng-845-x" }, { id: "W-41" }], [
+    { number: 4243, headRefName: "feat/eng-845-x", baseRefName: "feat/eng-839-tests", url: "https://x/pull/4243", isDraft: false },
+    { number: 4300, headRefName: "feat/w-41-thing", baseRefName: "feature/a", url: "https://x/pull/4300", isDraft: true },
+    { number: 4301, headRefName: "plan/w-41", baseRefName: "main", url: "https://x/pull/4301" },
+  ])
+  check("dossierOpenPrs: a stacked PR is the dossier's; the id in the head counts; plan heads do not",
+    JSON.stringify(m) === JSON.stringify({ "W-40": [{ number: 4243, url: "https://x/pull/4243", draft: false }], "W-41": [{ number: 4300, url: "https://x/pull/4300", draft: true }] }), JSON.stringify(m))
+}
 // ---- the PR-wait chip text
 const wfp = PAGE.match(/const waitsForPrs = [^\n]*/)?.[0] ?? ""
 const pl = PAGE.match(/const prList = [^\n]*/)?.[0] ?? ""
