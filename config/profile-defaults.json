@@ -126,6 +126,7 @@
   },
   "auto_work": {
     "mode": "full",
-    "plan_blocked": true
+    "plan_blocked": true,
+    "followups": "auto"
   }
 }

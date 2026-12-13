@@ -50,7 +50,8 @@ When two principles pull apart, the earlier one wins.
    dossier is for work that a hard merge-ordering dependency or the size
    budget forces out (`/plan` Phase 3, "Scope: one dossier by default"), or that is a
    feature of its own; then log it (`FOLLOW-UP-DOSSIER:`), so it is planned
-   and not only mentioned.
+   and not only mentioned. With `auto_work.followups: approve` the marker only
+   proposes the dossier; the owner's approval starts it.
 
 ## Before launch
 

@@ -292,6 +292,7 @@ with the approval lint.
    log, then continue. When the ruling is "its own dossier" (a follow-up),
    also log `FOLLOW-UP-DOSSIER: <key> — <one-line summary>; seed: <the description>`
    in the same step: the runner plans it (a D-item keeps `DEFERRED-TRIAGE: D-n → dossier`).
+   With `auto_work.followups: approve` in the repository profile the marker only proposes a dossier: automatic work asks the owner, and only the owner's approval starts the plan run (`references/formats/repo-profile.md`).
 
 ## The server
 

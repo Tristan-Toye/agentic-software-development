@@ -435,7 +435,7 @@ the owner only when the fix would change behaviour or a contract.
 An owner-ruled `DEFERRED-TRIAGE: D-n → dossier` is also picked up by the
 runner's auto-work tick when this step did not plan it (references/runner.md,
 Follow-up dossiers); any other follow-up that needs its own dossier is logged
-as `FOLLOW-UP-DOSSIER: <key> — <summary>; seed: <description>`, never free text.
+as `FOLLOW-UP-DOSSIER: <key> — <summary>; seed: <description>`, never free text. With `auto_work.followups: approve` in the repository profile the marker only proposes a dossier: automatic work asks the owner, and only the owner's approval starts the plan run (`references/formats/repo-profile.md`).
 
 Call `phase_checkpoint` for `Fix-deferred — Step 7 — Plan the routed items`.
 

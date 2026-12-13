@@ -438,7 +438,9 @@ the recorded checkpoints.
   item routed to its own dossier, under the key `<repo>.<ID>.plan-D-n`, so
   several items plan at once beside any run of the source. `/fix-deferred`
   Step 7 starts one per routed item; the dashboard's Plan it starts one.
-- **Follow-up dossiers (auto-work tick):** every build-log line
+- **Follow-up dossiers (auto-work tick):** (with `auto_work.followups: approve` nothing below
+  starts on its own: the tick posts one owner question per item that triage sends to `plan`, and
+  only answer A starts the run; B logs `FOLLOW-UP-DROPPED: <key> — owner declined` in the parent.) Every build-log line
   `FOLLOW-UP-DOSSIER: <key> — <one-line summary>; seed: <the description>` (key
   like `W-215 F-2` or `W-213 Q4`) and every owner-ruled
   `DEFERRED-TRIAGE: D-n → dossier` with no linked dossier is planned by

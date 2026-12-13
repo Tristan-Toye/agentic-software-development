@@ -106,6 +106,11 @@ def auto_work_plan_blocked(root: str = ".") -> bool:
     return bool(_profile(root)["auto_work"]["plan_blocked"])
 
 
+def auto_work_followups(root: str = ".") -> str:
+    """`auto_work.followups`: `auto` (a follow-up dossier is planned as soon as it is logged) or `approve` (the owner approves each one first)."""
+    return _profile(root)["auto_work"]["followups"]
+
+
 def kanban_target(root: str = ".") -> str:
     return _profile(root)["delivery"]["kanban"]["target"]
 
