@@ -163,6 +163,7 @@ def selftest() -> int:
         g("switch", "-q", "-c", "feat/x")
         w("src/b.ts", "b\n" * 40)
         w("src/b.test.ts", "new test\n" * 30)
+        w("src/c.db.spec.ts", "new spec\n" * 5)
         w("src/a.test.ts", "old test\nchanged\n")
         os.remove(os.path.join(td, "src/gone.test.ts"))
         g("add", "-A"); g("commit", "-qm", "build")
@@ -175,11 +176,12 @@ def selftest() -> int:
         check("a modified test file is restored to the base version, not deleted",
               open(os.path.join(td, "src/a.test.ts")).read() == "old test\n" * 4)
         check("a deleted test file is restored", os.path.exists(os.path.join(td, "src/gone.test.ts")))
+        check("a .spec.ts file counts as a test file", not os.path.exists(os.path.join(td, "src/c.db.spec.ts")))
         check("production code stays", os.path.exists(os.path.join(td, "src/b.ts")))
         check("the functional branch only gained a commit", g("rev-list", "--count", f"{pre}..HEAD").strip() == "1")
         names = g("diff", "--name-status", "feat/x", "feat/x-tests").splitlines()
         check("the tests branch differs from the functional one by the tests alone",
-              sorted(n.split("\t")[1] for n in names) == ["src/a.test.ts", "src/b.test.ts", "src/gone.test.ts"], str(names))
+              sorted(n.split("\t")[1] for n in names) == ["src/a.test.ts", "src/b.test.ts", "src/c.db.spec.ts", "src/gone.test.ts"], str(names))
         check("the tests branch holds the tests as built", g("show", "feat/x-tests:src/b.test.ts") == "new test\n" * 30
               and g("show", "feat/x-tests:src/a.test.ts") == "old test\nchanged\n")
         check("the tests branch deletes the deleted file again", subprocess.run(["git", "-C", td, "cat-file", "-e", "feat/x-tests:src/gone.test.ts"], capture_output=True).returncode != 0)
