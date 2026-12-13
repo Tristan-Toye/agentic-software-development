@@ -6,7 +6,8 @@ import { STATUS_ACTION } from "./slack.ts"
 export type StatusRun = {
   repo: string; id: string; title: string
   state: string                    // running | testing | waiting | paused | stopped | failed | done | "" (no runner)
-  waitingFor?: "stub" | "ci" | "login"   // waiting for the stub being integrated, its CI or an account sign-in, not for the owner
+  waitingFor?: "stub" | "ci" | "login" | "pr"   // waiting for the stub being integrated, its CI, an account sign-in or PRs to merge, not for the owner
+  mergePrs?: number[]
   phase: string; phaseName: string
   account?: string; started?: string; resumesAt?: string
   context?: number                 // the orchestrator's live context, tokens
@@ -51,7 +52,7 @@ export function agentCounts(updates: Update[]): { running: number; done: number;
   return { running: open.size, done, flagged }
 }
 
-const WAITING_FOR = { stub: "⏳ queued · waiting for the stub", ci: "⏳ waiting on CI", login: "⏳ waiting for an account sign-in" } as const
+const WAITING_FOR = { stub: "⏳ queued · waiting for the stub", ci: "⏳ waiting on CI", login: "⏳ waiting for an account sign-in", pr: "⏳ waiting for its blocker PRs to merge" } as const
 
 const STATE: Record<string, string> = {
   running: "🟢 in progress", testing: "🧪 testing · slot released", waiting: "🟡 waiting for you", paused: "⏸ paused · usage limit",
@@ -63,7 +64,7 @@ const hhmm = (ts: string) => { const d = new Date(ts); return Number.isFinite(d.
 export function runStatusText(r: StatusRun, now: number): string {
   const lines: string[] = []
   lines.push(`*<${r.link}|${esc(r.id)}>* — ${esc(clip(r.title, 90))}`)
-  const head: string[] = [r.state === "waiting" && r.waitingFor ? WAITING_FOR[r.waitingFor] : STATE[r.state] ?? (r.state || "not running")]
+  const head: string[] = [r.state === "waiting" && r.waitingFor === "pr" && r.mergePrs?.length ? `⏳ waiting for ${r.mergePrs.map((n) => "#" + n).join(", ")} to merge` : r.state === "waiting" && r.waitingFor ? WAITING_FOR[r.waitingFor] : STATE[r.state] ?? (r.state || "not running")]
   if (r.phase && r.phase !== "plan") head.push(`Phase ${esc(r.phase)}${r.phaseName ? ` · ${esc(r.phaseName)}` : ""}`)
   else if (["running", "testing", "waiting", "paused", "queued"].includes(r.state)) head.push("starting")
   if (r.state === "paused" && r.resumesAt) head.push(`resumes ${hhmm(r.resumesAt)}`)

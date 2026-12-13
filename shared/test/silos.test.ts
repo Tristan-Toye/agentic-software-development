@@ -1,0 +1,93 @@
+// Run: bun --no-install shared/test/silos.test.ts
+// The repo page's work-by-silo view (one silo per batch branch, its goal, progress and dossier tree), the profile switch that
+// hides deferred items where a repo turns them off, and the "parked · waits for PRs to merge" state of a run.
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+const tmp = mkdtempSync(join(tmpdir(), "silos-"))
+const profiles = join(tmp, "profiles")
+mkdirSync(profiles)
+process.env.ASD_PROFILES_DIR = profiles
+delete process.env.ASD_PROFILE
+delete process.env.CLAUDE_PLUGIN_ROOT
+
+const fails: string[] = []
+const check = (name: string, ok: boolean, detail = "") => ok || fails.push(name + (detail ? ` (${detail})` : ""))
+
+const { PAGE } = await import("../questions/page.ts")
+const { withProfile } = await import("../questions/runs.ts")
+
+// ---- siloGroups: the pure grouping behind the cards
+const src = PAGE.match(/function siloGroups\([\s\S]*?\n\}/)?.[0] ?? ""
+check("page: siloGroups is a standalone function", !!src)
+const siloGroups = new Function(src + "; return siloGroups")()
+const live = (r: any) => !!r.runner && ["running", "testing", "waiting"].includes(r.runner.state)
+const rr = {
+  batchPattern: "feature/<name>", open: ["feature/search", "feature/empty"],
+  stubs: [
+    { branch: "feature/search", state: "accepting", members: [{ id: "W-3", noPr: false }, { id: "W-4", noPr: false }], dossiers: [{ id: "W-1", title: "Index" }] },
+    { branch: "feature/empty", state: "accepting", members: [], dossiers: [] },
+    { branch: "feature/old", state: "merged", members: [], dossiers: [{ id: "W-9", title: "Old" }] },
+  ],
+}
+const runs = [
+  { id: "W-1", title: "Search index", summary: "Users find anything. Second sentence.", status: "done", batch: "search", blockedBy: [] },
+  { id: "W-3", title: "Search UI", status: "pr", batch: "search", blockedBy: ["W-1"] },
+  { id: "W-4", title: "Search tools", status: "building", batch: "search", blockedBy: ["W-3"], runner: { state: "running" } },
+  { id: "W-5", title: "Search ranking", status: "ready", batch: "search", blockedBy: ["W-3", "W-7"] },
+  { id: "W-7", title: "Drop old table", status: "planned", batch: "drop-table", blockedBy: ["PR-12"], prBlockers: { "PR-12": "open" } },
+  { id: "W-8", title: "Gone", status: "dropped", batch: "search", blockedBy: [] },
+  { id: "W-9", title: "Old work", status: "done", batch: "old", blockedBy: [] },
+]
+const gs = siloGroups(runs, rr, live, (r: any) => (r.id === "W-7" ? 1 : 0))
+const by = (b: string) => gs.find((g: any) => g.branch === b)
+const search = by("feature/search")
+check("silo: one per batch branch, the open stubs included even when empty", !!search && !!by("feature/drop-table") && !!by("feature/old") && by("feature/empty")?.empty === true, gs.map((g: any) => g.branch).join(","))
+check("silo: a dropped dossier is left out", !search.rows.some((x: any) => x.id === "W-8"))
+check("silo: name and goal come from the branch and the root dossier", search.name === "Search" && search.goal === "Search index" && search.why.startsWith("Users find anything."))
+check("silo: the tree stacks each dossier under its same-silo blocker",
+  JSON.stringify(search.rows.map((x: any) => x.id + ":" + x.depth)) === '["W-1:0","W-3:1","W-4:2","W-5:2"]', JSON.stringify(search.rows.map((x: any) => x.id + ":" + x.depth)))
+check("silo: the buckets (merged into the stub, PR ready, building, ready)",
+  JSON.stringify(search.count) === JSON.stringify({ merged: 1, pr: 1, building: 1, ready: 1 }), JSON.stringify(search.count))
+const w5 = search.rows.find((x: any) => x.id === "W-5")
+check("silo: a blocker in another silo is a wait chip naming that silo", JSON.stringify(w5.waits) === JSON.stringify([{ id: "W-7", silo: "Drop table", pr: "" }]), JSON.stringify(w5.waits))
+const w7 = by("feature/drop-table").rows[0]
+check("silo: a PR blocker is a wait with its state", w7.waits.length === 1 && w7.waits[0].id === "PR-12" && w7.waits[0].pr === "open")
+check("silo: a merged dossier is no longer a wait", siloGroups([{ ...runs[3], blockedBy: ["W-9"] }, runs[6]], rr, live, () => 0).find((g: any) => g.branch === "feature/search").rows[0].waits.length === 0)
+check("silo: a fully merged silo with no stub PR is delivered", by("feature/old").done === true && search.done === false)
+check("silo: questions first, then live work, then not started, delivered and empty last",
+  gs[0].branch === "feature/drop-table" && gs[1].branch === "feature/search" && gs[gs.length - 1].rank === 4, gs.map((g: any) => g.branch + ":" + g.rank).join(","))
+check("silo: a run parked on blocker PRs counts as parked, not building",
+  siloGroups([{ ...runs[2], runner: { state: "waiting", waitingFor: "pr" } }], rr, live, () => 0).find((g: any) => g.branch === "feature/search").count.waiting === 1)
+check("silo: no batch at all is its own silo", siloGroups([{ id: "W-2", title: "x", status: "ready", batch: "", blockedBy: [] }], { batchPattern: "", open: [], stubs: [] }, live, () => 0)[0].name === "Not in a batch")
+
+// ---- the PR-wait chip text
+const wfp = PAGE.match(/const waitsForPrs = [^\n]*/)?.[0] ?? ""
+const pl = PAGE.match(/const prList = [^\n]*/)?.[0] ?? ""
+const f = new Function(wfp + "\n" + pl + "; return [waitsForPrs, prList]")()
+check("pr wait: only a waiting runner with waitingFor pr", f[0]({ state: "waiting", waitingFor: "pr" }) === true && f[0]({ state: "waiting", waitingFor: "stub" }) === false && f[0](null) === false)
+check("pr wait: the chip names the PRs", f[1]([4198, 4245]) === "#4198, #4245" && f[1]([]) === "its blocker PRs")
+
+// ---- withProfile: deferred items hidden where the profile turns them off
+const main = join(tmp, "repo")
+mkdirSync(main)
+Bun.spawnSync(["git", "init", "-q", main])
+const base = { main, root: main, file: join(main, ".discovery/dossiers/W-1-search-index.md"), batchFm: "", deferred: { items: [{ id: "D-1" }], pr: "1", report: true, branch: "b" } as any, deferredOpen: 1, controls: { "fix-deferred": { show: true, ok: true, reason: "" } } as any }
+let w = withProfile(base)
+check("profile: deferred items shown by default", w.deferred.items.length === 1 && w.deferredOpen === 1 && w.controls["fix-deferred"].show === true)
+check("profile: batch from the file name only with unbatched own (default shared)", w.batch === "")
+// A new profiles folder: the profile facts are kept a few seconds per repository and profiles folder (batch.ts).
+const profiles2 = join(tmp, "profiles2")
+mkdirSync(profiles2)
+process.env.ASD_PROFILES_DIR = profiles2
+writeFileSync(join(profiles2, "repo.json"), JSON.stringify({ features: { deferred: false }, delivery: { stub: { unbatched: "own" } } }))
+w = withProfile(base)
+check("profile: features.deferred false hides the items, the count and the Fix deferred control",
+  w.deferred.items.length === 0 && w.deferredOpen === 0 && w.controls["fix-deferred"].show === false && w.deferred.report === false, JSON.stringify(w.deferred))
+check("profile: unbatched own derives the batch from the file name", w.batch === "search-index", w.batch)
+check("profile: a batch: line wins", withProfile({ ...base, batchFm: "rfq-last-mile" }).batch === "rfq-last-mile")
+
+for (const x of fails) console.log(`FAIL  ${x}`)
+console.log(fails.length ? `silos: ${fails.length} failure(s)` : "silos: ok")
+process.exit(fails.length ? 1 : 0)

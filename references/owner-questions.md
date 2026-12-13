@@ -687,9 +687,11 @@ restarted server answers at once from them while its first scan runs.
     server passes each dossier's live control (`--run-controls`), so a dossier
     whose run stopped or failed shows ↻ (resume) instead, and the report is
     regenerated when a runner starts or stops. The
-    stubs section also lists, under "Deferred on merged work", the dossiers with
-    open deferred issues that no open stub card shows (their stub merged); a
-    dossier on an open card shows its deferred count on its row instead. A dossier's
+    silo section also lists, under "Deferred on merged work", the dossiers with
+    open deferred issues that no active silo card shows; a dossier on a card
+    shows its deferred count on its row instead. A repository whose profile sets
+    `features.deferred: false` shows no deferred items, counts or Fix deferred
+    anywhere (`runs.ts` `withProfile` empties them). A dossier's
     page shows its **Deferred issues**, parsed from the ledger in its build log
     (`- D-n <kind> <title> — <path:line> — <risk> — <why> — contract: <c> — effort: <e>`;
     the report's summary table supersedes the line's contract and effort, and
@@ -767,15 +769,20 @@ restarted server answers at once from them while its first scan runs.
     and the checked-out branch has the pre-build copy until the PR merges; the
     open-work report overlays the same copy. A done dossier stays under its
     stub while its PR into the stub is open. A click on a dossier
-    navigates the top window to `/repo/<repo>/<ID>`. **The stubs section**
-    (above Open work): every open (not merged) stub, newest first, as a card:
-    branch, state chip, step, PR + CI dot; under it a tree of its dossiers,
-    as grouped rows (In progress, PR open · waiting for your merge, Merged into the stub; the merged group folds when it has more than six), each row the id, title and where it stands: first the in-progress ones (phase n · name, a live dot while a runner or
-    session is active, an open-question badge, a "no PR yet" chip where it
-    applies), then the done ones (merged on the stub). A sub-item opens that
-    dossier's view, the card opens the stub view. Running dossiers that belong
-    to no stub form a small "In progress" list above the stubs; a collapsed
-    "Merged stubs" list closes the section. `/repo/<repo>/graph` redirects here.
+    navigates the top window to `/repo/<repo>/<ID>`. **Work by silo**
+    (above Open work, `siloGroups` and `siloCard` in page.ts): one card per silo, the batch its dossiers build
+    (`batch:` front matter, else with `delivery.stub.unbatched: own` the file slug; `runs.ts` `withProfile` puts it on
+    each run as `batch`). A dossier belongs to the open stub that lists it, else to its batch's branch, so a batch
+    with no branch cut yet is a silo too. A card shows the silo's name (the branch without its prefix), the branch,
+    the stub's state chip, step, PR + CI dot and Integrate where the stub has them, "no branch yet" where none is cut,
+    a question badge, **Builds towards:** the title and first summary sentence of its root dossier (the one no
+    other dossier of the silo stacks under), a progress bar (merged, PR ready, building, parked, stopped
+    mid-build, ready to build, planned) and the dossiers as a tree: a dossier blocked by one of the same silo
+    sits indented under it; any other blocker not yet done is a "waits for W-n · <other silo>" or "waits for #n"
+    chip on its row. Silos with an open question come first, then live work, then PRs and integrations, then
+    work not started; empty open branches and delivered silos (every dossier merged, no stub PR left) fold
+    below. A sub-item opens that dossier's view, the silo name opens the stub view. A collapsed
+    "Merged branches" list closes the section. `/repo/<repo>/graph` redirects here.
     **Which in-progress dossiers sit under a stub** (`stubMembers`): one whose
     open PR targets that stub branch (`gh pr list --base <branch> --state open
     --json number,headRefName`, cached 2 min, 10 s timeout; matched by the

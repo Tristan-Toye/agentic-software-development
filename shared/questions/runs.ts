@@ -7,6 +7,7 @@ import type { Question } from "./store.ts"
 import { emitChange } from "./events.ts"
 import { blockedByOf, controlsFor, isPrBlocker, prBlockerStatus, resolveTicketBlockers, type Controls } from "./controls.ts"
 import { branchedWork } from "./deliveryflows.ts"
+import { batchBranches, deferredOn, dossierBatch } from "./batch.ts"
 import { applyPending } from "./pending.ts"
 import { planningRunsAsync } from "./planning.ts"
 import { IO_CONCURRENCY, mapLimit, readText } from "./asyncio.ts"
@@ -39,6 +40,10 @@ export type Run = {
   /** Delivery lane from the dossier front matter (`kanban`); empty for the stub flow. */
   delivery?: string
   deferred: Deferred; deferredOpen: number; runnerLog: string
+  /** The `batch:` front matter as written (the scan keeps it raw); `batch` is derived from it per request. */
+  batchFm?: string
+  /** The dossier's batch (its functional silo on the repo page): scripts/branches.py `dossier_batch`, "" for the shared unnamed batch. */
+  batch?: string
   /** Owner-ruled follow-up dossiers of this dossier that have no dossier yet (marker, deferred item or legacy free text), each with where its /plan stands. */
   followUps?: FollowUpView[]
   /** The follow-up lines of the build log as scanned (links applied); `followUps` is built from them, fresh on every request. */
@@ -936,7 +941,7 @@ export async function buildRuns(questions: Question[], now = Date.now()): Promis
       repo: repoName, repoLabel: repoLabel(d.main), root: d.worktree, worktree: wt, file: d.file,
       phase, phaseName: phaseNameOf(PHASE_NAMES, phase), lastActivity: lastLine(log), logLines: Math.max(0, logLength(d.text)), session, pr, questions: qs, answered: [],
       running: isRunning(status) || runnerActive(runner), summary: summaryOf(d.text), updates: readUpdates(runKey), runner, runKey,
-      main, delivery: f.delivery === "kanban" ? "kanban" : "", blockedBy: blockedByOf(f.blocked_by), controls: controlsFor({ status, blockedBy: blockedByOf(f.blocked_by), runner }, () => undefined), view: "dossier",
+      main, batchFm: f.batch ?? "", delivery: f.delivery === "kanban" ? "kanban" : "", blockedBy: blockedByOf(f.blocked_by), controls: controlsFor({ status, blockedBy: blockedByOf(f.blocked_by), runner }, () => undefined), view: "dossier",
       runnerLog: runner ? join(runsDir(), `${runKey}.runner.log`) : "",
       ...(() => {
         for (const x of deferredSources(log)) sources.set(`${repoName}/${x.src}/${x.item}`, f.id!)
@@ -1152,5 +1157,14 @@ export async function getRuns(questions: () => Question[], opts: { fresh?: boole
     const p = planByRepo.get(r.repo)![r.id.toUpperCase()]
     return p && p.key !== r.runKey ? p : null
   }
-  return { ...cached, refreshing: !scannedLive || inflight !== null, runs: live.map((r0) => { const r = { ...r0, blockedBy: resolveTicketBlockers(r0.blockedBy, (k) => (isPrBlocker(k) ? undefined : idByTicket.get(`${r0.repo}/${k}`))) }; const planningRun = planningOf(r); return applyPending({ ...r, prBlockers: prOf(r), planningRun, controls: controlsFor({ ...r, planning: planningRun }, statusOf(r.repo)) }, now) }) }
+  return { ...cached, refreshing: !scannedLive || inflight !== null, runs: live.map((r0) => { const r = { ...r0, blockedBy: resolveTicketBlockers(r0.blockedBy, (k) => (isPrBlocker(k) ? undefined : idByTicket.get(`${r0.repo}/${k}`))) }; const planningRun = planningOf(r); return applyPending(withProfile({ ...r, prBlockers: prOf(r), planningRun, controls: controlsFor({ ...r, planning: planningRun }, statusOf(r.repo)) }), now) }) }
+}
+
+/** What the repository profile adds to a run on every request: its batch, and, under `features.deferred: false`, no
+ * deferred items, counts or "Fix deferred" (the repository keeps no deferred report, so the dashboard shows none). */
+export function withProfile<T extends { main: string; root: string; file: string; batchFm?: string; deferred: Deferred; deferredOpen: number; controls: Controls }>(r: T): T & { batch: string } {
+  const main = r.main || r.root
+  const batch = main ? dossierBatch(r.batchFm, r.file, batchBranches(main).unbatched) : ""
+  if (!main || deferredOn(main)) return { ...r, batch }
+  return { ...r, batch, deferred: { items: [], pr: "", report: false, branch: "" }, deferredOpen: 0, controls: { ...r.controls, "fix-deferred": { ...r.controls["fix-deferred"], show: false } } }
 }
