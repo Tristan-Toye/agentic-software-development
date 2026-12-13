@@ -48,6 +48,8 @@ a.stretch::after{content:"";position:absolute;inset:0;border-radius:12px}
 .badge.warn{background:var(--warnbg);color:var(--warn)}.badge.info{background:var(--accbg);color:var(--acc)}.badge.ok{background:var(--okbg);color:var(--ok)}
 .chip{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;padding:1px 9px;border-radius:10px;background:var(--chip);color:var(--fg);white-space:nowrap;line-height:1.6;text-decoration:none}
 button.chip{border:0;font-family:inherit;cursor:pointer}button.chip:hover{text-decoration:underline}
+.btn.prbtn{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;font-weight:600}.btn.prbtn:hover{border-color:var(--acc);color:var(--acc)}.btn.prbtn.draft{border-style:dashed}
+.prbtn .prst{font-size:10.5px;font-weight:700;letter-spacing:.03em;text-transform:uppercase;padding:0 6px;border-radius:6px;line-height:1.6}.prbtn.ready .prst{color:var(--ok);background:var(--okbg)}.prbtn.draft .prst{color:var(--mut);background:var(--chip)}
 .chip.info{background:var(--accbg);color:var(--acc)}.chip.warn{background:var(--warnbg);color:var(--warn)}.chip.ok{background:var(--okbg);color:var(--ok)}.chip.bad{background:var(--badbg);color:var(--bad)}
 .chip .dot{width:6px;height:6px;background:currentColor}
 .btn{font:inherit;font-size:12.5px;padding:3px 11px;border:1px solid var(--bd);border-radius:8px;background:var(--card);color:var(--fg);cursor:pointer;text-decoration:none;display:inline-block}
@@ -297,8 +299,8 @@ function prChip(pr) {
 /* A dossier's open PR on a row that is itself a link: a button (no link inside a link) that opens the PR in a new tab,
    saying whether it is still a draft or ready for review. */
 function prOpenBtn(p) {
-  return h('button', { class: 'chip act ' + (p.draft ? TONE.queued : TONE.ok), type: 'button', 'data-act': 'open-url', 'data-url': p.url,
-    title: 'Open PR #' + p.number + ' in a new tab · ' + (p.draft ? 'still a draft: not ready for review' : 'ready for review') }, ['PR #' + p.number + ' · ' + (p.draft ? 'draft' : 'ready') + ' ↗']);
+  return h('button', { class: 'btn sm prbtn ' + (p.draft ? 'draft' : 'ready'), type: 'button', 'data-act': 'open-url', 'data-url': p.url,
+    title: 'Open PR #' + p.number + ' in a new tab · ' + (p.draft ? 'still a draft: not ready for review' : 'ready for review') }, ['Open PR #' + p.number + ' ↗', h('span', { class: 'prst' }, [p.draft ? 'draft' : 'ready'])]);
 }
 
 // ---- visual review (VR-03): the change graph of a dossier. The server lays it out (ELK); this only draws boxes and points.

@@ -782,7 +782,7 @@ restarted server answers at once from them while its first scan runs.
     sits indented under it; any other blocker not yet done is a "waits for W-n · <other silo>" or "waits for #n"
     chip on its row. Each open PR a dossier owns (its PR into the stub, a PR stacked on another branch, a live
     run's own open PR; `dossierOpenPrs` in stubs.ts, `prs` on each repo in `/api/stubs`) is a
-    "PR #n · draft" or "PR #n · ready" button on its row that opens the PR in a new tab; a built dossier whose PR is
+    "Open PR #n" button on its row with a READY (green) or DRAFT (grey, dashed) badge that opens the PR in a new tab; a built dossier whose PR is
     PRs are all still drafts reads "built · PR still a draft", not "PR ready". Silos with an open question come first, then live work, then PRs and integrations, then
     work not started; empty open branches and delivered silos (every dossier merged, no stub PR left) fold
     below. A sub-item opens that dossier's view, the silo name opens the stub view. A collapsed
