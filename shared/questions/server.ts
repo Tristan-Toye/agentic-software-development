@@ -1193,7 +1193,11 @@ export async function handle(req: Request): Promise<Response> {
  * Live /plan runs of a deferred item whose dossier is not written yet (`<repo>.<src>.plan-<D-n>.runner.json` with no
  * dossier carrying its key): Running now shows them, linked to the source dossier, until the new dossier takes over.
  */
-async function planRuns(runs: Run[]): Promise<{ key: string; repo: string; src: string; item: string; claimed?: string; batch: string; title: string; state: string; started: string; account?: string; stage: string; last: string; lastTs: string }[]> {
+/** What a waiting /plan run waits for, as the dossier runs carry it: a blocker-PR or CI wait is not a wait for the owner. */
+function planWait(rn: { state: string; waitingFor?: string; mergePrs?: number[] }): { waitingFor?: string; mergePrs?: number[] } {
+  return rn.state === "waiting" && rn.waitingFor ? { waitingFor: rn.waitingFor, ...(rn.mergePrs?.length ? { mergePrs: rn.mergePrs } : {}) } : {}
+}
+async function planRuns(runs: Run[]): Promise<{ key: string; repo: string; src: string; item: string; claimed?: string; batch: string; title: string; state: string; started: string; account?: string; stage: string; last: string; lastTs: string; waitingFor?: string; mergePrs?: number[] }[]> {
   const taken = new Set(runs.map((r) => r.runKey).filter(Boolean))
   let names: string[] = []
   try { names = (await readdir(runsDir())).filter((n) => /\.(plan-D-\d+|seed-[a-z0-9-]+)\.runner\.json$/.test(n)) } catch { return [] }
@@ -1213,7 +1217,7 @@ async function planRuns(runs: Run[]): Promise<{ key: string; repo: string; src: 
       // Once /plan numbered the dossier, the row names it: "W-219 (seed: single-migration-owner)".
       const claims = await planningRunsAsync(sm[1], runsDir())
       const claimed = Object.keys(claims).filter((id) => claims[id].key === key).sort()[0]
-      out.push({ key, repo: sm[1], src: "", item: sm[2], ...(claimed ? { claimed } : {}), batch: brief === null ? "" : briefBatch(brief), title: first || sm[2], state: rn.state, started: rn.started, account: rn.account, stage: rn.stage, last: note?.text ?? "", lastTs: note?.ts ?? "" })
+      out.push({ key, repo: sm[1], src: "", item: sm[2], ...(claimed ? { claimed } : {}), batch: brief === null ? "" : briefBatch(brief), title: first || sm[2], state: rn.state, ...planWait(rn), started: rn.started, account: rn.account, stage: rn.stage, last: note?.text ?? "", lastTs: note?.ts ?? "" })
       continue
     }
     const m = key.match(/^(.+)\.([A-Z][A-Z0-9]*-\d+)\.plan-(D-\d+)$/)
@@ -1224,7 +1228,7 @@ async function planRuns(runs: Run[]): Promise<{ key: string; repo: string; src: 
     const it = src?.deferred.items.find((i) => i.id === m[3])
     const ups = await readUpdatesAsync(key, runsDir(), 50)
     const note = ups.find((u) => !u.auto && u.kind === "update") ?? ups[0]
-    out.push({ key, repo: m[1], src: m[2], item: m[3], batch: "", title: it?.title || `${m[2]} ${m[3]}`, state: rn.state, started: rn.started, account: rn.account, stage: rn.stage, last: note?.text ?? "", lastTs: note?.ts ?? "" })
+    out.push({ key, repo: m[1], src: m[2], item: m[3], batch: "", title: it?.title || `${m[2]} ${m[3]}`, state: rn.state, ...planWait(rn), started: rn.started, account: rn.account, stage: rn.stage, last: note?.text ?? "", lastTs: note?.ts ?? "" })
   }
   return out
 }

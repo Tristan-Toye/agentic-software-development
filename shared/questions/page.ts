@@ -1169,10 +1169,12 @@ function accountsView() {
 /* A /plan run before its dossier exists. From a deferred item it links to the source dossier's Deferred tab; from a
    free-form seed it shows the seed slug, then "W-219 (seed: slug)" once the run numbered the dossier. */
 function planLabel(p) { const slug = p.item.replace(/^seed-/, ''); return p.src ? p.src + ' ' + p.item : p.claimed ? p.claimed + ' (seed: ' + slug + ')' : p.item; }
+/* A /plan run as activityOf reads a runner: its wait (blocker PRs, CI) travels with it, so it never reads "waiting for you" without a question. */
+function planRn(p) { return { command: 'plan', state: p.state, waitingFor: p.waitingFor, mergePrs: p.mergePrs }; }
 function planRow(p) {
-    const right = [activityOf({ command: 'plan', state: p.state }, '', '')]; if (p.account) right.push(h('span', { class: 'rmeta mono', title: 'Account this run uses' }, [p.account]));
+    const right = [activityOf(planRn(p), '', '')]; if (p.account) right.push(h('span', { class: 'rmeta mono', title: 'Account this run uses' }, [p.account]));
     // A free-form /plan (src empty): no source dossier to link to.
-    return (h(p.src ? 'a' : 'div', { class: 'srow', ...(p.src ? { href: hrefItem(p.repo, p.src) } : {}), 'data-k': 'plan:' + p.key, 'data-rank': String(p.state === 'waiting' ? 0 : p.state === 'running' || p.state === 'testing' ? 1 : 2) }, [h('span', { class: 'sid mono' }, [planLabel(p)]),
+    return (h(p.src ? 'a' : 'div', { class: 'srow', ...(p.src ? { href: hrefItem(p.repo, p.src) } : {}), 'data-k': 'plan:' + p.key, 'data-rank': String(p.state === 'waiting' && !p.waitingFor ? 0 : p.state === 'running' || p.state === 'testing' ? 1 : 2) }, [h('span', { class: 'sid mono' }, [planLabel(p)]),
       h('span', { class: 'sname' }, [h('span', {}, ['Planning: ' + p.title]), h('span', { class: 'small mut rsub' }, [rlabel(p.repo) + (p.src ? ' · new dossier from ' + p.src + ' ' + p.item : ' · new dossier from a free-form brief') + (p.lastTs ? ' · ' : ''), p.lastTs ? when(p.lastTs, 'last update ') : null])]),
       h('span', { class: 'sright' }, right)]));
   }
@@ -1305,6 +1307,8 @@ async function mergeAct(btn, act) {
 function heldByDeferred(r) {
   return (r.status === 'done' || r.status === 'pr') && r.deferredOpen > 0 && !(S.auto[r.repo] && S.auto[r.repo].mode === 'handoff');
 }
+/* The live /plan run writing this dossier (a seed or plan-from-deferred run that claimed its id), if any. */
+function planOfRun(r) { return r && r.planningRun ? (S.plans || []).find(p => p.key === r.planningRun.key) || null : null; }
 function stubRow(repo, id, o) {
   const r = S.runs.find(x => x.repo === repo && x.id === id); const nq = r ? openQs(r) : [];
   const title = (r && r.title) || o.title || '';
@@ -1319,6 +1323,7 @@ function stubRow(repo, id, o) {
     // Open deferred items keep eager merge from queueing it (auto_work.held_by_deferred): say that, not "waiting for your merge".
     else if (!o.noPr && heldByDeferred(r)) right.push(chip('PR ready · held by ' + r.deferredOpen + ' open deferred · fix or rule them', 'pending'));
     else if (r.status === 'done' || r.status === 'pr') right.push(chip(o.noPr ? 'finished · no PR' : 'PR ready · waiting for your merge', 'done'));
+    else if (planOfRun(r)) right.push(activityOf(planRn(planOfRun(r)), '', ''));
     else if (!runnerActive(rn) && (r.status === 'ready' || r.status === 'planned')) right.push(chip(r.status === 'ready' ? 'ready to build' : 'planned · not approved yet', 'neutral'));
     else { const st = stageText(r); right.push(chip(st ? st + ' · not running' : 'not started', 'neutral')); }
     if ((r.status === 'done' || r.status === 'pr') && !o.noPr) { const mc = mergeCtl(r); if (mc) right.push(mc); }
@@ -1335,7 +1340,7 @@ function stubRow(repo, id, o) {
 }
 /* A numbered /plan run on its stub card: the id it claimed, its title, planning. No link: the dossier page exists once the plan writes the file. */
 function planStubRow(p) {
-  const right = [activityOf({ command: 'plan', state: p.state }, '', '')];
+  const right = [activityOf(planRn(p), '', '')];
   return h('div', { class: 'srow', 'data-k': 'srow:' + p.repo + '/' + p.claimed, title: p.claimed + ' · planned by ' + p.item + (p.title ? ' · ' + p.title : '') },
     [h('span', { class: 'sid mono' }, [p.claimed]), h('span', { class: 'sname' }, ['Planning: ' + (p.title || p.item)]), h('span', { class: 'sright' }, right)]);
 }
@@ -1609,7 +1614,7 @@ function repoView(repo) {
   const frame = ow ? h('iframe', { class: 'report', 'data-repo': repo, src: '/open-work/' + enc(repo) + '?theme=dark&v=' + enc(ow.updated), title: 'Open work', scrolling: 'no', style: S.frameH[repo] ? 'height:' + S.frameH[repo] + 'px' : null }) : h('div', { class: 'empty' }, ['The open-work report is not generated yet.']);
   // A /plan run writing a new dossier has no dossier file yet, so neither the stubs nor Open work list it: show it here.
   // One that already numbered its dossier sits on its batch's stub card instead (planStubRow), when that stub is open.
-  const pl = (S.plans || []).filter(p => p.repo === repo && !(p.claimed && planStubOf(repo, p)));
+  const pl = (S.plans || []).filter(p => p.repo === repo && !(p.claimed && (planStubOf(repo, p) || findRun(repo, p.claimed))));
   if (pl.length) kids.push(section('Planning', pl.length, h('div', { class: 'srows' }, pl.map(planRow)), 'plans'));
   // The stubs (the current one and the next) first, then Open work, each full width, one under the other.
   kids.push(sideColumn(repo));

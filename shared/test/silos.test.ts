@@ -69,6 +69,14 @@ const f = new Function(wfp + "\n" + pl + "; return [waitsForPrs, prList]")()
 check("pr wait: only a waiting runner with waitingFor pr", f[0]({ state: "waiting", waitingFor: "pr" }) === true && f[0]({ state: "waiting", waitingFor: "stub" }) === false && f[0](null) === false)
 check("pr wait: the chip names the PRs", f[1]([4198, 4245]) === "#4198, #4245" && f[1]([]) === "its blocker PRs")
 
+// ---- a /plan run parked on blocker PRs is not "waiting for you"
+const prn = PAGE.match(/function planRn\(p\) \{[^\n]*\}/)?.[0] ?? ""
+const planRn = new Function(prn + "; return planRn")()
+const pw = planRn({ state: "waiting", waitingFor: "pr", mergePrs: [4417] })
+check("plan wait: a plan run carries its runner's wait into the activity chip", !!prn && f[0](pw) === true && f[1](pw.mergePrs) === "#4417")
+check("plan wait: only a plan waiting with no reason ranks as needing you", PAGE.includes("'data-rank': String(p.state === 'waiting' && !p.waitingFor ? 0 :"))
+check("plan wait: a plan whose dossier exists leaves the Planning section for its silo row", PAGE.includes("!(p.claimed && (planStubOf(repo, p) || findRun(repo, p.claimed)))") && PAGE.includes("else if (planOfRun(r)) right.push("))
+
 // ---- withProfile: deferred items hidden where the profile turns them off
 const main = join(tmp, "repo")
 mkdirSync(main)
