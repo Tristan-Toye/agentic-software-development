@@ -75,7 +75,7 @@ check("silo: no batch at all is its own silo", siloGroups([{ id: "W-2", title: "
   check("silo pr: a stacked PR of a dossier not on the stub; a closed run PR is left out", nums("W-5") === "52", nums("W-5"))
   check("silo pr: no PR for a merged dossier", nums("W-1") === "")
   const btn = PAGE.match(/function prOpenBtn\([\s\S]*?\n\}/)?.[0] ?? ""
-  check("silo pr: the row button opens the PR and says draft or ready", btn.includes("'data-act': 'open-url'") && btn.includes("'draft' : 'ready'") && PAGE.includes("act === 'open-url'"))
+  check("silo pr: the row button opens the PR and says draft or ready", btn.includes("'data-act': 'open-url'") && btn.includes("GH_MARK") && btn.includes("'#' + p.number") && btn.includes("'draft' : 'ready'") && PAGE.includes("act === 'open-url'"))
 }
 {
   // dossierOpenPrs: every open PR a dossier owns, whatever its base; plan/ heads never count.
