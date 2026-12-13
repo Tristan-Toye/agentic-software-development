@@ -109,6 +109,19 @@ commits until the blocker's own PR merges), or **re-plan without the
 dependency**. Under the runner end the turn with the question; log
 `BLOCKER-UNMERGED: <id> <branch> not in <base>`.
 
+**On a wait** (the owner's answer, or a `wait` ruling already in the Build log
+on a resume), the run parks; it never ends failed. Log `OWNER-RULING: wait for
+<PRs>` once, then end the turn with `RUNNER: WAITING merged:<n>[,merged:<n>..]`,
+one entry per unmerged blocker's open PR (the PR of the head
+`stub_target.py --blockers` printed). The runner polls them with no tokens
+spent, the dashboard shows "waiting for PR n to merge", and `PR RESULT <n>:
+merged|closed ..` comes back into this session. On `merged`, run the blocker
+check again: a PR merged into a branch that is itself not in the base is still
+unmerged, so wait the same way on the PR of the branch that now carries it.
+When every blocker is `met`, go on with Phase 0 from the contract refresh. On
+`closed` (not merged), ask the owner: a closed blocker is a scope question,
+never a wait. Interactively, tell the user the PRs to merge and stop.
+
 **Refresh the contract target — a `ready` dossier with `flow: 2`, before the
 claim.** The code may have moved since `/plan` checked it. Run, in this checkout (a
 `plan-branch=` build: pass the path of the copy you read from that branch,
