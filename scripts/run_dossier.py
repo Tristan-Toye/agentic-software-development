@@ -3894,6 +3894,7 @@ class Runner:
                 if detail.startswith("the claude process exited with code"):
                     self.mark_resume()   # a crash of the process, not a verdict of the model: keep its session
                 self.event(f"retrying stage {started}", "running")
+                started -= 1   # the loop head counts it again: a retry runs the same stage, never the next one (W-043, W-044)
                 continue
             if self.stopping:
                 return self.finish("stopped", "stopped", 3)
@@ -5078,6 +5079,8 @@ def selftest() -> int:
         check("stop answer ends failed, exit 1", p.wait(timeout=60) == 1 and state_of("W-2").get("state") == "failed")
         check("failure reasons recorded",
               any("tests red" in t for t in texts("W-2")) and any("no RUNNER: line" in t for t in texts("W-2")))
+        check("a retry runs the same stage again, not the next one",
+              "stage 2 start" not in texts("W-2") and texts("W-2").count("stage 1 start") == 2)
         check("failed process is gone", not alive(int(open(os.path.join(fdir, "pid.2")).read())))
 
         # ---- 2a. REPLAN (and FAILED worded as a send-back): no question; the dossier is planned and /plan starts ----
