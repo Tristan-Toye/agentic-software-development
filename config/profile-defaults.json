@@ -97,7 +97,7 @@
     },
     "data_check": "block",
     "waived_page_errors": [],
-    "attach": "ticket-links",
+    "attach": "pr-inline",
     "vrt": {
       "local_check": null,
       "ci_check": null,
