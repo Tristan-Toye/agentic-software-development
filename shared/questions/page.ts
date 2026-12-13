@@ -47,6 +47,7 @@ a.stretch::after{content:"";position:absolute;inset:0;border-radius:12px}
 .badge{position:absolute;top:12px;right:12px;min-width:26px;height:26px;padding:0 8px;border-radius:13px;font-size:13px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;background:var(--chip);color:var(--fg);z-index:2;text-decoration:none}
 .badge.warn{background:var(--warnbg);color:var(--warn)}.badge.info{background:var(--accbg);color:var(--acc)}.badge.ok{background:var(--okbg);color:var(--ok)}
 .chip{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;padding:1px 9px;border-radius:10px;background:var(--chip);color:var(--fg);white-space:nowrap;line-height:1.6;text-decoration:none}
+button.chip{border:0;font-family:inherit;cursor:pointer}button.chip:hover{text-decoration:underline}
 .chip.info{background:var(--accbg);color:var(--acc)}.chip.warn{background:var(--warnbg);color:var(--warn)}.chip.ok{background:var(--okbg);color:var(--ok)}.chip.bad{background:var(--badbg);color:var(--bad)}
 .chip .dot{width:6px;height:6px;background:currentColor}
 .btn{font:inherit;font-size:12.5px;padding:3px 11px;border:1px solid var(--bd);border-radius:8px;background:var(--card);color:var(--fg);cursor:pointer;text-decoration:none;display:inline-block}
@@ -290,8 +291,14 @@ function chip(text, kind, extra) { return h('span', { class: 'chip ' + (TONE[kin
 function stubChip(s) { return s.stopped ? h('span', { title: s.stoppedWhy || 'Nothing is working on it. Integrate or Resume /stub picks it up again.' }, [chip('integration stopped', 'blocked')]) : chip(s.phase || s.state, s.state); }
 function prChip(pr) {
   const tone = pr.red ? 'red' : pr.pending ? 'pending' : pr.green ? 'green' : 'neutral';
-  const a = h('a', { class: 'chip act ' + (TONE[tone] || ''), href: pr.url, target: '_blank', rel: 'noopener', title: 'checks: ' + pr.green + ' green, ' + pr.red + ' red, ' + pr.pending + ' pending' }, [h('span', { class: 'dot' }), 'PR #' + pr.number + ' · ' + pr.green + '/' + pr.red + '/' + pr.pending]);
+  const a = h('a', { class: 'chip act ' + (TONE[tone] || ''), href: pr.url, target: '_blank', rel: 'noopener', title: 'checks: ' + pr.green + ' green, ' + pr.red + ' red, ' + pr.pending + ' pending' }, [h('span', { class: 'dot' }), 'PR #' + pr.number + (pr.state === 'OPEN' && pr.draft !== undefined ? (pr.draft ? ' · draft' : ' · ready') : '') + ' · ' + pr.green + '/' + pr.red + '/' + pr.pending]);
   return a;
+}
+/* A dossier's open PR on a row that is itself a link: a button (no link inside a link) that opens the PR in a new tab,
+   saying whether it is still a draft or ready for review. */
+function prOpenBtn(p) {
+  return h('button', { class: 'chip act ' + (p.draft ? TONE.queued : TONE.ok), type: 'button', 'data-act': 'open-url', 'data-url': p.url,
+    title: 'Open PR #' + p.number + ' in a new tab · ' + (p.draft ? 'still a draft: not ready for review' : 'ready for review') }, ['PR #' + p.number + ' · ' + (p.draft ? 'draft' : 'ready') + ' ↗']);
 }
 
 // ---- visual review (VR-03): the change graph of a dossier. The server lays it out (ELK); this only draws boxes and points.
@@ -1322,7 +1329,7 @@ function stubRow(repo, id, o) {
     else if (rn && ['stopped', 'failed'].includes(rn.state)) right.push(chip((rn.command || 'run') + ' ' + rn.state, 'blocked'));
     // Open deferred items keep eager merge from queueing it (auto_work.held_by_deferred): say that, not "waiting for your merge".
     else if (!o.noPr && heldByDeferred(r)) right.push(chip('PR ready · held by ' + r.deferredOpen + ' open deferred · fix or rule them', 'pending'));
-    else if (r.status === 'done' || r.status === 'pr') right.push(chip(o.noPr ? 'finished · no PR' : 'PR ready · waiting for your merge', 'done'));
+    else if (r.status === 'done' || r.status === 'pr') right.push(o.prDraft ? chip('built · PR still a draft', 'pending') : chip(o.noPr ? 'finished · no PR' : 'PR ready · waiting for your merge', 'done'));
     else if (planOfRun(r)) right.push(activityOf(planRn(planOfRun(r)), '', ''));
     else if (!runnerActive(rn) && (r.status === 'ready' || r.status === 'planned')) right.push(chip(r.status === 'ready' ? 'ready to build' : 'planned · not approved yet', 'neutral'));
     else { const st = stageText(r); right.push(chip(st ? st + ' · not running' : 'not started', 'neutral')); }
@@ -1411,11 +1418,13 @@ function siloGroups(runs, rr, live, nq) {
   const branchOf = (b) => (b ? (pat.includes('<name>') ? pat.replace('<name>', b) : b) : '');
   const nameOf = (br) => { const n = (pre && br.startsWith(pre) ? br.slice(pre.length) : br).replace(/[-_]+/g, ' ').trim(); return n ? n.charAt(0).toUpperCase() + n.slice(1) : 'Not in a batch'; };
   const stubs = (rr && rr.stubs) || []; const open = new Set((rr && rr.open) || []);
-  const stubOf = {}; const prOn = {}; const merged = {};
+  const stubOf = {}; const prOn = {}; const merged = {}; const prOf = {};
   stubs.forEach(s => {
     (s.dossiers || []).forEach(d => { merged[d.id] = 1; if (open.has(s.branch)) stubOf[d.id] = s.branch; });
-    if (open.has(s.branch)) (s.members || []).forEach(m => { stubOf[m.id] = s.branch; if (!m.noPr) prOn[m.id] = 1; });
+    if (open.has(s.branch)) (s.members || []).forEach(m => { stubOf[m.id] = s.branch; if (!m.noPr) prOn[m.id] = 1; if (m.pr && m.pr.url) prOf[m.id] = m.pr; });
   });
+  // The dossier's open PR: the one into its stub, else the live run's own branch PR (while it is open).
+  const prRow = (r) => prOf[r.id] || (r.pr && r.pr.url && r.pr.state === 'OPEN' ? { number: r.pr.number, url: r.pr.url, draft: !!r.pr.draft } : null);
   const silos = new Map();
   const get = (br) => { if (!silos.has(br)) silos.set(br, { branch: br, name: nameOf(br), stub: (open.has(br) && stubs.find(x => x.branch === br)) || null, runs: [] }); return silos.get(br); };
   stubs.filter(s => open.has(s.branch)).forEach(s => get(s.branch));
@@ -1442,7 +1451,7 @@ function siloGroups(runs, rr, live, nq) {
       const ext = (r.blockedBy || []).filter(b => b !== parentOf(r))
         .filter(b => { const o = byId[b] || (siloOfId[b] && siloOfId[b].runs.find(x => x.id === b)); return !(o && (merged[b] || o.status === 'done')) && (r.prBlockers || {})[b] !== 'done'; })
         .map(b => ({ id: b, silo: ids.has(b) ? '' : (siloOfId[b] ? siloOfId[b].name : ''), pr: (r.prBlockers || {})[b] || '' }));
-      rows.push({ id: r.id, r, depth, bucket: bucket(r), waits: ext });
+      rows.push({ id: r.id, r, depth, bucket: bucket(r), waits: ext, pr: merged[r.id] ? null : prRow(r) });
       (kids[r.id] || []).sort(byIdOrder).forEach(c => walk(c, depth + 1)); };
     (kids[''] || []).sort(byIdOrder).forEach(r => walk(r, 0));
     g.runs.filter(r => !seen[r.id]).sort(byIdOrder).forEach(r => walk(r, 0)); // a blocker cycle: still listed
@@ -1475,7 +1484,7 @@ function siloCard(repo, g) {
   const integ = s && s.canIntegrate ? integrateBtn(repo, s.branch) : null;
   const noPr = {}; if (s) (s.members || []).forEach(m => { if (m.noPr) noPr[m.id] = 1; });
   const planning = (S.plans || []).filter(p => p.repo === repo && p.claimed && s && planStubOf(repo, p) === s.branch && !g.rows.some(x => x.id === p.claimed)).map(planStubRow);
-  const rows = planning.concat(g.rows.map(x => stubRow(repo, x.id, { merged: x.bucket === 'merged', title: x.r.title, working: x.bucket === 'building' || x.bucket === 'waiting', noPr: !!noPr[x.id], depth: x.depth, extra: x.bucket === 'merged' ? [] : waitChips(x.waits) })));
+  const rows = planning.concat(g.rows.map(x => stubRow(repo, x.id, { merged: x.bucket === 'merged', title: x.r.title, working: x.bucket === 'building' || x.bucket === 'waiting', noPr: !!noPr[x.id], depth: x.depth, prDraft: !!(x.pr && x.pr.draft), extra: x.bucket === 'merged' ? [] : (x.pr ? [prOpenBtn(x.pr)] : []).concat(waitChips(x.waits)) })));
   const name = s ? h('a', { class: 'title', href: hrefStub(repo, s.branch) }, [g.name]) : h('span', { class: 'title' }, [g.name]);
   const why = (g.why || '').split(/(?<=[.!?])\s/)[0];
   return h('div', { class: 'scard silo', 'data-k': 'silo:' + repo + '/' + (g.branch || '-') }, [
@@ -1498,7 +1507,7 @@ function sideColumn(repo) {
   const outs = rr && rr.outside ? rr.outside : [];
   if (outs.length) kids.push(h('div', { class: 'scol-sec', 'data-k': 'outside:' + repo }, [h('h3', { title: 'Open PRs of a dossier whose base is not an open stub (development, a release, or stacked on one). Nothing merges them into a stub.' }, ['PRs outside any batch branch']),
     h('ul', { class: 'tree' }, outs.map(o => h('li', {}, [h('a', { class: 'sub-item', href: hrefItem(repo, o.id) }, [h('span', { class: 'sid mono' }, [o.id]), activityChip(findRun(repo, o.id))]),
-      h('div', { class: 'small' }, o.prs.map(p => h('span', { style: 'margin-right:8px' }, [h('a', { href: p.url, target: '_blank', rel: 'noopener' }, ['#' + p.number]), ' → ' + p.base + ' ', p.mergeable === 'CONFLICTING' ? chip('⚠ CONFLICTING', 'blocked') : null])))])))]));
+      h('div', { class: 'small' }, o.prs.map(p => h('span', { style: 'margin-right:8px' }, [h('a', { href: p.url, target: '_blank', rel: 'noopener' }, ['#' + p.number]), ' → ' + p.base + ' ', p.draft ? chip('draft', 'queued') : null, p.mergeable === 'CONFLICTING' ? chip('⚠ CONFLICTING', 'blocked') : null])))])))]));
   // Deferred items left on merged work (none where the profile turns deferred items off: runs.ts withProfile empties them).
   const onCard = {}; active.forEach(g => g.rows.forEach(x => { onCard[x.id] = 1; })); outs.forEach(o => { onCard[o.id] = 1; });
   const dfd = S.runs.filter(r => r.repo === repo && r.deferredUndecided > 0 && !onCard[r.id]).sort((a, b) => b.deferredUndecided - a.deferredUndecided);
@@ -2329,6 +2338,7 @@ document.addEventListener('click', (e) => {
     else if (act === 'fb-send') fbSend(t.dataset.item);
     else if (act === 'fb-discard') { S.fb[t.dataset.item] = fbEmpty(); fbKeep(t.dataset.item); render(); }
     else if (act === 'usage-refresh') { S.usageBusy = true; render(); fetch('/api/accounts/refresh', { method: 'POST' }).catch(() => {}).finally(() => load(['runs'])); }
+    else if (act === 'open-url') { if (/^https?:\/\//.test(t.dataset.url || '')) window.open(t.dataset.url, '_blank', 'noopener'); }
     else if (act === 'toggle-done') { S.showAll[t.dataset.repo] = !S.showAll[t.dataset.repo]; render(); }
     return;
   }
