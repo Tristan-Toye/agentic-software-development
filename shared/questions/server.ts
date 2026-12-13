@@ -304,6 +304,7 @@ function statusRun(r: Run): StatusRun {
   const questions = r.questions.map((id) => ({ id, text: readQuestion(DIR, id)?.text ?? "" }))
   return {
     ...(r.runner?.waitingFor ? { waitingFor: r.runner.waitingFor } : {}),
+    ...(r.runner?.mergePrs?.length ? { mergePrs: r.runner.mergePrs } : {}),
     repo: r.repo, id: r.id, title: r.title, state: r.runner?.state ?? (r.running ? "running" : ""),
     phase: r.phase, phaseName: r.phaseName, account: r.runner?.account, started: r.runner?.started,
     resumesAt: r.runner?.resumesAt, context: r.session?.context || undefined, questions,

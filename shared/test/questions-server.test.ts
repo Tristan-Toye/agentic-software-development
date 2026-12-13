@@ -951,6 +951,16 @@ try {
   const order = qo ? new Function("S", qo + "; return queueOpen().map(q => q.id)")({ q: [{ id: "c", state: "open", ts: "2026-11-02T10:03:00Z" }, { id: "a", state: "open", ts: "2026-11-02T10:01:00Z" }, { id: "x", state: "answered", ts: "2026-11-02T10:00:00Z" }, { id: "b", state: "open", ts: "2026-11-02T10:02:00Z" }] }) : []
   check("home: the open questions are a queue, oldest first, and no longer a card", JSON.stringify(order) === '["a","b","c"]' && !html.includes("home:questions") && html.includes("No open questions.") && html.includes("waiting "), JSON.stringify(order))
   {
+    // The "held by open deferred" chip: only where open items do hold eager merge; handoff mode (auto_work.mode) holds nothing.
+    const hb = html.match(/function heldByDeferred\(r\) \{[\s\S]*?\n\}/)?.[0] ?? ""
+    const held = (mode: string | null, r: any) => new Function("S", hb + "; return heldByDeferred")({ auto: mode ? { r: { repo: "r", mode } } : {} })(r)
+    const pr = { repo: "r", id: "W-1", status: "pr", deferredOpen: 2 }
+    check("held chip: open deferred items hold a built dossier in full mode and with no auto-work state",
+      !!hb && held("full", pr) === true && held(null, pr) === true && held("full", { ...pr, status: "done" }) === true, hb)
+    check("held chip: handoff mode never shows a dossier as held by deferred items", held("handoff", pr) === false)
+    check("held chip: no open items, or not built yet, is not held", held("full", { ...pr, deferredOpen: 0 }) === false && held("full", { ...pr, status: "building" }) === false)
+  }
+  {
     // The activity chip: a live runner shows the blue "fixing" chip in every list and header, whatever the static status says.
     const cut = (from: string, to: string) => html.slice(html.indexOf(from), html.indexOf(to))
     const src = cut("const RUNNER_LIVE", "function itemMode") + cut("const MERGE_STEP", "function mergeCtl") + cut("const isLive","/* One dossier on a stub card")
@@ -1057,7 +1067,7 @@ try {
   }
   const rpage = await (await fetch(`${base}/repo/repoC`)).text()
   check("server: every step of the merge queue that needs no owner has its own label", ["fixing: 'merge queue", "rerunning: 'merge queue", "resolving: 'merge queue"].every((x) => rpage.includes(x)))
-  check("server: the repo page is two columns (report left, stub tree right, sticky, stacked under 1000px)", rpage.includes("grid-template-columns:minmax(0,1fr) 360px") && rpage.includes("position:sticky") && rpage.includes("max-width:1000px") && rpage.includes("function sideColumn") && rpage.includes("Merged stubs") && !rpage.includes("function liveCard") && !rpage.includes("function stubCard") && !rpage.includes("'Stubs', stubs.length"))
+  check("server: the repo page is two columns (report left, work by silo right, sticky, stacked under 1000px)", rpage.includes("grid-template-columns:minmax(0,1fr) 360px") && rpage.includes("position:sticky") && rpage.includes("max-width:1000px") && rpage.includes("function sideColumn") && rpage.includes("function siloGroups") && rpage.includes("Merged branches") && !rpage.includes("function liveCard") && !rpage.includes("function stubCard") && !rpage.includes("'Stubs', stubs.length"))
   const gr = await fetch(`${base}/repo/repoC/graph`, { redirect: "manual" })
   check("server: /repo/<r>/graph redirects to the repo page", gr.status === 302 && gr.headers.get("location") === "/repo/repoC")
   check("server: the dossier route chooses dossier or run view", rv.runs.find((r: any) => r.id === "W-9").view === "dossier" && rv.runs.find((r: any) => r.id === "W-11").view === "dossier" && rv.runs.find((r: any) => r.id === "W-13").view === "run" && rv.runs.find((r: any) => r.id === "W-10").view === "run" && r7.view === "run")

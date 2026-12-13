@@ -150,6 +150,7 @@ ol.tl>li.rt,ol.tl>li.more{font-size:12px;color:var(--mut)}ol.tl>li.rt .tx{font-w
 li.more ol{list-style:none;margin:4px 0 0;padding-left:8px}li.more ol li{margin:2px 0}
 .cols{display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:20px;align-items:start}.cols>.scol{position:sticky;top:12px;max-height:calc(100vh - 24px);overflow:auto;order:2}.cols>.main-col{order:1;min-width:0}
 .scol h3{margin:14px 0 8px;font-size:.78rem;letter-spacing:.07em;text-transform:uppercase;color:var(--mut);font-weight:700}.scol>h3:first-child{margin-top:0}
+.sgoal{color:var(--fg);overflow-wrap:anywhere}.silobar-w{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.silobar{display:flex;height:6px;border-radius:3px;overflow:hidden;background:var(--chip);flex:0 1 220px;min-width:120px}.silobar>span{display:block;height:100%}.scard.silo .srows{margin-top:4px}
 .scard{border:1px solid var(--bd);border-radius:12px;background:var(--card);box-shadow:var(--shadow);padding:12px 14px;margin:0 0 10px;display:flex;flex-direction:column;gap:5px;min-width:0}.scard .title{font-weight:600;color:var(--fg);text-decoration:none;overflow-wrap:anywhere;font-size:.92rem}.scard .title:hover{color:var(--acc)}
 ul.tree{list-style:none;margin:6px 0 0;padding:0 0 0 10px;border-left:2px solid var(--bd)}ul.tree>li{position:relative;margin:2px 0;padding-left:10px}ul.tree>li::before{content:"";position:absolute;left:-12px;top:50%;width:10px;border-top:2px solid var(--bd)}
 a.sub-item{display:flex;gap:6px;align-items:center;flex-wrap:nowrap;white-space:nowrap;overflow:hidden;padding:3px 6px;border-radius:8px;color:var(--fg);text-decoration:none;font-size:12.5px;min-width:0}a.sub-item:hover{background:var(--accbg)}a.sub-item.done{color:var(--mut)}
@@ -907,17 +908,20 @@ function activityChip(r, force) {
 }
 function activityOf(rn, step, title, r) {
   let what = step || (rn ? (rn.command === 'work-on' || !rn.command ? ((r && stageText(r)) || 'building') : (CMD_DOING[rn.command] || rn.command)) : ((r && stageText(r)) || 'working'));
-  if (waitsForStub(rn)) what = 'queued · waiting for the stub'; else if (rn && rn.state === 'waiting' && rn.waitingFor === 'ci') what += ' · waiting on CI'; else if (rn && rn.state === 'waiting' && rn.waitingFor === 'login') what += ' · waiting for an account sign-in'; else if (rn && rn.state === 'waiting') what += ' · waiting for you'; else if (rn && rn.state === 'paused') what += ' · paused (usage limit)'; else if (rn && rn.state === 'queued') what += ' · queued for a slot';
+  if (waitsForStub(rn)) what = 'queued · waiting for the stub'; else if (waitsForPrs(rn)) what = 'parked · waits for ' + prList(rn.mergePrs) + ' to merge'; else if (rn && rn.state === 'waiting' && rn.waitingFor === 'ci') what += ' · waiting on CI'; else if (rn && rn.state === 'waiting' && rn.waitingFor === 'login') what += ' · waiting for an account sign-in'; else if (rn && rn.state === 'waiting') what += ' · waiting for you'; else if (rn && rn.state === 'paused') what += ' · paused (usage limit)'; else if (rn && rn.state === 'queued') what += ' · queued for a slot';
   // Queued (for a slot, or for the stub) is its own colour with a steady dot: nothing runs yet.
-  const queued = waitsForStub(rn) || (rn && rn.state === 'queued');
+  const queued = waitsForStub(rn) || waitsForPrs(rn) || (rn && rn.state === 'queued');
   const cls = queued ? 'queued' : rn && rn.state === 'waiting' ? 'warn' : 'fixing';
   return h('span', { class: 'chip ' + cls, title: title || '' }, [h('span', { class: queued ? 'dot que' : 'dot info live' }), what]);
 }
 /* The run's state in plain words, no "runner" jargon. */
 const RUN_STATE = { running: 'in progress', testing: 'testing \u00b7 slot released', waiting: 'waiting for you', paused: 'paused · usage limit', queued: 'queued · waiting for a slot', parked: 'parked · waits for its blockers', stopped: 'stopped', failed: 'failed', done: 'done' };
 const waitsForStub = (rn) => !!rn && rn.state === 'waiting' && rn.waitingFor === 'stub';
+/* RUNNER: WAITING merged:<pr>: the run waits for its blocker PRs to merge (no tokens, no slot), not for the owner. */
+const waitsForPrs = (rn) => !!rn && rn.state === 'waiting' && rn.waitingFor === 'pr';
+const prList = (ns) => (ns && ns.length ? ns.map(n => '#' + n).join(', ') : 'its blocker PRs');
 /* A runner's state, or just a state's name. A run held for the stub is not waiting for you. */
-const runChip = (x) => { const st = (x && x.state) || x; if (st === 'parked' && x && x.parkedFor && x.parkedFor.length) return h('span', { title: 'starts by itself once every blocker is done' }, [chip('parked · waits for ' + x.parkedFor.join(', '), 'queued')]); if (x && st === 'waiting' && x.waitingFor === 'ci') return chip('waiting on CI', 'running'); if (x && st === 'waiting' && x.waitingFor === 'login') return chip('waiting for an account sign-in', 'waiting'); return waitsForStub(x) ? chip('queued · waiting for the stub', 'queued') : chip(RUN_STATE[st] || st, st === 'parked' ? 'queued' : st); };
+const runChip = (x) => { const st = (x && x.state) || x; if (waitsForPrs(x)) return h('span', { title: 'resumes by itself once they merge' }, [chip('parked · waits for ' + prList(x.mergePrs) + ' to merge', 'queued')]); if (st === 'parked' && x && x.parkedFor && x.parkedFor.length) return h('span', { title: 'starts by itself once every blocker is done' }, [chip('parked · waits for ' + x.parkedFor.join(', '), 'queued')]); if (x && st === 'waiting' && x.waitingFor === 'ci') return chip('waiting on CI', 'running'); if (x && st === 'waiting' && x.waitingFor === 'login') return chip('waiting for an account sign-in', 'waiting'); return waitsForStub(x) ? chip('queued · waiting for the stub', 'queued') : chip(RUN_STATE[st] || st, st === 'parked' ? 'queued' : st); };
 function itemMode(run) { if (R.forceDossier) return 'dossier'; return run.view === 'run' ? 'run' : 'dossier'; }
 function newestStub(repo) { const r = S.stubs.repos.find(x => x.repo === repo); return r && r.stubs.length ? r.stubs[0] : null; }
 const doneKey = (r) => (r.updated || '') + r.id;
@@ -1296,6 +1300,11 @@ async function mergeAct(btn, act) {
   } catch (e) { st.err = 'request failed'; }
   if (S.ctl[k]) S.ctl[k].busy = false; await load(['runs']); if (act === 'merge-go') { settle(repo, id, 'merge'); render(); }
 }
+/* Built, with open deferred items that keep eager merge from queueing it (auto_work.held_by_deferred). Never in handoff mode
+   (profile auto_work.mode): there open items stay the owner's and hold nothing, so the PR is just waiting for the merge. */
+function heldByDeferred(r) {
+  return (r.status === 'done' || r.status === 'pr') && r.deferredOpen > 0 && !(S.auto[r.repo] && S.auto[r.repo].mode === 'handoff');
+}
 function stubRow(repo, id, o) {
   const r = S.runs.find(x => x.repo === repo && x.id === id); const nq = r ? openQs(r) : [];
   const title = (r && r.title) || o.title || '';
@@ -1308,8 +1317,9 @@ function stubRow(repo, id, o) {
     if (r.merge && r.merge.state === 'queued') right.push(chip('in the merge queue' + (r.merge.position ? ' · #' + r.merge.position : ''), 'pending'));
     else if (rn && ['stopped', 'failed'].includes(rn.state)) right.push(chip((rn.command || 'run') + ' ' + rn.state, 'blocked'));
     // Open deferred items keep eager merge from queueing it (auto_work.held_by_deferred): say that, not "waiting for your merge".
-    else if ((r.status === 'done' || r.status === 'pr') && !o.noPr && r.deferredOpen > 0) right.push(chip('PR ready · held by ' + r.deferredOpen + ' open deferred · fix or rule them', 'pending'));
+    else if (!o.noPr && heldByDeferred(r)) right.push(chip('PR ready · held by ' + r.deferredOpen + ' open deferred · fix or rule them', 'pending'));
     else if (r.status === 'done' || r.status === 'pr') right.push(chip(o.noPr ? 'finished · no PR' : 'PR ready · waiting for your merge', 'done'));
+    else if (!runnerActive(rn) && (r.status === 'ready' || r.status === 'planned')) right.push(chip(r.status === 'ready' ? 'ready to build' : 'planned · not approved yet', 'neutral'));
     else { const st = stageText(r); right.push(chip(st ? st + ' · not running' : 'not started', 'neutral')); }
     if ((r.status === 'done' || r.status === 'pr') && !o.noPr) { const mc = mergeCtl(r); if (mc) right.push(mc); }
   }
@@ -1317,8 +1327,11 @@ function stubRow(repo, id, o) {
   if (r && r.deferredUndecided) right.push(h('span', { class: 'chip', title: r.deferredUndecided + ' deferred item(s) waiting on your decision' }, [r.deferredUndecided + ' deferred']));
   if (nq.length) right.push(h('span', { class: 'qb', title: nq.length + ' open question(s)' }, ['? ' + nq.length]));
   if (laneChip(r)) right.push(laneChip(r));
+  (o.extra || []).forEach(x => right.push(x));
+  // In a silo's tree a dossier stacked on another one sits under it, indented.
+  const dep = o.depth || 0;
   return h('a', { class: 'srow' + (o.merged ? ' done' : ''), href: hrefItem(repo, id), 'data-k': 'srow:' + repo + '/' + id, title: id + (title ? ' · ' + title : '') },
-    [h('span', { class: 'sid mono' }, [id]), h('span', { class: 'sname' }, [title || '—']), h('span', { class: 'sright' }, right)]);
+    [h('span', { class: 'sid mono' }, [id]), h('span', { class: 'sname', style: dep ? 'padding-left:' + (dep * 16) + 'px' : null }, [(dep ? '↳ ' : '') + (title || '—')]), h('span', { class: 'sright' }, right)]);
 }
 /* A numbered /plan run on its stub card: the id it claimed, its title, planning. No link: the dossier page exists once the plan writes the file. */
 function planStubRow(p) {
@@ -1383,27 +1396,110 @@ function stubTree(repo, s) {
     h('div', { class: 'shead' }, [h('a', { class: 'title mono', href: hrefStub(repo, s.branch) }, [s.branch]), h('span', { class: 'meta' }, ['cut ' + s.cut]), h('span', { class: 'chips' }, cs), h('span', { class: 'grow' }), integ]),
     groups.length ? h('div', { class: 'sgrps' }, groups) : h('div', { class: 'meta' }, ['Nothing in progress or merged yet.'])]);
 }
+/* Silos: one per batch (its feature/<name> branch, scripts/branches.py dossier_batch), the functional unit the work builds.
+   A dossier belongs to the open stub that lists it, else to its batch's branch. Each silo carries its goal (the title and
+   summary of its root dossier: the one nothing else in the silo stacks under), a count per state, and the dossiers as a
+   tree: a dossier blocked by another one of the same silo sits under it. Pure, so the tests can run it. */
+function siloGroups(runs, rr, live, nq) {
+  const pat = (rr && rr.batchPattern) || '';
+  const pre = pat.includes('<name>') ? pat.slice(0, pat.indexOf('<name>')) : '';
+  const branchOf = (b) => (b ? (pat.includes('<name>') ? pat.replace('<name>', b) : b) : '');
+  const nameOf = (br) => { const n = (pre && br.startsWith(pre) ? br.slice(pre.length) : br).replace(/[-_]+/g, ' ').trim(); return n ? n.charAt(0).toUpperCase() + n.slice(1) : 'Not in a batch'; };
+  const stubs = (rr && rr.stubs) || []; const open = new Set((rr && rr.open) || []);
+  const stubOf = {}; const prOn = {}; const merged = {};
+  stubs.forEach(s => {
+    (s.dossiers || []).forEach(d => { merged[d.id] = 1; if (open.has(s.branch)) stubOf[d.id] = s.branch; });
+    if (open.has(s.branch)) (s.members || []).forEach(m => { stubOf[m.id] = s.branch; if (!m.noPr) prOn[m.id] = 1; });
+  });
+  const silos = new Map();
+  const get = (br) => { if (!silos.has(br)) silos.set(br, { branch: br, name: nameOf(br), stub: (open.has(br) && stubs.find(x => x.branch === br)) || null, runs: [] }); return silos.get(br); };
+  stubs.filter(s => open.has(s.branch)).forEach(s => get(s.branch));
+  runs.forEach(r => { if (r.status !== 'dropped') get(stubOf[r.id] || branchOf(r.batch) || '').runs.push(r); });
+  // Where each dossier stands, one word: what the progress bar counts.
+  const bucket = (r) => {
+    if (merged[r.id]) return 'merged';
+    if (live(r)) return r.runner && r.runner.state === 'waiting' && (r.runner.waitingFor === 'pr' || r.runner.waitingFor === 'stub') ? 'waiting' : 'building';
+    if (r.status === 'done' || r.status === 'pr') return prOn[r.id] || r.pr ? 'pr' : 'merged';
+    if (r.status === 'building' || r.status === 'review') return 'stalled';
+    if (r.status === 'ready') return 'ready';
+    return 'planned';
+  };
+  const siloOfId = {};
+  silos.forEach(g => g.runs.forEach(r => { siloOfId[r.id] = g; }));
+  const out = [];
+  silos.forEach(g => {
+    const ids = new Set(g.runs.map(r => r.id)); const byId = {}; g.runs.forEach(r => { byId[r.id] = r; });
+    const parentOf = (r) => (r.blockedBy || []).find(b => ids.has(b) && b !== r.id) || '';
+    const kids = {}; g.runs.forEach(r => { const p = parentOf(r); (kids[p] = kids[p] || []).push(r); });
+    const byIdOrder = (a, b) => a.id.localeCompare(b.id, undefined, { numeric: true });
+    const rows = []; const seen = {};
+    const walk = (r, depth) => { if (seen[r.id]) return; seen[r.id] = 1;
+      const ext = (r.blockedBy || []).filter(b => b !== parentOf(r))
+        .filter(b => { const o = byId[b] || (siloOfId[b] && siloOfId[b].runs.find(x => x.id === b)); return !(o && (merged[b] || o.status === 'done')) && (r.prBlockers || {})[b] !== 'done'; })
+        .map(b => ({ id: b, silo: ids.has(b) ? '' : (siloOfId[b] ? siloOfId[b].name : ''), pr: (r.prBlockers || {})[b] || '' }));
+      rows.push({ id: r.id, r, depth, bucket: bucket(r), waits: ext });
+      (kids[r.id] || []).sort(byIdOrder).forEach(c => walk(c, depth + 1)); };
+    (kids[''] || []).sort(byIdOrder).forEach(r => walk(r, 0));
+    g.runs.filter(r => !seen[r.id]).sort(byIdOrder).forEach(r => walk(r, 0)); // a blocker cycle: still listed
+    const count = {}; rows.forEach(x => { count[x.bucket] = (count[x.bucket] || 0) + 1; });
+    const root = rows.find(x => x.depth === 0);
+    const questions = g.runs.reduce((n, r) => n + nq(r), 0);
+    const done = rows.length > 0 && rows.every(x => x.bucket === 'merged') && !(g.stub && g.stub.state !== 'merged' && (g.stub.pr || g.stub.state === 'integrating'));
+    const rank = questions ? 0 : (count.building || count.waiting) ? 1 : (count.pr || count.stalled || (g.stub && g.stub.state === 'integrating')) ? 2 : (count.ready || count.planned) ? 3 : 4;
+    out.push(Object.assign(g, { rows, count, questions, done, empty: !rows.length, rank, goal: root ? root.r.title : '', why: root ? root.r.summary || '' : '' }));
+  });
+  return out.sort((a, b) => a.rank - b.rank || (a.branch ? 0 : 1) - (b.branch ? 0 : 1) || a.name.localeCompare(b.name));
+}
+const SILO_SEG = [['merged', 'merged', 'var(--ok)'], ['pr', 'PR ready', 'var(--okbg)'], ['building', 'building', 'var(--acc)'], ['waiting', 'parked', 'var(--que)'], ['stalled', 'stopped mid-build', 'var(--bad)'], ['ready', 'ready to build', 'var(--mut)'], ['planned', 'planned', 'var(--bd2)']];
+function siloBar(g) {
+  const n = g.rows.length;
+  return h('div', { class: 'silobar-w' }, [h('div', { class: 'silobar', title: SILO_SEG.filter(([k]) => g.count[k]).map(([k, l]) => g.count[k] + ' ' + l).join(' · ') },
+    SILO_SEG.filter(([k]) => g.count[k]).map(([k, l, c]) => h('span', { style: 'flex:' + g.count[k] + ';background:' + c }))),
+    h('span', { class: 'small mut' }, [(g.count.merged || 0) + '/' + n + ' merged' + SILO_SEG.filter(([k]) => k !== 'merged' && g.count[k]).map(([k, l]) => ' · ' + g.count[k] + ' ' + l).join('')])]);
+}
+/* What a dossier waits for outside its place in the tree: another silo's dossier, a second blocker of its own silo, or a PR. */
+function waitChips(w) {
+  return w.map(x => /^PR-\d+$/i.test(x.id) ? chip('waits for #' + x.id.replace(/^PR-/i, '') + (x.pr ? ' (' + x.pr + ')' : ''), 'queued')
+    : chip('waits for ' + x.id + (x.silo ? ' · ' + x.silo : ''), 'queued'));
+}
+function siloCard(repo, g) {
+  const s = g.stub; const cs = [];
+  if (s) { cs.push(stubChip(s)); if (s.stage) cs.push(chip(s.stage, 'neutral')); if (s.pr) cs.push(prChip(s.pr)); if (s.state === 'integrating') { const hold = holdsChip(repo, (s.members || []).map(m => m.id)); if (hold) cs.push(hold); } }
+  else if (g.branch && !g.done) cs.push(h('span', { title: 'Its branch is cut when the first dossier of the batch is built.' }, [chip('no branch yet', 'neutral')]));
+  if (g.questions) cs.push(h('a', { class: 'chip warn', href: '/questions' }, ['? ' + g.questions + (g.questions === 1 ? ' question' : ' questions') + ' waiting for you']));
+  const integ = s && s.canIntegrate ? integrateBtn(repo, s.branch) : null;
+  const noPr = {}; if (s) (s.members || []).forEach(m => { if (m.noPr) noPr[m.id] = 1; });
+  const planning = (S.plans || []).filter(p => p.repo === repo && p.claimed && s && planStubOf(repo, p) === s.branch && !g.rows.some(x => x.id === p.claimed)).map(planStubRow);
+  const rows = planning.concat(g.rows.map(x => stubRow(repo, x.id, { merged: x.bucket === 'merged', title: x.r.title, working: x.bucket === 'building' || x.bucket === 'waiting', noPr: !!noPr[x.id], depth: x.depth, extra: x.bucket === 'merged' ? [] : waitChips(x.waits) })));
+  const name = s ? h('a', { class: 'title', href: hrefStub(repo, s.branch) }, [g.name]) : h('span', { class: 'title' }, [g.name]);
+  const why = (g.why || '').split(/(?<=[.!?])\s/)[0];
+  return h('div', { class: 'scard silo', 'data-k': 'silo:' + repo + '/' + (g.branch || '-') }, [
+    h('div', { class: 'shead' }, [name, g.branch ? h('span', { class: 'meta mono small mut' }, [g.branch]) : null, h('span', { class: 'chips' }, cs), h('span', { class: 'grow' }), integ]),
+    g.goal ? h('div', { class: 'sgoal small', title: g.why || '' }, [h('span', { class: 'mut' }, ['Builds towards: ']), g.goal + (why && why !== g.goal ? ' — ' + why : '')]) : null,
+    g.rows.length ? siloBar(g) : null,
+    rows.length ? h('div', { class: 'srows' }, rows) : h('div', { class: 'meta small mut' }, ['Nothing on this branch yet.'])]);
+}
 function sideColumn(repo) {
-  const rr = S.stubs.repos.find(x => x.repo === repo); const stubs = rr ? rr.stubs : []; const os = openStubs(repo);
-  const placed = {}; stubs.forEach(s => (s.members || []).forEach(m => { placed[m.id] = 1; }));
-  const loose = S.runs.filter(r => r.repo === repo && r.running && !placed[r.id]);
+  const rr = S.stubs.repos.find(x => x.repo === repo); const stubs = rr ? rr.stubs : [];
+  const groups = siloGroups(S.runs.filter(r => r.repo === repo), rr, isLive, (r) => openQs(r).length);
+  const active = groups.filter(g => !g.done && !g.empty); const done = groups.filter(g => g.done); const empty = groups.filter(g => g.empty);
   const merged = stubs.filter(s => s.state === 'merged');
-  const kids = [];
-  if (loose.length) kids.push(h('div', { class: 'scol-sec', 'data-k': 'loose:' + repo }, [h('h3', {}, ['In progress']), h('ul', { class: 'tree' }, loose.map(r => subItem(repo, r.id, false, false)))]));
-  kids.push(h('h2', {}, ['Stubs']));
-  kids.push.apply(kids, os.length ? os.map(s => stubTree(repo, s)) : [h('div', { class: 'empty' }, ['No open stub for this repo.'])]);
+  const tot = (k) => active.reduce((n, g) => n + (g.count[k] || 0), 0);
+  const kids = [h('h2', {}, ['Work by silo', h('span', { class: 'n' }, [active.length + ' active · ' + tot('building') + ' building · ' + tot('pr') + ' PR ready · ' + (tot('ready') + tot('planned')) + ' not started'])])];
+  kids.push.apply(kids, active.length ? active.map(g => siloCard(repo, g)) : [h('div', { class: 'empty' }, ['Nothing in flight for this repo.'])]);
+  if (empty.length) kids.push(h('details', { class: 'mstubs', 'data-k': 'esilo:' + repo }, [h('summary', {}, ['Open branches with nothing on them (' + empty.length + ')']), h('div', {}, empty.map(g => siloCard(repo, g)))]));
+  if (done.length) kids.push(h('details', { class: 'mstubs', 'data-k': 'dsilo:' + repo }, [h('summary', {}, ['Delivered silos (' + done.length + ')']), h('div', {}, done.map(g => siloCard(repo, g)))]));
   // A dossier's open PR that targets no open stub (from before stubs existed) would otherwise be shown nowhere.
   const outs = rr && rr.outside ? rr.outside : [];
-  if (outs.length) kids.push(h('div', { class: 'scol-sec', 'data-k': 'outside:' + repo }, [h('h3', { title: 'Open PRs of a dossier whose base is not an open stub (development, a release, or stacked on one). Nothing merges them into a stub.' }, ['Outside any stub']),
+  if (outs.length) kids.push(h('div', { class: 'scol-sec', 'data-k': 'outside:' + repo }, [h('h3', { title: 'Open PRs of a dossier whose base is not an open stub (development, a release, or stacked on one). Nothing merges them into a stub.' }, ['PRs outside any batch branch']),
     h('ul', { class: 'tree' }, outs.map(o => h('li', {}, [h('a', { class: 'sub-item', href: hrefItem(repo, o.id) }, [h('span', { class: 'sid mono' }, [o.id]), activityChip(findRun(repo, o.id))]),
       h('div', { class: 'small' }, o.prs.map(p => h('span', { style: 'margin-right:8px' }, [h('a', { href: p.url, target: '_blank', rel: 'noopener' }, ['#' + p.number]), ' → ' + p.base + ' ', p.mergeable === 'CONFLICTING' ? chip('⚠ CONFLICTING', 'blocked') : null])))])))]));
-  // Dossiers on an open stub card show their deferred count there; this lists the rest (their stub merged).
-  const onCard = {}; os.forEach(s => { (s.members || []).forEach(m => { onCard[m.id] = 1; }); s.dossiers.forEach(d => { onCard[d.id] = 1; }); });
-  (rr && rr.outside ? rr.outside : []).forEach(o => { onCard[o.id] = 1; });
+  // Deferred items left on merged work (none where the profile turns deferred items off: runs.ts withProfile empties them).
+  const onCard = {}; active.forEach(g => g.rows.forEach(x => { onCard[x.id] = 1; })); outs.forEach(o => { onCard[o.id] = 1; });
   const dfd = S.runs.filter(r => r.repo === repo && r.deferredUndecided > 0 && !onCard[r.id]).sort((a, b) => b.deferredUndecided - a.deferredUndecided);
   if (dfd.length) kids.push(h('div', { class: 'scol-sec', 'data-k': 'dfd:' + repo }, [h('h3', {}, ['Deferred on merged work · ' + dfd.reduce((n, r) => n + r.deferredUndecided, 0) + ' open']),
     h('ul', { class: 'tree' }, dfd.map(r => h('li', {}, [h('a', { class: 'sub-item', href: hrefItem(repo, r.id) }, [h('span', { class: 'sid mono' }, [r.id]), h('span', { class: 'sname', title: r.title }, [r.title]), activityChip(r) || chip(r.deferredUndecided + ' open', 'ready')])])))]));
-  if (merged.length) kids.push(h('details', { class: 'mstubs', 'data-k': 'mstubs:' + repo }, [h('summary', {}, ['Merged stubs (' + merged.length + ')']),
+  if (merged.length) kids.push(h('details', { class: 'mstubs', 'data-k': 'mstubs:' + repo }, [h('summary', {}, ['Merged branches (' + merged.length + ')']),
     h('ul', { class: 'tree' }, merged.map(s => h('li', {}, [h('a', { class: 'sub-item', href: hrefStub(repo, s.branch) }, [h('span', { class: 'sid mono' }, [s.branch]), h('span', { class: 'sname', title: s.branch }, [s.dossiers.length + ' dossier(s)'])])])))]));
   return h('section', { class: 'scol full', 'data-k': 'sec:stubs' }, kids);
 }

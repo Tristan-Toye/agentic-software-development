@@ -7,7 +7,7 @@ import { fileSig, readText } from "./asyncio.ts"
 import { rulingRefused } from "./rulings.ts"
 
 export type Update = { ts: string; kind: "runner" | "stage" | "update"; text: string; stage?: string; state?: string; auto?: boolean; event?: string; status?: string; agent_id?: string }
-export type RunnerState = { state: "running" | "testing" | "waiting" | "paused" | "queued" | "parked" | "done" | "failed" | "stopped"; waitingFor?: "stub"; parkedFor?: string[]; stage: string; pid: number; started: string; root: string; account?: string; resumesAt?: string; command?: string; session?: string; items?: string }
+export type RunnerState = { state: "running" | "testing" | "waiting" | "paused" | "queued" | "parked" | "done" | "failed" | "stopped"; waitingFor?: "stub" | "ci" | "login" | "pr"; mergePrs?: number[]; parkedFor?: string[]; stage: string; pid: number; started: string; root: string; account?: string; resumesAt?: string; command?: string; session?: string; items?: string }
 
 export const runsDir = (): string => process.env.ASD_RUNS_DIR || join(homedir(), ".agentic", "runs")
 
@@ -133,6 +133,8 @@ function parseRunner(text: string, alive: (pid: number) => boolean): RunnerState
     const noQ = Array.isArray(j.questions) && j.questions.length === 0
     const waitingFor = state !== "waiting" || !noQ ? {}
       : wf === "stub" || wf === "ci" || wf === "login" ? { waitingFor: wf as "stub" | "ci" | "login" }
+      // `RUNNER: WAITING merged:<pr>`: the run waits for pull requests to merge (a blocker wait), not for the owner.
+      : wf === "pr" ? { waitingFor: "pr" as const, mergePrs: (Array.isArray(j.merge_prs) ? j.merge_prs : []).map(Number).filter((n: number) => n > 0) }
       : wf === undefined || wf === null ? (Array.isArray(j.ci) && j.ci.length ? { waitingFor: "ci" as const } : { waitingFor: "stub" as const })
       : {}
     return { ...waitingFor, state, stage: String(j.stage ?? ""), pid: Number(j.pid) || 0, started: String(j.started ?? ""), root: typeof j.root === "string" ? j.root : "", ...(typeof j.account === "string" ? { account: j.account } : {}), ...(typeof j.resumes_at === "string" ? { resumesAt: j.resumes_at } : {}), ...(typeof j.command === "string" ? { command: j.command } : {}), ...(typeof j.session === "string" && j.session ? { session: j.session } : {}), ...(typeof j.items === "string" && j.items ? { items: j.items } : {}), ...(state === "parked" && Array.isArray(j.parked?.blockers) ? { parkedFor: j.parked.blockers.map(String) } : {}) }
