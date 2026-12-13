@@ -62,6 +62,19 @@ check("silo: a run parked on blocker PRs counts as parked, not building",
   siloGroups([{ ...runs[2], runner: { state: "waiting", waitingFor: "pr" } }], rr, live, () => 0).find((g: any) => g.branch === "feature/search").count.waiting === 1)
 check("silo: no batch at all is its own silo", siloGroups([{ id: "W-2", title: "x", status: "ready", batch: "", blockedBy: [] }], { batchPattern: "", open: [], stubs: [] }, live, () => 0)[0].name === "Not in a batch")
 
+{
+  // Each row carries its open PR: the one into the stub (with its draft state), else a live run's own open PR; a merged dossier none.
+  const rr2 = { ...rr, stubs: [{ ...rr.stubs[0], members: [{ id: "W-3", noPr: false, pr: { number: 31, url: "https://x/pull/31", draft: true } }, { id: "W-4", noPr: true }] }, ...rr.stubs.slice(1)] }
+  const rows = siloGroups([runs[0], runs[1], { ...runs[2], pr: { number: 44, url: "https://x/pull/44", state: "OPEN", draft: false } }, { ...runs[3], pr: { number: 50, url: "https://x/pull/50", state: "MERGED" } }], rr2, live, () => 0)
+    .find((g: any) => g.branch === "feature/search").rows
+  const pr = (id: string) => rows.find((x: any) => x.id === id).pr
+  check("silo pr: the stub PR with its draft state", JSON.stringify(pr("W-3")) === JSON.stringify({ number: 31, url: "https://x/pull/31", draft: true }), JSON.stringify(pr("W-3")))
+  check("silo pr: a live run's own open PR, ready", JSON.stringify(pr("W-4")) === JSON.stringify({ number: 44, url: "https://x/pull/44", draft: false }), JSON.stringify(pr("W-4")))
+  check("silo pr: no PR for a merged dossier or a closed PR", pr("W-1") === null && pr("W-5") === null)
+  const btn = PAGE.match(/function prOpenBtn\([\s\S]*?\n\}/)?.[0] ?? ""
+  check("silo pr: the row button opens the PR and says draft or ready", btn.includes("'data-act': 'open-url'") && btn.includes("'draft' : 'ready'") && PAGE.includes("act === 'open-url'"))
+}
+
 // ---- the PR-wait chip text
 const wfp = PAGE.match(/const waitsForPrs = [^\n]*/)?.[0] ?? ""
 const pl = PAGE.match(/const prList = [^\n]*/)?.[0] ?? ""

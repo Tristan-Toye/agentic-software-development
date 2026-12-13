@@ -780,19 +780,21 @@ restarted server answers at once from them while its first scan runs.
     other dossier of the silo stacks under), a progress bar (merged, PR ready, building, parked, stopped
     mid-build, ready to build, planned) and the dossiers as a tree: a dossier blocked by one of the same silo
     sits indented under it; any other blocker not yet done is a "waits for W-n · <other silo>" or "waits for #n"
-    chip on its row. Silos with an open question come first, then live work, then PRs and integrations, then
+    chip on its row. A dossier with an open PR (its PR into the stub, else a live run's own open PR) has a
+    "PR #n · draft" or "PR #n · ready" button on its row that opens the PR in a new tab; a built dossier whose PR is
+    still a draft reads "built · PR still a draft", not "PR ready". Silos with an open question come first, then live work, then PRs and integrations, then
     work not started; empty open branches and delivered silos (every dossier merged, no stub PR left) fold
     below. A sub-item opens that dossier's view, the silo name opens the stub view. A collapsed
     "Merged branches" list closes the section. `/repo/<repo>/graph` redirects here.
     **Which in-progress dossiers sit under a stub** (`stubMembers`): one whose
     open PR targets that stub branch (`gh pr list --base <branch> --state open
-    --json number,headRefName`, cached 2 min, 10 s timeout; matched by the
+    --json number,headRefName,url,isDraft`, cached 2 min, 10 s timeout; matched by the
     dossier's `pr:` PR numbers (taken from its URLs), its `branch:` field as the head, or its id in the head branch, repo-scoped;
     `plan/...` heads never count); plus a dossier in `building`/`review` (or
     with a live runner) that has no PR yet, under the **accepting** stub (the
     newest open stub with no PR into development, else the newest open stub).
     Ready and planned dossiers never appear under a stub. The data is
-    `members` on each stub in `/api/stubs`;
+    `members` on each stub in `/api/stubs` (a member placed by its PR carries `pr: {number, url, draft}`);
   - `/repo/<repo>/<ID>`: not started or done shows the full dossier with its
     answered questions; in progress, or with any run updates (not done), shows
     the **run view**. Both headers carry **Start** (ready, every `blocked_by`

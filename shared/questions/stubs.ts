@@ -14,8 +14,10 @@ import { answeredBy, baseName, buildLog, getRuns, repoLabel, candidateRoots, lis
 const GIT_HOST = ["python3", join(import.meta.dir, "..", "..", "scripts", "git_host.py")]
 
 export type StubDossier = { id: string; title: string; status: string; repo: string; via: "merged"; answered: QA[] }
-/** An in-progress dossier shown under a stub; `noPr` = no PR yet, parked on the accepting stub. */
-export type StubMember = { id: string; noPr: boolean }
+/** A dossier's open PR into its stub: the dashboard links it and shows whether it is a draft. */
+export type MemberPr = { number: number; url: string; draft: boolean }
+/** An in-progress dossier shown under a stub; `noPr` = no PR yet, parked on the accepting stub; `pr` = its open PR into the stub. */
+export type StubMember = { id: string; noPr: boolean; pr?: MemberPr }
 export type Stub = {
   branch: string; cut: string; state: "accepting" | "integrating" | "merged"; stage: string
   refAge: string; pr: Pr | null; dossiers: StubDossier[]; members: StubMember[]
@@ -24,16 +26,16 @@ export type Stub = {
 }
 export type RepoStubs = { repo: string; label: string; main: string; stubs: Stub[]; open: string[]; outside: OutsideDossier[]; batchPattern: string; unbatched: "shared" | "own" }
 /** A dossier's open PRs that target no open stub (development, a release, or a stack on such a PR). */
-export type OutsidePr = { number: number; url: string; base: string; mergeable?: string }
+export type OutsidePr = { number: number; url: string; base: string; mergeable?: string; draft?: boolean }
 export type OutsideDossier = { id: string; prs: OutsidePr[] }
 /** Any open PR of the repo, as `gh pr list --json` gives it. */
-export type OpenPr = { number: number; headRefName: string; baseRefName: string; url: string; mergeable?: string }
+export type OpenPr = { number: number; headRefName: string; baseRefName: string; url: string; mergeable?: string; isDraft?: boolean }
 /** The stubs that are not merged (accepting or integrating), newest first. */
 export function openStubs(stubs: Stub[]): Stub[] {
   return stubs.filter((s) => s.state !== "merged").sort((a, b) => b.cut.localeCompare(a.cut) || b.refAge.localeCompare(a.refAge) || b.branch.localeCompare(a.branch))
 }
 /** An open PR whose base is a stub branch. */
-export type BasePr = { number: number; headRefName: string }
+export type BasePr = { number: number; headRefName: string; url?: string; isDraft?: boolean }
 /** Whether open PR `p` is dossier `d`'s: its `pr:` number, its `branch:` field as the head, or its id in the head name (any case). */
 const ownsHead = (d: { id: string; pr?: string; branch?: string }, p: { number: number; headRefName: string }): boolean =>
   prFieldNumbers(d.pr).includes(p.number) || (!!d.branch && p.headRefName === d.branch.trim().replace(/^origin\//, "")) ||
@@ -67,7 +69,7 @@ export function stubMembers(
       if (/^plan\//.test(p.headRefName)) continue
       // Head branches name the id in any case: feat/w-130-… is W-130's.
       const hit = withPr.find((d) => ownsHead(d, p))
-      if (hit) { add(b, { id: hit.id, noPr: false }); placed.add(hit.id) }
+      if (hit) { add(b, { id: hit.id, noPr: false, ...(p.url ? { pr: { number: p.number, url: p.url, draft: p.isDraft === true } } : {}) }); placed.add(hit.id) }
     }
   }
   const acceptingFor = (d: { batch?: string }) => acceptingStubFor(open, d.batch ?? "", batchPattern ?? "")
@@ -113,7 +115,7 @@ export function outsideStubPrs(
     const id = owner(p, new Set([p.number]))
     if (!id) continue
     const l = out.get(id) ?? []
-    l.push({ number: p.number, url: p.url, base: p.baseRefName, ...(p.mergeable ? { mergeable: p.mergeable } : {}) })
+    l.push({ number: p.number, url: p.url, base: p.baseRefName, ...(p.mergeable ? { mergeable: p.mergeable } : {}), ...(p.isDraft ? { draft: true } : {}) })
     out.set(id, l)
   }
   return [...out].map(([id, l]) => ({ id, prs: l.sort((a, b) => a.number - b.number) })).sort((a, b) => a.id.localeCompare(b.id))
@@ -274,22 +276,22 @@ export async function stubBranches(main: string): Promise<string[]> {
 }
 async function prInto(main: string, branch: string): Promise<Pr | null> {
   return cached(`pr:${main}:${branch}`, async () => {
-    const l = await gh(main, ["pr", "list", "--head", branch, "--base", batchBranches(main).target, "--state", "all", "--json", "number,state,url,statusCheckRollup"])
+    const l = await gh(main, ["pr", "list", "--head", branch, "--base", batchBranches(main).target, "--state", "all", "--json", "number,state,url,isDraft,statusCheckRollup"])
     const j = l?.sort((a, b) => b.number - a.number)[0]
-    return j ? { number: j.number, url: j.url, state: j.state, ...summarizeChecks(j.statusCheckRollup) } : null
+    return j ? { number: j.number, url: j.url, state: j.state, draft: j.isDraft === true, ...summarizeChecks(j.statusCheckRollup) } : null
   })
 }
 async function prsBase(main: string, branch: string): Promise<BasePr[]> {
   return cached(`base:${main}:${branch}`, async () => {
-    const l = await gh(main, ["pr", "list", "--base", branch, "--state", "open", "--json", "number,headRefName"])
-    return (l ?? []).map((x) => ({ number: Number(x.number), headRefName: String(x.headRefName ?? "") }))
+    const l = await gh(main, ["pr", "list", "--base", branch, "--state", "open", "--json", "number,headRefName,url,isDraft"])
+    return (l ?? []).map((x) => ({ number: Number(x.number), headRefName: String(x.headRefName ?? ""), url: String(x.url ?? ""), isDraft: x.isDraft === true }))
   })
 }
 /** Every open PR of the repo, in one call (not one per dossier). */
 async function openPrs(main: string): Promise<OpenPr[]> {
   return cached(`open:${main}`, async () => {
-    const l = await gh(main, ["pr", "list", "--state", "open", "--limit", "200", "--json", "number,headRefName,baseRefName,url,mergeable"])
-    return (l ?? []).map((x) => ({ number: Number(x.number), headRefName: String(x.headRefName ?? ""), baseRefName: String(x.baseRefName ?? ""), url: String(x.url ?? ""), mergeable: x.mergeable ? String(x.mergeable) : undefined }))
+    const l = await gh(main, ["pr", "list", "--state", "open", "--limit", "200", "--json", "number,headRefName,baseRefName,url,mergeable,isDraft"])
+    return (l ?? []).map((x) => ({ number: Number(x.number), headRefName: String(x.headRefName ?? ""), baseRefName: String(x.baseRefName ?? ""), url: String(x.url ?? ""), mergeable: x.mergeable ? String(x.mergeable) : undefined, isDraft: x.isDraft === true }))
   })
 }
 async function mergeSubjects(main: string, branch: string): Promise<string[]> {

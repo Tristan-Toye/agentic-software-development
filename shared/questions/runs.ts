@@ -29,7 +29,8 @@ export type Session = { state: "active" | "idle" | "none"; lastTs: string; conte
  * `doing` with background work means it ended its turn to wait for that work.
  */
 export type Activity = { doing: string; doingSince: string; background: { label: string; since: string }[]; lastTs: string }
-export type Pr = { number: number; url: string; state: string; green: number; red: number; pending: number }
+/** A PR and its checks; `draft` when the host says it is a draft (absent when the query did not ask). */
+export type Pr = { number: number; url: string; state: string; green: number; red: number; pending: number; draft?: boolean }
 export type Run = {
   id: string; title: string; status: string; ticket: string; updated: string; created: string
   repo: string; repoLabel: string; root: string; worktree: string; file: string
@@ -887,7 +888,7 @@ export async function prFor(worktree: string): Promise<Pr | null> {
   let pr: Pr | null = null
   const branch = (await sh(["git", "-C", worktree, "rev-parse", "--abbrev-ref", "HEAD"], undefined, 5000)).trim()
   if (branch && branch !== "HEAD") {
-    const out = await sh([...GIT_HOST, "pr", "view", branch, "--json", "number,url,state,statusCheckRollup"], worktree, 10_000)
+    const out = await sh([...GIT_HOST, "pr", "view", branch, "--json", "number,url,state,isDraft,statusCheckRollup"], worktree, 10_000)
     try {
       const j = JSON.parse(out)
       let green = 0, red = 0, pending = 0
@@ -897,7 +898,7 @@ export async function prFor(worktree: string): Promise<Pr | null> {
         else if (["FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"].includes(v)) red++
         else pending++
       }
-      pr = { number: j.number, url: j.url, state: j.state, green, red, pending }
+      pr = { number: j.number, url: j.url, state: j.state, draft: j.isDraft === true, green, red, pending }
     } catch { /* no PR or gh failed: omitted */ }
   }
   prCache.set(worktree, { at: Date.now(), pr })
