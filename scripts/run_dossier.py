@@ -256,14 +256,45 @@ ACCOUNT_STATE = lambda: os.environ.get("ASD_ACCOUNT_STATE") or os.path.expanduse
 
 def load_accounts() -> list[dict]:
     """`~/.agentic/accounts.json`: {"accounts": [{"name": "a", "dir": "~/.claude"}, ...]}, in
-    order of preference. Without it there is one account: the default config dir."""
+    order of preference. Without it there is one account: the default config dir. An entry may carry `repos`, a list
+    of repository names (the main checkout's directory name): the account is then reserved for runs of those repos."""
     try:
         with open(ACCOUNTS_FILE()) as fh:
-            acc = [a for a in json.load(fh).get("accounts", []) if a.get("name") and a.get("dir")]
-    except (OSError, ValueError):
+            acc = [a for a in json.load(fh).get("accounts", []) if isinstance(a, dict) and a.get("name") and a.get("dir")]
+    except (OSError, ValueError, AttributeError):
         acc = []
-    return [{"name": a["name"], "dir": os.path.expanduser(a["dir"]), **({"email": str(a["email"])} if a.get("email") else {})} for a in acc] \
+    return [{"name": a["name"], "dir": os.path.expanduser(a["dir"]), **({"email": str(a["email"])} if a.get("email") else {}),
+             **({"repos": account_repos(a)} if account_repos(a) else {})} for a in acc] \
         or [{"name": "default", "dir": os.path.expanduser("~/.claude")}]
+
+
+def account_repos(a: dict) -> list[str]:
+    """The repos an account is reserved for (`repos` in accounts.json: a list of names, or one name), or [] when every
+    repo may use it. An empty list or anything that is not a name reads as "no reservation"."""
+    r = a.get("repos")
+    r = [r] if isinstance(r, str) else r if isinstance(r, list) else []
+    return [str(x).strip() for x in r if isinstance(x, str) and x.strip()]
+
+
+def account_allows(a: dict, repo: str | None) -> bool:
+    """Whether a run of `repo` may use the account: it carries no `repos`, or `repo` is one of them (case ignored).
+    `repo=None` is a caller that acts for no repository (the usage check): every account."""
+    reserved = a.get("repos") or []
+    return repo is None or not reserved or repo.lower() in [x.lower() for x in reserved]
+
+
+class NoAccount(RuntimeError):
+    """Every configured account is reserved for other repos."""
+
+
+def accounts_for(repo: str | None) -> list[dict]:
+    """The accounts a run of `repo` may use, in order of preference. Raises NoAccount when there is none: a run never
+    falls back to an account reserved for another repo."""
+    accs = [a for a in load_accounts() if account_allows(a, repo)]
+    if not accs:
+        raise NoAccount(f"no account in {ACCOUNTS_FILE()} may be used by repo {repo}: each one is reserved for other "
+                        "repos (`repos`). Add this repo to an account's `repos`, or add an account without `repos`.")
+    return accs
 
 
 def account_login(d: str) -> str:
@@ -299,13 +330,15 @@ def mark_limited(name: str, until: float) -> None:
     write_json(ACCOUNT_STATE(), st)
 
 
-def pick_account(now_s: float | None = None, prefer: str = "") -> tuple[dict, float]:
+def pick_account(now_s: float | None = None, prefer: str = "", repo: str | None = None) -> tuple[dict, float]:
     """The account to run on and the time it is usable from: one that is not limited,
-    `prefer` first, else the one whose limit resets first."""
+    `prefer` first, else the one whose limit resets first. With `repo`, only among the accounts that repo may use
+    (`accounts_for`; NoAccount when there is none)."""
     now_s = time.time() if now_s is None else now_s
     all_accs, st = load_accounts(), account_state()
+    mine = accounts_for(repo)
     # An account logged in as the wrong email, or as a twin of another, is skipped while a good one exists.
-    accs = [a for a in all_accs if not account_problem(a, all_accs)] or all_accs
+    accs = [a for a in mine if not account_problem(a, all_accs)] or mine
     free_at = lambda a: 0.0 if limit_superseded(st.get(a["name"]), read_json(os.path.join(USAGE_DIR(), a["name"] + ".json"), {})) else float((st.get(a["name"]) or {}).get("limited_until") or 0)
     order = sorted(accs, key=lambda a: (a["name"] != prefer, accs.index(a)))
     for a in order:
@@ -1385,8 +1418,24 @@ def compute_cap(t: float | None = None) -> dict:
         cap, parts = 4, ["no usage reading yet"]
     else:
         cap = max(lo, min(hi, int(total)))
+    reserved_for = {a["name"]: a["repos"] for a in accs if a.get("repos")}
+    rows = [{**r, "repos": reserved_for[r["account"]]} if r["account"] in reserved_for else r for r in rows]
     return {"cap": cap, "reason": f"{cap} slots: " + "; ".join(parts), "ts": t, "mode": "adaptive", "accounts": rows,
             "min": lo, "max": hi, "rates": rates}
+
+
+def rows_for(rows: list, repo: str) -> list:
+    """The cap rows of the accounts a run of `repo` may use."""
+    return [r for r in rows or [] if isinstance(r, dict) and account_allows(r, repo)]
+
+
+def repo_room(rows: list, repo: str) -> int | None:
+    """How many runs of `repo` its accounts are paced for, or None when no account is reserved for a repo (the shared cap
+    is then the whole answer). At least 1: a repo with no headroom still runs one, as the shared cap keeps its minimum,
+    and a run on a spent account pauses by itself."""
+    if not any(isinstance(r, dict) and r.get("repos") for r in rows or []):
+        return None
+    return max(1, int(sum(float(r.get("runs") or 0) for r in rows_for(rows, repo))))
 
 
 def slot_cap() -> tuple[int, str]:
@@ -1684,8 +1733,12 @@ class Runner:
         if command == "work-on" and not plan_branch and prev.get("command") == "work-on" and prev.get("state") != "done":
             plan_branch = str(prev.get("plan_branch") or "")
         self.plan_branch = plan_branch
-        self.account, _ = pick_account(prefer=prev_acct)
         self.key = run_key(root, dossier, command, items)
+        self.repo = repo_of_key(self.key)   # the name accounts.json `repos` is matched against
+        try:
+            self.account, _ = pick_account(prefer=prev_acct, repo=self.repo)
+        except NoAccount as e:
+            raise SystemExit(f"run_dossier.py: {e}")
         d = runs_dir()
         self.updates = os.path.join(d, self.key + ".jsonl")
         self.state_path = os.path.join(d, self.key + ".runner.json")
@@ -2228,6 +2281,11 @@ class Runner:
             reserved = reserved_repos()
             repo = repo_of_key(self.key)
             ok, how = slot_admission(repo, cap, held_by, queued, mine, reserved, slot_overflow(self.key))
+            room = None if fixed_slots() else repo_room(paced_cap().get("accounts") or [], repo)
+            if ok and room is not None and held_by.get(repo, 0) >= room:
+                # Accounts reserved for repos (accounts.json `repos`): the shared cap sums every account, but this repo may
+                # use only some of them.
+                ok, how = False, f"the accounts {repo} may use are paced for {room} run{'s' if room != 1 else ''}, and it has {held_by.get(repo, 0)} working"
             if ok:
                 if mine:
                     self.event(f"{'disk has room' if low_said else 'slot free'}; {held + 1} of {cap} runs working"
@@ -2257,7 +2315,7 @@ class Runner:
             if self.state.get("state") in ("running", "testing"):
                 cur = self.account["name"]
                 running[cur] = max(0, running.get(cur, 0) - 1)   # this run is counted on its old account; it is the one moving
-            nxt, why = headroom_pick(paced_cap().get("accounts") or [], running, self.account["name"])
+            nxt, why = headroom_pick(rows_for(paced_cap().get("accounts") or [], self.repo), running, self.account["name"])
             if nxt == self.account["name"]:
                 return
             acc = next((a for a in load_accounts() if a["name"] == nxt), None)
@@ -3105,7 +3163,7 @@ class Runner:
             st = account_state()
             for a in load_accounts():
                 mark = st.get(a["name"]) or {}
-                if a["name"] != cur["name"] and not account_problem(a, load_accounts()) and auth_status(a) \
+                if a["name"] != cur["name"] and account_allows(a, self.repo) and not account_problem(a, load_accounts()) and auth_status(a) \
                         and not (float(mark.get("limited_until") or 0) > now_s()):
                     self.account = a
                     self.save(account=a["name"])
@@ -3876,7 +3934,7 @@ class Runner:
                 until = limit_reset(detail)
                 cur = self.account["name"]
                 mark_limited(cur, until)
-                nxt, usable = pick_account(prefer=cur)
+                nxt, usable = pick_account(prefer=cur, repo=self.repo)
                 fmt = lambda t: datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
                 if nxt["name"] != cur and usable <= time.time():
                     self.account = nxt
@@ -5103,6 +5161,43 @@ def selftest() -> int:
         check("accounts: a limited account hands over to the free one", pick_account(t0, "a") == (load_accounts()[1], t0))
         mark_limited("b", t0 + 600)
         check("accounts: all limited -> the one that resets first, with its time", pick_account(t0, "a")[0]["name"] == "b" and pick_account(t0, "a")[1] == t0 + 600)
+        # accounts reserved for repos
+        write_json(os.environ["ASD_ACCOUNT_STATE"], {})
+        write_json(os.environ["ASD_ACCOUNTS"], {"accounts": [{"name": "a", "dir": os.path.join(tmp, "ca"), "repos": ["Alpha", "beta"]},
+                                                              {"name": "b", "dir": os.path.join(tmp, "cb")},
+                                                              {"name": "c", "dir": os.path.join(tmp, "cc"), "repos": "gamma"},
+                                                              {"name": "d", "dir": os.path.join(tmp, "cd"), "repos": []}]})
+        la = {x["name"]: x for x in load_accounts()}
+        check("account repos: a list or one name is read; an empty list is no reservation",
+              la["a"]["repos"] == ["Alpha", "beta"] and la["c"]["repos"] == ["gamma"] and "repos" not in la["b"] and "repos" not in la["d"])
+        check("account repos: a reserved account is used by its repos only, whatever the case of the name",
+              [x["name"] for x in accounts_for("alpha")] == ["a", "b", "d"] and [x["name"] for x in accounts_for("BETA")] == ["a", "b", "d"]
+              and [x["name"] for x in accounts_for("other")] == ["b", "d"] and [x["name"] for x in accounts_for("gamma")] == ["b", "c", "d"]
+              and [x["name"] for x in accounts_for(None)] == ["a", "b", "c", "d"])
+        check("account repos: another repo's run starts on the first account it may use, also when the reserved one is preferred",
+              pick_account(t0, repo="other")[0]["name"] == "b" and pick_account(t0, "a", repo="other")[0]["name"] == "b"
+              and pick_account(t0, repo="alpha")[0]["name"] == "a" and pick_account(t0, "c", repo="gamma")[0]["name"] == "c")
+        mark_limited("b", t0 + 900); mark_limited("d", t0 + 600)
+        check("account repos: with its own accounts limited a run waits for one of them, never takes a free reserved account",
+              pick_account(t0, repo="other") == (la["d"], t0 + 600) and pick_account(t0, repo="alpha") == (la["a"], t0))
+        write_json(os.environ["ASD_ACCOUNT_STATE"], {})
+        write_json(os.environ["ASD_ACCOUNTS"], {"accounts": [{"name": "a", "dir": os.path.join(tmp, "ca"), "repos": ["alpha"]}]})
+        try:
+            pick_account(t0, repo="other")
+            _refused = ""
+        except NoAccount as e:
+            _refused = str(e)
+        check("account repos: a repo no account may serve is refused with the reason, not given a reserved account",
+              "may be used by repo other" in _refused and pick_account(t0, repo="alpha")[0]["name"] == "a")
+        rr = [{"account": "a", "runs": 3.6, "repos": ["alpha"]}, {"account": "b", "runs": 1.2}, {"account": "c", "limited": True, "runs": 0, "repos": ["gamma"]}]
+        check("account repos: the cap rows of a repo are its own accounts' and the open ones",
+              [r["account"] for r in rows_for(rr, "alpha")] == ["a", "b"] and [r["account"] for r in rows_for(rr, "other")] == ["b"])
+        check("account repos: a repo's room is the paced runs of the accounts it may use, at least 1; none without a reservation",
+              repo_room(rr, "alpha") == 4 and repo_room(rr, "other") == 1 and repo_room(rr, "gamma") == 1
+              and repo_room([{"account": "b", "runs": 0.2}], "other") is None and repo_room([], "other") is None)
+        check("account repos: the headroom pick of another repo never lands on the reserved account, and leaves it when it is on it",
+              headroom_pick(rows_for(rr, "other"), {}, "b") == ("b", "") and headroom_pick(rows_for(rr, "other"), {}, "a")[0] == "b"
+              and headroom_pick(rows_for(rr, "alpha"), {}, "b")[0] == "a")
         for k in ("ASD_ACCOUNTS", "ASD_ACCOUNT_STATE"):
             os.environ.pop(k, None)
         br = datetime.datetime(2026, 11, 3, 10, 0, tzinfo=datetime.timezone.utc).timestamp()
@@ -6861,6 +6956,29 @@ def selftest() -> int:
         hc.state["state"] = "queued"
         hc.rehome_account()
         check("headroom: a limited account is skipped (the fresh run stays on main)", hc.account["name"] == "main")
+        _acc_file = os.environ.get("ASD_ACCOUNTS")
+        if _acc_file and os.path.exists(_acc_file):
+            _saved_accs = read_json(_acc_file, {})
+            write_json(_acc_file, {"accounts": [{**x, **({"repos": ["elsewhere"]} if x.get("name") == "gmail" else {})} for x in _saved_accs.get("accounts", [])]})
+            _rows = compute_cap()["accounts"]
+            check("account repos: compute_cap's rows carry the reservation of their account only",
+                  {r["account"]: r.get("repos") for r in _rows} == {"main": None, "gmail": ["elsewhere"]})
+            _hr = Runner(pdir, "W-H9", "work-on", None, "auto", 1)
+            _hr.state["state"] = "queued"
+            try:
+                os.remove(os.path.join(pruns, "slots-cap.json"))
+            except OSError:
+                pass
+            _hr.rehome_account()
+            check("account repos: a run is not moved to an account reserved for another repo, whatever its headroom",
+                  _hr.account["name"] == "main" and _hr.repo == repo_of_key(_hr.key))
+            write_json(_acc_file, _saved_accs)
+            try:
+                os.remove(os.path.join(pruns, "slots-cap.json"))
+            except OSError:
+                pass
+        else:
+            check("account repos: the pacing fixture has an accounts file to reserve in", False)
         check("headroom: headroom_pick keeps the current account on a tie", headroom_pick([{"account": "a", "runs": 2.0}, {"account": "b", "runs": 2.0}], {}, "b") == ("b", ""))
         check("headroom: ... and subtracts the runs already working on an account",
               headroom_pick([{"account": "a", "runs": 4.0}, {"account": "b", "runs": 3.0}], {"a": 2}, "a")[0] == "b")
@@ -7657,6 +7775,11 @@ def main() -> int:
         if why:
             print(f"run_dossier.py: not starting /work-on: {why}", file=sys.stderr)
             return 2
+    try:
+        accounts_for(repo_of_key(key_of(a.root, a.dossier)))
+    except NoAccount as e:
+        print(f"run_dossier.py: not starting /{a.command}: {e}", file=sys.stderr)
+        return 2
     if not a.foreground:
         return detach(argv + ([] if "--root" in argv else ["--root", a.root]), a.root, a.dossier, run_key(a.root, a.dossier, a.command, items))
     return Runner(a.root, a.dossier, a.command, a.model, a.permission_mode, a.max_stages, items, a.plan_branch).run()

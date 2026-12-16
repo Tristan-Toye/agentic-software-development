@@ -767,7 +767,7 @@ def start_followup_groups(repo: str, root: str, state: dict, pool: list, retry: 
     groups = None
     if len(pool) >= 2:
         try:
-            groups = followup_triage.group_items([f for f, _pk, _r, _t in pool])
+            groups = followup_triage.group_items([f for f, _pk, _r, _t in pool], repo)
         except Exception as e:   # noqa: BLE001 - grouping only saves runs, it never blocks one
             print(f"auto_work: {repo}: follow-up grouping failed ({str(e)[:100]}): one run per item")
         if groups is None:
@@ -3631,9 +3631,12 @@ def followup_selftest(check) -> None:
             # grouping: ONE run for the items the model groups, a record per key, a fallback of one run per item
             os.environ.pop("ASD_FOLLOWUP_GROUP"); os.environ["ASD_FOLLOWUP_TRIAGE"] = "0"; os.environ["ASD_FOLLOWUP_RETRY_AFTER"] = "100000"
             asked: list = []
+            asked_for = []
+
             def fake(answer):
-                def run(prompt, model):
+                def run(prompt, model, repo=""):
                     asked.append(model)
+                    asked_for.append(repo)
                     if isinstance(answer, Exception):
                         raise answer
                     return answer
@@ -3740,6 +3743,8 @@ def followup_selftest(check) -> None:
             n = len(calls()); tick_repo(repo, facts)
             check("follow-ups: switched off again, nothing starts", len(calls()) == n, calls()[n:])
         finally:
+            check("follow-up grouping: every model call names the repo, so an account reserved for another repo is not used",
+                  bool(asked_for) and set(asked_for) == {repo}, sorted(set(asked_for)))
             followup_triage.run_claude = real_claude
             for k, v in saved.items():
                 if v is None:

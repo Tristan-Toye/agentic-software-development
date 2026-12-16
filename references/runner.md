@@ -186,6 +186,26 @@ the recorded checkpoints.
   exists; the dashboard marks it "logged in as the wrong account · not used".
   Keep runner logins in config dirs of their own (`setup_claude_account.sh`),
   never in the `~/.claude` you log in to interactively.
+- **Accounts reserved for repos:** an entry in `accounts.json` may carry
+  `repos`, a list of repository names (the main checkout's directory name,
+  the `<repo>` of a run key; case is ignored):
+  `{"name": "work", "dir": "~/.claude-work", "repos": ["shop-api", "shop-web"]}`.
+  Only runs of those repos use that account: the first pick, the switch on a
+  usage limit or a signed-out account, the move to the account with the most
+  headroom, and the model calls of follow-up triage all skip it for any other
+  repo. A run of a listed repo also uses the accounts without `repos`. An
+  account without `repos` is open to every repo. A run never falls back to
+  an account reserved for another repo: with its own accounts at their limit
+  it pauses until one resets, and when every account is reserved for other
+  repos the start is refused with that reason. Under the paced cap a repo
+  also runs no more runs than the accounts it may use are paced for (at
+  least one), because the shared cap sums every account. A run that resumes
+  a session stays on its account until that stage ends; a changed `repos`
+  applies from the next account choice. Set it with
+  `setup_claude_account.sh NAME --repos a,b` or `--reserve NAME [a,b]`; the
+  dashboard shows "only a, b" on the account, and its "next runs use this"
+  marks an open account while one exists (the owner's own agent uses that
+  one). `run_dossier.py usage` still reads every account.
 - **Run slots:** at most `ASD_RUNNER_MAX_LIVE` runs (default 4; 0 = no limit)
   work at once (unless the cap is paced, see "Slots that follow the budget"). A run takes a slot before each stage and after an owner's
   answer; only `running` runs hold one. Without a free slot it records
