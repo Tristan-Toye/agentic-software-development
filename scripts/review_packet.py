@@ -468,11 +468,8 @@ def contract_diff(root: str, dossier: str, base: str, head: str, semver_runner=s
 
 # ---------------------------------------------------------------------------------------------- 2. criteria-evidence
 
-try:
-    from validate_pipeline import CRITERION_OWNER_RE  # the one owner/env grammar, never a second copy
-except Exception:  # pragma: no cover - validate_pipeline unimportable only in a broken checkout
-    CRITERION_OWNER_RE = re.compile(r"\(owner:\s*[\w./-]+\s*;\s*env:\s*[\w-]+\s*\)")
-OWNER_PARTS = re.compile(r"owner:\s*([\w./-]+)\s*;\s*env:\s*([\w-]+)")
+from driver_common import CRITERION_OWNER_RE  # noqa: E402  the one owner/env grammar, never a second copy (issue #852)
+OWNER_PARTS = CRITERION_OWNER_RE
 
 
 def parse_criteria(text: str) -> list[dict]:

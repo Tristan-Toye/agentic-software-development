@@ -820,7 +820,7 @@ def contract_path_findings(contract: str, criteria: str, rows: list[tuple[str, l
                 named.setdefault(m.group(1), "## Contract")
     # test files are owned by the UT/IT rows; a dossier with no test rows (kanban) names its tests elsewhere
     has_test_rows = any(n.split(" ", 1)[0] in ("UT", "IT") for n, _ in rows)
-    for m in re.finditer(r"\(owner:\s*([^;)]+?)\s*[;)]", criteria if has_test_rows else ""):
+    for m in re.finditer(r"\(owner:\s*(%s)\s*;" % dc.OWNER_PATH_PATTERN, criteria if has_test_rows else ""):
         for p in re.split(r"[,\s]+", m.group(1)):
             if "/" in p and "." in p.rsplit("/", 1)[-1]:
                 named.setdefault(p.strip("`"), "## Acceptance criteria")
@@ -1004,7 +1004,7 @@ def check_approach(where: str, approach: str, rep: Report, created: str = "") ->
 
 
 
-CRITERION_OWNER_RE = re.compile(r"\(owner:\s*[\w./-]+\s*;\s*env:\s*[\w-]+\s*\)")
+CRITERION_OWNER_RE = dc.CRITERION_OWNER_RE  # the shared owner/env grammar (driver_common, issue #852)
 
 
 EARS_START_RE = re.compile(r"^(?:\*\*[^*]+\*\*:?\s*)?(When|While|If|Where|The)\s")
@@ -2816,6 +2816,46 @@ A new ticket system adds one backend to the script and changes no phase prose at
 """
 
 
+def selftest_owner_grammar() -> bool:
+    """Issue #852: one `(owner: PATH; env: E)` grammar, shared by every script that reads it; a PATH may hold
+    `(`, `)`, `[` and `]` (route groups and dynamic segments), and stops only at `;` and whitespace."""
+    import importlib
+    ok = True
+
+    def check(name: str, cond: bool, detail: str = "") -> None:
+        nonlocal ok
+        print(f"{'PASS' if cond else 'FAIL'} — {name}" + (f": {detail}" if detail and not cond else ""))
+        ok = ok and cond
+
+    print("\n--- selftest: the shared criterion owner grammar (#852) ---")
+    path = "app/(group)/[slug]/page.spec.tsx"
+    tail = f"1. When the page opens, the list shall show 3 rows. (owner: {path}; env: local)"
+    m = dc.CRITERION_OWNER_RE.search(tail)
+    check("owner path with ( ) [ ] parses", bool(m) and m.group(1) == path and m.group(2) == "local",
+          repr(m.groups() if m else None))
+    check("path stops at ';' and whitespace", dc.CRITERION_OWNER_RE.search("(owner: a b.py; env: local)") is None)
+    check("plain path still parses", dc.CRITERION_OWNER_RE.search("(owner: tests/test_a.py; env: ci)").group(1)
+          == "tests/test_a.py")
+    for mod, attr in (("validate_pipeline", "CRITERION_OWNER_RE"), ("proof_run", "CRITERION_ENV"),
+                      ("review_packet", "CRITERION_OWNER_RE"), ("review_packet", "OWNER_PARTS"),
+                      ("classify_delivery", "OWNER_RE"), ("plan_mechanics", "CRIT_OWNER_RE"),
+                      ("pre_fanout_check", "OWNER_RE"), ("driver_common", "OWNER_PATH")):
+        try:
+            got = getattr(importlib.import_module(mod), attr)
+        except Exception as e:  # noqa: BLE001
+            got = e
+        check(f"{mod}.{attr} is the shared grammar", got is dc.CRITERION_OWNER_RE, repr(got))
+    rep = Report()
+    check_criteria("selftest", tail + "\n", rep)
+    check("check_criteria accepts the bracketed owner", not any("no owner test file" in d for d in rep.defects),
+          "; ".join(rep.defects))
+    found = contract_path_findings("", tail, [("P1 page", ["app/"]), ("UT tests", ["tests/"])])
+    check("contract_path_findings reads the bracketed owner whole", found == [], "; ".join(found))
+    found = contract_path_findings("", tail, [("P1 page", ["src/"]), ("UT tests", ["tests/"])])
+    check("an unowned bracketed owner is named whole", any(f"'{path}'" in f for f in found), "; ".join(found))
+    return ok
+
+
 def selftest_envoy_adr() -> bool:
     """The `bin/adr` ADR format and the `ticket:` field: the profile switches the ADR checks, the defaults keep them."""
     ok = True
@@ -3564,6 +3604,7 @@ def selftest() -> int:
         proofs_ok = selftest_proofs()
         plan_gates_ok = selftest_plan_gate_wiring() and plan_gates.selftest() == 0
         envoy_adr_ok = selftest_envoy_adr()
+        owner_grammar_ok = selftest_owner_grammar()
         return (
             rc
             if (
@@ -3590,6 +3631,7 @@ def selftest() -> int:
                 and blockers_ok
                 and proofs_ok
                 and envoy_adr_ok
+                and owner_grammar_ok
             )
             else 1
         )

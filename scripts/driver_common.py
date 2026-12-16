@@ -278,7 +278,13 @@ def derive_test_paths(wt: str) -> list[str]:
     return out
 
 
-OWNER_PATH = re.compile(r"\(owner:\s*([^;)]*?)\s*;\s*env:")
+# The one grammar of an acceptance criterion's `(owner: PATH; env: E)` tail (issue #852). PATH is every character
+# except `;` and whitespace, so a route group `app/(app)/x.spec.tsx` or a dynamic segment `[slug]` is a valid
+# owner. Every script that reads the tail imports these; never a second copy.
+OWNER_PATH_PATTERN = r"[^;\s]+"
+OWNER_ENV_PATTERN = r"[\w-]+"
+CRITERION_OWNER_RE = re.compile(r"\(owner:\s*(%s)\s*;\s*env:\s*(%s)\s*\)" % (OWNER_PATH_PATTERN, OWNER_ENV_PATTERN))
+OWNER_PATH = CRITERION_OWNER_RE
 
 
 def derive_test_paths_from_dossier(root: str, dossier: str | None, wt: str) -> list[str]:

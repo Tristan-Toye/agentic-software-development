@@ -273,7 +273,7 @@ def checklist_rules():
     return out
 
 
-CRIT_OWNER_RE = re.compile(r"\(owner:\s*([^;)]*?)\s*;\s*env:\s*([^)]*?)\s*\)")
+from driver_common import CRITERION_OWNER_RE as CRIT_OWNER_RE  # noqa: E402  the shared grammar (issue #852)
 CRIT_LOCAL_ENVS = ("local", "ci")
 
 

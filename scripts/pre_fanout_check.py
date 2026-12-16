@@ -49,7 +49,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import driver_common as dc  # noqa: E402
 import merge_packages as mp  # noqa: E402
 
-OWNER_RE = re.compile(r"\(owner:\s*([^;)]*?)\s*;\s*env:\s*([^)]*?)\s*\)")
+from driver_common import CRITERION_OWNER_RE as OWNER_RE  # noqa: E402  the shared grammar (issue #852)
 FROZEN_RE = re.compile(r"(\d+)\s+([A-Za-z][\w ./-]{0,40}?)\s*\(((?:grep|git|wc|find|rg|ls)\b[^)]*)\)")
 GATES_TIMEOUT = int(os.environ.get("ASD_PRE_FANOUT_GATES_TIMEOUT", "600"))
 UNSAFE = re.compile(r"[;&`$<>]|\brm\b|\bsudo\b|\|\s*(sh|bash)\b")

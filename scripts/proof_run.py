@@ -71,7 +71,7 @@ ACTIONS = {"goto", "click", "fill", "press", "hover", "select", "check", "wait_f
            "expect_text", "screenshot", "scroll_to"}
 # #811: a wait or scroll selector sits inside the page's main region, never page-wide.
 MAIN_REGION = re.compile(r"^(?:css=)?(?:main|\[role=[\"']?main[\"']?\]|role=main|#main(?:-content)?)(?=$|[\s>\[.:#]|\s*>>)")
-CRITERION_ENV = re.compile(r"\(owner:\s*([\w./-]+)\s*;\s*env:\s*([\w-]+)\s*\)")
+from driver_common import CRITERION_OWNER_RE as CRITERION_ENV  # noqa: E402  the shared grammar (issue #852)
 CRITERION_NUM = re.compile(r"^\s*(\d+)\.\s")
 
 
