@@ -268,8 +268,23 @@ After the PR exists and its CI has run (Phase 9, step 4), before `status: pr`:
    section (a new section goes at the top of the body, above `## Summary`,
    so the screenshots are the first thing a reviewer sees), and comments on the ticket once with the same summary. The PR
    section depends on `proofs.attach`:
-   - `ticket-links`: the section links each capture's ticket attachment. GitHub
-     has no API that uploads an image to a PR.
+   - `pr-inline` (default): the section shows each capture as
+     `![alt](./<side>-<file>)`, and `attach` runs
+     `gh pr edit <PR> --body-file <file> --attach './<side>-<file>#<alt>' ...`
+     (gh 2.100 or later) so the images and videos render inline in the PR body,
+     before and after side by side in the table. The captures are copied to a
+     scratch directory under unique `before-`/`after-` names first, since both
+     bundles use the same file names. Uploads to the ticket still happen when a
+     ticket exists. The upload can succeed while gh's final GraphQL save times
+     out, so `attach` never trusts the exit code: it reads the PR body back and
+     requires one `https://github.com/user-attachments/assets/` URL per capture
+     and no `./` reference left. It retries once with `GH_DEBUG=api`; if the save
+     still fails, it reads the uploaded asset URLs from that debug output and
+     saves the body through `gh api -X PATCH repos/<o>/<r>/pulls/<n>`. A body
+     that is still unverified is an `attach` error, never `PROOFS: attached`.
+     A gh without `--attach`, a missing PR, or more than 50 captures falls back
+     to `ticket-links`, and the section records why.
+   - `ticket-links`: the section links each capture's ticket attachment.
    - `commit:<dir>`: the captures are committed on the branch under
      `<dir>/<ticket>/before|after/`, and the section links them there. Push the
      commit with the branch.

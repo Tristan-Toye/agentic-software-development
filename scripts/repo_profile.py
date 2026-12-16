@@ -101,11 +101,11 @@ def _waivers(v):
 
 
 def _attach(v):
-    if v == "ticket-links":
+    if v in ("pr-inline", "ticket-links"):
         return None
     if isinstance(v, str) and v.startswith("commit:") and v[7:].strip("/") and ".." not in v[7:].split("/"):
         return None
-    return "is \"ticket-links\" or \"commit:<directory in the repository>\""
+    return "is \"pr-inline\", \"ticket-links\" or \"commit:<directory in the repository>\""
 
 
 def _standards(v):
@@ -396,9 +396,9 @@ def selftest() -> int:
             check("deep merge keeps sibling defaults", p["features"]["adr"] is True and p["features"]["visual_review"] is False)
             check("tracker merged", p["tracker"] == {"kind": "linear", "via": "api", "require_issue": False, "team": "ENG", "token_file": None})
             check("feature()", feature(repo, "visual_review") is False and feature(repo, "adr") is True)
-            check("proofs default: off, two viewports, ticket links, block",
+            check("proofs default: off, two viewports, inline PR images, block",
                   p["features"]["proofs"] is False and [v["width"] for v in p["proofs"]["gui"]["viewports"]] == [1440, 390]
-                  and p["proofs"]["attach"] == "ticket-links" and p["proofs"]["data_check"] == "block")
+                  and p["proofs"]["attach"] == "pr-inline" and p["proofs"]["data_check"] == "block")
             check("a proofs profile validates", validate(_merge(defaults(), {
                 "features": {"proofs": True},
                 "proofs": {"stack": {"up": "make up", "url": "make url", "allowed_dumps": ["demo"]},
@@ -406,6 +406,8 @@ def selftest() -> int:
                            "gui": {"paths": ["web/**/*.tsx"], "playwright_from": "web"},
                            "data_check": "warn", "attach": "commit:docs/proofs",
                            "vrt": {"local_check": "make vrt-tags", "ci_check": "VRT", "comment_marker": "<!-- vrt -->"}}})) == [])
+            for mode in ("pr-inline", "ticket-links"):
+                check(f"proofs.attach {mode} validates", validate(_merge(defaults(), {"proofs": {"attach": mode}})) == [])
             check("get() dotted", get(repo, "tracker.kind") == "linear")
             check("new switches default off", feature(repo, "stress_test") is False
                   and feature(repo, "closeout_review") is False and get(repo, "glossary") is None
@@ -466,6 +468,7 @@ def selftest() -> int:
                     ({"knowledge": ["docs"]}, "knowledge"),
                     ({"proofs": {"data_check": "maybe"}}, "proofs.data_check"),
                     ({"proofs": {"attach": "commit:../x"}}, "proofs.attach"),
+                    ({"proofs": {"attach": "pr-links"}}, "proofs.attach"),
                     ({"proofs": {"gui": {"viewports": [{"name": "d", "width": 0, "height": 9}]}}}, "proofs.gui.viewports"),
                     ({"proofs": {"stack": {"ready_timeout": True}}}, "proofs.stack.ready_timeout"),
                     ({"proofs": {"stack": {"register": 5}}}, "proofs.stack.register"),

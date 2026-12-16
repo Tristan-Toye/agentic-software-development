@@ -1096,7 +1096,10 @@ def pr_body_with(body: str, section_text: str) -> str:
 
 
 def section_markdown(bundles: list[tuple[str, dict, dict]], links: dict, method: str, ticket: str | None,
-                     ticket_note: str, vrt_text: str | None, member: str | None = None) -> str:
+                     ticket_note: str, vrt_text: str | None, member: str | None = None,
+                     inline_refs: dict | None = None) -> str:
+    """`inline_refs` ({(side, file): staged file name}) is set for `pr-inline`: each capture then shows as
+    `![alt](./<staged name>)`, which `gh pr edit --attach` rewrites to the uploaded asset URL."""
     out = [f"## Proofs — {member}" if member else "## Proofs", SECTION_MARK, ""]
     after = next((m for _, m, _ in bundles if m.get("phase") in ("after", "replay")), None) or bundles[-1][1]
     ver = next((v for _, m, v in bundles if m is after), {})
@@ -1115,7 +1118,10 @@ def section_markdown(bundles: list[tuple[str, dict, dict]], links: dict, method:
         out.append(f"- Waived page error ({n} capture{'s' if n != 1 else ''}, owner ruling in the repository profile): {reason}")
     if vrt_text:
         out.append(f"- Visual regression (CI): {vrt_text}")
-    where = f"ticket {ticket}" if method == "ticket-links" and ticket else method
+    if inline_refs:
+        where = "attached to this PR" + (f" and ticket {ticket}" if ticket and links else "")
+    else:
+        where = f"ticket {ticket}" if method in ("ticket-links", "pr-inline") and ticket else method
     out.append(f"- Captures: {where}. {ticket_note}".rstrip())
     rows = {}
     for _, m, _ in bundles:
@@ -1133,8 +1139,13 @@ def section_markdown(bundles: list[tuple[str, dict, dict]], links: dict, method:
                 if not f:
                     cells.append("—")
                     continue
+                ref = (inline_refs or {}).get((side, f["file"]))
                 link = links.get((side, f["file"]))
-                cells.append(f"[{f['file']}]({link})" if link else f"`{f['file']}` (not uploaded)")
+                if ref:
+                    alt = re.sub(r"[\[\]|\n]", " ", f"{side} {crit} {flow} {shot} {vp}")
+                    cells.append(f"![{alt}](./{ref})")
+                else:
+                    cells.append(f"[{f['file']}]({link})" if link else f"`{f['file']}` (not uploaded)")
             out.append(f"| {crit} | {flow} | {shot} | {vp} | {cells[0]} | {cells[1]} |")
     return "\n".join(out) + "\n"
 
@@ -1184,6 +1195,88 @@ def upload_list(root: str, did: str, bundle: str, pdir: str | None = None, membe
     return out
 
 
+ASSET_URL = re.compile(r"https://github\.com/user-attachments/assets/[0-9A-Za-z-]+")
+PR_INLINE_MAX = 50
+
+
+def gh_run(*args: str, timeout: int = 180, env: dict | None = None, cwd: str | None = None) -> subprocess.CompletedProcess:
+    """`gh`, but a timeout is a result (exit 124), not an exception: the upload of `--attach` can succeed while the
+    final GraphQL save times out, so the caller must go and look at the PR instead of trusting the exit code."""
+    try:
+        return subprocess.run(gh_cmd() + list(args), capture_output=True, text=True, timeout=timeout,
+                              env={**os.environ, **(env or {})}, cwd=cwd)
+    except subprocess.TimeoutExpired as e:
+        return subprocess.CompletedProcess(args, 124, "", f"timed out after {timeout} s: {e}")
+
+
+def gh_has_attach() -> bool:
+    r = gh_run("pr", "edit", "--help", timeout=30)
+    return "--attach" in (r.stdout + r.stderr)
+
+
+def pr_inline_publish(pr: str, section: str, staged: dict, refs: dict, stage_dir: str, alts: dict) -> tuple[bool, str]:
+    """Save the PR body with `section` (its `![alt](./name)` references) and upload the staged captures through
+    `gh pr edit --attach`. Verified by reading the body back: every capture must show as a
+    github.com/user-attachments/assets URL and no `./` reference may be left. A save that timed out is retried once
+    with `GH_DEBUG=api`; if it times out again, the uploaded asset URLs are read from that debug output and the body
+    is saved through REST. Returns (ok, how or the reason)."""
+    names = list(staged)
+    need = len(names)
+
+    def read_body() -> str | None:
+        r = gh_run("pr", "view", pr, "--json", "body", "-q", ".body", timeout=60)
+        return r.stdout.rstrip("\n") if r.returncode == 0 else None
+
+    def verified(body: str | None) -> bool:
+        return bool(body) and len(set(ASSET_URL.findall(body))) >= need \
+            and not any(f"](./{n})" in body for n in names)
+
+    def edit(env: dict | None) -> subprocess.CompletedProcess:
+        cur = read_body()
+        if cur is None:
+            return subprocess.CompletedProcess([], 1, "", "gh pr view: could not read the PR body")
+        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:
+            f.write(pr_body_with(cur, section))
+            body_file = f.name
+        try:
+            args = ["pr", "edit", pr, "--body-file", body_file]
+            for n in names:
+                args += ["--attach", f"./{n}#{alts[n]}"]
+            return gh_run(*args, env=env, cwd=stage_dir)
+        finally:
+            os.remove(body_file)
+
+    r = edit(None)
+    if verified(read_body()):
+        return True, "gh pr edit --attach"
+    first = (r.stderr or r.stdout).strip()[:120]
+    r = edit({"GH_DEBUG": "api"})
+    if verified(read_body()):
+        return True, "gh pr edit --attach (second try)"
+    urls = list(dict.fromkeys(ASSET_URL.findall(r.stderr + r.stdout)))
+    if len(urls) == need:
+        cur = read_body()
+        m = re.search(r"github\.com/([^/]+)/([^/]+)/pull/(\d+)", pr)
+        if not m:
+            v = gh_run("pr", "view", pr, "--json", "url", "-q", ".url", timeout=60)
+            m = re.search(r"github\.com/([^/]+)/([^/]+)/pull/(\d+)", v.stdout)
+        if cur is not None and m:
+            body = pr_body_with(cur, section)
+            for n, u in zip(names, urls):
+                body = body.replace(f"](./{n})", f"]({u})")
+            with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:
+                f.write(body)
+                body_file = f.name
+            try:
+                gh_run("api", "-X", "PATCH", f"repos/{m[1]}/{m[2]}/pulls/{m[3]}", "-F", f"body=@{body_file}", "--silent", timeout=120)
+            finally:
+                os.remove(body_file)
+            if verified(read_body()):
+                return True, "uploaded by gh --attach, body saved through the REST API after the GraphQL save timed out"
+    return False, (f"the PR body does not show {need} uploaded captures after `gh pr edit --attach` "
+                   f"(twice) and the REST fallback: {first or (r.stderr or r.stdout).strip()[:120]}")
+
+
 def attach(root: str, did: str, bundle: str, pr: str | None = None, dry_run: bool = False,
            pdir: str | None = None, vrt_text: str | None = None, member: bool = False,
            ticket_urls: dict | None = None) -> dict:
@@ -1196,6 +1289,13 @@ def attach(root: str, did: str, bundle: str, pr: str | None = None, dry_run: boo
     method = prof["proofs"]["attach"]
     bundle, bundles = attach_bundles(root, did, bundle, pdir, member)
     text = dossier_text(root, did)
+    fallback_note = ""
+    if method == "pr-inline" and pr and not dry_run:
+        n_caps = sum(1 for _, man, _ in bundles for f in man.get("files", []) if f.get("kind") in ("image", "video"))
+        if n_caps > PR_INLINE_MAX:
+            method, fallback_note = "ticket-links", f"Inline PR images unavailable: {n_caps} captures exceed gh's {PR_INLINE_MAX}-file limit per command."
+        elif not gh_has_attach():
+            method, fallback_note = "ticket-links", "Inline PR images unavailable: the installed gh has no `--attach` (needs gh 2.100 or later)."
     ticket = ticket_key(text)
     links: dict = {}
     uploads: list[dict] = []
@@ -1255,10 +1355,34 @@ def attach(root: str, did: str, bundle: str, pr: str | None = None, dry_run: boo
             r = subprocess.run(["git", "-C", root, "commit", "-m", subject, "--", *added], capture_output=True, text=True)
             if r.returncode != 0:
                 errors.append(f"git commit of the captures: {(r.stderr or r.stdout).strip()[:200]}")
+    if fallback_note:
+        ticket_note = (ticket_note + " " + fallback_note).strip()
     body = section_markdown(bundles, links, method, ticket, ticket_note, vrt_text, did if member else None)
     result = {"method": method, "ticket": ticket, "uploads": uploads, "ticket_note": ticket_note, "errors": errors,
               "pr": pr, "section": body}
-    if pr and not dry_run and not errors:
+    if method == "pr-inline" and pr and not dry_run and not errors:
+        stage = tempfile.mkdtemp(prefix="proof-inline-")
+        try:
+            refs, staged, alts = {}, {}, {}
+            for d, man, f in files:
+                side = "before" if man.get("phase") == "before" else "after"
+                name = f"{side}-{f['file']}"
+                shutil.copyfile(os.path.join(d, f["file"]), os.path.join(stage, name))
+                refs[(side, f["file"])] = name
+                staged[name] = os.path.join(stage, name)
+                alts[name] = re.sub(r"[#\[\]]", " ", f"{side} {f.get('flow') or ''} {f.get('shot') or 'video'} {f.get('viewport') or ''}").strip()
+            pr_section = section_markdown(bundles, links, method, ticket, ticket_note, vrt_text,
+                                          did if member else None, inline_refs=refs)
+            ok, how = pr_inline_publish(pr, pr_section, staged, refs, stage, alts)
+        finally:
+            shutil.rmtree(stage, ignore_errors=True)
+        if ok:
+            result["pr_updated"] = True
+            result["pr_inline"] = how
+            result["section"] = pr_section
+        else:
+            errors.append(f"pr-inline: {how}")
+    elif pr and not dry_run and not errors:
         r = gh("pr", "view", pr, "--json", "body", "-q", ".body")
         if r.returncode != 0:
             errors.append(f"gh pr view: {r.stderr.strip()[:200]}")
@@ -1621,6 +1745,59 @@ if sys.argv[1] == "attach":
             os.environ["ASD_TRACKER_SCRIPT"] = os.path.join(td, "absent.py")
             res = attach(repo, "W-901", os.path.join(home, "after"), dry_run=True)
             check("attach --dry-run uploads nothing", res["ok"] and not res["uploads"])
+            # pr-inline: a gh without --attach falls back to ticket links, with the reason.
+            profile_doc["proofs"]["attach"] = "pr-inline"
+            with open(prof_path, "w") as f:
+                json.dump(profile_doc, f)
+            res = attach(repo, "W-901", os.path.join(home, "after"), pr="https://github.com/o/r/pull/5")
+            check("attach pr-inline: a gh without --attach falls back to ticket-links and says why",
+                  res["ok"] and res["method"] == "ticket-links" and "no `--attach`" in res["section"], json.dumps(res.get("errors")))
+            # pr-inline: the upload works but the GraphQL save times out twice; the body is saved through REST.
+            inl_state = os.path.join(td, "inline-body.md")
+            inl_log = os.path.join(td, "inline.log")
+            with open(inl_state, "w") as f:
+                f.write("## Summary\n\nx\n")
+            _fake(os.path.join(bindir, "fakegh_inline"), f"""echo "$@" >> {shlex.quote(inl_log)}
+case "$1 $2" in
+  "pr view") if [ "$4" = url ]; then echo https://github.com/o/r/pull/5; else cat {shlex.quote(inl_state)}; fi;;
+  "pr edit")
+    if [ "$3" = "--help" ]; then echo "      --attach file   Attach an image"; exit 0; fi
+    if [ "$GH_DEBUG" = api ]; then
+      for i in 1 2 3 4; do echo '  "url": "https://github.com/user-attachments/assets/00000000-0000-0000-0000-00000000000'$i'"' >&2; done
+    fi
+    echo "read: operation timed out" >&2; exit 1;;
+  "api -X") for a in "$@"; do case "$a" in body=@*) cp "${{a#body=@}}" {shlex.quote(inl_state)};; esac; done;;
+esac
+""")
+            os.environ["ASD_GH"] = os.path.join(bindir, "fakegh_inline")
+            profile_doc["proofs"]["attach"] = "pr-inline"
+            with open(prof_path, "w") as f:
+                json.dump(profile_doc, f)
+            res = attach(repo, "W-901", os.path.join(home, "after"), pr="https://github.com/o/r/pull/5")
+            with open(inl_state) as f:
+                body = f.read()
+            glog = open(inl_log).read()
+            check("attach pr-inline: the saved body shows every capture as an uploaded asset, no ./ reference left",
+                  res["ok"] and res.get("pr_updated") and len(set(re.findall(r"user-attachments/assets/[0-9a-f-]+", body))) == 4
+                  and "](./" not in body and "## Summary" in body and body.startswith("## Proofs"), body + json.dumps(res.get("errors")))
+            check("attach pr-inline: the save was retried with --attach per capture and then went through REST",
+                  glog.count("pr edit https://github.com/o/r/pull/5 --body-file") == 2 and glog.count("--attach ./") >= 8
+                  and "after-save-done-desktop.png#after" in glog and "api -X PATCH repos/o/r/pulls/5" in glog, glog)
+            check("attach pr-inline: the build-log line names the method", attach_line(res).endswith("(pr-inline)"))
+            # a save that never lands is an error, never a success
+            os.remove(inl_state)
+            with open(inl_state, "w") as f:
+                f.write("## Summary\n")
+            _fake(os.path.join(bindir, "fakegh_inline"), f"""case "$1 $2" in
+  "pr view") cat {shlex.quote(inl_state)};;
+  "pr edit") if [ "$3" = "--help" ]; then echo "--attach"; exit 0; fi; echo "read: operation timed out" >&2; exit 1;;
+  *) exit 1;;
+esac
+""")
+            res = attach(repo, "W-901", os.path.join(home, "after"), pr="https://github.com/o/r/pull/5")
+            check("attach pr-inline: no verified upload is an error", not res["ok"] and not res.get("pr_updated")
+                  and any("pr-inline" in e for e in res["errors"]), json.dumps(res.get("errors")))
+            os.environ["ASD_GH"] = os.path.join(bindir, "fakegh")
             profile_doc["proofs"]["attach"] = "commit:docs/proofs"
             with open(prof_path, "w") as f:
                 json.dump(profile_doc, f)

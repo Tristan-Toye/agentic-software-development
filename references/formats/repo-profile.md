@@ -120,7 +120,7 @@ through `scripts/worktree_cmd.py`.
 | `proofs.gui.playwright_from` | `"."` | The directory, relative to the checkout, whose `node_modules` hold Playwright. |
 | `proofs.waived_page_errors` | `[]` | The owner's rulings on uncaught page errors that are known issues outside a change, as `{"match": str, "reason": str}`. `verify` turns a page error whose message contains `match` into a warning (`waived page error ... : <reason>`). The bundle keeps the error, and the attached proof section names each waiver with its reason. Every other page error still fails the bundle. Remove an entry once its fix is on the base branch. |
 | `proofs.data_check` | `block`, `warn` | The severity of a customer-data finding of the `proof` lens. `warn` for a stack that runs on demo data only. |
-| `proofs.attach` | `ticket-links`, `commit:<dir>` | How the PR shows the captures: links to the ticket attachments, or the captures committed under `<dir>` on the branch. |
+| `proofs.attach` | `pr-inline` (default), `ticket-links`, `commit:<dir>` | How the PR shows the captures: uploaded to the PR with `gh pr edit --attach` so they render inline (falls back to `ticket-links` when gh has no `--attach`), links to the ticket attachments, or the captures committed under `<dir>` on the branch. |
 | `proofs.vrt.local_check` | `null` | A cheap local visual-test check (for example, every story carries its tag). The full visual-regression suite runs in CI only. |
 | `proofs.vrt.ci_check` | `null` | A glob of the CI check that runs the visual-regression suite. |
 | `proofs.vrt.comment_marker` | `null` | The text that marks CI's visual-regression comment on the PR; its first link is the report. |
@@ -249,7 +249,7 @@ them in its history.
               "login": "pnpm local:login --print-url",
               "integration_tests": "pnpm test:db {tests}",
               "gui": { "paths": ["apps/web/app/**/*.tsx", "apps/web/components/**/*.tsx", "apps/web/hooks/**/*.ts", "apps/web/**/*.css", "packages/ui/**/*.tsx"], "playwright_from": "apps/web" },
-              "data_check": "warn", "attach": "ticket-links",
+              "data_check": "warn", "attach": "pr-inline",
               "vrt": { "local_check": "pnpm storybook:check-vrt-tags", "ci_check": "*Visual Regression*",
                        "comment_marker": "<!-- reg-comment -->" } },
   "packs": { "enable": ["authz"] },
