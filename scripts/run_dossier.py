@@ -2112,6 +2112,11 @@ class Runner:
         self.send(self.command_line())
         extra = False
         hand = self.handoff()
+        note = replan_note(self.key) if self.command == "plan" and not self.items and not self.seed else ""
+        if note:
+            # Without the reason the re-plan reads a dossier that says `planned`, finds every section present and ends
+            # "already complete"; the build then refuses the same plan again (W-238, 2026-12-10).
+            hand = (hand + "\n" if hand else f"RUNNER HAND-OFF. Task: run {self.command_line()} in {self.root}.\n") + note
         carry = getattr(self, "pending_owner", "")
         if carry:
             # The stage restarted so a new permission rule applies (the dashboard's "Always allow"): the owner's answer
@@ -3447,9 +3452,19 @@ class Runner:
                              + "; ".join(bg[:4]) + "; not failing the stage, waiting for them to re-invoke the session")
                     quiet = True
                     continue
-                kill_group(self.proc)
-                self.end_process()
-                return "failed", "the turn ended in an error" + (f": {text.strip().splitlines()[-1][:300]}" if text.strip() else "") + (f" ({shape})" if shape else "")
+                wm = parse_marker(text)
+                if wm and wm[0] == "WAITING" and wm[1] and self.proc is not None and self.proc.poll() is None:
+                    # The same false flag with nothing in the background: the turn ended normally on a wait for the
+                    # owner or for CI, and the CLI marked its result an error (W-189, 2026-12-16: `RUNNER: WAITING
+                    # <question>` as the last line, end_turn in the transcript). Failing here throws away a question
+                    # that is already asked. The wait is honoured; a session that is really broken fails when the
+                    # answer is sent to it.
+                    self.log("the turn's result is flagged an error, but it ended with RUNNER: WAITING " + wm[1][:120]
+                             + "; honouring the wait, not failing the stage")
+                else:
+                    kill_group(self.proc)
+                    self.end_process()
+                    return "failed", "the turn ended in an error" + (f": {text.strip().splitlines()[-1][:300]}" if text.strip() else "") + (f" ({shape})" if shape else "")
             mk = parse_marker(text)
             if mk is None:
                 # Not a failure yet: a turn that ends while a background command or
@@ -3551,6 +3566,12 @@ class Runner:
                     quiet = True
                     continue
                 again = [int(i[3:]) for i in cis if int(i[3:]) in self.ci_never_started]
+                for n in [n for n in again if head_has_run(self.root, n)]:
+                    # The verdict is about one moment: a run that was queued behind another, or that the owner started
+                    # since, exists now (W-239 #805, 2026-12-14: the refusal outlived the run it said was missing).
+                    self.ci_never_started.discard(n)
+                    again.remove(n)
+                    self.log(f"CI on #{n} was reported never-started, but its head has a workflow run now; waiting on it")
                 if again:
                     # CI never started on this PR and one retrigger already failed: waiting again gets the same verdict
                     # at the same cost. Refuse the wait; the session must report the blocker instead.
@@ -3947,6 +3968,7 @@ class Runner:
         dossier is set to planned, and a /plan run of the same dossier is started detached; it queues for a slot like any
         run. Its checkpoints start empty: the /work-on ones belong to another command (run() clears them)."""
         set_dossier_status(self.root, self.dossier, "planned", self.log)
+        write_json(replan_note_path(self.key), {"ts": now(), "why": why})
         rc = self.finish("done", f"sent back to /plan: {why}", 0)
         if self.command != "work-on" or os.environ.get("ASD_RUNNER_REPLAN", "1") == "0":
             return rc
@@ -3964,6 +3986,11 @@ class Runner:
         /work-on. Committed mode with the plan PR still open: /work-on stacked on the plan branch (`plan-branch=`), which
         forks from the stub as always and cherry-picks the plan commits (work-on Phase 2). A plan that did not reach
         ready, or a ready copy found nowhere, is logged and left to the owner. `ASD_RUNNER_REQUEUE=0` turns it off."""
+        if self.command == "plan" and not self.items and not self.seed:
+            try:
+                os.remove(replan_note_path(self.key))   # the reason was for this /plan run, which ended done
+            except OSError:
+                pass
         if self.command != "plan" or self.items or self.seed or os.environ.get("ASD_RUNNER_REQUEUE", "1") == "0":
             return
         if not was_built_before(self.updates):
@@ -4114,6 +4141,24 @@ def iso_epoch(ts: str) -> float:
         return 0.0
 
 
+def replan_note_path(key: str) -> str:
+    return os.path.join(runs_dir(), key + ".replan.json")
+
+
+def replan_note(key: str) -> str:
+    """What a /plan run is told when a build sent its dossier back (`RUNNER: REPLAN <why>`), or "". The record stays
+    until that /plan run ends done (`requeue_build` removes it), so a restarted stage is told again."""
+    why = str((read_json(replan_note_path(key), {}) or {}).get("why") or "").strip()
+    if not why:
+        return ""
+    return ("This is a re-plan. The build of this dossier stopped and sent it back to /plan with this reason:\n"
+            + why[:4000] + "\n"
+            "The plan as it stands was refused for that reason, so a plan that changes nothing is not a result. Resolve the "
+            "reason in the dossier (rebase the plan onto the current base when it no longer merges, change the contract or "
+            "the work packages when the build found them wrong), run the plan's reviews again on what changed, and only then "
+            "end with status ready. If the reason cannot be resolved by planning, ask the owner; do not hand the same plan back.")
+
+
 def was_built_before(updates_path: str) -> bool:
     """True when the run's updates hold a `start /work-on` line before the newest `start /plan` line: this /plan run is
     a re-plan of a dossier a build already worked on (sent back by RUNNER: REPLAN, or started again by the owner)."""
@@ -4172,6 +4217,7 @@ def open_blockers(root: str, dossier: str) -> list[str]:
             return None
     own = text_of(dossier)
     out = []
+    stub_ref: str | None = None   # asked for once, and only when a blocker is not done in the checkout
     for b in blocked_by_of(own or ""):
         if re.fullmatch(r"PR-\d+", b, re.I):
             import stub_target
@@ -4186,8 +4232,59 @@ def open_blockers(root: str, dossier: str) -> list[str]:
         t = text_of(b)
         st = front_status(t) if t is not None else "missing"
         if st != "done":
+            # The checkout reads the target branch, where a blocker merged into a stub still says `ready` until that stub
+            # lands. A build joins the stub, so the copy there decides too (W-237..W-240, 2026-12: each build parked
+            # behind a blocker its own stub already held).
+            if stub_ref is None:
+                stub_ref = build_stub_ref(root, dossier)
+            if stub_ref and done_on_ref(root, stub_ref, b):
+                continue
             out.append(f"{b} ({st or 'no status'})")
     return out
+
+
+def head_has_run(root: str, pr: int) -> bool:
+    """True when the pull request's current head has at least one workflow run (queued, running or finished). False when
+    it has none, and when the host cannot be asked: the caller then keeps its never-started verdict."""
+    gh = git_host.command(root)
+    try:
+        p = subprocess.run(gh + ["pr", "view", str(pr), "--json", "headRefOid"], cwd=root, capture_output=True, text=True,
+                           timeout=60, stdin=subprocess.DEVNULL)
+        head = str((json.loads(p.stdout or "{}") or {}).get("headRefOid") or "") if p.returncode == 0 else ""
+        if not re.fullmatch(r"[0-9a-fA-F]{7,64}", head):
+            return False
+        r = subprocess.run(gh + ["run", "list", "--commit", head, "--limit", "1", "--json", "databaseId"], cwd=root,
+                           capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        runs = json.loads(r.stdout or "[]") if r.returncode == 0 else []
+        return isinstance(runs, list) and bool(runs)
+    except (OSError, subprocess.TimeoutExpired, ValueError, AttributeError):
+        return False
+
+
+def done_on_ref(root: str, ref: str, blocker: str) -> bool:
+    """True when the blocker's dossier file, as committed on `ref`, reads `status: done`. Git only, no network."""
+    r = subprocess.run(["git", "-C", root, "ls-tree", "--name-only", ref, ".discovery/dossiers/"], capture_output=True, text=True)
+    if r.returncode != 0:
+        return False
+    names = sorted(n for n in r.stdout.splitlines() if re.match(re.escape(blocker) + r"(-.*)?\.md$", os.path.basename(n)))
+    if not names:
+        return False
+    s = subprocess.run(["git", "-C", root, "show", f"{ref}:{names[0]}"], capture_output=True, text=True)
+    return s.returncode == 0 and front_status(s.stdout) == "done"
+
+
+def build_stub_ref(root: str, dossier: str) -> str:
+    """`origin/<stub>` for the stub a build of this dossier would join now (fetched), or "" when there is none to join:
+    the stub flow is off, the next build cuts a new stub, or it waits for an integrating one."""
+    import stub_target
+    try:
+        rc, b = stub_target.target(root, True, stub_target.batch_of(root, dossier) or None)
+    except (RuntimeError, KeyError, OSError):
+        return ""
+    if rc != 0 or not b or b.startswith(("cut ", "wait ")):
+        return ""
+    subprocess.run(["git", "-C", root, "fetch", "-q", "origin", b], capture_output=True, text=True, timeout=120)
+    return f"origin/{b}"
 
 
 def merged_build(root: str, dossier: str) -> str:
@@ -4294,7 +4391,9 @@ def already_built(root: str, dossier: str) -> str:
     if any(i.get("id") == dossier for i in queue.get("items") or []):
         return f"{dossier} is in the merge queue; it is built"
     prev = read_json(os.path.join(runs_dir(), f"{repo}.{dossier}.runner.json"), {}) or {}
-    if prev.get("command") == "work-on" and prev.get("state") in ("running", "testing", "waiting", "paused", "queued", "stopped", "failed"):
+    if prev.get("command") == "work-on" and prev.get("state") in ("running", "testing", "waiting", "paused", "queued", "stopped", "failed", "parked"):
+        # `parked` too: a failed build that was started again while a blocker was open parks over its `failed` record,
+        # and its pull request is still open. It is the same unfinished build (W-239, 2026-12-13).
         return ""
     replanned = prev.get("command") == "plan" and was_built_before(os.path.join(runs_dir(), f"{repo}.{dossier}.jsonl"))
     try:
@@ -5097,8 +5196,12 @@ def selftest() -> int:
             check(f"replan {did}: no owner question", not os.path.exists(qfile(f"repo.{did}.Q1")))
             check(f"replan {did}: the dossier is set to planned", "status: planned" in open(dpath).read())
             check(f"replan {did}: a /plan run starts and finishes", bool(until(lambda: state_of(did).get("command") == "plan" and state_of(did).get("state") == "done", 60)))
-            check(f"replan {did}: /plan gets the plan command, not the /work-on checkpoints",
-                  msgs(2)[0] == f"/{PLUGIN}:plan {did}" and len(msgs(2)) == 1)
+            why_ = "owner ruling Q2=A: contract gaps 1-7" if did == "W-90" else "sent back to /plan by owner ruling Q2=A"
+            check(f"replan {did}: /plan gets the plan command and the build's reason, not the /work-on checkpoints",
+                  msgs(2)[0] == f"/{PLUGIN}:plan {did}" and len(msgs(2)) == 2 and "This is a re-plan" in msgs(2)[1]
+                  and why_ in msgs(2)[1] and "Phase 2" not in msgs(2)[1])
+            check(f"replan {did}: the reason's record is removed once the /plan run ended done",
+                  not os.path.exists(replan_note_path(f"repo.{did}")))
             check(f"replan {did}: the send-back is in the run's updates", any("sent back to /plan" in t for t in texts(did)))
             check(f"replan {did}: a re-plan that did not reach ready does not requeue /work-on",
                   bool(until(lambda: any("/work-on not requeued" in t for t in texts(did)), 30)) and state_of(did).get("command") == "plan")
@@ -5148,6 +5251,52 @@ def selftest() -> int:
             for k, v in _sv.items():
                 os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
         os.remove(os.path.join(ddir, "W-98-x.md"))
+        # a blocker that reads done on the stub the build joins frees, whatever the checkout's copy says
+        _sr = os.path.join(tmp, "stubrepo")
+        os.makedirs(os.path.join(_sr, ".discovery", "dossiers"))
+
+        def _g(*a_):
+            return subprocess.run(["git", "-C", _sr, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *a_],
+                                  capture_output=True, text=True)
+        _g("init", "-q", "-b", "main")
+        open(os.path.join(_sr, ".discovery", "dossiers", "W-95-blocker.md"), "w").write("---\nid: W-95\nstatus: ready\n---\n")
+        open(os.path.join(_sr, ".discovery", "dossiers", "W-950-other.md"), "w").write("---\nid: W-950\nstatus: done\n---\n")
+        _g("add", "-A"); _g("commit", "-qm", "ready")
+        _g("checkout", "-q", "-b", "stub/x")
+        open(os.path.join(_sr, ".discovery", "dossiers", "W-95-blocker.md"), "w").write("---\nid: W-95\nstatus: done\n---\n")
+        _g("add", "-A"); _g("commit", "-qm", "done")
+        check("done_on_ref: the blocker's copy on the given ref decides; a longer id's file is not taken for it",
+              done_on_ref(_sr, "stub/x", "W-95") and not done_on_ref(_sr, "main", "W-95") and not done_on_ref(_sr, "stub/x", "W-9")
+              and not done_on_ref(_sr, "no/such", "W-95") and not done_on_ref(_sr, "stub/x", "W-97"))
+        _real_ref = globals()["build_stub_ref"]
+        try:
+            globals()["build_stub_ref"] = lambda r_, d_: ""
+            check("open_blockers: with no stub to join, the checkout's copy decides as before", open_blockers(root, "W-94") == ["W-95 (building)"])
+            _asked = []
+            globals()["build_stub_ref"] = lambda r_, d_: (_asked.append(d_), "stub/x")[1]
+            _real_done = globals()["done_on_ref"]
+            globals()["done_on_ref"] = lambda r_, ref_, b_: _real_done(_sr, ref_, b_)
+            try:
+                check("open_blockers: a blocker done on the stub the build joins frees it; the stub is asked for once",
+                      open_blockers(root, "W-94") == [] and _asked == ["W-94"])
+            finally:
+                globals()["done_on_ref"] = _real_done
+        finally:
+            globals()["build_stub_ref"] = _real_ref
+        # a never-started verdict is dropped once the head has a run
+        _ghr = os.path.join(tmp, "gh_head_run.py")
+        open(_ghr, "w").write("import json, sys\na = sys.argv[1:]\n"
+                              "if a[:2] == ['pr', 'view']: print(json.dumps({'headRefOid': 'abc1234def'})) if a[2] != '9' else sys.exit(1)\n"
+                              "elif a[:2] == ['run', 'list']: print(json.dumps([{'databaseId': 1}] if 'abc1234def' in a and sys.argv[0].endswith('gh_head_run.py') and __import__('os').path.exists(__file__ + '.run') else []))\n")
+        _sv = os.environ.get("ASD_GH_BIN")
+        try:
+            os.environ["ASD_GH_BIN"] = f"{sys.executable} {_ghr}"
+            _none = head_has_run(root, 5)
+            open(_ghr + ".run", "w").write("1")
+            check("head_has_run: false while the head has no run, true once it has one, false when the PR cannot be read",
+                  not _none and head_has_run(root, 5) and not head_has_run(root, 9))
+        finally:
+            os.environ.pop("ASD_GH_BIN", None) if _sv is None else os.environ.__setitem__("ASD_GH_BIN", _sv)
         # ---- a /work-on of a dossier whose PR already merged builds nothing and asks nothing (W-173) ----
         open(os.path.join(ddir, "W-188-x.md"), "w").write("---\nid: W-188\nstatus: ready\n---\n# W-188\n")
         write_json(os.path.join(rdir, "repo.W-188.merge.json"), {"state": "merged", "prs": [594], "base": "stub/2026-11-18", "ts": now()})
@@ -5561,6 +5710,9 @@ def selftest() -> int:
         check("work-on: a dossier in the merge queue is refused", queued.returncode == 2 and "merge queue" in queued.stderr)
         write_json(os.path.join(rdir, "repo.W-78.runner.json"), {"state": "stopped", "command": "work-on", "pid": 0})
         check("work-on: its own stopped build can still be resumed", already_built_for_test(root, "W-78", env) == "")
+        write_json(os.path.join(rdir, "repo.W-78.runner.json"), {"state": "parked", "command": "work-on", "pid": 0})
+        check("work-on: its own parked build (a park over a failed record) is not refused as already built",
+              already_built_for_test(root, "W-78", env) == "")
         os.remove(os.path.join(rdir, "repo.W-78.runner.json"))
         write_json(os.path.join(rdir, "repo.W-78.runner.json"), {"state": "done", "command": "plan", "pid": 0})
         with open(os.path.join(rdir, "repo.W-78.jsonl"), "w") as fh:
@@ -6082,6 +6234,15 @@ def selftest() -> int:
               bool(asked) and any("the turn ended in an error" in t and "(subtype error_during_execution" in t for t in texts("W-39f")))
         owner_line((state_of("W-39f").get("questions") or [""])[0], "answer", "Stop", "B")
         p.wait(timeout=30)
+        # an errored result whose text ends in RUNNER: WAITING: the wait is honoured, the stage is not failed
+        scenario([{"turns": [[{"error": "I asked and I wait.\nRUNNER: WAITING ci:71"}], [{"final": "RUNNER: DONE"}]]}])
+        env.update(ASD_WAIT_CI_BIN=ci_fake, ASD_CI_TIMEOUT="123")
+        rc = start("W-39g").wait(timeout=60)
+        env.pop("ASD_WAIT_CI_BIN"); env.pop("ASD_CI_TIMEOUT")
+        tg = texts("W-39g")
+        check("errored turn ending in RUNNER: WAITING: the wait is honoured and logged, the run finishes in one process",
+              rc == 0 and any("flagged an error, but it ended with RUNNER: WAITING ci:71" in t for t in tg)
+              and any("CI result: #71 green" in t for t in tg) and not any("the turn ended in an error" in t for t in tg))
 
         # ---- plan: one routed deferred item, under its own key beside the source dossier's run ----
         scenario([{"turns": [[{"final": "planned W-50\nRUNNER: DONE"}]]}])
