@@ -15,6 +15,7 @@ export type Account = {
   runs: string[]                  // live runs on it: "<repo>.<ID>"
   sameLoginAs?: string            // another registered account logged in with the same email: switching gains nothing
   expected?: string               // the email accounts.json binds it to; when the login differs the runner does not use it
+  repos?: string[]                // the repos it is reserved for (accounts.json `repos`): only their runs use it
 }
 /**
  * A limit the runner recorded no longer holds once a later reading of the account says its windows are open (the
@@ -67,16 +68,21 @@ export async function readAccountsAsync(liveRuns: { key: string; account?: strin
   return buildAccounts(liveRuns, now, (p) => files.get(p) ?? null)
 }
 
-type Reg = { name: string; dir: string; email?: string }
-const accountList = (reg: any): Reg[] => (reg?.accounts ?? []).filter((a: any) => a?.name && a?.dir).map((a: any) => ({ name: String(a.name), dir: expand(String(a.dir)), ...(a.email ? { email: String(a.email) } : {}) }))
+type Reg = { name: string; dir: string; email?: string; repos?: string[] }
+/** `repos` of an accounts.json entry: a list of repo names or one name; empty or anything else is no reservation. */
+const reposOf = (r: unknown): string[] => (typeof r === "string" ? [r] : Array.isArray(r) ? r : []).filter((x): x is string => typeof x === "string" && x.trim() !== "").map((x) => x.trim())
+const accountList = (reg: any): Reg[] => (reg?.accounts ?? []).filter((a: any) => a?.name && a?.dir).map((a: any) => ({ name: String(a.name), dir: expand(String(a.dir)), ...(a.email ? { email: String(a.email) } : {}), ...(reposOf(a.repos).length ? { repos: reposOf(a.repos) } : {}) }))
 
 function buildAccounts(liveRuns: { key: string; account?: string }[], now: number, rj: (p: string) => any): Account[] {
   const list = accountList(rj(accountsFile()))
-  const accs: { name: string; dir: string; email?: string }[] = list.length ? list : [{ name: "default", dir: join(home(), ".claude") }]
+  const accs: Reg[] = list.length ? list : [{ name: "default", dir: join(home(), ".claude") }]
   const st = rj(accountStateFile()) ?? {}
   const usage = (n: string): any => rj(join(usageDir(), `${n}.json`)) ?? {}
   const freeAt = (n: string): number => (limitSuperseded(st?.[n], usage(n)) ? 0 : Number(st?.[n]?.limited_until ?? 0) * 1000)
-  const usable = accs.find((a) => freeAt(a.name) <= now) ?? [...accs].sort((a, b) => freeAt(a.name) - freeAt(b.name))[0]
+  // "next" is the account a run of any repo starts on, and the one the owner's own agent uses: never one reserved for
+  // repos while an open one exists.
+  const open = accs.some((a) => !a.repos) ? accs.filter((a) => !a.repos) : accs
+  const usable = open.find((a) => freeAt(a.name) <= now) ?? [...open].sort((a, b) => freeAt(a.name) - freeAt(b.name))[0]
   const logins = new Map(accs.map((a) => [a.name, login(a.dir, rj)]))
   return accs.map((a) => {
     const u = usage(a.name)
@@ -84,7 +90,7 @@ function buildAccounts(liveRuns: { key: string; account?: string }[], now: numbe
     const me = logins.get(a.name)!
     const twin = me.email ? accs.find((b) => b.name !== a.name && logins.get(b.name)!.email === me.email)?.name : undefined
     return {
-      name: a.name, dir: a.dir, ...me, ...(twin ? { sameLoginAs: twin } : {}), ...(a.email ? { expected: a.email } : {}), limitedUntil: lim > now ? new Date(lim).toISOString() : "", next: a.name === usable?.name,
+      name: a.name, dir: a.dir, ...me, ...(twin ? { sameLoginAs: twin } : {}), ...(a.email ? { expected: a.email } : {}), ...(a.repos ? { repos: a.repos } : {}), limitedUntil: lim > now ? new Date(lim).toISOString() : "", next: a.name === usable?.name,
       sampledAt: String(u.ts ?? ""), fiveHour: windowOf(u.windows?.five_hour, now), week: windowOf(u.windows?.seven_day, now),
       runs: liveRuns.filter((r) => r.account === a.name).map((r) => r.key),
     }

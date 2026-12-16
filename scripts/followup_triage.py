@@ -160,16 +160,22 @@ def index_text(index: list[dict], parent: str) -> str:
     return "\n".join(rows[-DOSSIER_CAP:])
 
 
-def run_claude(prompt: str, model: str) -> str:
+def run_claude(prompt: str, model: str, repo: str = "") -> str:
     """One `claude -p` call on the account routing (the account the runner would pick); the answer text. Raises OSError or
     subprocess.TimeoutExpired when the call cannot be made: each caller has its own safe default."""
     env = dict(os.environ, ASD_RUN_UPDATES="0")
     env.pop("ASD_RUN_KEY", None)
     try:
         import run_dossier   # the existing account routing: the same account the runner would pick
-        acc, _wait = run_dossier.pick_account()
+        try:
+            # Only an account this repo may use (accounts.json `repos`); with no repo named, only an unreserved one.
+            acc, _wait = run_dossier.pick_account(repo=repo)
+        except run_dossier.NoAccount as e:
+            raise OSError(str(e)) from e
         if acc and os.path.abspath(acc["dir"]) != os.path.abspath(os.path.expanduser("~/.claude")):
             env["CLAUDE_CONFIG_DIR"] = acc["dir"]
+    except OSError:
+        raise
     except Exception:   # noqa: BLE001 - routing is best effort, the default account is used
         pass
     cmd = shlex.split(os.environ.get("ASD_CLAUDE_BIN") or "claude") + ["-p", "--model", model, prompt]
@@ -177,7 +183,7 @@ def run_claude(prompt: str, model: str) -> str:
     return p.stdout or ""
 
 
-def ask_model(index: list[dict], parent: str, key: str, seed: str) -> Verdict:
+def ask_model(index: list[dict], parent: str, key: str, seed: str, repo: str = "") -> Verdict:
     """One haiku call on the account routing. Any failure or unreadable answer is `plan`."""
     if os.environ.get("ASD_FOLLOWUP_TRIAGE_MODEL") == "0":
         return Verdict("plan", reason="model triage off", by="default")
@@ -186,7 +192,7 @@ def ask_model(index: list[dict], parent: str, key: str, seed: str) -> Verdict:
               "item, `stale` when the item can no longer apply, otherwise `plan`. When unsure answer `plan`.\n\n"
               f"DOSSIERS\n{index_text(index, parent)}\n\nITEM {key} (parent {parent})\n{seed[:1200]}\n")
     try:
-        ans = run_claude(prompt, "haiku").strip().lower()
+        ans = run_claude(prompt, "haiku", repo).strip().lower()
     except (OSError, subprocess.TimeoutExpired):
         return Verdict("plan", reason="model unavailable", by="default")
     m = re.search(r"covered-by\s+(w-\d+)", ans)
@@ -246,7 +252,7 @@ def parse_groups(ans: str, n: int) -> list[tuple[list[int], str]] | None:
     return sorted(cut, key=lambda g: min(g[0]))
 
 
-def group_items(items: list[dict]) -> list[tuple[list[dict], str]] | None:
+def group_items(items: list[dict], repo: str = "") -> list[tuple[list[dict], str]] | None:
     """Group the follow-up items that triage sent to `plan` (2 or more, one repository, the same step), one model call.
     Returns [(items of one group, reason)] in input order, or None when the call or its answer failed: the caller then plans
     one run per item.
@@ -257,7 +263,7 @@ def group_items(items: list[dict]) -> list[tuple[list[dict], str]] | None:
     if len(items) < 2:
         return None
     try:
-        parsed = parse_groups(run_claude(group_prompt(items), "sonnet"), len(items))
+        parsed = parse_groups(run_claude(group_prompt(items), "sonnet", repo), len(items))
     except (OSError, subprocess.TimeoutExpired):
         return None
     if parsed is None:
@@ -273,7 +279,14 @@ def triage(root: str, parent: str, key: str, seed: str, parent_state: str = "", 
     v = deterministic(index, parent, key, seed, parent_state, planning)
     if v is not None:
         return v
-    return ask_model(index, parent, key, seed) if model and index else Verdict("plan", by="default")
+    if not (model and index):
+        return Verdict("plan", by="default")
+    try:
+        import run_dossier
+        repo = run_dossier.main_repo_name(root)
+    except Exception:   # noqa: BLE001 - without a name only an unreserved account is used
+        repo = ""
+    return ask_model(index, parent, key, seed, repo)
 
 
 def log_line(key: str, v: Verdict) -> str:
@@ -417,14 +430,37 @@ def selftest() -> int:
     check("group: a group longer than GROUP_MAX is cut", [len(x[0]) for x in parse_groups(json.dumps({"groups": [{"items": list(range(1, GROUP_MAX + 3)), "reason": "r"}]}), GROUP_MAX + 2)] == [GROUP_MAX, 2])
     real = run_claude
     try:
-        globals()["run_claude"] = lambda prompt, model: '{"groups": [{"items": [1, 2, 3, 4], "reason": "all one area"}]}' if model == "sonnet" else ""
+        globals()["run_claude"] = lambda prompt, model, repo="": '{"groups": [{"items": [1, 2, 3, 4], "reason": "all one area"}]}' if model == "sonnet" else ""
         gi = group_items(its)
         check("group: one sonnet call, the items come back grouped with the reason", gi is not None and len(gi) == 1 and len(gi[0][0]) == 4 and gi[0][1] == "all one area", gi)
-        globals()["run_claude"] = lambda prompt, model: (_ for _ in ()).throw(OSError("no claude"))
+        globals()["run_claude"] = lambda prompt, model, repo="": (_ for _ in ()).throw(OSError("no claude"))
         check("group: a failed call is None (one run per item)", group_items(its) is None)
         check("group: fewer than two items is never asked", group_items(its[:1]) is None)
         gp = group_prompt([{"key": "W-1 D-3", "kind": "deferred", "parent": "W-1", "summary": "dup parser", "seed": "/plan W-1 D-3"}, {"key": "W-1 F-1", "kind": "marker", "parent": "W-1", "summary": "s", "seed": "real seed"}])
         check("group: a deferred item is listed by its title (its seed is only a command), a marker by its seed", "dup parser" in gp and "/plan W-1 D-3" not in gp and "real seed" in gp and "deferred item" in gp)
+        # the model call runs only on an account the repo may use (accounts.json `repos`)
+        globals()["run_claude"] = real
+        with tempfile.TemporaryDirectory() as at:
+            fake_cli = os.path.join(at, "cli.py")
+            open(fake_cli, "w").write("import os\nprint(os.environ.get('CLAUDE_CONFIG_DIR', 'default'))\n")
+            keep = {k: os.environ.get(k) for k in ("ASD_ACCOUNTS", "ASD_ACCOUNT_STATE", "ASD_CLAUDE_BIN", "ASD_USAGE_DIR")}
+            try:
+                os.environ.update(ASD_ACCOUNTS=os.path.join(at, "accounts.json"), ASD_ACCOUNT_STATE=os.path.join(at, "state.json"),
+                                  ASD_CLAUDE_BIN=f"{sys.executable} {fake_cli}", ASD_USAGE_DIR=os.path.join(at, "usage"))
+                da, db = os.path.join(at, "ca"), os.path.join(at, "cb")
+                json.dump({"accounts": [{"name": "a", "dir": da, "repos": ["alpha"]}, {"name": "b", "dir": db}]}, open(os.environ["ASD_ACCOUNTS"], "w"))
+                check("accounts: the call of a repo with a reserved account runs on it; another repo's, and one with no repo named, on the open account",
+                      run_claude("p", "haiku", "alpha").strip() == da and run_claude("p", "haiku", "other").strip() == db and run_claude("p", "haiku").strip() == db)
+                json.dump({"accounts": [{"name": "a", "dir": da, "repos": ["alpha"]}]}, open(os.environ["ASD_ACCOUNTS"], "w"))
+                try:
+                    got = run_claude("p", "haiku", "other")
+                except OSError as e:
+                    got = "refused: " + str(e)
+                check("accounts: with every account reserved for other repos the call is not made (the caller's default applies)",
+                      got.startswith("refused: ") and "may be used by repo other" in got, got)
+            finally:
+                for k, v in keep.items():
+                    os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
     finally:
         globals()["run_claude"] = real
     print("selftest: " + ("FAILED " + str(len(bad)) if bad else "ok"))

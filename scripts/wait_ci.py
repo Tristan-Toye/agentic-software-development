@@ -103,6 +103,18 @@ jobs, so it never shows in `gh pr checks`): checked when no run appears (before
 the parent check) and before an all-green verdict, since the workflows that did
 parse can be green while the broken one never ran. Fix the YAML and push.
 
+Two GitHub states are not taken at face value. A check can keep reading
+`pending` after its run finished (config-harness #801, 2026-12-10: "Changed
+paths" pending on a completed run, the wait sat out its whole window): every
+few polls the runs behind the pending checks are read (`gh run view <id>
+--json status,conclusion,jobs`), and a pending check whose job, or whose whole
+run, is completed takes that conclusion. And a head whose run is queued behind
+another run has no checks yet, or still shows the previous head's: before any
+retrigger or "never started" verdict the head's own runs are listed (`gh run
+list --commit <sha>`), and while one of them is not completed the wait goes on,
+inside `--timeout` (config-harness #801 and #805: a queued run was reported as
+never started and the PR was closed and reopened for nothing).
+
 A head with no run is re-triggered ONCE per head sha, through the PR's own
 state: `gh pr close N` then `gh pr reopen N` (fires `reopened`, recomputes
 mergeability), never a force-push. The wait then continues inside the same
@@ -323,6 +335,51 @@ def stale_head(runner: Runner, checks: list[dict], pr_head: str, repo: str | Non
     return None
 
 
+def settle_finished(runner: Runner, checks: list[dict], repo: str | None) -> list[str]:
+    """Re-bucket, in place, every `pending` check whose job (or whole run) GitHub reports as completed; at most three
+    runs are read. Returns the names it settled. A run that is still going, or cannot be read, changes nothing."""
+    ids: list[str] = []
+    for c in checks:
+        ref = run_ref(c.get("link", "")) if c.get("bucket") == "pending" else None
+        if ref and ref[0] not in ids:
+            ids.append(ref[0])
+    settled: list[str] = []
+    for run_id in ids[:3]:
+        rc, out, _ = runner(with_repo(["gh", "run", "view", run_id, "--json", "status,conclusion,jobs"], repo))
+        try:
+            run = json.loads(out) if rc == 0 else None
+        except (json.JSONDecodeError, TypeError):
+            run = None
+        if not isinstance(run, dict):
+            continue
+        jobs = {str(j.get("databaseId")): j for j in run.get("jobs") or [] if isinstance(j, dict)}
+        for c in checks:
+            ref = run_ref(c.get("link", "")) if c.get("bucket") == "pending" else None
+            if not ref or ref[0] != run_id:
+                continue
+            job = jobs.get(str(ref[1])) if ref[1] else None
+            src = job if job and job.get("status") == "completed" else run if run.get("status") == "completed" else None
+            if src is not None:
+                c["bucket"] = bucket_of_run(src)
+                settled.append(str(c.get("name")))
+    return settled
+
+
+def active_head_run(runner: Runner, head: str, repo: str | None) -> str:
+    """The id of a workflow run on `head` that is not completed (queued, waiting, in progress), or "" (none, or unreadable)."""
+    if not head:
+        return ""
+    rc, out, _ = runner(with_repo(["gh", "run", "list", "--commit", head, "--limit", "20", "--json", "databaseId,status"], repo))
+    try:
+        runs = json.loads(out) if rc == 0 else []
+    except (json.JSONDecodeError, TypeError):
+        return ""
+    for r in runs if isinstance(runs, list) else []:
+        if isinstance(r, dict) and r.get("status") and r.get("status") != "completed":
+            return str(r.get("databaseId") or "?")
+    return ""
+
+
 def marker_path(args: argparse.Namespace, number: int, head: str) -> str:
     key = re.sub(r"[^A-Za-z0-9]+", "_", f"{args.repo or 'cwd'}-{number}-{head[:12]}")
     return os.path.join(args.state_dir or tempfile.gettempdir(), f"wait_ci-retrigger-{key}")
@@ -344,9 +401,9 @@ def retrigger(runner: Runner, args: argparse.Namespace, number: int, head: str) 
     time.sleep(max(args.rerun_settle, 0))
 
 
-def await_head_run(runner: Runner, target, args: argparse.Namespace, head: str) -> bool:
-    """After a retrigger: poll up to the register wait for checks that ran on `head`."""
-    deadline = time.monotonic() + max(args.register_wait, 0)
+def await_head_run(runner: Runner, target, args: argparse.Namespace, head: str, until: float | None = None) -> bool:
+    """After a retrigger: poll up to the register wait (or until the monotonic time `until`) for checks that ran on `head`."""
+    deadline = until if until is not None else time.monotonic() + max(args.register_wait, 0)
     while True:
         checks, _ = fetch_checks(runner, target, args.repo)
         if checks and stale_head(runner, checks, head, args.repo) is None:
@@ -432,12 +489,15 @@ def poll(
     register_wait: float = DEFAULT_REGISTER_WAIT,
     watch=None,
     watch_every: int = WATCH_EVERY,
+    settle=None,
 ) -> tuple[str, list[dict], str]:
     """Poll until no check is pending or the timeout passes. Returns
     (outcome, checks, error) with outcome in {"done", "timeout", "error",
     "conflict"}. `watch`, when given, is called once every `watch_every`
     polls and returns a line (the poll then ends as "conflict" with that
-    line as the error) or None; it prints nothing itself.
+    line as the error) or None; it prints nothing itself. `settle`, when
+    given, is called with the checks on the same cadence while any is pending
+    and re-buckets those whose run finished (`settle_finished`).
     A PR with no checks registered yet is polled on for `register_wait`
     seconds (never past the timeout) before it is an error.
     Prints at most one line per state change — nothing else."""
@@ -467,6 +527,10 @@ def poll(
             return "error", [], err
         unregistered_since = None
 
+        if settle and polls % max(watch_every, 1) == 0 and any(c.get("bucket") == "pending" for c in checks):
+            names = settle(checks)
+            if names:
+                print("settled from the finished run (the check still read pending): " + ", ".join(names))
         done = sum(1 for c in checks if c.get("bucket") != "pending")
         failed = sum(1 for c in checks if c.get("bucket") in BAD_BUCKETS)
         summary = f"{done}/{len(checks)} done, {failed} failed" if checks else "no runs yet"
@@ -663,8 +727,25 @@ def main(argv: list[str] | None = None, runner: Runner | None = None) -> int:
 
     watcher = watch if state else None
     retriggered = False
+    overall = time.monotonic() + max(args.timeout, 0)   # a queued run is waited for inside the caller's window, never past it
+    queued_said = ""
+
+    def settle(cs: list[dict]) -> list[str]:
+        return settle_finished(active_runner, cs, args.repo)
+
+    def queued(head: str) -> str:
+        """The head's own run that has not finished, announced once per run; "" when there is none."""
+        nonlocal queued_said
+        rid = active_head_run(active_runner, head, args.repo) if is_pr else ""
+        if rid and rid != queued_said:
+            queued_said = rid
+            print(f"wait_ci: PR #{pr_no} head {head[:12]} has workflow run {rid} that has not finished (queued or running); "
+                  "waiting for it, no retrigger")
+        return rid
+
     while True:
-        outcome, checks, err = poll(active_runner, target, args.repo, args.timeout, args.interval, args.register_wait, watcher)
+        outcome, checks, err = poll(active_runner, target, args.repo, args.timeout, args.interval, args.register_wait, watcher,
+                                    settle=settle)
         no_run = (outcome == "error" and err.startswith(NOT_REGISTERED)) or (outcome == "timeout" and not checks)
         if no_run and is_pr:
             cur = pr_state(active_runner, pr_no, args.repo)
@@ -677,6 +758,12 @@ def main(argv: list[str] | None = None, runner: Runner | None = None) -> int:
             if parent:
                 print(parent_line(pr_no, cur or {}, parent), file=sys.stderr)
                 return 7
+            if head and queued(head):
+                if time.monotonic() < overall:
+                    time.sleep(max(args.interval, 0.001))
+                    continue
+                print(f"wait_ci: timed out after {args.timeout:.0f}s: the run on head {head[:12]} is still queued", file=sys.stderr)
+                return 3
             if head:
                 if retriggered or os.path.exists(marker_path(args, pr_no, head)):
                     return never_started(active_runner, args, pr_no, head, True)
@@ -694,7 +781,8 @@ def main(argv: list[str] | None = None, runner: Runner | None = None) -> int:
             args.rerun_failed = False
             if ids:
                 time.sleep(max(args.rerun_settle, 0))
-                outcome, checks, err = poll(active_runner, target, args.repo, args.timeout, args.interval, args.register_wait, watcher)
+                outcome, checks, err = poll(active_runner, target, args.repo, args.timeout, args.interval, args.register_wait, watcher,
+                                            settle=settle)
                 if outcome in ("error", "conflict"):
                     print(f"wait_ci: {err}" if outcome == "error" else err, file=sys.stderr)
                     return 2 if outcome == "error" else 5
@@ -721,6 +809,11 @@ def main(argv: list[str] | None = None, runner: Runner | None = None) -> int:
                       f"head is {head[:12]}; the push to the head started no run", file=sys.stderr)
                 if not is_pr:
                     return 4
+                if queued(head):
+                    if await_head_run(active_runner, target, args, head, until=overall):
+                        continue
+                    print(f"wait_ci: timed out after {args.timeout:.0f}s: the run on head {head[:12]} is still queued", file=sys.stderr)
+                    return 3
                 parent = parent_conflict(active_runner, state, args.repo)
                 if parent:
                     print(parent_line(pr_no, state, parent), file=sys.stderr)
@@ -1091,6 +1184,77 @@ def selftest() -> int:
         rc = main(["--pr", "9", "--interval", "0.001", "--timeout", "5"], runner=runner_turns_dirty)
     check("a PR that turns DIRTY mid-wait fails fast with 5", rc == 5 and "merge origin/production" in err_d.getvalue()
           and len(err_d.getvalue().splitlines()) == 1 and len(out_d.getvalue().splitlines()) <= 1)
+
+    # 13b. a check that stays pending after its run finished takes the job's (else the run's) conclusion.
+    st_n = {"view": 0}
+
+    def runner_stuck(run_json: dict):
+        def r(cmd: list[str]) -> tuple[int, str, str]:
+            if cmd[:3] == ["gh", "pr", "checks"]:
+                return 0, json.dumps([
+                    {"name": "paths", "state": "IN_PROGRESS", "bucket": "pending", "link": "https://github.com/o/r/actions/runs/70/job/71", "workflow": "CI"},
+                    {"name": "build", "state": "SUCCESS", "bucket": "pass", "link": "https://github.com/o/r/actions/runs/70/job/72", "workflow": "CI"}]), ""
+            if cmd[:3] == ["gh", "run", "view"]:
+                st_n["view"] += 1
+                return 0, json.dumps(run_json), ""
+            return 1, "", "unexpected call"
+        return r
+
+    def settle_with(r):
+        return lambda cs: settle_finished(r, cs, None)
+
+    for label, run_json, want_outcome, want_bucket in (
+            ("the job finished", {"status": "completed", "conclusion": "success", "jobs": [{"databaseId": 71, "status": "completed", "conclusion": "success"}]}, "done", "pass"),
+            ("the job failed", {"status": "completed", "conclusion": "failure", "jobs": [{"databaseId": 71, "status": "completed", "conclusion": "failure"}]}, "done", "fail"),
+            ("no job row, the run finished", {"status": "completed", "conclusion": "success", "jobs": []}, "done", "pass"),
+            ("the run is still going", {"status": "in_progress", "conclusion": "", "jobs": [{"databaseId": 71, "status": "in_progress"}]}, "timeout", "pending")):
+        r13 = runner_stuck(run_json)
+        with contextlib.redirect_stdout(io.StringIO()) as o13:
+            oc, cs, _ = poll(r13, 5, None, timeout=0.3, interval=0.01, watch_every=2, settle=settle_with(r13))
+        check(f"stuck pending check, {label}: {want_outcome}, bucket {want_bucket}",
+              oc == want_outcome and cs[0]["bucket"] == want_bucket and (("settled from the finished run" in o13.getvalue()) == (want_outcome == "done")))
+    r13 = runner_stuck({"status": "completed", "conclusion": "success", "jobs": []})
+    with contextlib.redirect_stdout(io.StringIO()):
+        oc, cs, _ = poll(r13, 5, None, timeout=0.1, interval=0.01, watch_every=2)
+    check("stuck pending check, no settle given: the poll times out as before", oc == "timeout" and cs[0]["bucket"] == "pending")
+
+    # 13c. a head whose own run is queued is waited for: no retrigger, no never-started verdict.
+    head_q = "e" * 40
+
+    def runner_queued(log: list[list[str]], stale: bool, appear_after: int | None):
+        n = {"list": 0}
+
+        def r(cmd: list[str]) -> tuple[int, str, str]:
+            log.append(cmd)
+            shown = appear_after is not None and n["list"] >= appear_after
+            if cmd[:3] == ["gh", "pr", "view"]:
+                return 0, json.dumps({"headRefOid": head_q, "mergeStateStatus": "BLOCKED", "mergeable": "MERGEABLE", "baseRefName": "development"}), ""
+            if cmd[:3] == ["gh", "run", "list"]:
+                n["list"] += 1
+                return 0, json.dumps([{"databaseId": 900, "status": "queued"}]), ""
+            if cmd[:3] == ["gh", "pr", "checks"]:
+                if shown:
+                    return 0, json.dumps([{"name": "build", "state": "SUCCESS", "bucket": "pass", "link": "https://github.com/o/r/actions/runs/900/job/1", "workflow": "CI"}]), ""
+                if stale:
+                    return 0, json.dumps([{"name": "build", "state": "SUCCESS", "bucket": "pass", "link": "https://github.com/o/r/actions/runs/40/job/41", "workflow": "CI"}]), ""
+                return 1, "", "no checks reported on the 'feat/x' branch"
+            if cmd[:3] == ["gh", "run", "view"]:
+                return 0, (head_q if "900" in cmd else "d" * 40) + "\n", ""
+            if cmd[:3] == ["gh", "pr", "list"]:
+                return 0, "[]", ""
+            return 0, "", ""
+        return r
+
+    for mode, stale in (("no checks yet", False), ("the previous head's green", True)):
+        for appear, want_rc in ((1, 0), (None, 3)):
+            logq: list[list[str]] = []
+            oq, eq = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(oq), contextlib.redirect_stderr(eq):
+                rcq = main(["--pr", "9", "--interval", "0.01", "--rerun-settle", "0", "--register-wait", "0.03", "--timeout", "0.4",
+                            "--state-dir", tempfile.mkdtemp(prefix="wait_ci_q_")], runner=runner_queued(logq, stale, appear))
+            check(f"queued run on the head, {mode}, {'it starts' if appear else 'it stays queued'}: exit {want_rc}, no close/reopen, no never-started",
+                  rcq == want_rc and not any(c[:3] in (["gh", "pr", "close"], ["gh", "pr", "reopen"]) for c in logq)
+                  and "never started" not in eq.getvalue() and "has workflow run 900" in oq.getvalue())
 
     # 14. CI never started: one retrigger per head (close + reopen), then a distinct verdict, never a loop.
     head_x = "c" * 40

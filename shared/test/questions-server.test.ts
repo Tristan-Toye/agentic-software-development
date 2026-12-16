@@ -118,6 +118,13 @@ check("phase: the newest stage line wins", stagePhase([{ kind: "update", text: "
   const acs = readAccounts([{ key: "r.W-1", account: "b" }, { key: "r.W-2", account: "a" }], now)
   check("accounts: login, limit, next account, windows (a passed reset is unknown), runs per account",
     acs.length === 2 && acs[0].email === "a@x.test" && acs[0].limitedUntil !== "" && !acs[0].next && acs[1].next && acs[1].fiveHour?.usedPct === 9 && acs[1].week?.usedPct === null && acs[1].week?.status === "reset" && acs[0].fiveHour === null && acs[1].runs.join() === "r.W-1" && acs[0].runs.join() === "r.W-2", JSON.stringify(acs))
+  writeFileSync(join(ah, "state.json"), "{}")
+  writeFileSync(join(ah, "accounts.json"), JSON.stringify({ accounts: [{ name: "a", dir: join(ah, "m"), repos: ["alpha", " beta "] }, { name: "b", dir: join(ah, "x"), repos: [] }, { name: "c", dir: join(ah, "y"), repos: "gamma" }] }))
+  const rs = readAccounts([], now)
+  check("accounts: repos is read (a list or one name; an empty list is none), and next is an open account, not the first reserved one",
+    rs[0].repos?.join() === "alpha,beta" && rs[1].repos === undefined && rs[2].repos?.join() === "gamma" && !rs[0].next && rs[1].next && !rs[2].next, JSON.stringify(rs))
+  writeFileSync(join(ah, "accounts.json"), JSON.stringify({ accounts: [{ name: "a", dir: join(ah, "m"), repos: ["alpha"] }] }))
+  check("accounts: with every account reserved, next is still the first usable one", readAccounts([], now)[0].next === true)
   for (const [k, v] of [["ASD_ACCOUNTS", env0.a], ["ASD_ACCOUNT_STATE", env0.s], ["ASD_USAGE_DIR", env0.u]] as const) { if (v === undefined) delete process.env[k]; else process.env[k] = v }
   rmSync(ah, { recursive: true, force: true })
 }

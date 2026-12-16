@@ -70,7 +70,11 @@ the recorded checkpoints.
       never a force-push). It means CI did not run, not that it failed. The
       session is told so and to end with `RUNNER: FAILED CI never started on
       PR <n>: ...` (a blocker for the owner); a further `WAITING ci:<pr>` for
-      that PR is refused by the runner without running `wait_ci` again.
+      that PR is refused by the runner without running `wait_ci` again,
+      unless the PR's head has a workflow run by then (`gh run list --commit
+      <head>`): the verdict is then dropped and the wait runs. `wait_ci`
+      itself waits for a head whose own run is queued, and settles a check
+      that still reads pending after its run finished (see its header).
       Exit 7 is also `never-started`, but the cause is known: the PR is
       stacked on a parent PR (the open PR whose head is its base) that is
       DIRTY/CONFLICTING, and GitHub starts no workflow for the child
@@ -106,7 +110,10 @@ the recorded checkpoints.
       `/plan` run of the dossier, which queues for a slot like any run and
       starts with empty checkpoints. A `FAILED` whose reason says "sent back
       to /plan" is read as `REPLAN`. `ASD_RUNNER_REPLAN=0` keeps the status
-      change and skips the automatic `/plan`.
+      change and skips the automatic `/plan`. The reason is kept in
+      `<key>.replan.json` and sent to that `/plan` run with its hand-off: the
+      plan was refused for it, so a plan that changes nothing is not a
+      result. The record is removed when the `/plan` run ends done.
       When that re-plan ends `DONE` with the dossier `ready` (any `/plan` run
       of a dossier a `/work-on` run already started counts, also one the
       owner started), the runner requeues `/work-on` itself. In local mode,
@@ -120,7 +127,9 @@ the recorded checkpoints.
       owner. `ASD_RUNNER_REQUEUE=0` turns this off.
       **Parking.** A `/work-on` started fresh (requeued, pressed, or started
       by automatic work) whose `blocked_by` names a dossier that is not
-      `done` (the same rule as the dossier graph; a blocker with no dossier
+      `done` (the same rule as the dossier graph, and a blocker whose copy
+      on the stub this build would join reads `done` is done too: the
+      checkout shows the target branch, which a stub has not reached yet; a blocker with no dossier
       file counts as missing; a `PR-<n>` entry is a pull request of the repository: met once merged
       into the base, a stack candidate while open under `delivery.flows.branched_work` (else it waits),
       `PR-<n> (closed, not merged)` and `PR-<n> (missing)` park and show on the card) never opens a session or takes a slot: the run
@@ -130,7 +139,12 @@ the recorded checkpoints.
       once every blocker is `done` it starts `/work-on` again by itself (a
       fresh session, the same `--plan-branch` and `--model`). A re-plan that
       adds a blocker is the usual way in. A resumed run (a live record with a
-      session) is never parked. `ASD_RUNNER_PARK=0` turns it off.
+      session) is never parked. `ASD_RUNNER_PARK=0` turns it off. A parked
+      record is the build's own: starting it again is never refused as
+      "already built" because its pull request is open.
+    - A turn whose result the CLI flags as an error although its text ends
+      in `RUNNER: WAITING <ids>` is a wait, not a failure: the runner logs it
+      and waits (a question already asked is not thrown away).
     - `RUNNER: FAILED <why>`, or a turn with no `RUNNER:` line — the runner
       records `failed` with the reason, notifies the owner (a question
       through `ask_owner.py`: retry the stage, or stop), and acts on the
@@ -172,6 +186,26 @@ the recorded checkpoints.
   exists; the dashboard marks it "logged in as the wrong account · not used".
   Keep runner logins in config dirs of their own (`setup_claude_account.sh`),
   never in the `~/.claude` you log in to interactively.
+- **Accounts reserved for repos:** an entry in `accounts.json` may carry
+  `repos`, a list of repository names (the main checkout's directory name,
+  the `<repo>` of a run key; case is ignored):
+  `{"name": "work", "dir": "~/.claude-work", "repos": ["shop-api", "shop-web"]}`.
+  Only runs of those repos use that account: the first pick, the switch on a
+  usage limit or a signed-out account, the move to the account with the most
+  headroom, and the model calls of follow-up triage all skip it for any other
+  repo. A run of a listed repo also uses the accounts without `repos`. An
+  account without `repos` is open to every repo. A run never falls back to
+  an account reserved for another repo: with its own accounts at their limit
+  it pauses until one resets, and when every account is reserved for other
+  repos the start is refused with that reason. Under the paced cap a repo
+  also runs no more runs than the accounts it may use are paced for (at
+  least one), because the shared cap sums every account. A run that resumes
+  a session stays on its account until that stage ends; a changed `repos`
+  applies from the next account choice. Set it with
+  `setup_claude_account.sh NAME --repos a,b` or `--reserve NAME [a,b]`; the
+  dashboard shows "only a, b" on the account, and its "next runs use this"
+  marks an open account while one exists (the owner's own agent uses that
+  one). `run_dossier.py usage` still reads every account.
 - **Run slots:** at most `ASD_RUNNER_MAX_LIVE` runs (default 4; 0 = no limit)
   work at once (unless the cap is paced, see "Slots that follow the budget"). A run takes a slot before each stage and after an owner's
   answer; only `running` runs hold one. Without a free slot it records
