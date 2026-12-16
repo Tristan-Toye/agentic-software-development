@@ -565,8 +565,10 @@ def main(argv: list[str] | None = None) -> int:
                 print(n, file=sys.stderr)
             if tip:
                 print(tip); return 0
+        # A `stack_on:` dossier's batch branch is cut from the branch it is stacked on (the rule of integration_branch).
+        cut_from = stack_base(a.root, a.dossier) if name and a.dossier else ""
         while True:
-            rc, out = target(a.root, a.dry_run, name)
+            rc, out = target(a.root, a.dry_run, name, cut_from)
             if rc == 0 and name and not a.dry_run and branches.branched_work(a.root) and "<name>" in branches.stub_pattern(a.root):
                 if a.dossier:
                     try:
@@ -784,6 +786,13 @@ def selftest() -> int:
             check("stack_on: the stacked dossier's own branch is cut from the parent's head, not from main",
                   (rc_s, cut) == (0, "feature/impact-fk") and g("rev-parse", "origin/feature/impact-fk", cwd=w).stdout.strip() == parent_head,
                   f"{rc_s} {cut}")
+            # The command line (what /work-on runs) cuts the same way, not from main.
+            g("push", "-q", "origin", "--delete", "feature/impact-fk", cwd=w); g("fetch", "-q", "--prune", "origin", cwd=w)
+            cli = subprocess.run([sys.executable, os.path.abspath(__file__), "--root", w, "--dossier", "W-012"], capture_output=True, text=True)
+            g("fetch", "-q", "origin", cwd=w)
+            check("stack_on: the command line cuts the stacked dossier's branch from the parent's head too",
+                  cli.returncode == 0 and cli.stdout.strip().splitlines()[-1:] == ["feature/impact-fk"]
+                  and g("rev-parse", "origin/feature/impact-fk", cwd=w).stdout.strip() == parent_head, cli.stdout + cli.stderr)
             put({"feature/organization-specific-impact-types": "MERGED"})
             check("stack_on: a merged parent is in the target already, so no stack base", stack_base(w, "W-012") == "")
             put({})
