@@ -16,7 +16,7 @@ import { nextMerges, dossierOfPr, freshMerges, readMergedPrs, writeMergedPrs, to
 import { agentCounts, runStatusText, statusBlocks, openerBlocks } from "../questions/runstatus.ts"
 import { mergeTimeline, parseRecord, logEntries, classify, groupByPhase, nowPanel, splitSections, commandStep } from "../questions/timeline.ts"
 import { blockedByOf, controlsFor, isPrBlocker, prBlockerStatus, resolveTicketBlockers, runTarget } from "../questions/controls.ts"
-import { readAccounts } from "../questions/accounts.ts"
+import { readAccounts, setAccountRepos } from "../questions/accounts.ts"
 import { execFileSync } from "node:child_process"
 import { planningRuns, planningRunsAsync } from "../questions/planning.ts"
 import { branchedWork, flowsOf, flowViews, setFlow } from "../questions/deliveryflows.ts"
@@ -125,6 +125,17 @@ check("phase: the newest stage line wins", stagePhase([{ kind: "update", text: "
     rs[0].repos?.join() === "alpha,beta" && rs[1].repos === undefined && rs[2].repos?.join() === "gamma" && !rs[0].next && rs[1].next && !rs[2].next, JSON.stringify(rs))
   writeFileSync(join(ah, "accounts.json"), JSON.stringify({ accounts: [{ name: "a", dir: join(ah, "m"), repos: ["alpha"] }] }))
   check("accounts: with every account reserved, next is still the first usable one", readAccounts([], now)[0].next === true)
+  const regFile = join(ah, "accounts.json")
+  writeFileSync(regFile, JSON.stringify({ note: "kept", accounts: [{ name: "a", dir: join(ah, "m"), email: "a@x.test", repos: ["alpha"] }, { name: "b", dir: join(ah, "x") }] }))
+  const set1 = setAccountRepos("b", [" beta ", "gamma", "beta", ""], regFile), after1 = JSON.parse(readFileSync(regFile, "utf8"))
+  check("accounts: setAccountRepos reserves one account (trimmed, once each) and keeps every other key of the file",
+    "ok" in set1 && set1.repos.join() === "beta,gamma" && after1.accounts[1].repos.join() === "beta,gamma" && after1.note === "kept" && after1.accounts[0].email === "a@x.test" && after1.accounts[0].repos.join() === "alpha" && readAccounts([], now)[1].repos?.join() === "beta,gamma", JSON.stringify(after1))
+  const set2 = setAccountRepos("a", [], regFile)
+  check("accounts: an empty list removes the reservation", "ok" in set2 && !("repos" in JSON.parse(readFileSync(regFile, "utf8")).accounts[0]) && readAccounts([], now)[0].repos === undefined)
+  const before = readFileSync(regFile, "utf8")
+  const refusals = [setAccountRepos("zzz", ["alpha"], regFile), setAccountRepos("a", ["../etc"], regFile), setAccountRepos("a", ["a b"], regFile), setAccountRepos("a", "alpha", regFile), setAccountRepos("a", [1], regFile), setAccountRepos("a", ["alpha"], join(ah, "none.json"))]
+  check("accounts: an unknown account, a name that is no repository name, a non-list and a missing file are refused, and nothing is written",
+    refusals.every((r) => "error" in r) && refusals.map((r) => ("error" in r ? r.status : 0)).join() === "404,400,400,400,400,404" && readFileSync(regFile, "utf8") === before && !existsSync(join(ah, "none.json")), JSON.stringify(refusals))
   for (const [k, v] of [["ASD_ACCOUNTS", env0.a], ["ASD_ACCOUNT_STATE", env0.s], ["ASD_USAGE_DIR", env0.u]] as const) { if (v === undefined) delete process.env[k]; else process.env[k] = v }
   rmSync(ah, { recursive: true, force: true })
 }
@@ -966,6 +977,30 @@ try {
       !!hb && held("full", pr) === true && held(null, pr) === true && held("full", { ...pr, status: "done" }) === true, hb)
     check("held chip: handoff mode never shows a dossier as held by deferred items", held("handoff", pr) === false)
     check("held chip: no open items, or not built yet, is not held", held("full", { ...pr, deferredOpen: 0 }) === false && held("full", { ...pr, status: "building" }) === false)
+  }
+  {
+    // The account card's repo choice: one toggle per known or already reserved repo, pressed for the account's own.
+    const src = html.slice(html.indexOf("function acctRepoChoices"), html.indexOf("async function acctRepoToggle"))
+    const fh = (tag: string, a: any, kids: any[]) => ({ tag, a: a || {}, kids: (kids || []).filter((k) => k != null) })
+    const flat = (n: any): any[] => (n == null || typeof n === "string" ? [] : [n, ...(n.kids || []).flatMap(flat)])
+    const text = (n: any): string => (n == null ? "" : typeof n === "string" ? n : (n.kids || []).map(text).join(""))
+    const mk = (S: any, names: string[]) => new Function("h", "S", "repoNames", src + "; return { acctRepoChoices, acctReposEdit }")(fh, S, () => names)
+    const as = [{ name: "a", repos: ["alpha", "later"] }, { name: "b" }]
+    const S: any = { acctBusy: null, acctErr: null }
+    const ui = mk(S, ["beta", "alpha", "Docs/x"])
+    check("account repos: the choices are the known repos and every reserved name, sorted, without a name accounts.json cannot hold",
+      ui.acctRepoChoices(as).join() === "alpha,beta,later")
+    const btns = (n: any) => flat(n).filter((x) => x.tag === "button")
+    const ea = btns(ui.acctReposEdit(as[0], as)), eb = btns(ui.acctReposEdit(as[1], as))
+    check("account repos: one toggle per choice, pressed for the account's own repos, each naming its account and repo",
+      ea.map((x) => x.a["data-repo"] + ":" + x.a["aria-pressed"]).join() === "alpha:true,beta:false,later:true" && eb.every((x) => x.a["aria-pressed"] === "false" && x.a["data-name"] === "b" && x.a["data-act"] === "acct-repo"))
+    S.acctBusy = "a"; S.acctErr = { name: "a", text: "refused" }
+    const busy = ui.acctReposEdit(as[0], as)
+    check("account repos: while a change is being saved the toggles are disabled, and a refusal is shown on that card only",
+      btns(busy).every((x) => x.a.disabled === true) && text(busy).includes("refused") && !text(ui.acctReposEdit(as[1], as)).includes("refused"))
+    const all = [{ name: "a", repos: ["alpha"] }, { name: "b", repos: ["beta"] }]
+    check("account repos: with every account reserved the card says a run of another repo is refused",
+      text(ui.acctReposEdit(all[0], all)).includes("Every account is reserved") && !text(ui.acctReposEdit(as[0], as)).includes("Every account is reserved"))
   }
   {
     // The activity chip: a live runner shows the blue "fixing" chip in every list and header, whatever the static status says.
