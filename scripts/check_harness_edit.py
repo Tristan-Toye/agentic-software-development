@@ -36,6 +36,14 @@ so the edit is harness-only even though the diff marks those lines -/+. The
 hoisted-expected-value rule still runs first and wins: a binding an
 assertion reads can change while its own span's text stays put.
 
+A formatter-only edit is a harness edit. Blind test authors cannot run the repository's formatter or lint
+autofix, so the orchestrator does, and its output (whitespace, wrapping, trailing commas, quote style,
+semicolons, and the braces `curly` adds around a one-statement body) must not read as an assertion edit.
+Before every other rule, both texts are reduced by `formatter_normal` (string literals kept byte-exact,
+every other space and newline around punctuation dropped, trailing commas and semicolons dropped, one-statement
+braces collapsed); equal reductions exit 0 with `formatter-only`. Not applied to `.py` and `.sh`, where
+indentation and newlines carry meaning.
+
 `.sh` files (bash negative-control suites over `scripts/lib/negative_control.sh`)
 use their own assertion vocabulary: a line is assertion-bearing when it
 starts, after indentation, with `expect_pass`, `expect_fail`, or `holds` —
@@ -312,6 +320,29 @@ def apply_hunks(text: str, hunks: list[tuple[int, list[str]]]) -> str | None:
     return "\n".join(lines)
 
 
+_STRING_RE = re.compile(r"""'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|`(?:[^`\\]|\\.)*`""", re.S)
+_CURLY_RE = re.compile(r"(\b(?:if|while|for)\([^{}]*?\))\{([^{};]*;?)\}")
+_ELSE_CURLY_RE = re.compile(r"\belse\{([^{};]*;?)\}")
+FORMATTER_SKIP = (".py", ".sh")
+
+
+def formatter_normal(text: str) -> str:
+    """The text with what a formatter or lint autofix changes reduced away: string literals stay byte-exact
+    (quote style aside), whitespace around punctuation, trailing commas, semicolons and the braces of
+    one-statement bodies go."""
+    def keep(m: re.Match[str]) -> str:
+        inner = m.group(0)[1:-1]
+        return '"' + inner.replace(" ", "\x02").replace("\t", "\x03").replace("\n", "\x04") + '"'
+
+    t = _STRING_RE.sub(keep, text)
+    t = re.sub(r"\s+", " ", t)
+    t = re.sub(r"\s*([^\w\s])\s*", r"\1", t)
+    t = _CURLY_RE.sub(r"\1\2", t)
+    t = _ELSE_CURLY_RE.sub(r"else \1", t)
+    t = re.sub(r",(?=[)\]}])", "", t)
+    return t.replace(";", "").strip()
+
+
 def classify(old: str, new: str, path: str) -> tuple[int, list[str]]:
     """(exit code, findings) for the edit old -> new of one file."""
     pattern = pattern_for(path)
@@ -320,6 +351,11 @@ def classify(old: str, new: str, path: str) -> tuple[int, list[str]]:
     changed = changed_lines(old, new)
     if not changed:
         return 0, ["no changes: the texts are identical"]
+    if not path.endswith(FORMATTER_SKIP) and formatter_normal(old) == formatter_normal(new):
+        return 0, [
+            f"formatter-only: {len(changed)} changed line(s) equal the formatter's output "
+            "(whitespace, wrapping, trailing commas, quotes, semicolons, braces): a harness edit"
+        ]
     old_spans = assertion_spans(old, pattern)
     new_spans = assertion_spans(new, pattern)
 
@@ -422,6 +458,28 @@ def selftest() -> int:
             "tests/test_flush.py",
         )[0],
     )
+    ts_a = (
+        "import { x } from './x';\n"
+        "const expected = [1, 2, 3];\n"
+        "it('flushes', () => {\n"
+        "  if (!x) return;\n"
+        "  expect(flush(10, 'a  b')).toEqual(expected)\n"
+        "});\n"
+    )
+    ts_fmt = (
+        'import { x } from "./x";\n'
+        "const expected = [\n  1,\n  2,\n  3,\n];\n"
+        'it("flushes", () => {\n'
+        "  if (!x) {\n    return;\n  }\n"
+        '  expect(\n    flush(10, "a  b"),\n  ).toEqual(expected);\n'
+        "});\n"
+    )
+    check("ts formatter-only edit (wrap, quotes, semicolons, curly) on an assertion span -> 0",
+          0, classify(ts_a, ts_fmt, "tests/flush.spec.ts")[0])
+    check("ts formatter output plus a changed expected value -> 1",
+          1, classify(ts_a, ts_fmt.replace("  3,\n", "  4,\n"), "tests/flush.spec.ts")[0])
+    check("ts a string literal's inner spacing is not formatter noise -> not 0",
+          1, classify(ts_a, ts_fmt.replace('"a  b"', '"a b"'), "tests/flush.spec.ts")[0])
     check(
         "py assertion constant change -> 1",
         1,

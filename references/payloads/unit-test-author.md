@@ -218,6 +218,16 @@ staged contract can never leak into a commit.
 
 ## Field rules that matter
 
+- **Write assertion lines that pass the usual lint rules (#859).** A blind author
+  cannot run the linter; the rules that most often fail on assertion lines are
+  string coercion of a non-string (`no-base-to-string`: format the value
+  yourself or compare the field), `.sort()` with no comparator
+  (`require-array-sort-compare`: pass `(a, b) => a.localeCompare(b)` or a numeric
+  comparator), a one-line `if` or arrow body with no braces (`curly`: write the
+  braces), and a long assertion the formatter wraps (write it wrapped). A
+  repository whose profile lists other rules in `REPO_KNOWLEDGE` outranks this
+  list. The orchestrator runs the repository's autofix on the file after the
+  return, so only a finding the autofix cannot fix comes back as a correction.
 - **A negative test's input passes every other documented guard.** A line
   whose outcome is refused, `None`, `Ok(None)` or no event is tested with its
   `input:` — one that every other guard on that path admits — so the test

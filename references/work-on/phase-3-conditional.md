@@ -38,6 +38,11 @@ result gains a key or an item. Recipe per language: Rust
 `grep -rnE 'assert_eq!\(.*(<member>)'`, Python `grep -rnE 'assert .*<member>.* == [\[{(]'`,
 TS/JS `grep -rnE '<member>.*(toEqual|toStrictEqual|toBe)\('`, C#/Java
 `grep -rnE '(Assert\.(Equal|AreEqual)|assertEquals)\(.*<member>'`. Each hit
+gets an owner or a criterion before the fan-out, like any other pin. For a returned type the contract widens (a field added to a
+variant, a key to a result object), `python3 ${PLUGIN_ROOT}/scripts/whole_value_census.py
+--root X --member <producer>` prints one `CENSUS:` row per whole-value assertion in every spec that
+spells a producer, and a `SAME-TEST` row for a test with several; a correction names every one of
+them, never only the first failing line (#858). Each hit
 gets an owner or a criterion before the fan-out, like any other pin. Ask the same
 question of the **checkout shape**: which existing suite cases depend on the
 shape this contract changes? A contract that adds a worktree-detecting guard
