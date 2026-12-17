@@ -17,7 +17,8 @@ instead of a transcript.
 
     gate_commit.py --root X --paths p1,p2 -m SUBJECT [-m BODY ...]
                    [--gates FILE] [--sign] [--no-verify] [--push]
-                   [--forbid-id DOSSIER_ID] [--contract]
+                   [--forbid-id DOSSIER_ID] [--scrub-dossier ID] [--contract]
+    gate_commit.py --scrub-check --root X --scrub-dossier ID [--scrub-base REF]
     gate_commit.py --selftest
 
 `--paths` is a comma list (a repeated flag adds to it) of files or directories, relative to `--root` (or
@@ -39,6 +40,13 @@ nothing in a commit) refuses the commit when ID appears in the commit
 message, a named path, a file name under it, or the text of a file under it,
 and names each. Nothing is staged. The Phase 2 contract commit and the Phase
 5 test commit pass the dossier id; cite the Jira key instead.
+
+`--scrub-dossier ID` (local mode, with `--push`) scrubs the whole branch before the push (#870): the added lines
+of every file in `git diff <base>...HEAD` and every commit message of `git log <base>..HEAD` are searched for
+the `W-NNN` ids of the live dossier, of its front matter (`blocks`, follow-ups) and of its `## Decisions`
+section. A hit refuses the push (`push: REFUSED ... file:line`, the commit stays). `--scrub-id W-N` adds an id;
+`--scrub-base REF` names the base (default `origin/<branches.base>`). `--scrub-check` runs only that scan
+(exit 1 on a hit) for a branch that is pushed some other way.
 
 `--contract` marks the Phase 2 contract commit (LRN-0032). The commit is the base of every
 fork, and a shared type is constructed in tests the defining package's own check never
@@ -182,6 +190,86 @@ def forbidden_id_hits(root: str, paths: list[str], dossier_id: str) -> list[str]
     return hits
 
 
+DOSSIER_ID = re.compile(r"\bW-\d+\b")
+
+
+def scrub_ids(dossier_file: str, extra: list[str]) -> list[str]:
+    """The dossier ids a pushed branch must not carry: the live dossier's own (front matter `id:`), every `W-NNN`
+    in its front matter (`blocks`, follow-ups) and in its `## Decisions` section, plus EXTRA."""
+    with open(dossier_file, encoding="utf-8") as fh:
+        lines = fh.read().splitlines()
+    ids: list[str] = []
+
+    def add(found: list[str]) -> None:
+        ids.extend(i for i in found if i not in ids)
+
+    body_from = 0
+    if lines and lines[0].strip() == "---":
+        end = next((k for k in range(1, len(lines)) if lines[k].strip() == "---"), len(lines))
+        for line in lines[1:end]:
+            m = re.match(r"id:\s*['\"]?([^\s'\"]+)", line)
+            if m:
+                add([m.group(1)])
+            add(DOSSIER_ID.findall(line))
+        body_from = end + 1
+    inside = False
+    for line in lines[body_from:]:
+        if line.startswith("## "):
+            inside = line[3:].strip().lower().startswith("decisions")
+        elif inside:
+            add(DOSSIER_ID.findall(line))
+    add(extra)
+    return ids
+
+
+def scrub_hits(root: str, base: str, ids: list[str]) -> list[str]:
+    """`file:line` for each added line of `git diff BASE...HEAD`, and `commit SHA message` for each commit
+    message of `git log BASE..HEAD`, that holds one of IDS (whole-token match: W-12 is not W-123)."""
+    if not ids:
+        return []
+    pat = re.compile(r"(?<![\w-])(?:" + "|".join(re.escape(i) for i in ids) + r")(?![\w-])")
+    hits: list[str] = []
+    rc, diff = git(root, "diff", "-U0", "--no-color", "--no-ext-diff", f"{base}...HEAD")
+    if rc != 0:
+        raise ValueError(f"git diff {base}...HEAD failed: {diff[:160]}")
+    path, line_no = "", 0
+    for raw in diff.splitlines():
+        if raw.startswith("+++ "):
+            path = raw[4:].removeprefix("b/") if raw[4:] != "/dev/null" else ""
+        elif raw.startswith("@@"):
+            m = re.search(r"\+(\d+)", raw)
+            line_no = int(m.group(1)) if m else 0
+        elif raw.startswith("+") and not raw.startswith("+++"):
+            if path and not path.startswith(".discovery/") and pat.search(raw[1:]):
+                hits.append(f"{path}:{line_no} ({pat.search(raw[1:]).group(0)})")
+            line_no += 1
+    rc, log = git(root, "log", "--format=%x00%h%n%B", f"{base}..HEAD")
+    if rc != 0:
+        raise ValueError(f"git log {base}..HEAD failed: {log[:160]}")
+    for entry in log.split("\0"):
+        head, _, message = entry.partition("\n")
+        m = pat.search(message)
+        if head.strip() and m:
+            hits.append(f"commit {head.strip()} message ({m.group(0)})")
+    return hits
+
+
+def scrub_refusal(root: str, dossier: str, base: str | None, extra: list[str]) -> str | None:
+    """The reason a push is refused for a dossier id in the branch, or None. Raises ValueError when the
+    dossier or the base cannot be resolved (the caller reports it: a scrub that cannot run never passes silently)."""
+    import strip_contract_docs as scd
+    try:
+        dfile = scd.resolve_dossier(root, dossier)
+        ids = scrub_ids(dfile, extra)
+        hits = scrub_hits(root, scd.merge_base(root, base or scd.default_base(root)), ids)
+    except (scd.Unusable, OSError) as err:
+        raise ValueError(str(err)) from err
+    if not hits:
+        return None
+    return (f"the branch carries a dossier id ({', '.join(ids[:6])}); dossiers are local and gitignored, cite the Jira "
+            f"key or drop it, at: " + "; ".join(hits[:5]))
+
+
 # Test files, fixtures and corpora: a rewrite there changes what a test proves.
 TEST_PATH_RE = re.compile(r"(^|/)(tests?|testdata|fixtures?|corpora|corpus|spec)(/|$)|(_test|_tests|\.test|\.spec)\.[\w]+$|(^|/)test_[^/]+$")
 
@@ -258,12 +346,27 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--push", action="store_true", help="push after the commit")
     ap.add_argument("--forbid-id", metavar="DOSSIER_ID",
                     help="local mode: refuse when this dossier id is in a named path or a file's text")
+    ap.add_argument("--scrub-dossier", metavar="ID", help="local mode: before the push, scrub the branch diff and commit "
+                    "messages for this dossier's ids (and its Decisions and front matter ids)")
+    ap.add_argument("--scrub-id", action="append", default=[], help="one more id to scrub (repeatable)")
+    ap.add_argument("--scrub-base", metavar="REF", help="the ref the branch forked from (default origin/<branches.base>)")
+    ap.add_argument("--scrub-check", action="store_true", help="only the scrub: exit 1 on a hit, 2 when it cannot run")
     ap.add_argument("--contract", action="store_true",
                     help="the Phase 2 contract commit: refuse gates that compile one package only (LRN-0032)")
     ap.add_argument("--selftest", action="store_true", help="check the checker")
     args = ap.parse_args(sys.argv[1:] if argv is None else argv)
     if args.selftest:
         return selftest()
+    if args.scrub_check:
+        if not (args.root and args.scrub_dossier):
+            ap.error("--scrub-check needs --root and --scrub-dossier")
+        try:
+            why = scrub_refusal(os.path.abspath(args.root), args.scrub_dossier, args.scrub_base, args.scrub_id)
+        except ValueError as err:
+            print(f"gate_commit: scrub could not run: {err}", file=sys.stderr)
+            return 2
+        print("scrub: REFUSED " + why if why else "scrub: clean")
+        return 1 if why else 0
     if not (args.root and args.paths and args.message):
         ap.error("--root, --paths and -m are required unless --selftest")
     if any(not m.strip() for m in args.message):
@@ -340,6 +443,11 @@ def main(argv: list[str] | None = None) -> int:
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         import strip_contract_docs
         refused = strip_contract_docs.push_refusal(root)
+        if not refused and args.scrub_dossier:
+            try:
+                refused = scrub_refusal(root, args.scrub_dossier, args.scrub_base, args.scrub_id)
+            except ValueError as err:
+                refused = f"the dossier-id scrub could not run: {err}"
     if refused:
         out_lines.append("push: REFUSED " + refused[:400] + " (the commit stays)")
         code = 1
@@ -559,6 +667,28 @@ def selftest() -> int:
         check("no rewrite, no report", rc == 0 and "rewrote" not in out.lower())
         os.remove(hook)
         git(root, "config", "core.hooksPath", "/dev/null")
+
+        # #870: a dossier id anywhere in the branch (a document an implementer owned, a commit message) refuses the push.
+        dossier = os.path.join(tmp, "W-900-x.md")
+        write(tmp, "W-900-x.md", "---\nid: W-900\nblocks: [W-902]\n---\n## Decisions\n\n| D1 | later PR W-901 | x |\n\n## Build log\nW-999 is not scrubbed\n")
+        ids = scrub_ids(dossier, ["W-903"])
+        check("scrub_ids reads the id, the front matter, the Decisions and the extra ids, not the build log",
+              ids == ["W-900", "W-902", "W-901", "W-903"])
+        base_sha = git(root, "rev-parse", "HEAD")[1]
+        scrub = ["--scrub-dossier", dossier, "--scrub-base", base_sha, "--scrub-id", "W-903"]
+        rc, out = call(["--root", root, "--scrub-check", *scrub])
+        check("scrub: an empty branch is clean", rc == 0 and "scrub: clean" in out)
+        write(root, "docs.md", "# Inventory\n\nlater PR (W-901)\nW-9011 is another id\n")
+        rc, out = call(["--root", root, "--paths", "docs.md", "-m", "docs"])
+        rc, out = call(["--root", root, "--scrub-check", *scrub])
+        check("scrub: an id in a non-test document is refused, file and line named, a longer id is not a hit",
+              rc == 1 and "docs.md:3 (W-901)" in out and "docs.md:4" not in out)
+        write(root, "docs.md", "# Inventory\n\nlater PR\n")
+        rc, out = call(["--root", root, "--paths", "docs.md", "-m", "cleanup", "-m", "tracks W-900", "--push", *scrub])
+        check("scrub: --push is refused for a hit, the commit stays", rc == 1 and "push: REFUSED" in out
+              and "commit " in out and "(W-900)" in out and git(root, "log", "-1", "--format=%s")[1] == "cleanup")
+        rc, out = call(["--root", root, "--scrub-check", "--scrub-dossier", os.path.join(tmp, "nope.md"), "--scrub-base", base_sha])
+        check("scrub: an unreadable dossier is unusable input, never clean", rc == 2)
 
     for item in failures:
         print("SELFTEST FAIL  " + item)

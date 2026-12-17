@@ -211,7 +211,7 @@
    only. **In local mode scrub the dossier ID and every
    `.discovery/` path** — they are local and gitignored. In committed mode
    the dossier is inside this PR, so the description may name it; the
-   worktree names are scrubbed in both modes. When `## Build log` holds any
+   worktree names are scrubbed in both modes. In local mode run `gate_commit.py --scrub-check --root X --scrub-dossier <ID>` before the push: it refuses a dossier `W-NNN` id in any added line or commit message of the branch. When `## Build log` holds any
    `PROVISIONAL-RULING:` line, add a `## Rulings to review` section that lists
    each one with its what, why and how to reverse, so the owner can overrule
    after the fact. The PR itself is covered by the standing authority

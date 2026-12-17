@@ -1115,11 +1115,13 @@ def git_show(root: str, commit: str, path: str) -> str | None:
     return p.stdout.decode("utf-8", "replace") if p.returncode == 0 else None
 
 
-def contract_blocks(lines: list[str]) -> list[tuple[str, int, int]]:
+def contract_blocks(lines: list[str], skipped: list[tuple[str, str]] | None = None) -> list[tuple[str, int, int]]:
     """(path, first body line, closing fence line) of each `### <path>` (or
     `### New: `<path>``) code block under `## Contract`; `### Definitions` is
     skipped, and so is a `### Changed: `<path>`` section with no code block
-    (a prose change)."""
+    (a prose change). With SKIPPED (a list the caller owns) every `###` section
+    that holds no code block is skipped instead of refused, and appended to it as
+    (heading, path): a data section (a JSON fixture, a table) is no error (#837)."""
     hs = headings(lines)
     n = next((k for k, (_, lv, t) in enumerate(hs) if lv == 2 and t.strip("`").lower() == "contract"), None)
     if n is None:
@@ -1136,11 +1138,17 @@ def contract_blocks(lines: list[str]) -> list[tuple[str, int, int]]:
         quoted = re.search(r"`([^`]+)`", title)
         if prefixed and quoted:
             path = quoted.group(1).strip()
+        elif prefixed:  # `### Changed: apps/web/app/(app)/[slug]/page.tsx (note)`: the token after the prefix
+            parts = title.strip()[prefixed.end():].split()
+            path = parts[0].strip("`") if parts else ""
         else:
             parts = title.strip().strip("`").split()
             path = parts[0].strip("`") if parts else ""
         nxt = min(hs[k + 1][0] if k + 1 < len(hs) else len(lines), end)
         open_i = next((j for j in range(i + 1, nxt) if lines[j].strip().startswith("```")), None)
+        if open_i is None and skipped is not None:
+            skipped.append((title.strip(), path))
+            continue
         if open_i is None and prefixed and prefixed.group(1).lower() == "changed":
             continue  # a prose change: nothing to rebuild, left as written
         if open_i is None:
@@ -2005,6 +2013,18 @@ def selftest() -> int:
         with open(loose, "w") as fh:
             fh.write(SAMPLE)
         check("commit: an untracked dossier is a no-op", commit_dossier(loose)[0] == 0 and "not tracked" in commit_dossier(loose)[1])
+
+    cb = ["## Contract", "### New: `a/(g)/[p]/x.ts`", "```ts", "export const a = 1", "```", "### New: `fx/d.json`", "A fixture.",
+          "### Changed: a/(g)/[p]/y.ts (note)", "Prose.", "## Next"]
+    sk: list[tuple[str, str]] = []
+    check("contract_blocks (#837): SKIPPED collects a section with no code block instead of refusing",
+          contract_blocks(cb, skipped=sk) == [("a/(g)/[p]/x.ts", 3, 4)]
+          and sk == [("New: `fx/d.json`", "fx/d.json"), ("Changed: a/(g)/[p]/y.ts (note)", "a/(g)/[p]/y.ts")])
+    try:
+        contract_blocks(cb)
+        check("contract_blocks: a New section with no code block is still refused without SKIPPED", False)
+    except Refused:
+        pass
 
     for item in failures:
         print("SELFTEST FAIL  " + item)
