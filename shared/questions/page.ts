@@ -1578,12 +1578,16 @@ function autoWorkView(repo) {
   const kids = [h('div', { class: 'sechd' }, head)];
   if (S.ctl['aw:' + repo] && S.ctl['aw:' + repo].msg) kids.push(h('div', { class: 'err' }, [S.ctl['aw:' + repo].msg]));
   if (v.on && st && st.paused) kids.push(h('div', { class: 'err' }, [st.paused.reason]));
+  /* One held batch each: only that batch waits, the others go on. Its Resume lifts that pause alone. */
+  if (v.on && st) (st.pausedBatches || []).forEach(p => kids.push(h('div', { class: 'err' }, [
+    h('span', {}, ['Batch ' + p.batch + ' is paused: ' + p.reason + ' ']),
+    h('button', { class: 'btn sm primary', type: 'button', 'data-act': 'aw-act', 'data-aw': 'resume', 'data-repo': repo, 'data-batch': p.batch, disabled: busy ? true : null, title: 'Go on with this batch only: a failed run is started again, a failed integration runs again. Other batches are not touched.' }, ['Resume batch'])])));
   if (v.on && ho && st) (st.handoffs || []).forEach(x => kids.push(h('div', { class: 'small mut' }, [x.branch + ' (' + x.members.join(', ') + '): ' + (x.note || x.phase)])));
   return h('section', { class: 'sec', 'data-k': 'sec:autowork' }, kids);
 }
 async function autoWorkAct(btn) {
   const repo = btn.dataset.repo, key = 'aw:' + repo; S.ctl[key] = { busy: true }; render();
-  const r = await fetch('/api/autowork', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ repo, action: btn.dataset.aw }) }).then(x => x.json()).catch(() => ({ error: 'request failed' }));
+  const r = await fetch('/api/autowork', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ repo, action: btn.dataset.aw, batch: btn.dataset.batch || undefined }) }).then(x => x.json()).catch(() => ({ error: 'request failed' }));
   S.ctl[key] = (r && (r.error || r.ok === false)) ? { msg: r.error || r.output || 'failed' } : {};
   const d = await fetchJ('/api/autowork'); if (d && d.repos) { S.auto = {}; d.repos.forEach(v => { S.auto[v.repo] = v; }); }
   render();

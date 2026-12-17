@@ -799,9 +799,9 @@ export async function handle(req: Request): Promise<Response> {
   if (req.method === "POST" && path === "/api/autowork") {
     const origin = req.headers.get("origin")
     if (origin && origin !== `http://${host}`) return json({ error: "bad origin" }, 403)
-    const b = await req.json().catch(() => ({})) as { repo?: string; action?: string }
+    const b = await req.json().catch(() => ({})) as { repo?: string; action?: string; batch?: string }
     const v = (await viewsForAsync((await getRunsA(true)).runs)).find((x) => x.repo === b.repo)
-    const argv = v ? argvFor(String(b.action), v.root) : null
+    const argv = v ? argvFor(String(b.action), v.root, typeof b.batch === "string" ? b.batch.slice(0, 300) : "") : null
     if (!v || !argv) return json({ error: "no such repository, or the action is not enable, disable, start-now or resume" }, v ? 400 : 404)
     const r = await runAutoWork(argv)
     emitChange("runs")
