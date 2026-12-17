@@ -105,6 +105,8 @@ In this mode a gate that already passed on the same inputs is not rerun: it prin
 the worktree's git dir (`run_gates-receipts/gates/`), keyed by gate name, command and a
 hash of the tree entries its paths claim (the whole tree for a gate with no paths); a
 pass writes one only when the tree is unchanged after the run. `--fresh` ignores them.
+A gate's declared paths also claim the directory of every file its command names, so a
+changed check script, or a baseline beside it, reruns the gate.
 Without `--affected-since` the list runs in full and per-gate receipts are not read:
 that is the mode for the first push of a branch and the final head before the PR.
 # The contract commit: --compile-lint-only
@@ -511,13 +513,32 @@ def path_matches(path: str, globs: list[str]) -> bool:
     return any(glob_regex(g).match(path) for g in globs)
 
 
+def command_file_dirs(command: str) -> list[str]:
+    """The directory of every file the command names (`python3 scripts/check.py` gives `scripts/`).
+    A check script and the baseline it reads sit side by side, so a change to either is a change
+    to the gate itself."""
+    out: list[str] = []
+    for word in re.findall(r"[\w.@+/-]+", command):
+        word = word[2:] if word.startswith("./") else word
+        head, _, base = word.rpartition("/")
+        if not head or word.startswith(("-", "/")) or "." not in base.strip("."):
+            continue
+        if head + "/" not in out:
+            out.append(head + "/")
+    return out
+
+
 def resolve_gate_paths(gates: list[dict]) -> None:
-    """Fill each gate's `paths` from its command when the line declares none."""
+    """Fill each gate's `paths` from its command when the line declares none. Declared paths
+    gain the directories of the files the command names: a gate is affected by a change to its
+    own script, and its receipt is not reused across one."""
     for g in gates:
         if g.get("paths") is None:
             inferred = infer_paths(g["command"])
             if inferred:
                 g["paths"], g["paths_src"] = inferred, "inferred"
+        else:
+            g["paths"] = g["paths"] + [d for d in command_file_dirs(g["command"]) if d not in g["paths"]]
 
 
 def _git_raw(root: str, *args: str) -> str | None:
@@ -2212,6 +2233,19 @@ def selftest() -> int:
         check("glob: ** and directory patterns", path_matches("x/y/z.rs", ["**/*.rs"]) and path_matches("docs/a/b.md", ["docs/"])
               and not path_matches("xdocs/a.md", ["docs/"]) and path_matches("Cargo.toml", ["Cargo.toml"])
               and path_matches("crates/a/Cargo.toml", ["Cargo.toml"]) and not path_matches("src/a/b.rs", ["src/*.rs"]))
+        check("command files: the directory of each named file, once; flags, bare words and absolute paths are not",
+              command_file_dirs("python3 ./scripts/check.py --root crates/harness/src && bash scripts/x.sh -o /tmp/a.log")
+              == ["scripts/"] and command_file_dirs("cargo test -p harness") == [])
+        own = parse_gates("m: python3 scripts/check_modules.py [paths: crates/harness/]\nn: ./x.sh\n")
+        resolve_gate_paths(own)
+        check("declared paths gain the gate's own script directory; a gate with no paths stays path-unknown",
+              own[0]["paths"] == ["crates/harness/", "scripts/"] and own[1]["paths"] is None)
+        own_entries = [("crates/harness/a.rs", "1"), ("scripts/check_modules.py", "2"), ("scripts/baseline.txt", "3"), ("docs/a.md", "4")]
+        moved = [(pth, "9" if pth == "scripts/baseline.txt" else ident) for pth, ident in own_entries]
+        other = [(pth, "9" if pth == "docs/a.md" else ident) for pth, ident in own_entries]
+        check("a changed baseline beside the gate's script changes its inputs hash; an unclaimed path does not",
+              gate_inputs_hash(own[0], ("t", "h"), own_entries) != gate_inputs_hash(own[0], ("t", "h"), moved)
+              and gate_inputs_hash(own[0], ("t", "h"), own_entries) == gate_inputs_hash(own[0], ("t", "h"), other))
         check("infer: cargo and ruff chains are path-known, scripts and pipes are not",
               infer_paths("cargo clippy --all-targets -- -D warnings") == RUST_PATHS
               and infer_paths("ruff check . && ruff format --check .") == PY_PATHS
