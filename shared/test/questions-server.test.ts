@@ -1300,6 +1300,12 @@ try {
   check("auto work: a missing or torn state file reads as no state", readAutoState("none", dir) === null && (writeFileSync(join(dir, "bad.auto-work.json"), "{not json"), readAutoState("bad", dir) === null))
   const views = viewsFor([run("on", "A", "ready"), run("on", "B", "ready"), run("off", "C", "ready")], (r) => r === "on", (r) => readAutoState(r, dir))
   check("auto work: one view per repository with its switch and state", views.length === 2 && views[0].on && views[0].state?.cycle === 2 && !views[1].on && views[1].state === null)
+  writeFileSync(join(dir, "pb.auto-work.json"), JSON.stringify({ cycle: 1, step: "work", phase: "building", paused: null, paused_batches: { alpha: { reason: "W-1 failed", kind: "member", member: "W-1", action: "relaunch", at: "t", batch: "alpha", scope: "batch" }, "feature/beta": { reason: "Integrate of feature/beta failed", kind: "integrate", member: "", action: "relaunch", at: "t", batch: "feature/beta" } }, members: [] }))
+  const pbs = readAutoState("pb", dir)
+  check("auto work: a state with held batches reads one pause per batch, and no cycle-wide pause", !!pbs && pbs.paused === null && pbs.pausedBatches.map((p) => p.batch).join() === "alpha,feature/beta" && pbs.pausedBatches[1].kind === "integrate", JSON.stringify(pbs))
+  check("auto work: a state file from before batch pauses has none", st?.pausedBatches.length === 0 && st?.paused?.batch === "")
+  check("auto work: Resume names a batch only for resume; without one it is the cycle-wide resume",
+    argvFor("resume", "/r", "feature/beta")?.slice(-3).join(" ") === "--root /r --batch=feature/beta" && argvFor("resume", "/r")?.join(" ").includes("--batch") === false && argvFor("enable", "/r", "x")?.join(" ").includes("--batch") === false)
   check("auto work: the route's actions are the four buttons and nothing else", argvFor("enable", "/r")?.slice(-3).join(" ") === "--enable --root /r" && argvFor("resume", "/r") !== null && argvFor("start-now", "/r") !== null && argvFor("disable", "/r") !== null && argvFor("rm -rf", "/r") === null)
   const fl = join(dir, "flows.json"), prev = process.env.ASD_DELIVERY_FLOWS
   process.env.ASD_DELIVERY_FLOWS = fl

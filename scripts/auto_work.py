@@ -21,14 +21,16 @@ The owner's merge (the facts' `mergedStubs`) ends that batch; its record in `<re
 with `phase` docs/integrate/waiting) goes.
 Every tick also adopts the orphan batches (`orphan_batches`): a named batch whose dossiers were all finished and merged into its
 branch before auto work came on, so none was ever a member. It is handed off the same way, unless its Integrate or /stub run
-already runs or is done (then it is only recorded, as waiting) or its stub PR is merged (then it is left alone). Pauses, owner questions, the slot cap, queueing and retries are as in full mode.
+already runs or is done (then it is only recorded, as waiting) or its stub PR is merged (then it is left alone). Owner questions, the slot cap, queueing and retries are as in full mode.
+A pause holds the batch it belongs to, not the repository (see "The rules it never bends").
 
 # Usage
 
     auto_work.py --enable --root R      # the one switch: automatic work on, and the scripted stub merge (land_stub.py) with it (not in handoff mode)
     auto_work.py --disable --root R     # both off; live runs are never touched
     auto_work.py --start-now --root R   # the next tick starts a cycle now (the first cycle; later ones start by themselves)
-    auto_work.py --resume --root R      # a paused cycle goes on (a failed or stopped run is started again; closes the pause's owner question)
+    auto_work.py --resume --root R      # the cycle-wide pause goes on (a failed or stopped run is started again; closes the pause's owner question)
+    auto_work.py --resume --root R --batch B   # only batch B's pause goes on (B is its key in `paused_batches`, see --status)
     auto_work.py --status --root R      # the state file and the eager-merge switch
     auto_work.py --eager-merge on|off --root R   # put each finished dossier on the open stub at once (on by default; works with auto work off)
     auto_work.py --tick --facts FILE|-  # one step for every enabled repository (the dashboard)
@@ -64,7 +66,7 @@ already runs or is done (then it is only recorded, as waiting) or its stub PR is
 `--eager-merge on` puts each dossier on the open stub as soon as it is finished, through the existing merge queue
 (`merge_dossier.py ID --enqueue`, the Merge button's entry point), so the stub grows during the week and Integrate has
 little left to merge. A held dossier (built, no open item ruled away, open items left) that is not a cycle member (it was
-built after the cycle started, so step_cycle never fixes it) gets /fix-deferred too, while auto work is on and not paused:
+built after the cycle started, so step_cycle never fixes it) gets /fix-deferred too, while auto work is on and neither the repository nor the dossier's batch is paused:
 `held_fix_step` launches it on the open items through the normal runner when no run of the dossier is live, then up to
 FIX_FOLLOWUPS follow-up rounds for items still open or new; rounds are kept in `<repo>.<ID>.held-fix.json`. After the bound it stays
 held, with a timeline line saying so. Finished is the same as for a cycle member: build done (status `pr` or `done`), no run live (so a
@@ -117,15 +119,30 @@ included); answer B records `declined` in `<repo>.follow-ups.json` (never starte
 
 Every owner question and every diagram review still waits for the owner: a live run in `waiting` is waited for, never
 answered, skipped or timed out. A run that ends `failed` or `stopped`, a run that never shows up, a non-code PR the
-queue could not merge, a failed integration and a failed /stub run pause the cycle (`paused`, with the reason). There
+queue could not merge, a failed integration and a failed /stub run are pauses, each with its reason. There
 is no retry beyond the runner's and the queue's own; `--resume` (the dashboard's Resume) goes on, starting the failed
 run again. Disabled, the script starts nothing and changes nothing; runs that are live go on.
+Auto work never merges a pull request the owner must merge; pausing does not change that.
+
+# A pause holds one batch, not everything
+
+The owner's ruling: one failed batch must not stop unrelated work. A failure that belongs to a batch holds that batch only:
+the pause is kept in `paused_batches`, keyed by the batch. A member's failure is keyed by its batch name (`batch:` of its
+dossier, or the one `delivery.stub.unbatched: own` derives; `stub_target.batch_of`, recorded on the member as `batch`). A failed
+docs, Integrate or /stub step of a handoff record is keyed by the batch's branch. While a batch is held, its members (and any other
+cut of the same batch), its docs, Integrate and /stub steps and its held dossiers' /fix-deferred stand still. Every other batch's
+members, handoffs and starts go on, and so do starts that belong to no batch (follow-up plans, blocked tickets, the kanban pull).
+A failure that belongs to no batch (a member with no batch, the unnamed batch, a full-mode docs, Integrate or /stub step,
+which are one track for the cycle) still pauses the whole cycle: `paused`, and nothing moves. A cycle-wide `paused` stored by
+an earlier version loads and behaves the same, so no migration is needed; the dashboard's Resume with no batch lifts it.
+Each pause, cycle-wide or batch, raises its own owner question (one per pause, never twice), and the answer or `--resume
+--batch B` lifts that pause only. `--resume` without `--batch`, when only batches are paused, refuses and names them.
 
 # Files
 
 Switch: `$ASD_STUB_AUTOMERGE_FILE` (default `~/.agentic/stub-auto-merge.json`, land_stub.py's file) key `auto_work`,
 next to that repository's `enabled` (the scripted stub merge) and `eager_merge` (the eager-merge switch). State: `<runs dir>/<repo>.auto-work.json`, written
-atomically: `{cycle, phase, step, started, stub, paused, members: [{id, stage, state, error}], ...}`.
+atomically: `{cycle, phase, step, started, stub, paused, paused_batches: {batch: pause}, members: [{id, stage, state, error, batch}], ...}`.
 Facts (from the dashboard): `{"repos": {"<repo>": {"root", "runs": [{id, status, blockedBy, runner, deferred}],
 "stubs": [{branch, state, canIntegrate}], "prBlockers": {"PR-4165": "done"}}}}`. A `blockedBy` entry `PR-<n>` is a pull request of
 the repository (`blocked_by: [PR-4165]`): `prBlockers` holds its state as the dashboard read it (`done` = merged, or open / merged
@@ -149,7 +166,7 @@ the status still not `pr`/`done` pause with the reply's first 200 characters in 
 `ASD_AUTO_WORK_ASK_WAIT` seconds (default 1800) pauses with "its agent did not answer"; a chat that cannot start pauses
 with the error. The ask is never repeated for the same launch (`launch()` resets it).
 
-Exit 0 done, 1 refused (resume of a cycle that is not paused...), 2 bad usage. `ASD_RUNNER_BIN`, `ASD_MERGE_BIN`,
+Exit 0 done, 1 refused (resume of a cycle or batch that is not paused...), 2 bad usage. `ASD_RUNNER_BIN`, `ASD_MERGE_BIN`,
 `ASD_DOCS_MERGE_BIN` replace the scripts it starts (tests); `ASD_AUTO_WORK_GRACE` (seconds, default 600) is how long a
 started run may take to show its state before the cycle pauses; `ASD_AUTO_WORK_ASK_WAIT` (default 1800) how long the
 asked agent may take to reply.
@@ -160,8 +177,8 @@ The facts report a live-state runner record whose process is dead as `stopped`. 
 logout), `run_dossier.py revive` restarts them within moments, so a member whose runner.json still holds a live state
 (running, testing, waiting, paused, queued, parked) is shown as "restarting" for up to the same grace
 (`ASD_AUTO_WORK_GRACE`, tracked in the member's `restarting`) and the cycle pauses only when it is still dead after that.
-A pause of kind `member` with action `relaunch` heals itself on a later tick: when that member's run is live again, or its
-/work-on dossier reached `pr`/`done`, the pause is cleared and the cycle goes on; the state keeps a `healed` note with the former
+A pause of kind `member` with action `relaunch` (a batch's or the cycle's) heals itself on a later tick: when that member's run is live again, or its
+/work-on dossier reached `pr`/`done`, the pause is cleared and the cycle (or the batch) goes on; the state keeps a `healed` note with the former
 reason. Other pause kinds are never cleared here. The same heal clears the pause (and closes its open auto-work-pause question
 with an agent answer) when the failed run asked the owner its own run-failure question and waits on it.
 
@@ -830,7 +847,7 @@ def grace() -> float:
 
 def blank(repo: str, root: str) -> dict:
     return {"repo": repo, "root": root, "cycle": 0, "step": "idle", "phase": "idle", "started": "", "stub": "", "trigger": "",
-            "paused": None, "members": [], "docs": {}, "integrate": {}, "note": "", "seen": [], "baseline": False, "request": None, "ts": now()}
+            "paused": None, "paused_batches": {}, "members": [], "docs": {}, "integrate": {}, "note": "", "seen": [], "baseline": False, "request": None, "ts": now()}
 
 
 def merged_triggers(root: str, facts: dict | None = None) -> dict[str, str]:
@@ -979,47 +996,96 @@ def leave_open(repo: str, dossier: str, items: list[str]) -> None:
         f"auto work: accepted the open deferred items {', '.join(items[:8])}: ruled leave-open, so the dossier joins the merge queue"})
 
 
+def member_batch(st: dict, m: dict) -> str:
+    """The batch name of a member ("" = no batch): the one recorded on it, else derived once and recorded (a state file from
+    before batch pauses has none)."""
+    if "batch" not in m:
+        m["batch"] = batch_of(st.get("root") or "", m["id"])
+    return m.get("batch") or ""
+
+
 def pause(st: dict, reason: str, kind: str, member: str = "", action: str = "relaunch", items: list[str] | None = None, batch: str = "") -> None:
-    st["paused"] = {"reason": reason, "kind": kind, "member": member, "action": action, "at": now(), **({"items": list(items)} if items else {}), **({"batch": batch} if batch else {})}
-    st["phase"] = "paused"
+    """Record a pause. A failure that belongs to a batch (`batch`, or the batch of `member`) holds that batch only:
+    `st["paused_batches"][batch]`; one that belongs to none pauses the whole cycle (`st["paused"]`), as before. A batch that is
+    already held keeps its first pause (and its question)."""
+    if member and not batch:
+        mm = next((m for m in st["members"] if m["id"] == member), None)
+        batch = member_batch(st, mm) if mm is not None else ""
+    p = {"reason": reason, "kind": kind, "member": member, "action": action, "at": now(), **({"items": list(items)} if items else {}), **({"batch": batch} if batch else {})}
+    if batch:
+        held = st.setdefault("paused_batches", {})
+        if batch not in held:
+            held[batch] = {**p, "scope": "batch"}
+    else:
+        st["paused"] = p
+        st["phase"] = "paused"
     if member:
         for m in st["members"]:
             if m["id"] == member:
                 m["error"], m["state"] = reason, "failed"
 
 
+def all_pauses(st: dict) -> list[tuple[str, dict]]:
+    """Every pause of a repository: ("", the cycle-wide one) first, then (batch key, its pause) for each held batch."""
+    return ([("", st["paused"])] if st.get("paused") else []) + list((st.get("paused_batches") or {}).items())
+
+
+def batch_held(st: dict, name: str, root: str | None = None) -> bool:
+    """Whether the named batch is held: a pause is kept under its name (a failed member) or under one of its branches (a failed
+    docs, Integrate or /stub step). The unnamed batch ("") is never held this way: its failures pause the whole cycle."""
+    held = st.get("paused_batches") or {}
+    if not held or not name:
+        return False
+    if name in held:
+        return True
+    try:
+        import stub_target
+        return any(stub_target.in_batch(root or st.get("root") or "", name, k) for k in held)
+    except Exception:
+        return False
+
+
+def record_held(st: dict, branch: str, rec: dict) -> bool:
+    """Whether a batch's handoff record (docs, Integrate, /stub) stands still: its own branch is held, or its batch is."""
+    return branch in (st.get("paused_batches") or {}) or batch_held(st, rec.get("batch") or "")
+
+
 PAUSE_DOSSIER = "auto-work"   # the question's dossier when the pause names no member (a repo-level stop)
 
 
 def pause_options(p: dict) -> list[tuple[str, str, str]]:
-    """The answers of a pause question: (key, label, consequence). The last one always leaves the cycle paused."""
-    leave = ("Leave paused", "Nothing changes: the cycle stays stopped until you press Resume on the dashboard or answer differently here")
+    """The answers of a pause question: (key, label, consequence). The last one always leaves the pause as it is."""
+    what = "the batch" if p.get("scope") == "batch" else "the cycle"
+    leave = ("Leave paused", f"Nothing changes: {what} stays stopped until you press Resume on the dashboard or answer differently here")
     m = p.get("member") or "the member"
     if p.get("action") == "accept":
-        return [("A", "Accept the open items", f"{m} counts as finished with its still-open items (they wait for a later cycle) and the cycle goes on"),
-                ("B", "Relaunch the run", f"{m}'s /fix-deferred run starts again on those items, then the cycle goes on"),
+        return [("A", "Accept the open items", f"{m} counts as finished with its still-open items (they wait for a later cycle) and {what} goes on"),
+                ("B", "Relaunch the run", f"{m}'s /fix-deferred run starts again on those items, then {what} goes on"),
                 ("C",) + leave]
     if p.get("kind") == "member":
-        return [("A", "Relaunch the run", f"{m}'s run starts again and the cycle goes on"), ("B",) + leave]
-    return [("A", "Resume the cycle", "The failed step is tried again and the cycle goes on"), ("B",) + leave]
+        return [("A", "Relaunch the run", f"{m}'s run starts again and {what} goes on"), ("B",) + leave]
+    return [("A", f"Resume {what}", f"The failed step is tried again and {what} goes on"), ("B",) + leave]
 
 
-def pause_question(st: dict) -> None:
-    """Every pause stops the whole automatic cycle of a repository, so it reaches the owner as a normal question (and,
-    with it, Slack). One per pause: the id is kept in st["paused"]["question"], so a later tick never asks twice."""
-    p = st.get("paused")
+def pause_question(st: dict, p: dict | None = None) -> None:
+    """Every pause stops automatic work (the whole cycle, or one batch), so it reaches the owner as a normal question (and,
+    with it, Slack). One per pause (`p`, default the cycle-wide one): the id is kept in p["question"], so a later tick never asks twice."""
+    p = st.get("paused") if p is None else p
     if not p or p.get("question"):
         return
     opts = pause_options(p)
     rec = "A"
-    text = (f"Automatic work stopped for {st['repo']}: {p['reason']}. The whole cycle waits until you decide. "
+    batch = p.get("scope") == "batch"
+    head = f"Automatic work stopped for {st['repo']}, batch {p.get('batch')}: " if batch else f"Automatic work stopped for {st['repo']}: "
+    waits = "Only this batch waits; every other batch goes on." if batch else "The whole cycle waits until you decide."
+    text = (head + f"{p['reason']}. {waits} "
             + " ".join(f"{k} {l.lower()}: {c}." for k, l, c in opts[:-1]) + " " + opts[-1][0] + " " + opts[-1][1].lower() + ": " + opts[-1][2] + ".")
     import ask_owner
     dossier = p.get("member") or PAUSE_DOSSIER
     n = 1 + max([int(m.group(1)) for f in os.listdir(ask_owner.store_dir()) if (m := re.fullmatch(re.escape(f"{st['repo']}.{dossier}.Q") + r"(\d+)\.jsonl", f))] or [0])
     line = {"ts": now(), "from": "agent", "kind": "question", "text": ask_owner.clip(text), "dossier": dossier, "repo": st["repo"], "root": st.get("root", ""),
             "options": [{"key": k, "label": l, "consequence": c} for k, l, c in opts], "recommendation": rec,
-            "blocks": "the automatic cycle of " + st["repo"], "qkind": "product", "topic": "auto-work-pause"}
+            "blocks": (f"batch {p.get('batch')} of " if batch else "the automatic cycle of ") + st["repo"], "qkind": "product", "topic": "auto-work-pause"}
     while True:
         qid = f"{st['repo']}.{dossier}.Q{n}"
         try:
@@ -1036,9 +1102,9 @@ def pause_question(st: dict) -> None:
     p["question"] = qid
 
 
-def pause_answer(st: dict) -> str:
-    """The option key the owner chose on the open pause question, "" while unanswered or when it is gone."""
-    q = (st.get("paused") or {}).get("question")
+def pause_answer(st: dict, p: dict | None = None) -> str:
+    """The option key the owner chose on the open pause question of `p` (default the cycle-wide pause), "" while unanswered or when it is gone."""
+    q = ((st.get("paused") if p is None else p) or {}).get("question")
     if not q:
         return ""
     import ask_owner
@@ -1141,10 +1207,14 @@ def own_question(st: dict, member: str, r: dict | None = None) -> str:
 
 
 def heal(st: dict, facts: dict) -> None:
-    """Clear a pause of kind member / action relaunch once that member's run is live again (revive restarted it) or its
-    dossier reached pr/done. Every other pause kind waits for the owner."""
-    p = st.get("paused")
-    if not p or p.get("kind") != "member" or p.get("action") != "relaunch" or not p.get("member"):
+    """Clear a pause of kind member / action relaunch (the cycle-wide one, or a batch's) once that member's run is live again
+    (revive restarted it) or its dossier reached pr/done. Every other pause kind waits for the owner."""
+    for key, p in all_pauses(st):
+        heal_one(st, facts, key, p)
+
+
+def heal_one(st: dict, facts: dict, key: str, p: dict) -> None:
+    if p.get("kind") != "member" or p.get("action") != "relaunch" or not p.get("member"):
         return
     run = next((r for r in facts.get("runs") or [] if r.get("id") == p["member"]), None)
     if not run:
@@ -1164,7 +1234,10 @@ def heal(st: dict, facts: dict) -> None:
     st["healed"] = {"at": now(), "member": p["member"], "was": p.get("reason", ""),
                     "because": f"its run waits on its own question {own}" if own else "its run is live again" if live else f"its dossier reads {run.get('status')}"}
     close_pause_question(p, "The run continued on its own (" + (f"it waits on its own question {own}" if own else "it is live again") + "); no relaunch is needed and this question is closed.")
-    st["paused"], st["phase"] = None, ""
+    if key:
+        (st.get("paused_batches") or {}).pop(key, None)
+    else:
+        st["paused"], st["phase"] = None, ""
 
 
 def built_already(m: dict, r: dict) -> bool:
@@ -1333,6 +1406,8 @@ ASK_TEXT = ("The runner's check: /work-on ended, but the dossier front matter re
 def start_cycle(st: dict, facts: dict, trigger: str, stub: str) -> None:
     st.update(cycle=st["cycle"] + 1, step="work", started=now(), stub=stub, trigger=trigger, paused=None, docs={}, integrate={}, note="", request=None,
               members=frontier(facts.get("runs") or [], kanban_ids(st["repo"], st["root"]), ext_done=pr_done(facts)))
+    for m in st["members"]:
+        member_batch(st, m)   # a failure of a member holds its batch only
     st["seen"] = sorted(set(st["seen"]) | set(merged_triggers(st["root"], facts)))
 
 
@@ -1354,6 +1429,8 @@ def step_cycle(st: dict, facts: dict) -> bool:
         return False
     if step == "work":
         for m in st["members"]:
+            if batch_held(st, member_batch(st, m)):
+                continue   # its batch is paused: it waits for that batch's Resume, the other batches' members go on
             step_member(st, m, runs.get(m["id"]), runs)
             if st["paused"]:
                 return False
@@ -1542,6 +1619,9 @@ def handoff_launch(st: dict, facts: dict) -> list[str]:
     notes = []
     for name, ms in sorted(groups.items()):
         label = f"batch {name}" if name else "the unnamed batch"
+        if batch_held(st, name, root):
+            notes.append(f"{label}: paused")
+            continue
         wait = batch_pending(st, facts, name, taken_ids)
         if wait:
             notes.append(f"{label}: waiting for {', '.join(wait[:6])}")
@@ -1718,7 +1798,8 @@ def handoff_record_step(st: dict, facts: dict, branch: str, rec: dict) -> bool:
 
 def step_handoff(st: dict, facts: dict) -> None:
     """Handoff mode's tick (no cycle, no snapshot): adopt the newly eligible dossiers, follow every member, hand off each
-    batch that is whole, and follow each handoff to the owner's merge. Pauses stop all of it, as in full mode."""
+    batch that is whole, and follow each handoff to the owner's merge. A held batch (`paused_batches`) stands still and the
+    others go on; a cycle-wide pause stops all of it."""
     runs = {r["id"]: r for r in facts.get("runs") or []}
     st.update(mode="handoff", cycle=max(1, int(st.get("cycle") or 0)))
     st.setdefault("handoff", {})
@@ -1726,15 +1807,19 @@ def step_handoff(st: dict, facts: dict) -> None:
         st["step"], st["started"] = "work", now()
     handoff_adopt(st, facts)
     for m in st["members"]:
+        if batch_held(st, member_batch(st, m)):
+            continue   # its batch is paused; the other batches' members go on
         step_member(st, m, runs.get(m["id"]), runs)
         if st["paused"]:
             return
     handoff_launch(st, facts)
     handoff_orphans(st, facts)
     for b, rec in list(st["handoff"].items()):
+        if record_held(st, b, rec):
+            continue   # this batch's docs, Integrate and /stub wait for its Resume; the other batches' go on
         for _ in range(4):   # docs, Integrate and the wait for /stub follow each other within the tick when nothing is pending
             before = json.dumps(rec, sort_keys=True)
-            if handoff_record_step(st, facts, b, rec) or st["paused"] or json.dumps(rec, sort_keys=True) == before:
+            if handoff_record_step(st, facts, b, rec) or st["paused"] or record_held(st, b, rec) or json.dumps(rec, sort_keys=True) == before:
                 break
         if st["paused"]:
             return
@@ -1797,6 +1882,8 @@ def held_fix_step(repo: str, root: str, run: dict) -> str:
     st = read_json(state_path(repo), None) or {}
     if st.get("paused") or run["id"] in {m.get("id") for m in st.get("members") or []}:
         return ""   # a paused repository starts nothing; a member is the cycle's own
+    if batch_held(st, batch_of(root, run["id"]), root):
+        return ""   # nor does a paused batch
     items = open_items(run)
     if not items or (run.get("runner") or {}).get("state") in LIVE:
         return ""
@@ -2028,6 +2115,24 @@ def carry_step(st: dict, facts: dict) -> list[str]:
     return out
 
 
+def pause_round(st: dict, root: str, repo: str, answer: bool) -> None:
+    """For every pause (the cycle-wide one and each batch's): raise its one owner question, and with `answer` apply the owner's answer to it."""
+    for key, p in all_pauses(st):
+        try:
+            pause_question(st, p)
+            ans = pause_answer(st, p) if answer else ""
+            if ans and not p.get("left"):
+                label = next((l for k, l, c in pause_options(p) if k == ans), "Leave paused")
+                if label == "Leave paused":
+                    p["left"] = True
+                else:
+                    err = resume_state(st, root, {"Accept the open items": "accept", "Relaunch the run": "relaunch"}.get(label), batch=key)
+                    if err:
+                        p["reason"] += f" (resume failed: {err})"; p["left"] = True
+        except OSError as e:
+            print(f"auto_work: {repo}: pause question: {e}")
+
+
 def tick_repo(repo: str, facts: dict) -> None:
     root = facts.get("root") or ""
     if root and os.path.isdir(runs_dir()) and kanban_on(repo, root):   # governed by the kanban switch alone, not by auto work
@@ -2064,23 +2169,7 @@ def tick_repo(repo: str, facts: dict) -> None:
         st["root"] = root
         carry_step(st, facts)
         heal(st, facts)
-        if st["paused"]:
-            try:
-                pause_question(st)
-                key = pause_answer(st)
-                p = st["paused"]
-                if key and not p.get("left"):
-                    opts = pause_options(p)
-                    label = next((l for k, l, c in opts if k == key), "Leave paused")
-                    if label == "Leave paused":
-                        p["left"] = True
-                    else:
-                        action = {"Accept the open items": "accept", "Relaunch the run": "relaunch"}.get(label)
-                        err = resume_state(st, root, action)
-                        if err:
-                            p["reason"] += f" (resume failed: {err})"; p["left"] = True
-            except OSError as e:
-                print(f"auto_work: {repo}: pause question: {e}")
+        pause_round(st, root, repo, answer=True)
         mode = mode_of(root)
         if st.get("mode", "full") != mode:   # the profile changed: start the other mode's bookkeeping fresh (a run in flight goes on by itself)
             st.update(mode=mode, step="idle", phase="idle", members=[], docs={}, integrate={}, handoff={}, request=None, note="")
@@ -2091,11 +2180,7 @@ def tick_repo(repo: str, facts: dict) -> None:
                 for _ in range(8):
                     if not step_cycle(st, facts):
                         break
-        if st["paused"]:
-            try:
-                pause_question(st)   # a pause this very tick
-            except OSError as e:
-                print(f"auto_work: {repo}: pause question: {e}")
+        pause_round(st, root, repo, answer=False)   # a pause this very tick
         if not st["paused"] and plan_blocked_on(root):
             plan_blocked_step(repo, root, facts)
         st["phase"] = phase_of(st)
@@ -2170,10 +2255,13 @@ def cmd_start_now(root: str) -> int:
     return 0
 
 
-def resume_state(st: dict, root: str, action: str | None = None) -> str:
-    """Let a paused cycle go on, as the Resume button does; `action` overrides the pause's own (accept, relaunch).
+def resume_state(st: dict, root: str, action: str | None = None, batch: str = "") -> str:
+    """Let a paused cycle go on, as the Resume button does; `action` overrides the pause's own (accept, relaunch). With `batch`
+    (a key of `paused_batches`) only that batch's pause is lifted, the cycle-wide one and the other batches' stay.
     Returns "" or why it could not."""
-    p = st["paused"]
+    p = (st.get("paused_batches") or {}).get(batch) if batch else st["paused"]
+    if p is None:
+        return f"batch {batch} is not paused"
     action = action or p["action"]
     for m in st["members"]:
         if m["id"] == p.get("member"):
@@ -2197,6 +2285,8 @@ def resume_state(st: dict, root: str, action: str | None = None) -> str:
             ok, out = start_runner(root, p["batch"].replace("/", "-"), "stub", p["batch"])
             if not ok:
                 return "could not resume /stub: " + out
+    elif batch:
+        pass   # a batch's pause with no handoff record any more (its PR merged meanwhile): nothing to redo
     elif p["kind"] == "docs":
         st["docs"] = {}
     elif p["kind"] == "integrate":
@@ -2211,26 +2301,35 @@ def resume_state(st: dict, root: str, action: str | None = None) -> str:
             ok, out = start_runner(root, b.replace("/", "-"), "stub", b)
             if not ok:
                 return "could not resume /stub: " + out
-    close_pause_question(p, "The cycle was resumed" + (f" ({action})" if action != p["action"] else "") + "; this question is closed.")
-    st["paused"], st["phase"], st["ts"] = None, "", now()
+    close_pause_question(p, ("The batch was resumed" if batch else "The cycle was resumed") + (f" ({action})" if action != p["action"] else "") + "; this question is closed.")
+    if batch:
+        st["paused_batches"].pop(batch, None)
+    else:
+        st["paused"] = None
+    st["phase"], st["ts"] = "", now()
     st["phase"] = phase_of(st)
     return ""
 
 
-def cmd_resume(root: str) -> int:
+def cmd_resume(root: str, batch: str = "") -> int:
+    """Resume the cycle-wide pause, or with `batch` that one batch's pause. With no batch and only batches paused it refuses and
+    names them: the owner picks which batch goes on."""
     repo = repo_name(root)
     lk = lock_wait(repo)
     try:
         st = read_json(state_path(repo), None) or {}
-        if not st.get("paused"):
-            print("auto_work: nothing is paused"); return 1
-        err = resume_state(st, root)
+        held = list(st.get("paused_batches") or {})
+        if batch and batch not in held:
+            print(f"auto_work: batch {batch} is not paused" + (f" (paused: {', '.join(held)})" if held else "")); return 1
+        if not batch and not st.get("paused"):
+            print("auto_work: nothing is paused" + (f" for the whole cycle; paused batches: {', '.join(held)} (use --batch NAME)" if held else "")); return 1
+        err = resume_state(st, root, batch=batch)
         if err:
             print("auto_work: " + err); return 1
         write_atomic(state_path(repo), st)
     finally:
         lk.close()
-    print("auto_work: resumed")
+    print("auto_work: resumed" + (f" batch {batch}" if batch else ""))
     return 0
 
 
@@ -2894,6 +2993,7 @@ def selftest() -> int:
     holds_selftest(check)
     stub_early_selftest(check)
     held_member_selftest(check)
+    batch_pause_selftest(check)
     land_dirs_ok = [land_stub.settings_path(), runs_dir()] != real_dirs
     check("the selftest used its own settings and runs directory", land_dirs_ok)
     print("FAILED: " + ", ".join(fails) if fails else "all ok")
@@ -3115,16 +3215,15 @@ def stub_early_selftest(check) -> None:
             check("handoff: while the hold stands, nothing starts", st["paused"] is None and not started and rec["integrate"]["launched"] == "", rec)
             holds.clear(); st = mk(); rec = st["handoff"][b]
             handoff_record_step(st, {}, b, rec)
-            check("handoff: a /stub that failed on a whole batch still pauses", (st["paused"] or {}).get("kind") == "stub-run", st["paused"])
+            check("handoff: a /stub that failed on a whole batch pauses that batch only", st["paused_batches"].get(b, {}).get("kind") == "stub-run" and st["paused"] is None, (st["paused"], st["paused_batches"]))
             holds.append("PR #4173 (feat/x) not merged")
-            st["paused"]["kind"] = "stub-run"
             check("resume of a stub-run pause on a batch that is not whole: no /stub, back to Integrate",
-                  resume_state(st, tmp) == "" and not started and rec["phase"] == "integrate" and rec["integrate"]["launched"] == "" and st["paused"] is None,
+                  resume_state(st, tmp, batch=b) == "" and not started and rec["phase"] == "integrate" and rec["integrate"]["launched"] == "" and not st["paused_batches"],
                   (started, rec))
             holds.clear(); st = mk(); rec = st["handoff"][b]
             handoff_record_step(st, {}, b, rec)
             check("resume of a stub-run pause on a whole batch starts /stub as before",
-                  resume_state(st, tmp) == "" and started == [f"stub {b}"], started)
+                  resume_state(st, tmp, batch=b) == "" and started == [f"stub {b}"], started)
             global stub_pr_exists
             real_pr = stub_pr_exists
             try:
@@ -3753,6 +3852,152 @@ def followup_selftest(check) -> None:
                     os.environ[k] = v
 
 
+def batch_pause_selftest(check) -> None:
+    """A failure pauses its own batch only (`paused_batches`); a failure with no batch, and a stored cycle-wide `paused`, still
+    stop everything. Members, docs, Integrate and /stub of other batches go on, Resume and the owner's answer work per batch."""
+    global member_blockers, start_runner, start_integrate, integrate_holds, LAND
+    real = (member_blockers, start_runner, start_integrate, integrate_holds, LAND)
+    keys = ("ASD_RUNS_DIR", "ASD_STUB_AUTOMERGE_FILE", "ASD_DELIVERY_FLOWS", "ASD_PROFILE")
+    saved = {k: os.environ.get(k) for k in keys}
+    started: list[str] = []
+    integrated: list[str] = []
+    member_blockers = lambda st, did: []
+    start_runner = lambda root, d, c, i="": (started.append(f"{c} {d}"), (True, ""))[1]
+    start_integrate = lambda root, b: (integrated.append(b), (True, ""))[1]
+    integrate_holds = lambda root, b: []
+    LAND = lambda: 0
+    import ask_owner
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            runs, root = os.path.join(tmp, "runs"), os.path.join(tmp, "bp-repo")
+            dd = os.path.join(root, ".discovery", "dossiers")
+            os.makedirs(runs); os.makedirs(dd)
+            repo = repo_name(root)
+            prof = os.path.join(tmp, "profile.json")
+
+            def profile(mode: str) -> None:
+                json.dump({"branches": {"base": "main", "release": None}, **({"auto_work": {"mode": "handoff"}} if mode == "handoff" else {}),
+                           "delivery": {"stub": {"branch": "feature/<name>", "target": "main", "verify": "ci", "unbatched": "own"}}}, open(prof, "w"))
+            profile("full")
+            os.environ.update(ASD_RUNS_DIR=runs, ASD_STUB_AUTOMERGE_FILE=os.path.join(tmp, "settings.json"), ASD_DELIVERY_FLOWS=os.path.join(tmp, "flows.json"), ASD_PROFILE=prof)
+            for f, b in (("W-1", "alpha"), ("W-2", "alpha"), ("W-3", "beta")):
+                open(os.path.join(dd, f + "-x.md"), "w").write(f"---\nid: {f}\nstatus: ready\nbatch: {b}\n---\n# t\n")
+            set_switch(repo, True)
+            qdir_ = os.environ["ASD_QUESTIONS_DIR"]
+            qs = lambda: sorted(f for f in os.listdir(qdir_) if f.startswith(repo + ".") and f.endswith(".jsonl"))
+            mem = lambda i, b, launch=True: {"id": i, "stage": "build", "state": "running" if launch else "pending", "error": "", "lag": 0, "asked": None, "accepted": False, "rounds": 0,
+                                             "retried": False, "batch": b, "launch": {"command": "work-on", "items": "", "ts": now(), "pid": 1, "started": "a"} if launch else None}
+            failed = {"state": "failed", "command": "work-on", "pid": 2, "started": "b"}
+            live = lambda pid: {"state": "running", "command": "work-on", "pid": pid, "started": "c"}
+            run = lambda i, status, rn=None, deferred=(): {"id": i, "status": status, "blockedBy": [], "runner": rn, "deferred": list(deferred)}
+            seed = lambda **kw: write_atomic(state_path(repo), {**blank(repo, root), "cycle": 1, "step": "work", "baseline": True, **kw})
+            state = lambda: read_json(state_path(repo), {})
+            tk = lambda runs_: tick_repo(repo, {"root": root, "runs": runs_, "stubs": [], "mergedStubs": []})
+
+            # a member of batch alpha fails: alpha is held, beta's member starts
+            seed(members=[mem("W-1", "alpha"), mem("W-3", "beta", launch=False)])
+            tk([run("W-1", "ready", failed), run("W-3", "ready")])
+            s = state()
+            pb = (s.get("paused_batches") or {}).get("alpha") or {}
+            check("batch pause: a member of batch A failing holds batch A only, not the cycle", s["paused"] is None and pb.get("member") == "W-1" and "ended failed" in pb.get("reason", ""), (s.get("paused"), s.get("paused_batches")))
+            check("batch pause: the member of batch B starts in the same tick, the failed one is not started again", started == ["work-on W-3"], started)
+            check("batch pause: the phase does not read paused for the whole repository", s["phase"] != "paused", s["phase"])
+            check("batch pause: exactly one owner question, on the failed member, naming the batch and that every other batch goes on",
+                  len(qs()) == 1 and qs()[0].startswith(f"{repo}.W-1.Q") and pb.get("question") == qs()[0][:-6]
+                  and "batch alpha" in json.loads(open(os.path.join(qdir_, qs()[0])).readline())["text"] and "every other batch goes on" in json.loads(open(os.path.join(qdir_, qs()[0])).readline())["text"], (qs(), pb))
+            s["paused_batches"]["alpha"]["marker"] = 1; write_atomic(state_path(repo), s)
+            tk([run("W-1", "ready", failed), run("W-3", "building", live(5))]); tk([run("W-1", "ready", failed), run("W-3", "building", live(5))])
+            s = state()
+            check("batch pause: later ticks neither start the held member, nor pause it again, nor ask twice", started == ["work-on W-3"] and s["paused_batches"]["alpha"].get("marker") == 1 and len(qs()) == 1, (started, qs()))
+            tk([run("W-1", "ready", failed), run("W-3", "pr", {"state": "done", "command": "work-on", "pid": 5, "started": "c"})])
+            s = state()
+            m3 = next(m for m in s["members"] if m["id"] == "W-3")
+            check("batch pause: B's member finishes; the cycle does not move on while A is held", m3["stage"] == "finished" and s["step"] == "work" and s["paused"] is None, (m3, s["step"]))
+            ask_owner.write_line(ask_owner.path_of(pb["question"]), {"ts": now(), "from": "owner", "kind": "answer", "option": "A"})
+            tk([run("W-1", "ready", failed), run("W-3", "pr", {"state": "done", "command": "work-on", "pid": 5, "started": "c"})])
+            s = state()
+            check("batch pause: answering Relaunch resumes batch A only: its run starts again, no pause is left", not s.get("paused_batches") and s["paused"] is None and started[-1] == "work-on W-1", (s.get("paused_batches"), started))
+
+            # a failure with no batch, and a stored cycle-wide pause, stop everything as before
+            started.clear()
+            seed(members=[mem("W-9", ""), mem("W-3", "beta", launch=False)])
+            tk([run("W-9", "ready", failed), run("W-3", "ready")])
+            s = state()
+            check("no batch: a failure that belongs to no batch pauses the whole cycle", bool(s["paused"]) and s["paused"]["member"] == "W-9" and not s.get("paused_batches") and s["phase"] == "paused" and not started, (s.get("paused"), started))
+            old = {"reason": "W-1: the /work-on run ended failed", "kind": "member", "member": "W-1", "action": "relaunch", "at": now()}
+            seed(paused=old, phase="paused", members=[{**mem("W-1", "alpha"), "state": "failed", "error": "x"}, mem("W-3", "beta", launch=False)])
+            started.clear(); n_q = len(qs())
+            tk([run("W-1", "ready", failed), run("W-3", "ready")]); tk([run("W-1", "ready", failed), run("W-3", "ready")])
+            s = state()
+            check("old shape: a stored cycle-wide paused still blocks every batch, and is asked once", s["paused"] is not None and not started and len(qs()) == n_q + 1, (s.get("paused"), started))
+            cmd_resume(root)
+            check("old shape: Resume with no batch resumes the cycle-wide pause", state()["paused"] is None, state().get("paused"))
+
+            # held-fix of a dossier of a paused batch waits; another batch's goes on
+            started.clear()
+            seed(paused_batches={"alpha": {"reason": "W-1 failed", "kind": "member", "member": "W-1", "action": "relaunch", "at": now(), "batch": "alpha", "scope": "batch"}}, members=[])
+            dfr = [{"id": "D-1", "state": "open"}]
+            check("batch pause: a held dossier of the paused batch gets no /fix-deferred", held_fix_step(repo, root, run("W-2", "pr", None, dfr)) == "" and not started, started)
+            check("batch pause: a held dossier of another batch does", held_fix_step(repo, root, run("W-3", "pr", None, dfr)) == "launched" and started == ["fix-deferred W-3"], started)
+
+            # heal and pause() on a batch
+            hs = {**blank(repo, root), "members": [{**mem("W-1", "alpha"), "state": "failed", "error": "x"}], "paused_batches": {
+                "alpha": {**old, "batch": "alpha", "scope": "batch"}}}
+            heal(hs, {"runs": [run("W-1", "building", live(7))]})
+            check("batch pause: a relaunch pause of a batch heals when its run is live again", not hs["paused_batches"] and hs["healed"]["member"] == "W-1", hs)
+            ps = {**blank(repo, root), "members": [mem("W-1", "alpha"), mem("W-9", "")]}
+            pause(ps, "r1", "member", "W-1"); pause(ps, "r2", "integrate", batch="feature/beta")
+            check("pause(): a member's batch, or an explicit batch, goes to paused_batches; the member goes failed", ps["paused"] is None and sorted(ps["paused_batches"]) == ["alpha", "feature/beta"] and ps["members"][0]["state"] == "failed", ps)
+            pause(ps, "r3", "member", "W-9")
+            check("pause(): a member with no batch pauses the cycle", ps["paused"] and ps["paused"]["member"] == "W-9" and len(ps["paused_batches"]) == 2, ps)
+            check("held batch: a member of a named batch is held by its name or by one of the batch's branches; the unnamed batch never",
+                  batch_held(ps, "alpha", root) and batch_held(ps, "beta", root) and not batch_held(ps, "gamma", root) and not batch_held(ps, "", root), ps["paused_batches"])
+
+            # handoff mode: one batch's Integrate failure leaves the other batch's Integrate alone
+            profile("handoff"); integrated.clear(); started.clear()
+            mk_rec = lambda name, b, launched: {"batch": name, "members": ["W-" + name], "phase": "integrate", "docs": {}, "integrate": {"branch": b, "launched": launched, "adopted": False}, "started": now(), "note": ""}
+            json.dump({"state": "failed", "error": "a stack conflicted"}, open(os.path.join(runs, f"{repo}.feature-alpha.integrate.json"), "w"))
+            hst = {**blank(repo, root), "mode": "handoff", "step": "work", "handoff": {"feature/alpha": mk_rec("alpha", "feature/alpha", "t"), "feature/beta": mk_rec("beta", "feature/beta", "")}}
+            hf = {"root": root, "runs": [], "stubs": []}
+            step_handoff(hst, hf)
+            pa = (hst.get("paused_batches") or {}).get("feature/alpha") or {}
+            check("handoff: a failed Integrate of batch A pauses A only", hst["paused"] is None and pa.get("kind") == "integrate" and pa.get("batch") == "feature/alpha" and list(hst["paused_batches"]) == ["feature/alpha"], (hst["paused"], hst.get("paused_batches")))
+            check("handoff: batch B's Integrate starts in the same tick", integrated == ["feature/beta"] and hst["handoff"]["feature/beta"]["integrate"]["launched"], integrated)
+            hst["paused_batches"]["feature/alpha"]["marker"] = 1
+            step_handoff(hst, hf)
+            check("handoff: a held batch's record is not stepped again (no second pause, no restart)", hst["paused_batches"]["feature/alpha"].get("marker") == 1 and integrated == ["feature/beta"], integrated)
+            json.dump({"state": "failed", "error": "red"}, open(os.path.join(runs, f"{repo}.feature-beta.integrate.json"), "w"))
+            step_handoff(hst, hf)
+            check("handoff: B can fail and be held on its own; A's pause is untouched", sorted(hst["paused_batches"]) == ["feature/alpha", "feature/beta"] and hst["paused"] is None, hst.get("paused_batches"))
+            for k in list(hst["paused_batches"]):
+                pause_question(hst, hst["paused_batches"][k])
+            qa, qb = hst["paused_batches"]["feature/alpha"]["question"], hst["paused_batches"]["feature/beta"]["question"]
+            check("handoff: each batch pause has its own question", qa != qb and len(qs()) >= 2, (qa, qb))
+            integrated.clear()
+            check("resume of batch A clears only A: A's Integrate runs again, B stays held and its question stays open",
+                  resume_state(hst, root, batch="feature/alpha") == "" and list(hst["paused_batches"]) == ["feature/beta"] and hst["handoff"]["feature/alpha"]["integrate"]["launched"] == ""
+                  and ask_owner.final_answer(ask_owner.read_lines(qa)) is not None and ask_owner.final_answer(ask_owner.read_lines(qb)) is None, (hst.get("paused_batches"), hst["handoff"]["feature/alpha"]))
+            json.dump({"state": "merging"}, open(os.path.join(runs, f"{repo}.feature-alpha.integrate.json"), "w"))
+            step_handoff(hst, hf)
+            check("handoff: after the resume A's Integrate starts again and B's is still not touched", integrated == ["feature/alpha"], integrated)
+            write_atomic(state_path(repo), hst)
+            check("--resume with no batch, when only batches are paused, refuses and changes nothing", cmd_resume(root) == 1 and list(state()["paused_batches"]) == ["feature/beta"], state().get("paused_batches"))
+            check("--resume --batch B resumes that batch", cmd_resume(root, "feature/beta") == 0 and not state().get("paused_batches"), state().get("paused_batches"))
+            check("--resume --batch of a batch that is not paused refuses", cmd_resume(root, "feature/none") == 1)
+            # a cycle-wide pause in handoff mode stops every batch (old shape or no batch)
+            integrated.clear(); json.dump({"state": "failed", "error": "x"}, open(os.path.join(runs, f"{repo}.feature-beta.integrate.json"), "w"))
+            hst2 = {**blank(repo, root), "mode": "handoff", "step": "work", "paused": {**old, "kind": "integrate", "batch": "feature/beta"}, "handoff": {"feature/beta": mk_rec("beta", "feature/beta", "t")}}
+            write_atomic(state_path(repo), hst2); tk([])
+            check("old shape in handoff mode: a stored cycle-wide pause with a batch still stops the repository", state()["paused"] is not None and not integrated and not state().get("paused_batches"), state().get("paused"))
+    finally:
+        member_blockers, start_runner, start_integrate, integrate_holds, LAND = real
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
     ap.add_argument("--root")
@@ -3761,6 +4006,7 @@ def main(argv: list[str] | None = None) -> int:
                  ("tick", "one step for every enabled repository"), ("selftest", "")):
         ap.add_argument("--" + f, action="store_true", help=h)
     ap.add_argument("--facts", help="tick: the facts file, or - for stdin")
+    ap.add_argument("--batch", help="resume: only this paused batch (its key as `--status` shows it in paused_batches)")
     ap.add_argument("--eager-merge", choices=["on", "off"], help="the eager-merge switch: each finished dossier joins the merge queue for the open stub")
     a = ap.parse_args(argv)
     if a.selftest:
@@ -3776,12 +4022,16 @@ def main(argv: list[str] | None = None) -> int:
     chosen = [x for x in ("enable", "disable", "start_now", "resume", "status", "eager_merge") if getattr(a, x)]
     if not a.root or len(chosen) != 1:
         ap.print_usage(sys.stderr); return 2
+    if a.batch and chosen[0] != "resume":
+        ap.print_usage(sys.stderr); return 2
     root = os.path.abspath(a.root)
     if chosen[0] == "status":
         return cmd_status(root)
     if chosen[0] == "eager_merge":
         return cmd_eager(root, a.eager_merge)
-    return {"enable": cmd_enable, "disable": cmd_disable, "start_now": cmd_start_now, "resume": cmd_resume}[chosen[0]](root)
+    if chosen[0] == "resume":
+        return cmd_resume(root, a.batch or "")
+    return {"enable": cmd_enable, "disable": cmd_disable, "start_now": cmd_start_now}[chosen[0]](root)
 
 
 if __name__ == "__main__":

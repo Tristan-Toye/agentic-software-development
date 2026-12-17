@@ -531,19 +531,24 @@ restarted server answers at once from them while its first scan runs.
     one with no trace after the grace is started once more, recorded as `retried`,
     and only a retry that also shows nothing pauses), a
     non-code PR that cannot merge, a failed integration or a failed /stub run
-    pauses the cycle (state `paused`, the reason on the page). A /work-on that ends done
+    is a pause with its reason on the page. A pause holds one batch, not everything (the owner's ruling:
+    one failed batch must not stop unrelated work): a failure that belongs to a batch (a member's, or a docs, Integrate or
+    /stub step of a handoff) holds that batch only, kept in `paused_batches` of the state file; the other batches' members,
+    handoffs and starts go on. A failure that belongs to no batch (a member with no batch, a full-mode docs, Integrate or
+    /stub step) still pauses the whole cycle (state `paused`), as does a `paused` stored by an earlier version. The page lists
+    each held batch with its reason and its own **Resume batch** button; **Resume** (no batch) lifts the cycle-wide pause. A /work-on that ends done
     with the dossier not at `pr` or `done` should not happen: its own agent is asked once
     per launch (`run_dossier.py chat`; state "asked the agent why it stopped at <status>",
     no pause), and only if the status still is not `pr`/`done` after its reply (first 200
     characters in the reason), or after `ASD_AUTO_WORK_ASK_WAIT` seconds (default 1800) with
-    no reply, or when the chat cannot start, does the cycle pause; nothing retries by
-    itself, **Resume** (or `--resume`) goes on. Turning it off starts nothing new
+    no reply, or when the chat cannot start, does the cycle (or the member's batch) pause; nothing retries by
+    itself, **Resume** (or `--resume`, `--resume --batch B` for a batch) goes on. Turning it off starts nothing new
     and never stops a live run. The decisions come from the script, not an agent,
     on the page's 2-minute interval: the server hands it the facts on stdin
     (`--tick --facts -`). State: `~/.agentic/runs/<repo>.auto-work.json`
-    (`cycle`, `step`, `phase`, `started`, `stub`, `paused`, `members` with `stage`,
-    `state` and `error`), written atomically; routes `GET`/`POST /api/autowork`
-    (`enable`, `disable`, `start-now`, `resume`). Env: `ASD_AUTO_WORK_BIN`,
+    (`cycle`, `step`, `phase`, `started`, `stub`, `paused`, `paused_batches`, `members` with `stage`,
+    `state`, `error` and `batch`), written atomically; routes `GET`/`POST /api/autowork`
+    (`enable`, `disable`, `start-now`, `resume`; `resume` takes an optional `batch`). Env: `ASD_AUTO_WORK_BIN`,
     `ASD_AUTO_WORK_GRACE`.
     **Blocked tickets** (`auto_work.plan_blocked`, default on): a built dossier's `blocks:` ticket keys with no dossier and no
     `/plan` run of their own each get one `/plan` through the runner (see "Automatic work" in `references/runner.md`); in both modes.
@@ -566,7 +571,7 @@ restarted server answers at once from them while its first scan runs.
       leads to its /stub run, which verifies and marks the PR ready. The batch then waits for the owner. Batches are
       independent: one slow batch, or one waiting for its owner's merge, never holds another's Integrate or /stub. The owner's
       merge of the PR (the facts' `mergedStubs`, which writes `merged` into the integrate file) is the end of that batch's
-      work; its members leave the state. A pause (a failed run, Integrate or /stub) still stops the repository, as above.
+      work; its members leave the state. A pause (a failed run, Integrate or /stub) holds that batch only, as above; the others go on.
       Every tick also adopts an orphan batch: a named batch whose dossiers were all finished and merged into its branch
       before auto work came on, with no handoff record and no merged stub PR, is handed off the same way (docs, Integrate,
       /stub, wait). Where its Integrate or /stub run is already going or done it is only recorded as waiting, never started again.

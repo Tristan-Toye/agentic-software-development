@@ -9,11 +9,13 @@ import { readJsonAsync } from "./asyncio.ts"
 import { loadProfile } from "../profile.ts"
 
 export type AutoMember = { id: string; stage: string; state: string; error: string; rounds: number }
-export type AutoPaused = { reason: string; kind: string; member: string; action: string; at: string }
+export type AutoPaused = { reason: string; kind: string; member: string; action: string; at: string; batch: string }
 export type AutoHandoff = { branch: string; phase: string; members: string[]; note: string }
 export type AutoState = {
   repo: string; cycle: number; step: string; phase: string; started: string; stub: string; integrating: string
-  paused: AutoPaused | null; members: AutoMember[]; note: string; request: string | null; ts: string
+  paused: AutoPaused | null   // the cycle-wide pause: nothing moves
+  pausedBatches: AutoPaused[]   // one per held batch (`batch` is its key): only that batch waits, the others go on
+  members: AutoMember[]; note: string; request: string | null; ts: string
   handoffs: AutoHandoff[]   // hand-off mode: one per batch (stub or feature branch) that went to Integrate, /stub and the owner's merge
 }
 export type AutoMode = "full" | "handoff"
@@ -56,11 +58,15 @@ export function readAutoState(repo: string, dir = runsDir()): AutoState | null {
 export async function readAutoStateAsync(repo: string, dir = runsDir()): Promise<AutoState | null> {
   return autoStateOf(repo, await readJsonAsync(join(dir, `${repo}.auto-work.json`)))
 }
+function pausedOf(p: any, key: string): AutoPaused {
+  return { reason: String(p.reason ?? ""), kind: String(p.kind ?? ""), member: String(p.member ?? ""), action: String(p.action ?? ""), at: String(p.at ?? ""), batch: key || String(p.batch ?? "") }
+}
 function autoStateOf(repo: string, s: any): AutoState | null {
   if (!s || typeof s !== "object" || !Array.isArray(s.members)) return null
   return {
     repo, cycle: Number(s.cycle) || 0, step: String(s.step ?? "idle"), phase: String(s.phase ?? "idle"), started: String(s.started ?? ""), stub: String(s.stub ?? ""), integrating: String(s.integrate?.branch ?? ""),
-    paused: s.paused ? { reason: String(s.paused.reason ?? ""), kind: String(s.paused.kind ?? ""), member: String(s.paused.member ?? ""), action: String(s.paused.action ?? ""), at: String(s.paused.at ?? "") } : null,
+    paused: s.paused ? pausedOf(s.paused, "") : null,
+    pausedBatches: Object.entries(s.paused_batches && typeof s.paused_batches === "object" ? s.paused_batches : {}).filter(([, p]) => !!p && typeof p === "object").map(([key, p]) => pausedOf(p, key)),
     members: s.members.map((m: any) => ({ id: String(m.id), stage: String(m.stage ?? ""), state: String(m.state ?? ""), error: String(m.error ?? ""), rounds: Number(m.rounds) || 0 })),
     note: String(s.note ?? ""), request: s.request ? String(s.request) : null, ts: String(s.ts ?? ""),
     handoffs: Object.entries(s.handoff && typeof s.handoff === "object" ? s.handoff : {}).map(([branch, h]: [string, any]) => ({ branch, phase: String(h?.phase ?? ""), members: Array.isArray(h?.members) ? h.members.map(String) : [], note: String(h?.note ?? "") })),
@@ -112,9 +118,9 @@ export async function viewsForAsync(runs: { repo: string; root: string; main?: s
 export const AUTO_ACTIONS = ["enable", "disable", "start-now", "resume"] as const
 export type AutoAction = (typeof AUTO_ACTIONS)[number]
 
-/** argv of the script for a button; null when the action is not one. */
-export const argvFor = (action: string, root: string): string[] | null =>
-  (AUTO_ACTIONS as readonly string[]).includes(action) ? ["python3", autoWorkScript(), `--${action}`, "--root", root] : null
+/** argv of the script for a button; null when the action is not one. `batch` (resume only) lifts that one batch's pause; without it Resume lifts the cycle-wide pause. */
+export const argvFor = (action: string, root: string, batch = ""): string[] | null =>
+  (AUTO_ACTIONS as readonly string[]).includes(action) ? ["python3", autoWorkScript(), `--${action}`, "--root", root, ...(action === "resume" && batch ? [`--batch=${batch}`] : [])] : null
 
 export async function runAutoWork(argv: string[]): Promise<{ ok: boolean; output: string }> {
   const p = Bun.spawn(argv, { stdout: "pipe", stderr: "pipe", stdin: "ignore" })
