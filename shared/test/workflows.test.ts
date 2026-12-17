@@ -154,6 +154,7 @@ const fakeWave = (prompt: string, opts: Opts) => {
   check("wave: a null agent result is 'died' and the tree is still checked", by("P3").verdict === "died" && by("P3").flags.includes("no-report") && by("P3").report_path === "" && calls.some((c) => c.opts.model === "haiku" && c.prompt.includes("--agent 'P3'") && c.prompt.includes("returned no report")))
   check("wave: excerpt bounded", result.every((r: any) => r.report_excerpt.length <= 600))
   check("wave: never writes the log", calls.every((c) => !c.prompt.includes("--log ")))
+  check("wave: the verifier command runs in an item worktree, never the start directory (#864)", calls.filter((c) => c.prompt.includes("scripts/verify_wave.py") && !c.opts.agentType).every((c) => /cd '\/wt\/P\d' && python3 '\/plugin\/scripts\/verify_wave\.py'/.test(c.prompt)))
   check("wave: verifier runs the plugin's verify_return.py with the paths given", calls.some((c) => c.prompt.includes("python3 '/plugin/scripts/verify_return.py' --root '/wt/P1' --branch 'feat/x-P1' --base 'abc123' --payload '/wt/P1/.agent-staging/payloads/P1.md' --payload-sha256 'sha-P1' --print-line --agent 'P1' --owned 'src/P1.rs'") && c.prompt.includes("--report '/wt/P1/.agent-staging/reports/P1.txt' --kind 'implementer'")))
 }
 {

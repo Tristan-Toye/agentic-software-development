@@ -25,6 +25,11 @@ SPEC is a sequence of sections:
     <the returned text, verbatim, any number of lines>
     @@ASD-END
 
+A section whose `@@ASD-END` is missing (the text ends, or the next `@@ASD-RETURN` line starts) is not a
+`bad-spec` (#874): its body is written and verified like any other, and its RESULT carries
+`"warnings": ["verified-no-sentinel"]` (the verdict stays the verifier's own). Only a section that has no
+`@@ASD-RETURN` header at all, or whose header is not JSON, is refused.
+
 `guard` (optional, #799) is `{"root": DIR, "head": SHA, "branch": B}`, the base worktree a lens
 or agent only reads, as recorded at the launch. A section with it also prints
 
@@ -66,6 +71,9 @@ def parse(text: str) -> list[tuple[dict, str]]:
     meta: dict | None = None
     body: list[str] = []
     for line in text.split("\n"):
+        if meta is not None and line.startswith(HEAD):   # the sentinel of the open section is missing (#874)
+            sections.append(({**meta, "no_sentinel": True}, "\n".join(body)))
+            meta = None
         if meta is None:
             if line.startswith(HEAD):
                 try:
@@ -86,7 +94,7 @@ def parse(text: str) -> list[tuple[dict, str]]:
         else:
             body.append(line)
     if meta is not None:
-        sections.append(({"label": str(meta.get("label", "?")), "bad": "section has no " + END}, ""))
+        sections.append(({**meta, "no_sentinel": True}, "\n".join(body).rstrip("\n")))
     return sections
 
 
@@ -103,6 +111,13 @@ def run_verify(argv: list[str]) -> tuple[str, list[str], str, int]:
         return "clean", [], line, proc.returncode
     flags = [f.strip() for f in verdict_line.split("FLAGGED", 1)[-1].split(",") if f.strip()]
     return "flagged", flags, line, proc.returncode
+
+
+def result_line(meta: dict, verdict: str, flags: list[str], line: str) -> str:
+    out = {"label": str(meta.get("label", "?")), "verdict": verdict, "flags": flags, "returned_line": line}
+    if meta.get("no_sentinel"):
+        out["warnings"] = ["verified-no-sentinel"]
+    return "RESULT " + json.dumps(out)
 
 
 def handle(meta: dict, body: str) -> tuple[str, bool]:
@@ -129,7 +144,7 @@ def handle(meta: dict, body: str) -> tuple[str, bool]:
     if path and not wrote and not meta.get("nobody"):
         flags = ["write-failed"] + flags
         verdict = "flagged"
-    return "RESULT " + json.dumps({"label": label, "verdict": verdict, "flags": flags, "returned_line": line}), ok and "verify-error" not in flags
+    return result_line(meta, verdict, flags, line), ok and "verify-error" not in flags
 
 
 def guard_line(meta: dict) -> str:
@@ -256,7 +271,24 @@ def selftest() -> int:
         check("an unmoved base worktree is a clean GUARD", guarded(head, branch).get("verdict") == "clean")
         check("a moved HEAD is a flagged GUARD", guarded("0" * 40, branch).get("flags") == ["base-moved"])
         check("a moved branch is a flagged GUARD", guarded(head, "other").get("verdict") == "flagged")
-        check("parse: unterminated section is bad", parse(HEAD + '{"label": "z"}\nabc')[0][0].get("bad") is not None)
+        check("parse: an unterminated section is kept, marked no_sentinel",
+              parse(HEAD + '{"label": "z"}\nabc')[0][0].get("no_sentinel") is True
+              and parse(HEAD + '{"label": "z"}\nabc')[0][1] == "abc"
+              and parse(HEAD + '{"label": "z"}\nabc')[0][0].get("bad") is None)
+        two_open = parse(HEAD + '{"label": "a"}\nx\n' + HEAD + '{"label": "b"}\ny\n' + END + "\n")
+        check("parse: a missing sentinel before the next header closes that section only",
+              [(m["label"], b, bool(m.get("no_sentinel"))) for m, b in two_open] == [("a", "x", True), ("b", "y", False)])
+        # #874: a return without the sentinel is written and verified, with a warning, not a bad-spec
+        rep2 = os.path.join(tmp, "reports", "P2.txt")
+        nos = HEAD + json.dumps({"label": "P2", "path": rep2, "argv": ["--root", root, "--branch", "main", "--base", base,
+                                                                     "--print-line", "--agent", "P2"]}) + "\nreport body\nNOTICED: none\n"
+        runv = subprocess.run([sys.executable, os.path.abspath(__file__)], input=nos, capture_output=True, text=True)
+        rl = json.loads(runv.stdout.split("RESULT ", 1)[1].splitlines()[0])
+        check("no sentinel: the report is saved", os.path.exists(rep2) and open(rep2).read().startswith("report body\n"))
+        check("no sentinel: it is verified (not bad-spec) and warned",
+              "bad-spec" not in rl["flags"] and rl["warnings"] == ["verified-no-sentinel"] and rl["verdict"] in ("clean", "flagged"))
+        check("no sentinel: a terminated section carries no warning", "warnings" not in
+              json.loads(next(l for l in proc.stdout.splitlines() if l.startswith("RESULT ") and '"P1"' in l)[7:]))
         # LRN-0101: the manifest's spawn count against the returned sections.
         man = os.path.join(tmp, "wave.txt")
         with open(man, "w") as fh:

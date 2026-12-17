@@ -1567,6 +1567,8 @@ def selftest() -> int:
     check("log:cargo", parse_test_log("test a::b::widen_ok ... ok\ntest x ... FAILED\n") == {"widen_ok": "pass", "x": "fail"})
     check("log:nextest", parse_test_log("        PASS [   0.01s] crate::bin mod::t_one\n") == {"t_one": "pass"})
     check("log:pytest", parse_test_log("tests/a.py::test_x PASSED  [ 50%]\n") == {"test_x": "pass"})
+    check("testish:spec", all(TESTISH.search(p) for p in ("web/foo.spec.ts", "web/foo.spec.tsx", "a/b.test.ts"))
+          and not TESTISH.search("web/foo.ts"))
     check("scc", sccs({("a", "b"), ("b", "a"), ("c", "d")}) == [frozenset({"a", "b"})])
     check("scc:self", sccs({("a", "a")}) == [frozenset({"a"})])
 

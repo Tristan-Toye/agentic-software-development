@@ -20,7 +20,7 @@ the `result` event ends a turn and the turn's RUNNER: line decides:
                                 live process as `OWNER ANSWER|FOLLOWUP <id>: ..`
     RUNNER: WAITING ci:<pr>[,ci:<pr>..]
                                 `wait_ci.py` runs here (no tokens spent, the slot is free meanwhile); the verdict goes into
-                                the same live process as `CI RESULT <pr>: green|red|timeout <failing checks + log tail>`
+                                the same live process as `CI RESULT <pr>: green|red|timeout|vacuous <failing checks + log tail>`
     RUNNER: WAITING merged:<pr>[,merged:<pr>..]
                                 planning is blocked on code only that pull request adds: the runner polls the PR (no tokens,
                                 the slot is free, the dashboard says "waiting for PR n to merge") and sends
@@ -116,7 +116,7 @@ CLAUDE_MD_POINTER = ("- The target repo's own CLAUDE.md is not loaded in this se
 RUNNER_RULES = """\
 You run under the dossier runner and nobody reads the terminal.
 - Ask the owner only through scripts/ask_owner.py, and never wait in the background: keep working on whatever is not blocked; when nothing can proceed, end the turn with the line `RUNNER: WAITING <id>[,<id>...]` and stop. The ids are question ids from ask_owner.py only; a wait on a background command or workflow is not a WAITING line: just end the turn, and Claude Code re-invokes you when it finishes. The runner waits for you and sends the owner's message into this session as `OWNER ANSWER <id>: ...` or `OWNER FOLLOWUP <id>: ...`. A follow-up is the owner's typed message and the question stays open, as a chat, until the owner presses a button: if it is a question, answer it with `ask_owner.py reply <id> --text "..."`; if it reads as an answer or an instruction, reply with your reading and add it as a button, `ask_owner.py reply <id> --text "<what you take it to mean, and what you will do>" --option "D|Confirm: <your reading in a few words>|<what happens>"` (a key the question does not have yet); if it is unclear, reply with your question. When what you recommend changes (a measurement, the owner's point), say so and move the highlighted button with `--recommend <key>` on that reply. Then end the turn with `RUNNER: WAITING <id>` again. Never close a question yourself: only the owner's button does, and every question ends with one.
-- To wait for CI never run `wait_ci.py` yourself in a loop (every call is a full turn): push, then end the turn with `RUNNER: WAITING ci:<pr number>` (several: `RUNNER: WAITING ci:12,ci:13`, one line per PR comes back together; never mix with question ids). The runner runs `wait_ci.py` for you (up to hours, no tokens) and sends `CI RESULT <pr>: green|red|timeout|never-started <failing check names and the log tail>` into this session. On `red`, fix and push, then wait again the same way; on `timeout`, wait once more, then ask the owner; on `never-started` CI did not run (it did not fail: GitHub created no run for the head, even after one close/reopen), so never wait on that PR again and end with `RUNNER: FAILED CI never started on PR <pr>: ...`. Use `wait_ci.py --job-log` / `--rerun-failed` directly only for a one-off read of a log.
+- To wait for CI never run `wait_ci.py` yourself in a loop (every call is a full turn): push, then end the turn with `RUNNER: WAITING ci:<pr number>` (several: `RUNNER: WAITING ci:12,ci:13`, one line per PR comes back together; never mix with question ids). The runner runs `wait_ci.py` for you (up to hours, no tokens) and sends `CI RESULT <pr>: green|red|timeout|never-started|vacuous <failing check names and the log tail>` into this session. On `vacuous` no check ran a job (all were skipped, for example a PR stacked on a feature branch whose quality workflow runs only on pull requests into main): CI verified nothing and is not green; log `CI-COVERAGE:` naming the local round checks as the evidence, say so in the PR description, and do not wait again. On `red`, fix and push, then wait again the same way; on `timeout`, wait once more, then ask the owner; on `never-started` CI did not run (it did not fail: GitHub created no run for the head, even after one close/reopen), so never wait on that PR again and end with `RUNNER: FAILED CI never started on PR <pr>: ...`. Use `wait_ci.py --job-log` / `--rerun-failed` directly only for a one-off read of a log.
 - Never end a turn to wait for a command: run commands in the foreground (raise the Bash timeout up to 10 minutes) or wait for them inside the same turn. A workflow or background task that notifies you later is fine, but say `waiting for <what>` in plain text in that turn (never as a `RUNNER:` line); the runner keeps the session open for its notification.
 - When the auto-mode safety check blocks a call you need, never work around it: ask the owner with `ask_owner.py ask` (the decision, a `**Recommendation:**` line and the context bullets in the question body, as references/owner-questions.md "The card layout" says), quoting the exact command (or path) and what it is for, with options to allow it once, to allow it as a standing rule, or to go without it; carry on with what is not blocked. The dashboard's Blocked card answers that question; an approval names the exact command, so retry it as written.
 - A failing commit hook (pre-commit, lefthook, clippy, fmt, a lint) is a defect to fix, not a reason to skip it. The one exception is the Phase 2 hook policy of /work-on (references/work-on/phase-2-conditional.md): while the fan-out's packages are still unmerged the tree is mid-migration by construction, so the orchestrator's own commits may skip a workspace-wide hook, with the gate list as cover. Every other commit runs the hooks: a merge of the base or the stub, resolve-merge, /fix-deferred, every commit after the Phase 5 merge, Phase 9 included; a repository rule granting the Phase 2 bypass (such as a learned rule about commits that break another package) never stretches to them. There, never commit with `--no-verify`, `LEFTHOOK=0` or `gate_commit.py --no-verify`, and never ask the owner to allow it: read the hook's output, find the file and line it names, and fix it; an error that looks platform-only (a Linux-only module on macOS) is usually a misplaced `#[cfg]` or import in a file the branch changed (`git diff --name-only <base>...HEAD`). Only when the failing file is not changed by this branch and the failure also fails on the base may you ask, and the question then names the base commit where it fails and offers fixing it on the base as an option.
@@ -3048,7 +3048,7 @@ class Runner:
                         continue
                     if n not in out and p.poll() is not None:
                         text = (p.communicate()[0] or "").strip()
-                        verdict = {0: "green", 3: "timeout", 6: "never-started", 7: "never-started"}.get(p.returncode, "red")
+                        verdict = {0: "green", 3: "timeout", 6: "never-started", 7: "never-started", 9: "vacuous"}.get(p.returncode, "red")
                         lines = [ln.rstrip() for ln in text.splitlines() if ln.strip()]
                         tail = " | ".join(lines[-int(env_num("ASD_CI_TAIL_LINES", 30)):])[-3000:]
                         if p.returncode == 6:
@@ -3061,7 +3061,7 @@ class Runner:
                             rkey = self.start_parent_resolve(parent)
                             resolving[n] = (parent, rkey, time.monotonic() + env_num("ASD_PARENT_RESOLVE_TIMEOUT", 4 * 3600), time.monotonic())
                             continue
-                        if p.returncode not in (0, 1, 3, 6, 7, 8):   # 8: a workflow file did not parse (red: fix the YAML)
+                        if p.returncode not in (0, 1, 3, 6, 7, 8, 9):   # 8: a workflow file did not parse (red: fix the YAML)
                             tail = f"(wait_ci exit {p.returncode}) " + tail
                         out[n] = (verdict, tail)
                 if self.stopping:
@@ -6183,6 +6183,7 @@ def selftest() -> int:
             "if n==72: print('FAIL unit-tests'); print('assert 1 == 2'); sys.exit(1)\n"
             "if n==74: print('conflicting'); sys.exit(5)\n"
             "if n==75: print('no run for the head'); sys.exit(6)\n"
+            "if n==78: print('vacuous preview, plan'); sys.exit(9)\n"
             "clean=os.path.exists(os.path.join(os.path.dirname(__file__),'parent.clean'))\n"
             "if n==76 and clean: print('all green'); sys.exit(0)\n"
             "if n==76: print('wait_ci: CI not started: PR #76 is stacked on #620 (branch x), which conflicts with stub/1'); sys.exit(7)\n"
@@ -6208,6 +6209,7 @@ def selftest() -> int:
                                                   "RUNNER: FAILED CI never started on PR #75"]),
                                ("W-50", "ci:76", ["CI RESULT 76: green all green"]),
                                ("W-51", "ci:77", ["CI RESULT 77: never-started CI did not run on #77 (it did not fail): PR #77 is stacked on #621"]),
+                               ("W-52", "ci:78", ["CI RESULT 78: vacuous vacuous preview, plan"]),
                                ("W-46", "ci:71,ci:72,ci:74", ["CI RESULT 71: green", "CI RESULT 72: red", "CI RESULT 74: red (wait_ci exit 5) conflicting"])):
             scenario([{"turns": [[{"final": f"pushed\nRUNNER: WAITING {prs}"}], [{"final": "RUNNER: DONE"}]]}])
             env.update(ASD_WAIT_CI_BIN=ci_fake, ASD_CI_TIMEOUT="123", ASD_PARENT_RESOLVE_BIN=f"{sys.executable} {res_fake}",
