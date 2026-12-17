@@ -1775,7 +1775,9 @@ def doc_quote_findings(lines: list[str], kind: str | None,
     body = field_body(lines, "CONTRACT")
     source = body
     one = body.split()
-    if len(one) == 1 and not body.lstrip().startswith("|"):
+    # A staged CONTRACT reads `<path> (staged — read it whole, ...)`: the path is the first token.
+    if one and not body.lstrip().startswith("|") and (len(one) == 1 or os.path.isfile(
+            one[0] if os.path.isabs(one[0]) or not worktree else os.path.join(worktree, one[0]))):
         path = one[0]
         if worktree and not os.path.isabs(path):
             path = os.path.join(worktree, path)
