@@ -979,6 +979,226 @@ def check_contract_failure_doc(where: str, contract: str, rep: Report) -> None:
         _review_emit(rep, "contract-failure-doc", where, msg)
 
 
+
+# --------------------------------------------------------------------------
+# contract shape checks (#851, #862) and the profile-driven ones (#855, #873, #854), run before the fan-out
+# --------------------------------------------------------------------------
+
+TS_LANGS = {"ts", "tsx", "typescript", "js", "jsx", "javascript", "mts", "cts", ""}
+ANNOTATED_FRAMEWORK_RE = re.compile(r"^\s*export\s+const\s+(\w+)\s*:\s*((?:Pg|MySql|SQLite)Table|InngestFunction)\b")
+OBJ_MEMBER_START_RE = re.compile(r"\s*(?:readonly\s+)?[\w$]+\??\s*:")
+OBJ_MEMBER_RE = re.compile(r"^(?:readonly\s+)?([\w$]+)(\??)\s*:\s*(.+)$", re.S)
+DOC_KEEPALIVE_TAG_RE = re.compile(r"@(?:internal|public|alpha|beta|knipignore)\b")
+
+
+def contract_code_blocks(contract: str) -> list[tuple[str, int, list[str]]]:
+    """(fence language, 1-based contract line of the first body line, body lines) of each fenced block."""
+    out: list[tuple[str, int, list[str]]] = []
+    lines = contract.split("\n")
+    i = 0
+    while i < len(lines):
+        m = re.match(r"\s*```([\w+-]*)", lines[i])
+        if m:
+            j = next((k for k in range(i + 1, len(lines)) if lines[k].strip().startswith("```")), len(lines))
+            out.append((m.group(1).lower(), i + 2, lines[i + 1:j]))
+            i = j
+        i += 1
+    return out
+
+
+def _match_brace(text: str, i: int) -> int:
+    depth = 0
+    for k in range(i, len(text)):
+        if text[k] == "{":
+            depth += 1
+        elif text[k] == "}":
+            depth -= 1
+            if depth == 0:
+                return k
+    return -1
+
+
+def _object_members(inner: str) -> list[str]:
+    """The members of an object type literal's inside, split at depth 0 on `;`, `,` and on a newline that starts a
+    new `name:` member; whitespace collapsed."""
+    parts: list[str] = []
+    depth = 0
+    cur: list[str] = []
+    for k, ch in enumerate(inner):
+        if ch in "{([<":
+            depth += 1
+        elif ch in "})]>" and not (ch == ">" and k and inner[k - 1] == "="):
+            depth -= 1
+        if depth == 0 and (ch in ";," or (ch == "\n" and OBJ_MEMBER_START_RE.match(inner, k + 1))):
+            parts.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+    parts.append("".join(cur))
+    return [re.sub(r"\s+", " ", x).strip() for x in parts if x.strip()]
+
+
+def repeated_object_literals(contract: str) -> list[tuple[str, int, int]]:
+    """(normalised literal, first contract line, count) for each object type literal of two or more members that
+    appears in more than one place of the contract's TypeScript/JavaScript blocks (#851). A `type X = {...}`
+    declaration, an `interface`, a `class` and a value (`= {...}`) are the one place a shape is named, not a repeat."""
+    seen: dict[str, list[int]] = {}
+    for lang, first, body in contract_code_blocks(contract):
+        if lang not in TS_LANGS:
+            continue
+        text = "\n".join(re.sub(r"(?<![:\w])//.*$", "", ln) for ln in body)
+        text = re.sub(r"/\*.*?\*/", lambda m: re.sub(r"[^\n]", " ", m.group(0)), text, flags=re.S)
+        for i, ch in enumerate(text):
+            if ch != "{":
+                continue
+            before = text[:i].rstrip()
+            if not before or not (before[-1] in ":<|&,[" or before.endswith("=>")):
+                continue
+            j = _match_brace(text, i)
+            if j < 0:
+                continue
+            members = _object_members(text[i + 1:j])
+            parsed = [OBJ_MEMBER_RE.match(x) for x in members]
+            if len(members) < 2 or not all(parsed):
+                continue
+            key = "{ " + "; ".join(sorted(f"{m.group(1)}{m.group(2)}: {re.sub(r' +', ' ', m.group(3)).strip()}" for m in parsed)) + " }"
+            seen.setdefault(key, []).append(first + text.count("\n", 0, i))
+    return [(k, v[0], len(v)) for k, v in seen.items() if len(v) > 1]
+
+
+def annotated_framework_findings(contract: str) -> list[tuple[int, str, str]]:
+    """(contract line, name, annotation) of each `export const x: PgTable` / `: InngestFunction` (#862): the
+    annotation erases the column types and type arguments the consumers read, so the stub cannot be faithful."""
+    out = []
+    for lang, first, body in contract_code_blocks(contract):
+        if lang not in TS_LANGS:
+            continue
+        for k, ln in enumerate(body):
+            m = ANNOTATED_FRAMEWORK_RE.match(ln)
+            if m:
+                out.append((first + k, m.group(1), m.group(2)))
+    return out
+
+
+def contract_shape_findings(contract: str) -> list[str]:
+    out = []
+    for line, name, ann in annotated_framework_findings(contract):
+        form = "inngest.createFunction(...)" if ann == "InngestFunction" else "pgTable(...)"
+        out.append(f"contract line {line}: `export const {name}: {ann}` erases the shape every importer reads and the "
+                   f"stub cannot be written faithfully; declare it by its initializer, `export const {name} = {form}`, "
+                   f"with its column list or options, so the inferred type is the contract")
+    for lit, line, n in repeated_object_literals(contract):
+        out.append(f"contract line {line}: the object type literal `{lit[:90]}` appears {n} times; declare it once as an "
+                   f"exported `type` alias in the module that owns it and name that alias in every member")
+    return out
+
+
+def check_contract_shapes(where: str, contract: str, rep: Report) -> None:
+    for msg in contract_shape_findings(contract):
+        rep.defect(where, f"[contract-shape] {msg}")
+
+
+def doc_tag_keepalive_findings(contract: str) -> list[str]:
+    """A contract doc comment that carries prose and an `@internal`/`@public` tag: under `strip_before_push` the
+    strip removes it with the prose, so a keep-alive written there never reaches the dead-export gate (#855)."""
+    out = []
+    for lang, first, body in contract_code_blocks(contract):
+        if lang not in TS_LANGS:
+            continue
+        text = "\n".join(body)
+        for m in re.finditer(r"/\*\*(.*?)\*/", text, re.S):
+            doc = m.group(1)
+            tag = DOC_KEEPALIVE_TAG_RE.search(doc)
+            rest = re.sub(r"[\s*]+", " ", DOC_KEEPALIVE_TAG_RE.sub("", doc)).strip()
+            if tag and rest:
+                out.append(f"contract line {first + text.count(chr(10), 0, m.start())}: `{tag.group(0)}` in a doc comment "
+                           f"keeps nothing alive under `contract_docs: strip_before_push` (the strip removes the comment "
+                           f"before the dead-export gate runs); name the export and its first reader in the repository's "
+                           f"dead-export configuration, in a work package that owns that file")
+    return out
+
+
+TAG_LINE_RE = re.compile(r"@(external-contract|invariant)\b(.*)$")
+DEFAULT_TAG_SHAPES = {
+    "external-contract": (re.compile(r"^(?://|#) @external-contract \S+: \S.*$"),
+                          "`// @external-contract <topic>: <text>`, one whole line, a one-token topic"),
+    "invariant": (re.compile(r"^(?://|#) @invariant \S.*$"), "`// @invariant <text>`, one whole line"),
+}
+
+
+def tag_comment_findings(contract: str, shape: str | None = None) -> list[str]:
+    """Each `@external-contract` / `@invariant` tag of the contract as the strip writes it (one whole line,
+    `// @tag text`) against the allowed shape: the profile's `contract_lint.tag_shape`, else the built-in one (#873)."""
+    out = []
+    custom = re.compile(shape) if shape else None
+    for lang, first, body in contract_code_blocks(contract):
+        for k, ln in enumerate(body):
+            m = TAG_LINE_RE.search(ln)
+            if not m or not ln.strip().startswith(("//", "*", "/**", "#")):
+                continue
+            tag = m.group(1)
+            text = re.sub(r"\s*\*/\s*$", "", m.group(2)).strip()
+            comment = "#" if lang in ("py", "python") else "//"
+            kept = f"{comment} @{tag} {text}"
+            rx, allowed = (custom, f"the profile's contract_lint.tag_shape /{shape}/") if custom else DEFAULT_TAG_SHAPES[tag]
+            if not rx.search(kept):
+                out.append(f"contract line {first + k}: the kept tag `{kept[:80]}` breaks the comment lint; the allowed shape is {allowed}")
+    return out
+
+
+def layer_rule_findings(contract: str, rules: list[dict], worktree: Path | None) -> list[str]:
+    """Each line of a contract block (and of its stub file under `worktree`) that a profile layer rule forbids (#854)."""
+    import fnmatch
+    import dossier_edit
+    if not rules:
+        return []
+    lines = contract.split("\n")
+    try:
+        blocks = dossier_edit.contract_blocks(["## Contract", *lines])
+    except dossier_edit.Refused:
+        return []
+    out = []
+    for path, a, b in blocks:
+        for rule in rules:
+            if not fnmatch.fnmatch(path, rule["paths"]):
+                continue
+            rx = re.compile(rule["forbid"])
+            for k, ln in enumerate(lines[a - 1:b - 1]):
+                if rx.search(ln):
+                    out.append(f"contract line {a + k}: `{path}` holds `{ln.strip()[:70]}`, which the layer rule forbids: {rule['rule']}")
+            stub = (worktree / path) if worktree else None
+            if stub and stub.is_file():
+                for n, ln in enumerate(stub.read_text(encoding="utf-8", errors="replace").split("\n"), 1):
+                    if rx.search(ln):
+                        out.append(f"{path}:{n} holds `{ln.strip()[:70]}`, which the layer rule forbids: {rule['rule']}")
+    return out
+
+
+def check_contract_lint(path: Path, text: str, root: Path, worktree: Path | None) -> int:
+    """The contract checks that need no agent, run before the fan-out: repeated object literals and annotated
+    framework objects (#851, #862), and under the repository profile the doc-tag keep-alive (#855), the kept tag
+    comment shape (#873) and the layer rules (#854). A DEFECT per finding."""
+    contract = sections(text).get("## Contract", "")
+    if not contract:
+        return 0
+    findings = contract_shape_findings(contract)
+    try:
+        strip = repo_profile.get(str(root), "contract_docs") == "strip_before_push"
+        shape = repo_profile.get(str(root), "contract_lint.tag_shape")
+        rules = repo_profile.get(str(root), "contract_lint.layer_rules") or []
+    except (repo_profile.ProfileError, KeyError):
+        strip, shape, rules = False, None, []
+    if strip:
+        findings += doc_tag_keepalive_findings(contract)
+        findings += tag_comment_findings(contract, shape)
+    findings += layer_rule_findings(contract, rules, worktree)
+    for msg in findings:
+        print(f"DEFECT  {path.name}: {msg}")
+    if not findings:
+        print(f"ok      {path.name}: the contract's shapes, kept tags and layers pass the pre-fan-out lint")
+    return 1 if findings else 0
+
+
 REJECTED_RE = re.compile(
     r"^[\s>*_#|-]*(?:the\s+)?(?:rejected(?:\s+(?:options?|alternatives?|shapes?))?|alternatives?(?:\s+(?:rejected|considered))?|"
     r"options?\s+(?:not\s+taken|that\s+lost|rejected|considered)|not\s+taken|considered\s+and\s+rejected|"
@@ -1786,6 +2006,7 @@ def validate_dossier(path: Path, repo_root: Path, anchor_root: Path | None = Non
         check_contract(f"{where} ## Contract", sec["## Contract"], rep)
         if review_rules:
             check_contract_failure_doc(f"{where} ## Contract", sec["## Contract"], rep)
+            check_contract_shapes(f"{where} ## Contract", sec["## Contract"], rep)
         # Only where the id is local (#233): in committed mode dossiers are tracked and their ids are public, and a
         # repository that cites them in source is following its own habit, not leaking a gitignored name.
         if discovery_mode(repo_root)[0] != "committed":
@@ -2019,18 +2240,48 @@ def validate_envoy_adr(path: Path, repo_root: Path) -> Report:
     return rep
 
 
+def uncommitted_adds(root: Path, rel_dir: str) -> set[str]:
+    """Files under `rel_dir` the working tree adds to HEAD and no commit holds: untracked, staged and intent-to-add (#882)."""
+    out = set(git_out(root, "ls-files", "--others", "--exclude-standard", "--", rel_dir).splitlines())
+    out |= set(git_out(root, "diff", "--name-only", "--diff-filter=A", "HEAD", "--", rel_dir).splitlines())
+    return {x for x in out if x}
+
+
 def envoy_adr_targets(root: Path, adr_dir: Path, base: str | None) -> list[Path]:
-    """The ADRs this branch added under `adr_dir` (relative to `base`); every record when there is no base."""
+    """The ADRs this branch added under `adr_dir` (relative to `base`), committed or not (#882: an untracked,
+    staged or intent-to-add file counts, a stacked branch writes its ADRs before it commits them); every record
+    when there is no base."""
     if not adr_dir.exists():
         return []
     rel_dir = adr_dir.relative_to(root).as_posix()
     if base:
         try:
-            own = own_added(root, base, branch_tip(root), rel_dir)
+            own = own_added(root, base, branch_tip(root), rel_dir) | uncommitted_adds(root, rel_dir)
             return [root / r for r in sorted(own) if Path(r).name not in ENVOY_ADR_SKIP_FILES and r.endswith(".md")]
         except RuntimeError:
             pass
     return [p for p in sorted(adr_dir.glob("[0-9]*.md")) if p.name not in ENVOY_ADR_SKIP_FILES]
+
+
+def envoy_adr_skipped(root: Path, adr_dir: Path, targets: list[Path]) -> list[str]:
+    """ADR files under `adr_dir` that are new to HEAD (untracked, added, renamed in) and are not among `targets`:
+    a silent "nothing to check" over them reads as a pass (#882)."""
+    if not adr_dir.exists():
+        return []
+    rel_dir = adr_dir.relative_to(root).as_posix()
+    try:
+        status = git_out(root, "status", "--porcelain", "--untracked-files=all", "--", rel_dir)
+    except RuntimeError:
+        return []
+    have = {t.relative_to(root).as_posix() for t in targets}
+    out = []
+    for ln in status.splitlines():
+        name = ln[3:].split(" -> ")[-1].strip().strip('"')
+        if not set(ln[:2]) & set("?AR"):
+            continue
+        if name.endswith(".md") and Path(name).name not in ENVOY_ADR_SKIP_FILES and name not in have:
+            out.append(name)
+    return sorted(out)
 
 
 def check_envoy_adr_ids(targets: list[Path], rep: Report) -> None:
@@ -2916,6 +3167,45 @@ def selftest_envoy_adr() -> bool:
             else:
                 os.environ["ASD_PROFILE"] = old
 
+    # #882: a stacked branch's untracked and intent-to-add ADRs are checked, not "nothing to check"
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        _git_fixture(root)
+        adrs = root / "docs" / "adrs"
+        adrs.mkdir(parents=True)
+        (adrs / "202612010000-old-decision.md").write_text(ENVOY_GOOD_ADR)
+        git_out(root, "add", "-A")
+        git_out(root, "commit", "-qm", "base")
+        git_out(root, "branch", "feature-base")
+        git_out(root, "checkout", "-q", "-b", "stacked")
+        new_a = adrs / "202612170900-new-one.md"
+        new_b = adrs / "202612170901-new-two.md"
+        new_a.write_text(ENVOY_GOOD_ADR)
+        new_b.write_text(ENVOY_GOOD_ADR)
+        got = envoy_adr_targets(root, adrs, "feature-base")
+        check("an untracked new ADR on a stacked branch is a target (#882)", got == [new_a, new_b], str(got))
+        git_out(root, "add", "-N", "docs/adrs/202612170900-new-one.md")
+        got = envoy_adr_targets(root, adrs, "feature-base")
+        check("an intent-to-add ADR is a target too", got == [new_a, new_b], str(got))
+        check("nothing new is skipped silently", envoy_adr_skipped(root, adrs, got) == [])
+        check("a new ADR missing from the targets is reported as skipped",
+              envoy_adr_skipped(root, adrs, [new_a]) == ["docs/adrs/202612170901-new-two.md"])
+        prof = root / "envoy.json"
+        prof.write_text(json.dumps({"adr": {"format": "envoy-bin-adr", "dir": "docs/adrs"}}))
+        old_p = os.environ.get("ASD_PROFILE")
+        os.environ["ASD_PROFILE"] = str(prof)
+        try:
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                main(["--root", tmp, "--base", "feature-base"])
+            check("--base on the stacked branch reports both new ADRs checked", "2 ADR(s)" in out.getvalue()
+                  and "nothing to check" not in out.getvalue(), out.getvalue())
+        finally:
+            if old_p is None:
+                os.environ.pop("ASD_PROFILE", None)
+            else:
+                os.environ["ASD_PROFILE"] = old_p
+
     for label, fm, want in (("ticket: ENG-12", {"ticket": "ENG-12"}, False), ("the old jira: PROJ-1", {"jira": "PROJ-1"}, False),
                             ("neither ticket: nor jira:", {}, True)):
         r = Report()
@@ -3596,6 +3886,7 @@ def selftest() -> int:
         flow2_ok = selftest_flow2()
         pre_fanout_ok = selftest_pre_fanout() and selftest_census_gates()
         pre_fanout_local_ok = selftest_pre_fanout_local()
+        contract_lint_ok = selftest_contract_lint()
         visual_ok = selftest_visual_review()
         c3_ok = selftest_c3_gate()
         diagram_ok = selftest_diagram_gate()
@@ -3623,6 +3914,7 @@ def selftest() -> int:
                 and flow2_ok
                 and pre_fanout_ok
                 and pre_fanout_local_ok
+                and contract_lint_ok
                 and visual_ok
                 and c3_ok
                 and diagram_ok
@@ -3635,6 +3927,114 @@ def selftest() -> int:
             )
             else 1
         )
+
+
+def selftest_contract_lint() -> bool:
+    """#851 #862 #855 #873 #854: the pre-fan-out contract lint, and the plan-time shape defects."""
+    ok = True
+
+    def check(name: str, cond: bool, detail: object = "") -> None:
+        nonlocal ok
+        print(f"{'PASS' if cond else 'FAIL'} — {name}" + (f": {detail}" if detail and not cond else ""))
+        ok = ok and cond
+
+    print("\n--- selftest: the contract lint before the fan-out ---")
+    fence = "```"
+
+    def contract(*blocks: str) -> str:
+        return "\n".join(f"{fence}ts\n{b}\n{fence}\n" for b in blocks)
+
+    twice = contract(
+        "/** Lists. */\nexport function list(args: { orgId: string; limit?: number }): Promise<string[]>",
+        "/** Counts. */\nexport function count(args: {\n  limit?: number\n  orgId: string\n}): Promise<number>",
+    )
+    found = repeated_object_literals(twice)
+    check("one object literal repeated across two members is flagged (order and layout ignored)",
+          len(found) == 1 and found[0][2] == 2, found)
+    aliased = contract(
+        "/** The args. */\nexport type ListArgs = { orgId: string; limit?: number }\n"
+        "/** Lists. */\nexport function list(args: ListArgs): Promise<string[]>\n"
+        "/** Counts. */\nexport function count(args: ListArgs): Promise<number>",
+    )
+    check("an alias used by two members is clean", not repeated_object_literals(aliased))
+    once = contract("/** Lists. */\nexport function list(args: { orgId: string; limit?: number }): Promise<string[]>\n"
+                    "export interface A { orgId: string; limit?: number }\nexport type B = { orgId: string; limit?: number }")
+    check("one use beside an interface and a type declaration is not a repeat", not repeated_object_literals(once))
+    check("a one-member literal is never flagged", not repeated_object_literals(contract(
+        "export function a(x: { id: string }): void\nexport function b(x: { id: string }): void")))
+    rep = Report()
+    check_contract_shapes("W-1 ## Contract", twice, rep)
+    check("check_contract_shapes reports the repeat as a DEFECT", len(rep.defects) == 1 and "type` alias" in rep.defects[0], rep.defects)
+
+    table = contract("/** Orders. */\nexport const orders: PgTable /* columns: id */\nexport const job: InngestFunction")
+    found_t = contract_shape_findings(table)
+    check("`: PgTable` and `: InngestFunction` annotations are DEFECTs naming the line and the initializer form",
+          len(found_t) == 2 and "line 3" in found_t[0] and "= pgTable(" in found_t[0] and "inngest.createFunction(" in found_t[1], found_t)
+    check("an initializer-declared table is clean",
+          not contract_shape_findings(contract("export const orders = pgTable('orders', { id: uuid('id') })")))
+
+    kept = contract("/**\n * Reads the rows.\n * @internal\n */\nexport function rows(): number")
+    check("a prose doc comment carrying @internal is flagged under strip_before_push", len(doc_tag_keepalive_findings(kept)) == 1)
+    check("a doc comment that is only @internal survives the strip and is not flagged",
+          not doc_tag_keepalive_findings(contract("/** @internal */\nexport function rows(): number")))
+
+    bad_topic = contract("/**\n * Reads it.\n * @external-contract SAP Ariba Supplier Data API: amounts are cents\n */\nexport function f(): number")
+    t_bad = tag_comment_findings(bad_topic)
+    check("a two-word topic breaks the allowed shape, naming the line and the shape",
+          len(t_bad) == 1 and "line 4" in t_bad[0] and "one-token topic" in t_bad[0], t_bad)
+    in_doc = contract("/**\n * Reads it.\n * @external-contract ariba: amounts are cents\n * @invariant never negative\n */\nexport function f(): number")
+    check("a well-formed tag inside a doc comment is rewritten by the strip to the allowed shape", not tag_comment_findings(in_doc))
+    check("a whole-line // tag with a one-token topic is clean",
+          not tag_comment_findings(contract("// @external-contract ariba: cents\nexport function f(): number")))
+    check("a topic with no colon is refused", len(tag_comment_findings(contract("// @external-contract ariba cents\nexport const a = 1"))) == 1)
+    check("a profile tag_shape replaces the built-in one",
+          len(tag_comment_findings(contract("// @invariant fine\nexport const a = 1"), r"^// @invariant \[[A-Z]+\] ")) == 1
+          and not tag_comment_findings(contract("// @invariant [OK] fine\nexport const a = 1"), r"^// @invariant \[[A-Z]+\] "))
+
+    rules = [{"paths": "src/repository/*", "forbid": r"from ['\"]inngest", "rule": "the data layer never imports the event library"}]
+    layered = "### New: `src/repository/orders.ts`\n\n" + fence + "ts\nimport { inngest } from 'inngest'\nexport function write(): void\n" + fence + "\n\n" \
+        "### New: `src/features/orders.ts`\n\n" + fence + "ts\nimport { inngest } from 'inngest'\nexport function ok(): void\n" + fence + "\n"
+    lf = layer_rule_findings(layered, rules, None)
+    check("a contract stub that imports across a forbidden layer is flagged, a file outside the rule is not",
+          len(lf) == 1 and "src/repository/orders.ts" in lf[0] and "never imports the event library" in lf[0], lf)
+    with tempfile.TemporaryDirectory() as tmp:
+        wt = Path(tmp)
+        (wt / "src" / "repository").mkdir(parents=True)
+        (wt / "src" / "repository" / "orders.ts").write_text("import x from 'inngest'\n")
+        clean = "### New: `src/repository/orders.ts`\n\n" + fence + "ts\nexport function write(): void\n" + fence + "\n"
+        lw = layer_rule_findings(clean, rules, wt)
+        check("the stub file in the worktree is checked too", len(lw) == 1 and "orders.ts:1" in lw[0], lw)
+
+    # the whole --pre-fanout path, with a profile
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        prof_file = root / "profile.json"
+        prof_file.write_text(json.dumps({
+            "contract_docs": "strip_before_push",
+            "contract_lint": {"layer_rules": rules}}))
+        old_profile = os.environ.get("ASD_PROFILE")
+        os.environ["ASD_PROFILE"] = str(prof_file)
+        try:
+            dossier = (RECEIPTS_FM + "# T\n\n## Contract\n\n" + bad_topic + "\n" + kept + "\n" + twice + "\n" + table + "\n"
+                       + "## Build log\n")
+            f = root / "d.md"
+            f.write_text(dossier, encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()) as buf:
+                rc = check_contract_lint(f, dossier, root, None)
+            out = buf.getvalue()
+            check("--pre-fanout refuses the tag, keep-alive, repeat and annotation findings", rc == 1 and all(
+                w in out for w in ("allowed shape", "keeps nothing alive", "appears 2 times", "erases the shape")), out)
+            clean_doc = RECEIPTS_FM + "# T\n\n## Contract\n\n" + aliased + "\n## Build log\n"
+            f.write_text(clean_doc, encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc_ok = check_contract_lint(f, clean_doc, root, None)
+            check("a clean contract passes", rc_ok == 0)
+        finally:
+            if old_profile is None:
+                os.environ.pop("ASD_PROFILE", None)
+            else:
+                os.environ["ASD_PROFILE"] = old_profile
+    return ok
 
 
 def selftest_receipts() -> bool:
@@ -5108,6 +5508,7 @@ def check_pre_fanout(
     rc |= check_byte_pins(path, text, root, worktree)
     rc |= check_prose_promises(path, text)
     rc |= check_it_slice_carried(path, text, root)
+    rc |= check_contract_lint(path, text, root, worktree)
 
     checklist_ids = CHECKLIST_IDS_RE.search(body[1])
     if checklist_ids and CHECKLIST_IDS_ZERO_RE.search(checklist_ids.group(1)):
@@ -6868,6 +7269,12 @@ def main(argv: list[str] | None = None) -> int:
         targets_d = sorted(dossier_dir.glob("*.md")) if dossier_dir.exists() else []
         targets_a = (envoy_adr_targets(root, adr_dir, args.base or default_base(root)) if envoy_adr
                      else adr_targets(adr_dir))
+        if envoy_adr:
+            skipped = envoy_adr_skipped(root, adr_dir, targets_a)
+            if skipped:
+                print(f"DEFECT  {adr_dir}: {len(skipped)} ADR file(s) changed since the base were not checked: "
+                      f"{', '.join(skipped)}; check each with --adr <id>")
+                return 1
         if not targets_d and not targets_a:
             print(f"nothing to check under {dossier_dir} or {adr_dir}")
             return 0
