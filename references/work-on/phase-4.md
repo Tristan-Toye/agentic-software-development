@@ -34,7 +34,11 @@
   With no citation the ruling is refused and the census of callers is done:
   every caller and spec is updated. A default that fails open is never the safe
   way out of a type error. The implementer payload carries the rule (below,
-  `payloads/implementer.md`).
+  `payloads/implementer.md`). `verify_return.py` checks the return mechanically:
+  an added `?:`, parameter default, zod `.optional()` / `.default(` / `.nullish()`
+  or Python `Optional[...]` / `| None` on a contract member's input flags the return
+  `optional-input` with `file:line` and the member; the flag is waived only with
+  `--optional-ok MEMBER=RULING`, the ruling citing the repository rule.
 
 Detail: `ref_section` with `phase-4-conditional` and the heading "Under Claude Code — two workflows, and resume over re-spawn". (read it before the first spawn under Claude Code.)
 
