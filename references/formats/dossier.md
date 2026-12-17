@@ -232,6 +232,10 @@ they bind a dossier created on or after its `SINCE` date.
   that adds a table, route, page or permission with no such line is a defect.
   No package owns a registry by default: give each one to a work package, or make
   it a contract-commit item.
+  The sibling grep has no file-type filter: a data fixture directory or snapshot
+  that holds one entry per member, and a spec that iterates a source registry to
+  assert each member has such an entry, are registries too (`plan/phase-4.md`,
+  "Fixtures and coverage specs are registries").
 - **`Importers:`** — one line per exported member: `Importers: <member> — <non-test
   production path>`. A member with no importer outside its own file and the tests
   is not exported: it stays module-local, or `Unused-export ignore: <member> — <why>`

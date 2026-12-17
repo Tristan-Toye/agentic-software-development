@@ -103,6 +103,11 @@ When your prompt is `PAYLOAD_FILE: <path>` (with `PAYLOAD_SHA256`), read that fi
    `CONTRACT-CHANGE:` with the signature you need and the reason — the
    orchestrator decides. A signature you change quietly breaks work you cannot
    see, and the failure will have no diagnosable cause.
+   see, and the failure will have no diagnosable cause. Making a contract input
+   optional (`?:`, a default value) is a change of the signature: when a caller
+   no longer type-checks, update the caller, and when you cannot, return
+   `CONTRACT-CHANGE:`. A repository rule on input shape (in the payload's
+   `REPO_KNOWLEDGE` or `REPO_STANDARDS`) outranks the cheap way out of a type error.
 3. **Never write or edit a test.** Not a new one, not a fixture, not a conftest.
    Testing is not your job in this run. If you think a promise in the contract
    is impossible to observe, say so in your report and implement it as written.

@@ -230,6 +230,19 @@ job.
 - **`TEST_COMMAND` emits progress inside the runtime's no-progress window,
   in a build directory that worktree owns**; a cold cross-platform or
   virtual-machine compile never appears in a payload (`work-on.md` Phase 4).
+- **A contract input is never relaxed to get past a type error (#868).** The
+  payload carries the repository's input-shape rule (a line of `REPO_KNOWLEDGE`
+  or `REPO_STANDARDS` when the profile or AGENTS.md has one; else say so in the
+  `PACKAGE` text, for example "only library inputs may be optional"). A type
+  error at a caller is fixed at the caller. Adding `?:` or a default
+  (`.default(...)`, `= []`) to a contract member's input is a `CONTRACT-CHANGE:`,
+  never a fix, and in `MODE: fix` a default that fails open (an absent gate
+  input read as "nothing to check") is a defect the review lenses flag. When
+  composing a `MODE: fix` payload, the returned diff is checked mechanically:
+  `verify_return.py` flags `OPTIONAL-INPUT: <file>:<line> <member>` for an added
+  `?:`, parameter default, zod `.optional()` / `.default(` / `.nullish()` or Python
+  `Optional[...]` / `| None` on a member the dossier's CONTRACT names. Only a
+  ruling that cites the repository rule clears it (`--optional-ok MEMBER=RULING`).
 - **The implementer never polls.** Compile, lint and its own package's tests run in the
   foreground; a long run is waited on with the blocking `--wait` of `run_tests.py` /
   `run_gates.py`. The no-polling hook (`shared/claude/no-poll.ts`) refuses
