@@ -98,6 +98,7 @@ a line the digest names. With `--log` it appends `SUITE: ci run <url> on <sha> �
 that did not start, or that failed before the suite ran — a checkout error,
 a missing secret, a cache step — is not a verdict: exit-2 semantics. Fix the
 CI wiring on your branch, or fall back to `local` for this head and log why.
+**`vacuous` is not green.** `wait_ci.py` exits 9 (the runner sends `CI RESULT <N>: vacuous <check names>`) when no check ran a job: every check was skipped, for example a PR stacked on a feature branch whose quality workflow triggers only on pull requests into the main branch. Nothing was verified. Never log `CI: green`; log `CI-COVERAGE: vacuous — <check names> skipped; evidence: <the local round checks that ran>` and do not wait on that head again. Phase 9 states it in the PR description.
 **A repository-declared recovery is not a question.** A repo can declare, in
 `.agentic/ci-recover.json`, a check that only its own command clears (the sealed
 secrets backup lacking a name this change made required: the command reseals it in

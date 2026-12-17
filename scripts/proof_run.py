@@ -4,7 +4,7 @@ check the proofs, and attach them to the PR and the ticket.
 
     proof_run.py applies --root R --dossier ID [--base REV]       does the proof phase apply; is it a GUI dossier
     proof_run.py stack up|down|url|status --root R                 the local stack, from the profile's commands
-    proof_run.py capture --root R --dossier ID --phase before|after [--steps F] [--out DIR] [--keep-stack] [--no-warmup]
+    proof_run.py capture --root R --dossier ID --phase before|after [--steps F] [--out DIR] [--keep-stack] [--no-warmup] [--no-preflight]
     proof_run.py itest   --root R --dossier ID [--tests a,b] [--out DIR] [--with-stack]
     proof_run.py verify  --root R --dossier ID [--bundle DIR] [--log DOSSIER]
     proof_run.py vrt     --root R (--local | --pr URL) [--log DOSSIER]
@@ -712,7 +712,8 @@ WARMUP_URL_TIMEOUT_MS = 90000
 GLOB_CHARS = set("*?{}[]()|\\^$+")
 
 
-def warmup_urls(flows: list[dict], phase: str, seen: set[str] | None = None) -> list[str]:
+def warmup_urls(flows: list[dict], phase: str, seen: set[str] | None = None,
+                actions: tuple[str, ...] = ("goto", "wait_for_url")) -> list[str]:
     """The URLs a throwaway pass visits before recording, so a dev server compiles each route once, outside
     the step timeouts: the `goto` targets and the concrete `wait_for_url` targets (no glob or regex
     characters) of the flows that run in `phase` (replay runs the `after` flows), in step order, each once.
@@ -733,7 +734,7 @@ def warmup_urls(flows: list[dict], phase: str, seen: set[str] | None = None) -> 
                     break
         for step in steps:
             action, arg = next(iter(step.items()))
-            if action not in ("goto", "wait_for_url") or not isinstance(arg, str):
+            if action not in actions or not isinstance(arg, str):
                 continue
             target = arg.split("#", 1)[0].strip()
             if not (target.startswith("/") or re.match(r"^https?://", target)) or target.startswith("//"):
@@ -746,9 +747,66 @@ def warmup_urls(flows: list[dict], phase: str, seen: set[str] | None = None) -> 
     return out
 
 
+SIGN_IN_RE = re.compile(r"/(sign-?in|log-?in|sign-?up|auth|sso|session/new)(/|$|\?)", re.I)
+NOT_FOUND_RE = re.compile(r"\b404\b|not found|could not be found|doesn'?t exist|does not exist", re.I)
+TITLE_RE = re.compile(r"<(title|h1)[^>]*>(.*?)</\1>", re.I | re.S)
+
+
+def route_problem(status: int, final_url: str, body: str, asked: str) -> str | None:
+    """Why a fetched route is not the page a proof wants: an HTTP error (404 first), a redirect to a sign-in page
+    the route is not, or a not-found page served with status 200 (its title or heading says so). None when it
+    is a page."""
+    if status >= 400:
+        return f"HTTP {status}"
+    if SIGN_IN_RE.search(final_url) and not SIGN_IN_RE.search(asked):
+        return f"redirected to sign-in: the proof login does not reach it"
+    for m in TITLE_RE.finditer(body[:200000]):
+        text = " ".join(re.sub(r"<[^>]+>", " ", m.group(2)).split())
+        if NOT_FOUND_RE.search(text):
+            return f"the not-found page (status {status}, {m.group(1).lower()} {text[:60]!r})"
+    return None
+
+
+def preflight(base: str, login_url: str | None, flows: list[dict], phase: str) -> list[str]:
+    """Request each `goto` of the phase's flows once, with the session the proof login creates, before any
+    screenshot. Returns one problem per route that is a 404, a sign-in redirect or a not-found page, each naming
+    the route, the status and the final URL; [] when every route is a page."""
+    import http.cookiejar
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
+                                         urllib.request.HTTPSHandler(context=ctx))
+
+    def fetch(target: str) -> tuple[int, str, str]:
+        try:
+            with opener.open(target, timeout=30) as resp:
+                return resp.status, resp.geturl(), resp.read(200000).decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            return e.code, e.geturl() or target, ""
+
+    try:
+        if login_url:
+            fetch(login_url)
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        return [f"the proof login URL could not be requested: {str(getattr(e, 'reason', None) or e)[:120]}"]
+    problems = []
+    for route in warmup_urls(flows, phase, actions=("goto",)):
+        target = route if route.startswith("http") else base.rstrip("/") + route
+        try:
+            status, final, body = fetch(target)
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            problems.append(f"{route}: unreachable ({str(getattr(e, 'reason', None) or e)[:120]})")
+            continue
+        why = route_problem(status, final, body, target)
+        if why:
+            problems.append(f"{route}: {why}; HTTP {status}, final URL {final}")
+    return problems
+
+
 def capture(root: str, did: str, phase: str, steps: str | None = None, out: str | None = None,
             keep_stack: bool = False, pdir: str | None = None, driver_env: dict | None = None,
-            warmup: bool = True) -> dict:
+            warmup: bool = True, check_routes: bool = True) -> dict:
     conf = proofs_conf(root)
     home = proofs_dir(root, did, pdir)
     steps = steps or os.path.join(home, "steps.json")
@@ -767,6 +825,17 @@ def capture(root: str, did: str, phase: str, steps: str | None = None, out: str 
         url = st.get("url") or base_url(root, conf)
         ensure_route(root, conf, url)
         env = dict(toolchain_env(root), **(driver_env or {}))
+        if check_routes:
+            # a login URL is one-use: the preflight takes its own, the driver's stays unspent
+            pre_url, pre_proc = login_process(root, conf) if spec.get("login", True) else (None, None)
+            try:
+                bad_routes = preflight(url, pre_url, spec["flows"], phase)
+            finally:
+                stop(pre_proc)
+            if bad_routes:
+                raise Failure("PROOF-PREFLIGHT: blocked before any screenshot; fix the route in steps.json, or raise "
+                              "the proof login's role in the worktree's own database for the capture (restore it "
+                              "afterwards, log it as a ruling):\n  " + "\n  ".join(bad_routes))
         if spec.get("login", True):
             login_url, login_proc = login_process(root, conf)
             if login_url:
@@ -1500,6 +1569,63 @@ def selftest() -> int:
         if not ok:
             bad.append(name + (f" — {detail}" if detail else ""))
 
+    # preflight: a 200 route, a 404 route, a not-found page served with 200, a sign-in redirect; the login cookie is kept
+    class _H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            ok = "sid=1" in (self.headers.get("Cookie") or "")
+            if self.path.startswith("/login"):
+                self.send_response(200)
+                self.send_header("Set-Cookie", "sid=1; Path=/")
+                self.end_headers()
+                self.wfile.write(b"<title>ok</title>")
+            elif self.path == "/ok":
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"<title>Settings</title><h1>Members</h1>")
+            elif self.path == "/soft":
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"<title>404: This page could not be found.</title>")
+            elif self.path == "/admin" and not ok:
+                self.send_response(302)
+                self.send_header("Location", "/sign-in")
+                self.end_headers()
+            elif self.path == "/sign-in":
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"<title>Sign in</title>")
+            elif self.path == "/admin":
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"<title>Admin</title>")
+            else:
+                self.send_response(404)
+                self.end_headers()
+                self.wfile.write(b"<title>x</title>")
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), _H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+
+    def pf(routes, login=True):
+        return preflight(base, base + "/login" if login else None,
+                         [{"name": "a", "steps": [{"goto": r} for r in routes] + [{"screenshot": "s"}]}], "after")
+
+    try:
+        check("preflight: a 200 route and a route behind the login pass", pf(["/ok", "/admin"]) == [], str(pf(["/ok", "/admin"])))
+        p404 = pf(["/ok", "/missing"])
+        check("preflight: a 404 route is named with its status", len(p404) == 1 and p404[0].startswith("/missing: HTTP 404"), str(p404))
+        psoft = pf(["/soft"])
+        check("preflight: a not-found page served with 200 is refused", len(psoft) == 1 and "not-found page" in psoft[0]
+              and "status 200" in psoft[0], str(psoft))
+        pred = pf(["/admin"], login=False)
+        check("preflight: a redirect to sign-in is refused", len(pred) == 1 and "sign-in" in pred[0] and "/sign-in" in pred[0], str(pred))
+    finally:
+        srv.shutdown()
+
     body0 = "Intro\n\n## Proofs — W-1\nold one\n\n## Notes\nkeep"
     b1 = pr_body_with(body0, "## Proofs — W-2\nnew two\n")
     b2 = pr_body_with(b1, "## Proofs — W-1\nnew one\n")
@@ -2010,6 +2136,8 @@ def main() -> int:
     p.add_argument("--out")
     p.add_argument("--keep-stack", action="store_true")
     p.add_argument("--no-warmup", action="store_true", help="skip the throwaway pass that compiles dev-server routes")
+    p.add_argument("--no-preflight", action="store_true",
+                   help="skip the route check (each goto requested once under the proof login before any screenshot)")
     p = sub.add_parser("itest")
     common(p)
     p.add_argument("--tests", help="comma list; default: the criteria's owner test files")
@@ -2066,7 +2194,7 @@ def main() -> int:
                 print(json.dumps(stack_status(a.root)))
         elif a.cmd == "capture":
             res = capture(a.root, a.dossier, a.phase, a.steps, a.out, a.keep_stack, a.proofs_dir,
-                          warmup=not a.no_warmup)
+                          warmup=not a.no_warmup, check_routes=not a.no_preflight)
             print(json.dumps(res, indent=2))
             return 0 if not res["errors"] else 1
         elif a.cmd == "itest":

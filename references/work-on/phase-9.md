@@ -263,6 +263,9 @@
    runs CI on it: `python3 ${PLUGIN_ROOT}/scripts/wait_ci.py --pr <N> --log <dossier>`
    (under the runner: end the turn with `RUNNER: WAITING ci:<N>` and read the
    `CI RESULT <N>: ...` it sends back; no loop of waiting calls).
+   On `vacuous` (no check ran a job) CI verified nothing: write one line in the PR description,
+   "CI ran no check on this head (<check names> skipped); verified by <the local round checks>",
+   next to the `CI-COVERAGE:` log line (phase-6.md), and never call the PR CI-green.
    The local suite does not run in CI's environment (a tool installed here
    but not on the runner, another OS), so a green local run does not prove
    the PR is green. Green: log `CI: green on <sha> (<run URL>)`. Red because

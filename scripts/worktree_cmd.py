@@ -65,6 +65,13 @@ def _fill(template: str, **fields: str) -> str:
     return out
 
 
+def worktree_name(path: str) -> str:
+    """The `{name}` of a profile command: the last part of PATH, in lower case. A worktree name becomes a host name and
+    a file name; on a case-insensitive disk the two cases are one file, so a repository script that cleans up "the other
+    one" would delete what it just wrote (`envoy-w-055`, never `envoy-W-055`)."""
+    return os.path.basename(os.path.normpath(path)).lower()
+
+
 def _shell(main: str, cmd: str) -> tuple[int, str]:
     p = subprocess.run(cmd, shell=True, cwd=main, capture_output=True, text=True, stdin=subprocess.DEVNULL)
     return p.returncode, (p.stdout + p.stderr).strip()
@@ -113,7 +120,7 @@ def add(root: str, path: str, branch: str, start: str | None = None, kind: str =
         rc, out = _git(root, "branch", branch, start or "HEAD")
         if rc != 0:
             raise WorktreeError(f"could not cut {branch} at {start or 'HEAD'}: {_last(out)}")
-    rc, out = _shell(main, _fill(create, path=os.path.abspath(path), name=os.path.basename(os.path.normpath(path)),
+    rc, out = _shell(main, _fill(create, path=os.path.abspath(path), name=worktree_name(path),
                                  branch=branch, main=main))
     if rc != 0:
         raise WorktreeError(f"worktree.create failed (exit {rc}): {_last(out)}")
@@ -132,7 +139,7 @@ def remove(root: str, path: str, force: bool = False) -> None:
             raise WorktreeError(f"git worktree remove {path} failed: {_last(out)}")
         return
     main = repo_profile.main_checkout(root)
-    rc, out = _shell(main, _fill(rm, path=os.path.abspath(path), name=os.path.basename(os.path.normpath(path)),
+    rc, out = _shell(main, _fill(rm, path=os.path.abspath(path), name=worktree_name(path),
                                  branch=branch_of(root, path), main=main))
     if rc != 0:
         raise WorktreeError(f"worktree.remove failed (exit {rc}): {_last(out)}")
@@ -190,8 +197,10 @@ def selftest() -> int:
             with open(os.path.join(td, "profiles", "envoy.json"), "w") as f:
                 json.dump({"worktree": {"create": "bin/create.sh {name} {branch}", "remove": "bin/remove.sh {name} --force"}}, f)
             p = add(e, os.path.join(td, "envoy-W-2"), "feat/W-2-y", "feature/q4")
-            want = os.path.join(td, "worktrees", "envoy-W-2")
+            want = os.path.join(td, "worktrees", "envoy-w-2")   # the command got {name} in lower case
             check("profile: the command's own path is returned", p == want, p)
+            check("profile: {name} is lower case for a mixed-case dossier ID",
+                  os.path.isdir(want) and worktree_name(os.path.join(td, "envoy-W-2")) == "envoy-w-2")
             check("profile: the command's setup ran", os.path.isfile(os.path.join(want, ".env.local")))
             check("profile: a new branch starts at the pipeline's start point, not the command's HEAD",
                   _git(e, "rev-parse", "feat/W-2-y")[1] == _git(e, "rev-parse", "feature/q4")[1])
