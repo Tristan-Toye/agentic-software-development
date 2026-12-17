@@ -122,6 +122,24 @@ When your prompt is `PAYLOAD_FILE: <path>` (with `PAYLOAD_SHA256`), read that fi
    beside its source citation. A member with none, or one marked `(unproven)`,
    is an `AMBIGUITY:` naming the member and the promise. Never run or settle
    the probe yourself.
+8a. Check schema rules on a store port (#863). For a member of a store port that
+   writes, the documentation must name each constraint of the written tables
+   that refuses a row or derives a value (CHECK, foreign key, unique index,
+   generated column, trigger) with the outcome per adapter, and one source of
+   truth for a fact stored in two columns. A writing member whose documentation
+   names no schema rule while its tables carry constraints, or says only what the
+   store does not check, is an `AMBIGUITY:` naming the member and the constraint.
+8b. Check the mode-by-case table (#875). For a member with an argument that
+   switches its path (an authority token, a dry-run flag, a caller kind), each
+   boundary case the documentation states (empty input, every item already done,
+   nothing chosen) must be stated for each value of that argument. A member whose
+   boundary cases are stated for one mode only is an `AMBIGUITY:` naming the member,
+   the case and the mode left unstated.
+8c. Check the registries (#860). For each new tool, table, route or permission the
+   stubs add, a documentation comment must name the registries that hold one
+   entry per member: the source registry, the fixture directory and the coverage
+   spec that iterates it. A new member with only its source registry named is an
+   `AMBIGUITY:` naming the member. You never read the dossier: the stubs carry it.
 9. Check moved behaviour. Where a stub says a behaviour is kept from a base, for
    each line that states how a moved member behaves (an order of side effects, a first value, an error text), ask: cited from the
    base body, or paraphrased? A behaviour with no base `path:line` is an

@@ -24,6 +24,17 @@
   that commit never share a working tree: `OWNED_PATHS` keeps the files
   disjoint but the index stays shared, so each gets its own worktree and
   branch. (Phase 4)
+  branch. (Phase 4)
+
+- **A ruling that makes an input optional cites the repository's input-shape
+  rule (#868).** Before any `PROVISIONAL-RULING:` or fix-round item that turns a
+  required contract input into an optional one (`?`, a default value, a parse
+  default), read the repository's binding rules on input shape (AGENTS.md, the
+  profile's `knowledge`) and cite the one that allows it on the ruling line.
+  With no citation the ruling is refused and the census of callers is done:
+  every caller and spec is updated. A default that fails open is never the safe
+  way out of a type error. The implementer payload carries the rule (below,
+  `payloads/implementer.md`).
 
 Detail: `ref_section` with `phase-4-conditional` and the heading "Under Claude Code — two workflows, and resume over re-spawn". (read it before the first spawn under Claude Code.)
 

@@ -403,6 +403,20 @@ and record, never how many the surface is entitled to, and write the
 unreached lines into `## Build log` — an unproven line is exactly what this
 check exists to find.
 
+**The spec column of the kill table comes from the importer graph, never from the
+source file's name.** For each mutated module run `python3
+scripts/affected_literals.py importers --root . --changed <mutated file>`, and keep
+the specs it lists that reference the mutated member (grep the member's name in
+each). Run the mutant against those specs. A function is often tested in a spec
+named after another file (repository list functions tested in a screening spec);
+the recorded run took the spec named after the repository file, ten mutants all
+survived, and the false weak-test signal nearly sent test authors back. A row
+whose spec list names no spec that imports the mutated module is refused: fix
+the row before the run. Before you report any survivor as weak, confirm that at
+least one spec in the run imports the mutated member (`NO-IMPORTER` means no
+spec does: the mutant says nothing about any test, and the member goes on the
+CI-only line).
+
 Route each result:
 
 - **`SURVIVED`** — first ask whether any reachable state distinguishes the
