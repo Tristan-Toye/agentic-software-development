@@ -1115,17 +1115,27 @@ def git_show(root: str, commit: str, path: str) -> str | None:
     return p.stdout.decode("utf-8", "replace") if p.returncode == 0 else None
 
 
+PATH_COMMENT_RE = re.compile(r"^\s*(?://|#)\s*`?([\w.@~-]+(?:/[\w.@~\[\]()-]+)*\.\w+)`?\s*$")
+
+
+def block_path_comment(line: str) -> str | None:
+    """#876: the path a block names in its first line (`// src/a.ts`, `# src/a.py`), or None."""
+    m = PATH_COMMENT_RE.match(line)
+    return m.group(1) if m else None
+
+
 def contract_blocks(lines: list[str]) -> list[tuple[str, int, int]]:
-    """(path, first body line, closing fence line) of each `### <path>` (or
-    `### New: `<path>``) code block under `## Contract`; `### Definitions` is
-    skipped, and so is a `### Changed: `<path>`` section with no code block
-    (a prose change)."""
+    """(path, first body line, closing fence line) of each code block under `## Contract` that names its file:
+    under a `### <path>` (or `### New: `<path>``) heading, or by a `// <path>` first line (#876; the comment stays
+    outside the span, so a rebuild keeps it). `### Definitions` is skipped, and so is a `### Changed: `<path>``
+    section with no code block (a prose change)."""
     hs = headings(lines)
     n = next((k for k, (_, lv, t) in enumerate(hs) if lv == 2 and t.strip("`").lower() == "contract"), None)
     if n is None:
         raise Refused("no `## Contract` section")
     end = next((j for j, lv, _ in hs[n + 1:] if lv <= 2), len(lines))
     out = []
+    claimed: set[int] = set()
     for k in range(n + 1, len(hs)):
         i, lv, title = hs[k]
         if i >= end:
@@ -1148,8 +1158,27 @@ def contract_blocks(lines: list[str]) -> list[tuple[str, int, int]]:
         close_i = next((j for j in range(open_i + 1, end) if lines[j].strip().startswith("```")), None)
         if close_i is None:
             raise Refused(f"`### {title}` has an unclosed code block")
-        out.append((path, open_i + 1, close_i))
-    return out
+        first = open_i + 1
+        named = block_path_comment(lines[first]) if first < close_i else None
+        if named and not os.path.splitext(path)[1]:
+            path, first = named, first + 1  # a descriptive heading: the block's first line names the file
+        claimed.update(range(open_i, close_i + 1))
+        out.append((path, first, close_i))
+    # #876: a fenced block outside any `### <path>` section that opens with `// <path>`
+    j = hs[n][0] + 1
+    while j < end:
+        if lines[j].strip().startswith("```") and j not in claimed:
+            close_i = next((m for m in range(j + 1, end) if lines[m].strip().startswith("```")), None)
+            if close_i is None:
+                break
+            named = block_path_comment(lines[j + 1]) if j + 1 < close_i else None
+            if named:
+                out.append((named, j + 2, close_i))
+            j = close_i
+        elif lines[j].strip().startswith("```"):
+            j = next((m for m in range(j + 1, end) if lines[m].strip().startswith("```")), end)
+        j += 1
+    return sorted(out, key=lambda b: b[1])
 
 
 SOURCE_EXTS = (".rs", ".py", ".cs", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")  # code_nav.TS_EXTS
@@ -1501,6 +1530,18 @@ def selftest() -> int:
     def check(name: str, ok: bool) -> None:
         if not ok:
             failures.append(name)
+
+    # #876: `// <path>` first-line blocks give the same blocks as the `### <path>` form, and the comment line stays outside the span
+    by_heading = "## Contract\n\n### src/a.ts\n\n```ts\nexport const a = 1\n```\n\n### src/b.ts\n\n```ts\nexport const b = 2\n```\n\n## Build log\n"
+    by_comment = "## Contract\n\n```ts\n// src/a.ts\nexport const a = 1\n```\n\n```ts\n// src/b.ts\nexport const b = 2\n```\n\n## Build log\n"
+    ln_h, ln_c = by_heading.split("\n"), by_comment.split("\n")
+    bh, bc = contract_blocks(ln_h), contract_blocks(ln_c)
+    check("// <path> blocks name the same files as ### <path> blocks", [b[0] for b in bh] == [b[0] for b in bc] == ["src/a.ts", "src/b.ts"])
+    check("// <path> block body excludes the path line", [ln_c[a:b] for _, a, b in bc] == [["export const a = 1"], ["export const b = 2"]])
+    mixed = "## Contract\n\n### Types\n\n```ts\n// src/t.ts\nexport type T = 1\n```\n\n## Build log\n".split("\n")
+    check("a descriptive heading yields to the // <path> first line", [b[0] for b in contract_blocks(mixed)] == ["src/t.ts"])
+    nopath = "## Contract\n\n```ts\n// just a note\nexport const a = 1\n```\n\n## Build log\n".split("\n")
+    check("a block with no path comment and no heading is not a contract block", contract_blocks(nopath) == [])
 
     new, n = append_log(SAMPLE, ["second", "- third", ""])
     check("log appends two bulleted lines", n == 2 and new.endswith("- first\n- second\n- third\n"))

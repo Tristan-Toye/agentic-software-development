@@ -202,6 +202,9 @@ them needs to see the others.
   heading has a `New:`/`Changed:` prefix) and rebuilds the block. A
   `### Changed: `<path>`` section with prose and no code block is allowed and
   `sync-contract` leaves it as written.
+  A fenced block under `## Contract` whose first line is `// <path>` (`# <path>`)
+  names its file as well, with or without a heading (#876); `sync-contract` keeps
+  that line and rebuilds the rest.
 - Documentation uses the language's own form: XML doc comments for C#, rustdoc
   for Rust, docstrings for Python, TSDoc for TypeScript, javadoc for Java.
   Never a bare `//` where the language has a documentation form.
