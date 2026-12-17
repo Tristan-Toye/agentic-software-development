@@ -10,8 +10,8 @@
 Importable: `surface(root, dossier=None, declared=False) -> dict`, `on_surface(path, symbol=None) -> dict`,
 `current_dossier(root) -> (ID|None, source)`.
 
-What is on the surface. Each `### <path>` code block under the dossier's `## Contract` names one file and its
-members (code_nav's parsers read the block: Rust, Python, C#, TypeScript and JavaScript). A member is on the surface
+What is on the surface. Each `### <path>` code block under the dossier's `## Contract`, and each fenced block
+whose first line is `// <path>` (or `# <path>`), names one file and its members (code_nav's parsers read the block: Rust, Python, C#, TypeScript and JavaScript). A member is on the surface
 when the file in the checkout `R` has that member with a doc comment above it (rustdoc, docstring, XML doc, JSDoc). A
 file is on the surface when at least one of its members is. So the surface follows the build: empty before Phase 2
 writes the stubs, the contract members while the docs are in the files, and empty again once a repository with
@@ -264,6 +264,16 @@ def selftest() -> int:
             s = surface(tmp, "W-77")
             check("before the stubs: no file carries the docs, empty surface", s["files"] == [] and s["symbols"] == [], s)
 
+            # #876: blocks that name their file in a `// <path>` first line give the same surface
+            alt = DOSSIER.replace("### New: `src/calc.ts`\n\n```ts\n", "```ts\n// src/calc.ts\n").replace(
+                "### `src/lib.rs`\n\n```rust\n", "```rust\n// src/lib.rs\n").replace(
+                "### `schema.sql`\n\n```sql\n", "```sql\n-- schema.sql\n")
+            with open(os.path.join(tmp, ".discovery", "dossiers", "W-78-alt.md"), "w") as fh:
+                fh.write(alt.replace("W-77", "W-78"))
+            a78 = surface(tmp, "W-78", declared_only=True)
+            check("// <path> blocks: the same declared surface as ### <path>",
+                  (a78["files"] == ["src/calc.ts", "src/lib.rs"] and sorted(map(str, a78["symbols"])) == sorted(map(str, surface(tmp, "W-77", declared_only=True)["symbols"]))), a78)
+            os.remove(os.path.join(tmp, ".discovery", "dossiers", "W-78-alt.md"))
             wt = os.path.join(tmp, "wt")
             git("worktree", "add", "-q", "-b", "feat/W-77-demo", wt)
             with open(os.path.join(wt, "src", "calc.ts"), "w") as fh:

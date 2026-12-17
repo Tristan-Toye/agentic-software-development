@@ -27,6 +27,7 @@ import argparse
 import copy
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -98,6 +99,30 @@ def _viewports(v):
 def _waivers(v):
     ok = isinstance(v, list) and all(isinstance(x, dict) and set(x) == {"match", "reason"} and all(isinstance(x[k], str) and x[k].strip() for k in x) for x in v)
     return None if ok else "is a list of {\"match\": str, \"reason\": str} (both non-empty)"
+
+
+def _layer_rules(v):
+    ok = isinstance(v, list) and all(
+        isinstance(x, dict) and set(x) == {"paths", "forbid", "rule"} and all(isinstance(x[k], str) and x[k].strip() for k in x)
+        for x in v)
+    if ok:
+        for x in v:
+            try:
+                re.compile(x["forbid"])
+            except re.error as err:
+                return f"has a `forbid` that is not a regular expression ({err})"
+        return None
+    return "is a list of {\"paths\": glob, \"forbid\": regex, \"rule\": str} (all non-empty)"
+
+
+def _regex_or_null(v):
+    if v is None:
+        return None
+    try:
+        re.compile(v)
+    except (re.error, TypeError):
+        return "is null or a regular expression"
+    return None
 
 
 def _attach(v):
@@ -194,6 +219,7 @@ SCHEMA = {
     "command_runs": ("session", "runner"),
     "knowledge": _NULL_STR,
     "closeout_review": {"command": _NULL_STR},
+    "contract_lint": {"tag_shape": _regex_or_null, "layer_rules": _layer_rules},
     "plan": {"max_production_lines": _positive_int, "max_test_ratio": _positive_number},
     "review": {"frame_reviewers": _str_list},
     "auto_work": {"mode": ("full", "handoff"), "plan_blocked": bool, "followups": ("auto", "approve")},
@@ -463,6 +489,8 @@ def selftest() -> int:
                     ({"delivery": {"tests_pr": "separate"}}, "delivery.tests_pr"),
                     ({"plan": {"max_production_lines": 0}}, "plan.max_production_lines"),
                     ({"plan": {"max_test_ratio": 0}}, "plan.max_test_ratio"),
+                    ({"contract_lint": {"layer_rules": [{"paths": "a", "forbid": "(", "rule": "r"}]}}, "contract_lint.layer_rules"),
+                    ({"contract_lint": {"tag_shape": "("}}, "contract_lint.tag_shape"),
                     ({"plan": {"max_test_ratio": "1.5"}}, "plan.max_test_ratio"),
                     ({"review": {"frame_reviewers": "alice"}}, "review.frame_reviewers"),
                     ({"knowledge": ["docs"]}, "knowledge"),
