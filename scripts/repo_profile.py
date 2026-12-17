@@ -37,7 +37,7 @@ DEFAULTS_FILE = os.path.join(PLUGIN_ROOT, "config", "profile-defaults.json")
 LANGUAGES = ("rust", "python", "csharp", "typescript")
 ROLES = ("orchestrator", "plan", "implementer", "unit-test-author", "integration-test-author", "reviewer",
          "reviewer:plan", "reviewer:style", "reviewer:architecture", "reviewer:performance",
-         "reviewer:correctness", "reviewer:tests", "document-drafter")
+         "reviewer:correctness", "reviewer:tests", "reviewer:ux", "document-drafter")
 
 # Every key a profile may set, with its check. A dict value is a nested section; a tuple is an enum;
 # a type is an isinstance check; a callable returns an error text or None.
@@ -76,6 +76,10 @@ def _positive_int(v):
     return None if isinstance(v, int) and not isinstance(v, bool) and v > 0 else "is a positive integer"
 
 
+def _positive_number(v):
+    return None if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 else "is a positive number"
+
+
 def _viewports(v):
     if not isinstance(v, list) or not v:
         return "is a non-empty list of {\"name\": str, \"width\": int, \"height\": int}"
@@ -97,11 +101,11 @@ def _waivers(v):
 
 
 def _attach(v):
-    if v == "ticket-links":
+    if v in ("pr-inline", "ticket-links"):
         return None
     if isinstance(v, str) and v.startswith("commit:") and v[7:].strip("/") and ".." not in v[7:].split("/"):
         return None
-    return "is \"ticket-links\" or \"commit:<directory in the repository>\""
+    return "is \"pr-inline\", \"ticket-links\" or \"commit:<directory in the repository>\""
 
 
 def _standards(v):
@@ -164,6 +168,7 @@ SCHEMA = {
                  "unbatched": ("shared", "own")},
         "kanban": {"target": str, "verify": ("ci", "proofs")},
         "merge_method": ("merge", "squash", "rebase"),
+        "tests_pr": ("stacked", "inline"),
         "host": ("github", "bitbucket"),
         "token_file": _NULL_STR,
         "token_var": _NULL_STR,
@@ -189,7 +194,9 @@ SCHEMA = {
     "command_runs": ("session", "runner"),
     "knowledge": _NULL_STR,
     "closeout_review": {"command": _NULL_STR},
-    "auto_work": {"mode": ("full", "handoff"), "plan_blocked": bool},
+    "plan": {"max_production_lines": _positive_int, "max_test_ratio": _positive_number},
+    "review": {"frame_reviewers": _str_list},
+    "auto_work": {"mode": ("full", "handoff"), "plan_blocked": bool, "followups": ("auto", "approve")},
 }
 
 
@@ -389,9 +396,9 @@ def selftest() -> int:
             check("deep merge keeps sibling defaults", p["features"]["adr"] is True and p["features"]["visual_review"] is False)
             check("tracker merged", p["tracker"] == {"kind": "linear", "via": "api", "require_issue": False, "team": "ENG", "token_file": None})
             check("feature()", feature(repo, "visual_review") is False and feature(repo, "adr") is True)
-            check("proofs default: off, two viewports, ticket links, block",
+            check("proofs default: off, two viewports, inline PR images, block",
                   p["features"]["proofs"] is False and [v["width"] for v in p["proofs"]["gui"]["viewports"]] == [1440, 390]
-                  and p["proofs"]["attach"] == "ticket-links" and p["proofs"]["data_check"] == "block")
+                  and p["proofs"]["attach"] == "pr-inline" and p["proofs"]["data_check"] == "block")
             check("a proofs profile validates", validate(_merge(defaults(), {
                 "features": {"proofs": True},
                 "proofs": {"stack": {"up": "make up", "url": "make url", "allowed_dumps": ["demo"]},
@@ -399,6 +406,8 @@ def selftest() -> int:
                            "gui": {"paths": ["web/**/*.tsx"], "playwright_from": "web"},
                            "data_check": "warn", "attach": "commit:docs/proofs",
                            "vrt": {"local_check": "make vrt-tags", "ci_check": "VRT", "comment_marker": "<!-- vrt -->"}}})) == [])
+            for mode in ("pr-inline", "ticket-links"):
+                check(f"proofs.attach {mode} validates", validate(_merge(defaults(), {"proofs": {"attach": mode}})) == [])
             check("get() dotted", get(repo, "tracker.kind") == "linear")
             check("new switches default off", feature(repo, "stress_test") is False
                   and feature(repo, "closeout_review") is False and get(repo, "glossary") is None
@@ -449,10 +458,17 @@ def selftest() -> int:
                     ({"features": {"closeout_review": True}}, "closeout_review.command"),
                     ({"auto_work": {"mode": "half"}}, "auto_work.mode"),
                     ({"auto_work": {"plan_blocked": "yes"}}, "auto_work.plan_blocked"),
+                    ({"auto_work": {"followups": "ask"}}, "auto_work.followups"),
                     ({"glossary": 3}, "glossary"),
+                    ({"delivery": {"tests_pr": "separate"}}, "delivery.tests_pr"),
+                    ({"plan": {"max_production_lines": 0}}, "plan.max_production_lines"),
+                    ({"plan": {"max_test_ratio": 0}}, "plan.max_test_ratio"),
+                    ({"plan": {"max_test_ratio": "1.5"}}, "plan.max_test_ratio"),
+                    ({"review": {"frame_reviewers": "alice"}}, "review.frame_reviewers"),
                     ({"knowledge": ["docs"]}, "knowledge"),
                     ({"proofs": {"data_check": "maybe"}}, "proofs.data_check"),
                     ({"proofs": {"attach": "commit:../x"}}, "proofs.attach"),
+                    ({"proofs": {"attach": "pr-links"}}, "proofs.attach"),
                     ({"proofs": {"gui": {"viewports": [{"name": "d", "width": 0, "height": 9}]}}}, "proofs.gui.viewports"),
                     ({"proofs": {"stack": {"ready_timeout": True}}}, "proofs.stack.ready_timeout"),
                     ({"proofs": {"stack": {"register": 5}}}, "proofs.stack.register"),
@@ -487,6 +503,11 @@ def selftest() -> int:
             r = subprocess.run([sys.executable, os.path.abspath(__file__), "check", "--file", inrepo],
                                capture_output=True, text=True, env=os.environ)
             check("CLI check on bad file exits 1", r.returncode == 1)
+            os.environ.pop("ASD_PROFILE", None)
+            with open(inrepo, "w") as f:
+                json.dump({"auto_work": {"followups": "approve"}}, f)
+            check("auto_work.followups: approve loads over the default auto",
+                  load(repo)["auto_work"]["followups"] == "approve" and defaults()["auto_work"]["followups"] == "auto")
     finally:
         for k, v in saved.items():
             if v is None:

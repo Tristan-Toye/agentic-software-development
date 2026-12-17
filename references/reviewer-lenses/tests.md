@@ -66,5 +66,25 @@ The orchestrator adds the row to the repo's exempt table, so the next build's
 scan reads the line as ruled. A marker you cannot clear with a mechanism is a
 CR or a `PRODUCT-RACE:`, never an exemption.
 
+## Redundancy — tests that cost lines and prove nothing new
+
+Beside stability, `SCOPE` is read for tests the budget does not need
+(`plan.max_test_ratio`, `sub-agents/unit-test-author.md`, "Test budget"). Flag, as
+a CR with `path:line` and the test it duplicates:
+
+- several tests that differ only in the value of one field or one enum member
+  (they become an `it.each` table);
+- a test of library or framework behaviour (the schema library rejects a wrong
+  type, the ORM stores the column);
+- a test that drives a branch another test already drives, with other data;
+- a database or route spec that repeats what a unit spec proves from the contract;
+- a large inline fixture that a small builder with overrides would replace.
+
+The CR names the test to keep and the tests to merge or delete, and states that
+the kept test fails when the promised behaviour breaks (the same observation, the
+same expected value). **Never flag a security, authorization or regression test**:
+those stay, however similar they look. A redundancy CR is `P2`, never blocking,
+unless the PR is over the ratio and its description gives no reason.
+
 The `tests` lens never asks for a change outside a test file, and its CRs go
 back to the test's author, not to an implementer.

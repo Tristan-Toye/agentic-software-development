@@ -130,7 +130,8 @@ the whole-list receipt. The full mode (no `--round`) stays for /stub.
 A repository whose profile says `contract_docs: strip_before_push` forbids the contract's doc comments in
 its lint (Envoy: `envoy/restrict-comments`), yet they exist during the build and are stripped before the
 first push (`strip_contract_docs.py`). While the working tree still holds contract docs this build added
-(`strip_contract_docs.docs_present()`), `auto` (the default) does not run the lint gates: each is
+(`strip_contract_docs.docs_present()`: any doc block of a contract member still on disk, the same check the
+strip reports its `LEFT` lines from, so a stripped tree reads as none), `auto` (the default) does not run the lint gates: each is
 reported `SKIP <gate> — deferred: contract docs in the tree; lint runs after the strip`, and the run
 prints `CONTRACT-DOCS: present — lint gate(s) deferred to after the strip: ...`. Lint runs on the stripped
 tree: the round check before the first push, and CI. Once the tree holds none, the gates run as written
@@ -1838,6 +1839,44 @@ def selftest_contract_docs(check) -> None:
             with contextlib.redirect_stdout(io.StringIO()):
                 check("strict: never", contract_docs_deferral(td, "strict", gates) == {})
                 check("auto: no contract docs in the tree, nothing deferred", contract_docs_deferral(td, "auto", gates) == {})
+            # #803: a stub with the multi-line shapes (overload, type alias, typed const): auto defers while the docs are on
+            # disk and picks strict (defers nothing) once the strip removed them all
+            import strip_contract_docs as scd
+            genv = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+                    "GIT_COMMITTER_EMAIL": "t@t", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
+
+            def git(*a: str) -> None:
+                subprocess.run(["git", "-C", td, *a], capture_output=True, check=True, env=genv)
+
+            subprocess.run(["git", "-C", td, "symbolic-ref", "HEAD", "refs/heads/main"], check=True)
+            os.makedirs(os.path.join(td, "src"))
+            os.makedirs(os.path.join(td, ".discovery", "dossiers"))
+            with open(os.path.join(td, "src", "s.ts"), "w") as fh:
+                fh.write("export const keep = 1\n")
+            git("add", "-A")
+            git("commit", "-q", "--no-gpg-sign", "-m", "base")
+            git("update-ref", "refs/remotes/origin/main", "main")
+            git("checkout", "-q", "-b", "feat/W-9-x")
+            with open(os.path.join(td, "src", "s.ts"), "w") as fh:
+                fh.write(scd.SHAPES_HEAD)
+            with open(os.path.join(td, ".discovery", "dossiers", "W-9-x.md"), "w") as fh:
+                fh.write("---\nid: W-9\n---\n## Contract\n\n### `src/s.ts`\n\n```ts\n"
+                         "export function parse(a: string): string;\nexport type Pair<T> = { a: T };\n"
+                         "export const config: Readonly<Config>;\nexport const handler: (r: Request) => Response;\n"
+                         "```\n\n## Work packages\n")
+            git("add", "-A")
+            git("commit", "-q", "--no-gpg-sign", "-m", "build")
+            with open(prof, "w") as fh:
+                json.dump({"contract_docs": "strip_before_push", "branches": {"base": "main", "release": None}}, fh)
+            with contextlib.redirect_stdout(io.StringIO()):
+                before = contract_docs_deferral(td, "auto", gates)
+            check("auto: contract docs of the stub on disk defer the lint gates", sorted(before) == ["check", "lint"])
+            surf = scd.contract_surface(td, "W-9")
+            scd.strip(td, surf, scd.merge_base(td, "origin/main"))
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                after = contract_docs_deferral(td, "auto", gates)
+            check("auto: the stripped tree picks strict (nothing deferred)", after == {} and "none in the tree" in buf.getvalue())
             gf = os.path.join(td, "gates.txt")
             with open(gf, "w") as fh:
                 fh.write("lint: exit 3\nunit: true\n")

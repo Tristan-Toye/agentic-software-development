@@ -118,6 +118,14 @@ index steps of the list above:
   prints the path, `<adr.dir>/<YYYYMMDDHHMM>-<slug>.md`, with the scaffold.
   The timestamp is the id. Do not run `claim_id.py`; there is no number to
   claim and no collision to settle at Phase 9.
+- **The id is per minute: one scaffold per minute.** `bin/adr new` takes its
+  id from the local clock to the minute. Two calls in one minute print the same
+  id, and `bin/adr link` and `bin/adr supersede` cannot tell the records apart.
+  Create the scaffolds one at a time. After each call, check its printed id
+  against the ids already under `adr.dir`; on a match, delete that scaffold,
+  wait until the minute turns and create it again. Create every scaffold
+  before any drafter fills one. `validate_pipeline.py --base origin/<target>`
+  reports a DEFECT when two ADRs this branch added share one id.
 - **The drafter fills the scaffold.** Give `document-drafter` that path as
   `TARGET_PATHS` and `ADR_FORMAT: envoy-bin-adr`. It replaces the three
   scaffold comments and keeps the H1, the Status line and the Date line.
@@ -176,12 +184,17 @@ never waits on a conversation that may never happen.
 **Where it goes, with a `knowledge` directory.** When the profile names one
 (`references/formats/repo-knowledge.md`), a lesson about this repository is
 knowledge: write it as a fact bullet with its `Source:` into the area file
-whose `paths:` cover it, or a new area file when none fits, and end it with the
+whose `paths:` cover it (a new area file only when none fits), and end it with the
 `Why:` trail below. Then also correct every fact an agent reported this run as
 `KNOWLEDGE-STALE:` (check the code first; a report can be wrong). Both ride the
 PR under `## Pending ratification`, like a rule. The rest of this step (the
 bar, check or rule text, graduation) applies unchanged, and the rules file
 below is not used.
+
+**Keep it dense.** Write the lesson only when the code does not show it
+(`repo-knowledge.md`, "Rules for the text": no restating the code, fewer
+and denser files). A lesson a reader finds by opening the `Source:` file is
+dropped; one that fits an existing bullet extends it.
 
 **Where it goes, without one.** The repo's own rules file, committed with the ADRs. Look
 for one first (`docs/adr/RULES.md`, a rules section in `CLAUDE.md`, an

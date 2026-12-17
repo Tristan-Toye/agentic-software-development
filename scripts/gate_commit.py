@@ -15,7 +15,7 @@ instead of a transcript.
 
 # Usage
 
-    gate_commit.py --root X --paths p1,p2 -m MESSAGE
+    gate_commit.py --root X --paths p1,p2 -m SUBJECT [-m BODY ...]
                    [--gates FILE] [--sign] [--no-verify] [--push]
                    [--forbid-id DOSSIER_ID] [--contract]
     gate_commit.py --selftest
@@ -24,7 +24,15 @@ instead of a transcript.
 absolute inside it). `.`, the root itself and a path outside the root are
 refused: there is no way to say "everything". Every named path must have a
 change (modified, deleted, or untracked) or the call is refused before any
-gate runs.
+gate runs. A path that exists (or is tracked) literally is a literal path, even
+when it holds `[` `]` `(` `)` (a Next.js `[orgSlug]` route folder); git gets it as
+`:(literal)PATH`. Only a path that is not there and holds `*`, `?` or `[` is
+refused as a glob. A directory path stands for `git ls-files` of it (tracked and
+untracked, never gitignored): the `--forbid-id` and hook-rewrite scans skip
+`node_modules/` and `.next/`.
+
+`-m` repeats like `git commit -m`: the first is the subject, each later one a
+body paragraph. At least one non-empty `-m` is required.
 
 `--forbid-id ID` (local mode: the dossier is gitignored, so its id means
 nothing in a commit) refuses the commit when ID appears in the commit
@@ -72,6 +80,9 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import footprint_paths as fpp  # noqa: E402  the shared literal-path rules (#807, #822)
+
 GIT = "/usr/bin/git" if os.path.exists("/usr/bin/git") else "git"
 MAX_LINES = 12
 SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -100,7 +111,8 @@ def normalise_paths(root: str, raw: str) -> list[str]:
         rel = os.path.relpath(absolute, real_root)
         if rel == "." or rel == ".." or rel.startswith(".." + os.sep):
             raise ValueError(f"path {item!r} is the root or outside it; name the files to commit")
-        if re.search(r"[*?\[]", rel):
+        literal = os.path.lexists(absolute) or git(root, "ls-files", "--error-unmatch", "--", fpp.literal_pathspec(rel))[0] == 0
+        if fpp.is_glob(rel) and not literal:
             raise ValueError(f"path {item!r} is a glob; name the files to commit")
         out.append(rel)
     if not out:
@@ -129,26 +141,33 @@ def run_gates(root: str, gates: str, paths: list[str]) -> tuple[bool, list[str]]
     return proc.returncode == 0, kept
 
 
-def commit_cmd(message: str, paths: list[str], sign: bool, no_verify: bool) -> list[str]:
-    cmd = ["commit", "-m", message]
+def commit_cmd(message: str | list[str], paths: list[str], sign: bool, no_verify: bool) -> list[str]:
+    """`git commit` with each message as its own -m (the first is the subject) and every path literal."""
+    cmd = ["commit"]
+    for m in ([message] if isinstance(message, str) else message):
+        cmd += ["-m", m]
     if sign:
         cmd.append("-S")
     if no_verify:
         cmd.append("--no-verify")
-    return cmd + ["--", *paths]
+    return cmd + ["--", *(fpp.literal_pathspec(p) for p in paths)]
+
+
+def tracked_or_new_files(root: str, rel: str) -> list[str]:
+    """The files `rel` stands for: itself, or for a directory what `git ls-files` lists under it
+    (tracked and untracked, never gitignored: no node_modules/, .next/)."""
+    full = os.path.join(root, rel)
+    if not os.path.isdir(full):
+        return [rel]
+    rc, out = git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", fpp.literal_pathspec(rel))
+    return [f for f in out.split("\0") if f] if rc == 0 else []
 
 
 def forbidden_id_hits(root: str, paths: list[str], dossier_id: str) -> list[str]:
     """Files under `paths` whose name or text carries `dossier_id`."""
     files: list[str] = []
     for rel in paths:
-        full = os.path.join(root, rel)
-        if os.path.isdir(full):
-            for base, dirs, names in os.walk(full):
-                dirs[:] = [d for d in dirs if d != ".git"]
-                files += [os.path.relpath(os.path.join(base, n), root) for n in names]
-        else:
-            files.append(rel)
+        files += tracked_or_new_files(root, rel)
     hits = []
     for rel in files:
         if dossier_id in rel:
@@ -171,12 +190,10 @@ def snapshot(root: str, paths: list[str]) -> dict[str, bytes]:
     """The bytes of every file under the named paths, as the author left them."""
     out: dict[str, bytes] = {}
     for rel in paths:
-        full = os.path.join(root, rel)
-        files = [os.path.join(b, n) for b, d, ns in os.walk(full) for n in ns if ".git" not in d] if os.path.isdir(full) else [full]
-        for f in files:
+        for f in tracked_or_new_files(root, rel):
             try:
-                with open(f, "rb") as fh:
-                    out[os.path.relpath(f, root)] = fh.read()
+                with open(os.path.join(root, f), "rb") as fh:
+                    out[f] = fh.read()
             except OSError:
                 pass
     return out
@@ -233,7 +250,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--root", help="the worktree to commit in")
     ap.add_argument("--paths", action="append",
                     help="comma list of the files or directories to stage and commit; a repeated flag adds to the list")
-    ap.add_argument("-m", "--message", help="the commit message")
+    ap.add_argument("-m", "--message", action="append",
+                    help="the commit message; repeat for a body: the first is the subject, each later one its own paragraph")
     ap.add_argument("--gates", help="a run_gates.py gates file; its gates run before anything is staged")
     ap.add_argument("--sign", action="store_true", help="commit with -S")
     ap.add_argument("--no-verify", action="store_true", help="skip the repository's commit hooks")
@@ -248,6 +266,8 @@ def main(argv: list[str] | None = None) -> int:
         return selftest()
     if not (args.root and args.paths and args.message):
         ap.error("--root, --paths and -m are required unless --selftest")
+    if any(not m.strip() for m in args.message):
+        ap.error("-m must not be empty")
     root = os.path.abspath(args.root)
     rc, out = git(root, "rev-parse", "--is-inside-work-tree")
     if rc != 0 or out != "true":
@@ -269,13 +289,13 @@ def main(argv: list[str] | None = None) -> int:
             return refuse(out_lines, reason)
     if args.forbid_id:
         hits = forbidden_id_hits(root, paths, args.forbid_id)
-        if args.forbid_id.lower() in (args.message or "").lower():
+        if args.forbid_id.lower() in "\n".join(args.message).lower():
             hits.insert(0, "the commit message")
         if hits:
             return refuse(out_lines, f"the dossier id {args.forbid_id} is local and gitignored; "
                           f"cite the Jira key instead, in: " + ", ".join(hits[:4]))
     for path in paths:
-        rc, status = git(root, "status", "--porcelain", "--untracked-files=all", "--", path)
+        rc, status = git(root, "status", "--porcelain", "--untracked-files=all", "--", fpp.literal_pathspec(path))
         if rc != 0:
             return refuse(out_lines, f"git status failed for {path}: {status[:120]}")
         if not status.strip():
@@ -292,7 +312,7 @@ def main(argv: list[str] | None = None) -> int:
     # #262: snapshot the author's bytes before the commit hooks run. A hook that rewrites a staged file (a spell
     # fixer with --write-changes, a formatter) changes a test's input or expected literal and the test can still pass.
     before = snapshot(root, paths)
-    rc, text = git(root, "add", "--", *paths)
+    rc, text = git(root, "add", "--", *(fpp.literal_pathspec(p) for p in paths))
     if rc != 0:
         return refuse(out_lines, f"git add failed: {text[:200]}")
     rc, text = git(root, *commit_cmd(args.message, paths, args.sign, args.no_verify))
@@ -362,7 +382,8 @@ def selftest() -> int:
             fh.write(text)
 
     check("commit_cmd adds -S only with --sign", "-S" in commit_cmd("m", ["a"], True, False) and "-S" not in commit_cmd("m", ["a"], False, False))
-    check("commit_cmd ends with the pathspec", commit_cmd("m", ["a", "b"], False, True)[-3:] == ["--", "a", "b"] and "--no-verify" in commit_cmd("m", ["a"], False, True))
+    check("commit_cmd ends with the literal pathspec", commit_cmd("m", ["a", "b"], False, True)[-3:] == ["--", ":(literal)a", ":(literal)b"] and "--no-verify" in commit_cmd("m", ["a"], False, True))
+    check("commit_cmd passes each message as its own -m", commit_cmd(["s", "b"], ["a"], False, False)[:5] == ["commit", "-m", "s", "-m", "b"])
     check("clamp bounds the output", len(clamp([str(i) for i in range(40)])) == MAX_LINES and clamp(["a"]) == ["a"])
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -416,6 +437,52 @@ def selftest() -> int:
         check("a repeated --paths commits both paths, never only the last",
               rc == 0 and sorted(names.splitlines()) == ["a.txt", "b.txt"])
         _, head = git(root, "rev-parse", "HEAD")
+
+        # #804: the first -m is the subject, each later one the body.
+        write(root, "a.txt", "a2c\n")
+        rc, out = call(["--root", root, "--paths", "a.txt", "-m", "docs(adr): the subject", "-m", "the body", "-m", "second paragraph"])
+        check("two -m values commit: subject is the first", rc == 0 and git(root, "log", "-1", "--format=%s")[1] == "docs(adr): the subject")
+        check("two -m values commit: the body holds the rest, each its own paragraph",
+              git(root, "log", "-1", "--format=%b")[1] == "the body\n\nsecond paragraph")
+        write(root, "a.txt", "a2d\n")
+        try:
+            rc, out = call(["--root", root, "--paths", "a.txt", "-m", "subject", "-m", "  "])
+        except SystemExit as err:
+            rc = err.code
+        check("an empty -m is refused, nothing committed", rc == 2 and git(root, "log", "-1", "--format=%s")[1] == "docs(adr): the subject")
+        git(root, "checkout", "--", "a.txt")
+        _, head = git(root, "rev-parse", "HEAD")
+
+        # #807: a literal path with brackets and parentheses is committed, never refused as a glob.
+        slug = "apps/web/app/(app)/[orgSlug]/chat/[id]"
+        os.makedirs(os.path.join(root, slug))
+        write(root, slug + "/page.tsx", "export default 1\n")
+        write(root, "apps/web/app/(app)/[orgSlug]/x.tsx", "x\n")
+        rc, out = call(["--root", root, "--paths", slug + "/page.tsx", "-m", "feat: dynamic route"])
+        _, names = git(root, "show", "--name-only", "--format=", "HEAD")
+        check("#807: a file under a [slug] folder commits through --paths", rc == 0 and names == slug + "/page.tsx")
+        check("#807: the literal pathspec leaves a sibling [slug] file out", "?? apps/web/app/(app)/[orgSlug]/x.tsx" in git(root, "status", "--porcelain")[1])
+        rc, out = call(["--root", root, "--paths", "apps/web/app/(app)/[orgSlug]", "-m", "feat: the folder"])
+        _, names = git(root, "show", "--name-only", "--format=", "HEAD")
+        check("#807: a [slug] directory path commits its files", rc == 0 and names == "apps/web/app/(app)/[orgSlug]/x.tsx")
+        rc, out = call(["--root", root, "--paths", "apps/web/app/[nope]/*.tsx", "-m", "x"])
+        check("#807: a bracketed path that does not exist is still refused as a glob", rc == 2)
+        # #807: the --forbid-id scan reads git ls-files of a directory, never gitignored node_modules or .next.
+        write(root, ".gitignore", "node_modules/\n.next/\n")
+        os.makedirs(os.path.join(root, "web/node_modules/pkg"))
+        os.makedirs(os.path.join(root, "web/.next"))
+        write(root, "web/node_modules/pkg/index.js", "W-777 in a dependency\n")
+        write(root, "web/.next/build.js", "W-777 in a build\n")
+        write(root, "web/src.ts", "clean\n")
+        rc, out = call(["--root", root, "--paths", "web,.gitignore", "-m", "feat: web", "--forbid-id", "W-777"])
+        _, names = git(root, "show", "--name-only", "--format=", "HEAD")
+        check("#807: --forbid-id skips gitignored files under a directory path", rc == 0 and sorted(names.splitlines()) == [".gitignore", "web/src.ts"])
+        write(root, "web/src.ts", "now W-777\n")
+        rc, out = call(["--root", root, "--paths", "web", "-m", "feat: web 2", "--forbid-id", "W-777"])
+        check("#807: --forbid-id still refuses a tracked file with the id", rc == 1 and "web/src.ts (text)" in out and "node_modules" not in out)
+        git(root, "checkout", "--", "web/src.ts")
+        _, head = git(root, "rev-parse", "HEAD")
+        write(root, "a.txt", "a3\n")
 
         # A failing gate refuses; nothing is staged.
         write(root, "a.txt", "a3\n")

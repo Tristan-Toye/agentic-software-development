@@ -47,6 +47,14 @@ head branch, `../<repo>-<ID>-merge`, made from `origin/<head>`
 (`.worktree-setup.sh` when the repository has one). Never reuse a worktree
 that holds uncommitted work.
 
+A stack under the profile's `delivery.tests_pr: stacked` has the dossier's tests
+PR (`tests_pr:`) on top of its functional PR: the functional branch is below it,
+so it is handled like any upper layer (merge the updated functional head in, then
+the tests head is pushed). The queue merges the tests PR into the functional
+branch first and the functional PR into the stub after; a conflict in the tests
+branch is resolved in the tests branch, never by moving a test file onto the
+functional branch.
+
 ## Step 2 — Merge the base in, keep both sides
 
 For the bottom pull request: `before=$(git rev-parse HEAD)` (Step 4 needs it), then `git merge --no-ff origin/<base>` (the stub).

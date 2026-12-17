@@ -135,6 +135,17 @@ row in Phase 3. Log `SPIKE: <question> — <result>` in the findings file.
    couples modules that are separate today, or hides a failure is `awkward`:
    Phase 3 then names it on the card as considered and does not recommend it.
    Not a solved problem → `STANDARD: none — <why this is specific to the product>`.
+
+   **Built-in first.** When a library or framework the repository already
+   uses provides the capability (an auth library's rate limiting, lockout and
+   session rules, a framework's caching or validation, the ORM's constraints),
+   open its documentation for the **default** configuration and add to the
+   line what the default does and why that is not enough:
+   `default: <what it provides>; gap: <what is missing, with the evidence>`.
+   A gap you did not verify (the default was read from a name or from memory)
+   is not a gap: the plan uses the default. Where the gap is real, the plan
+   adds the smallest configuration or code that closes it, and not a parallel
+   mechanism.
 8. **Verify every external fact online.** A claim about something outside the
    repository (what a library, a cloud service, an API or a protocol does,
    costs or limits; its licence; its current version) is a `FACT` only with
@@ -148,6 +159,51 @@ row in Phase 3. Log `SPIKE: <question> — <result>` in the findings file.
    not is a premise. Before writing that a check cannot run here, search for
    the runtime the repository ships (its deploy files, VM, compose stack) and
    say what you searched.
+
+10. **Census the existing surfaces.** Before the approach adds anything,
+    list what the repository already has that does something similar: the UI
+    surfaces (pages, panels, cards, menus), the models and states (an entity
+    and the related entities whose states interact with it), and the
+    mechanisms (a flag, a setting, a queue, a renderer, a permission check).
+    Search by what a user or caller sees, not only by the name you would give
+    the new thing. One line each:
+
+    ```
+    EXISTS: <surface, model or mechanism> at <path:line> — <what it already does>; verdict: <extend | add>, because …
+    ```
+
+    `extend` says what changes in the existing one. `add` says what the
+    existing one cannot do and why changing it costs more. No similar thing
+    → `EXISTS: none — searched <what>`. When the request is a fix for a
+    behaviour that comes from several related states modelled apart (an
+    archived chat that blocks editing its request while a closed project does
+    not), name the states and where each is stored: Phase 3 then decides
+    whether the model is the fix, and a patch over it is a row that says why
+    the model stays.
+
+11. **Inventory the state sources when the change touches a state.** When
+    the change adds or changes a status, stage, mode or other user-visible
+    state of an entity, write `touches_state: true` in the dossier's front
+    matter later (Phase 4; `false` otherwise) and, now, a `## State sources`
+    inventory in the findings file: every stored field and every derived
+    expression that holds a state of that entity **and of its parents and
+    children** (the chat, the project, the external system's status), each
+    with `path:line`, and the guards that read it (the checks that block or
+    allow an action). One row per state:
+
+    ```
+    | state | kind | where | guards |
+    | rfqs.lifecycleStatus | stored | lib/db/schema.ts:412 | rfq-edit.ts:30 blocks edit when closed |
+    | chats.archivedAt | stored | lib/db/schema.ts:230 | rfq-edit.ts:41 blocks edit when set |
+    ```
+
+    `kind` is `stored`, `derived` (an expression that exists) or
+    `derived-new` (one this change adds). End with `Guards: agree` or
+    `Guards: disagree — <which state blocks an action that a related state
+    allows>`. Two states that mean nearly the same thing and are stored apart,
+    or guards that disagree, are a modelling problem: Phase 3 decides whether
+    to fix the model first (a separate dossier) or to layer on top, in a
+    DECIDE row.
 
 ### Phase 2 ends by writing the findings file
 
@@ -164,6 +220,8 @@ order, and nothing else:
 - `## Unknown` — each `UNKNOWN`, with who or what answers it.
 - `## Spike` — each `SPIKE:` result, or `none`.
 - `## Standard` — each `STANDARD:` line (step 7), or `none — <why>`.
+- `## Census` — each `EXISTS:` line (step 10).
+- `## State sources` — the inventory of step 11, or `none — no state touched`.
 - `## Pins` — the `adr: none` lines from the pin scan.
 - `## Constraints` — the ADRs that bind the plan, the product-model contradictions
   (CONFIRM rows for Phase 3), and the overlap result.

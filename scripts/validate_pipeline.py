@@ -18,6 +18,8 @@ Usage:
     validate_pipeline.py --finalize-ids --base origin/development
     validate_pipeline.py --c3-gate --base origin/development
     validate_pipeline.py --diagram-gate --base origin/development [--dossier W-014] [--pr-body FILE]
+    validate_pipeline.py --dossier W-014 --ready
+    validate_pipeline.py --pr-gate --dossier W-014 --base origin/development --pr-body FILE [--tests-head REF --tests-body FILE]
     validate_pipeline.py --mode
     validate_pipeline.py --selftest
 
@@ -47,6 +49,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import driver_common as dc  # noqa: E402
 import repo_profile  # noqa: E402
+import plan_gates  # noqa: E402
 from dossier_pr import is_canonical as pr_is_canonical, normalize_repo as normalize_pr_repo  # noqa: E402
 
 # --------------------------------------------------------------------------
@@ -97,6 +100,7 @@ DOSSIER_KEYS = [
     "branch",
     "worktree",
     "pr",
+    "tests_pr",
     "blocked_by",
     "adrs",
     "flow",
@@ -105,8 +109,12 @@ DOSSIER_KEYS = [
     "delivery_gates",
     "batch",
     "parent",
+    "touches_state",
+    "frame_review",
+    "frame_review_reason",
 ]
-DOSSIER_OPTIONAL_KEYS = ["planning_repo", "flow", "contract_commit", "delivery", "delivery_gates", "batch", "parent"]
+DOSSIER_OPTIONAL_KEYS = ["tests_pr", "planning_repo", "flow", "contract_commit", "delivery", "delivery_gates", "batch", "parent",
+                         "touches_state", "frame_review", "frame_review_reason"]
 # A `blocked_by` entry is a dossier id (`W-014`) or the key of a tracker ticket with no dossier yet (`ENG-783`);
 # `parent:` is the key of the ticket's parent ticket. /plan writes the dossier id once a dossier for the ticket exists.
 TICKET_KEY_RE = re.compile(r"[A-Z][A-Z0-9]*-\d+")
@@ -599,7 +607,8 @@ def check_headings(where: str, body: str, expected: list[str], rep: Report) -> N
             )
 
 
-def check_anchors(where: str, fm: dict, repo_root: Path, rep: Report, body: str = "", status: str = "") -> None:
+def check_anchors(where: str, fm: dict, repo_root: Path, rep: Report, body: str = "", status: str = "",
+                  resolve: bool = True) -> None:
     anchors = fm.get("anchors") or []
     if not isinstance(anchors, list):
         rep.defect(where, "'anchors' must be a list")
@@ -609,7 +618,7 @@ def check_anchors(where: str, fm: dict, repo_root: Path, rep: Report, body: str 
     # build repository at Phase 2; until then the mismatch is a warning that
     # names the re-point, never a DEFECT that fails validation.
     planning_repo = str(fm.get("planning_repo") or "").strip()
-    for a in anchors:
+    for a in anchors if resolve else []:  # `resolve` off: plan_mechanics ready checks them at the baseline commit (#823)
         if ":" not in str(a):
             rep.defect(where, f"anchor '{a}' is not in path:line form")
             continue
@@ -811,7 +820,7 @@ def contract_path_findings(contract: str, criteria: str, rows: list[tuple[str, l
                 named.setdefault(m.group(1), "## Contract")
     # test files are owned by the UT/IT rows; a dossier with no test rows (kanban) names its tests elsewhere
     has_test_rows = any(n.split(" ", 1)[0] in ("UT", "IT") for n, _ in rows)
-    for m in re.finditer(r"\(owner:\s*([^;)]+?)\s*[;)]", criteria if has_test_rows else ""):
+    for m in re.finditer(r"\(owner:\s*(%s)\s*;" % dc.OWNER_PATH_PATTERN, criteria if has_test_rows else ""):
         for p in re.split(r"[,\s]+", m.group(1)):
             if "/" in p and "." in p.rsplit("/", 1)[-1]:
                 named.setdefault(p.strip("`"), "## Acceptance criteria")
@@ -995,7 +1004,7 @@ def check_approach(where: str, approach: str, rep: Report, created: str = "") ->
 
 
 
-CRITERION_OWNER_RE = re.compile(r"\(owner:\s*[\w./-]+\s*;\s*env:\s*[\w-]+\s*\)")
+CRITERION_OWNER_RE = dc.CRITERION_OWNER_RE  # the shared owner/env grammar (driver_common, issue #852)
 
 
 EARS_START_RE = re.compile(r"^(?:\*\*[^*]+\*\*:?\s*)?(When|While|If|Where|The)\s")
@@ -1681,14 +1690,16 @@ def check_contract_id(where: str, dossier_id: str, contract: str, rep: Report) -
 
 def check_pr_field(where: str, text: str, rep: Report) -> None:
     """`pr:` is `null` or a flow list of full PR URLs (scripts/dossier_pr.py); legacy shapes still read, but are found."""
-    m = re.search(r"^pr:[ \t]*(.*)$", text.split("\n---\n", 1)[0], re.M)
-    if m and not pr_is_canonical(m.group(1)):
-        rep.warn(where, f"`pr: {m.group(1).strip()}` is not canonical; write `pr: null`, or a list of full PR URLs "
-                 "like `pr: [https://github.com/o/r/pull/83]` (bottom of a stack first). "
-                 "`validate_pipeline.py --normalize-pr` rewrites it")
+    for key in ("pr", "tests_pr"):
+        m = re.search(rf"^{key}:[ \t]*(.*)$", text.split("\n---\n", 1)[0], re.M)
+        if m and not pr_is_canonical(m.group(1)):
+            rep.warn(where, f"`{key}: {m.group(1).strip()}` is not canonical; write `{key}: null`, or a list of full PR URLs "
+                     f"like `{key}: [https://github.com/o/r/pull/83]` (bottom of a stack first). "
+                     + ("`validate_pipeline.py --normalize-pr` rewrites it" if key == "pr" else "write the full URL"))
 
 
-def validate_dossier(path: Path, repo_root: Path, anchor_root: Path | None = None) -> Report:
+def validate_dossier(path: Path, repo_root: Path, anchor_root: Path | None = None, ready: bool = False,
+                     resolve_anchors: bool = True) -> Report:
     # `anchor_root`: the tree the dossier's `path:line` anchors resolve against. The dossier file is read from
     # `repo_root` (local mode keeps `.discovery/` in the main checkout), but the code it cites lives in the
     # build worktree, and the main checkout may sit on another branch.
@@ -1744,7 +1755,7 @@ def validate_dossier(path: Path, repo_root: Path, anchor_root: Path | None = Non
         # K5: a kanban dossier is sized to the change; `## Decisions` is optional (none to record).
         expected = DOSSIER_SECTIONS
     check_headings(where, body, expected, rep)
-    check_anchors(where, fm, anchor_root or repo_root, rep, body, str(status))
+    check_anchors(where, fm, anchor_root or repo_root, rep, body, str(status), resolve_anchors)
     check_pr_field(where, path.read_text(), rep)
 
     sec = sections(body)
@@ -1760,6 +1771,17 @@ def validate_dossier(path: Path, repo_root: Path, anchor_root: Path | None = Non
             )
         if review_rules:
             check_approach(f"{where} ## Approach", sec["## Approach"], rep, str(fm.get("created") or ""))
+    if review_rules or ready:
+        # plan_gates.py: the lines the plan rules require, for a dossier created on or after plan_gates.SINCE;
+        # `ready` (plan_mechanics.py ready, --ready) adds the checks that need the owner's and the reviewer's answers.
+        budget, reviewers, _knowledge = plan_gates.profile_values(str(repo_root))
+        for msg in plan_gates.plan_problems(fm, sec, ready=ready or status == "ready", budget=budget, reviewers=reviewers):
+            rep.defect(f"{where} ## Approach", f"[plan-gate] {msg}")
+        for msg in plan_gates.plan_warnings(fm, sec):
+            rep.warn(f"{where} ## Contract", msg)
+    if str(status) in ("review", "pr", "done"):
+        for msg in plan_gates.moved_criterion_problems(sec.get("## Build log", "")):
+            rep.defect(f"{where} ## Build log", f"[moved-criterion] {msg}")
     if "## Contract" in sec:
         check_contract(f"{where} ## Contract", sec["## Contract"], rep)
         if review_rules:
@@ -2009,6 +2031,20 @@ def envoy_adr_targets(root: Path, adr_dir: Path, base: str | None) -> list[Path]
         except RuntimeError:
             pass
     return [p for p in sorted(adr_dir.glob("[0-9]*.md")) if p.name not in ENVOY_ADR_SKIP_FILES]
+
+
+def check_envoy_adr_ids(targets: list[Path], rep: Report) -> None:
+    """#808: `bin/adr new` takes its id from the clock to the minute, so two ADRs the branch added in one minute
+    share an id and `bin/adr link` cannot tell them apart. Each added ADR needs its own minute."""
+    by_id: dict[str, list[str]] = {}
+    for p in targets:
+        m = ENVOY_ADR_NAME.match(p.name)
+        if m:
+            by_id.setdefault(m.group(1), []).append(p.name)
+    for ts, names in sorted(by_id.items()):
+        if len(names) > 1:
+            rep.defect(ts, f"{len(names)} ADRs share the id {ts} ({', '.join(sorted(names))}); create each ADR in its "
+                       "own minute: delete the later scaffold, wait for the minute to turn and run `bin/adr new` again")
 
 
 # --------------------------------------------------------------------------
@@ -2780,6 +2816,46 @@ A new ticket system adds one backend to the script and changes no phase prose at
 """
 
 
+def selftest_owner_grammar() -> bool:
+    """Issue #852: one `(owner: PATH; env: E)` grammar, shared by every script that reads it; a PATH may hold
+    `(`, `)`, `[` and `]` (route groups and dynamic segments), and stops only at `;` and whitespace."""
+    import importlib
+    ok = True
+
+    def check(name: str, cond: bool, detail: str = "") -> None:
+        nonlocal ok
+        print(f"{'PASS' if cond else 'FAIL'} — {name}" + (f": {detail}" if detail and not cond else ""))
+        ok = ok and cond
+
+    print("\n--- selftest: the shared criterion owner grammar (#852) ---")
+    path = "app/(group)/[slug]/page.spec.tsx"
+    tail = f"1. When the page opens, the list shall show 3 rows. (owner: {path}; env: local)"
+    m = dc.CRITERION_OWNER_RE.search(tail)
+    check("owner path with ( ) [ ] parses", bool(m) and m.group(1) == path and m.group(2) == "local",
+          repr(m.groups() if m else None))
+    check("path stops at ';' and whitespace", dc.CRITERION_OWNER_RE.search("(owner: a b.py; env: local)") is None)
+    check("plain path still parses", dc.CRITERION_OWNER_RE.search("(owner: tests/test_a.py; env: ci)").group(1)
+          == "tests/test_a.py")
+    for mod, attr in (("validate_pipeline", "CRITERION_OWNER_RE"), ("proof_run", "CRITERION_ENV"),
+                      ("review_packet", "CRITERION_OWNER_RE"), ("review_packet", "OWNER_PARTS"),
+                      ("classify_delivery", "OWNER_RE"), ("plan_mechanics", "CRIT_OWNER_RE"),
+                      ("pre_fanout_check", "OWNER_RE"), ("driver_common", "OWNER_PATH")):
+        try:
+            got = getattr(importlib.import_module(mod), attr)
+        except Exception as e:  # noqa: BLE001
+            got = e
+        check(f"{mod}.{attr} is the shared grammar", got is dc.CRITERION_OWNER_RE, repr(got))
+    rep = Report()
+    check_criteria("selftest", tail + "\n", rep)
+    check("check_criteria accepts the bracketed owner", not any("no owner test file" in d for d in rep.defects),
+          "; ".join(rep.defects))
+    found = contract_path_findings("", tail, [("P1 page", ["app/"]), ("UT tests", ["tests/"])])
+    check("contract_path_findings reads the bracketed owner whole", found == [], "; ".join(found))
+    found = contract_path_findings("", tail, [("P1 page", ["src/"]), ("UT tests", ["tests/"])])
+    check("an unowned bracketed owner is named whole", any(f"'{path}'" in f for f in found), "; ".join(found))
+    return ok
+
+
 def selftest_envoy_adr() -> bool:
     """The `bin/adr` ADR format and the `ticket:` field: the profile switches the ADR checks, the defaults keep them."""
     ok = True
@@ -2804,6 +2880,13 @@ def selftest_envoy_adr() -> bool:
         d = validate_envoy_adr(bad, root).defects
         for want in ("front matter", "H1", "Status", "Date", "Alternatives", "Consequences", "scaffold comment"):
             check(f"a bad bin/adr ADR is caught: {want}", any(want in x for x in d), str(d))
+        twin = Path(tmp) / "202612061200-second-decision.md"
+        dup = Report()
+        check_envoy_adr_ids([good, twin], dup)
+        check("two ADRs of one minute are a DEFECT (#808)", any("share the id 202612061200" in x for x in dup.defects), str(dup.defects))
+        other = Report()
+        check_envoy_adr_ids([good, adrs / "202612061201-bad.md"], other)
+        check("ADRs of different minutes are clean (#808)", not other.defects, str(other.defects))
         (adrs / "INDEX.md").write_text("# ADR Index\n")
         prof = root / "envoy.json"
         prof.write_text(json.dumps({"adr": {"format": "envoy-bin-adr", "dir": "docs/adrs"}}))
@@ -3284,6 +3367,16 @@ def selftest() -> int:
             pr_checks[f"pr field {label}: {'accepted' if canon else 'warns with the canonical form'}"] = (
                 not r_pr.warnings if canon else any("pr: [https://" in w for w in r_pr.warnings)
             ) and not r_pr.defects
+        r_tp = Report()
+        check_pr_field("W-014", GOOD_DOSSIER.replace("pr: null", "pr: null\ntests_pr: [https://github.com/o/r/pull/84]"), r_tp)
+        pr_checks["tests_pr: a list of full URLs is accepted"] = not r_tp.warnings and not r_tp.defects
+        r_tp = Report()
+        check_pr_field("W-014", GOOD_DOSSIER.replace("pr: null", "pr: null\ntests_pr: 84"), r_tp)
+        pr_checks["tests_pr: a bare number warns"] = any("tests_pr" in w for w in r_tp.warnings)
+        r_tp = Report()
+        (d / "W-099-tp.md").write_text(GOOD_DOSSIER.replace("W-014", "W-099").replace("pr: null", "pr: null\ntests_pr: null"))
+        pr_checks["tests_pr is a known optional front-matter key"] = "tests_pr" in DOSSIER_KEYS and "tests_pr" in DOSSIER_OPTIONAL_KEYS
+        (d / "W-099-tp.md").unlink()
         with tempfile.TemporaryDirectory() as ntmp:
             nd = Path(ntmp) / ".discovery" / "dossiers"
             nd.mkdir(parents=True)
@@ -3509,7 +3602,9 @@ def selftest() -> int:
         mode_ok = selftest_mode()
         blockers_ok = selftest_blocker_removal()
         proofs_ok = selftest_proofs()
+        plan_gates_ok = selftest_plan_gate_wiring() and plan_gates.selftest() == 0
         envoy_adr_ok = selftest_envoy_adr()
+        owner_grammar_ok = selftest_owner_grammar()
         return (
             rc
             if (
@@ -3531,10 +3626,12 @@ def selftest() -> int:
                 and visual_ok
                 and c3_ok
                 and diagram_ok
+                and plan_gates_ok
                 and mode_ok
                 and blockers_ok
                 and proofs_ok
                 and envoy_adr_ok
+                and owner_grammar_ok
             )
             else 1
         )
@@ -5414,6 +5511,62 @@ def selftest_proofs() -> bool:
     return ok
 
 
+def selftest_plan_gate_wiring() -> bool:
+    """validate_dossier applies plan_gates.py to a dossier created on or after plan_gates.SINCE, `--ready` adds the
+    reviewer-frame answer, and a MOVED-CRITERION line needs its comment URL from `review` on."""
+    ok = True
+
+    def case(name: str, cond: bool) -> None:
+        nonlocal ok
+        print(("PASS  " if cond else "FAIL  ") + "plan gates: " + name)
+        ok = ok and cond
+
+    saved = os.environ.get("ASD_PROFILE")
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "src").mkdir()
+        (root / "src" / "flush.py").write_text("a\nb\nc\nd\n")
+        dd = root / ".discovery" / "dossiers"
+        dd.mkdir(parents=True)
+        prof = root / "profile.json"
+        try:
+            os.environ["ASD_PROFILE"] = str(prof)
+            prof.write_text(json.dumps({}))
+            new = GOOD_DOSSIER.replace("created: 2026-08-10", "created: " + plan_gates.SINCE, 1).replace("status: ready", "status: planned", 1)
+            path = dd / "W-014-flush.md"
+
+            def defects(text: str, ready: bool = False) -> list[str]:
+                path.write_text(text)
+                return [d for d in validate_dossier(path, root, ready=ready).defects if "[plan-gate]" in d or "[moved-criterion]" in d]
+
+            case("an older dossier is not held to the new lines", not defects(GOOD_DOSSIER))
+            got = defects(new)
+            case("a new dossier with none of the lines is refused", any("Size:" in d for d in got) and any("Existing surfaces" in d for d in got)
+                 and any("Built-in" in d for d in got) and any("touches_state" in d for d in got))
+            lines = ("Existing surfaces: none — searched the queue code\nBuilt-in: none — the language has no queue\n"
+                     "Size: ~40 production lines (P1 40), budget 800\n\n")
+            full = new.replace("Rejected options:", lines + "Rejected options:", 1).replace("adrs: []\n---", "adrs: []\ntouches_state: false\n---", 1)
+            case("a new dossier with the lines passes", not defects(full))
+            prof.write_text(json.dumps({"review": {"frame_reviewers": ["rik"]}}))
+            case("frame reviewers listed: planned is not held to the answer", not defects(full))
+            case("frame reviewers listed: --ready needs frame_review", any("frame_review" in d for d in defects(full, ready=True)))
+            ready_ok = full.replace("touches_state: false\n", "touches_state: false\nframe_review: not-needed\nframe_review_reason: a bug fix\n", 1)
+            case("frame_review: not-needed with a reason passes --ready", not defects(ready_ok, ready=True))
+            prof.write_text(json.dumps({"plan": {"max_production_lines": 30}}))
+            case("over the profile's budget with no DECIDE row is refused", any("budget" in d for d in defects(full)))
+            prof.write_text(json.dumps({}))
+            moved = full.replace("status: planned", "status: review", 1).replace("## Build log\n", "## Build log\n\n- MOVED-CRITERION: 3 → W-020\n", 1)
+            case("a MOVED-CRITERION line with no URL is refused at review", any("moved-criterion" in d for d in defects(moved)))
+            case("the same line with its comment URL passes", not defects(moved.replace("W-020", "W-020 — https://github.com/o/r/pull/1#issuecomment-2", 1)))
+            case("the same line at planned is not checked", not any("moved-criterion" in d for d in defects(moved.replace("status: review", "status: planned", 1))))
+        finally:
+            if saved is None:
+                os.environ.pop("ASD_PROFILE", None)
+            else:
+                os.environ["ASD_PROFILE"] = saved
+    return ok
+
+
 def selftest_census_gates() -> bool:
     """#647 / #643: the post-sync census warning and the row-3 library evidence shape."""
     sync = "- SYNC: merged production@abc1234 mid-run, 0 conflicts\n"
@@ -6472,6 +6625,27 @@ def selftest_diagram_gate() -> bool:
     return not fails
 
 
+def run_pr_gate(root: Path, base: str, dossier_id: str, pr_body: str,
+                tests_head: str | None = None, tests_body: str | None = None) -> int:
+    """Phase 9, before the PR is marked ready: the PR-time checks of plan_gates.py on the dossier and the description."""
+    rep = Report()
+    found = sorted((root / ".discovery" / "dossiers").glob(f"{dossier_id}-*.md"))
+    if not found:
+        print(f"DEFECT  no dossier matches '{dossier_id}'")
+        return 1
+    try:
+        fm, body, _ = split_front_matter(found[0].read_text())
+        text = Path(pr_body).read_text()
+        tests_text = Path(tests_body).read_text() if tests_body else None
+        problems = plan_gates.pr_problems(str(root), base, "HEAD", fm, sections(body), text, tests_head, tests_text)
+    except Exception as exc:
+        print(f"DEFECT  --pr-gate: {exc}")
+        return 1
+    for msg in problems:
+        rep.defect(f"{dossier_id} PR", f"[pr-gate] {msg}")
+    return rep.emit()
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -6516,6 +6690,12 @@ def main(argv: list[str] | None = None) -> int:
         "matter field is used when the flag is not given)",
     )
     ap.add_argument(
+        "--skip-anchors",
+        action="store_true",
+        help="do not resolve the dossier's `path:line` anchors in --root: the caller resolves them at the "
+        "baseline commit of the build repository (plan_mechanics.py ready --build-repo)",
+    )
+    ap.add_argument(
         "--c3-gate",
         action="store_true",
         help="the Phase 9 close gate for a Rust repo with docs/architecture/c3-components-*.md: every "
@@ -6535,6 +6715,30 @@ def main(argv: list[str] | None = None) -> int:
         metavar="FILE",
         help="with --diagram-gate: the PR description; a diagram the dossier lists but the branch left alone "
         "is a DEFECT when this text does not mention it",
+    )
+    ap.add_argument(
+        "--ready",
+        action="store_true",
+        help="with --dossier: check as `ready` although the status is still `planned` (plan_mechanics.py ready): the "
+        "reviewer-frame answer is then required too",
+    )
+    ap.add_argument(
+        "--pr-gate",
+        action="store_true",
+        help="the Phase 9 gate before the PR is marked ready: --dossier W-NNN, --base REF and --pr-body FILE; the "
+        "description's Size line, the why-not-built-in section when the dossier records one, a PR comment for every "
+        "MOVED-CRITERION line, the knowledge files' length, and the test-to-production ratio against plan.max_test_ratio (plan_gates.py)",
+    )
+    ap.add_argument(
+        "--tests-head",
+        metavar="REF",
+        help="with --pr-gate under `delivery.tests_pr: stacked`: the tests branch (it carries the functional "
+        "change and the tests); the test-to-production ratio is counted on base..REF",
+    )
+    ap.add_argument(
+        "--tests-body",
+        metavar="FILE",
+        help="with --pr-gate and --tests-head: the tests PR's description, where an `over ratio` reason belongs",
     )
     ap.add_argument(
         "--mode",
@@ -6620,6 +6824,12 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         return run_diagram_gate(root, args.base, args.dossier, args.pr_body)
 
+    if args.pr_gate:
+        if not (args.base and args.dossier and args.pr_body):
+            print("DEFECT  --pr-gate requires --dossier, --base <ref> and --pr-body FILE")
+            return 1
+        return run_pr_gate(root, args.base, args.dossier, args.pr_body, args.tests_head, args.tests_body)
+
     if args.finalize_ids:
         if not args.base:
             print("DEFECT  --finalize-ids requires --base <ref>")
@@ -6663,10 +6873,14 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
     for p in targets_d:
-        rep.merge(validate_dossier(p, root, Path(args.worktree).resolve() if args.worktree else None))
+        rep.merge(validate_dossier(p, root, Path(args.worktree).resolve() if args.worktree else None,
+                                   ready=bool(args.ready and args.dossier),
+                                   resolve_anchors=not args.skip_anchors))
     check_blocker_removals(root, targets_d, args.base or default_base(root), rep)
     for p in targets_a:
         rep.merge(validate_envoy_adr(p, root) if envoy_adr else validate_adr(p, root))
+    if envoy_adr:
+        check_envoy_adr_ids(targets_a, rep)
     if adr_dir.exists() and not envoy_adr and (args.all or args.adr or not args.dossier):
         check_index(adr_dir, rep)
     if dossier_dir.exists() and (args.all or not (args.dossier or args.adr)):

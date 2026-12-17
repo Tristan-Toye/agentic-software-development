@@ -24,6 +24,9 @@ branch: fix/PROJ-142-flush-coalescing
 worktree: ../repo-W-014
 pr: null               # null until a PR exists, then a list of full PR URLs, bottom of a stack
                        # first: [https://github.com/o/r/pull/83]; readers match by the number in the URL
+tests_pr: null         # optional; only under the profile's `delivery.tests_pr: stacked`: the tests PR,
+                       # stacked on the functional PR (`pr:`), as a list of full PR URLs like `pr:`.
+                       # Written by `/work-on` Phase 9 once the tests PR exists (`dossier_edit.py set <dossier> tests_pr=<url>`)
 blocked_by: []         # dossier IDs that must reach `done` first; a done
                        # blocker stays (removal: blocker done, or `--reason`).
                        # An entry is a dossier ID (`W-014`) or, while no dossier
@@ -67,6 +70,14 @@ stack_on: W-001        # optional: the dossier ID this one is stacked on (an own
                        # cut from the other dossier's open batch branch, reviewed against it). Its batch
                        # branch is then cut from that branch, and /plan forks from it, instead of the
                        # target; once that branch is merged, the target holds its code and is used again.
+frame_review: required # optional; needed on `ready` only when the profile's `review.frame_reviewers` is not
+                       # empty: `required` (a build-log line `FRAME-REVIEW (<date>): <handle> — approved`
+                       # or `waived by owner` must exist) or `not-needed`, which needs
+                       # `frame_review_reason: <why>`. `validate_pipeline.py --ready`
+touches_state: false   # `true` | `false`, written by /plan Phase 2 on a dossier created on or after
+                       # 2026-12-13 (`plan_gates.SINCE`): `true` when the change adds or changes a status,
+                       # stage, mode or other user-visible state; it then needs `### State sources` in
+                       # `## Approach` (below). Older dossiers are exempt from every plan_gates.py check
 delivery: kanban       # optional, stub (absent) | kanban; classify_delivery.py sets it. A kanban
                        # dossier may omit `## Decisions` and has one implementer package
 delivery_gates:        # optional block list, `G2|G3|G4 pass|fail: <evidence>`, the planner's
@@ -102,7 +113,7 @@ whole documents never land in the dossier, only their outcomes as lines.
 | # | Heading | Content | Writer |
 |---|---|---|---|
 | 1 | `## Problem` | What is wrong or missing, with evidence labels. | `/plan` |
-| 2 | `## Approach` | One sentence, then the reasons. Then the rejected options (a line that starts `Rejected` or `Alternatives`; `validate_pipeline.py` refuses a `planned` or `ready` dossier with none: `[approach-rejected]`). Last lines: `Diagrams affected: <file stems of docs/architecture/, comma-separated>` or `Diagrams affected: none — <why>`. Then `Diagrams new: <proposed stem> — <one line: the flow>` (comma-separated for several) or `Diagrams new: none — <why>` (the reason is mandatory; an older dossier's bare `none` is still accepted and the stage-3 author supplies it): a diagram the change must add (a flow across crates, processes or containers that no existing sequence diagram shows, or a new external system). | `/plan` |
+| 2 | `## Approach` | One sentence, then the reasons. Then an `Existing surfaces:` line (what the change extends and what it adds beside something similar, each with its reason, or `none — <what was searched>`), then a `Size: ~<n> production lines (<per package>), budget <n>` line (over the profile's budget, a DECIDE row in `## Decisions` that names the size), a `Built-in: <capability> — default: <what it provides>; gap: <what is missing>` line (or `Built-in: none — <reason>`), then the rejected options (a line that starts `Rejected` or `Alternatives`; `validate_pipeline.py` refuses a `planned` or `ready` dossier with none: `[approach-rejected]`). Last lines: `Diagrams affected: <file stems of docs/architecture/, comma-separated>` or `Diagrams affected: none — <why>`. Then `Diagrams new: <proposed stem> — <one line: the flow>` (comma-separated for several) or `Diagrams new: none — <why>` (the reason is mandatory; an older dossier's bare `none` is still accepted and the stage-3 author supplies it): a diagram the change must add (a flow across crates, processes or containers that no existing sequence diagram shows, or a new external system). | `/plan` |
 | 3 | `## Decisions` | The decision register: one row per choice the plan makes (`flow: 2` only). | `/plan`; the owner's rulings land in its `Ruling` column |
 | 4 | `## Contract` | Signatures and documentation comments. No bodies. | `/plan`, then `/work-on` until the fan-out |
 | 5 | `## Work packages` | Table: package, owned paths, depends on. | `/plan`, then `/work-on` until the fan-out |
@@ -205,6 +216,46 @@ them needs to see the others.
 - Only the orchestrator writes this section. An implementer that cannot satisfy
   a signature returns `CONTRACT-CHANGE:` and stops.
 
+#### Lines the plan checks in `## Contract`
+
+Each line below is one plain line of `## Contract`, written beside the signatures.
+`plan_gates.py` checks them (`validate_pipeline.py`, `plan_mechanics.py check`);
+they bind a dossier created on or after its `SINCE` date.
+
+- **`Registries:`** — the call-site list's registry line. A new member of an
+  enumerated kind (a table, a route or page, a permission, a tool) is also an
+  entry in every file that lists all members of that kind (a seed policy, a map of
+  shared pages, a permission table). Find them: grep the repository for an
+  existing sibling's identifier; each hit that holds the sibling only as one entry
+  of a list or a map is a registry. Write `Registries: <path> — <what it lists>;
+  <path> — <what it lists>`, or `Registries: none — <what was grepped>`. A plan
+  that adds a table, route, page or permission with no such line is a defect.
+  No package owns a registry by default: give each one to a work package, or make
+  it a contract-commit item.
+- **`Importers:`** — one line per exported member: `Importers: <member> — <non-test
+  production path>`. A member with no importer outside its own file and the tests
+  is not exported: it stays module-local, or `Unused-export ignore: <member> — <why>`
+  names the ignore entry that covers it. The repository's dead-export gate (knip
+  `--production`, `ts-prune`) fails on an export that only tests read, so the
+  amendment would cost an arbitration round after the fan-out. The check is a
+  warning (`[unused-export]`): it reads `export` declarations of the contract's
+  code blocks, so it covers TypeScript and JavaScript only; for other languages the
+  contract reviewer asks the same question.
+- **`KEPT:`** — a behaviour-preserving move. Each behaviour the move keeps is one
+  line: `KEPT: <behaviour> — base <path:line>`. The citation is the base body's
+  line. Copy the base doc comment's words, or check your words against the cited
+  lines before the fan-out. A sentence with no base citation is not a promise. The
+  check is a warning (`[move-citation]`) for a dossier whose approach says
+  "no behaviour change".
+- **`PROBE:`** — a dependency's failure path. A promise about what a third-party
+  library returns, raises or delays on a failure path (which error, its text or
+  class, when it arrives) carries, next to its source citation, one line `PROBE:
+  <command or test> -> <observed output> (<crate or package>@<locked version>)`.
+  The probe is a test or scratch binary built with the repository's lockfile. A
+  promise with no probe output is marked `(unproven)`. An `(unproven)` mark is a
+  defect at `ready`, and `check_payload.py` refuses a test-author payload that
+  carries it.
+
 #### The observability checklist
 
 `validate_pipeline.py` checks two rows mechanically for a dossier that is not yet `done`: a member that can fail or
@@ -238,6 +289,9 @@ the fan-out:
 | Does a sentence that **derives rows or counts from source text** state the line-anchored pattern it means? | `"the count of const NAME: Duration items"` — which indent, do digits belong in a name, does a comment count |
 | Does a contract that states an end state for an object **wider than the thing that creates it** (a cluster-wide role, a shared queue) say the attributes hold at creation only? | a guarded create runs once per cluster, every later run swallows the duplicate and its attributes; check what correctness needs at the point of use |
 | Does every documentation link resolve **with the stub scaffolding gone and again after the implementer's own imports**? | a bare link fails at the contract commit, an explicit path becomes a redundant-link lint once the body imports the type: decide per link by whether the finished file imports the type, and run the docs gate at both commits |
+| Does a promise about a **dependency's failure path** carry a `PROBE:` line with the observed output, or an `(unproven)` mark? | the contract cites the library's source line and promises the typed error survives; a second file (a wrapper, an async completion) replaces it, and the test author's test cannot pass |
+| Does each behaviour a **move** keeps carry a base `path:line`: **cited from the base body, or paraphrased?** | "register the new instance, then retire the old one" where the base retires first — the test author asserts the paraphrase |
+| Does every **exported** member have a named non-test importer outside its own file, or is it module-local? | a domain constant only tests read: the dead-export gate fails after the fan-out and the contract is amended |
 
 A promise that survives this list is one a blind test author can turn into an
 assertion. A promise that does not is a row-3 arbitration waiting to happen

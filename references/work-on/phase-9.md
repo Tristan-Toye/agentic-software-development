@@ -183,11 +183,30 @@
     leaked dossier id is a leaked local path. Two sections:
    `## Summary` — the problem and what this change does, from `## Problem` and
    `## Approach`, for a reviewer who has never seen the dossier.    `## What
-   changed` — grouped by theme, with the non-obvious choices explained and the
+   changed` — opens with the `Size:` line (production and test lines apart,
+   `phase-9-review-packet`), then grouped by theme, with the non-obvious choices explained and the
    verification stated. When Phase 8b drafted a rule, add a `## Pending
    ratification` section carrying the rule text, why, and its trail. Reference
-   the **ticket** (its key, and its URL under `tracker.kind: linear`). The
-   PR title is `<TICKET-KEY>: <title>`; under the profile's `commits.subject:
+   the **ticket** (its key, and its URL under `tracker.kind: linear`).
+   **Open with `## Why not the built-in / simplest option`** (before `##
+   Summary`, and under the `## Proofs` section of a GUI change, which
+   `proof_run.py attach` puts first) when the dossier's `STANDARD:` lines or decision rows record a
+   choice against a library default or a smaller shape: what the default or
+   simplest option provides, what it lacks, in three lines at most, each
+   with its evidence. No such decision → no section. In the same section
+   name every other dossier that will remove or replace code this PR
+   touches (`plan_flow.py overlap --root <repo> --files <the PR's changed
+   paths>`, dossiers not `done`, and the retiring ones among them: "W-0NN
+   retires the device-code flow this PR also hardens"), so a reviewer sees
+   what is temporary. Add one line per `DEP-AUDIT:` advisory the build log
+   records as new (Phase 7). Check the written description before it is
+   posted: `python3 ${PLUGIN_ROOT}/scripts/validate_pipeline.py --root <X>
+   --pr-gate --dossier <ID> --base origin/<target> --pr-body <draft>`. It
+   refuses a description with no `Size:` line (production and test lines
+   apart, within 10 percent of the diff, saying `over budget` when it is), with
+   no `## Why not the built-in / simplest option` section when the dossier's
+   `Built-in:` line is not `none`, or a knowledge file over 80 lines (under `delivery.tests_pr: stacked` add `--tests-head`/`--tests-body`, see the stacked block below), test lines over `plan.max_test_ratio` times the production lines with no `over ratio` reason, and a
+   `MOVED-CRITERION:` build-log line with no comment URL. The PR title is `<TICKET-KEY>: <title>`; under the profile's `commits.subject:
    conventional` it is `type(scope): summary`, and the key goes in the body
    only. **In local mode scrub the dossier ID and every
    `.discovery/` path** — they are local and gitignored. In committed mode
@@ -197,12 +216,28 @@
    each one with its what, why and how to reverse, so the owner can overrule
    after the fact. The PR itself is covered by the standing authority
    (`references/owner-questions.md`); nobody approves the description first.
-4. **Push the branch and open the PR — or, under `ci`, finish the draft.**
-   Under `ci` the branch is already on the remote and the draft PR already
-   open from Phase 6: set the description as its body (`gh pr edit
-   --body-file <draft>`) and mark it ready (`gh pr ready`); on a Bitbucket
-   repository (`delivery.host`) both go through
-   `python3 ${PLUGIN_ROOT}/scripts/git_host.py` with the same arguments. Under `local`,
+4. **Push the branch and open the PR — or, under `ci` and `stub`, finish the draft.**
+   Before the PR is marked ready, the PR gate above must pass: it refuses a
+   `MOVED-CRITERION:` line with no comment URL. Check the build log for a
+   `FOLLOW-UP-DOSSIER:` line with no PR comment yet too, and read the PR's
+   earlier comments for a condition on a moved item ("stays draft until X"):
+   post the comment `primary-agents/work-on.md` ("Say where a moved criterion
+   went") describes first, so the state change never contradicts a comment.
+   Under `ci` and `stub` the branch is already on the remote and the draft PR
+   already open from Phase 6: set the description as its body (`gh pr edit
+   --body-file <draft>`; on a Bitbucket repository (`delivery.host`) through
+   `python3 ${PLUGIN_ROOT}/scripts/git_host.py` with the same arguments).
+   **Never mark it ready yourself** (no `gh pr ready`): draft or ready is
+   **the draft rule** (`scripts/pr_draft_state.py`), and it keys on the
+   dossier's `status: done`, which step 5 writes. Draft is a signal only on
+   a PR into a long-lived branch. Every done dossier's PR into a stub or a
+   stacked branch is ready, and a stub's PR into the target is a draft while
+   its tree holds a draft or its card a dossier still to build (then the stub
+   is due for /stub), and until /stub's receipt passed on its current head.
+   Under the runner the runner applies it after the run ends (a session's own
+   `gh pr ready` is refused by the auto-mode check, and would be a question
+   for nothing); in an interactive session run it once after step 5 (below).
+   Under `local`,
    open it programmatically now when the host supports it. Under the
    profile's `contract_docs: strip_before_push` this is the first push:
    strip the contract docs first, exactly as Phase 6 says for `ci` (strip,
@@ -217,9 +252,9 @@
    before the push, so the PR opens with the build record in it.
    **A stacked PR** (this build on an open plan PR, or a `/fix-deferred` PR
    on this one) keeps the stack's order. The foundation PR sits at the
-   bottom and merges first. An upper layer stays a draft until the layer
-   below it merges or is marked ready: the merge queue refuses a stack with
-   a draft in it. Move a stack onto a new base with the stack tool
+   bottom and merges first. A finished layer is ready whatever the layer
+   below it is (the draft rule): the stack into a short-lived branch is
+   active work, and the merge queue refuses a stack with a draft in it. Move a stack onto a new base with the stack tool
    (`gh stack rebase`, or `git rebase --update-refs`), never one branch at a
    time by hand; a sync of one branch with its base stays a merge (step 1).
    Never flatten a stack into one PR, or retarget an upper layer to the
@@ -251,10 +286,57 @@
    proofs go to the PR's `## Proofs` section and to the ticket, and the build
    log gets its `PROOFS:` line. The validator refuses `status: pr` without it.
    The ticket comment of step 6 then names the proofs too.
+   **Stacked tests PR (profile `delivery.tests_pr: stacked`).** `python3
+   ${PLUGIN_ROOT}/scripts/repo_profile.py get delivery.tests_pr --root <repo>`
+   says which; `inline` (the default) skips this block and the PR is one, as
+   above. Under `stacked`, do it in this step, before the functional PR is
+   marked ready:
+
+   ```bash
+   python3 "${PLUGIN_ROOT}/scripts/split_tests_pr.py" --worktree <X> \
+     --target origin/<target> --tests-branch <branch>-tests \
+     --subject "test(<scope>): tests for the change" --verify "<the repository's check, e.g. pnpm check>"
+   ```
+
+   It adds one commit to the functional branch that takes the test files
+   off (a file the build added is removed; a test file that already existed
+   on the base and was modified or deleted is restored to its base version,
+   never deleted), cuts the tests branch from that commit with one commit that
+   brings the tests back, runs `--verify` on the functional branch (`pnpm
+   check` and knip must stay green there: an export only a test used is fixed
+   on the functional branch, never by keeping a test on it) and prints
+   `TEST-LINES:`, `PRODUCTION-LINES:` and `RATIO:`. `TESTS-BRANCH: none` means
+   the build changed no test file: there is no tests PR. Then:
+
+   1. Open the functional PR as step 4 says (its description's `## What
+      changed` opens with the `Size:` line; the test lines are the tests PR's).
+   2. Push `<branch>-tests` and open the tests PR **ready, never draft**
+      (`pr_draft_state.py` does not own it), with base = the functional branch,
+      title `test(<scope>): tests for #N` (N the functional PR), the **same
+      scrutiny label** as the functional PR (`gh pr view N --json labels`,
+      then `gh pr edit M --add-label`), and a description with the test lines,
+      the production lines and the ratio to `plan.max_test_ratio`; over the
+      ratio it says `over ratio` and why.
+   3. Edit the functional PR's description to add `Tests: #M (stacked on
+      this PR)`.
+   4. Run the PR gate with the tests branch: `--pr-gate ... --tests-head
+      <branch>-tests --tests-body <tests PR description>`.
+   5. A PR that builds on this one (a `/fix-deferred` PR, a blocked dossier under
+      `delivery.flows.branched_work`) stacks on the **tests branch**, not the
+      functional one; the tests PR merges into the functional branch first
+      (`merge_dossier.py`), and the merge retargets what stacked on it.
+
+   A functional branch whose existing tests the change breaks keeps them red:
+   that is the finding, reported in the PR description, never a reason to
+   keep test files on the functional branch. Proofs (`features.proofs`) stay on
+   the functional PR.
 5. **Record the URL and remove the worktree.** Once the URL is in hand, write it
-   to the front matter as `pr: [<url>]` (the canonical form: a list of full PR URLs, `dossier_edit.py set <dossier> pr=<url>` writes it) and set `status: done`. Committed mode: commit that
+   to the front matter as `pr: [<url>]` (the canonical form: a list of full PR URLs, `dossier_edit.py set <dossier> pr=<url>` writes it) and set `status: done`. Under a stacked tests PR also `dossier_edit.py set <dossier> tests_pr=<url>` (`pr:` stays the functional PR). Committed mode: commit that
    final state on `X` and push it — the branch is yours, the PR picks the
-   commit up, and the record would otherwise die with the worktree. The
+   commit up, and the record would otherwise die with the worktree. In an
+   interactive session (no runner) then run
+   `python3 ${PLUGIN_ROOT}/scripts/pr_draft_state.py --root <repo> --apply`
+   once, so the PR leaves draft; under the runner, leave it to the runner. The
    terminal write (`status`, `pr`, `adrs`, the closing build-log line) goes on
    the branch that ships, as the last commit before the PR, never only into
    the main checkout, where a later copy of the branch's file over it reverts
@@ -328,7 +410,7 @@
     sources. Defend it or do not write it. The D-IDs are minted here, once; the `/deferred` run that
     follows — normally the very next command — reuses them and appends what
     its own recall adds. Capture only; `/deferred` renders the report.
- 9. **Report**: the ticket, the branch, the PR URL, the suite runner and
+ 9. **Report**: the ticket, the branch, the PR URL (and the tests PR's, when stacked), the suite runner and
     its final run (the CI run URL, or `local`), the arbitration count by
     kind, the review rounds spent, the mutation kill table (mutants killed and
     survived, or skipped and why), the ADRs extracted, the drafted rules

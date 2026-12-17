@@ -74,6 +74,42 @@ approved product rule into `docs/product/model.md` with the dossier ID as its
 source. A changed contract or approach re-runs the Phase 5 check; it does not
 re-open the review unless a change is a new subject.
 
+**The reviewer frame gate.** `review.frame_reviewers` in the profile
+(`repo_profile.py get review.frame_reviewers --root ${RUN_ROOT}`) names the
+repository's code reviewers. When it is not `[]` and the dossier does any of
+these, the owner's approval is not enough:
+
+- adds or redefines a product-model or glossary concept;
+- adds a page or route, or a user-visible state (a status, a mode, a
+  permission outcome);
+- adds a cross-cutting mechanism (a feature-flag or settings system, a
+  new permission layer, a shared pipeline others will build on).
+
+The reviewer approves the **frame** before `ready`: the problem, the
+approach in a few lines, the new term or mechanism and why the existing
+ones do not cover it, and, for a UI change, a mock, a sketch or a screenshot
+of the main state. Write it into `.agent-staging/plan-<key>/reviewer-frame.md`
+as soon as Phase 4 has written `## Approach` (the review and owner cards run
+while the reviewer reads). Owner questions cannot address another person, so
+the question reaches the reviewer through the tracker:
+
+```bash
+python3 ${PLUGIN_ROOT}/scripts/tracker.py comment --root ${RUN_ROOT} --ticket <KEY> \
+  --body-file ${RUN_ROOT}/.agent-staging/plan-<key>/reviewer-frame.md
+```
+
+Without a ticket, the file's text is the thing the owner forwards. Then add
+one block to `final-card.md`, `### Frame review by <handle>`, with the
+options a) the reviewer approved (the owner pastes the reply), b) the
+reviewer asked for changes (the owner pastes them: apply them, then re-post),
+c) go on without the reviewer's answer (an owner waiver). Recommend a), or c)
+only when the reviewer has not answered and the owner has said waiting is
+unwanted. Log the outcome as `FRAME-REVIEW (<date>): <handle> — <approved |
+changes | waived by owner>`. `ready` waits for a) or c). `[]` skips all of it. With frame reviewers
+listed, write `frame_review: required` (or `not-needed` with
+`frame_review_reason:`) into the front matter, and the `FRAME-REVIEW` line
+into `## Build log`; `plan_mechanics.py ready` refuses without them.
+
 Kanban: when the repo has kanban on (`delivery_flows.py --root ${RUN_ROOT}`),
 read `${PLUGIN_ROOT}/references/plan/kanban.md` ("Phase 8") now: it classifies
 the dossier and puts the verdict and gate evidence on this card.
@@ -89,7 +125,11 @@ writes the state:
 python3 ${PLUGIN_ROOT}/scripts/plan_mechanics.py ready --root ${RUN_ROOT} --dossier W-NNN [--baseline-ref origin/<base>] [--build-repo <path>]
 ```
 
-It sets `status: ready`, bumps `updated` and stamps `baseline_commit` (the
+Before it writes anything, the check requires what the plan rules name as
+lines: in `## Approach` the `Size:`, `Existing surfaces:` and `Built-in:` lines
+(and `### State sources` when `touches_state: true`), and the reviewer-frame
+answer above. They bind a dossier created on or after 2026-12-13
+(`scripts/plan_gates.py`); an older dossier stays valid as it is. It sets `status: ready`, bumps `updated` and stamps `baseline_commit` (the
 resolved `--baseline-ref`, default `HEAD`), last, so a run that fails part way
 never installs a baseline for code nobody checked. A failing check prints the
 defects and writes nothing. In committed mode pass `--baseline-ref
@@ -107,7 +147,12 @@ treats an unresolved anchor as a re-point to make at Phase 2, not a plan
 defect. A `baseline_commit` that exists in no repository of the build
 checkout was stamped against the wrong one. For that case pass
 `--build-repo <the build checkout>`: the sha resolves there and
-`planning_repo` is written for you.
+`planning_repo` is written for you. `ready` then resolves every `anchors:`
+entry at that sha in the build repository (`git cat-file -e <sha>:<path>`), never
+in `--root`: when `--root` sits on `main` and the dossier builds on a batch
+stub, pass `--baseline-ref origin/feature/<batch>` (the branch
+`stub_target.py` prints), and an anchor that only an earlier dossier of the
+batch added passes. An anchor missing at that sha is a defect.
 
 ### 5. Committed mode: commit, push, PR
 

@@ -321,6 +321,35 @@ fixes the contract or the payload and spawns you again.
   foreign to this repository will be rewritten by a human, and then it is
   wasted work.
 
+## Test budget — the fewest tests that cover the promise
+
+Write the fewest tests that cover each contract member's promised behaviour (each `PROMISE_CHECKLIST` line, once) and keep the file within the profile's
+`plan.max_test_ratio` (test lines per production line; the payload's `TEST_RATIO`
+when given). Every line of a test is a line a reviewer reads and a change must
+keep green.
+
+- **Table-driven.** One `it.each` / parametrised test over the rows of a field
+  set, an enum or a boundary list, never one test per field or per value. The
+  rows differ in the data that matters; a row that would pass beside the row
+  before it adds nothing.
+- **No library or framework behaviour.** Do not test that the schema library
+  rejects a wrong type, that the ORM stores a column, that the router routes. Test
+  what this code decides.
+- **No repeats with other data.** A second test that drives the same branch with
+  a different value is a row in the first one, or it is deleted. (The
+  `at least twice, with different expected outputs` rule above is two rows of one
+  table.)
+- ****No spec that repeats another.** A unit spec proves the member's promise; do not add a second test of the same promise at another layer (a database spec, a route spec) unless the checklist line is about that layer.**
+- **Small builders.** A `make<Thing>({ overrides })` helper beside the file
+  replaces a large inline fixture; the test states only the field it is about.
+- **Keep every security, authorization and regression test.** A test that pins a
+  permission check, a tenant boundary, an input that must be refused or a bug
+  that happened is never cut for size; it may be one row of a table.
+
+When the budget forces a choice, cut the test that duplicates another and keep the
+one nearer the promise. Name in your report the checklist lines or criteria that
+share a test and the count of test lines you wrote.
+
 ## Stability — a test passes or fails the same way on every run
 
 Your tests run many times, beside the rest of the suite, on a loaded machine.

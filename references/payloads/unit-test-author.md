@@ -26,6 +26,12 @@ PROMISE_CHECKLIST: |
           store exactly one time
   flush — order: any queue drains in queue order [property: model]
           domain: 0..20 distinct items, queued in generated order
+BASE_LINES: |
+  <only for a dossier that moves code and promises no behaviour change: under
+   each `KEPT:` checklist line, the base body it cites, pasted verbatim —
+   `src/old.rs:38-44` and its lines. The author reads the line next to the
+   cited base, never the planner's paraphrase alone. Omit for any other
+   dossier. A `KEPT:` line with no citation is not a promise: do not send it.>
 TEST_PATHS: /abs/path/repo-W-014/tests/unit/test_flush_queue.py
 TEST_FRAMEWORK: pytest; plain `assert`; run with `pytest tests/unit -q`
 MAX_SINGLE_EDIT: 350 lines — the cap for one Write or Edit; a larger
@@ -36,6 +42,11 @@ CITATION: |
    One comment per test, the line above the test, in exactly this shape —
    `promise: <checklist id>/<category>`. One citation vocabulary per build;
    authors inventing their own shape diverge per file.
+COMMENT_RULE: |
+   <only when a knowledge area file says `prose_comments: refused`: the repository's lint
+   refuses prose comments. compose_payloads.py writes it and then sets CITATION to `none: ...`;
+   the checklist id goes in the test's title. check_payload.py warns when CITATION still asks
+   for a comment beside it>
 CONVENTIONS: |
    Derive Debug on every constructed type. The spelling checker accepts
    "coalesce", "backfill". Checklist ids are <member>/<category>, lowercase,
@@ -246,6 +257,16 @@ staged contract can never leak into a commit.
   types the signature names. `check_payload.py` refuses a type the repo
   declares and no staged text does, naming it. Fixture files a seeding recipe
   names are staged the same way.
+- **The closure is bounded per symbol (#825).** It starts at the types the
+  `CONTRACT` and `SUPPORT` signatures name. It follows a type only through
+  its own declaration, a type-alias chain included. It never follows an
+  import line, an unused export, or the other declarations of a staged file.
+  So a surface that uses one type from a large shared file needs that type's
+  declaration chain, not the file's import tree. A `SUPPORT_PATHS` file is a
+  pool to look declarations up in, never a source of required names. Stage a
+  slice, not a whole file: `stage_surface.py stage --root X --ref <sha>
+  --name <n> PATH#Type[,Type2]` writes only those declarations and the
+  same-file declarations they reach, with their doc comments.
 - **A measured pin is never guessed, and is not a `GAP:` (#774).** A size,
   token, byte or query budget that a test pins is set by measuring the merged
   code, by the package that changes the measured artifact. A payload that

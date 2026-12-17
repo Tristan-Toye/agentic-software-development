@@ -25,6 +25,12 @@ it the same way.
   is the only time the base is in `X`, so a second checkout is never needed
   later. A missed before capture is not recovered from another checkout: the
   after capture goes out alone, and the PR section says so.
+- **Never move the base worktree's checkout while a lens or agent reads it.**
+  From a lens launch until its return, `git -C <X> rev-parse HEAD` and the
+  checked-out branch of `X` stay unchanged. A capture of another commit (a
+  re-capture of the base, a probe of the stub tip) runs in its own throwaway
+  worktree (`git worktree add --detach <tmp> <sha>`), removed after. A lens
+  that read a tree that moved is incomplete: re-run it (#799).
 - **The proof script is saved.** The GUI steps live in
   `.discovery/proofs/<ID>/steps.json` and the integration tests in
   `.discovery/proofs/<ID>/itest.json`, so a combined batch branch can replay
@@ -72,6 +78,21 @@ stubbed member shows an error instead of the base.
    see the criterion. At the base the new element does not exist, so the flow
    names its `before` shot: the before run stops there. A flow for a page the
    change adds takes `"phases": ["after"]`.
+   **Fixture readiness check, before the first capture.** For each state a
+   flow proves, list the fields the view reads for it (the component's props
+   or its loader: owner and actor metadata such as `metadata.userId`, titles,
+   names, status), and confirm the seed sets every one. A field the seed lacks
+   makes the view fall back to a generic text or a skeleton, and the proof
+   lens then rejects the capture. Log the list and the result as
+   `PROOFS-FIXTURE: <state> reads <fields> — seeded <yes|no>`; fix the seed
+   before you capture.
+   **Frame each shot on the criterion's element.** Before every `screenshot`,
+   the flow has a `wait_for` on the element or text that names the
+   criterion's visible proof (a button label, a status text), scoped to the
+   main region (`main >> role=button[name='Approve']`), and a `scroll_to` on
+   it when it can sit below the fold. Never wait with a fixed `wait` alone,
+   and never use a page-wide text or role selector: it can match a sidebar
+   title. `proof_run.py` refuses such a step list (below).
 2. **Capture.** `python3 ${PLUGIN_ROOT}/scripts/proof_run.py capture --root <X> --dossier <ID> --phase before`.
    It starts the stack when it is not running (`proofs.stack.up`), waits until
    the URL of `proofs.stack.url` answers, checks the seed data, logs in with
@@ -109,10 +130,10 @@ Checkpoint as `Phase 2 — proofs before` when it took more than a few calls.
       "video": false,
       "steps": [
         {"goto": "/settings"},
-        {"wait_for": "role=heading[name='Settings']"},
+        {"wait_for": "main >> role=heading[name='Settings']"},
         {"screenshot": "form"},
-        {"click": "role=button[name='Save']"},
-        {"expect_text": "Settings saved"},
+        {"click": "main >> role=button[name='Save']"},
+        {"wait_for": "main >> text=Settings saved"},
         {"screenshot": "saved"}
       ]
     }
@@ -125,7 +146,11 @@ Each step has one action: `goto` (a path on the stack's URL), `click`,
 (`[selector, value]`), `check`, `scroll_to`, `wait_for` (a selector becomes
 visible), `wait_for_url`, `expect_text`, `wait` (milliseconds, at most 10 000)
 and `screenshot` (a name, or `{"name": ..., "full_page": false}`). Selectors
-are Playwright selectors. A flow takes `"viewports": ["desktop"]` to run on
+are Playwright selectors. The step list is linted when it loads (`steps_problems`): a `wait_for` or
+`scroll_to` selector must start in the main region (`main`, `[role=main]`,
+`#main`), and each `screenshot` must follow a `wait_for` since the previous
+shot, the flow's closing shot included. A step list whose only wait is a
+`wait` timeout, or whose selector is page-wide, is refused as bad input. A flow takes `"viewports": ["desktop"]` to run on
 some viewports only, and `"video": true` for behaviour that depends on time
 (an animation, streaming, a drag, a hover menu): the driver then records the
 flow. A flow with no `screenshot` step gets one at its end. Files are named
@@ -186,7 +211,10 @@ Checkpoint as `Phase 6 — proofs after`.
 ### Phase 7 — the proof lens
 
 In the first review round, spawn the `proof` lens beside the code lenses, in
-the same message, when the after bundle has a capture:
+the same message, when the after bundle has a capture. It is a separate spawn,
+never an item of the `phase7-review` workflow call: that call takes the code
+lenses only (at most six: style, architecture, performance, correctness, tests,
+ux), so round 1 has up to seven spawns with the proof lens:
 
 ```
 python3 ${PLUGIN_ROOT}/scripts/compose_payloads.py --kind reviewer --dossier <live dossier> --root <X> \
@@ -208,11 +236,18 @@ Route each blocking finding:
 | `missing-proof`, `capture-defect` | You: fix the step list, capture and check again. |
 | `customer-data` | Nothing is uploaded. Find where the data came from (the seed, a fixture), remove it, capture and check again. |
 
+A re-capture of the base state for this lens uses a throwaway worktree, never
+`X`, while any lens runs (the rule above).
+
 A `warn` finding goes into the PR section's text. The lens is done when it
 returns `PASS`, or when every finding left is `warn`. Re-spawn it only on new
 captures, with `ROUND` raised.
 
 ### Phase 9 — the VRT result and the attachment
+
+Under the profile's `delivery.tests_pr: stacked` the proofs, the VRT result and
+the `## Proofs` section belong to the **functional PR** (`pr:`): `--pr <URL>` is
+that PR's URL, never the tests PR's, which has no code change to prove.
 
 After the PR exists and its CI has run (Phase 9, step 4), before `status: pr`:
 
@@ -230,10 +265,26 @@ After the PR exists and its CI has run (Phase 9, step 4), before `status: pr`:
    It uploads every capture of the before and after bundles to the ticket
    (the `ticket:` front-matter field, or `jira:` in an older dossier) through
    `scripts/tracker.py attach`, writes or replaces the PR body's `## Proofs`
-   section, and comments on the ticket once with the same summary. The PR
+   section (a new section goes at the top of the body, above `## Summary`,
+   so the screenshots are the first thing a reviewer sees), and comments on the ticket once with the same summary. The PR
    section depends on `proofs.attach`:
-   - `ticket-links`: the section links each capture's ticket attachment. GitHub
-     has no API that uploads an image to a PR.
+   - `pr-inline` (default): the section shows each capture as
+     `![alt](./<side>-<file>)`, and `attach` runs
+     `gh pr edit <PR> --body-file <file> --attach './<side>-<file>#<alt>' ...`
+     (gh 2.100 or later) so the images and videos render inline in the PR body,
+     before and after side by side in the table. The captures are copied to a
+     scratch directory under unique `before-`/`after-` names first, since both
+     bundles use the same file names. Uploads to the ticket still happen when a
+     ticket exists. The upload can succeed while gh's final GraphQL save times
+     out, so `attach` never trusts the exit code: it reads the PR body back and
+     requires one `https://github.com/user-attachments/assets/` URL per capture
+     and no `./` reference left. It retries once with `GH_DEBUG=api`; if the save
+     still fails, it reads the uploaded asset URLs from that debug output and
+     saves the body through `gh api -X PATCH repos/<o>/<r>/pulls/<n>`. A body
+     that is still unverified is an `attach` error, never `PROOFS: attached`.
+     A gh without `--attach`, a missing PR, or more than 50 captures falls back
+     to `ticket-links`, and the section records why.
+   - `ticket-links`: the section links each capture's ticket attachment.
    - `commit:<dir>`: the captures are committed on the branch under
      `<dir>/<ticket>/before|after/`, and the section links them there. Push the
      commit with the branch.

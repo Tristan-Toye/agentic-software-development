@@ -42,6 +42,11 @@ body runs, and a reviewer that sees only the subclass stubs cannot see that.
 
 A member that wraps a third-party call must state, in its documentation comment, what the library does with each documented edge value, cited as `path:line` at the pinned version, with an example (a numeric-string lifetime the OIDC client parses to a number). The reviewer reports a promise about such an input that names no library behaviour as an `AMBIGUITY:`; it does not read the library to settle it.
 
+The stubs carry three kinds of evidence the reviewer asks for, one `AMBIGUITY:` or `DEFECT:` each when it is missing:
+- **A dependency's failure path.** A member whose documented outcome is decided inside a dependency on a failure path (which error, its text or class, when it arrives) needs a `PROBE:` line with the observed output beside its source citation. A member with no `PROBE:` line, or one marked `(unproven)`, is reported by name; the reviewer does not run the probe.
+- **A move.** A behaviour a moved member keeps carries a base `path:line`. For each behaviour line the reviewer asks: cited from the base body, or paraphrased? A paraphrase with no citation is an `AMBIGUITY:`.
+- **An export.** An `export` member no other stub of `CONTRACT_PATHS` imports, and no documentation line names a production reader for, is reported as an `AMBIGUITY:` (module-local, or a named unused-export ignore).
+
 It returns its own full checklist plus `AMBIGUITY:` and `DEFECT:` lines. The
 orchestrator diffs the two checklists: every disagreement is a contract
 defect caught pre-fan-out. An `AMBIGUITY:` line carries both readings

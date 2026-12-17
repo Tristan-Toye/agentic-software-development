@@ -116,6 +116,18 @@ and neither asks the owner:
 
 Detail: `ref_section` with `phase-6-conditional` and the heading "Under local and stub, and the coverage check on every verdict". (read it for the runner you are under.)
 
+**Select the affected tests by the importer graph, not by file names.** For every
+file the branch changes, every spec that imports it, directly or through one
+re-export, is in the affected set: a sibling such as `preview-server.spec.ts`
+that builds the config from `server.ts` counts as much as `server.spec.ts`
+next to it. Run `python3 ${PLUGIN_ROOT}/scripts/affected_literals.py importers
+--root X --base <sha of the last round's head>` (or `--changed FILE ...`): it
+prints one row per spec with the reason (`imports <file>`, or `imports <index>,
+which re-exports <file>`) and a `NO-IMPORTER` row for a changed file no spec
+imports. Paste the block into `## Build log` and pass the specs to
+`--round-tests`. A spec the list names but the file-name guess missed is a stale
+test the contract changed: route it like any other row-1h test.
+
 **The PR's CI is the full verification; no full local gate run.** After each
 wave and each arbitration fix round run the ROUND CHECK (Phase 2, `run_gates.py
 <gates file> --root X --round --affected-since <sha of the last round's head>

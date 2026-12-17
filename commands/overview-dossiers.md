@@ -26,7 +26,7 @@ you need it.
 
 **Front matter only, for the overview.** Every `.discovery/dossiers/*.md`
 carries its whole machine state in its YAML front matter — `id`, `title`,
-`status`, `updated`, `ticket` (`jira` in an older dossier), `branch`, `worktree`, `pr`, `blocked_by`, `adrs`.
+`status`, `updated`, `ticket` (`jira` in an older dossier), `branch`, `worktree`, `pr`, `tests_pr` (the stacked tests PR under `delivery.tests_pr: stacked`; show it beside `pr`), `blocked_by`, `adrs`.
 Do not read the bodies to build the table; reading six sections of prose per
 dossier to render one row is exactly the waste this format exists to avoid.
 

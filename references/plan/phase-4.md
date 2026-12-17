@@ -30,6 +30,31 @@ prints `"kanban": true`, read `${PLUGIN_ROOT}/references/plan/kanban.md`
 FIX row** before you write the contract: the fix lands in `## Contract` or
 `## Work packages`, and the row's `Trigger or where` names it in backticks.
 
+`## Approach` states the census result (`## Census` of the findings file) in
+one `Existing surfaces:` line before the rejected options: what the change
+extends, and what it adds beside something that exists, each with its
+reason; `Existing surfaces: none — <what was searched>` otherwise. An added
+surface that sits beside a similar one is a rejected option's twin: the
+alternative "extend the existing one" is written down and loses on a stated
+cost.
+
+Say what the built-in option is in one `Built-in:` line, from the `STANDARD:`
+lines of the findings file: `Built-in: <capability> — default: <what the
+library or framework provides>; gap: <what is missing, with the evidence>`, or
+`Built-in: none — <why no library in use covers it>`. A line that is not
+`none` makes the PR open with `## Why not the built-in / simplest option`
+(`/work-on` Phase 9).
+
+State the size next to the census: `Size: ~<n> production lines (<per
+package>), budget <plan.max_production_lines>`. Over the budget, the split or
+the decision row of Phase 3 ("Scope") is already made; the line names it.
+
+Write `touches_state: true|false` in the front matter. When `true`, copy the
+findings file's `## State sources` into `## Approach` as `### State sources`
+(its table and the `Guards:` line); `validate_pipeline.py` refuses a `true`
+dossier without it, and without the Phase 3 DECIDE row when the plan layers a
+new state over two or more stored ones.
+
 End `## Approach` with one line, `Diagrams affected: <file stems>` (the
 `docs/architecture/` files, stem without extension, that this change makes
 stale: `c4-classes-ports, seq-boot`) or `Diagrams affected: none — <why>`
@@ -151,6 +176,14 @@ that will never see the tests. The contract is the only thing they share.
 **A member that wraps a third-party call states what the library does with the edge values.** For each such member, read the library at the lockfile's version (its source, not its README) and write its behaviour on each documented edge value into the doc comment, cited as `path:line@version` in the build log. Example: a token-lifetime member whose contract says a numeric string is refused is wrong when the OIDC client parses `"3600"` to a number before the member sees it; state the coercion, or promise only what survives it. The contract-reviewer asks the same question, and Phase 6 row 3 needs the same evidence before a rewrite.
 
 **A default flip needs its census named.** When a contract makes an always-on behaviour opt-in (absent = off), mark its `## Decisions` row `DEFAULT-FLIP:` and list in the work packages the owners of every test asserting the codes or messages it emits and every expected-defaults dump; `/work-on` Phase 3 logs the search as `CENSUS-EMITTED:`.
+
+**A call-site list names every registry (`Registries:`).** When the contract adds a member of an enumerated kind (a table, a route or page, a permission, a tool), grep the repository for an existing sibling's identifier (an existing table's schema export, an existing page's path). Each hit that holds the sibling only as one entry of a list or map is a whole-kind registry: a seed policy, a map of shared pages, a permission table. List every one on one `Registries: <path> — <what it lists>` line of `## Contract`, and give each to a work package or make it a contract-commit item: a registry in no package's `OWNED_PATHS` is a call site the build finds only after the merge. Write `Registries: none — <what was grepped>` when there is none. `plan_gates.py` fails a plan that adds a table, route, page or permission with no `Registries:` line.
+
+**A contract for a behaviour-preserving move cites the base body.** When `## Approach` promises "no behaviour change", each behaviour the contract keeps is one `KEPT: <behaviour> — base <path:line>` line, and every doc comment that states how a moved member behaves (the order of two side effects, which value a loop sees first, the exact text of an error) carries the same base `path:line`. Copy the base doc comment's words, or check your words against the cited lines before the fan-out. A sentence with no base citation is not a promise: do not send it to a test author. The test authors get the cited base lines beside each `KEPT:` line (`BASE_LINES`, `references/payloads/`). `plan_gates.py` warns on a move with no `KEPT:` line or a `KEPT:` line with no citation, and the contract reviewer asks "cited from the base body, or paraphrased?".
+
+**Export a member only when a non-test module imports it.** For each exported member of a stub file, ask: who imports this outside its own file, in production code? Name the importer on an `Importers: <member> — <production path>` line. A member with no such reader is module-local, or `Unused-export ignore: <member> — <why>` names the ignore entry that covers it. A repository's dead-export gate (knip `--production`) fails on an export only its own module or a test reads, and the fix is a contract amendment after the fan-out. `plan_gates.py` warns on an `export` of the contract's code blocks that no such line names (TypeScript and JavaScript; no mechanical check can read another language's visibility or a repository's importers at plan time, so the contract reviewer asks the same question there).
+
+**A promise about a dependency's failure path needs a probe.** When a contract line states which error comes back from a third-party call, its text or class, or when it arrives, a source citation is not enough: a second file (a wrapper type picked by method resolution, an async completion that resolves on enqueue) can override the cited line. Build a probe against the locked version (a test or scratch binary with the workspace lockfile), run it, and write the printed output on a `PROBE: <command> -> <observed output> (<package>@<version>)` line next to the citation. A promise with no probe output is marked `(unproven)`. An `(unproven)` mark is a defect at `ready`, and `check_payload.py` refuses a test-author payload that carries it: probe it or drop the promise.
 
 ### `## Work packages` — assign disjoint paths
 

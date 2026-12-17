@@ -16,6 +16,10 @@ The owner's Merge button on the dashboard runs this; no agent does the merge.
 3. **The stack.** Two or more PRs are linked into one stack on GitHub (`gh stack link <bottom> … <top>`; an
    existing stack is updated, never shrunk). The stack is merged with `gh stack merge <top> --yes --merge`: an
    all-or-nothing merge of every member into the stub. A single PR is merged with `gh pr merge <n> --merge`.
+   **Stacked tests PR.** A PR the dossier records as `tests_pr:` (`delivery.tests_pr: stacked`) sits on top of the
+   functional PR. It merges into the functional branch first (`gh pr merge --merge`), what was stacked on the tests
+   branch is retargeted to the functional branch, the functional PR's checks are waited for again, and then the rest
+   merges as above.
 4. **Check.** Every PR must read MERGED afterwards; else it reports the ones that did not.
 5. **After.** It marks the PRs started in the merge detector's `<repo>.merges.json` (so the detector does not
    start a second cleanup), writes a `runner` line on the run, and starts `run_dossier.py ID --command after-merge
@@ -246,10 +250,35 @@ def dossier_prs(root: str) -> dict[int, str]:
         i = re.search(r"^id:\s*([A-Za-z][A-Za-z0-9]*-\d+)\s*$", fm, re.M)
         if i:   # 79, [79, 80], or the PR's URL (…/pull/79), as /work-on Phase 9 records it: dossier_pr reads them all
             sys.path.insert(0, HERE)
-            from dossier_pr import pr_field
-            for n in pr_field(fm):
+            from dossier_pr import all_pr_field   # `pr:` and the stacked tests PR of `tests_pr:`
+            for n in all_pr_field(fm):
                 out.setdefault(n, i.group(1).upper())
     return out
+
+
+def dossier_tests_prs(root: str) -> dict[int, str]:
+    """{PR number: dossier id} from the `tests_pr:` front matter: the stacked tests PRs (`delivery.tests_pr: stacked`)."""
+    out: dict[int, str] = {}
+    sys.path.insert(0, HERE)
+    from dossier_pr import tests_pr_field
+    for f in sorted(glob.glob(os.path.join(root, ".discovery", "dossiers", "*.md"))):
+        try:
+            with open(f, encoding="utf-8") as fh:
+                head = fh.read(4000)
+        except OSError:
+            continue
+        m = re.match(r"---\n(.*?)\n---", head, re.S)
+        i = re.search(r"^id:\s*([A-Za-z][A-Za-z0-9]*-\d+)\s*$", m.group(1), re.M) if m else None
+        if m and i:
+            for n in tests_pr_field(m.group(1)):
+                out.setdefault(n, i.group(1).upper())
+    return out
+
+
+def tests_in_chain(root: str, dossier: str, chain: list[dict]) -> list[dict]:
+    """The PRs of CHAIN (above the bottom) that are this dossier's stacked tests PRs, in chain order."""
+    owned = dossier_tests_prs(root)
+    return [p for p in chain[1:] if owned.get(p["number"]) == dossier.upper()]
 
 
 def dossier_ids(root: str) -> set[str]:
@@ -649,18 +678,36 @@ def merge(root: str, dossier: str, method: str, dry: bool, no_cleanup: bool = Fa
         return 1
     base = chain[0]["baseRefName"]
     label = ", ".join(f"#{n}" for n in nums)
+    tests = tests_in_chain(root, dossier, chain)   # `delivery.tests_pr: stacked`: they merge into the functional branch first
+    rest = [p for p in chain if p not in tests]
+    stack_nums = [p["number"] for p in rest]
     if dry:
-        print(f"merge_dossier: would merge {label} into {base}" + (" as one stack" if len(nums) > 1 else ""))
+        first = "".join(f"tests #{p['number']} into {p['baseRefName']} first, then " for p in tests)
+        print(f"merge_dossier: would merge {first}{', '.join('#' + str(n) for n in stack_nums)} into {base}" + (" as one stack" if len(stack_nums) > 1 else ""))
         return 0
     write_json(state_path, {"state": "merging", "prs": nums, "base": base, "error": "", "ts": now(), "pid": os.getpid()})
-    if len(nums) > 1:
-        # Without --base, linking moves the bottom PR to the repository's default branch.
-        rc, out = gh(root, "stack", "link", "--base", base, *[str(n) for n in nums])
+    for t in tests:
+        rc, out = gh(root, "pr", "merge", str(t["number"]), "--merge", timeout=600)   # a merge commit: the tests commit stays whole in the functional branch
         if rc != 0:
-            return fail(state_path, nums, base, f"gh stack link {' '.join(map(str, nums))} failed: {out[-300:]}")
-        rc, out = gh(root, "stack", "merge", str(nums[-1]), "--yes", f"--{method}", timeout=1800)
+            return fail(state_path, nums, base, f"tests PR #{t['number']} did not merge into {t['baseRefName']}: {out[-300:] or 'exit ' + str(rc)}")
+        for up in [p for p in rest if p.get("baseRefName") == t["headRefName"]]:   # what stacked on the tests branch follows it down
+            rc, out = gh(root, "pr", "edit", str(up["number"]), "--base", t["baseRefName"])
+            if rc != 0:
+                return fail(state_path, nums, base, f"#{up['number']} could not move from {t['headRefName']} to {t['baseRefName']}: {out[-200:]}")
+            up["baseRefName"] = t["baseRefName"]
+    if tests:   # the functional branch moved: its checks run again on the head that carries the tests
+        timeout = float(os.environ.get("ASD_MERGE_CHECK_TIMEOUT") or 3600)
+        state = wait_checks(root, stack_nums[:1], timeout)
+        if any(v != "green" for v in state.values()):
+            return fail(state_path, nums, base, f"the tests are merged into {rest[0]['headRefName']}, but its checks are {', '.join(set(state.values()))}; the merge queue resumes when they are green")
+    if len(stack_nums) > 1:
+        # Without --base, linking moves the bottom PR to the repository's default branch.
+        rc, out = gh(root, "stack", "link", "--base", base, *[str(n) for n in stack_nums])
+        if rc != 0:
+            return fail(state_path, nums, base, f"gh stack link {' '.join(map(str, stack_nums))} failed: {out[-300:]}")
+        rc, out = gh(root, "stack", "merge", str(stack_nums[-1]), "--yes", f"--{method}", timeout=1800)
     else:
-        rc, out = gh(root, "pr", "merge", str(nums[0]), f"--{method}", timeout=600)
+        rc, out = gh(root, "pr", "merge", str(stack_nums[0]), f"--{method}", timeout=600)
     if rc != 0:
         if base == branches.kanban_target(root) and "local-stack" in out:   # the ruleset wants the stub's receipt; never faked, never retried
             return fail(state_path, nums, base, f"{base} requires local-stack; the owner must relax it for kanban PRs")
@@ -2314,6 +2361,10 @@ if a[:2] == ["pr", "create"] and os.environ.get("FAKE_NO_COMMITS") and not os.pa
     print("pull request create failed: GraphQL: No commits between development and " + a[a.index("--head") + 1] + " (createPullRequest)"); sys.exit(1)
 if a[:2] == ["pr", "create"]:
     open(os.path.join(d, "stubpr.txt"), "w").write(" ".join(a)); print("https://github.com/o/r/pull/900"); sys.exit(0)
+if a[:2] == ["pr", "edit"] and "--base" in a and os.environ.get("FAKE_EDIT_OK"):
+    for p in prs:
+        if str(p["number"]) == a[2]: p["baseRefName"] = a[a.index("--base") + 1]
+    json.dump(prs, open(os.path.join(d, "prs.json"), "w")); sys.exit(0)
 if a[:2] == ["stack", "link"]:
     open(os.path.join(d, "linked.txt"), "w").write(" ".join(a[a.index("--base") + 2:]))
     sys.exit(int(os.environ.get("FAKE_LINK_RC", "0")))
@@ -2746,6 +2797,26 @@ def selftest() -> int:
         check("merge: the run gets a line saying so", any("merged #427, #429 into stub/2026-11-03 as one stack" in json.loads(l)["text"] for l in open(os.path.join(rdir, key + ".jsonl"))))
         rc, out, calls = go([P(427, "feat/W-128-x", "stub/2026-11-03")])
         check("merge: a single PR merges with gh pr merge, no stack", rc == 0 and "pr merge 427 --merge" in calls and not any(c.startswith("stack") for c in calls))
+        # ---- stacked tests PR (`delivery.tests_pr: stacked`): the tests merge into the functional branch first ----
+        tfile = os.path.join(root, ".discovery", "dossiers", "W-128-t.md")
+        os.makedirs(os.path.dirname(tfile), exist_ok=True)
+        open(tfile, "w").write("---\nid: W-128\nstatus: pr\npr: [https://github.com/o/r/pull/427]\ntests_pr: [https://github.com/o/r/pull/428]\n---\n# t\n")
+        check("dossier_tests_prs reads tests_pr", dossier_tests_prs(root) == {428: "W-128"}, str(dossier_tests_prs(root)))
+        check("dossier_prs owns the tests PR too", dossier_prs(root) == {427: "W-128", 428: "W-128"}, str(dossier_prs(root)))
+        tstack = [P(427, "feat/W-128-x", "stub/2026-11-03"), P(428, "feat/W-128-x-tests", "feat/W-128-x")]
+        rc, out, calls = go(tstack, "--dry-run")
+        check("dry run: names the tests PR first", rc == 0 and "tests #428 into feat/W-128-x first, then #427 into stub/2026-11-03" in out and not any(c.startswith(("stack", "pr merge")) for c in calls), out)
+        rc, out, calls = go(tstack)
+        check("tests PR: merged into the functional branch, then the functional PR alone, no stack",
+              rc == 0 and calls.index("pr merge 428 --merge") < calls.index("pr merge 427 --merge") and not any(c.startswith("stack") for c in calls), str(calls))
+        check("tests PR: the state names both PRs", read_json(os.path.join(rdir, key + ".merge.json"), {}).get("prs") == [427, 428])
+        rc, out, calls = go(tstack + [P(429, "fix/W-128-deferred", "feat/W-128-x-tests")], FAKE_EDIT_OK="1")
+        check("tests PR: a PR stacked on the tests branch is retargeted, then the rest merges as a stack",
+              rc == 0 and "pr edit 429 --base feat/W-128-x" in calls and "stack link --base stub/2026-11-03 427 429" in calls
+              and calls.index("pr merge 428 --merge") < calls.index("pr edit 429 --base feat/W-128-x"), str(calls))
+        rc, out, calls = go(tstack, FAKE_MERGE_RC="1")
+        check("tests PR: a refused tests merge stops before the functional PR", rc == 1 and "tests PR #428" in out and "pr merge 427 --merge" not in calls, out + str(calls))
+        os.remove(tfile)
         rc, out, calls = go(stack, FAKE_MERGE_RC="1")
         check("merge: a refused merge is reported, nothing claims merged", rc == 1 and read_json(os.path.join(rdir, key + ".merge.json"), {}).get("state") == "failed" and "branch protection" in out)
         rc, out, calls = go([P(427, "feat/W-128-x", "development")])

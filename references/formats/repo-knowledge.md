@@ -43,6 +43,12 @@ roles: [implementer, plan, integration-test-author, reviewer:correctness]
   contract paths, the test paths) matches one. Leave the key out for a file
   that applies to every change, such as an overview of commands and
   environments.
+- `prose_comments` — optional. `refused` when the repository's lint refuses prose comments
+  (for example only `@invariant` and `@external-contract` pass). Put it in the lint-rules file. It
+  holds for the whole repository, whatever `paths` and `roles` say. `compose_payloads.py` then
+  adds `COMMENT_RULE` to the unit-test-author, integration-test-author and fix-mode implementer
+  payloads, and a test author's `CITATION` asks for no comment. Leave the key out when comments
+  are allowed.
 - `roles` — the roles that get the file: `implementer`, `plan`,
   `unit-test-author`, `integration-test-author`, `reviewer` (every lens), or
   `reviewer:<lens>`. The orchestrator reads every file that applies.
@@ -66,6 +72,16 @@ payload.
   already gives is not knowledge. Delete it rather than restate it.
 - **Short.** 15 to 80 lines per file. One fact in one file; link, do not copy.
   The glossary stays in the glossary.
+- **No restating the code.** Write what a reader cannot infer from the
+  implementation in a minute: the reason, the trap, the unwritten rule, the
+  limit that lives outside the repository. A fact that opening its `Source:`
+  file shows at once is not knowledge. Every extra line goes stale and costs
+  every later reader.
+- **Fewer, denser files.** Add a fact to the area file whose `paths:` cover it;
+  a new file needs an area no existing file covers. One short document beats
+  many: when two files cover one area, merge them. This holds for every
+  document the pipeline writes into a repository (knowledge files, the
+  product model, a rules file), not for ADRs, which are records.
 - **Plain language.** ASD-STE100 style (`references/writing-for-agents.md`):
   one term per concept, active voice, short sentences.
 

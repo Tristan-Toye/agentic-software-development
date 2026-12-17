@@ -58,7 +58,7 @@ GATE_NAMES = {
 }
 
 
-OWNER_RE = re.compile(r"\(owner:\s*([^;)]*?)\s*;\s*env:\s*([^)]*?)\s*\)")
+from driver_common import CRITERION_OWNER_RE as OWNER_RE  # noqa: E402  the shared grammar (issue #852)
 STACK_WORDS_RE = re.compile(r"\b(VM|Lima|live[- ]stack|full[- ]stack|stack database|shared stack|LiveGraph|NIGHTWATCH_\w+_TESTS)\b|--stack|docker compose", re.I)
 LOCAL_ENVS = ("local", "ci")
 MIGRATION_RE = re.compile(r"(^|/)(migrations?|alembic/versions|db/migrate)/|\.sql$", re.I)

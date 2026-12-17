@@ -194,10 +194,19 @@ cannot settle goes in the PR body as an open point.
    attribution line your instructions do not give.
 4. **UI fix: attach.** `python3 <S>/proof_run.py attach --root WT --dossier
    QF-<slug> --bundle <the after bundle> --pr <URL>` puts before and after on the
-   PR per `proofs.attach` (`ticket-links` or `commit:<dir>`; with `commit:` the
-   captures are committed on the branch) and on the ticket where the tracker
+   PR per `proofs.attach` (`pr-inline`, the default, uploads them into the PR
+   body with `gh pr edit --attach`; `ticket-links`; or `commit:<dir>`, which
+   commits the captures on the branch) and on the ticket where the tracker
    allows it (under `tracker.via: mcp`: `proof_run.py uploads`, your MCP
    uploads, then `attach --ticket-urls`, as `phase-proofs.md` says).
+
+   Without the script (an interactive session with its own screenshots or
+   recordings), attach them yourself: `gh pr comment <PR> --attach
+   '<file>#<alt text>'` (repeatable, up to 50 files), or `gh pr edit <PR>
+   --attach '<file>#<alt text>'` to append them to the body. Then read the body
+   or comment back and check it holds a `https://github.com/user-attachments/assets/`
+   URL per file; if gh timed out on the final save, rerun with `GH_DEBUG=api` and
+   save the text through `gh api` (the upload itself succeeds).
 
 ## Step 8 — ticket, record, cleanup
 

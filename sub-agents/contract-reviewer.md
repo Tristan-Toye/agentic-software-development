@@ -116,7 +116,21 @@ When your prompt is `PAYLOAD_FILE: <path>` (with `PAYLOAD_SHA256`), read that fi
    a `DEFECT:` (the edge promises cannot be checked), unless its
    documentation says the base adds no behaviour of its own.
 7. Check library delegation. For a member that wraps a third-party call, check that its documentation states what the library does with each documented edge value (a numeric string, an empty input, an out-of-range value), with the library's `path:line` at the pinned version. A promise about such an input that names no library behaviour is an `AMBIGUITY:` naming the member and the value; never read the library yourself and settle it.
-8. Check the marker. A documentation comment that starts with `(inferred)` is
+8. Check the dependency probes. A member whose documented outcome is decided
+   inside a dependency on a failure path (which error comes back, its text or
+   class, when it arrives) needs a `PROBE: <command> -> <observed output>` line
+   beside its source citation. A member with none, or one marked `(unproven)`,
+   is an `AMBIGUITY:` naming the member and the promise. Never run or settle
+   the probe yourself.
+9. Check moved behaviour. Where a stub says a behaviour is kept from a base, for
+   each line that states how a moved member behaves (an order of side effects, a first value, an error text), ask: cited from the
+   base body, or paraphrased? A behaviour with no base `path:line` is an
+   `AMBIGUITY:` naming the line.
+10. Check exports. For each `export`ed member, find a non-test importer in
+    another file of `CONTRACT_PATHS`, or a documentation line that names a
+    production reader. With none, report an `AMBIGUITY:` (module-local, or a
+    named unused-export ignore).
+11. Check the marker. A documentation comment that starts with `(inferred)` is
    a guess about the code, not a promise. A member whose only documentation
    comment is inferred is a `DEFECT:` naming the member. Do not derive a
    checklist line from that comment.

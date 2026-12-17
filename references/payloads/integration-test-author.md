@@ -26,6 +26,10 @@ PROMISE_CHECKLIST: |
    travel with it, same rule as the unit author's: check_payload.py flags a
    checklist line naming a type in neither CONTRACT nor SUPPORT_PATHS /
    SUPPORT (nor STYLE_SAMPLE, SHARED_IDIOM) as a defect, naming the line.>
+BASE_LINES: |
+  <only for a dossier that moves code and promises no behaviour change: the
+   base body each `KEPT:` line of the checklist or the criteria cites, pasted
+   verbatim beside its `path:line`, as for the unit author. Omit otherwise.>
 TEST_PATHS: /abs/path/repo-W-014/tests/integration/test_flush_flow.py
            # ONE PATH PER FLOW — the default, not a hint. A GAP: or a vacuous
            # test then re-spawns one flow, not the whole set, and no single
@@ -43,6 +47,11 @@ CITATION: |
   planning id (the dossier id is local and gitignored). The Phase 5 index is
   built by grepping these citations across all new test files. The composer
   fills it; check_payload.py warns when a PROMISE_CHECKLIST has none.
+COMMENT_RULE: |
+  <only when a knowledge area file says `prose_comments: refused`: the repository's lint
+   refuses prose comments. compose_payloads.py writes it and then sets CITATION to `none: ...`;
+   the checklist id goes in the test's title. check_payload.py warns when CITATION still asks
+   for a comment beside it>
 HARNESS: |
   The `app_client` fixture in tests/integration/conftest.py stands up the real
   app against a throwaway Postgres from testcontainers. Seed with

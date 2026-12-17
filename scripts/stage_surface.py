@@ -8,6 +8,9 @@ items; an author then returns GAP: for a shape past the cut). This script writes
 
   stage_surface.py stage --root X --ref SHA --name grant PATH[:START-END] ...
       writes X/.agent-staging/contract-support/surface-<name>.md and prints its path
+  stage_surface.py stage --root X --ref SHA --name grant PATH#Type[,Type2] ...
+      stages only the declarations of those types and the types they reach in the same file
+      (a type-alias chain included), as line ranges with their doc comments, not the whole file (#825)
   stage_surface.py check --root X FILE...
       exit 1 when a staged surface differs from its source slice, or ends mid-item
       (unbalanced braces/brackets in the slice)
@@ -23,6 +26,9 @@ import subprocess
 import sys
 import tempfile
 
+DECL_KEYWORDS = r"(?:class|record|struct|enum|interface|trait|type|union)"
+PASCAL = re.compile(r"\b[A-Z][a-z0-9]+(?:[A-Z][A-Za-z0-9]*)+\b")
+MAX_DECL = 20000
 HEADER = re.compile(r"^<!-- stage_surface: (?P<path>.+) @ (?P<ref>\S+) lines (?P<a>\d+)-(?P<b>\d+) of (?P<n>\d+) -->$")
 
 
@@ -31,6 +37,102 @@ def show(root: str, ref: str, path: str) -> list[str]:
     if done.returncode != 0:
         raise SystemExit("stage_surface: git show %s:%s failed: %s" % (ref, path, done.stderr.decode().strip()))
     return done.stdout.decode("utf-8", errors="replace").splitlines(keepends=True)
+
+
+def decl_end(text: str, start: int) -> int:
+    """End offset of the declaration that starts at `start`: the `;` at depth 0, or the `}` that closes
+    its body. A `type` alias runs on past a `}` while the next line continues it with `|` or `&`."""
+    is_alias = re.match(r"\s*type\b", text[start:start + 12]) is not None
+    depth = 0
+    limit = min(len(text), start + MAX_DECL)
+    for i in range(start, limit):
+        c = text[i]
+        if c in "({[":
+            depth += 1
+        elif c in ")}]":
+            depth -= 1
+            if c == "}" and depth <= 0 and not is_alias:
+                return i + 1
+            if c == "}" and depth <= 0 and not re.match(r"\s*[|&]", text[i + 1:i + 40]):
+                return i + 1
+        elif c == ";" and depth <= 0:
+            return i + 1
+        elif c == "\n" and is_alias and depth <= 0 and i > start and text[start:i].rstrip().endswith(("}", ")", "]", ">")) \
+                and not re.match(r"\s*[|&]", text[i + 1:i + 40]):
+            return i
+    return limit
+
+
+def declarations(text: str) -> dict[str, list[tuple[int, int]]]:
+    """Every declared type name of `text` with the (start, end) offsets of each declaration."""
+    found: dict[str, list[tuple[int, int]]] = {}
+    for m in re.finditer(r"\b%s\s+([A-Za-z_][A-Za-z0-9_]*)" % DECL_KEYWORDS, text):
+        found.setdefault(m.group(1), []).append((m.start(), decl_end(text, m.start())))
+    return found
+
+
+def code_names(text: str) -> set[str]:
+    """PascalCase names in the non-comment, non-string code of `text`."""
+    names: set[str] = set()
+    for raw in text.splitlines():
+        code = re.sub(r'"[^"]*"|//.*$', "", raw)
+        if not code.lstrip().startswith(("//", "#", "*", "/*", "--")):
+            names.update(PASCAL.findall(code))
+    return names
+
+
+def reach(seeds: list[str], pool: list[str]) -> tuple[set[str], set[str]]:
+    """The names a surface reaches, per symbol (#825). Start from the PascalCase names of `seeds`; for each
+    name a text of `pool` declares, add the names of that declaration only (not of the whole file). Returns
+    (reached, declared): every name reached, and the subset a pool text declares. Names a file merely
+    imports, or declares and no reached declaration uses, are never followed."""
+    index: dict[str, list[str]] = {}
+    for text in pool:
+        for name, spans in declarations(text).items():
+            index.setdefault(name, []).extend(text[a:b] for a, b in spans)
+    reached: set[str] = set()
+    todo = list(code_names("\n".join(seeds)))
+    while todo:
+        name = todo.pop()
+        if name in reached:
+            continue
+        reached.add(name)
+        for body in index.get(name, []):
+            todo.extend(n for n in code_names(body) if n not in reached)
+    return reached, {n for n in reached if n in index}
+
+
+def symbol_ranges(src: list[str], symbols: list[str]) -> list[tuple[int, int]]:
+    """1-based line ranges of the declarations of `symbols` and the same-file declarations they reach,
+    each widened upward over its doc comment and attribute lines, merged and sorted."""
+    text = "".join(src)
+    starts = [0]
+    for line in src:
+        starts.append(starts[-1] + len(line))
+    decls = declarations(text)
+    want: set[str] = set()
+    todo = list(symbols)
+    spans: list[tuple[int, int]] = []
+    while todo:
+        name = todo.pop()
+        if name in want or name not in decls:
+            continue
+        want.add(name)
+        for a, b in decls[name]:
+            todo.extend(code_names(text[a:b]))
+            first = max(i for i in range(len(src)) if starts[i] <= a)
+            last = max(i for i in range(len(src)) if starts[i] < max(b, a + 1))
+            while first > 0 and src[first - 1].lstrip().startswith(("///", "//", "/**", "*", "#", "@", "[")):
+                first -= 1
+            spans.append((first + 1, last + 1))
+    spans.sort()
+    merged: list[tuple[int, int]] = []
+    for a, b in spans:
+        if merged and a <= merged[-1][1] + 1:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+        else:
+            merged.append((a, b))
+    return merged
 
 
 def parse_spec(spec: str) -> tuple[str, int | None, int | None]:
@@ -58,6 +160,18 @@ def parts_of(text: str) -> list[tuple[dict, list[str]]]:
 def stage(root: str, ref: str, name: str, specs: list[str]) -> str:
     out = []
     for spec in specs:
+        if "#" in spec:
+            path, _, names = spec.partition("#")
+            src = show(root, ref, path)
+            ranges = symbol_ranges(src, [n for n in names.split(",") if n])
+            if not ranges:
+                raise SystemExit("stage_surface: no declaration of %s in %s" % (names, path))
+            for a, b in ranges:
+                out.append("<!-- stage_surface: %s @ %s lines %d-%d of %d -->\n" % (path, ref, a, b, len(src)))
+                out.extend(src[a - 1:b])
+                if not out[-1].endswith("\n"):
+                    out.append("\n")
+            continue
         path, a, b = parse_spec(spec)
         src = show(root, ref, path)
         a, b = a or 1, min(b or len(src), len(src))
@@ -124,6 +238,17 @@ def selftest() -> int:
         raw = os.path.join(tmp, "raw.md")
         with open(raw, "w") as fh:
             fh.write(src)
+        big = ("public record Wide(Used U);\npublic record Used(LeafNode L);\npublic record LeafNode(int X);\n"
+               "/// doc\npublic record Other(Far F);\n"
+               )
+        with open(os.path.join(tmp, "big.cs"), "w") as fh:
+            fh.write(big)
+        git("add", "big.cs")
+        git("commit", "-qm", "y")
+        sym = open(stage(tmp, "HEAD", "sym", ["big.cs#Used"])).read()
+        ok("a symbol stages its declaration chain", "record Used" in sym and "record LeafNode" in sym, sym)
+        ok("a symbol leaves unreached declarations out", "Other" not in sym and "Wide" not in sym, sym)
+        ok("a symbol surface checks clean", check(tmp, stage(tmp, "HEAD", "sym", ["big.cs#Used"])) == [])
         ok("a surface with no header is reported", any("no stage_surface header" in b for b in check(tmp, raw)))
     for f in fails:
         print("SELFTEST FAIL", f)

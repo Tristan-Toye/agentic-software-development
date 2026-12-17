@@ -156,6 +156,11 @@ or no specific field at all.
   `--review-base`, the files the build changed. An implementer and a reviewer
   that skip the section can break a rule the repository states (a lint rule, a
   naming rule) or ask for what the lint forbids.
+- **`COMMENT_RULE` says the lint refuses prose comments.** When a knowledge area file
+  carries `prose_comments: refused`, `compose_payloads.py` adds `COMMENT_RULE` to the
+  unit-test-author, integration-test-author and `MODE: fix` implementer payloads and sets a
+  test author's `CITATION` to `none: ...` (the checklist id goes in the test title). A
+  `CITATION` that still asks for a comment beside a `COMMENT_RULE` is a `check_payload.py` warning.
 - **`OWNED_PATHS` is assigned by the orchestrator from `## Work packages`**,
   never negotiated by the agent, and disjoint across every concurrent spawn.
   `scripts/validate_pipeline.py` checks the disjointness before the fan-out.

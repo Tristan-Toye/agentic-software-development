@@ -253,11 +253,11 @@ FIELDS: dict[str, dict[str, set[str]]] = {
         # one for a Read-less agent. One of the two is required (GROUPS below).
         # SUPPORT is the pasted form of SUPPORT_PATHS.
         "optional": {
-            "SHARED_IDIOM", "SEAM_FACTS", "STYLE_PATHS", "STYLE_SAMPLE", "SUPPORT_PATHS",
+            "SHARED_IDIOM", "SEAM_FACTS", "STYLE_PATHS", "STYLE_SAMPLE", "SUPPORT_PATHS", "BASE_LINES",
             "SUPPORT", "DELIVERY_CHANGE", "FAILURES", "CORRECTION", "CENSUS",
             "BASELINE_COUNTS_FROM", "TEST_FORM_RULES", "PROPERTY_LIBRARY",
             # the layered standards, staged under .agent-staging/ (skills/standards/packs/README.md)
-            "STANDARDS", "REPO_STANDARDS", "REPO_KNOWLEDGE",
+            "STANDARDS", "REPO_STANDARDS", "REPO_KNOWLEDGE", "COMMENT_RULE",
         },
     },
     "integration-test-author": {
@@ -272,10 +272,11 @@ FIELDS: dict[str, dict[str, set[str]]] = {
         # / CORRECTION are the corrective-round pair for a Phase 6 row-1 ruling
         # on a pre-existing test (issue #82) — never folded into DELIVERY_CHANGE.
         "optional": {
-            "SHARED_IDIOM", "SEAM_FACTS", "DELIVERY_CHANGE", "PROMISE_CHECKLIST",
+            "SHARED_IDIOM", "SEAM_FACTS", "BASE_LINES", "DELIVERY_CHANGE", "PROMISE_CHECKLIST",
             "SUPPORT_PATHS", "SUPPORT", "FAILURES", "CORRECTION", "CENSUS",
             "BASELINE_COUNTS_FROM", "CITATION", "CI_ENVIRONMENT", "TEST_FORM_RULES",
             "PROPERTY_LIBRARY", "SUPPORT_DIGEST", "STANDARDS", "REPO_STANDARDS", "REPO_KNOWLEDGE", "VOCABULARY",
+            "COMMENT_RULE",
         },
     },
     "implementer": {
@@ -290,7 +291,7 @@ FIELDS: dict[str, dict[str, set[str]]] = {
             "VERIFY_EMBEDDED", "BASELINE_COUNTS_FROM", "COMMIT_ENV", "COMMIT_SUBJECT",
             # layers 2 and 3 of the standards, and the profile's glossary
             "PACKS", "REPO_STANDARDS", "REPO_KNOWLEDGE", "VOCABULARY",
-            "TICKET_KEY", "JIRA_KEY",
+            "TICKET_KEY", "JIRA_KEY", "COMMENT_RULE",
         },
     },
     "reviewer": {
@@ -300,7 +301,7 @@ FIELDS: dict[str, dict[str, set[str]]] = {
             "CONTEXT_DOCS", "ARBITRATIONS", "PRIOR_CRS", "RULES", "SIGNALS",
             # the code lenses' context map, and the correctness lens's diff file
             "CONTEXT_MAP", "DIFF",
-            # LENS: proof — the captures, the base captures and the customer-data level
+            # LENS: proof (and ux, optionally) — the captures, the base captures and the customer-data level
             "CAPTURES", "BEFORE", "DATA_CHECK",
             # LENS: plan, the /plan Phase 7 product-coherence review
             "PRODUCT_MODEL", "ADR_INDEX", "RELATED_DOSSIERS", "READER",
@@ -475,6 +476,16 @@ def skeleton_findings(lines: list[str], kind: str | None) -> tuple[list[str], li
                     break
     if kind in ("unit-test-author", "integration-test-author") and "CENSUS" in names:
         defects.extend(census_findings(lines))
+    # #802: COMMENT_RULE is set only for a repository whose lint refuses prose comments. A CITATION
+    # that still asks for a comment shape then costs a gate round to strip it by hand.
+    if kind in ("unit-test-author", "integration-test-author") and "COMMENT_RULE" in names and "CITATION" in names:
+        citation = field_body(lines, "CITATION").strip()
+        if not citation.lower().startswith("none") and re.search(r"//|promise:", citation, re.I):
+            warnings.append(
+                "CITATION asks for a citation comment, but COMMENT_RULE says this repository's lint refuses prose "
+                "comments: the author's comments will fail the gate. Compose it again with compose_payloads.py, "
+                "or set `CITATION: none` and cite the checklist id in the test's title."
+            )
     if (kind == "integration-test-author" and "PROMISE_CHECKLIST" in names
             and "CITATION" not in names
             and not field_value(lines, "PROMISE_CHECKLIST").strip().lower().startswith("none")):
@@ -548,6 +559,9 @@ CONDITIONAL: dict[tuple[str, str, str], tuple[set[str], list[set[str]]]] = {
     ("reviewer", "LENS", "correctness"): (
         {"SCOPE", "CONTRACT", "RUN_EVIDENCE", "CRITERIA", "CONTEXT_DOCS", "ARBITRATIONS",
          "RULES", "DOSSIER", "DIFF", "CONTEXT_MAP"}, []),
+    ("reviewer", "LENS", "ux"): (
+        {"SCOPE", "CONTRACT", "RUN_EVIDENCE", "CRITERIA", "CONTEXT_DOCS", "ARBITRATIONS",
+         "RULES"}, []),
     ("reviewer", "LENS", "tests"): (
         {"SCOPE", "CONTRACT", "RUN_EVIDENCE", "CRITERIA", "CONTEXT_DOCS", "ARBITRATIONS",
          "RULES"}, []),
@@ -663,7 +677,7 @@ ASSIGNMENT = re.compile(r"\b(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*[:=]\s*(?P<value>
 VERBATIM_FIELDS = (
     "CRITERIA", "CONTRACT", "DOSSIER-EXCERPTS", "STYLE_SAMPLE", "SUPPORT",
     "FAILURES", "CRS", "CR_EXCERPTS", "PRIOR_CRS", "RUN_EVIDENCE", "CHECKLIST_RULES", "FORMAT",
-    "PROBLEM", "APPROACH", "ERRORS",
+    "PROBLEM", "APPROACH", "ERRORS", "BASE_LINES",
 )
 # #362: the fields whose text is quoted material (verbatim contract text, evidence, excerpts):
 # neither the path-existence check nor the partial-read heuristic reads it as an instruction.
@@ -968,13 +982,14 @@ def candidate_files(worktree: str) -> list[str]:
 
 def closure_findings(lines: list[str], kind: str | None, worktree: str | None) -> list[str]:
     """#534: a blind unit author's world holds every repo type its staged signatures reach,
-    transitively. A PascalCase name in a non-comment line of CONTRACT, SUPPORT or a
-    SUPPORT_PATHS file that no staged text declares, but a source file of the worktree
-    does (a record parameter, a property type, a generic argument), is a DEFECT: the
-    spawn would return `GAP: <Type>`. Names only the repository declares count."""
+    transitively. A PascalCase name a signature of CONTRACT or SUPPORT reaches (#825: through the
+    staged declarations that name leads to, one declaration at a time, never a whole staged
+    file) that no staged text declares, but a source file of the worktree does (a record
+    parameter, a property type, a generic argument), is a DEFECT: the spawn would return
+    `GAP: <Type>`. Names only the repository declares count."""
     if kind != "unit-test-author" or not worktree or not os.path.isdir(worktree):
         return []
-    sig: list[str] = []
+    seeds: list[str] = []
     decl: list[str] = []
     for field in ("CONTRACT", "SUPPORT_PATHS", "SUPPORT", "STYLE_SAMPLE", "FIXTURES", "SHARED_IDIOM"):
         body = field_body(lines, field)
@@ -989,15 +1004,13 @@ def closure_findings(lines: list[str], kind: str | None, worktree: str | None) -
                 except OSError:
                     pass
         decl.extend(texts)
-        if field in ("CONTRACT", "SUPPORT_PATHS", "SUPPORT"):
-            sig.extend(texts)
-    names: set[str] = set()
-    for text in sig:
-        for raw in text.splitlines():
-            code = re.sub(r'"[^"]*"|//.*$', "", raw)
-            if code.lstrip().startswith(("//", "#", "*", "/*", "--")):
-                continue
-            names.update(PASCAL.findall(code))
+        if field in ("CONTRACT", "SUPPORT"):
+            seeds.extend(texts)
+    # #825: per symbol, not per file. Only the names a signature of CONTRACT / SUPPORT reaches, through
+    # the declarations of the staged text (a SUPPORT_PATHS file is a pool, never a seed), are required.
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from stage_surface import reach
+    names, _declared = reach(seeds, decl)
     world = "\n".join(decl)
     names = {n for n in names if n not in NOT_A_SURFACE
              and not re.search(r"\b%s\s+%s\b" % (DECL_KEYWORDS, re.escape(n)), world)}
@@ -1646,6 +1659,17 @@ def env_claim_findings(lines: list[str]) -> list[str]:
     return out
 
 
+def unproven_findings(lines: list[str], kind: str | None) -> list[str]:
+    """#806: a test author gets no contract line marked `(unproven)`: its dependency failure-path promise has no
+    `PROBE:` output yet. Run the probe, or drop the promise, before the fan-out."""
+    if kind not in ("unit-test-author", "integration-test-author"):
+        return []
+    return ["line %d: %r is marked `(unproven)`: a promise about a dependency's failure path with no `PROBE:` output "
+            "is never handed to a test author. Run the probe against the locked version and paste its output, or "
+            "drop the promise (references/plan/phase-4.md, `## Contract`)." % (n, ln.strip()[:80])
+            for n, ln in enumerate(lines, 1) if "(unproven)" in ln]
+
+
 def assertion_form_findings(lines: list[str], kind: str | None, strict: bool = False) -> list[str]:
     """A checklist line that states the whole result names its assertion form.
 
@@ -2169,6 +2193,9 @@ def lint(lines: list[str], kind: str | None, worktree: str | None,
     # 14. an unverified env-var / fixture-mechanism claim
     warnings.extend(env_claim_findings(lines))
 
+    # 14b. #806: a contract promise still marked `(unproven)`
+    defects.extend(unproven_findings(lines, kind))
+
     # 15. a malformed or owned-path-overlapping EXPECTED_HOOK_OUTPUTS sub-list
     defects.extend(hook_output_findings(lines, kind))
     defects.extend(owned_path_findings(lines, kind))
@@ -2350,6 +2377,10 @@ def _selftest_cases() -> int:
         "CONTRACT_HASH: 3f2611f0a91c4d8e\n"
     )
     case("unit author clean", unit_ok, "unit-test-author", False, host="claude")
+    # --- #806: an `(unproven)` contract promise is never handed to a test author ---
+    case("unproven: a marked contract line is a defect", unit_ok.replace(
+         "flush — return meaning: count\n", "flush — error: surfaces the broker refusal (unproven)\n"),
+         "unit-test-author", True, "unproven", host="claude")
     # --- contract-quality item 4: a checklist line quotes its doc comment ---
     inline_contract = ("CONTRACT: |\n  # path: src/flush.py\n  def flush(queue):\n"
                        "      # Returns the number of items written, oldest first.\n"
@@ -2378,6 +2409,38 @@ def _selftest_cases() -> int:
     case("#534: the closure is clean once the reached type is staged too",
          unit_ok + closure_sup + "  public record WorkOutputRevision(string Id);\n", "unit-test-author", False,
          host="claude", repo_files=closure_src, worktree=True)
+    # --- #825: the closure is per symbol, bounded to the declarations the surface reaches ---
+    groups += 1
+    with tempfile.TemporaryDirectory() as tmp:
+        subprocess.run(["git", "-C", tmp, "init", "-q"], capture_output=True, check=False)
+        os.makedirs(os.path.join(tmp, "src"))
+        # a large shared file: one used type, one unused export whose type reaches a 60-file import tree
+        shared = ("import { ChainRoot } from './tree0';\n"
+                  "export type UsedId = 'a' | 'b';\n"
+                  "export type UnusedExport = ChainRoot;\n")
+        files = {"src/shared.ts": shared}
+        for i in range(60):
+            nxt = "ChainRoot%d" % (i + 1) if i < 59 else "string"
+            files["src/tree%d.ts" % i] = "export type %s = %s;\n" % ("ChainRoot" if i == 0 else "ChainRoot%d" % i, nxt)
+        files["src/Lone.ts"] = "export interface LoneHolder { x: UsedLeaf }\nexport interface UsedLeaf { y: number }\n"
+        for rel, content in files.items():
+            with open(os.path.join(tmp, rel), "w") as fh:
+                fh.write(content)
+        base = (unit_ok.replace("CONTRACT: {REAL}/tests/unit/test_retry.py\n", "")
+                + "CONTRACT: |\n  export function load(id: UsedId): number;\n"
+                + "SUPPORT_PATHS: src/shared.ts\n")
+        got = closure_findings(base.replace("{REAL}", tmp).splitlines(), "unit-test-author", tmp)
+        if got:
+            failures.append("#825: an unused export reaching a 60-file tree must not be required: %s" % got)
+        deep = base.replace("load(id: UsedId)", "load(id: UsedId, h: LoneHolder)")
+        got = closure_findings(deep.replace("{REAL}", tmp).splitlines(), "unit-test-author", tmp)
+        if not any("LoneHolder" in g for g in got):
+            failures.append("#825: a type the surface names and no staged text declares is a finding: %s" % got)
+        staged = deep + "SUPPORT: |\n  export interface LoneHolder { x: UsedLeaf }\n"
+        got = closure_findings(staged.replace("{REAL}", tmp).splitlines(), "unit-test-author", tmp)
+        if not any("UsedLeaf" in g for g in got) or any("ChainRoot" in g for g in got):
+            failures.append("#534 via #825: a type reached only through a staged signature must still fail, "
+                            "and only that one: %s" % got)
     # --- #621: a git-ignored directory (a Python .venv) never feeds the closure check ---
     groups += 1
     with tempfile.TemporaryDirectory() as tmp:
@@ -2786,6 +2849,21 @@ def _selftest_cases() -> int:
          integ + "PROMISE_CHECKLIST: |\n  flush — return meaning: count\n"
          "CITATION: |\n  // promise: x\n",
          "integration-test-author", False, host="claude", tools=rw,
+         live="{REAL}/.discovery/dossiers/W-014-x.md")
+
+    # --- #802: a repository whose lint refuses prose comments (COMMENT_RULE) gets no citation comment ---
+    rule = "COMMENT_RULE: |\n  This repository's lint refuses prose comments. Write no comment of your own.\n"
+    case("#802: COMMENT_RULE with a `// promise:` CITATION warns",
+         integ + "PROMISE_CHECKLIST: |\n  flush — return meaning: count\nCITATION: |\n  // promise: x\n" + rule,
+         "integration-test-author", False, must_warn="lint refuses prose comments", host="claude", tools=rw,
+         live="{REAL}/.discovery/dossiers/W-014-x.md")
+    case("#802: COMMENT_RULE with `CITATION: none` does not warn",
+         integ + "PROMISE_CHECKLIST: |\n  flush — return meaning: count\nCITATION: |\n  none: cite the id in the title\n" + rule,
+         "integration-test-author", False, must_warn="", host="claude", tools=rw,
+         live="{REAL}/.discovery/dossiers/W-014-x.md")
+    case("#802: no COMMENT_RULE, a `// promise:` CITATION does not warn (the repo allows comments)",
+         integ + "PROMISE_CHECKLIST: |\n  flush — return meaning: count\nCITATION: |\n  // promise: x\n",
+         "integration-test-author", False, must_warn="", host="claude", tools=rw,
          live="{REAL}/.discovery/dossiers/W-014-x.md")
 
     # --- issue #78: a routed checklist is checked the same way as the unit

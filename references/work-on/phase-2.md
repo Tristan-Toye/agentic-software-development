@@ -220,6 +220,19 @@ This is the step everything else depends on.
    written, or copied in when its heading says "the file verbatim". Nothing is
    saved, demoted or restored around a sync. Never hand-copy a block.
 
+   **Probe a dependency's failure-path promise before the commit.** A doc
+   comment that states which error a third-party call returns, its text or
+   class, or when it arrives needs a `PROBE: <command> -> <observed output>
+   (<package>@<locked version>)` line beside its source citation, from a test or
+   scratch binary built with the lockfile. One that `/plan` left marked
+   `(unproven)` gets its probe now; if the output differs from the promise,
+   change the promise (`CONTRACT-CHANGE` at this phase costs nothing). A
+   contract that still carries `(unproven)` at the commit is not committed: the
+   fan-out would hand a test author a promise the dependency may override
+   (`check_payload.py` refuses that payload). Also check, per exported member,
+   that a non-test module imports it, and per `KEPT:` line that it cites the
+   base body (`references/plan/phase-4.md`, `## Contract`).
+
    Detail: `ref_section` with `phase-2-conditional` and the heading "A stub that extends a base class outside the contract inherits that base's decisions". (when a stub overrides a hook of a template method.)
 
    **Check what the contract names against the manifests.** The package that

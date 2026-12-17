@@ -51,6 +51,7 @@
       "verify": "ci"
     },
     "merge_method": "merge",
+    "tests_pr": "inline",
     "host": "github",
     "token_file": null,
     "token_var": null
@@ -96,7 +97,7 @@
     },
     "data_check": "block",
     "waived_page_errors": [],
-    "attach": "ticket-links",
+    "attach": "pr-inline",
     "vrt": {
       "local_check": null,
       "ci_check": null,
@@ -116,8 +117,16 @@
   "closeout_review": {
     "command": null
   },
+  "plan": {
+    "max_production_lines": 800,
+    "max_test_ratio": 1.5
+  },
+  "review": {
+    "frame_reviewers": []
+  },
   "auto_work": {
     "mode": "full",
-    "plan_blocked": true
+    "plan_blocked": true,
+    "followups": "auto"
   }
 }

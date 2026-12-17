@@ -28,7 +28,8 @@ Subcommands (every one takes `--root <checkout>`; `--dossier` is the ID or path)
   card           Phase 8 step 4: the final card from final-card.md, asked once
                  through ask_owner.py (`--dry-run` prints the question).
   ready          Phase 8 step 5: the last check, then status, updated and
-                 baseline_commit written.
+                 baseline_commit written. Anchors resolve at the baseline ref
+                 of --build-repo (git cat-file -e), never in --root.
   publish        Phase 8 step 6 (committed mode), after the owner's yes
                  (`--yes`): commit, settle the IDs, push both branches, open
                  the PR from the dossier, remove the plan worktree.
@@ -153,9 +154,10 @@ def edit_log(a, *lines):
 # check
 # --------------------------------------------------------------------------
 
-def run_check(a, ready):
+def run_check(a, ready, skip_anchors=False):
     did = a.dossier
-    rc1, o1 = run(tool("validate_pipeline.py", "--root", a.root, "--dossier", did))
+    rc1, o1 = run(tool("validate_pipeline.py", "--root", a.root, "--dossier", did, *(["--ready"] if ready else []),
+                       *(["--skip-anchors"] if skip_anchors else [])))
     reg = ["register", "--root", a.root, "--dossier", did] + (["--ready"] if ready else [])
     rc2, o2 = run(tool("plan_flow.py", *reg))
     defects, warns = [], []
@@ -271,7 +273,7 @@ def checklist_rules():
     return out
 
 
-CRIT_OWNER_RE = re.compile(r"\(owner:\s*([^;)]*?)\s*;\s*env:\s*([^)]*?)\s*\)")
+from driver_common import CRITERION_OWNER_RE as CRIT_OWNER_RE  # noqa: E402  the shared grammar (issue #852)
 CRIT_LOCAL_ENVS = ("local", "ci")
 
 
@@ -448,15 +450,43 @@ def cmd_card(a):
     return 0 if rc == 0 else 2
 
 
+def anchor_defects(a, repo, sha):
+    """Every `anchors:` entry must exist at `sha` in the build repository `repo` (git cat-file -e), whatever
+    branch --root sits on (#823)."""
+    fm = pf.read(dossier_path(a)).split("\n---", 1)[0]
+    out, inside = [], False
+    for ln in fm.splitlines():
+        if re.match(r"anchors:\s*$", ln):
+            inside = True
+            continue
+        m = re.match(r"\s+-\s+(\S.*?)\s*$", ln) if inside else None
+        if not m:
+            inside = inside and not ln.strip() == "" and ln.startswith(" ")
+            continue
+        anchor = m.group(1).strip("'\"")
+        path, _, line = anchor.rpartition(":")
+        if not path or not line.isdigit():
+            out.append(f"DEFECT [anchor] '{anchor}' is not in path:line form")
+        elif git(repo, "cat-file", "-e", f"{sha}:{path}")[0] != 0:
+            out.append(f"DEFECT [anchor] '{anchor}' does not exist at {sha[:7]} in {repo}")
+    return out
+
+
 def cmd_ready(a):
-    failed, defects, warns = run_check(a, True)
+    # the build repository (and the batch stub as --baseline-ref) first: anchors resolve there, not in --root
+    repo = a.build_repo or a.root
+    rc, sha = git(repo, "rev-parse", a.baseline_ref)
+    if rc != 0:
+        raise Fail(f"git rev-parse {a.baseline_ref}: {sha.strip()[-300:]}")
+    sha = sha.strip()
+    failed, defects, warns = run_check(a, True, skip_anchors=True)
+    defects = defects + anchor_defects(a, repo, sha)
+    failed = failed or bool(defects)
     if failed:
         print(f"ready: NOT written, the last check failed ({len(defects)} defects)")
         for ln in capped(defects):
             print(ln)
         return 1
-    repo = a.build_repo or a.root
-    sha = git_ok(repo, "rev-parse", a.baseline_ref)
     pairs = ["status=ready", f"updated={datetime.date.today().isoformat()}", f"baseline_commit={sha[:7]}"]
     if a.build_repo and os.path.abspath(a.build_repo) != os.path.abspath(a.root):
         pairs.append(f"planning_repo={os.path.abspath(a.root)}")
@@ -827,11 +857,33 @@ def selftest():
         # ready
         rc, out = call("ready", "--root", plan, "--dossier", "W-001")
         dtxt = open(dfile).read()
+        vcalls = [c for c in calls() if c[0] == "validate_pipeline.py" and "--dossier" in c]
+        check("ready asks the validator for the ready-only checks, a plain check does not",
+              vcalls and "--ready" in vcalls[-1] and any("--ready" not in c for c in vcalls[:-1]))
         check("ready stamps status and baseline", rc == 0 and "status: ready" in dtxt and "baseline_commit: " in dtxt and "ready: ok" in out)
         os.environ["FAKE_VALIDATE_RC"] = "1"; os.environ["FAKE_VALIDATE"] = "DEFECT [x] bad"
         rc, out = call("ready", "--root", plan, "--dossier", "W-001")
         check("ready refuses on a failing check", rc == 1 and "NOT written" in out)
         os.environ.pop("FAKE_VALIDATE_RC"); os.environ.pop("FAKE_VALIDATE")
+
+        # ready: anchors resolve at the baseline ref of the build repository, not in --root (#823)
+        git_ok(main_repo, "checkout", "-q", "-b", "feature/batch")
+        os.makedirs(os.path.join(main_repo, "src"))
+        open(os.path.join(main_repo, "src", "stubbed.py"), "w").write("x = 1\n")
+        git_ok(main_repo, "add", "src/stubbed.py")
+        git_ok(main_repo, "commit", "-q", "-m", "earlier dossier of the batch")
+        git_ok(main_repo, "checkout", "-q", "main")
+        d2 = os.path.join(plan, ".discovery", "dossiers", "W-002-y.md")
+        for anchor, want in (("src/stubbed.py:1", 0), ("src/missing.py:1", 1)):
+            open(d2, "w").write(DOSSIER.replace("id: W-001", "id: W-002").replace(
+                "status: planned", f"status: planned\nanchors:\n  - {anchor}"))
+            rc, out = call("ready", "--root", plan, "--dossier", "W-002", "--build-repo", main_repo,
+                           "--baseline-ref", "feature/batch")
+            check(f"ready: anchor {anchor} on the stub only, --root on main: " + ("passes" if want == 0 else "fails"),
+                  rc == want and (want == 0 or "does not exist at" in out))
+        os.remove(d2)
+        vcalls = [c for c in calls() if c[0] == "validate_pipeline.py" and "W-002" in c]
+        check("ready asks the validator to skip the --root anchor check", vcalls and all("--skip-anchors" in c for c in vcalls[-2:]))
 
         # publish
         pargs = ["publish", "--root", plan, "--dossier", "W-001", "--key", "K-1", "--title", "x", "--base", "main",
@@ -910,7 +962,9 @@ def main(argv=None):
     s.add_argument("--why", required=True, help="one line: why the recommendation holds")
     s.add_argument("--dry-run", action="store_true")
     s = add("ready")
-    s.add_argument("--baseline-ref", default="HEAD")
+    s.add_argument("--baseline-ref", default="HEAD",
+                   help="the ref in the build repository the anchors resolve at: the batch stub (stub_target.py), "
+                        "e.g. origin/feature/<batch>")
     s.add_argument("--build-repo", help="the build checkout, when it is not --root")
     s = add("publish")
     s.add_argument("--key", required=True)

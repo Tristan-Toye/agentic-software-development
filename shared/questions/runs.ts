@@ -7,6 +7,7 @@ import type { Question } from "./store.ts"
 import { emitChange } from "./events.ts"
 import { blockedByOf, controlsFor, isPrBlocker, prBlockerStatus, resolveTicketBlockers, type Controls } from "./controls.ts"
 import { branchedWork } from "./deliveryflows.ts"
+import { batchBranches, deferredOn, dossierBatch } from "./batch.ts"
 import { applyPending } from "./pending.ts"
 import { planningRunsAsync } from "./planning.ts"
 import { IO_CONCURRENCY, mapLimit, readText } from "./asyncio.ts"
@@ -28,7 +29,8 @@ export type Session = { state: "active" | "idle" | "none"; lastTs: string; conte
  * `doing` with background work means it ended its turn to wait for that work.
  */
 export type Activity = { doing: string; doingSince: string; background: { label: string; since: string }[]; lastTs: string }
-export type Pr = { number: number; url: string; state: string; green: number; red: number; pending: number }
+/** A PR and its checks; `draft` when the host says it is a draft (absent when the query did not ask). */
+export type Pr = { number: number; url: string; state: string; green: number; red: number; pending: number; draft?: boolean }
 export type Run = {
   id: string; title: string; status: string; ticket: string; updated: string; created: string
   repo: string; repoLabel: string; root: string; worktree: string; file: string
@@ -39,6 +41,10 @@ export type Run = {
   /** Delivery lane from the dossier front matter (`kanban`); empty for the stub flow. */
   delivery?: string
   deferred: Deferred; deferredOpen: number; runnerLog: string
+  /** The `batch:` front matter as written (the scan keeps it raw); `batch` is derived from it per request. */
+  batchFm?: string
+  /** The dossier's batch (its functional silo on the repo page): scripts/branches.py `dossier_batch`, "" for the shared unnamed batch. */
+  batch?: string
   /** Owner-ruled follow-up dossiers of this dossier that have no dossier yet (marker, deferred item or legacy free text), each with where its /plan stands. */
   followUps?: FollowUpView[]
   /** The follow-up lines of the build log as scanned (links applied); `followUps` is built from them, fresh on every request. */
@@ -123,7 +129,7 @@ export function parseFollowUps(log: string, legacy = true): FollowUp[] {
   const marker = new RegExp(`^FOLLOW-UP-DOSSIER:\\s*(${ID_RE}(?:\\s+[A-Za-z0-9._-]+)?)\\s+—\\s+(.+?);\\s*seed:\\s*(.+)$`)
   const close = new RegExp(`^FOLLOW-UP-(PLANNED|COVERED):\\s*(.+?)\\s*→\\s*(${ID_RE})`)
   const closed = new Map<string, { id: string; how: "planned" | "covered" }>()
-  const stale = /^FOLLOW-UP-STALE:\s*(.+?)\s+—\s+/   // the triage's close for an item that no longer applies (no dossier to name)
+  const stale = /^FOLLOW-UP-(?:STALE|DROPPED):\s*(.+?)\s+—\s+/   // the triage's close for an item that no longer applies, or the owner's drop (no dossier to name)
   const at = (re: RegExp, from: number, n: number) => lines.slice(from, from + n).some((x) => re.test(x))
   let ord = 0, scope = 0, idea_ = 0, ruled = 0
   lines.forEach((l, i) => {
@@ -882,7 +888,7 @@ export async function prFor(worktree: string): Promise<Pr | null> {
   let pr: Pr | null = null
   const branch = (await sh(["git", "-C", worktree, "rev-parse", "--abbrev-ref", "HEAD"], undefined, 5000)).trim()
   if (branch && branch !== "HEAD") {
-    const out = await sh([...GIT_HOST, "pr", "view", branch, "--json", "number,url,state,statusCheckRollup"], worktree, 10_000)
+    const out = await sh([...GIT_HOST, "pr", "view", branch, "--json", "number,url,state,isDraft,statusCheckRollup"], worktree, 10_000)
     try {
       const j = JSON.parse(out)
       let green = 0, red = 0, pending = 0
@@ -892,7 +898,7 @@ export async function prFor(worktree: string): Promise<Pr | null> {
         else if (["FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"].includes(v)) red++
         else pending++
       }
-      pr = { number: j.number, url: j.url, state: j.state, green, red, pending }
+      pr = { number: j.number, url: j.url, state: j.state, draft: j.isDraft === true, green, red, pending }
     } catch { /* no PR or gh failed: omitted */ }
   }
   prCache.set(worktree, { at: Date.now(), pr })
@@ -936,7 +942,7 @@ export async function buildRuns(questions: Question[], now = Date.now()): Promis
       repo: repoName, repoLabel: repoLabel(d.main), root: d.worktree, worktree: wt, file: d.file,
       phase, phaseName: phaseNameOf(PHASE_NAMES, phase), lastActivity: lastLine(log), logLines: Math.max(0, logLength(d.text)), session, pr, questions: qs, answered: [],
       running: isRunning(status) || runnerActive(runner), summary: summaryOf(d.text), updates: readUpdates(runKey), runner, runKey,
-      main, delivery: f.delivery === "kanban" ? "kanban" : "", blockedBy: blockedByOf(f.blocked_by), controls: controlsFor({ status, blockedBy: blockedByOf(f.blocked_by), runner }, () => undefined), view: "dossier",
+      main, batchFm: f.batch ?? "", delivery: f.delivery === "kanban" ? "kanban" : "", blockedBy: blockedByOf(f.blocked_by), controls: controlsFor({ status, blockedBy: blockedByOf(f.blocked_by), runner }, () => undefined), view: "dossier",
       runnerLog: runner ? join(runsDir(), `${runKey}.runner.log`) : "",
       ...(() => {
         for (const x of deferredSources(log)) sources.set(`${repoName}/${x.src}/${x.item}`, f.id!)
@@ -1152,5 +1158,14 @@ export async function getRuns(questions: () => Question[], opts: { fresh?: boole
     const p = planByRepo.get(r.repo)![r.id.toUpperCase()]
     return p && p.key !== r.runKey ? p : null
   }
-  return { ...cached, refreshing: !scannedLive || inflight !== null, runs: live.map((r0) => { const r = { ...r0, blockedBy: resolveTicketBlockers(r0.blockedBy, (k) => (isPrBlocker(k) ? undefined : idByTicket.get(`${r0.repo}/${k}`))) }; const planningRun = planningOf(r); return applyPending({ ...r, prBlockers: prOf(r), planningRun, controls: controlsFor({ ...r, planning: planningRun }, statusOf(r.repo)) }, now) }) }
+  return { ...cached, refreshing: !scannedLive || inflight !== null, runs: live.map((r0) => { const r = { ...r0, blockedBy: resolveTicketBlockers(r0.blockedBy, (k) => (isPrBlocker(k) ? undefined : idByTicket.get(`${r0.repo}/${k}`))) }; const planningRun = planningOf(r); return applyPending(withProfile({ ...r, prBlockers: prOf(r), planningRun, controls: controlsFor({ ...r, planning: planningRun }, statusOf(r.repo)) }), now) }) }
+}
+
+/** What the repository profile adds to a run on every request: its batch, and, under `features.deferred: false`, no
+ * deferred items, counts or "Fix deferred" (the repository keeps no deferred report, so the dashboard shows none). */
+export function withProfile<T extends { main: string; root: string; file: string; batchFm?: string; deferred: Deferred; deferredOpen: number; controls: Controls }>(r: T): T & { batch: string } {
+  const main = r.main || r.root
+  const batch = main ? dossierBatch(r.batchFm, r.file, batchBranches(main).unbatched) : ""
+  if (!main || deferredOn(main)) return { ...r, batch }
+  return { ...r, batch, deferred: { items: [], pr: "", report: false, branch: "" }, deferredOpen: 0, controls: { ...r.controls, "fix-deferred": { ...r.controls["fix-deferred"], show: false } } }
 }

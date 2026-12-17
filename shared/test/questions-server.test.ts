@@ -7,7 +7,7 @@ import { appendOwner, cut, parseQuestion, readAll, writeSidecar, idForThread, An
 import { channelNameFor, interpretEnvelope, isDuplicate, runSocket, questionBlocks, replyKind } from "../questions/slack.ts"
 import { remindersDue } from "../questions/server.ts"
 import { undecidedDeferred, parseFrontMatter, lastPhase, stagePhase, lastLine, buildLog, pickDossiers, pickDossiersByRepo, questionRepo, viewFor, tailTranscript, transcriptCwd, loadPhaseNames, phaseNameOf, isRunning, answeredBy, repoLabel, parseDeferred, readDeferredRecord, deferredSince, parseReportTable, withReport, withBranchCopies, isBuildBranch, readDossier, activityOf, toolLabel, linkPlannedItems, deferredSources, withOwnerRulings, ownerRulingsFile } from "../questions/runs.ts"
-import { prNumberOf, prFieldNumber, prFieldNumbers, dossiersOnMerges, stubStage, stubState, recordFile, openStubs, stubMembers, inBatch, dossierBatch, outsideStubPrs, fetchStubRefs, stubBranches } from "../questions/stubs.ts"
+import { prNumberOf, prFieldNumber, prFieldNumbers, dossiersOnMerges, stubStage, stubState, recordFile, openStubs, stubMembers, inBatch, dossierBatch, acceptingStubFor, planStubFor, briefBatch, outsideStubPrs, fetchStubRefs, stubBranches } from "../questions/stubs.ts"
 import { slackMessageFor, pendingSlack } from "../questions/runslack.ts"
 import { canIntegrate, integrationPhase, integrationStopped, markIntegrating, readIntegrate, readUpdates, readRunner, summaryOf, renderMarkdown, readConversation, readBlocks, checkRule, runnerActive } from "../questions/runstore.ts"
 import { blockedTarget } from "../claude/permission-denied.ts"
@@ -118,6 +118,13 @@ check("phase: the newest stage line wins", stagePhase([{ kind: "update", text: "
   const acs = readAccounts([{ key: "r.W-1", account: "b" }, { key: "r.W-2", account: "a" }], now)
   check("accounts: login, limit, next account, windows (a passed reset is unknown), runs per account",
     acs.length === 2 && acs[0].email === "a@x.test" && acs[0].limitedUntil !== "" && !acs[0].next && acs[1].next && acs[1].fiveHour?.usedPct === 9 && acs[1].week?.usedPct === null && acs[1].week?.status === "reset" && acs[0].fiveHour === null && acs[1].runs.join() === "r.W-1" && acs[0].runs.join() === "r.W-2", JSON.stringify(acs))
+  writeFileSync(join(ah, "state.json"), "{}")
+  writeFileSync(join(ah, "accounts.json"), JSON.stringify({ accounts: [{ name: "a", dir: join(ah, "m"), repos: ["alpha", " beta "] }, { name: "b", dir: join(ah, "x"), repos: [] }, { name: "c", dir: join(ah, "y"), repos: "gamma" }] }))
+  const rs = readAccounts([], now)
+  check("accounts: repos is read (a list or one name; an empty list is none), and next is an open account, not the first reserved one",
+    rs[0].repos?.join() === "alpha,beta" && rs[1].repos === undefined && rs[2].repos?.join() === "gamma" && !rs[0].next && rs[1].next && !rs[2].next, JSON.stringify(rs))
+  writeFileSync(join(ah, "accounts.json"), JSON.stringify({ accounts: [{ name: "a", dir: join(ah, "m"), repos: ["alpha"] }] }))
+  check("accounts: with every account reserved, next is still the first usable one", readAccounts([], now)[0].next === true)
   for (const [k, v] of [["ASD_ACCOUNTS", env0.a], ["ASD_ACCOUNT_STATE", env0.s], ["ASD_USAGE_DIR", env0.u]] as const) { if (v === undefined) delete process.env[k]; else process.env[k] = v }
   rmSync(ah, { recursive: true, force: true })
 }
@@ -708,6 +715,21 @@ check("timeline: a step line and a counted suite result are on the timeline; a b
       check("stubMembers: a later cut of the batch (feature/alpha-2) is the batch's accepting branch", nx["feature/alpha-2"]?.[0]?.id === "W-1" && !nx["feature/alpha"], JSON.stringify(nx))
       check("inBatch: feature/alpha and feature/alpha-2 are batch alpha, feature/alpha-beta and feature/beta are not; a date pattern has no batch",
         inBatch(pat, "alpha", "feature/alpha") && inBatch(pat, "alpha", "feature/alpha-2") && !inBatch(pat, "alpha", "feature/alpha-beta") && !inBatch(pat, "alpha", "feature/beta") && !inBatch("stub/<date>", "alpha", "stub/2026-11-03"))
+      {
+        // A numbered /plan run (no dossier file yet) parks by the batch its brief names, like a dossier with `batch:`.
+        const ob = [{ branch: "feature/outlook", pr: null }, { branch: "feature/rfq-last-mile", pr: { number: 4028 } }]
+        check("acceptingStubFor: a batch parks under its own batch's branch, even when another branch is newer and accepting",
+          acceptingStubFor(ob, "rfq-last-mile", pat)?.branch === "feature/rfq-last-mile", JSON.stringify(acceptingStubFor(ob, "rfq-last-mile", pat)))
+        check("acceptingStubFor: no batch, or no batch pattern, falls back to the accepting branch; a batch with no open branch has none",
+          acceptingStubFor(ob, "", pat)?.branch === "feature/outlook" && acceptingStubFor(ob, "rfq-last-mile", "stub/<date>")?.branch === "feature/outlook" && acceptingStubFor(ob, "gamma", pat) === undefined)
+        check("briefBatch: the brief's `batch: <name>`, anywhere in it; none or a malformed name is no batch",
+          briefBatch("Slice 3 of the lifecycle. batch: rfq-last-mile. Part of Rik's plan") === "rfq-last-mile" && briefBatch("# Title\n\nbatch: global-search\n") === "global-search"
+          && briefBatch("no batch here") === "" && briefBatch("batch: Bad_Name") === "" && briefBatch("the batch:rfq-last-mile") === "rfq-last-mile")
+        check("planStubFor: with unbatched own, a plan run that names no batch gets its own branch later, so it sits on no open stub yet",
+          planStubFor(ob, "", pat, "own") === undefined && planStubFor(ob, "rfq-last-mile", pat, "own")?.branch === "feature/rfq-last-mile" && planStubFor(ob, "", pat, "shared")?.branch === "feature/outlook")
+        const page = readFileSync(join(import.meta.dir, "..", "questions", "page.ts"), "utf8")
+        check("page: a numbered /plan run is placed by its batch, not on the newest open stub", page.includes("planStubFor(") && !page.includes("os0.branch === s.branch"))
+      }
       const f = ".discovery/dossiers/W-001-organization-specific-impact-types.md"
       check("dossierBatch: shared keeps no batch as none, own derives it from the file name, `batch:` wins either way",
         dossierBatch(undefined, f, "shared") === "" && dossierBatch(undefined, f, "own") === "organization-specific-impact-types"
@@ -936,6 +958,16 @@ try {
   const order = qo ? new Function("S", qo + "; return queueOpen().map(q => q.id)")({ q: [{ id: "c", state: "open", ts: "2026-11-02T10:03:00Z" }, { id: "a", state: "open", ts: "2026-11-02T10:01:00Z" }, { id: "x", state: "answered", ts: "2026-11-02T10:00:00Z" }, { id: "b", state: "open", ts: "2026-11-02T10:02:00Z" }] }) : []
   check("home: the open questions are a queue, oldest first, and no longer a card", JSON.stringify(order) === '["a","b","c"]' && !html.includes("home:questions") && html.includes("No open questions.") && html.includes("waiting "), JSON.stringify(order))
   {
+    // The "held by open deferred" chip: only where open items do hold eager merge; handoff mode (auto_work.mode) holds nothing.
+    const hb = html.match(/function heldByDeferred\(r\) \{[\s\S]*?\n\}/)?.[0] ?? ""
+    const held = (mode: string | null, r: any) => new Function("S", hb + "; return heldByDeferred")({ auto: mode ? { r: { repo: "r", mode } } : {} })(r)
+    const pr = { repo: "r", id: "W-1", status: "pr", deferredOpen: 2 }
+    check("held chip: open deferred items hold a built dossier in full mode and with no auto-work state",
+      !!hb && held("full", pr) === true && held(null, pr) === true && held("full", { ...pr, status: "done" }) === true, hb)
+    check("held chip: handoff mode never shows a dossier as held by deferred items", held("handoff", pr) === false)
+    check("held chip: no open items, or not built yet, is not held", held("full", { ...pr, deferredOpen: 0 }) === false && held("full", { ...pr, status: "building" }) === false)
+  }
+  {
     // The activity chip: a live runner shows the blue "fixing" chip in every list and header, whatever the static status says.
     const cut = (from: string, to: string) => html.slice(html.indexOf(from), html.indexOf(to))
     const src = cut("const RUNNER_LIVE", "function itemMode") + cut("const MERGE_STEP", "function mergeCtl") + cut("const isLive","/* One dossier on a stub card")
@@ -1042,7 +1074,7 @@ try {
   }
   const rpage = await (await fetch(`${base}/repo/repoC`)).text()
   check("server: every step of the merge queue that needs no owner has its own label", ["fixing: 'merge queue", "rerunning: 'merge queue", "resolving: 'merge queue"].every((x) => rpage.includes(x)))
-  check("server: the repo page is two columns (report left, stub tree right, sticky, stacked under 1000px)", rpage.includes("grid-template-columns:minmax(0,1fr) 360px") && rpage.includes("position:sticky") && rpage.includes("max-width:1000px") && rpage.includes("function sideColumn") && rpage.includes("Merged stubs") && !rpage.includes("function liveCard") && !rpage.includes("function stubCard") && !rpage.includes("'Stubs', stubs.length"))
+  check("server: the repo page is two columns (report left, work by silo right, sticky, stacked under 1000px)", rpage.includes("grid-template-columns:minmax(0,1fr) 360px") && rpage.includes("position:sticky") && rpage.includes("max-width:1000px") && rpage.includes("function sideColumn") && rpage.includes("function siloGroups") && rpage.includes("Merged branches") && !rpage.includes("function liveCard") && !rpage.includes("function stubCard") && !rpage.includes("'Stubs', stubs.length"))
   const gr = await fetch(`${base}/repo/repoC/graph`, { redirect: "manual" })
   check("server: /repo/<r>/graph redirects to the repo page", gr.status === 302 && gr.headers.get("location") === "/repo/repoC")
   check("server: the dossier route chooses dossier or run view", rv.runs.find((r: any) => r.id === "W-9").view === "dossier" && rv.runs.find((r: any) => r.id === "W-11").view === "dossier" && rv.runs.find((r: any) => r.id === "W-13").view === "run" && rv.runs.find((r: any) => r.id === "W-10").view === "run" && r7.view === "run")

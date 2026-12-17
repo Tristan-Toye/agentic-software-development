@@ -54,6 +54,12 @@ notes and publishes the feed entry. (source: README "Publishing")
   runs again) with what each one must redo and what it must not. `R-STAGES`
   walks these cases against every stage the plan touches.
 - **Product rules** — `- PR-<n>: <rule>`. Only rules the owner approved.
+- **Short.** One file, one page: a concept's meaning in one line, a scenario
+  in a few. Do not restate what the implementation shows (field lists, state
+  tables, flows the code spells out), and never split it into a file per
+  concept or scenario. A line the code makes inferable is removed, not kept
+  for completeness (`references/formats/repo-knowledge.md`, "Rules for the
+  text").
 - **Sources** — every concept, scenario and rule ends with `(source: …)`: an
   ADR, a dossier ID, an `OWNER-RULING`, or a repository document. A line with
   no source is an assumption and does not belong in the file.

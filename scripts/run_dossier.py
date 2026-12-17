@@ -259,14 +259,45 @@ ACCOUNT_STATE = lambda: os.environ.get("ASD_ACCOUNT_STATE") or os.path.expanduse
 
 def load_accounts() -> list[dict]:
     """`~/.agentic/accounts.json`: {"accounts": [{"name": "a", "dir": "~/.claude"}, ...]}, in
-    order of preference. Without it there is one account: the default config dir."""
+    order of preference. Without it there is one account: the default config dir. An entry may carry `repos`, a list
+    of repository names (the main checkout's directory name): the account is then reserved for runs of those repos."""
     try:
         with open(ACCOUNTS_FILE()) as fh:
-            acc = [a for a in json.load(fh).get("accounts", []) if a.get("name") and a.get("dir")]
-    except (OSError, ValueError):
+            acc = [a for a in json.load(fh).get("accounts", []) if isinstance(a, dict) and a.get("name") and a.get("dir")]
+    except (OSError, ValueError, AttributeError):
         acc = []
-    return [{"name": a["name"], "dir": os.path.expanduser(a["dir"]), **({"email": str(a["email"])} if a.get("email") else {})} for a in acc] \
+    return [{"name": a["name"], "dir": os.path.expanduser(a["dir"]), **({"email": str(a["email"])} if a.get("email") else {}),
+             **({"repos": account_repos(a)} if account_repos(a) else {})} for a in acc] \
         or [{"name": "default", "dir": os.path.expanduser("~/.claude")}]
+
+
+def account_repos(a: dict) -> list[str]:
+    """The repos an account is reserved for (`repos` in accounts.json: a list of names, or one name), or [] when every
+    repo may use it. An empty list or anything that is not a name reads as "no reservation"."""
+    r = a.get("repos")
+    r = [r] if isinstance(r, str) else r if isinstance(r, list) else []
+    return [str(x).strip() for x in r if isinstance(x, str) and x.strip()]
+
+
+def account_allows(a: dict, repo: str | None) -> bool:
+    """Whether a run of `repo` may use the account: it carries no `repos`, or `repo` is one of them (case ignored).
+    `repo=None` is a caller that acts for no repository (the usage check): every account."""
+    reserved = a.get("repos") or []
+    return repo is None or not reserved or repo.lower() in [x.lower() for x in reserved]
+
+
+class NoAccount(RuntimeError):
+    """Every configured account is reserved for other repos."""
+
+
+def accounts_for(repo: str | None) -> list[dict]:
+    """The accounts a run of `repo` may use, in order of preference. Raises NoAccount when there is none: a run never
+    falls back to an account reserved for another repo."""
+    accs = [a for a in load_accounts() if account_allows(a, repo)]
+    if not accs:
+        raise NoAccount(f"no account in {ACCOUNTS_FILE()} may be used by repo {repo}: each one is reserved for other "
+                        "repos (`repos`). Add this repo to an account's `repos`, or add an account without `repos`.")
+    return accs
 
 
 def account_login(d: str) -> str:
@@ -302,13 +333,15 @@ def mark_limited(name: str, until: float) -> None:
     write_json(ACCOUNT_STATE(), st)
 
 
-def pick_account(now_s: float | None = None, prefer: str = "") -> tuple[dict, float]:
+def pick_account(now_s: float | None = None, prefer: str = "", repo: str | None = None) -> tuple[dict, float]:
     """The account to run on and the time it is usable from: one that is not limited,
-    `prefer` first, else the one whose limit resets first."""
+    `prefer` first, else the one whose limit resets first. With `repo`, only among the accounts that repo may use
+    (`accounts_for`; NoAccount when there is none)."""
     now_s = time.time() if now_s is None else now_s
     all_accs, st = load_accounts(), account_state()
+    mine = accounts_for(repo)
     # An account logged in as the wrong email, or as a twin of another, is skipped while a good one exists.
-    accs = [a for a in all_accs if not account_problem(a, all_accs)] or all_accs
+    accs = [a for a in mine if not account_problem(a, all_accs)] or mine
     free_at = lambda a: 0.0 if limit_superseded(st.get(a["name"]), read_json(os.path.join(USAGE_DIR(), a["name"] + ".json"), {})) else float((st.get(a["name"]) or {}).get("limited_until") or 0)
     order = sorted(accs, key=lambda a: (a["name"] != prefer, accs.index(a)))
     for a in order:
@@ -1391,8 +1424,24 @@ def compute_cap(t: float | None = None) -> dict:
         cap, parts = 4, ["no usage reading yet"]
     else:
         cap = max(lo, min(hi, int(total)))
+    reserved_for = {a["name"]: a["repos"] for a in accs if a.get("repos")}
+    rows = [{**r, "repos": reserved_for[r["account"]]} if r["account"] in reserved_for else r for r in rows]
     return {"cap": cap, "reason": f"{cap} slots: " + "; ".join(parts), "ts": t, "mode": "adaptive", "accounts": rows,
             "min": lo, "max": hi, "rates": rates}
+
+
+def rows_for(rows: list, repo: str) -> list:
+    """The cap rows of the accounts a run of `repo` may use."""
+    return [r for r in rows or [] if isinstance(r, dict) and account_allows(r, repo)]
+
+
+def repo_room(rows: list, repo: str) -> int | None:
+    """How many runs of `repo` its accounts are paced for, or None when no account is reserved for a repo (the shared cap
+    is then the whole answer). At least 1: a repo with no headroom still runs one, as the shared cap keeps its minimum,
+    and a run on a spent account pauses by itself."""
+    if not any(isinstance(r, dict) and r.get("repos") for r in rows or []):
+        return None
+    return max(1, int(sum(float(r.get("runs") or 0) for r in rows_for(rows, repo))))
 
 
 def slot_cap() -> tuple[int, str]:
@@ -1690,8 +1739,12 @@ class Runner:
         if command == "work-on" and not plan_branch and prev.get("command") == "work-on" and prev.get("state") != "done":
             plan_branch = str(prev.get("plan_branch") or "")
         self.plan_branch = plan_branch
-        self.account, _ = pick_account(prefer=prev_acct)
         self.key = run_key(root, dossier, command, items)
+        self.repo = repo_of_key(self.key)   # the name accounts.json `repos` is matched against
+        try:
+            self.account, _ = pick_account(prefer=prev_acct, repo=self.repo)
+        except NoAccount as e:
+            raise SystemExit(f"run_dossier.py: {e}")
         d = runs_dir()
         self.updates = os.path.join(d, self.key + ".jsonl")
         self.state_path = os.path.join(d, self.key + ".runner.json")
@@ -2118,6 +2171,11 @@ class Runner:
         self.send(self.command_line())
         extra = False
         hand = self.handoff()
+        note = replan_note(self.key) if self.command == "plan" and not self.items and not self.seed else ""
+        if note:
+            # Without the reason the re-plan reads a dossier that says `planned`, finds every section present and ends
+            # "already complete"; the build then refuses the same plan again (W-238, 2026-12-10).
+            hand = (hand + "\n" if hand else f"RUNNER HAND-OFF. Task: run {self.command_line()} in {self.root}.\n") + note
         carry = getattr(self, "pending_owner", "")
         if carry:
             # The stage restarted so a new permission rule applies (the dashboard's "Always allow"): the owner's answer
@@ -2229,6 +2287,11 @@ class Runner:
             reserved = reserved_repos()
             repo = repo_of_key(self.key)
             ok, how = slot_admission(repo, cap, held_by, queued, mine, reserved, slot_overflow(self.key))
+            room = None if fixed_slots() else repo_room(paced_cap().get("accounts") or [], repo)
+            if ok and room is not None and held_by.get(repo, 0) >= room:
+                # Accounts reserved for repos (accounts.json `repos`): the shared cap sums every account, but this repo may
+                # use only some of them.
+                ok, how = False, f"the accounts {repo} may use are paced for {room} run{'s' if room != 1 else ''}, and it has {held_by.get(repo, 0)} working"
             if ok:
                 if mine:
                     self.event(f"{'disk has room' if low_said else 'slot free'}; {held + 1} of {cap} runs working"
@@ -2258,7 +2321,7 @@ class Runner:
             if self.state.get("state") in ("running", "testing"):
                 cur = self.account["name"]
                 running[cur] = max(0, running.get(cur, 0) - 1)   # this run is counted on its old account; it is the one moving
-            nxt, why = headroom_pick(paced_cap().get("accounts") or [], running, self.account["name"])
+            nxt, why = headroom_pick(rows_for(paced_cap().get("accounts") or [], self.repo), running, self.account["name"])
             if nxt == self.account["name"]:
                 return
             acc = next((a for a in load_accounts() if a["name"] == nxt), None)
@@ -3131,7 +3194,7 @@ class Runner:
             st = account_state()
             for a in load_accounts():
                 mark = st.get(a["name"]) or {}
-                if a["name"] != cur["name"] and not account_problem(a, load_accounts()) and auth_status(a) \
+                if a["name"] != cur["name"] and account_allows(a, self.repo) and not account_problem(a, load_accounts()) and auth_status(a) \
                         and not (float(mark.get("limited_until") or 0) > now_s()):
                     self.account = a
                     self.save(account=a["name"])
@@ -3478,9 +3541,19 @@ class Runner:
                              + "; ".join(bg[:4]) + "; not failing the stage, waiting for them to re-invoke the session")
                     quiet = True
                     continue
-                kill_group(self.proc)
-                self.end_process()
-                return "failed", "the turn ended in an error" + (f": {text.strip().splitlines()[-1][:300]}" if text.strip() else "") + (f" ({shape})" if shape else "")
+                wm = parse_marker(text)
+                if wm and wm[0] == "WAITING" and wm[1] and self.proc is not None and self.proc.poll() is None:
+                    # The same false flag with nothing in the background: the turn ended normally on a wait for the
+                    # owner or for CI, and the CLI marked its result an error (W-189, 2026-12-16: `RUNNER: WAITING
+                    # <question>` as the last line, end_turn in the transcript). Failing here throws away a question
+                    # that is already asked. The wait is honoured; a session that is really broken fails when the
+                    # answer is sent to it.
+                    self.log("the turn's result is flagged an error, but it ended with RUNNER: WAITING " + wm[1][:120]
+                             + "; honouring the wait, not failing the stage")
+                else:
+                    kill_group(self.proc)
+                    self.end_process()
+                    return "failed", "the turn ended in an error" + (f": {text.strip().splitlines()[-1][:300]}" if text.strip() else "") + (f" ({shape})" if shape else "")
             mk = parse_marker(text)
             if mk is None:
                 # Not a failure yet: a turn that ends while a background command or
@@ -3596,6 +3669,12 @@ class Runner:
                     quiet = True
                     continue
                 again = [int(i[3:]) for i in cis if int(i[3:]) in self.ci_never_started]
+                for n in [n for n in again if head_has_run(self.root, n)]:
+                    # The verdict is about one moment: a run that was queued behind another, or that the owner started
+                    # since, exists now (W-239 #805, 2026-12-14: the refusal outlived the run it said was missing).
+                    self.ci_never_started.discard(n)
+                    again.remove(n)
+                    self.log(f"CI on #{n} was reported never-started, but its head has a workflow run now; waiting on it")
                 if again:
                     # CI never started on this PR and one retrigger already failed: waiting again gets the same verdict
                     # at the same cost. Refuse the wait; the session must report the blocker instead.
@@ -3750,12 +3829,13 @@ class Runner:
                 # Never a second build of a merged change, whoever started it (auto_work, a button, revive): no session,
                 # no slot, no question to the owner.
                 return self.finish("done", built, 0)
-        if self.command == "work-on" and not self.items and not resuming and os.environ.get("ASD_RUNNER_PARK", "1") != "0":
+        if self.command == "work-on" and not self.items and os.environ.get("ASD_RUNNER_PARK", "1") != "0":
             waits = open_blockers(self.root, self.dossier)
             if waits:
-                # A blocker is not done (a re-plan that added one, a start pressed too early): no session, no slot. The
-                # run parks; `revive` starts it again by itself once every blocker is done.
-                self.save(parked={"blockers": waits, "since": now()})
+                # A blocker is not done (a re-plan that added one, a start pressed too early, an owner ruling that added a
+                # hold while the run waited on a question): no session, no slot. The run parks; `revive` starts it again by
+                # itself once every blocker is done. A resumed run parks too, keeping its session so the unpark resumes it.
+                self.save(parked={"blockers": waits, "since": now(), **({"session": prev.get("session")} if resuming else {})})
                 return self.finish("parked", "parked: waits for " + ", ".join(waits) + "; /work-on starts by itself once they are done", 0)
         self.save()
         self.event(f"start /{self.command} {self.dossier} in {self.root}", "running")
@@ -3848,6 +3928,7 @@ class Runner:
                 self.deferred_report()
                 self.product_summary()
                 self.ready_fix_pr()
+                self.sync_draft_states()
                 rc = self.finish("done", "done", 0)
                 self.requeue_build()
                 return rc
@@ -3898,7 +3979,7 @@ class Runner:
                 until = limit_reset(detail)
                 cur = self.account["name"]
                 mark_limited(cur, until)
-                nxt, usable = pick_account(prefer=cur)
+                nxt, usable = pick_account(prefer=cur, repo=self.repo)
                 fmt = lambda t: datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
                 if nxt["name"] != cur and usable <= time.time():
                     self.account = nxt
@@ -3937,6 +4018,7 @@ class Runner:
                 if detail.startswith("the claude process exited with code"):
                     self.mark_resume()   # a crash of the process, not a verdict of the model: keep its session
                 self.event(f"retrying stage {started}", "running")
+                started -= 1   # the loop head counts it again: a retry runs the same stage, never the next one (W-043, W-044)
                 continue
             if self.stopping:
                 return self.finish("stopped", "stopped", 3)
@@ -3971,11 +4053,25 @@ class Runner:
         except (OSError, subprocess.TimeoutExpired) as e:
             self.log(f"could not mark fix/{self.dossier}-deferred ready: {e}")
 
+    def sync_draft_states(self) -> None:
+        """After any finished command, every open PR follows the draft rule (scripts/pr_draft_state.py): a done dossier's PR
+        into a short-lived branch is ready (stacked layers too), and a stub's PR into the long-lived target is a draft while
+        its tree holds a draft, its card a dossier still to build, or its receipt does not pass on its head. Best effort: a git host that cannot be read changes nothing."""
+        try:
+            p = subprocess.run([sys.executable, os.path.join(HERE, "pr_draft_state.py"), "--root", self.root, "--apply"], cwd=self.root,
+                               capture_output=True, text=True, timeout=600, stdin=subprocess.DEVNULL)
+            for ln in (p.stdout or "").splitlines():
+                if ln.startswith("#"):
+                    self.log("draft rule: " + ln)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            self.log(f"could not apply the draft rule: {e}")
+
     def replan(self, why: str) -> int:
         """`RUNNER: REPLAN`: the dossier goes back to /plan. Not a failure and not a question: the run ends done, the
         dossier is set to planned, and a /plan run of the same dossier is started detached; it queues for a slot like any
         run. Its checkpoints start empty: the /work-on ones belong to another command (run() clears them)."""
         set_dossier_status(self.root, self.dossier, "planned", self.log)
+        write_json(replan_note_path(self.key), {"ts": now(), "why": why})
         rc = self.finish("done", f"sent back to /plan: {why}", 0)
         if self.command != "work-on" or os.environ.get("ASD_RUNNER_REPLAN", "1") == "0":
             return rc
@@ -3993,6 +4089,11 @@ class Runner:
         /work-on. Committed mode with the plan PR still open: /work-on stacked on the plan branch (`plan-branch=`), which
         forks from the stub as always and cherry-picks the plan commits (work-on Phase 2). A plan that did not reach
         ready, or a ready copy found nowhere, is logged and left to the owner. `ASD_RUNNER_REQUEUE=0` turns it off."""
+        if self.command == "plan" and not self.items and not self.seed:
+            try:
+                os.remove(replan_note_path(self.key))   # the reason was for this /plan run, which ended done
+            except OSError:
+                pass
         if self.command != "plan" or self.items or self.seed or os.environ.get("ASD_RUNNER_REQUEUE", "1") == "0":
             return
         if not was_built_before(self.updates):
@@ -4121,7 +4222,7 @@ def unpark(path: str, st: dict) -> bool:
         argv += ["--model", st["model"]]
     st["state"] = "queued"
     st["pid"] = None
-    st["session"] = ""   # a fresh build on the new base: never the old session
+    st["session"] = (st.get("parked") or {}).get("session") or ""   # a fresh build on the new base, unless it parked mid-run (then that session resumes)
     write_json(path, st)
     append_line(os.path.join(runs_dir(), key + ".jsonl"), {"ts": now(), "kind": "runner", "text": "every blocker is done: /work-on starts again (it starts when a slot frees)", "state": "queued"})
     try:
@@ -4141,6 +4242,24 @@ def iso_epoch(ts: str) -> float:
         return datetime.datetime.strptime(ts, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc).timestamp()
     except (TypeError, ValueError):
         return 0.0
+
+
+def replan_note_path(key: str) -> str:
+    return os.path.join(runs_dir(), key + ".replan.json")
+
+
+def replan_note(key: str) -> str:
+    """What a /plan run is told when a build sent its dossier back (`RUNNER: REPLAN <why>`), or "". The record stays
+    until that /plan run ends done (`requeue_build` removes it), so a restarted stage is told again."""
+    why = str((read_json(replan_note_path(key), {}) or {}).get("why") or "").strip()
+    if not why:
+        return ""
+    return ("This is a re-plan. The build of this dossier stopped and sent it back to /plan with this reason:\n"
+            + why[:4000] + "\n"
+            "The plan as it stands was refused for that reason, so a plan that changes nothing is not a result. Resolve the "
+            "reason in the dossier (rebase the plan onto the current base when it no longer merges, change the contract or "
+            "the work packages when the build found them wrong), run the plan's reviews again on what changed, and only then "
+            "end with status ready. If the reason cannot be resolved by planning, ask the owner; do not hand the same plan back.")
 
 
 def was_built_before(updates_path: str) -> bool:
@@ -4201,6 +4320,7 @@ def open_blockers(root: str, dossier: str) -> list[str]:
             return None
     own = text_of(dossier)
     out = []
+    stub_ref: str | None = None   # asked for once, and only when a blocker is not done in the checkout
     for b in blocked_by_of(own or ""):
         if re.fullmatch(r"PR-\d+", b, re.I):
             import stub_target
@@ -4215,8 +4335,59 @@ def open_blockers(root: str, dossier: str) -> list[str]:
         t = text_of(b)
         st = front_status(t) if t is not None else "missing"
         if st != "done":
+            # The checkout reads the target branch, where a blocker merged into a stub still says `ready` until that stub
+            # lands. A build joins the stub, so the copy there decides too (W-237..W-240, 2026-12: each build parked
+            # behind a blocker its own stub already held).
+            if stub_ref is None:
+                stub_ref = build_stub_ref(root, dossier)
+            if stub_ref and done_on_ref(root, stub_ref, b):
+                continue
             out.append(f"{b} ({st or 'no status'})")
     return out
+
+
+def head_has_run(root: str, pr: int) -> bool:
+    """True when the pull request's current head has at least one workflow run (queued, running or finished). False when
+    it has none, and when the host cannot be asked: the caller then keeps its never-started verdict."""
+    gh = git_host.command(root)
+    try:
+        p = subprocess.run(gh + ["pr", "view", str(pr), "--json", "headRefOid"], cwd=root, capture_output=True, text=True,
+                           timeout=60, stdin=subprocess.DEVNULL)
+        head = str((json.loads(p.stdout or "{}") or {}).get("headRefOid") or "") if p.returncode == 0 else ""
+        if not re.fullmatch(r"[0-9a-fA-F]{7,64}", head):
+            return False
+        r = subprocess.run(gh + ["run", "list", "--commit", head, "--limit", "1", "--json", "databaseId"], cwd=root,
+                           capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        runs = json.loads(r.stdout or "[]") if r.returncode == 0 else []
+        return isinstance(runs, list) and bool(runs)
+    except (OSError, subprocess.TimeoutExpired, ValueError, AttributeError):
+        return False
+
+
+def done_on_ref(root: str, ref: str, blocker: str) -> bool:
+    """True when the blocker's dossier file, as committed on `ref`, reads `status: done`. Git only, no network."""
+    r = subprocess.run(["git", "-C", root, "ls-tree", "--name-only", ref, ".discovery/dossiers/"], capture_output=True, text=True)
+    if r.returncode != 0:
+        return False
+    names = sorted(n for n in r.stdout.splitlines() if re.match(re.escape(blocker) + r"(-.*)?\.md$", os.path.basename(n)))
+    if not names:
+        return False
+    s = subprocess.run(["git", "-C", root, "show", f"{ref}:{names[0]}"], capture_output=True, text=True)
+    return s.returncode == 0 and front_status(s.stdout) == "done"
+
+
+def build_stub_ref(root: str, dossier: str) -> str:
+    """`origin/<stub>` for the stub a build of this dossier would join now (fetched), or "" when there is none to join:
+    the stub flow is off, the next build cuts a new stub, or it waits for an integrating one."""
+    import stub_target
+    try:
+        rc, b = stub_target.target(root, True, stub_target.batch_of(root, dossier) or None)
+    except (RuntimeError, KeyError, OSError):
+        return ""
+    if rc != 0 or not b or b.startswith(("cut ", "wait ")):
+        return ""
+    subprocess.run(["git", "-C", root, "fetch", "-q", "origin", b], capture_output=True, text=True, timeout=120)
+    return f"origin/{b}"
 
 
 def merged_build(root: str, dossier: str) -> str:
@@ -4323,7 +4494,9 @@ def already_built(root: str, dossier: str) -> str:
     if any(i.get("id") == dossier for i in queue.get("items") or []):
         return f"{dossier} is in the merge queue; it is built"
     prev = read_json(os.path.join(runs_dir(), f"{repo}.{dossier}.runner.json"), {}) or {}
-    if prev.get("command") == "work-on" and prev.get("state") in ("running", "testing", "waiting", "paused", "queued", "stopped", "failed"):
+    if prev.get("command") == "work-on" and prev.get("state") in ("running", "testing", "waiting", "paused", "queued", "stopped", "failed", "parked"):
+        # `parked` too: a failed build that was started again while a blocker was open parks over its `failed` record,
+        # and its pull request is still open. It is the same unfinished build (W-239, 2026-12-13).
         return ""
     replanned = prev.get("command") == "plan" and was_built_before(os.path.join(runs_dir(), f"{repo}.{dossier}.jsonl"))
     try:
@@ -5033,6 +5206,43 @@ def selftest() -> int:
         check("accounts: a limited account hands over to the free one", pick_account(t0, "a") == (load_accounts()[1], t0))
         mark_limited("b", t0 + 600)
         check("accounts: all limited -> the one that resets first, with its time", pick_account(t0, "a")[0]["name"] == "b" and pick_account(t0, "a")[1] == t0 + 600)
+        # accounts reserved for repos
+        write_json(os.environ["ASD_ACCOUNT_STATE"], {})
+        write_json(os.environ["ASD_ACCOUNTS"], {"accounts": [{"name": "a", "dir": os.path.join(tmp, "ca"), "repos": ["Alpha", "beta"]},
+                                                              {"name": "b", "dir": os.path.join(tmp, "cb")},
+                                                              {"name": "c", "dir": os.path.join(tmp, "cc"), "repos": "gamma"},
+                                                              {"name": "d", "dir": os.path.join(tmp, "cd"), "repos": []}]})
+        la = {x["name"]: x for x in load_accounts()}
+        check("account repos: a list or one name is read; an empty list is no reservation",
+              la["a"]["repos"] == ["Alpha", "beta"] and la["c"]["repos"] == ["gamma"] and "repos" not in la["b"] and "repos" not in la["d"])
+        check("account repos: a reserved account is used by its repos only, whatever the case of the name",
+              [x["name"] for x in accounts_for("alpha")] == ["a", "b", "d"] and [x["name"] for x in accounts_for("BETA")] == ["a", "b", "d"]
+              and [x["name"] for x in accounts_for("other")] == ["b", "d"] and [x["name"] for x in accounts_for("gamma")] == ["b", "c", "d"]
+              and [x["name"] for x in accounts_for(None)] == ["a", "b", "c", "d"])
+        check("account repos: another repo's run starts on the first account it may use, also when the reserved one is preferred",
+              pick_account(t0, repo="other")[0]["name"] == "b" and pick_account(t0, "a", repo="other")[0]["name"] == "b"
+              and pick_account(t0, repo="alpha")[0]["name"] == "a" and pick_account(t0, "c", repo="gamma")[0]["name"] == "c")
+        mark_limited("b", t0 + 900); mark_limited("d", t0 + 600)
+        check("account repos: with its own accounts limited a run waits for one of them, never takes a free reserved account",
+              pick_account(t0, repo="other") == (la["d"], t0 + 600) and pick_account(t0, repo="alpha") == (la["a"], t0))
+        write_json(os.environ["ASD_ACCOUNT_STATE"], {})
+        write_json(os.environ["ASD_ACCOUNTS"], {"accounts": [{"name": "a", "dir": os.path.join(tmp, "ca"), "repos": ["alpha"]}]})
+        try:
+            pick_account(t0, repo="other")
+            _refused = ""
+        except NoAccount as e:
+            _refused = str(e)
+        check("account repos: a repo no account may serve is refused with the reason, not given a reserved account",
+              "may be used by repo other" in _refused and pick_account(t0, repo="alpha")[0]["name"] == "a")
+        rr = [{"account": "a", "runs": 3.6, "repos": ["alpha"]}, {"account": "b", "runs": 1.2}, {"account": "c", "limited": True, "runs": 0, "repos": ["gamma"]}]
+        check("account repos: the cap rows of a repo are its own accounts' and the open ones",
+              [r["account"] for r in rows_for(rr, "alpha")] == ["a", "b"] and [r["account"] for r in rows_for(rr, "other")] == ["b"])
+        check("account repos: a repo's room is the paced runs of the accounts it may use, at least 1; none without a reservation",
+              repo_room(rr, "alpha") == 4 and repo_room(rr, "other") == 1 and repo_room(rr, "gamma") == 1
+              and repo_room([{"account": "b", "runs": 0.2}], "other") is None and repo_room([], "other") is None)
+        check("account repos: the headroom pick of another repo never lands on the reserved account, and leaves it when it is on it",
+              headroom_pick(rows_for(rr, "other"), {}, "b") == ("b", "") and headroom_pick(rows_for(rr, "other"), {}, "a")[0] == "b"
+              and headroom_pick(rows_for(rr, "alpha"), {}, "b")[0] == "a")
         for k in ("ASD_ACCOUNTS", "ASD_ACCOUNT_STATE"):
             os.environ.pop(k, None)
         br = datetime.datetime(2026, 11, 3, 10, 0, tzinfo=datetime.timezone.utc).timestamp()
@@ -5108,6 +5318,8 @@ def selftest() -> int:
         check("stop answer ends failed, exit 1", p.wait(timeout=60) == 1 and state_of("W-2").get("state") == "failed")
         check("failure reasons recorded",
               any("tests red" in t for t in texts("W-2")) and any("no RUNNER: line" in t for t in texts("W-2")))
+        check("a retry runs the same stage again, not the next one",
+              "stage 2 start" not in texts("W-2") and texts("W-2").count("stage 1 start") == 2)
         check("failed process is gone", not alive(int(open(os.path.join(fdir, "pid.2")).read())))
 
         # ---- 2a. REPLAN (and FAILED worded as a send-back): no question; the dossier is planned and /plan starts ----
@@ -5124,8 +5336,12 @@ def selftest() -> int:
             check(f"replan {did}: no owner question", not os.path.exists(qfile(f"repo.{did}.Q1")))
             check(f"replan {did}: the dossier is set to planned", "status: planned" in open(dpath).read())
             check(f"replan {did}: a /plan run starts and finishes", bool(until(lambda: state_of(did).get("command") == "plan" and state_of(did).get("state") == "done", 60)))
-            check(f"replan {did}: /plan gets the plan command, not the /work-on checkpoints",
-                  msgs(2)[0] == f"/{PLUGIN}:plan {did}" and len(msgs(2)) == 1)
+            why_ = "owner ruling Q2=A: contract gaps 1-7" if did == "W-90" else "sent back to /plan by owner ruling Q2=A"
+            check(f"replan {did}: /plan gets the plan command and the build's reason, not the /work-on checkpoints",
+                  msgs(2)[0] == f"/{PLUGIN}:plan {did}" and len(msgs(2)) == 2 and "This is a re-plan" in msgs(2)[1]
+                  and why_ in msgs(2)[1] and "Phase 2" not in msgs(2)[1])
+            check(f"replan {did}: the reason's record is removed once the /plan run ended done",
+                  not os.path.exists(replan_note_path(f"repo.{did}")))
             check(f"replan {did}: the send-back is in the run's updates", any("sent back to /plan" in t for t in texts(did)))
             check(f"replan {did}: a re-plan that did not reach ready does not requeue /work-on",
                   bool(until(lambda: any("/work-on not requeued" in t for t in texts(did)), 30)) and state_of(did).get("command") == "plan")
@@ -5175,6 +5391,52 @@ def selftest() -> int:
             for k, v in _sv.items():
                 os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
         os.remove(os.path.join(ddir, "W-98-x.md"))
+        # a blocker that reads done on the stub the build joins frees, whatever the checkout's copy says
+        _sr = os.path.join(tmp, "stubrepo")
+        os.makedirs(os.path.join(_sr, ".discovery", "dossiers"))
+
+        def _g(*a_):
+            return subprocess.run(["git", "-C", _sr, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *a_],
+                                  capture_output=True, text=True)
+        _g("init", "-q", "-b", "main")
+        open(os.path.join(_sr, ".discovery", "dossiers", "W-95-blocker.md"), "w").write("---\nid: W-95\nstatus: ready\n---\n")
+        open(os.path.join(_sr, ".discovery", "dossiers", "W-950-other.md"), "w").write("---\nid: W-950\nstatus: done\n---\n")
+        _g("add", "-A"); _g("commit", "-qm", "ready")
+        _g("checkout", "-q", "-b", "stub/x")
+        open(os.path.join(_sr, ".discovery", "dossiers", "W-95-blocker.md"), "w").write("---\nid: W-95\nstatus: done\n---\n")
+        _g("add", "-A"); _g("commit", "-qm", "done")
+        check("done_on_ref: the blocker's copy on the given ref decides; a longer id's file is not taken for it",
+              done_on_ref(_sr, "stub/x", "W-95") and not done_on_ref(_sr, "main", "W-95") and not done_on_ref(_sr, "stub/x", "W-9")
+              and not done_on_ref(_sr, "no/such", "W-95") and not done_on_ref(_sr, "stub/x", "W-97"))
+        _real_ref = globals()["build_stub_ref"]
+        try:
+            globals()["build_stub_ref"] = lambda r_, d_: ""
+            check("open_blockers: with no stub to join, the checkout's copy decides as before", open_blockers(root, "W-94") == ["W-95 (building)"])
+            _asked = []
+            globals()["build_stub_ref"] = lambda r_, d_: (_asked.append(d_), "stub/x")[1]
+            _real_done = globals()["done_on_ref"]
+            globals()["done_on_ref"] = lambda r_, ref_, b_: _real_done(_sr, ref_, b_)
+            try:
+                check("open_blockers: a blocker done on the stub the build joins frees it; the stub is asked for once",
+                      open_blockers(root, "W-94") == [] and _asked == ["W-94"])
+            finally:
+                globals()["done_on_ref"] = _real_done
+        finally:
+            globals()["build_stub_ref"] = _real_ref
+        # a never-started verdict is dropped once the head has a run
+        _ghr = os.path.join(tmp, "gh_head_run.py")
+        open(_ghr, "w").write("import json, sys\na = sys.argv[1:]\n"
+                              "if a[:2] == ['pr', 'view']: print(json.dumps({'headRefOid': 'abc1234def'})) if a[2] != '9' else sys.exit(1)\n"
+                              "elif a[:2] == ['run', 'list']: print(json.dumps([{'databaseId': 1}] if 'abc1234def' in a and sys.argv[0].endswith('gh_head_run.py') and __import__('os').path.exists(__file__ + '.run') else []))\n")
+        _sv = os.environ.get("ASD_GH_BIN")
+        try:
+            os.environ["ASD_GH_BIN"] = f"{sys.executable} {_ghr}"
+            _none = head_has_run(root, 5)
+            open(_ghr + ".run", "w").write("1")
+            check("head_has_run: false while the head has no run, true once it has one, false when the PR cannot be read",
+                  not _none and head_has_run(root, 5) and not head_has_run(root, 9))
+        finally:
+            os.environ.pop("ASD_GH_BIN", None) if _sv is None else os.environ.__setitem__("ASD_GH_BIN", _sv)
         # ---- a /work-on of a dossier whose PR already merged builds nothing and asks nothing (W-173) ----
         open(os.path.join(ddir, "W-188-x.md"), "w").write("---\nid: W-188\nstatus: ready\n---\n# W-188\n")
         write_json(os.path.join(rdir, "repo.W-188.merge.json"), {"state": "merged", "prs": [594], "base": "stub/2026-11-18", "ts": now()})
@@ -5229,6 +5491,18 @@ def selftest() -> int:
         check("unpark: a done blocker starts /work-on again, which builds", in_env(lambda: unpark(spath, state_of("W-94"))) is True
               and bool(until(lambda: state_of("W-94").get("state") == "done", 60)) and msgs(2)[0] == f"/{PLUGIN}:work-on W-94"
               and any("every blocker is done" in t for t in texts("W-94")))
+        # A run resumed after an owner answer (queued, its session recorded) whose dossier gained a blocker meanwhile (an
+        # owner ruling's hold): it parks too, never a session that refuses and fails, and the unpark resumes that session.
+        open(bpath, "w").write("---\nid: W-95\nstatus: building\n---\n")
+        write_json(spath, {**state_of("W-94"), "command": "work-on", "state": "queued", "session": "sess-held", "pid": None})
+        p = start("W-94")
+        check("park: a resumed run with an open blocker parks too, keeping its session for the unpark",
+              p.wait(timeout=60) == 0 and state_of("W-94").get("state") == "parked"
+              and (state_of("W-94").get("parked") or {}).get("session") == "sess-held")
+        open(bpath, "w").write("---\nid: W-95\nstatus: done\n---\n")
+        scenario([{"turns": [[{"final": "RUNNER: DONE"}]]}])
+        check("unpark: the parked resumed run starts again and finishes",
+              in_env(lambda: unpark(spath, state_of("W-94"))) is True and bool(until(lambda: state_of("W-94").get("state") == "done", 60)))
         env["ASD_RUNNER_PARK"] = "0"
         open(bpath, "w").write("---\nid: W-95\nstatus: building\n---\n")
         scenario([{"turns": [[{"final": "RUNNER: DONE"}]]}])
@@ -5576,6 +5850,9 @@ def selftest() -> int:
         check("work-on: a dossier in the merge queue is refused", queued.returncode == 2 and "merge queue" in queued.stderr)
         write_json(os.path.join(rdir, "repo.W-78.runner.json"), {"state": "stopped", "command": "work-on", "pid": 0})
         check("work-on: its own stopped build can still be resumed", already_built_for_test(root, "W-78", env) == "")
+        write_json(os.path.join(rdir, "repo.W-78.runner.json"), {"state": "parked", "command": "work-on", "pid": 0})
+        check("work-on: its own parked build (a park over a failed record) is not refused as already built",
+              already_built_for_test(root, "W-78", env) == "")
         os.remove(os.path.join(rdir, "repo.W-78.runner.json"))
         write_json(os.path.join(rdir, "repo.W-78.runner.json"), {"state": "done", "command": "plan", "pid": 0})
         with open(os.path.join(rdir, "repo.W-78.jsonl"), "w") as fh:
@@ -6097,6 +6374,15 @@ def selftest() -> int:
               bool(asked) and any("the turn ended in an error" in t and "(subtype error_during_execution" in t for t in texts("W-39f")))
         owner_line((state_of("W-39f").get("questions") or [""])[0], "answer", "Stop", "B")
         p.wait(timeout=30)
+        # an errored result whose text ends in RUNNER: WAITING: the wait is honoured, the stage is not failed
+        scenario([{"turns": [[{"error": "I asked and I wait.\nRUNNER: WAITING ci:71"}], [{"final": "RUNNER: DONE"}]]}])
+        env.update(ASD_WAIT_CI_BIN=ci_fake, ASD_CI_TIMEOUT="123")
+        rc = start("W-39g").wait(timeout=60)
+        env.pop("ASD_WAIT_CI_BIN"); env.pop("ASD_CI_TIMEOUT")
+        tg = texts("W-39g")
+        check("errored turn ending in RUNNER: WAITING: the wait is honoured and logged, the run finishes in one process",
+              rc == 0 and any("flagged an error, but it ended with RUNNER: WAITING ci:71" in t for t in tg)
+              and any("CI result: #71 green" in t for t in tg) and not any("the turn ended in an error" in t for t in tg))
 
         # ---- plan: one routed deferred item, under its own key beside the source dossier's run ----
         scenario([{"turns": [[{"final": "planned W-50\nRUNNER: DONE"}]]}])
@@ -6715,6 +7001,29 @@ def selftest() -> int:
         hc.state["state"] = "queued"
         hc.rehome_account()
         check("headroom: a limited account is skipped (the fresh run stays on main)", hc.account["name"] == "main")
+        _acc_file = os.environ.get("ASD_ACCOUNTS")
+        if _acc_file and os.path.exists(_acc_file):
+            _saved_accs = read_json(_acc_file, {})
+            write_json(_acc_file, {"accounts": [{**x, **({"repos": ["elsewhere"]} if x.get("name") == "gmail" else {})} for x in _saved_accs.get("accounts", [])]})
+            _rows = compute_cap()["accounts"]
+            check("account repos: compute_cap's rows carry the reservation of their account only",
+                  {r["account"]: r.get("repos") for r in _rows} == {"main": None, "gmail": ["elsewhere"]})
+            _hr = Runner(pdir, "W-H9", "work-on", None, "auto", 1)
+            _hr.state["state"] = "queued"
+            try:
+                os.remove(os.path.join(pruns, "slots-cap.json"))
+            except OSError:
+                pass
+            _hr.rehome_account()
+            check("account repos: a run is not moved to an account reserved for another repo, whatever its headroom",
+                  _hr.account["name"] == "main" and _hr.repo == repo_of_key(_hr.key))
+            write_json(_acc_file, _saved_accs)
+            try:
+                os.remove(os.path.join(pruns, "slots-cap.json"))
+            except OSError:
+                pass
+        else:
+            check("account repos: the pacing fixture has an accounts file to reserve in", False)
         check("headroom: headroom_pick keeps the current account on a tie", headroom_pick([{"account": "a", "runs": 2.0}, {"account": "b", "runs": 2.0}], {}, "b") == ("b", ""))
         check("headroom: ... and subtracts the runs already working on an account",
               headroom_pick([{"account": "a", "runs": 4.0}, {"account": "b", "runs": 3.0}], {"a": 2}, "a")[0] == "b")
@@ -7556,6 +7865,11 @@ def main() -> int:
         if why:
             print(f"run_dossier.py: not starting /work-on: {why}", file=sys.stderr)
             return 2
+    try:
+        accounts_for(repo_of_key(key_of(a.root, a.dossier)))
+    except NoAccount as e:
+        print(f"run_dossier.py: not starting /{a.command}: {e}", file=sys.stderr)
+        return 2
     if not a.foreground:
         return detach(argv + ([] if "--root" in argv else ["--root", a.root]), a.root, a.dossier, run_key(a.root, a.dossier, a.command, items))
     return Runner(a.root, a.dossier, a.command, a.model, a.permission_mode, a.max_stages, items, a.plan_branch).run()

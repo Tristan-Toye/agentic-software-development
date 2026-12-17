@@ -7,33 +7,39 @@ import { fileSig, IO_CONCURRENCY, mapLimit, readText } from "./asyncio.ts"
 import { offThread } from "./scanpool.ts"
 import type { Question } from "./store.ts"
 import { readRunner, readViewCache, runnerActive, writeViewCacheAsync } from "./runstore.ts"
+import { batchBranches, dossierBatch } from "./batch.ts"
 import { emitChange } from "./events.ts"
-import { defaults as profileDefaults, loadProfile } from "../profile.ts"
 import { answeredBy, baseName, buildLog, getRuns, repoLabel, candidateRoots, listTranscripts, mainOf, parseFrontMatter, pickDossiers, runnerOf, withBranchCopies, questionInRepo, sh, shOrNull, worktreesOf, type Pr, type QA } from "./runs.ts"
 // The git host door (GitHub or Bitbucket, from the repository profile): scripts/git_host.py hands the call to gh on GitHub.
 const GIT_HOST = ["python3", join(import.meta.dir, "..", "..", "scripts", "git_host.py")]
 
 export type StubDossier = { id: string; title: string; status: string; repo: string; via: "merged"; answered: QA[] }
-/** An in-progress dossier shown under a stub; `noPr` = no PR yet, parked on the accepting stub. */
-export type StubMember = { id: string; noPr: boolean }
+/** A dossier's open PR into its stub: the dashboard links it and shows whether it is a draft. */
+export type MemberPr = { number: number; url: string; draft: boolean }
+/** An in-progress dossier shown under a stub; `noPr` = no PR yet, parked on the accepting stub; `pr` = its open PR into the stub. */
+export type StubMember = { id: string; noPr: boolean; pr?: MemberPr }
 export type Stub = {
   branch: string; cut: string; state: "accepting" | "integrating" | "merged"; stage: string
   refAge: string; pr: Pr | null; dossiers: StubDossier[]; members: StubMember[]
   /** Set per request by the server from the integration and run files, which move faster than the scan. */
   canIntegrate?: boolean
 }
-export type RepoStubs = { repo: string; label: string; main: string; stubs: Stub[]; open: string[]; outside: OutsideDossier[] }
+export type RepoStubs = {
+  repo: string; label: string; main: string; stubs: Stub[]; open: string[]; outside: OutsideDossier[]; batchPattern: string; unbatched: "shared" | "own"
+  /** Every open PR each dossier owns, whatever its base (stacked PRs included), by number: the PR buttons of the silo rows. */
+  prs?: Record<string, MemberPr[]>
+}
 /** A dossier's open PRs that target no open stub (development, a release, or a stack on such a PR). */
-export type OutsidePr = { number: number; url: string; base: string; mergeable?: string }
+export type OutsidePr = { number: number; url: string; base: string; mergeable?: string; draft?: boolean }
 export type OutsideDossier = { id: string; prs: OutsidePr[] }
 /** Any open PR of the repo, as `gh pr list --json` gives it. */
-export type OpenPr = { number: number; headRefName: string; baseRefName: string; url: string; mergeable?: string }
+export type OpenPr = { number: number; headRefName: string; baseRefName: string; url: string; mergeable?: string; isDraft?: boolean }
 /** The stubs that are not merged (accepting or integrating), newest first. */
 export function openStubs(stubs: Stub[]): Stub[] {
   return stubs.filter((s) => s.state !== "merged").sort((a, b) => b.cut.localeCompare(a.cut) || b.refAge.localeCompare(a.refAge) || b.branch.localeCompare(a.branch))
 }
 /** An open PR whose base is a stub branch. */
-export type BasePr = { number: number; headRefName: string }
+export type BasePr = { number: number; headRefName: string; url?: string; isDraft?: boolean }
 /** Whether open PR `p` is dossier `d`'s: its `pr:` number, its `branch:` field as the head, or its id in the head name (any case). */
 const ownsHead = (d: { id: string; pr?: string; branch?: string }, p: { number: number; headRefName: string }): boolean =>
   prFieldNumbers(d.pr).includes(p.number) || (!!d.branch && p.headRefName === d.branch.trim().replace(/^origin\//, "")) ||
@@ -67,16 +73,10 @@ export function stubMembers(
       if (/^plan\//.test(p.headRefName)) continue
       // Head branches name the id in any case: feat/w-130-… is W-130's.
       const hit = withPr.find((d) => ownsHead(d, p))
-      if (hit) { add(b, { id: hit.id, noPr: false }); placed.add(hit.id) }
+      if (hit) { add(b, { id: hit.id, noPr: false, ...(p.url ? { pr: { number: p.number, url: p.url, draft: p.isDraft === true } } : {}) }); placed.add(hit.id) }
     }
   }
-  const accepting = open.find((s) => s.pr === null) ?? open[0]
-  // A dossier with `batch: X` (and a `<name>` pattern) parks under the accepting branch of its own batch only, never another batch's.
-  const acceptingFor = (d: { batch?: string }) => {
-    if (!d.batch || !batchPattern?.includes("<name>")) return accepting
-    const own = open.filter((s) => inBatch(batchPattern, d.batch!, s.branch))
-    return own.find((s) => s.pr === null) ?? own[0]
-  }
+  const acceptingFor = (d: { batch?: string }) => acceptingStubFor(open, d.batch ?? "", batchPattern ?? "")
   for (const d of eligible) {
     const acc = acceptingFor(d)
     if (!acc || placed.has(d.id)) continue
@@ -119,10 +119,24 @@ export function outsideStubPrs(
     const id = owner(p, new Set([p.number]))
     if (!id) continue
     const l = out.get(id) ?? []
-    l.push({ number: p.number, url: p.url, base: p.baseRefName, ...(p.mergeable ? { mergeable: p.mergeable } : {}) })
+    l.push({ number: p.number, url: p.url, base: p.baseRefName, ...(p.mergeable ? { mergeable: p.mergeable } : {}), ...(p.isDraft ? { draft: true } : {}) })
     out.set(id, l)
   }
   return [...out].map(([id, l]) => ({ id, prs: l.sort((a, b) => a.number - b.number) })).sort((a, b) => a.id.localeCompare(b.id))
+}
+/**
+ * Every open PR that belongs to a dossier (its `pr:` number, its `branch:` field as the head, or its id in the head; `plan/` heads
+ * never count), whatever its base: into a stub, into development, or stacked on another PR. Dossier id -> PRs by number.
+ */
+export function dossierOpenPrs(dossiers: { id: string; pr?: string; branch?: string }[], prs: OpenPr[]): Record<string, MemberPr[]> {
+  const out: Record<string, MemberPr[]> = {}
+  for (const p of prs) {
+    if (/^plan\//.test(p.headRefName) || !p.url) continue
+    const d = dossiers.find((x) => ownsHead(x, p))
+    if (d) (out[d.id] ??= []).push({ number: p.number, url: p.url, draft: p.isDraft === true })
+  }
+  for (const l of Object.values(out)) l.sort((a, b) => a.number - b.number)
+  return out
 }
 export type StubsView = { scannedAt: string; repos: RepoStubs[]; openWork: { repo: string; updated: string }[]; refreshing?: boolean }
 
@@ -206,35 +220,42 @@ async function gh(main: string, args: string[]): Promise<any[] | null> {
  * fetch. Only `refs/remotes/origin/...` move: no branch, worktree or index is touched. Auto gc is off for the call.
  * A moved ref drops the cached merge lists, so the next scan reads them again.
  */
-/** The batch branch prefix (`stub/` without a profile) and the branch a batch merges into (`development`), from the
- * repository profile (`delivery.stub.branch`, `delivery.stub.target`). A profile that does not load reads as the defaults
- * here; the session start and the commands report the error. */
-export function batchBranches(main: string): { prefix: string; target: string; pattern: string; unbatched: "shared" | "own" } {
-  const r = loadProfile(main)
-  const s = ("profile" in r ? r.profile : profileDefaults()).delivery.stub
-  return { prefix: s.branch.split("<")[0], target: s.target, pattern: s.branch, unbatched: s.unbatched === "own" ? "own" : "shared" }
-}
-/**
- * A dossier's batch name: its `batch:` front matter (trailing comment dropped), else with `delivery.stub.unbatched: own` the slug of
- * its file name (`W-001-some-slug.md` is `some-slug`), else "". The rule of scripts/branches.py (`dossier_batch`).
- */
-export function dossierBatch(batch: string | undefined, file: string, unbatched: "shared" | "own"): string {
-  const named = batch?.replace(/\s+#.*$/, "").trim().replace(/^['"]|['"]$/g, "")
-  if (named && named !== "null") return /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(named) ? named : ""
-  if (unbatched !== "own") return ""
-  const m = file.split("/").pop()!.replace(/\.md$/, "").match(/^[A-Za-z]+-\d+-(.+)$/)
-  return m ? m[1].toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") : ""
-}
+export { batchBranches, dossierBatch } from "./batch.ts"
 /**
  * Whether `branch` belongs to the batch `name` under the profile's batch pattern: `feature/<name>` is `feature/x`, and a
  * later cut of the same batch (after its PR merged) is `feature/x-2`. False when the pattern has no `<name>`.
  * The rule of scripts/stub_target.py (`in_batch`).
  */
+// No template literals or dollar-brace: the dashboard page inlines this function (page.ts) into its raw template.
 export function inBatch(pattern: string, name: string, branch: string): boolean {
   if (!name || !pattern.includes("<name>")) return false
   const base = pattern.replace("<date>", "").replace("<name>", name)
-  const escaped = base.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-  return branch === base || new RegExp(`^${escaped}-\\d+$`).test(branch)
+  if (branch === base) return true
+  return branch.startsWith(base + "-") && /^\d+$/.test(branch.slice(base.length + 1))
+}
+/**
+ * The open stub that work of batch `batch` parks under: with a batch and a `<name>` pattern, the accepting branch of that
+ * batch only (none when the batch has no open branch); otherwise the accepting branch (the first open stub with no PR,
+ * else the first open stub). `open` is in openStubs order. The dashboard page inlines it, so the same rules as inBatch.
+ */
+export function acceptingStubFor<S extends { branch: string; pr: unknown }>(open: S[], batch: string, pattern: string): S | undefined {
+  if (!batch || !pattern.includes("<name>")) return open.find((s) => s.pr === null) ?? open[0]
+  const own = open.filter((s) => inBatch(pattern, batch, s.branch))
+  return own.find((s) => s.pr === null) ?? own[0]
+}
+/**
+ * The open stub a numbered /plan run sits on before its dossier file exists. A brief with no batch under
+ * `delivery.stub.unbatched: own` gets its own branch (`feature/<slug>`) when it builds, so it sits on no open stub yet;
+ * otherwise acceptingStubFor. The dashboard page inlines it.
+ */
+export function planStubFor<S extends { branch: string; pr: unknown }>(open: S[], batch: string, pattern: string, unbatched: string): S | undefined {
+  if (!batch && unbatched === "own" && pattern.includes("<name>")) return undefined
+  return acceptingStubFor(open, batch, pattern)
+}
+/** The batch a free-form /plan brief names (`batch: <name>` anywhere in it), else "": a seed run's batch before its dossier exists. */
+export function briefBatch(brief: string): string {
+  const m = brief.match(/\bbatch:\s*([A-Za-z0-9_-]+)/)
+  return m && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(m[1]) ? m[1] : ""
 }
 const lastFetch = new Map<string, number>()
 export async function fetchStubRefs(main: string, now = Date.now()): Promise<boolean> {
@@ -273,22 +294,22 @@ export async function stubBranches(main: string): Promise<string[]> {
 }
 async function prInto(main: string, branch: string): Promise<Pr | null> {
   return cached(`pr:${main}:${branch}`, async () => {
-    const l = await gh(main, ["pr", "list", "--head", branch, "--base", batchBranches(main).target, "--state", "all", "--json", "number,state,url,statusCheckRollup"])
+    const l = await gh(main, ["pr", "list", "--head", branch, "--base", batchBranches(main).target, "--state", "all", "--json", "number,state,url,isDraft,statusCheckRollup"])
     const j = l?.sort((a, b) => b.number - a.number)[0]
-    return j ? { number: j.number, url: j.url, state: j.state, ...summarizeChecks(j.statusCheckRollup) } : null
+    return j ? { number: j.number, url: j.url, state: j.state, draft: j.isDraft === true, ...summarizeChecks(j.statusCheckRollup) } : null
   })
 }
 async function prsBase(main: string, branch: string): Promise<BasePr[]> {
   return cached(`base:${main}:${branch}`, async () => {
-    const l = await gh(main, ["pr", "list", "--base", branch, "--state", "open", "--json", "number,headRefName"])
-    return (l ?? []).map((x) => ({ number: Number(x.number), headRefName: String(x.headRefName ?? "") }))
+    const l = await gh(main, ["pr", "list", "--base", branch, "--state", "open", "--json", "number,headRefName,url,isDraft"])
+    return (l ?? []).map((x) => ({ number: Number(x.number), headRefName: String(x.headRefName ?? ""), url: String(x.url ?? ""), isDraft: x.isDraft === true }))
   })
 }
 /** Every open PR of the repo, in one call (not one per dossier). */
 async function openPrs(main: string): Promise<OpenPr[]> {
   return cached(`open:${main}`, async () => {
-    const l = await gh(main, ["pr", "list", "--state", "open", "--limit", "200", "--json", "number,headRefName,baseRefName,url,mergeable"])
-    return (l ?? []).map((x) => ({ number: Number(x.number), headRefName: String(x.headRefName ?? ""), baseRefName: String(x.baseRefName ?? ""), url: String(x.url ?? ""), mergeable: x.mergeable ? String(x.mergeable) : undefined }))
+    const l = await gh(main, ["pr", "list", "--state", "open", "--limit", "200", "--json", "number,headRefName,baseRefName,url,mergeable,isDraft"])
+    return (l ?? []).map((x) => ({ number: Number(x.number), headRefName: String(x.headRefName ?? ""), baseRefName: String(x.baseRefName ?? ""), url: String(x.url ?? ""), mergeable: x.mergeable ? String(x.mergeable) : undefined, isDraft: x.isDraft === true }))
   })
 }
 async function mergeSubjects(main: string, branch: string): Promise<string[]> {
@@ -360,8 +381,10 @@ export async function buildStubsWithRoots(questions: Question[], now = Date.now(
       const mem = stubMembers(stubs, dinfo, prsByBase, batchBranches(main).pattern)
       for (const s of stubs) s.members = mem[s.branch] ?? []
     }
-    const outside = outsideStubPrs(openStubs(stubs).map((s) => s.branch), dinfo, await openPrs(main))
-    if (stubs.length || outside.length) { const sorted = stubs.sort((a, b) => b.cut.localeCompare(a.cut) || b.branch.localeCompare(a.branch)); repos.push({ repo: baseName(main), label: repoLabel(main), main, stubs: sorted, open: openStubs(sorted).map((s) => s.branch), outside }) }
+    const all = await openPrs(main)
+    const outside = outsideStubPrs(openStubs(stubs).map((s) => s.branch), dinfo, all)
+    const prs = dossierOpenPrs(dinfo, all)
+    if (stubs.length || outside.length) { const sorted = stubs.sort((a, b) => b.cut.localeCompare(a.cut) || b.branch.localeCompare(a.branch)); repos.push({ repo: baseName(main), label: repoLabel(main), main, stubs: sorted, open: openStubs(sorted).map((s) => s.branch), outside, batchPattern: batchBranches(main).pattern, unbatched: batchBranches(main).unbatched, prs }) }
   }
   repos.sort((a, b) => a.repo.localeCompare(b.repo))
   return { view: { scannedAt: new Date(now).toISOString(), repos, openWork: [] }, groups: [...byMain] }

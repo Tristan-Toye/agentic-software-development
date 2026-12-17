@@ -216,13 +216,10 @@ def sync(a: argparse.Namespace) -> int:
         print(f"reusing open #{pr['number']} {pr['url']}")
     pr["head"] = branch
     auto = "on" if pr.get("autoMergeRequest") else ""
-    import branches
-    human = branches.branched_work(cwd)   # delivery.flows.branched_work: no auto-merge, no landing; a human merges the sync PR
-    squash_only = not auto and not human and not merge_commit_allowed(cwd)
-    if human and not auto:
-        auto = "off"
-        print(f"branched-work: #{pr['number']} is left for a human to merge (no auto-merge)")
-    elif squash_only:
+    # delivery.flows.branched_work changes nothing here: the sync PR is the run's own and only repairs the integration,
+    # so it auto-merges or lands as in every other flow (humans merge the dossier PRs and the stub's PR into the target)
+    squash_only = not auto and not merge_commit_allowed(cwd)
+    if squash_only:
         # a squash drops the base as a parent; never leave it to auto-merge or a hand merge
         auto = "off"
         print(f"the repository allows no merge commit: auto-merge would squash and lose {target(cwd)} as an ancestor. "
@@ -248,7 +245,7 @@ def sync(a: argparse.Namespace) -> int:
         else:
             code = land(cwd, a.stub, pr, synced_sha(cwd, getattr(a, "synced", None)))
             auto = "landed" if code == 0 else auto
-    elif auto == "off" and not human:
+    elif auto == "off":
         code = 1
     print(f"SYNC-PR: #{pr['number']} {pr['url']} auto-merge={auto} ci={ci}")
     return code

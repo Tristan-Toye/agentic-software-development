@@ -61,6 +61,16 @@ Ask, per changed function:
   a gap between them, a lock taken in another order than elsewhere, an await
   with a borrowed guard held, a timeout that covers one step and not the whole,
   a clock compared across sources.
+- **Authority across delegation** — where the change hands work to a child
+  context (a sub-agent, a delegated tool call, a background job, an
+  impersonated or service identity): can the child reach more than its parent
+  can (a wider search or data scope, a tool the parent lacks, another tenant's
+  rows), and is that intended by the dossier? Trace the scope or permission the
+  child receives from the code that builds it, not from the parent's comment.
+  Inherit-by-default, an unset scope read as "everything", and a child that
+  re-derives its scope from a different source than the parent are the usual
+  shapes. The defect's input is the parent's scope and the extra thing the
+  child reads.
 - **Arithmetic and conversion** — overflow, truncation in a cast, integer
   division, a unit mixed (seconds and milliseconds, bytes and characters), a
   lossy round trip through a string or a float.
