@@ -101,12 +101,40 @@ then `OWNER-RULING (<date>):` in `## Build log`. Never pick an option yourself.
 the stubs or the contract need code that only an unmerged PR adds (and the
 owner ruled to wait for it, or the dossier's `blocked_by` says so), never ask a
 hold card ("is PR N merged? press A once merged"). Commit what you have, then
-end the turn with `RUNNER: WAITING merged:<pr number>` (several: `merged:12,merged:13`).
+end the turn with `RUNNER: WAITING merged:<pr number> dossier:<ID>` (several: `merged:12,merged:13 dossier:<ID>`;
+`dossier:` names the dossier you plan, once it has its ID).
 The runner polls the PR with no tokens spent, frees your slot, shows "waiting
 for PR N to merge" on the dashboard and sends `PR RESULT <pr>: merged|closed ..`
 into your session. On `merged` carry on at the step you stopped at; on
 `closed` (unmerged) ask the owner, since that is a real decision. A blocker that
 only affects the build stays in `blocked_by` with no wait and no question.
+
+**Under branched work, a dossier that could stack asks before it waits.** With
+`delivery.flows.branched_work: true` (`python3 ${PLUGIN_ROOT}/scripts/delivery_flows.py
+--root ${RUN_ROOT}`), never end a turn with `RUNNER: WAITING merged:<pr>` before
+you run `python3 ${PLUGIN_ROOT}/scripts/stub_target.py --root ${RUN_ROOT}
+--blockers <ID> --base <target>`. Then:
+- **Exit 0 with `stack: <branch>`.** The blockers can be stacked on now. Ask
+  the owner one `ask_owner.py ask --kind design` card. Option A: stack. Write
+  `stack_on: <the blocker whose branch it is>`, cut the contract from
+  `<branch>` (`stub_target.py --contract-base --dossier <ID>` returns it), and let the build's
+  PR target that branch. It is restacked onto the base when the blocker merges.
+  Option B: wait for the merge. Recommend A unless the blocker's PR is still
+  changing under review.
+- **Exit 4 with `stack: none (<why>)`, where one `blocked_by` entry is the only
+  thing keeping the rest from stacking.** For example, that blocker is not built
+  yet, or it sits on its own branch. When that entry has no code dependency and
+  only shares files (a merge conflict, not a missing symbol), ask the same card
+  with option C: drop it from `blocked_by`, resolve the conflict when the two
+  meet, and stack on the rest. Name the shared files in the card.
+- **Otherwise** wait as above, and say in the waiting note why stacking is not
+  possible (the `why` the script printed).
+Log the ruling as `OWNER-RULING`. Amend the `## Decisions` row that set the wait.
+On A or C, carry on with Phase 5 at once and do not wait.
+While you wait, a later merge can make stacking possible, for example when the other blocker
+merges. The runner checks on every merged PR. When stacking is possible, it sends `STACK READY <branch>: ..`
+into your session. Ask the owner the same card then (A stack on `<branch>`, B keep waiting). On B,
+end the turn with the same `RUNNER: WAITING` line. A branch is offered only once.
 
 **Keep the owner informed on the dashboard.** Its timeline shows your notes,
 your questions and the agents you spawn, grouped by stage. Post

@@ -417,7 +417,16 @@ the recorded checkpoints.
   `gh pr view` every `ASD_PR_POLL` seconds (default 120) with no tokens, and
   sends `PR RESULT <pr>: merged into <base>` or `PR RESULT <pr>: closed without
   merging` into the same session. Closed unmerged is the owner's decision, so
-  the agent asks then. A blocker that only affects the build stays in
+  the agent asks then. Under `delivery.flows.branched_work` the agent first runs
+  `stub_target.py --blockers`: when the blockers can be stacked on (or could be,
+  by dropping one blocker that only shares files), it asks the owner whether to
+  stack instead of waiting (`primary-agents/plan.md`). The line carries
+  `dossier:<ID>` (`RUNNER: WAITING merged:<pr> dossier:<ID>`; a seed run's key
+  names no dossier). With it, every merged PR (the `<repo>.merged.wake` stamp)
+  re-runs `stub_target.py`'s stack check for that dossier. When its blockers now
+  sit on one branch not offered before, the wait ends with `STACK READY <branch>: ..`
+  and the agent asks the owner whether to stack. A branch is offered once per run
+  (`stack_offered` in the run record). A blocker that only affects the build stays in
   `blocked_by`: no wait, no question.
 - **The CI breakpoint, `RUNNER: WAITING ci:<pr>`:** a headless agent never
   calls `wait_ci.py` in a loop (each call is a full turn that re-reads the
