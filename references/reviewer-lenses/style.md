@@ -1,6 +1,6 @@
-## LENS: style
+## SET: style
 
-Can a human read this? Your working question: **should this block become a
+Can a human read this? The working question: **should this block become a
 well-named private method?**
 
 - **Extraction candidates** — a block with one describable purpose, or one that

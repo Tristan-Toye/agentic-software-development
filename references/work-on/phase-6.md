@@ -31,7 +31,8 @@
   alongside a required full local suite. Under `SUITE-RUNNER: stub` this
   build owes no full-suite verdict: the integrated verdict is the `/stub`
   run of the release stub this branch merges into, and this build's proof
-  is CI green plus the new tests and the mutation check. Reuse a green
+  is the green round check over the whole change, the new tests and the
+  mutation check, with CI's run when CI ran a check on this head. Reuse a green
   verdict until relevant
   inputs change; there are no unconditional whole-suite stability repeats.
   The stub red-run, targeted flake investigations, mutants, a row-5 proof and
@@ -88,7 +89,7 @@ the host's equivalent; on a host with no CLI the push alone triggers a
 pipeline whose branch pattern matches — and wait for the run in one call:
 `python3 ${PLUGIN_ROOT}/scripts/wait_ci.py --pr <N> --log <live dossier>` (under the
 runner, end the turn with `RUNNER: WAITING ci:<N>` instead: the runner runs it and answers
-`CI RESULT <N>: green|red|timeout|never-started ...` (`never-started`: CI did not run, it did not fail; never wait on that PR again, end `RUNNER: FAILED CI never started on PR <N>: ...`; a conflicting parent PR never reaches you while the runner can resolve it: it starts the resolve-merge run itself and waits; if you still get a never-started naming the parent, do not resolve it yourself or ask the owner, end with `RUNNER: FAILED CI not started on PR <N>: its parent PR still conflicts`); the rest of this paragraph then reads the same). It polls silently,
+`CI RESULT <N>: green|red|timeout|never-started|no-verdict ...` (`no-verdict`: every check was skipped, so CI verified nothing and this is not a green; take the verdict from the gates and the tests you run yourself and never wait on CI for that head again; `never-started`: CI did not run, it did not fail; never wait on that PR again, end `RUNNER: FAILED CI never started on PR <N>: ...`; a conflicting parent PR never reaches you while the runner can resolve it: it starts the resolve-merge run itself and waits; if you still get a never-started naming the parent, do not resolve it yourself or ask the owner, end with `RUNNER: FAILED CI not started on PR <N>: its parent PR still conflicts`); the rest of this paragraph then reads the same). It polls silently,
 exits with the checks' verdict, and prints each failed job's log as a
 bounded digest parsed from the whole log. The exit status is the runner's
 and the counts are summed from the whole log by the parser, never a verdict
@@ -98,6 +99,11 @@ a line the digest names. With `--log` it appends `SUITE: ci run <url> on <sha> �
 that did not start, or that failed before the suite ran — a checkout error,
 a missing secret, a cache step — is not a verdict: exit-2 semantics. Fix the
 CI wiring on your branch, or fall back to `local` for this head and log why.
+**A run in which no check passed is not a verdict either** (exit 9; the logged
+line ends `; no check ran: not a verdict`). A workflow that triggers only for
+another base branch reports its jobs as skipped, and nothing failed because
+nothing ran. Never log such a run as green: this head's verdict is the round
+check and the tests you run yourself.
 **A repository-declared recovery is not a question.** A repo can declare, in
 `.agentic/ci-recover.json`, a check that only its own command clears (the sealed
 secrets backup lacking a name this change made required: the command reseals it in
@@ -128,18 +134,35 @@ imports. Paste the block into `## Build log` and pass the specs to
 `--round-tests`. A spec the list names but the file-name guess missed is a stale
 test the contract changed: route it like any other row-1h test.
 
-**The PR's CI is the full verification; no full local gate run.** After each
+**A round check after every round, and one over the whole change on the final
+head.** After each
 wave and each arbitration fix round run the ROUND CHECK (Phase 2, `run_gates.py
 <gates file> --root X --round --affected-since <sha of the last round's head>
 --round-tests <new or affected test gates> --build-log <live dossier>`; the script
-appends its own `GATES: run <green|red> on <sha> — <counts>` line to `## Build
+appends its own `GATES: run <green|red> on <sha> — <counts>; <scope>` line to `## Build
 log`, do not write that line by hand): the new or affected tests (with the
 feature-flag variants where needed), compile, lint and format, the `[kind:
 check]` gates, the feature-axis compiles, and the self-tests or script gates
 whose own files changed. Release the slot while it runs. The first time all new
 tests are green, run the full service-free test suite once, then the mutation
 check, then review. Later rounds run the round check plus the full tests of the
-packages that round changed. The push and the final head run nothing extra.
+packages that round changed. The push runs nothing extra. The final head gets
+the round check over the whole change (Phase 9, step 2).
+
+**A red gate is answered by a change, never by a sentence.** The PR gate reads
+the newest `GATES: run` line on the final source tree and refuses a red one,
+whatever the build log says beside it.
+
+- A gate red on a file of this change: fix the file.
+- A gate red only on files that are not part of the change (`.agent-staging/`,
+  a local artefact): exclude those paths in that gate's command in the gates
+  file, log `GATES-FILE: <gate> — excluded <paths>: <why they are not part of
+  the change>`, and run it again. Never drop a check the gate makes on the
+  change.
+- A gate that fails the same way on a checkout of the baseline: the target
+  has the defect. Ask the owner once (`--kind uncertainty`) whether this
+  change fixes it or the gate leaves this branch's list, and log the answer
+  as `GATES-FILE: <gate> — removed: <the OWNER-RULING id>`.
 
 Detail: `ref_section` with `phase-6-conditional` and the heading "First, check whether the target branch has moved, and sync now". (before you arbitrate anything.)
 

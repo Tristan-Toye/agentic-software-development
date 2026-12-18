@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The context map: one page of pointers every Phase 7 lens gets, computed once per sweep.
+"""The context map: one page of pointers every Phase 7 pass gets, computed once per sweep.
 
 A code reviewer that is handed the repository's documents reads them and has no steps left
 for the code; one that is handed nothing never opens them at all (the recorded code-lens
@@ -11,8 +11,9 @@ them is, each entry small enough to scan and precise enough to open with one too
 
     diagrams          the architecture diagrams that anchor an element in a scope file
                       (open with `arch_find`, query = the path, diagram = the stem)
-    product model     the sections of docs/product/model.md that name a scope path or its
-                      directory (open with `doc_section`)
+    product model     the sections of the product model (the profile's `product_model.path`,
+                      else docs/product/model.md) that name a scope path or its directory
+                      (open with `doc_section`)
     learned rules     the repository's learned rules tagged for Phase 7 or for every phase,
                       as id and title; the ones that name a scope path are starred
                       (open with `doc_section` and the id)
@@ -21,10 +22,10 @@ them is, each entry small enough to scan and precise enough to open with one too
     mutants           the build log's mutation lines: a surviving or skipped mutant is a line
                       whose behaviour no test pins
     review packet     contract-diff and coupling-delta, when the visual-review graph exists
-    facts             per `rf_*.py` producer present beside this script: its summary line, the lens
-                      it is for, and its first locations
+    facts             per `rf_*.py` producer present beside this script: its summary line, the
+                      question sets it is for, and its first locations
 
-It is written once, under `<root>/.agent-staging/review-context/<ID>.md`, and every lens of
+It is written once, under `<root>/.agent-staging/review-context/<ID>.md`, and every pass of
 every round gets the same path (`CONTEXT_MAP`). A second call with the same scope reuses
 the file; it is rebuilt only when the list of scope files changed (a fix added a file) or
 with `--force`.
@@ -171,7 +172,17 @@ def md_sections(text: str, levels: tuple[int, ...], own: bool = False) -> list[t
     return out
 
 
+def model_rel(root: str) -> str:
+    """The product model's path: the repository profile's `product_model.path`, else the default."""
+    try:
+        import repo_profile
+        return repo_profile.get(root, "product_model.path") or MODEL_REL
+    except Exception:  # no profile, or one that does not load: validate_pipeline reports that elsewhere
+        return MODEL_REL
+
+
 def product_model(root: str, wanted: dict[str, str], ident: str) -> tuple[list[str], int]:
+    MODEL_REL = model_rel(root)
     path = os.path.join(root, MODEL_REL)
     if not os.path.isfile(path):
         return ["none: no %s" % MODEL_REL], 0
@@ -256,7 +267,7 @@ def packet(root: str, ident: str, base: str, head: str, out_dir: str) -> tuple[l
     return rows, written
 
 
-# (script, extra arguments, the lens the fact is for, takes a range)
+# (script, extra arguments, the question sets the fact is for, takes a range)
 PRODUCERS = (
     ("rf_contract_drift.py", [], "correctness, architecture", False),
     ("rf_coverage.py", [], "correctness", True),
@@ -264,14 +275,19 @@ PRODUCERS = (
     ("rf_lint.py", ["--group", "perf"], "performance", True),
     ("rf_lint.py", ["--group", "complexity"], "performance, style", True),
     ("rf_lint.py", ["--group", "style"], "style", True),
-    ("rf_observables.py", [], "style", True),
-    ("rf_duplicates.py", [], "architecture", True),
+    ("rf_observables.py", [], "style, architecture", True),
+    ("rf_duplicates.py", [], "architecture, simplicity", True),
+    ("rf_twins.py", [], "architecture, simplicity", True),
+    ("rf_value_sets.py", [], "architecture, simplicity", True),
+    ("rf_suppressions.py", [], "architecture, security", True),
+    ("rf_dependencies.py", [], "simplicity, security", True),
+    ("rf_ts_semantics.py", [], "correctness, simplicity", True),
 )
 FACT_ROWS = 12
 
 
 def facts(root: str, base: str, head: str, dossier: str | None = None) -> tuple[list[str], int]:
-    """Per rf_*.py producer installed: its summary line, tagged with the lens it is for,
+    """Per rf_*.py producer installed: its summary line, tagged with the question sets it is for,
     then its first FACT_ROWS locations. A producer that cannot run says so; none blocks."""
     if not glob.glob(os.path.join(SCRIPTS_DIR, "rf_*.py")):
         return ["none: no rf_*.py producer is installed"], 0
@@ -309,6 +325,9 @@ def build(root: str, dossier: str, base: str, head: str, scope_file: str | None,
     """Write (or reuse) the map; returns (path, summary line)."""
     root = os.path.abspath(root)
     ident = dossier_id(dossier)
+    # After a mid-run sync, measure from the sync commit: the target's merged files are not this change.
+    import review_signals
+    base = review_signals.change_base(root, base, head, read(dossier) if os.path.isfile(dossier) else "")
     path = out or os.path.join(root, OUT_REL, ident + ".md")
     out_dir = os.path.dirname(os.path.abspath(path))  # the packet files sit beside the map
     paths = scope_paths(root, base, head, scope_file)
@@ -349,7 +368,7 @@ def build(root: str, dossier: str, base: str, head: str, scope_file: str | None,
         block("Mutants", "From the Phase 6 mutation check. A surviving or skipped mutant is behaviour no test pins.", u_rows),
         block("Review packet", "Mechanical facts from the change's graph: public signature changes and new dependencies. "
               "Read the JSON file with a line limit.", p_rows),
-        block("Facts", "What the build measured on this change, tagged with the lens each is for: read the ones tagged with your lens. Each is a place to look, never a finding. A line that says no data or skipped means that check did not run, not that the code is clean.", f_rows),
+        block("Facts", "What the build measured on this change, each tagged with the question sets it is for: read the ones tagged with a set of yours (`QUESTION_SETS`). Each is a place to look, never a finding. A line that says no data or skipped means that check did not run, not that the code is clean.", f_rows),
     ])
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(text)

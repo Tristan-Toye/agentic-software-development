@@ -39,7 +39,8 @@ either a mechanical fact with a `path:line` / test-id anchor or labelled specula
 `--log` appends one `REVIEW-PACKET: <file> ...` receipt line per file to the dossier's Build log.
 `--test-log FILE` (repeatable) feeds per-test results (cargo test, nextest, pytest, dotnet) to
 criteria-evidence; without it the dossier's `SUITE:` lines give a suite-level verdict.
-`--scope FILE` is the blast-radius-scout SCOPE list (`path:line (changed|caller)`) for reading-order.
+`--scope FILE` is a location list for reading-order, one `path:line (changed|caller)` per line: the caller
+lines the `blast-radius-scout` returned for the review shards (`(caller, inferred)` counts as a caller).
 `--layers FILE` is a JSON layer map for coupling-delta: {"order": [top..bottom], "patterns": {layer: [glob]}}.
 Exit codes: 0 always for `all` (skips are data); 2 for unusable arguments.
 """
@@ -709,8 +710,10 @@ def criteria_evidence(root: str, dossier: str, base: str, head: str, test_logs: 
 
 # ---------------------------------------------------------------------------------------------- 3. reading-order
 
+import review_signals as _signals  # noqa: E402
+
 NOISE = re.compile(r"(^|/)(\.discovery|\.agent-staging|node_modules|vendor|target|dist)/|(^|/)(Cargo\.lock|package-lock\.json|yarn\.lock|pnpm-lock\.yaml|poetry\.lock|uv\.lock)$|\.lock$|\.min\.(js|css)$|\.snap$")
-TESTISH = re.compile(r"(^|/)(tests?|test-support|spec|__tests__)/|_test\.\w+$|(^|/)test_[^/]*\.py$|\.test\.\w+$|\.spec\.\w+$")
+TESTISH = _signals.TEST_PATH   # one test-path rule for the size count, the review and the tests PR: review_signals owns it
 
 
 def parse_packages(text: str) -> list[dict]:
@@ -763,7 +766,7 @@ def parse_scope(path: str | None) -> dict[str, dict]:
     if not path or not os.path.isfile(path):
         return out
     for line in read(path).splitlines():
-        m = re.match(r"\s*[-*]?\s*([\w./-]+?)(?::\d+)?\s+\((changed|caller)\)", line)
+        m = re.match(r"\s*[-*]?\s*(\S+?)(?::\d+)?\s+\((changed|caller)(?:, inferred)?\)", line)
         if m:
             out[m.group(1)]["changed" if m.group(2) == "changed" else "callers"] += 1
     return out

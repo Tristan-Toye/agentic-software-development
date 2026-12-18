@@ -10,7 +10,7 @@ description. The data is for the reviewer; nothing here gates the run.
 
 ```
 python3 ${PLUGIN_ROOT}/scripts/review_packet.py all --dossier <ID> --base <BASE> \
-    [--test-log <cargo/nextest/pytest output>] [--scope <blast-radius SCOPE file>] \
+    [--test-log <cargo/nextest/pytest output>] [--scope <a file of the scouts' caller lines>] \
     [--layers <layer map>] [--migrations <glob>] --log
 ```
 

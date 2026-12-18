@@ -221,14 +221,25 @@ express, because a dossier has one branch. Nothing else forces a split:
   plan.max_production_lines --root ${RUN_ROOT}`, default 800 added and
   changed lines of production code: tests and docs do not count). A
   reviewer reads a PR; a very large one is read badly. Estimate the
-  production lines per package from the contract and the files it owns. An
-  estimate over the budget means the dossier **splits** along its seams (a
-  mergeable first slice that works alone, the rest in a follow-up that
-  `blocked_by` the first), or a DECIDE row says why the whole stays one. The row's text
-  names the size (it says "size", "budget" or "production lines") and what a
-  split would break; it needs no `against 8:` tag. A split of this kind needs
-  no merge-ordering dependency: size is the reason, and the first slice must
-  be useful alone.
+  production lines per package from the contract and the files it owns.
+  Then measure what that estimate comes to: `python3
+  ${PLUGIN_ROOT}/scripts/plan_gates.py size --root ${RUN_ROOT} --dossier <ID>
+  --estimate <n>` multiplies it by what the finished changes of this
+  repository came to against their own estimates, and prints the answer:
+  - `within the budget`: one dossier.
+  - `over the budget`: the dossier **splits** along its seams (a mergeable
+    first slice that works alone, the rest in a follow-up that `blocked_by`
+    the first), or a DECIDE row says why the whole stays one. The row names
+    the estimate in production lines and what a split would break; it needs
+    no `against 8:` tag.
+  - `over 2 budgets`: split, or the owner rules. Make the row a `CONFIRM`
+    row (trigger: once `/work-on` starts, a split costs the build; premise
+    `new`). Its part on the card gives the expected size, the split you
+    would make and what each slice delivers alone. `validate_pipeline.py`
+    refuses your own DECIDE row for a change this large.
+
+  A split of this kind needs no merge-ordering dependency: size is the
+  reason, and the first slice must be useful alone.
 - **Paths that cannot be made disjoint?** One dossier. Sequence the packages
   with `Depends on` instead.
 

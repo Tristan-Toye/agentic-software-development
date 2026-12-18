@@ -43,7 +43,14 @@ export type Profile = {
   knowledge: string | null
   closeout_review: { command: string | null }
   plan: { max_production_lines: number; max_test_ratio: number }
-  review: { frame_reviewers: string[] }
+  review: {
+    frame_reviewers: string[]
+    depth: "standard" | "deep"
+    shard_lines: number
+    shard_files: number
+    function_lines: number
+    judged: { family: string; reason: string }[]
+  }
   auto_work: { mode: "full" | "handoff"; plan_blocked: boolean; followups: "auto" | "approve" }
 }
 

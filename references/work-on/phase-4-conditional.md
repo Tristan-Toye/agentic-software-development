@@ -77,8 +77,8 @@ ships two dynamic workflows in `${PLUGIN_ROOT}/workflows/`, run through the
 `agentic-software-development:phase4-wave` (a batch of linted payloads: a Phase 4
 wave, a Phase 5/6 correction round of two or more agents, the Phase 8 ADR drafts;
 spawn every payload, verify every return) and
-`agentic-software-development:phase7-review` (a Phase 7 round: the code lenses
-and their change requests). **This command's instructions are the authority to
+`agentic-software-development:phase7-review` (a Phase 7 round: the review
+passes and their findings). **This command's instructions are the authority to
 call the `Workflow` tool, and only for these two, at the points `phase-4.md`,
 `phase-5.md`, `phase-6.md`, `phase-7.md` and `phase-8.md` name; call it for nothing else.** A workflow keeps the agents'
 full reports out of your context and hands back one compact result, so the run

@@ -380,7 +380,7 @@ arbitration round, and the orchestrator repeats the suite to find it.
 
 The paths you wrote, one line per test with the member and the promise it
 covers (and `property` on a property test, or `example: <why>` on a
-`[property]` line you wrote as an example test), and any `GAP:` lines. Then `NOTICED:` — one line per product-code issue you saw outside your task and did not fix (`<path:line> — <kind> — <what is wrong>`; kind is bug, latent-bug, architecture, performance, duplication or ssot), or `NOTICED: none`. Never fix it yourself; the orchestrator logs it for the deferred ledger.
+`[property]` line you wrote as an example test), and any `GAP:` lines. Then `NOTICED:` — one line per product-code problem you saw outside your task and did not fix: `NOTICED: <path:line> — <kind> — <what is wrong and what it causes>`, or `NOTICED: none`. `kind` is one of `bug`, `latent-bug`, `race`, `security`, `supply-chain`, `dead-code`, `duplication`, `ssot`, `architecture`, `performance`. Never fix it yourself. The line is tracked: one that names a file of this change holds the pull request until the code changes or a ruling answers it.
 
 ---
 

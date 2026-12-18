@@ -17,7 +17,7 @@ validator and the dashboard read them with no YAML dependency.
 
     build_records.py deferred add W-014 --evidence 'src/a.py:40 retry ignores 429' --fix '...' \\
         --boundary 'contract: none' --blast-radius 'one package' [--id D-3] [--state open] \\
-        [--title T] [--kind bug] [--loc src/a.py:40] [--source 'own reads'] [--log DOSSIER]
+        --kind bug [--title T] [--loc src/a.py:40] [--source 'own reads'] [--log DOSSIER]
     build_records.py deferred none W-014 --source 'own reads' --source 'review replies' [--log DOSSIER]
     build_records.py deferred set W-014 D-3 --state fixed [--note SHA]            [--log DOSSIER]
     build_records.py deferred show W-014
@@ -54,6 +54,11 @@ except ImportError:  # not POSIX: the atomic rename still holds
     fcntl = None  # type: ignore
 
 DEFERRED_STATES = ("open", "fixing", "fixed", "wontfix", "dossier")
+# What `deferred add` admits: a problem in product code that a later change fixes. Rows of another kind that an older
+# version stored stay readable (`show`, `set`, the validator): only a new item is refused.
+DEFERRED_KINDS = ("bug", "latent-bug", "architecture", "performance", "duplication", "ssot", "security")
+NOT_DEFERRED = ("A naming, style or test note is fixed in this change or dropped. A tooling, CI or pipeline problem goes to a "
+                "tracker issue or the report's `## Noticed, out of scope` footer. A product or contract question goes to the owner")
 ITEM_REQUIRED = ("id", "evidence", "fix", "boundary", "blast_radius", "state")
 ITEM_OPTIONAL = ("title", "kind", "loc", "note")
 DECISION_KEYS = ("decision", "alternatives", "why", "evidence", "phase")
@@ -187,6 +192,10 @@ def deferred_add(path: str, fields: dict, sources: list[str]) -> dict:
     for k in ("evidence", "fix", "boundary", "blast_radius"):
         if not str(fields.get(k) or "").strip():
             raise Refused(f"a deferred item needs {k.replace('_', '-')}")
+    kind = str(fields.get("kind") or "").strip().lower()
+    if kind not in DEFERRED_KINDS:
+        raise Refused(f"kind {kind or '(none)'} is not one of {'|'.join(DEFERRED_KINDS)}. {NOT_DEFERRED}")
+    fields = {**fields, "kind": kind}
     why = out_of_scope(fields)
     if why:
         raise Refused(f"out of scope: {why}. Deferred items are product code only; put it in the report's "
@@ -546,9 +555,19 @@ def selftest() -> int:
 
     with tempfile.TemporaryDirectory() as tmp:
         dp = record_path(tmp, "deferred", "W-001")
-        fields = dict(evidence="a.py:1 bug", fix="patch", boundary="none", blast_radius="one package")
+        fields = dict(evidence="a.py:1 bug", fix="patch", boundary="none", blast_radius="one package", kind="bug")
         r1 = deferred_add(dp, fields, ["own reads"])
         r2 = deferred_add(dp, {**fields, "title": "second"}, ["own reads", "review"])
+        try:
+            deferred_add(dp, {**fields, "kind": "tooling"}, [])
+            said = ""
+        except Refused as e:
+            said = str(e)
+        check("a kind that is no product problem is refused, and the refusal says where the item goes",
+              "kind tooling is not one of bug|latent-bug" in said and "tracker issue" in said
+              and refused(deferred_add, dp, {k: v for k, v in fields.items() if k != "kind"}, []))
+        check("`security` is a kind", deferred_add(record_path(tmp, "deferred", "W-009"), {**fields, "kind": "Security"}, []) is not None
+              and load(record_path(tmp, "deferred", "W-009"), {})["items"][0]["kind"] == "security")
         check("add numbers D-1 then D-2", (r1["note"], r2["note"]) == ("D-1", "D-2"))
         check("sources merge without duplicates", load(dp, {})["sources"] == ["own reads", "review"])
         check("a duplicate id is refused", refused(deferred_add, dp, {**fields, "id": "D-1"}, []))
@@ -641,7 +660,7 @@ def selftest() -> int:
         with open(dossier, "w") as fh:
             fh.write("---\nid: W-003\nstatus: building\n---\n\n# T\n\n## Build log\n")
         rc = run(["deferred", "add", "W-003", "--root", tmp, "--evidence", "e", "--fix", "f", "--boundary", "b",
-                  "--blast-radius", "r", "--log", dossier])
+                  "--blast-radius", "r", "--kind", "bug", "--log", dossier])
         with open(dossier) as fh:
             log = fh.read()
         check("the CLI writes the record and one log line", rc == 0 and "- D-1 deferred (open)" in log
@@ -657,8 +676,8 @@ def selftest() -> int:
         subprocess.run(["git", "-C", repo, "add", "."], capture_output=True, check=True)
         subprocess.run(["git", "-C", repo, "commit", "-qm", "i"], capture_output=True, check=True)
         dp = record_path(os.path.join(repo, ".discovery"), "deferred", "W-001")
-        deferred_add(dp, dict(evidence="e", fix="f", boundary="b", blast_radius="r"), [])
-        deferred_add(dp, dict(evidence="e", fix="f", boundary="b", blast_radius="r"), [])
+        deferred_add(dp, dict(evidence="e", fix="f", boundary="b", blast_radius="r", kind="bug"), [])
+        deferred_add(dp, dict(evidence="e", fix="f", boundary="b", blast_radius="r", kind="bug"), [])
         exf = os.path.join(repo, ".git", "info", "exclude")
         check("store under a main checkout is excluded exactly once",
               open(exf).read().splitlines().count(EXCLUDE_LINE) == 1)
@@ -667,7 +686,7 @@ def selftest() -> int:
         wt = os.path.join(tmp, "app-W-1")
         subprocess.run(["git", "-C", repo, "worktree", "add", "-q", "-b", "w1", wt], capture_output=True, check=True)
         before = open(exf).read()
-        deferred_add(record_path(os.path.join(wt, ".discovery"), "deferred", "W-001"), dict(evidence="e", fix="f", boundary="b", blast_radius="r"), [])
+        deferred_add(record_path(os.path.join(wt, ".discovery"), "deferred", "W-001"), dict(evidence="e", fix="f", boundary="b", blast_radius="r", kind="bug"), [])
         check("a worktree's store changes no exclude file", open(exf).read() == before)
     print("selftest:", "ok" if ok else "FAILED")
     return 0 if ok else 1

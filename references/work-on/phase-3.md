@@ -33,21 +33,27 @@ reviewer read; never move it to a settle commit. Any change to code in between
 is still stale. `contract_paths` reads the path of a a `### New:` or `### Changed:` heading without its label and without a trailing
 parenthetical.
 
-**Every stub body has an owner, and the owner names the member.**
+**Every stub body has an owner.**
 `--pre-fanout` lists each placeholder body (`unimplemented!`, `todo!`,
 `NotImplementedError`, `throw new Error('not implemented')`, and the
-placeholder of `.agentic/stubs.json`) that the contract commit writes. It
-refuses one in a file no package's owned paths contain, and it refuses one in
-an owned file when the text of the owning packages does not name the member.
-The text of a package is its table row plus the section, list item or
-paragraph under `## Work packages` that starts with its ID. A member counts as
-named by its bare name (`fmt`), by the name qualified by its type
-(`StoreError::fmt`, `StoreError.fmt`), or, for a trait impl block, by the
-phrase `Display for StoreError` (also `impl Display for StoreError`). The
-refusal names file and member: no implementer would fill a body nobody owns or
-names, and a package minted after the fan-out starts leaves every dependent
-package written against the stub. Add the file or the member to a package, or
-remove the stub, before the fan-out.
+placeholder of `.agentic/stubs.json`) that the contract writes. It refuses one
+in a file no package's owned paths contain; for this it reads every commit of
+the contract, in the files that `## Contract` names. The refusal names file
+and member: no implementer would fill a body nobody owns, and a package minted
+after the fan-out starts leaves every dependent package written against the
+stub. Add the file to a package, or remove the stub, before the fan-out. A
+body in an owned file needs no line in the package text: `verify_return.py`
+counts the placeholder bodies that an implementer leaves in its owned files
+(`STUBS_LEFT`) and flags the return.
+
+**The contract copies no value list and switches off no rule.**
+`--pre-fanout` measures the files that `## Contract` names, with two producers
+of `fact_gate.py`: a list of values that a contract file writes and another
+place already holds (a union type beside the array it repeats), and a lint or
+type rule that a contract file switches off. Every package builds on the
+contract, so a copy made here is in all of them. Fix the contract in its own
+commit (import the list, or derive the type from it), or log `FACT-RULED:
+<kind> <key> — <tag>: <reason>`; the same line answers the item at the PR gate.
 
 **Every byte-identity pin of a changed file has an owner (#736).**
 `--pre-fanout` reads the files the packages own (and the contract's files)

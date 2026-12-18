@@ -32,6 +32,19 @@ or agent only reads, as recorded at the launch. A section with it also prints
 
 and a moved base worktree is `flagged`: the return read a tree that changed under it.
 
+`log` (optional) is `{"dossier": PATH, "lines": [...], "lens": {"payload": FILE, "lens": L,
+"round": R, "verdict": V, "requests": N, "unreached": K, "objections": [ID]}}`: build-log lines this return carries
+(a reviewer's `NOTICED:` lines) and, with `lens`, what the return's own `REVIEW-LENS:` line is
+made from. `review_shards.lens_line` writes that line: it reads the shard from the payload FILE
+the lens was given, so a line names a shard only when the payload was composed for it, and it
+says `base-moved` when the section's guard is flagged, because a lens whose base worktree moved
+has not read its scope. A section with `log` also prints
+
+    LOGGED {"label": ..., "count": N, "status": "build log: 2 line(s) written"}
+
+The lines go to the dossier's `## Build log` here, by script, so that what a reviewer noticed
+does not depend on someone copying it. A line already in the log is not written twice.
+
 `path` (optional) is where the body is written (parent directories created).
 `argv` (optional) is a verify_return.py argument list, run with the Python that runs
 this script; a section without `argv` is only written (a reviewer document). A
@@ -148,6 +161,54 @@ def guard_line(meta: dict) -> str:
                                   "flags": ["base-moved"] if found else [], "detail": "; ".join(found)[:300]})
 
 
+def lens_line(lens: dict, base_moved: bool) -> str:
+    """The REVIEW-LENS line of a reviewer return, from the payload it read and what it returned."""
+    sys.path.insert(0, HERE)
+    import review_shards
+
+    def number(key: str) -> int:
+        try:
+            return max(0, int(lens.get(key) or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    try:
+        with open(str(lens.get("payload") or ""), encoding="utf-8") as fh:
+            payload = fh.read()
+    except OSError:
+        payload = ""   # the line then names no shard, so it counts for none
+    # An id of another form is left out of the line: the line must be written, and the objection's own
+    # `OBJECTION:` line still holds the change.
+    filed = [str(o) for o in lens.get("objections") or [] if re.fullmatch(review_shards.OBJECTION_ID, str(o))]
+    return review_shards.lens_line(payload, str(lens.get("verdict") or "died"), number("requests"), number("unreached"),
+                                   base_moved, str(lens.get("lens") or ""), number("round"), filed)
+
+
+def log_line(meta: dict, base_moved: bool = False) -> tuple[str, bool]:
+    """(the LOGGED line of a section with a `log`, whether its lines reached the build log); ('', True) without one.
+    The section's `lens` line is logged with the others; BASE_MOVED (the guard flagged it) makes it `base-moved`."""
+    spec = meta.get("log")
+    if not isinstance(spec, dict):
+        return "", True
+    label = str(meta.get("label", "?"))
+    lines = [str(l) for l in spec.get("lines") or [] if str(l).strip()]
+    if isinstance(spec.get("lens"), dict):
+        lines.append(lens_line(spec["lens"], base_moved))
+    dossier = str(spec.get("dossier") or "")
+    if not lines:
+        return "LOGGED " + json.dumps({"label": label, "count": 0, "status": "nothing to log"}), True
+    if not dossier:
+        return "LOGGED " + json.dumps({"label": label, "count": 0, "status": "not written — no dossier named"}), False
+    sys.path.insert(0, HERE)
+    try:
+        import dossier_edit
+        status = dossier_edit.log_or_say(dossier, lines)
+    except Exception as err:  # the lines must never vanish silently: the caller logs them itself on a failure
+        status = "build log: not written — %s: %s" % (type(err).__name__, str(err)[:120])
+    ok = "not written" not in status
+    return "LOGGED " + json.dumps({"label": label, "count": len(lines) if ok else 0, "status": status}), ok
+
+
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     if args == ["--selftest"]:
@@ -169,7 +230,10 @@ def main(argv: list[str] | None = None) -> int:
         guard = guard_line(meta)
         if guard:
             print(guard)
-        if not ok:
+        logged, log_ok = log_line(meta, base_moved='"verdict": "flagged"' in guard)
+        if logged:
+            print(logged)
+        if not ok or not log_ok:
             rc = 1
     if manifest is not None:
         defect = spawn_defect(manifest, [str(m.get("label", "?")) for m, _ in sections])
@@ -234,7 +298,7 @@ def selftest() -> int:
         results = {}
         for l in lines:
             kind, _, rest = l.partition(" ")
-            results[json.loads(rest)["label"]] = (kind, json.loads(rest))
+            results.setdefault(json.loads(rest)["label"], (kind, json.loads(rest)))
         check("report written verbatim", os.path.exists(rep) and open(rep).read() == "line one\nGAP: none\n")
         check("document written", os.path.exists(doc) and open(doc).read() == "## CR-1: x\n")
         check("write-only section is WRITTEN", results.get("doc", ("",))[0] == "WRITTEN")
@@ -257,6 +321,49 @@ def selftest() -> int:
         check("a moved HEAD is a flagged GUARD", guarded("0" * 40, branch).get("flags") == ["base-moved"])
         check("a moved branch is a flagged GUARD", guarded(head, "other").get("verdict") == "flagged")
         check("parse: unterminated section is bad", parse(HEAD + '{"label": "z"}\nabc')[0][0].get("bad") is not None)
+        # A reviewer's NOTICED lines reach the build log by script.
+        dos = os.path.join(tmp, "W-1.md")
+        with open(dos, "w") as fh:
+            fh.write("---\nid: W-1\n---\n\n# T\n\n## Build log\n\n- first\n")
+        noted = ["NOTICED: src/a.ts:4 — bug — the loop drops the last row (r1 style)", "NOTICED: src/b.ts:9 — race — two writers (r1 style)"]
+
+        def logged(meta: dict) -> tuple[dict, int]:
+            sp = HEAD + json.dumps(meta) + "\n" + END + "\n"
+            run = subprocess.run([sys.executable, os.path.abspath(__file__)], input=sp, capture_output=True, text=True)
+            line = next((l for l in run.stdout.splitlines() if l.startswith("LOGGED ")), "LOGGED {}")
+            return json.loads(line[len("LOGGED "):]), run.returncode
+        got, code = logged({"label": "r1 style", "nobody": True, "log": {"dossier": dos, "lines": noted}})
+        text = open(dos).read()
+        check("a section's log lines are appended to the build log", code == 0 and got.get("count") == 2 and all("- " + n in text for n in noted))
+        got, code = logged({"label": "r1 style", "nobody": True, "log": {"dossier": dos, "lines": noted}})
+        check("a second run writes no line twice", code == 0 and open(dos).read() == text and "already there" in got.get("status", ""))
+        got, code = logged({"label": "r1 style", "nobody": True, "log": {"dossier": os.path.join(tmp, "none.md"), "lines": noted}})
+        check("a log that cannot be written is said, with exit 1", code == 1 and got.get("count") == 0 and "not written" in got.get("status", ""))
+        got, code = logged({"label": "r1 style", "nobody": True, "log": {"dossier": dos, "lines": []}})
+        check("no lines is no failure", code == 0 and got.get("status") == "nothing to log")
+        # A reviewer return's own REVIEW-LENS line: the shard is read from the payload the lens was given.
+        import review_shards
+        final = os.path.join(tmp, "r1-style-s2.md")
+        with open(final, "w") as fh:
+            fh.write("MODE: review\nLENS: style\nSCOPE: |\n  %s\n    src/a.ts (new file)\nROUND: 1\nPAYLOAD-END: r1-style-s2 1\n" % review_shards.scope_header(2))
+        lens = {"payload": final, "lens": "style", "round": 1, "verdict": "PASS", "requests": 0, "unreached": 0}
+        got, code = logged({"label": "r1 style s2", "nobody": True, "log": {"dossier": dos, "lines": [], "lens": lens},
+                            "guard": {"root": root, "head": head, "branch": branch}})
+        check("a return's lens line names the shard its payload was composed for",
+              code == 0 and got.get("count") == 1 and "- REVIEW-LENS: r1 style s2 — PASS, 0 requests, 0 unreached" in open(dos).read())
+        got, code = logged({"label": "r1 style s2", "nobody": True, "log": {"dossier": dos, "lines": [], "lens": lens},
+                            "guard": {"root": root, "head": "0" * 40, "branch": branch}})
+        check("a moved base worktree logs the base-moved line", code == 0 and "- REVIEW-LENS: r1 style s2 — base-moved, 0 requests, 0 unreached" in open(dos).read())
+        got, code = logged({"label": "r2 style s2", "nobody": True,
+                            "log": {"dossier": dos, "lines": [], "lens": dict(lens, payload=os.path.join(tmp, "gone.md"), round=2, verdict="CHANGES-REQUIRED", requests=1)}})
+        check("a return whose payload cannot be read is logged with no shard",
+              code == 0 and "- REVIEW-LENS: r2 style — CHANGES-REQUIRED, 1 requests, 0 unreached" in open(dos).read())
+        got, code = logged({"label": "r3 style", "nobody": True,
+                            "log": {"dossier": dos, "lines": ["OBJECTION: OBJECTION-style-r3-1 — src/a.ts:4 — blocking — the member has no reader (r3 style)"],
+                                    "lens": dict(lens, payload=os.path.join(tmp, "gone.md"), round=3, verdict="CHANGES-REQUIRED", requests=1,
+                                                 objections=["OBJECTION-style-r3-1", "not an id"])}})
+        check("a return's lens line names the objections it filed; an id of another form is left out",
+              code == 0 and got.get("count") == 2 and "- REVIEW-LENS: r3 style — CHANGES-REQUIRED, 1 requests, 0 unreached, objections OBJECTION-style-r3-1\n" in open(dos).read())
         # LRN-0101: the manifest's spawn count against the returned sections.
         man = os.path.join(tmp, "wave.txt")
         with open(man, "w") as fh:

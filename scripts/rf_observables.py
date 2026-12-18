@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure what the style lens cites: body length, nesting, parameters and branches of the changed functions.
+"""Measure what a style finding cites: body length, nesting, parameters and branches of the changed functions.
 
 The style reviewer must name an observable (nesting depth, body length against the file's
 norm) for every change request, and today it estimates them by reading, which is the
@@ -16,33 +16,61 @@ judges it, and an unjudged flag is not a change request.
     rf_observables.py --root DIR --base SHA [--head HEAD] [--max N=30] [--field] [--out FILE.json] [--log DOSSIER]
     rf_observables.py --selftest
 
-Prints one line per FLAGGED function, worst first, at most `--max` of them (the rest are
-counted on a `... <n> more` line, never dropped silently):
+Prints one line per big file, then one line per FLAGGED function, worst first, at most `--max`
+lines in all (the rest are counted on a `... <n> more` line, never dropped silently):
 
+    path  file 1006 code lines, 1006 added by this change  [big-file]
     path:line  qname  body 84 (file median 18, p90 61)  nest 5  params 3  branches 21  [long, deep]
 
 then one summary line for the build log:
 
     STYLE-OBSERVABLES: <n> functions measured in <k> files, <m> flagged (long 2, deep 1) | ... none flagged
+    STYLE-OBSERVABLES: ... , 2 big files            (appended when a changed file is big)
+    STYLE-OBSERVABLES: ... , 1 files not parsed     (appended when a changed file did not parse)
+    STYLE-OBSERVABLES: not measured — <why>         (no changed file is source this script reads)
+
+Source this script reads: `.rs`, `.py`, `.cs`, and TypeScript and JavaScript (`.ts .tsx .mts
+.cts .js .jsx .mjs .cjs`; a `.d.ts` file and a generated file are skipped).
 
 `--out FILE.json` writes every measured function, flagged or not. `--field` prints the same
-as one `OBSERVABLES: |` payload block for the style lens.
+as one `OBSERVABLES: |` payload block for the pass that answers the `style` questions.
 
 # Measures
 
 - `body` — non-blank, non-comment lines of the body (a Python docstring is not counted).
 - `nest` — the deepest block nesting inside the body: brace depth for Rust and C# (strings
   and comments masked; the function's own braces are depth 0, so an `if` block is 1), nested
-  compound statements for Python (an `elif` stays on its `if`'s level).
-- `params` — parameter count, without `self`, `&self`, `&mut self`, `cls`, `this`.
+  compound statements for Python (an `elif` stays on its `if`'s level). For TypeScript only a
+  statement block is a level: a `{` that follows `)`, `=>`, `else`, `try`, `catch`, `finally` or
+  `do`. An object literal, a type literal and a JSX expression are not a level.
+- `params` — parameter count, without `self`, `&self`, `&mut self`, `cls`, `this`. A
+  destructured TypeScript parameter (`{ a, b }: Props`) is one parameter.
 - `branches` — `if` (so `else if` and `elif` too), `for`/`foreach`, `while`, `loop`, `catch`
-  or `except`, `&&`, `||`, `and`, `or` and the C# `?:`; a `match` or `switch` counts 1, its
-  arms do not. (A Rust struct literal counts as one brace level; a Rust closure `||` as one branch.)
+  or `except`, `&&`, `||`, `and`, `or` and the C# and TypeScript `?:`; a `match` or `switch`
+  counts 1, its arms do not. (A Rust struct literal counts as one brace level; a Rust closure
+  `||` as one branch.)
 
 # Flags
 
 `long` body > max(2 x file median, 40); `deep` nest >= 4; `wide` params >= 7; `branchy`
-branches >= 15.
+branches >= 15. `big-file` is a flag on a file, not on a function: the file has 400 or more
+code lines at `--head` and this change added 100 or more of its lines. A file that big holds
+more than one reason to change; the lens judges whether it has a seam.
+
+# What the gate holds
+
+A flag is for the lens. Two facts are for `fact_gate.py` (kind `long-function`, `gated()`), because
+a number decides them and no reader has to:
+
+- a function that this change wrote, with a body longer than the limit;
+- a function that was already longer than the limit, and that this change made longer by more
+  than a fifth of the limit.
+
+The limit is the profile's `review.function_lines` (default 100 body lines). A function is this
+change's when the file at `--base` has no function of that name and the change wrote half of its
+lines or more; a function that only moved with its file is not. Growth is the body at `--head`
+minus the body at `--base`. No baseline of old code is needed: an old long function is held only
+when a change makes it worse.
 
 Exit codes: 0 the report printed (flags or none); 2 unusable input (not a git repository,
 an unknown base).
@@ -69,10 +97,14 @@ from collections import Counter
 import code_nav
 import review_signals
 
-EXTS = {".rs", ".py", ".cs"}
-EXTRA_TEST = re.compile(r"(^|/)[^/]*Tests?(/|\.cs$)|(^|/)conftest\.py$|\.(g|Designer|generated)\.cs$|(^|/)Migrations/")
-FN_KINDS = {"fn", "def", "async def", "method", "ctor", "operator"}
+EXTS = {".rs", ".py", ".cs", *code_nav.TS_EXTS}
+EXTRA_TEST = re.compile(r"(^|/)[^/]*Tests?(/|\.cs$)|(^|/)conftest\.py$|\.(g|Designer|generated)\.cs$|(^|/)Migrations/"
+                        r"|\.d\.[cm]?ts$|\.(gen|generated)\.[cm]?[jt]sx?$")
+FN_KINDS = {"fn", "def", "async def", "method", "ctor", "operator", *code_nav.TS_FN_KINDS, "get", "set"}
 FLAG_ORDER = ["long", "deep", "wide", "branchy"]
+BIG_FILE_LINES = 400  # code lines of the file at --head
+BIG_FILE_ADDED = 100  # lines of it this change added
+FUNCTION_LINES = 100  # the default of the profile's `review.function_lines`: the body lines the gate allows
 SELF_PARAM = re.compile(r"^(?:&\s*(?:'\w+\s+)?(?:mut\s+)?|mut\s+)?self\b(?:\s*:.*)?$|^(?:cls|this)$", re.S)
 
 BRACE_BRANCH = [
@@ -80,6 +112,11 @@ BRACE_BRANCH = [
     re.compile(r"\bcatch\b"), re.compile(r"&&"), re.compile(r"\|\|"),
 ]
 CS_TERNARY = re.compile(r"\s\?\s")
+TS_BRANCH = [
+    re.compile(r"\bif\b"), re.compile(r"\bswitch\b"), re.compile(r"\b(?:for|while)\b"),
+    re.compile(r"\bcatch\b"), re.compile(r"&&"), re.compile(r"\|\|"), CS_TERNARY,
+]
+TS_BLOCK_WORD = re.compile(r"\b(?:else|try|finally|do|catch)$")
 
 
 # ---------------------------------------------------------------- parsing and masking
@@ -94,6 +131,9 @@ def parse_text(path: str, text: str) -> tuple[str, "code_nav.Source", list]:
     if ext == ".cs":
         p = code_nav.CSharpParser(text)
         return "csharp", p.S, p.parse(0, len(text), "")
+    if ext in code_nav.TS_EXTS:
+        p = code_nav.TsParser(text)
+        return "ts", p.S, p.parse(0, len(text), "")
     return "python", code_nav.Source(text), code_nav.parse_python(text)
 
 
@@ -119,6 +159,8 @@ def mask_for(lang: str, text: str) -> str:
         return code_nav.rust_mask(text)[0]
     if lang == "csharp":
         return code_nav.csharp_mask(text)[0]
+    if lang == "ts":
+        return code_nav.ts_mask(text)[0]
     return py_mask(text)
 
 
@@ -135,6 +177,92 @@ def brace_depth(masked: str) -> int:
         elif c == "}":
             depth -= 1
     return best
+
+
+def ts_block_depth(masked: str) -> int:
+    """Deepest nesting of statement blocks in TypeScript.
+
+    A `{` opens a block when it follows `)`, `=>`, `else`, `try`, `catch`, `finally` or `do`.
+    Any other `{` is an object literal, a type literal or a JSX expression, and is not a level.
+    """
+    depth = best = 0
+    stack: list[bool] = []
+    for i, c in enumerate(masked):
+        if c == "{":
+            j = i - 1
+            while j >= 0 and masked[j] in " \t\r\n":
+                j -= 1
+            block = j >= 0 and (masked[j] == ")" or masked[max(0, j - 1):j + 1] == "=>"
+                                or bool(TS_BLOCK_WORD.search(masked[max(0, j - 7):j + 1])))
+            stack.append(block)
+            if block:
+                depth += 1
+                best = max(best, depth)
+        elif c == "}" and stack and stack.pop():
+            depth -= 1
+    return best
+
+
+def ts_param_count(sig: str, name: str) -> int:
+    """Parameters of a TypeScript function, method or arrow function (`sig` masked).
+
+    A destructured object or array is one parameter, and so is a bare arrow parameter
+    (`x => x`). A `this` parameter is not counted.
+    """
+    i = sig.find(name)
+    i = 0 if i < 0 else i + len(name)
+    # `const f: T = async (a, b) =>`: the parameters follow the assignment, not the type
+    depth, j = 0, i
+    while j < len(sig):
+        c = sig[j]
+        if sig.startswith("=>", j):
+            j += 2
+            continue
+        if c in "([{<":
+            depth += 1
+        elif c in ")]}>":
+            depth -= 1
+        elif c == "=" and depth == 0 and sig[j + 1:j + 2] != "=" and sig[j - 1:j] not in ("=", "!", "<", ">"):
+            i = j + 1
+            break
+        j += 1
+    angle, start, j = 0, -1, i
+    while j < len(sig):
+        c = sig[j]
+        if sig.startswith("=>", j):
+            break
+        if c == "<":
+            angle += 1
+        elif c == ">":
+            angle -= 1
+        elif c == "(" and angle <= 0:
+            start = j
+            break
+        j += 1
+    if start < 0:
+        bare = re.sub(r"\basync\b", "", sig[i:j]).strip()
+        return 1 if sig.startswith("=>", j) and re.fullmatch(r"[A-Za-z_$][\w$]*", bare) else 0
+    parts, cur, depth, j = [], [], 0, start + 1
+    while j < len(sig):
+        c = sig[j]
+        if sig.startswith("=>", j):
+            cur.append("=>")
+            j += 2
+            continue
+        if c in "([{<":
+            depth += 1
+        elif c in ")]}>":
+            if depth == 0 and c == ")":
+                break
+            depth -= 1
+        if c == "," and depth == 0:
+            parts.append("".join(cur))
+            cur = []
+        else:
+            cur.append(c)
+        j += 1
+    parts.append("".join(cur))
+    return sum(1 for p in parts if p.strip() and not re.match(r"this\b", p.strip()))
 
 
 def param_count(sig: str, name: str) -> int:
@@ -285,6 +413,11 @@ def measure(it, lang: str, S, masked: str, text: str, lines: list[str], nodes: d
         body = masked[it.open + 1:max(it.end - 1, it.open + 1)]
     else:
         body = masked[it.sig_end:it.end]
+    if lang == "ts":
+        rec.update(body=count_lines(body), nest=ts_block_depth(body),
+                   params=ts_param_count(masked[it.sig_start:it.sig_end], it.name),
+                   branches=sum(len(p.findall(body)) for p in TS_BRANCH))
+        return rec
     branches = sum(len(p.findall(body)) for p in BRACE_BRANCH)
     if lang == "csharp":
         branches += len(CS_TERNARY.findall(body))
@@ -318,20 +451,26 @@ def flags_for(m: dict, norm: dict) -> list[str]:
 # ---------------------------------------------------------------- the report
 
 
-def scan(root: str, base: str, head: str) -> tuple[list[dict], int]:
-    """(every measured function that overlaps an added line, with norm and flags; files scanned)."""
+def scan(root: str, base: str, head: str) -> tuple[list[dict], int, dict]:
+    """(every measured function that overlaps an added line, with norm and flags; files scanned;
+    the file-level facts: `big` files, `unparsed` paths and the `unread` note when nothing was read)."""
     paths, added = review_signals.added_lines(root, base, head)
     measured: list[dict] = []
     files = 0
+    extra: dict = {"big": [], "unparsed": [], "unread": ""}
     for p in paths:
         if os.path.splitext(p)[1] not in EXTS or review_signals.TEST_PATH.search(p) or EXTRA_TEST.search(p) or p not in added:
             continue
         try:
             text = review_signals.git(root, "show", f"{head}:{p}")
             fns = functions_of(p, text)
-        except (ValueError, code_nav.Unusable, SyntaxError):
+        except (ValueError, code_nav.Unusable, SyntaxError, IndexError, RecursionError):
+            extra["unparsed"].append(p)
             continue
         files += 1
+        code_lines = count_lines(mask_for(parse_lang(p), text))
+        if code_lines >= BIG_FILE_LINES and len(added[p]) >= BIG_FILE_ADDED:
+            extra["big"].append({"path": p, "code_lines": code_lines, "added": len(added[p])})
         if not fns:
             continue
         norm = {
@@ -339,33 +478,90 @@ def scan(root: str, base: str, head: str) -> tuple[list[dict], int]:
             "nest_median": median([f["nest"] for f in fns]), "nest_p90": percentile([f["nest"] for f in fns], 0.9),
         }
         for f in fns:
-            if any(f["line"] <= n <= f["end_line"] for n in added[p]):
+            wrote = sum(1 for n in added[p] if f["line"] <= n <= f["end_line"])
+            if wrote:
                 f["norm"] = norm
                 f["flags"] = flags_for(f, norm)
+                f["added"] = wrote
                 measured.append(f)
-    return measured, files
+    extra["big"].sort(key=lambda b: (-b["code_lines"], b["path"]))
+    if not files and not extra["unparsed"]:
+        extra["unread"] = review_signals.unread_note(paths)
+    return measured, files, extra
 
 
-def render(measured: list[dict], files: int, cap: int) -> tuple[list[str], str]:
+def function_limit(root: str) -> int:
+    """The profile's `review.function_lines`, or the default when no profile loads."""
+    try:
+        import repo_profile
+        return int(repo_profile.load(root)["review"]["function_lines"])
+    except Exception:  # a profile that does not load stops the session elsewhere
+        return FUNCTION_LINES
+
+
+def gated(root: str, base: str, head: str, limit: int | None = None) -> list[dict]:
+    """The items `fact_gate.py` holds a change for: a function the change wrote with a body over LIMIT, and a
+    function already over LIMIT that the change made longer by more than a fifth of LIMIT."""
+    limit = limit or function_limit(root)
+    at_base: dict[str, dict[str, int]] = {}
+
+    def base_bodies(path: str) -> dict[str, int]:
+        if path not in at_base:
+            try:
+                at_base[path] = {f["qname"]: f["body"] for f in functions_of(path, review_signals.git(root, "show", f"{base}:{path}"))}
+            except (ValueError, code_nav.Unusable, SyntaxError, IndexError, RecursionError):
+                at_base[path] = {}  # no such file at the base, or one that does not parse
+        return at_base[path]
+
+    out = []
+    for f in scan(root, base, head)[0]:
+        if f["body"] <= limit:
+            continue
+        before = base_bodies(f["path"]).get(f["qname"])
+        new = before is None and 2 * f["added"] >= f["end_line"] - f["line"] + 1
+        if before is None and not new or before is not None and f["body"] - before <= limit // 5:
+            continue
+        what = "this change wrote it" if new else "this change made it %d lines longer (it was %d)" % (f["body"] - before, before)
+        out.append({"kind": "long-function", "key": "%s %s" % (f["path"], f["qname"]), "where": "%s:%d" % (f["path"], f["line"]), "new": new,
+                    "text": "the body of %s is %d lines, the limit is %d; %s" % (f["qname"], f["body"], limit, what)})
+    return out
+
+
+def parse_lang(path: str) -> str:
+    ext = os.path.splitext(path)[1].lower()
+    return {".rs": "rust", ".cs": "csharp", ".py": "python"}.get(ext, "ts")
+
+
+def render(measured: list[dict], files: int, cap: int, extra: dict | None = None) -> tuple[list[str], str]:
+    extra = extra or {"big": [], "unparsed": [], "unread": ""}
     flagged = sorted((m for m in measured if m["flags"]), key=lambda m: (-len(m["flags"]), -m["body"], -m["nest"], m["path"], m["line"]))
-    lines = [
+    every = [
+        f"{b['path']}  file {b['code_lines']} code lines, {b['added']} added by this change  [big-file]" for b in extra["big"]
+    ] + [
         f"{m['path']}:{m['line']}  {m['qname']}  body {m['body']} (file median {m['norm']['body_median']}, p90 {m['norm']['body_p90']})"
         f"  nest {m['nest']}  params {m['params']}  branches {m['branches']}  [{', '.join(m['flags'])}]"
-        for m in flagged[:cap]
+        for m in flagged
     ]
-    if len(flagged) > cap:
-        lines.append(f"... {len(flagged) - cap} more (raise --max to list them)")
+    lines = every[:cap]
+    if len(every) > cap:
+        lines.append(f"... {len(every) - cap} more (raise --max to list them)")
+    if extra["unread"]:
+        return lines, f"STYLE-OBSERVABLES: not measured — {extra['unread']}"
     head = f"STYLE-OBSERVABLES: {len(measured)} functions measured in {files} files, "
     if flagged:
         c = Counter(f for m in flagged for f in m["flags"])
         head += f"{len(flagged)} flagged (" + ", ".join(f"{f} {c[f]}" for f in FLAG_ORDER if c[f]) + ")"
     else:
         head += "none flagged"
+    if extra["big"]:
+        head += f", {len(extra['big'])} big files"
+    if extra["unparsed"]:
+        head += f", {len(extra['unparsed'])} files not parsed"
     return lines, head
 
 
 def field_block(lines: list[str], summary: str) -> str:
-    body = [summary] + (["Measured functions (current state, a reason to look, never a verdict):"] + ["  " + l for l in lines] if lines else [])
+    body = [summary] + (["Measured files and functions (current state, a reason to look, never a verdict):"] + ["  " + l for l in lines] if lines else [])
     return "OBSERVABLES: |\n" + "\n".join("  " + b for b in body)
 
 
@@ -406,6 +602,48 @@ def selftest() -> int:
     cm = functions_of("A.cs", cs)[0]
     check("csharp: params, branches, nest", cm["params"] == 2 and cm["branches"] == 2 and cm["nest"] == 1, cm)
 
+    check("typescript params: a function, a destructured object and a callback type",
+          ts_param_count("export async function load(id: string, opts: { a: number; b?: string }): Promise<T>", "load") == 2
+          and ts_param_count("export function Control({ enabled, onSave }: Props)", "Control") == 1
+          and ts_param_count("run(cb: (a: number, b: number) => void, n = 1, ...rest: string[])", "run") == 3)
+    check("typescript params: an arrow bound to a typed name, a bare arrow parameter, none",
+          ts_param_count("export const save: Handler<A, B> = async (input: Input, ctx: Ctx): Promise<R> =>", "save") == 2
+          and ts_param_count("const pick = <T,>(items: T[], at: number) =>", "pick") == 2
+          and ts_param_count("const twice = x =>", "twice") == 1 and ts_param_count("constructor()", "constructor") == 0,
+          (ts_param_count("export const save: Handler<A, B> = async (input: Input, ctx: Ctx): Promise<R> =>", "save"),
+           ts_param_count("const pick = <T,>(items: T[], at: number) =>", "pick"), ts_param_count("const twice = x =>", "twice")))
+    check("typescript nesting counts blocks, not object literals",
+          ts_block_depth("if (a) { for (const x of xs) { go({ a: { b: { c: 1 } } }) } } else { stop() }") == 2
+          and ts_block_depth("return { a: { b: { c: { d: 1 } } } }") == 0
+          and ts_block_depth("items.map((i) => { try { go(i) } catch { stop() } finally { end() } })") == 2)
+    ts = ("import { z } from \"zod\"\n\n"
+          "export async function loadThing(id: string, opts: { a: number }): Promise<Thing | null> {\n"
+          "  if (!id) return null\n"
+          "  // a comment with { braces { and if\n"
+          "  for (const r of await rows(id)) {\n"
+          "    if (r.a && r.b) {\n"
+          "      try {\n"
+          "        await go({ a: 1, b: { c: \"if {\" } })\n"
+          "      } catch (err) {\n"
+          "        throw new Error(\"x\", { cause: err })\n"
+          "      }\n"
+          "    }\n"
+          "  }\n"
+          "  return opts.a > 1 ? first(id) : null\n"
+          "}\n\n"
+          "export const Control = ({ enabled, onSave }: Props) => {\n"
+          "  return <Switch checked={enabled} onCheckedChange={(v) => { onSave(v) }} />\n"
+          "}\n\n"
+          "class Repo {\n  constructor(private readonly db: Db) {}\n"
+          "  find(id: string, deep: boolean): Row | undefined {\n    return this.db.find((r) => r.id === id)\n  }\n}\n")
+    tfs = {f["qname"]: f for f in functions_of("web/thing.tsx", ts)}
+    lt = tfs.get("loadThing", {})
+    check("typescript: a function is measured", lt.get("nest") == 3 and lt.get("params") == 2 and lt.get("branches") == 6
+          and lt.get("body") == 11, lt)
+    check("typescript: an arrow component, a constructor and a method", tfs.get("Control", {}).get("params") == 1
+          and tfs.get("Control", {}).get("nest") == 1 and tfs.get("Repo.find", {}).get("params") == 2
+          and "Repo.constructor" in tfs, {k: (v["params"], v["nest"]) for k, v in tfs.items()})
+
     with tempfile.TemporaryDirectory() as tmp:
         repo = os.path.join(tmp, "repo")
         os.makedirs(os.path.join(repo, "src"))
@@ -422,8 +660,8 @@ def selftest() -> int:
             fh.write(big)
         run("add", "-A")
         run("commit", "-q", "-m", "change")
-        measured, files = scan(repo, "HEAD~1", "HEAD")
-        lines, summary = render(measured, files, 30)
+        measured, files, extra = scan(repo, "HEAD~1", "HEAD")
+        lines, summary = render(measured, files, 30, extra)
         check("a range: two functions measured in one file, tests skipped", len(measured) == 2 and files == 1, (len(measured), files))
         check("a range: the line", len(lines) == 1 and lines[0].startswith("src/lib.rs:5  big  body 45 (file median 1, p90 45)  nest 4  params 1  branches 180  [long, deep, branchy]"), lines)
         check("a range: the summary", summary == "STYLE-OBSERVABLES: 2 functions measured in 1 files, 1 flagged (long 1, deep 1, branchy 1)", summary)
@@ -447,6 +685,69 @@ def selftest() -> int:
         check("--log run twice adds nothing", open(dos, encoding="utf-8").read() == got)
         with contextlib.redirect_stderr(io.StringIO()):
             check("an unknown base exits 2", main(["--root", repo, "--base", "nope"]) == 2)
+        # TypeScript in a range: a big new file, a spec that is skipped, and a range with no readable source
+        os.makedirs(os.path.join(repo, "web"))
+        rows = "".join(f"export function row{i}(a: number): number {{\n  return a + {i}\n}}\n" for i in range(140))
+        with open(os.path.join(repo, "web", "repo.ts"), "w") as fh:
+            fh.write(rows)
+        with open(os.path.join(repo, "web", "repo.spec.ts"), "w") as fh:
+            fh.write(rows)
+        with open(os.path.join(repo, "web", "types.d.ts"), "w") as fh:
+            fh.write(rows)
+        run("add", "-A")
+        run("commit", "-q", "-m", "ts")
+        measured, files, extra = scan(repo, "HEAD~1", "HEAD")
+        lines, summary = render(measured, files, 30, extra)
+        check("typescript: the source file is measured, the spec and the declaration file are not",
+              files == 1 and len(measured) == 140, (files, len(measured)))
+        check("typescript: a big new file is one line", lines == ["web/repo.ts  file 420 code lines, 420 added by this change  [big-file]"], lines)
+        check("typescript: the summary names the big file",
+              summary == "STYLE-OBSERVABLES: 140 functions measured in 1 files, none flagged, 1 big files", summary)
+        with open(os.path.join(repo, "web", "repo.ts"), "a") as fh:
+            fh.write("export function last(a: number): number {\n  return a\n}\n")
+        with open(os.path.join(repo, "notes.kt"), "w") as fh:
+            fh.write("fun a() {}\n")
+        run("add", "-A")
+        run("commit", "-q", "-m", "small edit")
+        measured, files, extra = scan(repo, "HEAD~1", "HEAD")
+        check("a small edit to a big file is not a big-file flag", extra["big"] == [] and len(measured) == 1, (extra, len(measured)))
+        run("rm", "-q", "web/repo.ts")
+        with open(os.path.join(repo, "notes.kt"), "a") as fh:
+            fh.write("fun b() {}\n")
+        run("add", "-A")
+        run("commit", "-q", "-m", "kt only")
+        measured, files, extra = scan(repo, "HEAD~1", "HEAD")
+        check("a range with no source this script reads says not measured", render(measured, files, 30, extra)[1]
+              == "STYLE-OBSERVABLES: not measured — no file this check reads among the 1 changed non-test files (.kt 1)",
+              render(measured, files, 30, extra)[1])
+
+    # what the gate holds: a long function that the change wrote, or made longer
+    with tempfile.TemporaryDirectory() as tmp:
+        def git(*a: str) -> None:
+            subprocess.run(["git", "-C", tmp, "-c", "user.email=t@t", "-c", "user.name=t", *a], capture_output=True, check=True)
+
+        def ts_fn(name: str, body: int) -> str:
+            return "export function %s(a: number): number {\n%s  return a\n}\n\n" % (name, "".join("  a += %d\n" % i for i in range(body - 1)))
+
+        def write(sizes: dict[str, int]) -> None:
+            with open(os.path.join(tmp, "src", "a.ts"), "w", encoding="utf-8") as fh:
+                fh.write("".join(ts_fn(name, body) for name, body in sizes.items()))
+            git("add", "-A")
+            git("commit", "-q", "-m", "c")
+        os.makedirs(os.path.join(tmp, "src"))
+        git("init", "-q")
+        write({"old": 14, "grown": 14, "shrunk": 20, "calm": 3})
+        write({"old": 15, "grown": 18, "shrunk": 16, "calm": 4, "fresh": 12})
+        held = {g["key"]: g for g in gated(tmp, "HEAD~1", "HEAD", 10)}
+        check("gate: a long function that the change wrote, and one that it made longer by more than a fifth of the limit",
+              sorted(held) == ["src/a.ts fresh", "src/a.ts grown"], sorted(held))
+        check("gate: the item says which of the two it is",
+              held.get("src/a.ts fresh", {}).get("new") is True and held["src/a.ts fresh"]["text"] == "the body of fresh is 12 lines, the limit is 10; this change wrote it"
+              and held.get("src/a.ts grown", {}).get("new") is False
+              and held["src/a.ts grown"]["text"] == "the body of grown is 18 lines, the limit is 10; this change made it 4 lines longer (it was 14)", held)
+        check("gate: an older long function that the change touches or shortens is not held, and no function under the limit is",
+              not {"src/a.ts old", "src/a.ts shrunk", "src/a.ts calm"} & set(held), sorted(held))
+        check("gate: the limit decides", gated(tmp, "HEAD~1", "HEAD", 20) == [], gated(tmp, "HEAD~1", "HEAD", 20))
     print(f"selftest: {len(failures)} failure(s)")
     return 1 if failures else 0
 
@@ -468,15 +769,15 @@ def main(argv: list[str] | None = None) -> int:
         print("rf_observables: --root and --base are required", file=sys.stderr)
         return 2
     try:
-        measured, files = scan(os.path.abspath(args.root), args.base, args.head)
+        measured, files, extra = scan(os.path.abspath(args.root), args.base, args.head)
     except ValueError as err:
         print(f"rf_observables: {err}", file=sys.stderr)
         return 2
-    lines, summary = render(measured, files, args.max)
+    lines, summary = render(measured, files, args.max, extra)
     print(field_block(lines, summary) if args.field else "\n".join(lines + [summary]))
     if args.out:
         with open(args.out, "w", encoding="utf-8") as fh:
-            json.dump(measured, fh, indent=1)
+            json.dump(measured + [dict(b, flags=["big-file"]) for b in extra["big"]], fh, indent=1)
     if args.log:
         import dossier_edit
         print(dossier_edit.log_or_say(args.log, [summary]))

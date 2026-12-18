@@ -235,6 +235,11 @@ const fakeWave = (prompt: string, opts: Opts) => {
     const r = await run(wave, [item("P1")], (p, o) => (o.agentType ? "ok" : { verdict: "clean", flags: [], returned_line: "r" }))
     return r.calls.every((c) => c.opts.agentType || !c.prompt.includes("--uncommitted"))
   })())
+  check("wave: an implementer's return is measured (--facts), a test author's is not", await (async () => {
+    const r = await run(wave, [item("P1"), item("U1", { root: "/wt/X", kind: "unit-test-author", agentType: "agentic-software-development:unit-test-author", owned: "tests/U1.rs" })], (p, o) => (o.agentType ? "ok" : { verdict: "clean", flags: [], returned_line: "r" }))
+    const v = (l: string) => r.calls.find((c) => !c.opts.agentType && c.prompt.includes("--agent '" + l + "'"))!.prompt
+    return v("P1").includes(" --facts") && !v("U1").includes(" --facts")
+  })())
   check("wave: authors in separate worktrees get no --shared-tree", await (async () => {
     const r = await run(wave, [item("P1"), item("P2")], (p, o) => (o.agentType ? "ok" : { verdict: "clean", flags: [], returned_line: "r" }))
     return r.calls.every((c) => c.opts.agentType || !c.prompt.includes("--shared-tree"))
@@ -261,7 +266,13 @@ const lens = (name: string) => ({ lens: name, label: `r1 ${name}`, payloadPath: 
 const doc = "# Change requests — architecture (round 1)\n\n## CR-1: split the cache from the loader\n- Location: src/a.rs:10\n" +
   "- Observed: one type loads and caches\n- Required: split them\n- Behaviour held fixed: same results\n- Rule: cohesion\n- Severity: blocking\n- Siblings: none\n\n" +
   "## DEFECT-1: an empty catalog must be refused\n- Location: src/b.rs:4\n- Contract: \"refuses an empty catalog\"\n- Input: `{}`\n" +
-  "- Observed: Ok\n- Expected: Err(Empty)\n- Siblings: none (searched: from_str in src/)\n- Severity: blocking\n"
+  "- Observed: Ok\n- Expected: Err(Empty)\n- Siblings: none (searched: from_str in src/)\n- Severity: blocking\n\n" +
+  "## OBJECTION-1: the catalog returns its load time, and no caller reads it\n- Location: src/b.rs:40\n- Observed: `loaded_at` is set on every load\n" +
+  "- Proposed: remove the field\n- Moves: the contract member `Catalog.loaded_at`\n- Cost if kept: the next maintainer keeps a field nothing uses\n" +
+  "- Evidence: no reader in src/ (code_callers); set at src/b.rs:61\n- Severity: should-fix\n\n" +
+  "## OBJECTION-2: the retry should be the caller's\n- Location: src/b.rs:70\n- Observed: the loader retries\n- Proposed: return the error\n- Severity: `blocking`\n\n" +
+  "## CR-3: name the unit of the timeout\n- Location: src/a.rs:31\n- Observed: `timeout: u64`\n- Required: `timeout_ms`\n- Behaviour held fixed: the value\n" +
+  "- Rule: style — names carry units\n- Severity: should-fix\n- Siblings: none (searched: `timeout` in src/)\n"
 const fakeReview = (prompt: string, opts: Opts) => {
   if (opts.agentType) {
     check("review: reviewer agent with a schema", opts.agentType === "agentic-software-development:reviewer" && !!opts.schema)
@@ -277,9 +288,24 @@ const fakeReview = (prompt: string, opts: Opts) => {
     if (prompt.includes("rv-notread.md")) return { verdict: "CHANGES-REQUIRED", crs: [], document: "", notes: "the contract range was not read directly", unreached: [], payload_last: "END" }
     if (prompt.includes("rv-notreadpass.md")) return { verdict: "PASS", crs: [], document: "", notes: "architecture.md was not read", unreached: [], payload_last: "END" }
     if (prompt.includes("rv-unread.md")) return { verdict: "CHANGES-REQUIRED", crs: [], document: "", unreached: [], payload_last: "UNREAD: Read returned a note pointing at ctx_search" }
+    // What a lens saw and did not file: the structured list, the notes and the document all count.
+    if (prompt.includes("rv-noted.md")) return { verdict: "PASS", crs: [], document: "", unreached: [], payload_last: "END",
+      noticed: [{ location: "`src/auth.ts:153`", kind: "Latent-Bug", issue: "the call is not refused\nwhile the organisation is set up" }, { location: "none", kind: "", issue: "none" }],
+      notes: "UNREACHED: none\nNOTICED: src/auth.ts:153 — latent-bug — the call is not refused while the organisation is set up\nNOTICED: apps/agent/Dockerfile — supply-chain — the image installs without a lockfile" }
+    if (prompt.includes("rv-notedtext.md")) return { verdict: "PASS", crs: [], document: "", unreached: [], payload_last: "END",
+      notes: "UNREACHED: none. NOTICED: src/poll.ts:74 - race - two pollers pass the gate\n" }
+    if (prompt.includes("rv-notedbullets.md")) return { verdict: "CHANGES-REQUIRED", crs: [{ id: "CR-2", severity: "should-fix", location: "src/a.rs:10", claim: "split it" }], unreached: [], payload_last: "END",
+      answers: [{ id: "CR-1", status: "resolved" }],
+      document: "# Change requests\n\n## CR-2: split it\n- Location: src/a.rs:10\n\nNOTICED:\n- `src/b.ts:9` — the retry has no bound\n- a remark with no place\n- none\n" }
+    // The reviewer's own list is short of the document on purpose (no CR-3), lists a defect that is not a CR, and
+    // names a CR-9 the document does not hold.
     return {
       verdict: "CHANGES-REQUIRED",
-      crs: [{ id: "CR-1", severity: "blocking", location: "src/a.rs:10", claim: "split the cache from the loader" }],
+      crs: [{ id: "CR-1", severity: "blocking", location: "src/a.rs:10", claim: "split the cache from the loader" },
+        { id: "DEFECT-1", severity: "blocking", location: "src/b.rs:4", claim: "an empty catalog must be refused" },
+        { id: "CR-9", severity: "should-fix", location: "src/z.rs:1", claim: "a request with no section" }],
+      sets: [{ name: "Architecture", checked: "boundaries of the loader", result: "CR-1" }],
+      notes: "SET simplicity: every new member followed to its readers — OBJECTION-1\nSET architecture: said twice — CR-1",
       document: doc,
       payload_last: "END",
     }
@@ -313,6 +339,24 @@ const fakeReview = (prompt: string, opts: Opts) => {
   check("review: a DEFECT section is listed to prove, by ledger id", by("architecture").defects.length === 1 && by("architecture").defects[0].ledger_id === "DEFECT-architecture-1" && by("architecture").defects[0].missing.length === 0 && by("architecture").defects[0].input === "`{}`")
   check("review: a PASS has no defects", by("style").defects.length === 0)
   {
+    const a = by("architecture")
+    check("review: the CR list is the document's sections: one the reviewer's list left out is there, a defect it listed is not a CR",
+      a.crs.map((c: any) => c.id).join("|") === "CR-1|CR-3|CR-9" && a.crs[1].ledger_id === "CR-architecture-3" && a.crs[1].severity === "should-fix"
+      && a.crs[1].location === "src/a.rs:31" && a.crs[1].claim === "name the unit of the timeout" && a.crs[1].missing.length === 0)
+    check("review: a listed CR with no section is demoted whole", JSON.stringify(a.crs[2].missing) === JSON.stringify(["the section itself (not in the document)"]))
+    check("review: an OBJECTION section is listed to rule, by ledger id, with what it moves",
+      a.objections.length === 2 && a.objections[0].ledger_id === "OBJECTION-architecture-1" && a.objections[0].severity === "should-fix"
+      && a.objections[0].location === "src/b.rs:40" && a.objections[0].moves.includes("Catalog.loaded_at") && a.objections[0].proposed === "remove the field"
+      && a.objections[0].claim.startsWith("the catalog returns its load time") && a.objections[0].missing.length === 0)
+    check("review: an objection that names no cost and no evidence is still listed, with the fields it does not state",
+      JSON.stringify(a.objections[1].missing) === JSON.stringify(["Moves", "Cost if kept", "Evidence"]) && a.objections[1].severity === "blocking")
+    check("review: a PASS has no objections", by("style").objections.length === 0)
+    check("review: the answer per question set comes from the structured list and from the SET lines of the text, once each",
+      a.sets.map((x: any) => x.name).join("|") === "architecture|simplicity" && a.sets[0].result === "CR-1"
+      && a.sets[1].checked === "every new member followed to its readers" && a.sets[1].result === "OBJECTION-1")
+    check("review: the schema demands the answer per question set", calls.some((c) => c.opts.schema && c.opts.schema.required.includes("sets")))
+  }
+  {
     // The field table is one table in two languages: check_crs.py and the workflow.
     const table = (src: string, marker: string) => JSON.parse(src.slice(src.indexOf("{", src.indexOf(marker)), src.indexOf("}", src.indexOf(marker)) + 1).replace(/,\s*([}\]])/g, "$1"))
     const py = readFileSync(join(dir, "..", "scripts", "check_crs.py"), "utf8")
@@ -333,7 +377,110 @@ const fakeReview = (prompt: string, opts: Opts) => {
   }
   check("review: a dead lens is 'died', never PASS", by("performance").verdict === "died" && by("performance").crs.length === 0)
   check("review: the compact result holds no document text", !JSON.stringify(result).includes("# Change requests"))
-  check("review: result shape", result.every((r: any) => ["label", "lens", "round", "verdict", "crs", "defects", "answers", "unreached", "notes", "document_path"].every((k) => k in r)))
+  check("review: result shape", result.every((r: any) => ["label", "lens", "round", "verdict", "crs", "defects", "objections", "objections_logged", "sets", "answers", "unreached", "notes", "document_path", "noticed", "noticed_logged", "lens_logged", "lens_command"].every((k) => k in r)))
+  check("review: without a dossier no script can write the lens line, and no command is offered", result.every((r: any) => r.lens_logged === false && r.lens_command === ""))
+  check("review: a lens that noticed nothing has an empty list", by("style").noticed.length === 0 && by("style").noticed_logged === false && nby("sameline").noticed.length === 0)
+  {
+    // NOTICED: what a lens saw and did not file becomes build-log lines, from the structured list and from its text.
+    const nt = await run(review, [lens("noted"), lens("notedtext"), lens("notedbullets")], fakeReview)
+    const ntby = (n: string) => nt.result.find((r: any) => r.lens === n)
+    const noted = ntby("noted").noticed
+    check("review: a structured NOTICED entry becomes one build-log line, and the same note in the text is not said twice",
+      noted.length === 2 && noted[0].line === "NOTICED: src/auth.ts:153 — latent-bug — the call is not refused while the organisation is set up (r1 noted)")
+    check("review: a NOTICED line only the notes name is kept", noted[1].location === "apps/agent/Dockerfile" && noted[1].kind === "supply-chain" && noted[1].line.endsWith("(r1 noted)"))
+    check("review: NOTICED after `UNREACHED: none.` on one line is parsed, and the lens stays complete",
+      ntby("notedtext").verdict === "PASS" && ntby("notedtext").noticed.length === 1 && ntby("notedtext").noticed[0].line === "NOTICED: src/poll.ts:74 — race — two pollers pass the gate (r1 notedtext)")
+    const bullets = ntby("notedbullets").noticed
+    check("review: NOTICED bullets in the document are parsed; one with no kind is unclassified, one with no place is free text, none is none",
+      bullets.length === 2 && bullets[0].line === "NOTICED: src/b.ts:9 — unclassified — the retry has no bound (r1 notedbullets)" && bullets[1].line === "NOTICED (r1 notedbullets): a remark with no place")
+    check("review: without a dossier the lines are returned, not logged", nt.result.every((r: any) => r.noticed_logged === false))
+    check("review: the schema and the return form ask for the noticed list", nt.calls.some((c) => c.opts.schema && "noticed" in (c.opts.schema as any).properties && c.prompt.includes("noticed: one entry per issue of your NOTICED lines")))
+    // with a dossier and pluginRoot, the keeper's one script call appends the lines to the Build log
+    const logging = (n: string) => ({ ...lens(n), pluginRoot: "/plugin", dossier: "/x/.discovery/dossiers/W-1-x.md" })
+    const lg = await run(review, [logging("noted"), logging("style"), logging("notedbullets")], (p, o) => {
+      if (o.agentType) return fakeReview(p, o)
+      return { written: ["/x/.agent-staging/reviews/r1_notedbullets.md"], logged: ["r1 noted", "r1 notedbullets"] }
+    })
+    const keeper = lg.calls.filter((c) => !c.opts.agentType)
+    check("review: one keeper logs the NOTICED lines of every lens, a PASS lens included, and writes the documents",
+      keeper.length === 1 && keeper[0].prompt.includes('"nobody":true') && keeper[0].prompt.includes('"log":{"dossier":"/x/.discovery/dossiers/W-1-x.md","lines":["NOTICED: src/auth.ts:153')
+      && keeper[0].prompt.includes("`LOGGED {json}`"))
+    // Every return, a clean PASS included, gives the keeper what its REVIEW-LENS line is made from: the payload it read
+    // (the script reads the shard there) and what it returned.
+    check("review: the keeper gets every return's payload and outcome for its REVIEW-LENS line",
+      keeper[0].prompt.includes('{"label":"r1 style","nobody":true,"log":{"dossier":"/x/.discovery/dossiers/W-1-x.md","lines":[],"lens":{"payload":"/x/.agent-staging/payloads/rv-style.md","lens":"style","round":1,"verdict":"PASS","requests":0,"unreached":0,"objections":[]}}}')
+      && keeper[0].prompt.includes('"lens":{"payload":"/x/.agent-staging/payloads/rv-notedbullets.md","lens":"notedbullets","round":1,"verdict":"CHANGES-REQUIRED","requests":1,"unreached":0,"objections":[]}'))
+    const lgby = (n: string) => lg.result.find((r: any) => r.lens === n)
+    check("review: noticed_logged says the lines are in the Build log", lgby("noted").noticed_logged === true && lgby("notedbullets").noticed_logged === true && lgby("style").noticed_logged === false
+      && lgby("notedbullets").document_path === "/x/.agent-staging/reviews/r1_notedbullets.md")
+    check("review: lens_logged says the REVIEW-LENS line is in the Build log, and a logged return needs no command",
+      lgby("noted").lens_logged === true && lgby("noted").lens_command === "" && lgby("style").lens_logged === false)
+    check("review: a return the keeper did not log carries the command that writes the same line",
+      lgby("style").lens_command === "python3 '/plugin/scripts/review_shards.py' --lens-line '/x/.agent-staging/payloads/rv-style.md' --verdict PASS --requests 0 --unreached 0 --log '/x/.discovery/dossiers/W-1-x.md'")
+    const lost = await run(review, [logging("noted")], (p, o) => (o.agentType ? fakeReview(p, o) : { written: [] }))
+    check("review: a keeper that logged nothing leaves noticed_logged false, the lines stay in the result", lost.result[0].noticed_logged === false && lost.result[0].noticed.length === 2)
+    {
+      // Objections: the keeper logs one OBJECTION line each, and the REVIEW-LENS facts name their ids, so that the
+      // fact gate (scripts/fact_gate.py) can demand the line of each.
+      const ob = await run(review, [logging("architecture")], (p, o) => (o.agentType ? fakeReview(p, o) : { written: ["/x/.agent-staging/reviews/r1_architecture.md"], logged: ["r1 architecture"] }))
+      const kp = ob.calls.filter((c) => !c.opts.agentType)
+      const got = ob.result[0]
+      check("review: each objection carries the build-log line the fact gate reads",
+        got.objections[0].line === "OBJECTION: OBJECTION-architecture-1 — src/b.rs:40 — should-fix — the catalog returns its load time, and no caller reads it (r1 architecture)"
+        && got.objections[1].line === "OBJECTION: OBJECTION-architecture-2 — src/b.rs:70 — blocking — the retry should be the caller's (r1 architecture)", got.objections.map((x: any) => x.line))
+      check("review: the keeper logs the OBJECTION lines, and the lens facts name the objection ids",
+        kp.length === 1 && kp[0].prompt.includes('"OBJECTION: OBJECTION-architecture-1 — src/b.rs:40 — should-fix — ')
+        && kp[0].prompt.includes('"objections":["OBJECTION-architecture-1","OBJECTION-architecture-2"]'))
+      check("review: objections_logged says the lines are in the Build log", got.objections_logged === true && got.lens_command === "")
+      {
+        // One line in two languages: the workflow writes it here, `check_crs.objection_lines` on a host with no workflow.
+        const code = 'import json, sys; sys.path.insert(0, sys.argv[1]); import check_crs; print(json.dumps(check_crs.objection_lines(sys.stdin.read(), "architecture", int(sys.argv[2]), int(sys.argv[3]), sys.argv[4] == "rest", sys.argv[5])))'
+        const py = (round: number, shard: number, rest: boolean, label: string) => {
+          const p = Bun.spawnSync(["python3", "-c", code, join(dir, "..", "scripts"), String(round), String(shard), rest ? "rest" : "whole", label], { stdin: new TextEncoder().encode(doc), stdout: "pipe", stderr: "pipe" })
+          return JSON.parse(p.stdout.toString() || "[]") as [string, string][]
+        }
+        const first = py(1, 0, false, "r1 architecture")
+        const far = await run(review, [{ ...lens("architecture"), round: 2, shard: 3, rest: true, label: "r2 architecture s3 rest" }], fakeReview)
+        const second = py(2, 3, true, "r2 architecture s3 rest")
+        check("review: check_crs.py writes the same objection lines and ledger ids as the workflow",
+          first.length === 2 && JSON.stringify(first.map((x) => x[1])) === JSON.stringify(got.objections.map((x: any) => x.line))
+          && JSON.stringify(first.map((x) => x[0])) === JSON.stringify(got.objections.map((x: any) => x.ledger_id))
+          && second.length === 2 && second[0][0] === "OBJECTION-architecture-r2-351"
+          && JSON.stringify(second) === JSON.stringify(far.result[0].objections.map((x: any) => [x.ledger_id, x.line])), JSON.stringify([first, second, far.result[0].objections]))
+      }
+      const un = await run(review, [{ ...logging("architecture"), round: 2, label: "r2 architecture" }], (p, o) => (o.agentType ? fakeReview(p, o) : { written: [] }))
+      check("review: an unlogged return's command names its objections, and a later round's ids carry the round",
+        un.result[0].objections_logged === false && un.result[0].objections[0].ledger_id === "OBJECTION-architecture-r2-1"
+        && un.result[0].crs[0].ledger_id === "CR-architecture-1"
+        && un.result[0].lens_command.includes(" --objections 'OBJECTION-architecture-r2-1' 'OBJECTION-architecture-r2-2' --log "), un.result[0].lens_command)
+    }
+    {
+      // a part-read pass, an unread payload and a moved base worktree: the command says each as it is
+      const part = await run(review, [logging("tests"), logging("unread")], (p, o) => (o.agentType ? fakeReview(p, o) : { written: [] }))
+      const pby = (n: string) => part.result.find((r: any) => r.lens === n)
+      check("review: a pass that left a location says incomplete with the count", pby("tests").lens_command.includes("--verdict incomplete --requests 0 --unreached 1 --log"))
+      check("review: a lens that did not read its payload says unread", pby("unread").lens_command.includes("--verdict unread --requests 0 --unreached 0"))
+      const guarded = { ...logging("style"), baseRoot: "/x", baseHead: "abc", baseBranch: "feat" }
+      const mv = await run(review, [guarded], (p, o) => (o.agentType ? fakeReview(p, o) : { written: [], moved: ["r1 style"] }))
+      check("review: a moved base worktree makes the return incomplete and its command says --base-moved",
+        mv.result[0].verdict === "incomplete" && mv.result[0].base_moved === true && mv.result[0].lens_command.includes("--verdict PASS --requests 0 --unreached 0 --base-moved --log"))
+      check("review: the keeper's section carries the guard beside the lens facts",
+        mv.calls.some((c) => !c.opts.agentType && c.prompt.includes('"guard":{"root":"/x","head":"abc","branch":"feat"},"log":{')))
+    }
+    // shards: the same lens on two shards files ledger ids that cannot collide
+    const sh = await run(review, [{ ...lens("notedbullets"), shard: 2, label: "r1 notedbullets s2" }, { ...lens("architecture"), shard: 3, label: "r1 architecture s3" }], fakeReview)
+    const shby = (n: string) => sh.result.find((r: any) => r.lens === n)
+    check("review: a shard offsets the CR, DEFECT and answer ledger ids", shby("notedbullets").crs[0].ledger_id === "CR-notedbullets-202" && shby("notedbullets").answers[0].ledger_id === "CR-notedbullets-201"
+      && shby("architecture").crs[0].ledger_id === "CR-architecture-301" && shby("architecture").defects[0].ledger_id === "DEFECT-architecture-301")
+    check("review: a shard's document has its own file", shby("architecture").document_path === "/x/.agent-staging/reviews/r1_architecture_s3.md")
+    check("review: shard 1 keeps the ids of a change with one shard", await (async () => { const r = await run(review, [{ ...lens("notedbullets"), shard: 1, label: "r1 notedbullets s1" }], fakeReview); return r.result[0].crs[0].ledger_id === "CR-notedbullets-2" && r.result[0].answers[0].ledger_id === "CR-notedbullets-1" })())
+    check("review: a rest pass files ids 50 higher than the first pass of its shard, and may share a call with no other pass of it", await (async () => {
+      const r = await run(review, [{ ...lens("notedbullets"), shard: 2, rest: true, label: "r1 notedbullets s2 rest" }, { ...lens("architecture"), shard: 1, rest: true, label: "r1 architecture s1 rest" }], fakeReview)
+      return r.result[0].crs[0].ledger_id === "CR-notedbullets-252" && r.result[1].crs[0].ledger_id === "CR-architecture-51" && r.result[1].document_path === "/x/.agent-staging/reviews/r1_architecture_s1_rest.md" })())
+    check("review: a bad shard is refused", (await run(review, [{ ...lens("style"), shard: 0 }], () => null)).result[0].verdict === "died" && (await run(review, [{ ...lens("style"), shard: "2" }], () => null)).result[0].notes.includes("shard is a whole number"))
+    check("review: one pass twice in a call is refused", await (async () => { const r = await run(review, [lens("style"), lens("style")], () => null); return r.result[0].verdict === "died" && r.result[0].notes.includes("two items for the lens style") && r.calls.length === 0 })())
+    check("review: without a shard the ids are as before, answers included", await (async () => { const r = await run(review, [lens("notedbullets")], fakeReview); return r.result[0].crs[0].ledger_id === "CR-notedbullets-2" && r.result[0].answers[0].ledger_id === "CR-notedbullets-1" })())
+  }
   check("review: spawns carry the payload pointer", calls.some((c) => c.opts.agentType && c.prompt.includes("PAYLOAD_FILE: /x/.agent-staging/payloads/rv-architecture.md\nPAYLOAD_SHA256: sha-architecture")))
   check("review: a pasted prompt refused", (await run(review, [{ ...lens("style"), prompt: "LENS: style" }], () => null)).result[0].verdict === "died")
   check("review: an object wrapping the array names the bare-array shape", await (async () => { const r = await run(review, { lenses: [lens("style")] }, () => null); return r.result[0].verdict === "died" && r.result[0].notes.includes("bare JSON array") && r.result[0].notes.includes("{lenses: [...]}") && r.calls.length === 0 })())
@@ -341,7 +488,8 @@ const fakeReview = (prompt: string, opts: Opts) => {
   check("review: an unparseable args string is refused with the args-shape message, not a field error", await (async () => { const r = await run(review, "[{lens:", () => null); return r.result[0].verdict === "died" && r.result[0].notes.includes("args is a string; pass the object") && !r.result[0].notes.includes("lacks") && r.calls.length === 0 })())
   check("review: a string that parses to the wrong shape is refused with the args-shape message", await (async () => { const r = await run(review, JSON.stringify({ lenses: [lens("style")] }), () => null); return r.result[0].verdict === "died" && r.result[0].notes.includes("args is a string; pass the object") && r.calls.length === 0 })())
   check("review: bad args refused", (await run(review, [{ lens: "style" }], () => null)).result[0].verdict === "died")
-  check("review: seven lenses refused", (await run(review, ["style", "architecture", "performance", "correctness", "tests", "ux", "style"].map(lens), () => null)).result[0].verdict === "died")
+  check("review: seven items run in one call", await (async () => { const r = await run(review, ["style", "architecture", "performance", "correctness", "security", "tests", "ux"].map(lens), fakeReview); return r.result.length === 7 && r.result.some((x: any) => x.lens === "security" && x.verdict === "CHANGES-REQUIRED") })())
+  check("review: eight items refused", await (async () => { const r = await run(review, ["style", "architecture", "performance", "correctness", "security", "tests", "ux", "plan"].map(lens), () => null); return r.result[0].verdict === "died" && r.result[0].notes.includes("at most seven passes") && r.calls.length === 0 })())
 }
 
 console.log(fails.length ? "FAIL " + fails.join(" | ") : "PASS (all cases)")

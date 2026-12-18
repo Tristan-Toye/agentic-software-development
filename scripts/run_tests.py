@@ -1117,7 +1117,13 @@ def single_run(args: argparse.Namespace, argv: list[str], display: str, log_path
         rc = 0 if held else 4
     if args.build_log:
         import dossier_edit
-        out += "\n" + dossier_edit.log_or_say(args.build_log, [suite_line(git_head(args.cwd), args.suite_base, totals, rc, log_path)])
+        suite = [suite_line(git_head(args.cwd), args.suite_base, totals, rc, log_path)]
+        if rc == 0:
+            import evidence
+            signed = evidence.sign(suite[0])   # None on a machine with no key
+            if signed:
+                suite.append(signed)
+        out += "\n" + dossier_edit.log_or_say(args.build_log, suite)
     print(out)
     return rc
 

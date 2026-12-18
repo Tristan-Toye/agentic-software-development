@@ -44,7 +44,7 @@ it, written at ruling or checkpoint time. Select from them and give the chosen
 entries to `document-drafter` as `DECISIONS`; scrape `## Build log` only for a
 run that predates the records. The material is already there: the contract choices and the alternatives
 `/plan` rejected, every `CONTRACT-CHANGE:` ruling, every ambiguous-contract
-arbitration, and the trade-offs the architecture and performance lenses
+arbitration, the answered objections, and the trade-offs the review passes
 surfaced.
 
 - **Extract selectively.** Zero ADRs is a correct outcome for a defect fixed as
@@ -252,20 +252,18 @@ drafted or rewrote above, answer in this order and stop at the first yes:
    a checker script in the repo that fails on a violation. Then it becomes a
    check in this run's PR:
    - add the check (a repo checker script plus its self-test, or a lint config);
-   - register it in the repo's gates list as `[kind: check]` (`run_gates.py`
-     learns that kind in a separate change; name it, do not edit
-     `run_gates.py` here);
+   - register it in the repo's gates list as `[kind: check]`;
    - **do not add the rule text.** If the check covers only part of the lesson,
      add a shortened rule for the judgement part that names the check in its
      `Why:` line.
 2. **Checkable only in the plugin?** A plugin-side check (`check_payload.py`,
-   `check_docs.py`, `validate_pipeline.py`) would catch it. Never a rule text:
-   record it as a deferred item for the plugin (`/deferred`), and write
+   `check_docs.py`, `validate_pipeline.py`, a producer of `fact_gate.py`) would
+   catch it. Never a rule text: it is a graduation issue (below), and you write
    nothing in this repo's rules file.
 3. **Judgement only?** It stays a rule, as above.
 
 Log one line per rule in `## Build log`: `ROUTE: <rule one-line> -> check <path> |
-plugin-deferred <D-id> | rule`. A check you add is committed with the ADRs and
+graduation | rule`. A check you add is committed with the ADRs and
 shows in the PR description next to the Pending ratification section.
 
 **Then ask the graduation question: does this rule stop at this repo?** A
@@ -316,30 +314,48 @@ Improvise no fourth form. A suffix a grep cannot match reads as no suffix,
 and the signal then reports a finished lesson on every run until it is
 skipped for being wrong every time.
 
-### 8c — a finding that keeps coming back becomes a checker gate
+### 8c — a kind of finding that the review finds again gets a check
 
-A review lens that raises the same category of finding in run after run is a
-check nobody wrote yet. This step is mechanical; do not weigh it.
+A kind of finding that reviewers raise in a second run is a check nobody
+wrote. This step is mechanical; do not weigh it. Run, after the last review
+round:
 
-1. **List the categories.** Take this run's Phase 7 ledger lines in `## Build
-   log` that were accepted. Each carries a `[cat: <slug>]` tag
-   (`phase-7.md`); a line without one is not counted.
-2. **Count earlier runs.** Per category, run
-   `python3 ${PLUGIN_ROOT}/scripts/review_categories.py count --root X
-   --category <slug> --exclude <this dossier>`. It counts the dossiers under
-   `X/.discovery/dossiers/` whose ledger carries that category, this one
-   excluded. The ledger is the record: the verbatim reviewer documents under
-   `.agent-staging/reviews` go with the worktree.
-3. **Threshold.** The category recurs when the count is **2 or more** — with this
-   run, **3 or more runs** in total. Below that, do nothing.
-4. **Size it.** A recurring category gets a lint or checker rule:
-   - **Small** — one grep or lint rule, or a checker script of about 50 lines or
-     fewer, in one repo file set: add it in this PR with its self-test and
-     register it as `[kind: check]` in the gates list, as in 8b step 1.
-   - **Larger** — anything more, or one that needs a new tool or a dependency: a
-     deferred item (`/deferred`) with the category, the counted runs and the
-     proposed rule.
-5. Log `CHECKER-GATE: <slug> runs=<n> -> added <path> | deferred <D-id>` in `## Build log`.
+```bash
+python3 "${PLUGIN_ROOT}/scripts/review_categories.py" report --root X \
+  --dossier <live dossier> --log
+```
 
-If the rule is judgement-only (no machine can tell a violation), log
-`CHECKER-GATE: <slug> runs=<n> -> judgement` and stop; 8b already covers it.
+It groups this run's accepted ledger lines by family (`[cat: <slug>]`,
+`phase-7.md`) and counts the earlier runs of each family over every dossier
+of the repository. It prints one line per family. The PR gate runs it again
+and refuses a `DUE` family.
+
+- **`DUE`: an earlier run has this kind, and nothing answers it.** Give it a
+  route, and try them in this order:
+  1. **A check in this PR.** One rule that the repository's linter already
+     has, one grep, or a checker script of about 50 lines with its self-test.
+     Register it in the gates list as `[kind: check]` (8b step 1) and log
+     `CHECKER-GATE: <family> runs=<n> -> added <path>`.
+  2. **A tracker issue**, when the check is larger than that. Log
+     `CHECKER-GATE: <family> runs=<n> -> tracked <key or URL>`. When the `DUE`
+     line names the route of an earlier run, use that key. Otherwise the owner
+     creates or names the issue: a ticket create is outside a run's authority
+     (`references/owner-questions.md`). Draft its title (the family and the
+     check that would hold it) and its body (this run's finding locations,
+     the count of runs).
+- **Old code breaks the rule: switch the rule on for the lines a change
+  writes**, with the linter over the changed files or the script over the
+  diff. A check never waits for a baseline of old violations.
+- **Never log a judgement.** When no script can tell a violation, say so in
+  the question to the owner. The owner rules it in the profile
+  (`review.judged`), and the family then prints `JUDGED`.
+- **`DUE` beside a pipeline check** (`beside the check for ...`): the check
+  missed what the review found. The same two routes apply, and the PR gate's
+  message says how to widen the check.
+- **`FIRST`: nothing is owed.** When one grep or one lint rule tells the
+  violation, add the check now: the second occurrence costs a fix round.
+- **`ROUTED`, `JUDGED`, `GATED`: nothing to do.**
+
+**A `FACT-RULED: ... — rule-misfit:` line of this run is a graduation issue
+(8b).** It says that a producer of `fact_gate.py` flags code that is right,
+and only a change to the producer stops the next run from ruling it again.

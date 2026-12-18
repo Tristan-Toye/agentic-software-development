@@ -36,11 +36,12 @@ _Avoid_: purchase, transaction
 ## How the pipeline uses it
 
 - `VOCABULARY` carries the glossary into the payloads of the unit test author,
-  the integration test author, the implementer and the reviewer's style lens.
+  the integration test author, the implementer and the reviewer pass that
+  answers the `style` questions.
   For the blind unit test author, the glossary file is staged into
   `.agent-staging/`, because that author reads nothing outside it and the
   test paths.
-- The style lens flags a name that uses a term the glossary lists under
+- That pass flags a name that uses a term the glossary lists under
   `_Avoid_` (`reviewer-lenses/style.md`).
 - A build that introduces a new domain term adds its entry in the same PR.
 - A product-model concept (`product-model.md`) and its glossary entry use the

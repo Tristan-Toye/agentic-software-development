@@ -26,6 +26,9 @@ TEST_COMMAND: pytest -q            # the EXISTING suite, for collateral damage
                                    # 23 suites, every failure a panic at
                                    # tests/common/mod.rs:140 (DATABASE_URL
                                    # absent)" — any deviation is the agent's
+SELF_CHECK: python3 ${PLUGIN_ROOT}/scripts/fact_gate.py --self --root /abs/path/repo-W-014-P1
+                                   # written by compose_payloads.py: the measured facts on
+                                   # the lines this branch wrote, run before the report
 HOOKS: |
   <what this repository's commit hooks do to a partly migrated tree, from
    the Phase 2 hook decision — e.g. "the pre-commit hook lints the whole
@@ -98,7 +101,7 @@ CONTRACT: |
    code by now, so they are not the source; `compose_payloads.py` reads the
    section and refuses `--contract-paths` in this mode>
 CRS: |
-  <the merged change-request documents from the lenses, verbatim,
+  <the merged change-request documents from the review passes, verbatim,
    plus any user arbitration that overrides one of them>
 CR_EXCERPTS: |
   <optional; `compose_payloads.py --crs` fills it: the lines now at each CR's
@@ -123,6 +126,9 @@ OWNED_PATHS: src/flush.py, src/reload.py
 TEST_COMMAND: pytest -q            # now the invariant: it is green, keep it green
                                    # a file outside OWNED_PATHS that changes
                                    # while it runs: STOP AND REPORT, never revert
+SELF_CHECK: python3 ${PLUGIN_ROOT}/scripts/fact_gate.py --self --root /abs/path/repo-W-014 --base 9c2f1ab
+                                   # MODE fix names the commit the round starts at:
+                                   # the agent answers for the lines it writes now
 HOOKS: |
   <same as build mode; the tree is whole now, so a hook that passes is
    simply obeyed, and one that refuses is still reported, never bypassed.
@@ -227,6 +233,10 @@ job.
 
 ## Field rules that matter
 
+- **`SELF_CHECK` is the measurement the return meets.** `compose_payloads.py` writes the
+  `fact_gate.py --self` command on every implementer payload; the wave runs the same producers
+  over the return (`verify_return.py --facts`). The agent fixes each `OPEN` line, or keeps it with
+  a `FACT-KEPT: <kind> <key> — <path:line that shows why>` report line that the orchestrator rules.
 - **`TEST_COMMAND` emits progress inside the runtime's no-progress window,
   in a build directory that worktree owns**; a cold cross-platform or
   virtual-machine compile never appears in a payload (`work-on.md` Phase 4).

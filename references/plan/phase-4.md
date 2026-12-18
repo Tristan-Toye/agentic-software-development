@@ -46,8 +46,10 @@ library or framework provides>; gap: <what is missing, with the evidence>`, or
 (`/work-on` Phase 9).
 
 State the size next to the census: `Size: ~<n> production lines (<per
-package>), budget <plan.max_production_lines>`. Over the budget, the split or
-the decision row of Phase 3 ("Scope") is already made; the line names it.
+package>), budget <plan.max_production_lines>`. `<n>` is your estimate, never
+the corrected number that `plan_gates.py size` prints: the check corrects it
+again. Over the budget, the split or the decision row of Phase 3 ("Scope") is
+already made; the line names it.
 
 Write `touches_state: true|false` in the front matter. When `true`, copy the
 findings file's `## State sources` into `## Approach` as `### State sources`

@@ -517,18 +517,33 @@ def strip_technical(sentence: str) -> str:
     return s
 
 
+def ste_detail() -> bool:
+    """True when `ASD_STE_DETAIL=1`: the heuristic rules print each sentence, not one count line."""
+    return os.environ.get("ASD_STE_DETAIL") == "1"
+
+
 def check_ste(where: str, text: str, rep: Report) -> None:
+    """R1 and R8 fail a run, one line each. R2-R5, R7 and R9 are heuristics: one count line for the section
+    (`ASD_STE_DETAIL=1` prints each sentence). In the runs of 88 dossiers the per-sentence lines were 47% of
+    all gate output (4,540 of 9,677 lines), and 72% of them were followed by no edit."""
     lines = prose_lines(text)
     if not lines:
         return
     blob = "\n".join(ln for _, ln in lines)
+    detail = ste_detail()
+    soft: dict[str, int] = {}
+
+    def heuristic(rule: str, msg: str) -> None:
+        soft[rule] = soft.get(rule, 0) + 1
+        if detail:
+            rep.warn(where, f"{rule} {msg}")
 
     for para in re.split(r"\n\s*\n", blob):
         if not para.strip():
             continue
         sents = split_sentences(para.replace("\n", " "))
         if len(sents) > 6:
-            rep.warn(where, f"R9 paragraph has {len(sents)} sentences (max 6)")
+            heuristic("R9", f"paragraph has {len(sents)} sentences (max 6)")
 
     for _, line in lines:
         for sentence in split_sentences(line):
@@ -537,15 +552,9 @@ def check_ste(where: str, text: str, rep: Report) -> None:
             n = len([w for w in words if w != "TN"])
 
             if n > 25:
-                rep.warn(
-                    where, f"R2 sentence has {n} words (max 25): {sentence[:70]}..."
-                )
+                heuristic("R2", f"sentence has {n} words (max 25): {sentence[:70]}...")
             elif n > 20:
-                rep.warn(
-                    where,
-                    f"R2 sentence has {n} words (20 is the "
-                    f"instruction limit): {sentence[:70]}...",
-                )
+                heuristic("R2", f"sentence has {n} words (20 is the instruction limit): {sentence[:70]}...")
 
             low = [w.lower() for w in words]
             for w in low:
@@ -556,19 +565,15 @@ def check_ste(where: str, text: str, rep: Report) -> None:
                         f"'{BANNED_TERMS[w]}': {sentence[:60]}...",
                     )
             if PERFECT_RE.search(bare):
-                rep.warn(where, f"R5 perfect tense: {sentence[:70]}...")
+                heuristic("R5", f"perfect tense: {sentence[:70]}...")
             if PRONOUN_RE.match(sentence.strip()):
                 rep.defect(
                     where, f"R8 unanchored pronoun as subject: {sentence[:70]}..."
                 )
             if PASSIVE_RE.search(bare):
-                rep.warn(where, f"R4 possible passive voice: {sentence[:70]}...")
+                heuristic("R4", f"possible passive voice: {sentence[:70]}...")
             if " and " in bare.lower() and n > 18:
-                rep.warn(
-                    where,
-                    f"R3 long sentence joined by 'and'; consider a "
-                    f"split: {sentence[:60]}...",
-                )
+                heuristic("R3", f"long sentence joined by 'and'; consider a split: {sentence[:60]}...")
 
             run = 0
             for w in low:
@@ -577,8 +582,12 @@ def check_ste(where: str, text: str, rep: Report) -> None:
                     continue
                 run += 1
                 if run >= 4:
-                    rep.warn(where, f"R7 noun cluster of 4 or more: {sentence[:70]}...")
+                    heuristic("R7", f"noun cluster of 4 or more: {sentence[:70]}...")
                     break
+
+    if soft and not detail:
+        rep.warn(where, "STE heuristics, not blocking: " + ", ".join(f"{r} ×{n}" for r, n in sorted(soft.items()))
+                 + " (ASD_STE_DETAIL=1 lists the sentences)")
 
 
 # --------------------------------------------------------------------------
@@ -1775,7 +1784,8 @@ def validate_dossier(path: Path, repo_root: Path, anchor_root: Path | None = Non
         # plan_gates.py: the lines the plan rules require, for a dossier created on or after plan_gates.SINCE;
         # `ready` (plan_mechanics.py ready, --ready) adds the checks that need the owner's and the reviewer's answers.
         budget, reviewers, _knowledge = plan_gates.profile_values(str(repo_root))
-        for msg in plan_gates.plan_problems(fm, sec, ready=ready or status == "ready", budget=budget, reviewers=reviewers):
+        for msg in plan_gates.plan_problems(fm, sec, ready=ready or status == "ready", budget=budget, reviewers=reviewers,
+                                            root=str(repo_root)):
             rep.defect(f"{where} ## Approach", f"[plan-gate] {msg}")
         for msg in plan_gates.plan_warnings(fm, sec):
             rep.warn(f"{where} ## Contract", msg)
@@ -3541,7 +3551,7 @@ def selftest() -> int:
         caught_lesson = selftest_contract_lessons()
         caught_review_rules = selftest_review_rules()
         caught_receipts = selftest_receipts()
-        caught_sites = (selftest_settled_sites() and selftest_settle_flow() and selftest_stub_ownership()
+        caught_sites = (selftest_settled_sites() and selftest_settle_flow() and selftest_stub_ownership() and selftest_ste_counts() and selftest_contract_facts()
                         and selftest_byte_pins())
 
         print("\n--- selftest: done without a deferred record is a DEFECT ---")
@@ -3983,6 +3993,74 @@ def selftest_settle_flow() -> bool:
     return all(p for _, p in cases)
 
 
+def selftest_contract_facts() -> bool:
+    """A contract that writes a value list a second time is refused before the fan-out, and a `FACT-RULED:`
+    line answers it."""
+    if not shutil.which("git"):
+        print("SKIP  git not found; the contract-facts scenario was not run")
+        return True
+    kinds = '"call_started", "call_ended", "code_sent", "code_failed"'
+    dossier = ("---\nid: W-9\nstatus: building\n---\n\n## Contract\n\n### New: `src/events.ts`\n\n"
+               "## Work packages\n\n| Package | Owned paths | Depends on |\n|---|---|---|\n| P1 | `src/events.ts` | \u2014 |\n\n## Build log\n\n")
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        try:
+            _git_fixture(root)
+            (root / "src").mkdir()
+            (root / "src" / "schema.ts").write_text(f"export const eventKinds = [{kinds}] as const;\n")
+            git_out(root, "add", "-A")
+            git_out(root, "commit", "-q", "-m", "base")
+            import branches
+            git_out(root, "branch", "-M", branches.base(str(root)))
+            git_out(root, "checkout", "-q", "-b", "feat/contract")
+            f = root / "dossier.md"
+
+            def run(text: str) -> tuple[int, str]:
+                f.write_text(text, encoding="utf-8")
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = check_contract_facts(f, text, root, None)
+                return rc, buf.getvalue()
+
+            (root / "src" / "other.ts").write_text(f"export const stackedKinds = [{kinds}] as const;\n")
+            git_out(root, "add", "-A")
+            git_out(root, "commit", "-q", "-m", "the dossier this one is stacked on")
+            (root / "src" / "events.ts").write_text(f"export type EventKind = {kinds.replace(', ', ' | ')};\n"
+                                                    "export function record(kind: EventKind): void {\n  throw new Error('not implemented');\n}\n")
+            git_out(root, "add", "-A")
+            git_out(root, "commit", "-q", "-m", "contract")
+            rc_copy, out_copy = run(dossier)
+            key = re.search(r"value-set (.+?) at src/", out_copy)
+            rc_ruled, out_ruled = run(dossier + f"- FACT-RULED: value-set {key.group(1) if key else 'x'} \u2014 not-a-defect: "
+                                      "the union is the public type and the array is the column's, src/schema.ts:1\n")
+            (root / "src" / "events.ts").write_text("import { eventKinds } from './schema';\nexport type EventKind = (typeof eventKinds)[number];\n"
+                                                    "export function record(kind: EventKind): void {\n  throw new Error('not implemented');\n}\n")
+            git_out(root, "add", "-A")
+            git_out(root, "commit", "-q", "-m", "contract: one list")
+            rc_one, out_one = run(dossier)
+        except RuntimeError as exc:
+            print(f"FAIL  fixture: {exc}")
+            return False
+    cases = [
+        ("a contract that writes a value list a second time is refused before the fan-out",
+         rc_copy == 1 and "value-set" in out_copy and "src/events.ts" in out_copy and "FACT-RULED" in out_copy),
+        ("a copy in a file of the dossier it is stacked on is not this contract's", out_copy.count("DEFECT") == 1),
+        ("a FACT-RULED line of the build log answers it", rc_ruled == 0 and "DEFECT" not in out_ruled),
+        ("a contract that derives the type from the one list passes", rc_one == 0 and out_one.startswith("ok ")),
+        ("the contract's files are read under its heading, not after the first sentence that mentions it",
+         _dossier_contract_paths("## Decisions\n\n| DR-1 | FIX | settled by ## Contract, see below | w | x | y |\n\n### R-STAGES\n\n"
+                                 "## Contract\n\n### New: `src/events.ts`\n\n## Build log\n") == ["src/events.ts"]),
+        ("the build log starts at its heading, not at the first sentence that mentions it",
+         split_build_log("## Approach\n\nThe ## Build log records it.\n\n## Build log\n\n- GATES: none\n")
+         == ("## Approach\n\nThe ## Build log records it.\n\n", "\n- GATES: none\n") and split_build_log("## Approach\n") is None),
+    ]
+    for name, passed in cases:
+        print(f"{'PASS' if passed else 'FAIL'}  {name}")
+    if not all(p for _, p in cases):
+        print(out_copy, out_ruled, out_one, sep="\n---\n")
+    return all(p for _, p in cases)
+
+
 def selftest_stub_ownership() -> bool:
     """#715/#714: a placeholder body in a file no package owns is refused, naming file and member; an empty
     placeholder constant whose doc names members is warned."""
@@ -4019,34 +4097,83 @@ def selftest_stub_ownership() -> bool:
 
             rc_bad, out_bad = run(dossier)
             owned = dossier.replace("`src/lookup.py` |", "`src/lookup.py`, `src/error.rs` |")
-            rc_unnamed, out_unnamed = run(owned)
-
-            def named(line: str) -> tuple[int, str]:
-                return run(owned.replace("\n## Build log", f"\n{line}\n\n## Build log"))
-
-            rc_ok, out_ok = named("P1 fills `count`, `lookup` and `StoreError::fmt`.")
-            rc_dot, out_dot = named("P1: count, lookup, StoreError.fmt")
-            rc_trait, out_trait = named("### P1 members\n\ncount, lookup and the `impl Display for StoreError` body.")
-            rc_other, out_other = named("### P2 members\n\ncount, lookup, fmt")
+            rc_ok, out_ok = run(owned)
+        except RuntimeError as exc:
+            print(f"FAIL  fixture: {exc}")
+            return False
+    stub = "export function {0}(): string {{\n  throw new Error('not implemented: {0}');\n}}\n"
+    several = ("---\nid: W-9\nstatus: building\n---\n\n## Contract\n\n### New: `src/lib.ts`\n\n### New: `src/error.ts`\n\n"
+               "## Work packages\n\n| Package | Owned paths | Depends on |\n|---|---|---|\n| P1 count | `src/lib.ts` | \u2014 |\n\n"
+               "P1 fills `count`.\n\n## Build log\n\n")
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        try:
+            _git_fixture(root)
+            (root / "README.md").write_text("base\n")
+            git_out(root, "add", "-A")
+            git_out(root, "commit", "-q", "-m", "base")
+            import branches
+            git_out(root, "branch", "-M", branches.base(str(root)))
+            git_out(root, "checkout", "-q", "-b", "feat/contract")
+            (root / "src").mkdir()
+            for name, member, subject in (("other.ts", "stacked", "the dossier this one is stacked on"),
+                                          ("error.ts", "fmt", "contract: the error surface"),
+                                          ("lib.ts", "count", "contract: the count surface")):
+                (root / "src" / name).write_text(stub.format(member))
+                git_out(root, "add", "-A")
+                git_out(root, "commit", "-q", "-m", subject)
+            f = root / "dossier.md"
+            f.write_text(several, encoding="utf-8")
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc_several = check_contract_stub_bodies(f, several, root, None)
+            out_several = buf.getvalue()
         except RuntimeError as exc:
             print(f"FAIL  fixture: {exc}")
             return False
     cases = [
         ("a placeholder body in a file no package owns is refused", rc_bad == 1),
         ("the refusal names the file and the member", "src/error.rs" in out_bad and "`fmt`" in out_bad),
-        ("an owned file's placeholder bodies are not refused once an owner names them",
+        ("a placeholder body in an owned file is not refused, and the package text need not name the member",
          rc_ok == 0 and "DEFECT" not in out_ok),
-        ("an owned file whose member no owner names is refused", rc_unnamed == 1),
-        ("the refusal names the file, the member and the accepted forms",
-         "src/error.rs" in out_unnamed and "`fmt`" in out_unnamed and "`StoreError::fmt`" in out_unnamed
-         and "`Display for StoreError`" in out_unnamed and "no package that owns the file names" in out_unnamed),
-        ("a member named only in a package that does not own the file is refused",
-         rc_other == 1 and "`fmt`" in out_other),
-        ("`Type.member` names the member", rc_dot == 0),
-        ("the `Trait for Type` phrase names a trait-impl member", rc_trait == 0),
         ("an empty placeholder const whose doc names members is warned",
          "CONFORMANCE_CHECKS" in out_ok and out_ok.count("WARNING") == 1),
         ("an empty const with no member named in its doc is not warned", "RETRIES" not in out_ok),
+        ("a contract written over several commits is read whole: a body of an earlier commit is refused",
+         rc_several == 1 and "src/error.ts" in out_several and "`fmt`" in out_several),
+        ("a body in a file of the dossier this one is stacked on is another contract's",
+         "src/other.ts" not in out_several and "`count`" not in out_several),
+    ]
+    for name, passed in cases:
+        print(f"{'PASS' if passed else 'FAIL'}  {name}")
+    return all(p for _, p in cases)
+
+
+def selftest_ste_counts() -> bool:
+    """The heuristic STE rules print one count line for a section; `ASD_STE_DETAIL=1` prints each sentence.
+    R1 and R8 print their own lines in both modes."""
+    long = ("The gate reads the whole record of the run and the whole list of the open items and the whole list "
+            "of the closed items and then it writes one line.")
+    text = long + "\n\nThis is wrong.\n"
+    old = os.environ.pop("ASD_STE_DETAIL", None)
+    try:
+        rep = Report()
+        check_ste("W-9 ## Problem", text, rep)
+        os.environ["ASD_STE_DETAIL"] = "1"
+        detail = Report()
+        check_ste("W-9 ## Problem", text, detail)
+    finally:
+        os.environ.pop("ASD_STE_DETAIL", None)
+        if old is not None:
+            os.environ["ASD_STE_DETAIL"] = old
+    cases = [
+        ("the heuristic STE rules print one count line for a section",
+         len(rep.warnings) == 1 and "STE heuristics, not blocking:" in rep.warnings[0] and "R2 ×1" in rep.warnings[0]
+         and "R3 ×1" in rep.warnings[0]),
+        ("a rule that fails the run still prints its own line", any("R8 unanchored pronoun" in d for d in rep.defects)),
+        ("ASD_STE_DETAIL=1 prints each sentence and no count line",
+         len(detail.warnings) >= 2 and any("R2 sentence has 31 words" in w for w in detail.warnings)
+         and not any("STE heuristics" in w for w in detail.warnings)),
     ]
     for name, passed in cases:
         print(f"{'PASS' if passed else 'FAIL'}  {name}")
@@ -4568,7 +4695,16 @@ def front_matter_worktree(text: str, root: Path) -> Path | None:
 
 
 def _dossier_contract_paths(text: str) -> list[str]:
-    return contract_paths(text.split("## Contract", 1)[1].split("\n## ", 1)[0]) if "## Contract" in text else []
+    """The files the `## Contract` section names. The section is the one under the heading: a sentence that
+    mentions `## Contract` earlier in the dossier is not where the contract starts."""
+    return contract_paths(sections(text).get("## Contract", ""))
+
+
+def split_build_log(text: str) -> tuple[str, str] | None:
+    """(the dossier before its `## Build log` heading, the log under it); None with no such heading. The
+    heading is the last line that starts with it: a sentence that mentions `## Build log` is not the heading."""
+    found = list(re.finditer(r"(?m)^## Build log\b[^\n]*\n?", text))
+    return (text[:found[-1].start()], text[found[-1].end():]) if found else None
 
 
 def contract_commit_sha(cwd: Path, fm: dict, paths: list[str]) -> str:
@@ -4755,31 +4891,9 @@ def _stub_member(lines: list[str], idx: int) -> str:
     return _stub_member_at(lines, idx)[0]
 
 
-IMPL_HEAD_RE = re.compile(r"^\s*(?:pub\s+)?impl\b(?:\s*<[^>]*>)?\s+(?:(?P<trait>[\w:]+(?:<[^>]*>)?)\s+for\s+)?(?P<type>[\w:]+)")
-CLASS_HEAD_RE = re.compile(r"^\s*(?:(?:public|internal|private|protected|static|sealed|abstract|partial|export)\s+)*"
-                           r"(?:class|struct|interface|record)\s+(?P<type>\w+)")
-
-
-def _stub_owner_type(lines: list[str], idx: int) -> tuple[str, str]:
-    """(type, trait) that encloses the member at line `idx`: the nearest `impl [Trait for] Type` or
-    `class Type` header above it with less indentation. Empty strings for a free function."""
-    own = len(lines[idx]) - len(lines[idx].lstrip())
-    for i in range(idx - 1, max(idx - 200, -1), -1):
-        ln = lines[i]
-        if not ln.strip() or len(ln) - len(ln.lstrip()) >= own and own:
-            continue
-        m = IMPL_HEAD_RE.match(ln) or CLASS_HEAD_RE.match(ln)
-        if m:
-            return m.group("type"), (m.groupdict().get("trait") or "")
-        if not own:
-            break
-    return "", ""
-
-
-def commit_added_lines(cwd: Path, sha: str) -> dict[str, list[int]]:
-    """{path: new line numbers added} of one commit (`git show -U0`), code files only."""
+def diff_added_lines(diff: str) -> dict[str, list[int]]:
+    """{path: new line numbers added} of one `-U0` diff, code files only."""
     out: dict[str, list[int]] = {}
-    diff = git_out(cwd, "show", "--format=", "-U0", sha)
     for chunk in re.split(r"^diff --git ", diff, flags=re.M)[1:]:
         m = re.search(r"^\+\+\+ b/(.+)$", chunk, re.M)
         if not m or not m.group(1).endswith(STUB_CODE_EXTS):
@@ -4793,92 +4907,68 @@ def commit_added_lines(cwd: Path, sha: str) -> dict[str, list[int]]:
     return out
 
 
-def stub_bodies(cwd: Path, root: Path, sha: str) -> list[tuple[str, str, str, str]]:
-    """(file, member, type, trait) of each placeholder body the contract commit `sha` writes. `type` and
-    `trait` name the enclosing `impl [Trait for] Type` or class, '' for a free function. Listed once each."""
+def commit_added_lines(cwd: Path, sha: str) -> dict[str, list[int]]:
+    """{path: new line numbers added} of one commit (`git show -U0`), code files only."""
+    return diff_added_lines(git_out(cwd, "show", "--format=", "-U0", sha))
+
+
+def contract_base(cwd: Path, root: Path, sha: str) -> tuple[str, str]:
+    """(where the branch of the contract commit `sha` left the repository's base branch, that branch's name):
+    the merge base of `origin/<base>`, else of the local `<base>`, with `sha`. The first is '' when neither
+    resolves."""
+    import branches
+    name = branches.base(str(root))
+    for ref in ("origin/" + name, name):
+        got = subprocess.run(["git", "-C", str(cwd), "merge-base", ref, sha], capture_output=True, text=True)
+        if got.returncode == 0 and got.stdout.strip():
+            return got.stdout.strip(), name
+    return "", name
+
+
+def contract_added_lines(cwd: Path, root: Path, sha: str, paths: list[str]) -> dict[str, list[int]]:
+    """{path: new line numbers} of the contract at the commit `sha`: the lines that `sha` adds, plus the lines
+    that the branch adds to the files `## Contract` names (`paths`) between the repository's base branch and
+    `sha`. A contract written over several commits is read whole. The branch can hold the lines of a stub or
+    of a dossier it is stacked on: those files are another contract's, so only `paths` count there. With no
+    base branch to measure from, the lines of `sha` alone."""
+    added = commit_added_lines(cwd, sha)
+    try:
+        base = contract_base(cwd, root, sha)[0]
+    except Exception:  # a profile that does not load is the profile check's finding; this one reads the commit
+        base = ""
+    if base and base != sha and paths:
+        for fpath, nums in diff_added_lines(git_out(cwd, "diff", "-U0", base, sha, "--", *paths)).items():
+            added[fpath] = sorted(set(added.get(fpath, [])) | set(nums))
+    return added
+
+
+def stub_bodies(cwd: Path, root: Path, sha: str, added: dict[str, list[int]]) -> list[tuple[str, str]]:
+    """(file, member) of each placeholder body among the `added` lines of the contract, read at the commit
+    `sha`. Listed once each."""
     pat = placeholder_regex(root)
-    found: list[tuple[str, str, str, str]] = []
-    for fpath, nums in commit_added_lines(cwd, sha).items():
+    found: list[tuple[str, str]] = []
+    for fpath, nums in added.items():
         try:
             lines = git_out(cwd, "show", f"{sha}:{fpath}").splitlines()
         except RuntimeError:
             continue
         for n in nums:
             if 0 < n <= len(lines) and pat.search(lines[n - 1]):
-                member, at = _stub_member_at(lines, n - 1)
-                typ, trait = _stub_owner_type(lines, at)
-                item = (fpath, member, typ, trait)
+                item = (fpath, _stub_member(lines, n - 1))
                 if item not in found:
                     found.append(item)
     return found
 
 
-def unowned_stub_bodies(cwd: Path, root: Path, sha: str, rows: list[tuple[str, list[str]]]) -> list[tuple[str, str]]:
-    """(file, member) of each placeholder body the contract commit `sha` writes in a file no work package
-    owns (#715). Each member is listed once."""
+def unowned_stub_bodies(cwd: Path, root: Path, sha: str, rows: list[tuple[str, list[str]]],
+                        added: dict[str, list[int]]) -> list[tuple[str, str]]:
+    """(file, member) of each placeholder body the contract writes (its `added` lines, read at `sha`) in a
+    file no work package owns (#715). Each member is listed once."""
     owned = [p for _, ps in rows for p in ps]
     found: list[tuple[str, str]] = []
-    for fpath, member, _, _ in stub_bodies(cwd, root, sha):
+    for fpath, member in stub_bodies(cwd, root, sha, added):
         if not _path_owned(fpath, owned) and (fpath, member) not in found:
             found.append((fpath, member))
-    return found
-
-
-def package_texts(wp_text: str, rows: list[tuple[str, list[str]]]) -> dict[str, str]:
-    """{package label: its text}: the package's table row, plus every following line of `## Work packages`
-    that belongs to it (a heading, list item or paragraph that starts with the package ID, and the lines
-    under it up to the next package or heading)."""
-    ids = {label: label.split(" ", 1)[0] for label, _ in rows}
-    texts = {label: "" for label in ids}
-    by_id = {i: label for label, i in ids.items()}
-    start_re = re.compile(r"^\s*(?:#+\s*|[-*]\s+|\*\*)?`?\(?([A-Za-z][\w.-]*)\b")
-    current: str | None = None
-    for line in wp_text.split("\n"):
-        if line.strip().startswith("|"):
-            first = line.strip().strip("|").split("|")[0].strip().split(" ", 1)[0]
-            if first in by_id:
-                texts[by_id[first]] += line + "\n"
-            continue
-        m = start_re.match(line)
-        if m and m.group(1) in by_id:
-            current = by_id[m.group(1)]
-        elif line.lstrip().startswith("#"):
-            current = None
-        if current:
-            texts[current] += line + "\n"
-    return texts
-
-
-def member_named(text: str, member: str, typ: str, trait: str) -> bool:
-    """Does a package's text name the member? Accepted: the bare name (`fmt`), the name qualified by its type
-    (`StoreError::fmt`, `StoreError.fmt`; the bare-name match covers both), or for a trait impl the phrase
-    `Trait for Type` (also `impl Trait for Type`)."""
-    if member != "?" and re.search(rf"(?<![\w]){re.escape(member)}(?![\w])", text):
-        return True
-    if trait and typ:
-        base = trait.split("<", 1)[0].split("::")[-1]
-        return bool(re.search(rf"(?<!\w){re.escape(base)}(?:<[^>]*>)?\s+for\s+{re.escape(typ.split('::')[-1])}(?!\w)", text))
-    return False
-
-
-def unnamed_stub_bodies(cwd: Path, root: Path, sha: str, rows: list[tuple[str, list[str]]],
-                        wp_text: str) -> list[tuple[str, str, str]]:
-    """(file, member, accepted forms) of each placeholder body in an owned file whose owning packages' text
-    names no such member (#715). A file no package owns is `unowned_stub_bodies`' finding, not this one."""
-    texts = package_texts(wp_text, rows)
-    found: list[tuple[str, str, str]] = []
-    for fpath, member, typ, trait in stub_bodies(cwd, root, sha):
-        owners = [label for label, ps in rows if _path_owned(fpath, ps)]
-        if not owners or any(member_named(texts.get(o, ""), member, typ, trait) for o in owners):
-            continue
-        forms = [f"`{member}`"]
-        if typ:
-            forms.append(f"`{typ}::{member}`")
-        if trait and typ:
-            forms.append(f"`{trait} for {typ}`")
-        item = (fpath, member, " or ".join(forms))
-        if item not in found:
-            found.append(item)
     return found
 
 
@@ -4891,12 +4981,12 @@ EMPTY_CONST_RES = [
 DOC_NAMES_MEMBERS_RE = re.compile(r"`[^`\n]+`|\"[^\"\n]+\"")
 
 
-def empty_placeholder_consts(cwd: Path, sha: str) -> list[tuple[str, str]]:
-    """(file, const) of each constant the contract commit `sha` adds with an empty placeholder value while
-    its doc comment names members (a backticked or quoted name): the promise is in the doc, the value is
-    not (#714)."""
+def empty_placeholder_consts(cwd: Path, sha: str, added: dict[str, list[int]]) -> list[tuple[str, str]]:
+    """(file, const) of each constant the contract adds (its `added` lines, read at `sha`) with an empty
+    placeholder value while its doc comment names members (a backticked or quoted name): the promise is in
+    the doc, the value is not (#714)."""
     found: list[tuple[str, str]] = []
-    for fpath, nums in commit_added_lines(cwd, sha).items():
+    for fpath, nums in added.items():
         try:
             lines = git_out(cwd, "show", f"{sha}:{fpath}").splitlines()
         except RuntimeError:
@@ -4918,12 +5008,14 @@ def empty_placeholder_consts(cwd: Path, sha: str) -> list[tuple[str, str]]:
 
 
 def check_contract_stub_bodies(path: Path, text: str, root: Path, worktree: Path | None) -> int:
-    """Two checks over the contract commit's diff, before the fan-out:
+    """Two checks over the lines the contract adds, before the fan-out:
 
     * every placeholder body (`unimplemented!`, `todo!`, `NotImplementedError`, `throw new Error('not
-      implemented')`, the repo's placeholder) sits in a file some work package owns, and a package that owns
-      the file names the member; a body in a file no package owns, or a member no owner names, is a DEFECT
-      naming file and member, since no implementer will fill it (#715);
+      implemented')`, the repo's placeholder) sits in a file some work package owns; a body in a file no
+      package owns is a DEFECT naming file and member, since no implementer will fill it (#715). The check
+      reads the whole contract (`contract_added_lines`: every commit of it), because no return check sees a
+      file that no package owns. A body in an owned file needs no line in the package text:
+      `verify_return.py` counts the bodies an owner leaves (`STUBS_LEFT`);
     * a contract constant added with an empty placeholder value whose doc comment names members is a WARNING:
       a constant described by content is written at its final value (#714).
 
@@ -4942,18 +5034,13 @@ def check_contract_stub_bodies(path: Path, text: str, root: Path, worktree: Path
         return 0
     rc = 0
     try:
-        for fpath, member in unowned_stub_bodies(cwd, root, sha, rows):
+        added = contract_added_lines(cwd, root, sha, paths)
+        for fpath, member in unowned_stub_bodies(cwd, root, sha, rows, added):
             print(f"DEFECT  {path.name}: the contract commit {sha[:8]} writes a placeholder body for `{member}` in "
-                  f"{fpath}, a file no work package owns. Add the file to a package's owned paths (and name "
-                  f"`{member}` in its row), or remove the stub.")
+                  f"{fpath}, a file no work package owns. Add the file to a package's owned paths, or remove "
+                  f"the stub.")
             rc = 1
-        wp_text = sections(text).get("## Work packages", "")
-        for fpath, member, forms in unnamed_stub_bodies(cwd, root, sha, rows, wp_text):
-            print(f"DEFECT  {path.name}: the contract commit {sha[:8]} writes a placeholder body for `{member}` in "
-                  f"{fpath}, and no package that owns the file names the member. Name it in the owning package's "
-                  f"row or section as {forms}.")
-            rc = 1
-        for fpath, const in empty_placeholder_consts(cwd, sha):
+        for fpath, const in empty_placeholder_consts(cwd, sha, added):
             print(f"WARNING {path.name}: contract constant `{const}` in {fpath} holds an empty placeholder, but its "
                   f"doc comment names members. Write it at its final value in the contract commit, and test its "
                   f"binding, not its literal.")
@@ -5020,6 +5107,54 @@ def check_byte_pins(path: Path, text: str, root: Path, worktree: Path | None) ->
     return 1 if found else 0
 
 
+CONTRACT_FACTS = ("rf_value_sets", "rf_suppressions")  # what a contract can hold before any body exists
+
+
+def check_contract_facts(path: Path, text: str, root: Path, worktree: Path | None) -> int:
+    """The measured facts of the contract, before the fan-out (`fact_gate.py`): a value list that a contract
+    file writes and another place already holds, and a rule that a contract file switches off. Every package
+    builds on the contract, so a copy made here is in all of them. An item is answered as at the PR gate: the
+    contract changes, or the build log carries its `FACT-RULED:` line.
+
+    Measures what the branch holds beyond the repository's base branch, up to the contract commit, and keeps
+    the items in the files that `## Contract` names. The branch can hold the lines of a stub or of a dossier
+    it is stacked on: those files are another contract's. Silent without git or when the contract commit
+    cannot be told. Returns 0 or 1."""
+    try:
+        fm, _, _ = split_front_matter(text)
+    except ValueError:
+        fm = {}
+    cwd = worktree or root
+    paths = _dossier_contract_paths(text)
+    if not paths or not cwd.is_dir():
+        return 0
+    sha = contract_commit_sha(cwd, fm, paths)
+    if not sha:
+        return 0
+    try:
+        import fact_gate
+        base, name = contract_base(cwd, root, sha)
+        if not base:
+            print(f"ok      {path.name}: the facts of the contract at {sha[:8]} were not measured (no `origin/{name}` or `{name}` to measure from)")
+            return 0
+        if base == sha:
+            return 0
+        res = fact_gate.judge(str(cwd), base, sha, text, producers=CONTRACT_FACTS)
+    except Exception as err:  # a tree the producers cannot read must not stop the fan-out: Phase 7 measures again
+        print(f"ok      {path.name}: the facts of the contract at {sha[:8]} were not measured ({type(err).__name__}: {err})")
+        return 0
+    held = [i for i in res["items"] if i["state"] == "open" and i["kind"] in ("value-set", "suppression")
+            and _path_owned(re.sub(r":\d+(?:-\d+)?$", "", i["where"]), paths)]
+    for i in held:
+        print(f"DEFECT  {path.name}: the contract at {sha[:8]} writes a measured fact: {i['kind']} {i['key']} at "
+              f"{i['where']} ({i['text'][:160]}).\n"
+              f"        {fact_gate.fix_of(i)[1].rstrip('.')}. Every package builds on the contract, so fix it before the "
+              f"fan-out, or log `FACT-RULED: {i['kind']} {i['key']} \u2014 <tag>: <reason>` (`fact_gate.py` lists the tags).")
+    if not held:
+        print(f"ok      {path.name}: the contract at {sha[:8]} copies no value list and switches off no rule")
+    return 1 if held else 0
+
+
 def check_pre_fanout(
     path: Path, root: Path | None = None, worktree: Path | None = None
 ) -> int:
@@ -5046,6 +5181,9 @@ def check_pre_fanout(
     Also refuses a checksum manifest, mirror copy or byte-identity test of a
     file a package changes when no package owns it (``check_byte_pins``, #736).
 
+    Also refuses a contract that copies a value list or switches a rule off
+    with no ``FACT-RULED:`` line (``check_contract_facts``).
+
     Also refuses a ``## Contract`` prose promise (env var, route, binary) that
     no ``## Acceptance criteria`` item names (a WARNING, ``PROSE-PROMISES:``), and a ``### Definitions`` term (under ``## Contract``) found in no
     owned stub file and not listed in ``DOSSIER-ONLY-TERMS:``.
@@ -5056,8 +5194,8 @@ def check_pre_fanout(
     if root is None:
         root = path.resolve().parents[2]
     worktree = worktree or front_matter_worktree(text, root)
-    body = text.split("## Build log", 1)
-    if len(body) != 2:
+    body = split_build_log(text)
+    if body is None:
         print(f"DEFECT  {path.name}: no '## Build log' section to check")
         return 1
 
@@ -5105,6 +5243,7 @@ def check_pre_fanout(
     rc |= check_receipts(path, text, root, worktree)
     rc |= check_definitions(path, text, body[1], root, worktree)
     rc |= check_contract_stub_bodies(path, text, root, worktree)
+    rc |= check_contract_facts(path, text, root, worktree)
     rc |= check_byte_pins(path, text, root, worktree)
     rc |= check_prose_promises(path, text)
     rc |= check_it_slice_carried(path, text, root)
@@ -6627,20 +6766,27 @@ def selftest_diagram_gate() -> bool:
 
 def run_pr_gate(root: Path, base: str, dossier_id: str, pr_body: str,
                 tests_head: str | None = None, tests_body: str | None = None) -> int:
-    """Phase 9, before the PR is marked ready: the PR-time checks of plan_gates.py on the dossier and the description."""
+    """Phase 9, before the PR is marked ready: the PR-time checks of plan_gates.py on the dossier and the description.
+    It also records the size it measured in the build log (`SIZE: built ...`): the plans that come after read it."""
     rep = Report()
     found = sorted((root / ".discovery" / "dossiers").glob(f"{dossier_id}-*.md"))
     if not found:
         print(f"DEFECT  no dossier matches '{dossier_id}'")
         return 1
     try:
-        fm, body, _ = split_front_matter(found[0].read_text())
+        dossier_text = found[0].read_text()
+        fm, body, _ = split_front_matter(dossier_text)
         text = Path(pr_body).read_text()
         tests_text = Path(tests_body).read_text() if tests_body else None
-        problems = plan_gates.pr_problems(str(root), base, "HEAD", fm, sections(body), text, tests_head, tests_text)
+        problems = plan_gates.pr_problems(str(root), base, "HEAD", fm, sections(body), text, tests_head, tests_text,
+                                          dossier_text=dossier_text)
+        size = plan_gates.built_line(str(root), base, "HEAD", fm, sections(body))
     except Exception as exc:
         print(f"DEFECT  --pr-gate: {exc}")
         return 1
+    if size:
+        import dossier_edit
+        print(f"{size} ({dossier_edit.log_or_say(str(found[0]), [size])})")
     for msg in problems:
         rep.defect(f"{dossier_id} PR", f"[pr-gate] {msg}")
     return rep.emit()

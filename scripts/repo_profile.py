@@ -35,9 +35,12 @@ PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULTS_FILE = os.path.join(PLUGIN_ROOT, "config", "profile-defaults.json")
 
 LANGUAGES = ("rust", "python", "csharp", "typescript")
+# `reviewer:<name>` names a question set of the review (`style`, `simplicity`, ...) or a whole pass (`defects`,
+# `design`, `surface`): `review_shards.LAYOUTS` holds both, and its selftest holds this list to it.
 ROLES = ("orchestrator", "plan", "implementer", "unit-test-author", "integration-test-author", "reviewer",
-         "reviewer:plan", "reviewer:style", "reviewer:architecture", "reviewer:performance",
-         "reviewer:correctness", "reviewer:tests", "reviewer:ux", "document-drafter")
+         "reviewer:plan", "reviewer:style", "reviewer:architecture", "reviewer:simplicity", "reviewer:performance",
+         "reviewer:correctness", "reviewer:security", "reviewer:tests", "reviewer:ux",
+         "reviewer:defects", "reviewer:design", "reviewer:surface", "document-drafter")
 
 # Every key a profile may set, with its check. A dict value is a nested section; a tuple is an enum;
 # a type is an isinstance check; a callable returns an error text or None.
@@ -98,6 +101,11 @@ def _viewports(v):
 def _waivers(v):
     ok = isinstance(v, list) and all(isinstance(x, dict) and set(x) == {"match", "reason"} and all(isinstance(x[k], str) and x[k].strip() for k in x) for x in v)
     return None if ok else "is a list of {\"match\": str, \"reason\": str} (both non-empty)"
+
+
+def _judged(v):
+    ok = isinstance(v, list) and all(isinstance(x, dict) and set(x) == {"family", "reason"} and all(isinstance(x[k], str) and x[k].strip() for k in x) for x in v)
+    return None if ok else "is a list of {\"family\": str, \"reason\": str} (both non-empty)"
 
 
 def _attach(v):
@@ -169,6 +177,7 @@ SCHEMA = {
         "kanban": {"target": str, "verify": ("ci", "proofs")},
         "merge_method": ("merge", "squash", "rebase"),
         "tests_pr": ("stacked", "inline"),
+        "evidence": ("log", "signed"),
         "host": ("github", "bitbucket"),
         "token_file": _NULL_STR,
         "token_var": _NULL_STR,
@@ -195,7 +204,8 @@ SCHEMA = {
     "knowledge": _NULL_STR,
     "closeout_review": {"command": _NULL_STR},
     "plan": {"max_production_lines": _positive_int, "max_test_ratio": _positive_number},
-    "review": {"frame_reviewers": _str_list},
+    "review": {"frame_reviewers": _str_list, "depth": ("standard", "deep"), "shard_lines": _positive_int, "shard_files": _positive_int,
+               "function_lines": _positive_int, "judged": _judged},
     "auto_work": {"mode": ("full", "handoff"), "plan_blocked": bool, "followups": ("auto", "approve")},
 }
 
@@ -465,6 +475,7 @@ def selftest() -> int:
                     ({"plan": {"max_test_ratio": 0}}, "plan.max_test_ratio"),
                     ({"plan": {"max_test_ratio": "1.5"}}, "plan.max_test_ratio"),
                     ({"review": {"frame_reviewers": "alice"}}, "review.frame_reviewers"),
+                    ({"review": {"depth": "thorough"}}, "review.depth"),
                     ({"knowledge": ["docs"]}, "knowledge"),
                     ({"proofs": {"data_check": "maybe"}}, "proofs.data_check"),
                     ({"proofs": {"attach": "commit:../x"}}, "proofs.attach"),

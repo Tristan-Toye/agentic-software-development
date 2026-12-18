@@ -80,7 +80,7 @@ only what the diff itself shows.
 
 ## What qualifies
 
-Product code only, in code this session touched or read. One of six kinds:
+Product code only, in code this session touched or read. One of seven kinds:
 
 - `bug` — a defect you verified.
 - `latent-bug` — correct only while an outside assumption holds, and nothing
@@ -90,9 +90,13 @@ Product code only, in code this session touched or read. One of six kinds:
   the cost matter.
 - `duplication` — the same logic in two or more places.
 - `ssot` — one fact with more than one source of truth.
+- `security` — a weakness that an attacker or another tenant can use. State
+  who can reach it.
 
-Test gaps, process problems, and tooling nits do not qualify. If you noticed
-one anyway, it goes in the footer — one line, no ID. The pipeline's own state
+`build_records.py deferred add` refuses every other kind. A naming, style or
+test note is fixed in the change or dropped. A tooling, CI or pipeline problem
+goes to a tracker issue or the footer — one line, no ID. A product or contract
+question goes to the owner. The pipeline's own state
 is never product code: an item whose `path:line` evidence points only at
 `.discovery/` or `.agent-staging/` files (dossiers, records, duplicate dossier
 ids), or whose only evidence is a pipeline check's output

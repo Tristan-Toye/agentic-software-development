@@ -116,6 +116,18 @@ Check, in this order:
     related state does not), with no DECIDE row that says `remodel first` or
     why to layer on top, is BLOCKING. `touches_state: false` on a dossier that
     changes a status is BLOCKING.
+16. **One reader.** For each piece of data that two or more members of
+    `## Contract` need (a tree, a label list, a settings row): one member
+    reads it, and the others take it as a parameter. Two members that each
+    read the same data, or a member that reads inside a call that runs once
+    for each item of a list, is BLOCKING: name the reader and the parameter.
+17. **Writes that can meet.** For each member that reads shared state and
+    then writes it (check then write, read then change, two writes that
+    must both happen): its docstring names the lock, the transaction or the
+    unique constraint that makes this safe. Members that lock the same rows
+    use the same key and the same order. A member with no such statement is
+    BLOCKING: the contract is the referee later, and no test fails on a race
+    that the contract does not rule out.
 
 ### Product coherence — when `PRODUCT_MODEL` is in your payload
 
