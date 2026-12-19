@@ -244,6 +244,23 @@ for (const bad of ["", "{", "[]", '{"session_id":"q"}']) {
   check("progress: a status check beside a real run still counts the run", updateFor("Bash", { command: "ps aux | grep run_gates.py; python3 run_tests.py -- x" }, { stdout: "passed 1  failed 0  ignored 0" }) === "suite: passed 1  failed 0  ignored 0")
   check("progress: run_tests --help is no suite", updateFor("Bash", { command: "python3 run_tests.py --help" }, { stdout: "usage: run_tests.py" }) === undefined)
   {
+    // The verdict guard runs `SCRIPT | tail` in a changed form, and the hook after the call gets that form.
+    const keptForm = (command: string): string => {
+      const r = Bun.spawnSync(["python3", join(root, "scripts", "hooks", "bash_guard.py")], {
+        stdin: new TextEncoder().encode(JSON.stringify({ tool_name: "Bash", tool_input: { command }, cwd: tmp })),
+        env: { ...process.env, ASD_BASH_GUARD: "all", ASD_VERDICT_REWRITE: "1" }, stdout: "pipe", stderr: "pipe",
+      })
+      return String(JSON.parse(r.stdout.toString() || "{}")?.hookSpecificOutput?.updatedInput?.command ?? "")
+    }
+    const suite = keptForm("cd /r && python3 /p/scripts/run_tests.py --log x -- cargo test | tail -5")
+    const guardLine = "[verdict guard] exit=0 is the status of the run itself; a pipe gives the status of its last stage. The filter read the whole output: /tmp/asd-verdict.Ab12Cd"
+    check("progress: the verdict guard changes a suite run through a filter", suite.includes("{ python3 /p/scripts/run_tests.py --log x -- cargo test; }"))
+    check("progress: a suite in the verdict guard's form is still a suite", updateFor("Bash", { command: suite }, { stdout: `passed 3  failed 0  ignored 0\n${guardLine}\n` }) === "suite: passed 3  failed 0  ignored 0")
+    const gates = keptForm("python3 scripts/run_gates.py --root . 2>&1 | tail -3")
+    check("progress: the gates' line is the last line that is not the verdict guard's", updateFor("Bash", { command: gates }, { stdout: `lint ok\nGATES 12/12 ok\n${guardLine}\n` }) === "gates: GATES 12/12 ok")
+    check("progress: a file that only names the script, in a group, is no suite", updateFor("Bash", { command: "{ cat run_tests.py.log; } > x" }, { stdout: "x" }) === undefined)
+  }
+  {
     const { stepFor } = await import("../claude/progress")
     const { payloadSubject } = await import("../claude/progress")
     const fixP = "# compose_payloads.py: generated payload\nWORKTREE_DIR: /w\nMODE: fix\nFAILURES: |\n  Round 4 follow-up.\n  more\nOWNED_PATHS: |\n  crates/platform/src/repo_registry.rs\n  Never edit any file under tests/.\nTEST_COMMAND: x\n"

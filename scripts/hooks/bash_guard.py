@@ -2,7 +2,8 @@
 """Claude Code PreToolUse hook: refuse six Bash shapes that the learned rules name and agents repeat.
 
 Each refusal is the exact core of a rule, narrow on purpose (a missed case costs less than a
-false refusal), and its message names the form that passes.
+false refusal), and its message names the form that passes. The first shape is, where the guard
+can read the command exactly, not refused: the call runs in the form that keeps the verdict.
 
 - A verdict tool piped through `head`, `tail` or `grep` (LRN-0112, which keeps LRN-0109).
   The pipeline reports the FILTER's exit status, almost always 0, and any count taken from the
@@ -12,6 +13,18 @@ false refusal), and its message names the form that passes.
   `run_gates.py`, `gate_commit.py`, `check_*`, `validate_*`, `verify_*`, `lint_*`,
   `mutation_check.py`). A pipeline that also passes through `tee` keeps the whole log and
   passes; a listing run (`--list`, `--collect-only`, `--help`, `--version`) is no verdict.
+  A pipeline in the plain shape `VERDICT | FILTER [| ...]` is not refused. The hook returns the
+  same call with a changed command (`updatedInput`, and no permission decision, so the permission
+  rules and the auto mode classifier judge the changed command as they judge any other): the
+  verdict stage writes its whole output to a new file from `mktemp`, the filters read that file,
+  one last line gives the stage's own status and the file's path, and the pipeline ends with that
+  status. The agent gets the window it asked for, the true status and a whole log, and the run
+  happens once. The rest of the command, on the same line or on other lines, is kept as written.
+  A command keeps the refusal when one of its verdict pipelines is in another shape: a
+  substitution, a heredoc, a group, an or-list or a background job in the command, `&&` after the
+  pipeline, the pipeline as the condition of an `if` or a loop, a comment on its line, a use of
+  `PIPESTATUS`, a verdict stage that is not the first stage or that starts with `exec`, a filter
+  with its own `<`. The log files stay in the temporary directory until the system clears it.
 - A destructive git command over a path that holds uncommitted work (LRN-0022): `git checkout
   -- PATH`, `git restore PATH` (worktree), `git clean -f` while `git status` shows the path (or,
   for `clean`, anything) dirty. Uncommitted work has no other copy; `safe_revert.py` copies first.
@@ -39,7 +52,10 @@ false refusal), and its message names the form that passes.
 
 # Configuration
 
-    ASD_BASH_GUARD   0 turns it off (default on); `all` guards every repository
+    ASD_BASH_GUARD       0 turns it off (default on); `all` guards every repository
+    ASD_VERDICT_REWRITE  0 refuses the plain verdict pipe too, as before (default on: it runs in
+                         the kept form). Set it for a Claude Code version that ignores `updatedInput`
+                         from a hook that gives no permission decision: there the pipe runs unchanged.
 
 Only a repository the pipeline runs in is guarded: one with a `.discovery/` directory at or above
 the working directory. Elsewhere the hook says nothing.
@@ -78,6 +94,10 @@ SECRET_NAME = ("*.pem", "*.key", "*.p12", "*.pfx", "*.jks", "*.keytab", "*.enc.*
                "*credential*", "*password*", "id_rsa", "id_ed25519", ".netrc")
 SECRET_EXEMPT = (".example", ".sample", ".template", ".dist", ".tmpl")
 DEFAULT_BRANCH_HINT = "git -C <absolute checkout path> checkout BRANCH, then git -C <path> rev-parse --abbrev-ref HEAD"
+VERDICT_MARK = "verdict guard:"
+UNREAD = ("`", "$(", "<(", ">(", "<<", "\r", "PIPESTATUS", "pipestatus")
+SEPARATORS = ("&&", ";", "\n")
+PLAIN_VARIABLE = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}")
 
 
 def commands(line: str) -> list[list[str]]:
@@ -170,13 +190,137 @@ def verdict_refusal(pipeline: list[list[str]]) -> str | None:
         later = [n for n in names[index + 1:] if n in FILTERS]
         if tool and later:
             return (
-                f"verdict guard: `{tool} ... | {later[0]}` reports {later[0]}'s exit status (almost always 0) and "
+                f"{VERDICT_MARK} `{tool} ... | {later[0]}` reports {later[0]}'s exit status (almost always 0) and "
                 f"shows a window of the verdict, which reads exactly like the whole one (LRN-0112). Run it "
                 f"whole and read the status on the next line: `{tool} ... > run.log 2>&1; echo exit=$?`, then "
                 f"read the summary line or totals from run.log (grep -c / grep \"^test result:\" run.log). "
                 f"Under cargo test add --no-fail-fast. `| tee run.log | tail` is fine when you only want a window."
             )
     return None
+
+
+def top_level(text: str) -> list[tuple[str, int, int]] | None:
+    """The marks of a plain shell text that stand outside quotes, as (mark, start, end).
+
+    The marks: `;`, `&&` and a newline (they end a segment), `|`, `<`, and `#` for a comment up to the end
+    of its line. None for a text this scanner does not read exactly: a substitution, a heredoc, a group, an
+    or-list, a background job, a `${...}` other than `${NAME}`, a `$'...'` or `$"..."` string, an open
+    quote, or a text that reads the status of a pipeline's stages (`PIPESTATUS`).
+    """
+    if any(mark in text for mark in UNREAD) or "${" in PLAIN_VARIABLE.sub("", text):
+        return None
+    found: list[tuple[str, int, int]] = []
+    quote, word_start, i = "", True, 0
+    while i < len(text):
+        ch, nxt, prev = text[i], text[i + 1:i + 2], text[i - 1:i] if i else ""
+        if quote:
+            if ch == "\\" and quote == '"':
+                i += 2
+                continue
+            if ch == quote:
+                quote = ""
+            i += 1
+            continue
+        if ch == "\\":
+            i, word_start = i + 2, False
+            continue
+        if ch in ("'", '"'):
+            quote, word_start, i = ch, False, i + 1
+            continue
+        if ch == "$" and nxt == "{":
+            i, word_start = text.index("}", i) + 1, False
+            continue
+        if ch == "$" and nxt in ("'", '"'):
+            return None  # `$'...'` and `$"..."` quote by other rules
+        if ch in "(){}":
+            return None
+        if ch == "#" and word_start:
+            end = text.find("\n", i)
+            end = len(text) if end < 0 else end
+            found.append(("#", i, end))
+            i = end
+            continue
+        if ch == "&" and nxt != "&":
+            if prev in ("<", ">") or nxt == ">":
+                i += 1
+                continue  # `2>&1`, `&>`: a part of a redirect
+            return None
+        if (ch == "|" and (nxt in ("|", "&") or prev == ">")) or (ch == ";" and nxt == ";"):
+            return None
+        if ch in "&|;<\n":
+            width = 2 if ch == "&" else 1
+            found.append((text[i:i + width], i, i + width))
+            i, word_start = i + width, True
+            continue
+        word_start = ch.isspace()
+        i += 1
+    return None if quote else found
+
+
+def kept_pipeline(stages: list[str]) -> str:
+    """`VERDICT | FILTER [| ...]` as one compound command that keeps the verdict: its status and its whole output."""
+    chain = " | ".join([stages[1] + ' < "$__asd_log"'] + stages[2:])
+    return (
+        'if __asd_log=$(mktemp "${TMPDIR:-/tmp}/asd-verdict.XXXXXX"); then '
+        "{ " + stages[0] + '; } > "$__asd_log" && __asd_s=0 || __asd_s=$?; '
+        + chain + " || :; "
+        'echo "[verdict guard] exit=${__asd_s} is the status of the run itself; a pipe gives the status of its '
+        'last stage. The filter read the whole output: ${__asd_log}"; (exit ${__asd_s}); '
+        'else echo "[verdict guard] no temporary file: run the command again with its output in a file you name"; '
+        "false; fi"
+    )
+
+
+def verdict_rewrite(command: str, cwd: str) -> str | None:
+    """The command with each refused verdict pipeline run in the form that keeps its verdict, or None.
+
+    A pipeline `VERDICT | FILTER [| ...]` becomes one compound command: the verdict stage writes its whole
+    output to a new temporary file, the filters read that file, a last line gives the stage's own status
+    and the file's path, and the compound command ends with that status. The text of each stage, and all
+    the text around the pipeline, is kept as written. None when one refused pipeline is not in that shape,
+    and the refusal then stands: the verdict stage is not the first stage or starts with `exec` (which
+    would replace the shell), a filter reads a file of its own with `<`, a comment is on the pipeline's
+    line, `&&` follows the pipeline or the pipeline is in the condition of an `if`, `while` or `until`
+    (both act on the filter's status), or `top_level` does not read the text. The changed command must
+    pass every check of this guard, or the answer is None.
+    """
+    text = command.strip()
+    marks = top_level(text)
+    if not marks:
+        return None
+    cuts = [m for m in marks if m[0] in SEPARATORS] + [("", len(text), len(text))]
+    out: list[str] = []
+    changed, in_condition, begin = False, False, 0
+    for after, stop, resume in cuts:
+        segment = text[begin:stop]
+        first = segment.split()[:1]
+        if first and first[0] in ("if", "elif", "while", "until"):
+            in_condition = True
+        elif first and first[0] in ("then", "do"):
+            in_condition = False
+        pipes = [start for mark, start, _ in marks if mark == "|" and begin <= start < stop]
+        if pipes:
+            edges = [begin - 1] + pipes + [stop]
+            stages = [text[a + 1:b].strip() for a, b in zip(edges, edges[1:])]
+            try:
+                tokens = [_lex(stage) for stage in stages]
+            except ValueError:
+                return None
+            if verdict_refusal(tokens):
+                bare = strip_wrappers(tokens[0])
+                wrappers = [os.path.basename(t) for t in tokens[0][:len(tokens[0]) - len(bare)]]
+                if (after == "&&" or in_condition or not all(stages) or "exec" in wrappers
+                        or not is_verdict(tokens[0]) or any(is_verdict(t) for t in tokens[1:])
+                        or any(stage.endswith("\\") for stage in stages)
+                        or any((mark == "#" and begin <= start < stop) or (mark == "<" and pipes[0] < start < stop)
+                               for mark, start, _ in marks)):
+                    return None
+                segment = segment[:len(segment) - len(segment.lstrip())] + kept_pipeline(stages)
+                changed = True
+        out.append(segment + text[stop:resume])
+        begin = resume
+    new = "".join(out)
+    return new if changed and not refusal(new, cwd) else None
 
 
 def git_context(tokens: list[str]) -> tuple[str | None, str, list[str], bool]:
@@ -425,6 +569,10 @@ def _lex(line: str) -> list[str]:
     return list(lex)
 
 
+def rewrite_on() -> bool:
+    return os.environ.get("ASD_VERDICT_REWRITE", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
 def pipeline_repo(cwd: str) -> bool:
     """True when `cwd` or a directory above it holds `.discovery/` (a repository the pipeline runs in)."""
     here = os.path.abspath(cwd)
@@ -457,6 +605,15 @@ def decide(event: dict, everywhere: bool = False) -> dict | None:
         if not (everywhere or mode == "all" or pipeline_repo(cwd)):
             return None
         reason = refusal(command, cwd)
+        if reason and reason.startswith(VERDICT_MARK) and rewrite_on():
+            try:
+                kept = verdict_rewrite(command, cwd)
+            except Exception:  # the refusal is the safe answer to a command the rewrite cannot read
+                kept = None
+            if kept:
+                # No permission decision: the permission rules and the classifier judge the changed command.
+                return {"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                                               "updatedInput": dict(tool_input, command=kept)}}
     if not reason:
         return None
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
@@ -487,17 +644,108 @@ def selftest() -> int:
         subprocess.run(["git", "-C", root, "-c", "user.email=t@t", "-c", "user.name=t", *args],
                        capture_output=True, text=True, check=True)
 
+    def answer(command: str, cwd: str = "/nonexistent", **more: object) -> dict:
+        out = decide({"tool_name": "Bash", "tool_input": {"command": command, **more}, "cwd": cwd}, everywhere=True)
+        return out["hookSpecificOutput"] if out else {}
+
     def ask(command: str, cwd: str = "/nonexistent") -> str:
-        out = decide({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": cwd}, everywhere=True)
-        return out["hookSpecificOutput"]["permissionDecisionReason"] if out else ""
+        """The refusal's text; "" when the call passes or runs in a changed form."""
+        return answer(command, cwd).get("permissionDecisionReason", "")
+
+    def kept(command: str, cwd: str = "/nonexistent") -> str:
+        """The changed command the call runs as; "" when the call passes as written or is refused."""
+        return (answer(command, cwd).get("updatedInput") or {}).get("command", "")
 
     os.environ.pop("ASD_BASH_GUARD", None)
-    # LRN-0112: a verdict tool through a filter.
-    check("cargo test | tail is refused and names LRN-0112", "LRN-0112" in ask("cargo test --workspace 2>&1 | tail -120"))
-    check("a gate script | tail is refused", bool(ask("python3 scripts/check_payload.py p.md | tail -8")))
-    check("pytest | grep is refused", bool(ask("python -m pytest -x | grep passed")))
-    check("a verdict tool in the second segment is judged", bool(ask("cd /r && bun test | head -30")))
-    check("a wrapper is looked through", bool(ask("rtk cargo nextest run | tail")))
+    os.environ.pop("ASD_VERDICT_REWRITE", None)
+    # LRN-0112: a verdict tool through a filter. The plain shape runs in the form that keeps the verdict.
+    plain = kept("cargo test --workspace 2>&1 | tail -120")
+    check("cargo test | tail runs with the stage's output in a log that the filter reads",
+          '{ cargo test --workspace 2>&1; } > "$__asd_log"' in plain and 'tail -120 < "$__asd_log" || :;' in plain
+          and "(exit ${__asd_s})" in plain and ask("cargo test --workspace 2>&1 | tail -120") == "")
+    changed = answer("cargo test | tail", description="d", timeout=5000)
+    check("the changed call keeps the other fields of the input and carries no permission decision",
+          changed.get("updatedInput", {}).get("description") == "d" and changed["updatedInput"].get("timeout") == 5000
+          and "permissionDecision" not in changed)
+    check("a gate script | tail is changed", "{ python3 scripts/check_payload.py p.md; }" in kept(
+        "python3 scripts/check_payload.py p.md | tail -8"))
+    check("pytest | grep is changed", 'grep passed < "$__asd_log"' in kept("python -m pytest -x | grep passed"))
+    check("a verdict tool in the second segment is changed and the first segment is kept as written",
+          kept("cd /r && bun test | head -30").startswith("cd /r && if __asd_log=$(mktemp "))
+    check("a wrapper is looked through", "{ rtk cargo nextest run; }" in kept("rtk cargo nextest run | tail"))
+    check("an operator inside quotes stays in its stage",
+          'grep -E "passed|failed; ok" < "$__asd_log" || :;' in kept('python -m pytest -x | grep -E "passed|failed; ok"'))
+    check("every later stage follows the first filter",
+          'grep -v "^$" < "$__asd_log" | sort | tail -3 || :;' in kept('pytest -q 2>&1 | grep -v "^$" | sort | tail -3'))
+    check("a redirect and a ${NAME} in the verdict stage are kept as written",
+          "{ cargo test -p ${CRATE} 2>/dev/null; }" in kept("cargo test -p ${CRATE} 2>/dev/null | tail -5"))
+    after = kept("cargo test --workspace 2>&1 | tail -120; echo done")
+    check("a segment after the pipeline is kept as written", after.startswith("if __asd_log=") and after.endswith("fi; echo done"))
+    both = kept("# the two suites\ncargo test | tail -3\ncargo clippy 2>&1 | tail -3\ngit status --short | head -5")
+    check("each verdict pipeline of a command with several lines is changed, and the other lines are kept",
+          both.count("mktemp") == 2 and both.startswith("# the two suites\nif __asd_log=")
+          and both.endswith("fi\ngit status --short | head -5") and "{ cargo clippy 2>&1; }" in both)
+    loop = kept("for t in a b; do echo $t; pytest $t | tail -1; done")
+    check("a verdict pipeline in a loop body is changed in place",
+          loop.startswith("for t in a b; do echo $t; if __asd_log=") and loop.endswith("fi; done"))
+    for shape, name in (
+            ("cargo test | tail -5 && echo ok", "an and-list after the pipeline"),
+            ("cargo test 2>&1 | tail -20 || true", "an or-list"),
+            ("(cargo test | tail -5)", "a group"),
+            ('cargo test | grep "$(date +%F)"', "a substitution"),
+            ("exec cargo test | tail", "a verdict stage under exec"),
+            ("cargo test | tail -5 # the end", "a comment on the pipeline's line"),
+            ("yes | pnpm test | tail -5", "a verdict stage that is not the first stage"),
+            ("cargo test | tail -3; pytest | tail -3 && echo ok", "one pipeline of two that cannot be changed"),
+            ("if cd x; cargo test | grep -q FAILED; then echo failures; fi", "a pipeline that is an if condition"),
+            ("while sleep 1\ncargo test | grep -q FAILED\ndo echo again; done", "a pipeline that is a loop condition"),
+            ("cargo test | tail -5; echo $PIPESTATUS", "a use of PIPESTATUS"),
+            ("cargo test | grep -c ok < other.log", "a filter with its own input"),
+            ("cargo test | tail -5 &", "a background job"),
+            ("cargo test -p ${CRATE:-core} | tail -5", "a ${...} that is not a plain name"),
+            ("cargo test | grep $'ok\\t'", "a $'...' string")):
+        check(f"{name} keeps the refusal", "LRN-0112" in ask(shape) and kept(shape) == "")
+    os.environ["ASD_VERDICT_REWRITE"] = "0"
+    check("ASD_VERDICT_REWRITE=0 refuses the plain shape as before",
+          "LRN-0112" in ask("cargo test | tail") and kept("cargo test | tail") == "")
+    os.environ.pop("ASD_VERDICT_REWRITE", None)
+    # The changed command, run by the shells an agent's Bash tool uses.
+    with tempfile.TemporaryDirectory() as scope:
+        for script, status in (("check_bad.py", 3), ("check_good.py", 0)):
+            with open(os.path.join(scope, script), "w") as fh:
+                fh.write("import sys\nfor i in range(1, 51):\n    print('line', i)\nsys.exit(%d)\n" % status)
+        env = dict(os.environ, TMPDIR=scope)
+
+        def run(shell: str, command: str) -> tuple[int, str]:
+            done = subprocess.run([shell, "-c", kept(command, scope)], cwd=scope, env=env, capture_output=True, text=True)
+            return done.returncode, done.stdout
+
+        for shell in ("bash", "zsh"):
+            if not any(os.access(os.path.join(d, shell), os.X_OK) for d in os.environ.get("PATH", "").split(os.pathsep)):
+                continue
+            code, out = run(shell, "python3 check_bad.py | tail -2")
+            log = out.strip().rsplit(": ", 1)[-1]
+            check(f"{shell}: the changed command shows the window, the run's own status and the whole log",
+                  code == 3 and out.startswith("line 49\nline 50\n[verdict guard] exit=3 ") and os.path.isfile(log)
+                  and open(log).read().count("\n") == 50)
+            code, out = run(shell, "python3 check_good.py 2>&1 | grep -c line | tail -1")
+            check(f"{shell}: a passing run ends with status 0", code == 0 and out.startswith("50\n[verdict guard] exit=0 "))
+            code, out = run(shell, "python3 check_good.py | grep nothing-matches")
+            check(f"{shell}: a filter that finds nothing does not change the run's status",
+                  code == 0 and out.startswith("[verdict guard] exit=0 "))
+            code, out = run(shell, "set -e; cd . && python3 check_bad.py | head -1")
+            check(f"{shell}: under set -e the status line is still printed",
+                  code == 3 and out.startswith("line 1\n[verdict guard] exit=3 "))
+            code, out = run(shell, "echo start\npython3 check_bad.py | tail -1; echo after=$?\n"
+                                   "for n in 1 2; do echo n=$n; python3 check_good.py | head -1; done")
+            check(f"{shell}: a command of several lines runs each verdict pipeline in the kept form",
+                  code == 0 and out.startswith("start\nline 50\n[verdict guard] exit=3 ") and "\nafter=3\nn=1\nline 1\n" in out
+                  and out.count("[verdict guard] exit=0 ") == 2)
+            blocked = dict(env, TMPDIR=os.path.join(scope, "absent"))
+            done = subprocess.run([shell, "-c", kept("python3 check_good.py | tail -1", scope)], cwd=scope, env=blocked,
+                                  capture_output=True, text=True)
+            check(f"{shell}: with no temporary file the command says so and fails",
+                  done.returncode != 0 and "no temporary file" in done.stdout and "line" not in done.stdout)
     check("the redirect-then-read form passes", ask("cargo test --no-fail-fast > run.log 2>&1; echo exit=$?") == "")
     check("a tee keeps the whole log and passes", ask("cargo test 2>&1 | tee run.log | tail -20") == "")
     check("a listing run is no verdict", ask("cargo test -- --list | grep foo") == "")
@@ -626,7 +874,7 @@ def selftest() -> int:
     else:
         os.environ["ASD_PROFILE"] = saved_profile
     os.environ["ASD_BASH_GUARD"] = "0"
-    check("ASD_BASH_GUARD=0 turns it off", ask("cargo test | tail") == "")
+    check("ASD_BASH_GUARD=0 turns it off", answer("cargo test | tail") == {})
     os.environ.pop("ASD_BASH_GUARD", None)
     for item in failures:
         print("SELFTEST FAIL  " + item)

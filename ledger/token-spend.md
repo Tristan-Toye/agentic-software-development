@@ -908,6 +908,33 @@ measurable claim, how to verify, and the result.
   repository.
 - **Result**: pending; no run has started under the switch.
 
+### C-147 — A verdict pipe runs in the form that keeps the verdict, in place of a refusal
+
+- **Change**: `scripts/hooks/bash_guard.py` does not refuse a pipeline in the
+  plain shape `VERDICT | FILTER [| ...]`. It returns the call with a changed
+  command (`updatedInput`, and no permission decision): the verdict stage
+  writes its whole output to a file from `mktemp`, the filters read that
+  file, one line gives the stage's own status and the file's path, and the
+  call ends with that status. A command in another shape keeps the refusal;
+  the guard's docstring lists the shapes. `ASD_VERDICT_REWRITE=0` refuses the
+  plain shape too. `shared/claude/progress.ts` reads a suite run or a gate
+  run in the changed form.
+- **Why**: in the ten days of telemetry to 2026-12-18 the guard refused 2,073
+  verdict pipes (orchestrator 1,440, sub-agents 633). Each refusal costs one
+  more request that carries the whole prompt; those requests cost about $70
+  at list prices. The refusal told the agent to run the command again with
+  its output in a file. The hook now writes that form itself.
+- **Hypothesis**: the changed form covers 1,631 of the 2,073 refused commands
+  (79%: orchestrator 1,128, sub-agents 503), so about $55 less for each ten
+  days at the same volume. A command with a substitution, a group, an
+  or-list, or `&&` after the pipeline keeps the refusal.
+- **Verify**: in the transcripts, count the tool results that hold
+  `[verdict guard] exit=` (changed) and the refusals that start with
+  `verdict guard:` (kept). Three live runs on Claude Code 2.1.339 in
+  permission mode `auto` ran the changed command with no denial, and each
+  call ended with the status of the verdict stage.
+- **Result**: pending.
+
 ## Next measurement
 
 After the next runs, from the time the C-108–C-111 merge is pulled into the
