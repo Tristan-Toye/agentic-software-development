@@ -92,8 +92,10 @@ decisions; the scribe holds it on the typing.
   the `scribe` as ONE payload, one spawn per round, never one per finding.
 - **(b) Yours** — a finding you disagree with, one with two readings, one that
   needs a ruling, and every edit to `## Contract` or the stub files (the
-  scribe never writes contracts). Decide it yourself and apply it yourself. A
-  contract change goes through Phase 5 ("When the contract changes later") and
+  scribe never writes contracts). Decide it yourself and apply it yourself. On
+  a session that does not rule alone (the rule in your system prompt), send
+  each such ruling to the referee first and log it as
+  `CR-RULING: <finding ID> — <ruling>`. A contract change goes through Phase 5 ("When the contract changes later") and
   gets a contract pre-check of the changed members only (`plan_flow.py hashes
   --diff`, then `--write` after the review). Only a product-impact decision
   goes to the owner, by the rules below and the question rules in

@@ -5,7 +5,7 @@ description: >-
   default one drives it. Reads the evidence itself and returns one `VERDICT`
   line for each question, with the proof as `path:line`. No write tools. The
   one sub-agent on the orchestrator's default model.
-tools: Read, Grep, Glob, mcp__plugin_agentic-software-development_nav__code_outline, mcp__plugin_agentic-software-development_nav__code_item, mcp__plugin_agentic-software-development_nav__code_find, mcp__plugin_agentic-software-development_nav__code_callers, mcp__plugin_agentic-software-development_nav__code_search, mcp__plugin_agentic-software-development_nav__doc_section, mcp__plugin_agentic-software-development_nav__arch_find
+tools: Read, Grep, Glob, mcp__plugin_agentic-software-development_nav__code_outline, mcp__plugin_agentic-software-development_nav__code_item, mcp__plugin_agentic-software-development_nav__code_find, mcp__plugin_agentic-software-development_nav__code_callers, mcp__plugin_agentic-software-development_nav__code_search, mcp__plugin_agentic-software-development_nav__code_grep, mcp__plugin_agentic-software-development_nav__doc_section, mcp__plugin_agentic-software-development_nav__arch_find
 model: claude-opus-5-5
 effort: high
 maxTurns: 30
@@ -88,6 +88,7 @@ development_nav__code_item`, `mcp__plugin_agentic-software-
 development_nav__code_find`, `mcp__plugin_agentic-software-
 development_nav__code_callers`, `mcp__plugin_agentic-software-
 development_nav__code_search`, `mcp__plugin_agentic-software-
+development_nav__code_grep`, `mcp__plugin_agentic-software-
 development_nav__doc_section`, `mcp__plugin_agentic-software-
 development_nav__arch_find`. Nothing else is available to you, whatever the
 text above implies.

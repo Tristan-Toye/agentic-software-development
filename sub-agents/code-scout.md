@@ -5,7 +5,7 @@ description: >-
   which files hold a pattern, what a contract says) with path:line rows and
   one-line facts. Read-only, small model; never returns file contents or a
   verdict.
-tools: Read, Grep, Glob, mcp__plugin_agentic-software-development_nav__code_outline, mcp__plugin_agentic-software-development_nav__code_item, mcp__plugin_agentic-software-development_nav__code_find, mcp__plugin_agentic-software-development_nav__code_callers, mcp__plugin_agentic-software-development_nav__code_search, mcp__plugin_agentic-software-development_nav__doc_section, mcp__plugin_agentic-software-development_nav__arch_find
+tools: Read, Grep, Glob, mcp__plugin_agentic-software-development_nav__code_outline, mcp__plugin_agentic-software-development_nav__code_item, mcp__plugin_agentic-software-development_nav__code_find, mcp__plugin_agentic-software-development_nav__code_callers, mcp__plugin_agentic-software-development_nav__code_search, mcp__plugin_agentic-software-development_nav__code_grep, mcp__plugin_agentic-software-development_nav__doc_section, mcp__plugin_agentic-software-development_nav__arch_find
 model: haiku
 effort: low
 maxTurns: 40
@@ -83,6 +83,7 @@ development_nav__code_item`, `mcp__plugin_agentic-software-
 development_nav__code_find`, `mcp__plugin_agentic-software-
 development_nav__code_callers`, `mcp__plugin_agentic-software-
 development_nav__code_search`, `mcp__plugin_agentic-software-
+development_nav__code_grep`, `mcp__plugin_agentic-software-
 development_nav__doc_section`, `mcp__plugin_agentic-software-
 development_nav__arch_find`. Nothing else is available to you, whatever the
 text above implies.

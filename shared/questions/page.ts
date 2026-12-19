@@ -1641,15 +1641,15 @@ async function flowsAct(btn) {
   const d = await fetchJ('/api/delivery-flows'); if (d && d.repos) { S.flows = {}; d.repos.forEach(v => { S.flows[v.repo] = v; }); }
   render();
 }
-/* Build model: per repository one switch, on by default. On: a fresh /work-on runs on the refereed model and sends each ruling to a
+/* Build model: per repository one switch, on by default. On: a fresh /work-on, and Phases 5 to 8 of a fresh /plan, run on the refereed model and send each ruling to a
    referee on the default model. Off: the run is on the default model. The dashboard writes ~/.agentic/build-model.json; the runner reads
    it when a run starts, and a run in flight keeps the model it started on. */
 function buildModelView(repo) {
   const v = S.bmodel[repo]; if (!v) return null;
   const nm = id => { const s = String(id || '').replace(/^claude-/, '').replace(/-[0-9].*$/, ''); return s.charAt(0).toUpperCase() + s.slice(1); };
-  const what = v.referee ? nm(v.driver) + ' builds, ' + nm(v.judge) + ' referees each ruling' : nm(v.judge) + ' builds';
+  const what = v.referee ? nm(v.driver) + ' builds and plans Phases 5 to 8, ' + nm(v.judge) + ' referees each ruling' : nm(v.judge) + ' builds';
   const busy = S.ctl['bm:' + repo] && S.ctl['bm:' + repo].busy;
-  const title = 'On: a fresh /work-on runs on ' + nm(v.driver) + ' and sends each ruling to a referee on ' + nm(v.judge) + '. Off: the run is on ' + nm(v.judge) + '. A run in flight keeps the model it started on.';
+  const title = 'On: a fresh /work-on, and Phases 5 to 8 of a fresh /plan, run on ' + nm(v.driver) + ' and send each ruling to a referee on ' + nm(v.judge) + '. Off: the run is on ' + nm(v.judge) + '. A run in flight keeps the model it started on.';
   const kids = [h('div', { class: 'sechd' }, [h('h2', {}, ['Build model']), h('span', { class: 'small mut' }, [what]), h('span', { class: 'grow' }),
     h('button', { class: 'btn sm' + (v.referee ? '' : ' primary'), type: 'button', 'data-act': 'bm-act', 'data-on': v.referee ? '0' : '1', 'data-repo': repo, disabled: busy ? true : null, title }, ['Referee: ' + (v.referee ? 'on, turn off' : 'off, turn on')])])];
   if (S.ctl['bm:' + repo] && S.ctl['bm:' + repo].msg) kids.push(h('div', { class: 'err' }, [S.ctl['bm:' + repo].msg]));

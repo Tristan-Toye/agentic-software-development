@@ -7,7 +7,7 @@ description: >-
   `tests` (flake risk of new tests) or `proof` (proof screenshots, no
   code). No write tools; returns change requests, defects and contract
   objections. Reads no history but the diff it is handed.
-tools: Read, Grep, Glob, mcp__plugin_agentic-software-development_nav__code_outline, mcp__plugin_agentic-software-development_nav__code_item, mcp__plugin_agentic-software-development_nav__code_find, mcp__plugin_agentic-software-development_nav__code_callers, mcp__plugin_agentic-software-development_nav__code_search, mcp__plugin_agentic-software-development_nav__doc_section, mcp__plugin_agentic-software-development_nav__arch_find
+tools: Read, Grep, Glob, mcp__plugin_agentic-software-development_nav__code_outline, mcp__plugin_agentic-software-development_nav__code_item, mcp__plugin_agentic-software-development_nav__code_find, mcp__plugin_agentic-software-development_nav__code_callers, mcp__plugin_agentic-software-development_nav__code_search, mcp__plugin_agentic-software-development_nav__code_grep, mcp__plugin_agentic-software-development_nav__doc_section, mcp__plugin_agentic-software-development_nav__arch_find
 model: sonnet
 effort: high
 maxTurns: 60
@@ -390,6 +390,7 @@ development_nav__code_item`, `mcp__plugin_agentic-software-
 development_nav__code_find`, `mcp__plugin_agentic-software-
 development_nav__code_callers`, `mcp__plugin_agentic-software-
 development_nav__code_search`, `mcp__plugin_agentic-software-
+development_nav__code_grep`, `mcp__plugin_agentic-software-
 development_nav__doc_section`, `mcp__plugin_agentic-software-
 development_nav__arch_find`. Nothing else is available to you, whatever the
 text above implies.

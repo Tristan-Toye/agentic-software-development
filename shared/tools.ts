@@ -43,11 +43,13 @@ export type ToolDef = {
 // The script lives in this repo, one directory above shared/ (resolved through symlinks).
 const SCRIPT = join(dirname(realpathSync(import.meta.path)), "..", "scripts", "code_nav.py")
 
-function run(args: string[], cwd: string): string {
+function run(args: string[], cwd: string, noMatch?: string): string {
   const proc = Bun.spawnSync(["python3", SCRIPT, ...args], { cwd, stdout: "pipe", stderr: "pipe" })
   const out = proc.stdout.toString()
   if (proc.exitCode === 0) return out
   const err = proc.stderr.toString().trim()
+  // grep's exit 1: nothing matched, which is an answer.
+  if (noMatch && proc.exitCode === 1 && !err && !out) return noMatch
   // Exit 3: the repository profile turns this request off. An answer, not a tool failure.
   if (proc.exitCode === 3) return `${err}${out ? `\n${out}` : ""}`
   return `code_nav failed (exit ${proc.exitCode}): ${err}${out ? `\n${out}` : ""}`
@@ -93,13 +95,14 @@ export const TOOLS: ToolDef[] = [
       "elided (impl/trait/class: each member's docs + signature; struct/enum: the whole declaration) — the cheap " +
       "way to learn an API; `members` = a struct/enum/trait plus every impl block for it in the file " +
       "(inherent and trait impls) in contract form, the whole API of a type in one call; `signature` = " +
-      "signature only; `doc` = doc comments only; `full` (default) = attributes + docs + the whole item. " +
+      "signature only; `doc` = doc comments only; `api` = every exported or public item of the file (SYMBOL `*`) or " +
+      "type as a signature, no doc comments needed; `full` (default) = attributes + docs + the whole item. " +
       "Several items in one call: separate the symbols with ` | ` (`Config::load | Config::save`). Prints a " +
-      "path:start-end header per item.",
+      "path:start-end header per item. SYMBOL `@N` or `@N-M` addresses by line.",
     params: [
       { name: "path", type: "string", description: "a .rs, .py, .cs, .ts, .tsx, .js (or other TypeScript/JavaScript) file" },
       { name: "symbol", type: "string", description: "qualified or bare item name, e.g. `RunConfig::from_values`; several as `A | B`" },
-      { name: "mode", type: "string", optional: true, enum: ["full", "contract", "members", "doc", "signature"], description: "default full" },
+      { name: "mode", type: "string", optional: true, enum: ["full", "contract", "members", "doc", "signature", "api"], description: "default full" },
     ],
     execute: ({ path, symbol, mode }, ctx) => run(["item", abs(path, ctx), symbol, "--mode", mode ?? "full"], ctx.directory),
   },
@@ -169,6 +172,36 @@ export const TOOLS: ToolDef[] = [
     },
   },
   {
+    name: "code_grep",
+    description:
+      "Use instead of grep chains to search the TEXT of files (bodies, strings, comments, markdown): one row per match, " +
+      "`line  enclosing item or section  — text`, grouped by file. For definitions and call sites code_find and " +
+      "code_callers stay the better tools. `files_only` lists file names only. Skips target/, .git/, node_modules/, .venv/, .next/.",
+    params: [
+      { name: "pattern", type: "string", description: "extended regular expression (a plain string when `fixed`)" },
+      { name: "path", type: "string", optional: true, description: "file or directory; default the working directory" },
+      { name: "fixed", type: "boolean", optional: true, description: "match the pattern as a plain string" },
+      { name: "ignore_case", type: "boolean", optional: true, description: "case-insensitive" },
+      { name: "word", type: "boolean", optional: true, description: "whole words only" },
+      { name: "include", type: "string", optional: true, description: "only files matching this glob, e.g. `*.ts`" },
+      { name: "context", type: "number", optional: true, description: "lines of context around a match, clipped to its item or section" },
+      { name: "files_only", type: "boolean", optional: true, description: "only the names of the files that match" },
+      { name: "limit", type: "number", optional: true, description: "maximum match rows; default 40" },
+    ],
+    execute: ({ pattern, path, fixed, ignore_case, word, include, context, files_only, limit }, ctx) => {
+      const args = ["grep", "--skip-dirs"]
+      if (limit) args.push("--limit", String(limit))
+      args.push("--", "-r", "-n", fixed ? "-F" : "-E")
+      if (ignore_case) args.push("-i")
+      if (word) args.push("-w")
+      if (files_only) args.push("-l")
+      if (include) args.push(`--include=${include}`)
+      if (context) args.push("-C", String(Math.trunc(context)))
+      args.push("-e", pattern, path ? abs(path, ctx) : ctx.directory)
+      return run(args, ctx.directory, "no matches")
+    },
+  },
+  {
     name: "doc_section",
     description:
       "Use instead of reading a whole markdown file (rule files such as learned-rules.md or the ADR log are " +
@@ -176,7 +209,7 @@ export const TOOLS: ToolDef[] = [
       "higher level. HEADING is the heading text (case-insensitive, backticks ignored) or an id that appears " +
       "in a heading: `LRN-0073`, `ADR-0150`, `W-084`, `§4`. Several matches are listed, not dumped. Pass " +
       "`--list` as the heading to get the headings only (with line ranges). Several sections in one call: " +
-      "separate the headings with ` | ` (`LRN-0073 | LRN-0081`).",
+      "separate the headings with ` | ` (`LRN-0073 | LRN-0081`). HEADING `@N` or `@N-M` addresses by line.",
     params: [
       { name: "path", type: "string", description: "a .md file" },
       { name: "heading", type: "string", description: "heading text or id, e.g. `LRN-0073`; several as `a | b`; or `--list` for the headings" },
@@ -313,18 +346,18 @@ export const toolByName = (name: string) => TOOLS.find((t) => t.name === name)
 // ---- the repository profile's choice of navigation tools ------------------------------
 //
 // nav.structural: the tools that need no doc comments (code_outline, code_find, code_callers, code_search,
-// code_replace, and code_item in full, signature and members mode). nav.contract: code_item in contract and doc mode,
+// code_grep, code_replace, and code_item in full, signature, members and api mode). nav.contract: code_item in contract and doc mode,
 // `everywhere`, `surface` (only symbols on the contract surface of the dossier being built; code_nav.py checks) or
 // `off`. The defaults (true, everywhere) give the full list unchanged.
 
 export type NavSwitches = { structural: boolean; contract: "everywhere" | "surface" | "off" }
-export const STRUCTURAL_TOOLS = new Set(["code_outline", "code_find", "code_callers", "code_search", "code_replace"])
+export const STRUCTURAL_TOOLS = new Set(["code_outline", "code_find", "code_callers", "code_search", "code_grep", "code_replace"])
 export const CONTRACT_MODES = ["contract", "doc"]
 
 const SURFACE_NOTE =
   " In this repository code is not documented: `contract` and `doc` answer only for the symbols on the contract surface of the " +
   "dossier being built (the members the dossier's ## Contract names, while they carry their doc comments); elsewhere they refuse " +
-  "and you read the code with `full` or `signature`."
+  "and you read the code with `full`, `signature` or `api`."
 
 /** The tool list a repository with these switches offers. */
 export function navTools(nav: NavSwitches | undefined): ToolDef[] {
@@ -336,13 +369,13 @@ export function navTools(nav: NavSwitches | undefined): ToolDef[] {
       out.push(def)
       continue
     }
-    const modes = ["full", "contract", "members", "doc", "signature"].filter((m) =>
+    const modes = ["full", "contract", "members", "doc", "signature", "api"].filter((m) =>
       CONTRACT_MODES.includes(m) ? nav.contract !== "off" : nav.structural,
     )
     if (modes.length === 0) continue
     out.push({
       ...def,
-      description: def.description + (nav.contract === "surface" ? SURFACE_NOTE : "") + (modes.length < 5 ? ` Modes in this repository: ${modes.join(", ")}.` : ""),
+      description: def.description + (nav.contract === "surface" ? SURFACE_NOTE : "") + (modes.length < 6 ? ` Modes in this repository: ${modes.join(", ")}.` : ""),
       params: def.params.map((p) => (p.name === "mode" ? { ...p, enum: modes, description: `default ${modes.includes("full") ? "full" : modes[0]}` } : p)),
       execute: (args, ctx) => def.execute!({ ...args, mode: args.mode ?? (modes.includes("full") ? "full" : modes[0]) }, ctx),
     })
