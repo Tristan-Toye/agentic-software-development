@@ -1189,8 +1189,7 @@ measurable claim, how to verify, and the result.
   once for a run, answers it with a lookup (`scripts/mutation_run.py` uses
   the same import graph). The default mode compiled one expression for each
   token and searched every line of every test file with it; one pass over a
-  file now looks up each text between two quotes of a line in the set of
-  tokens.
+  file now looks up the text after each quote in the set of tokens.
 - **Why**: in twelve days of sessions, 40 `importers` calls had a median of
   117.5 seconds (90th percentile 208, longest 602), and 11 of them passed
   the 120-second limit of the shell tool, so the session waited for a
