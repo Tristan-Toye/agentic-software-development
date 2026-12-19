@@ -5,7 +5,8 @@ export const meta = {
 }
 
 // Each plugin agent's model and effort, copied from the `claude:` block of its sub-agents/*.md
-// frontmatter (shared/test/workflow-models.test.ts fails when they drift). A workflow agent()
+// frontmatter (shared/test/workflow-models.test.ts fails when they drift). The `referee` has
+// no row: the driver spawns it, and a workflow never does. A workflow agent()
 // without `model` inherits the session's model, so an implementer would run on the
 // orchestrator's Opus; pinning it keeps every spawn on the model its agent file names.
 const AGENT_MODELS = {

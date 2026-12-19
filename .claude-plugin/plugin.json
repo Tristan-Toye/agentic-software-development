@@ -17,6 +17,7 @@
     "./sub-agents/document-drafter.md",
     "./sub-agents/implementer.md",
     "./sub-agents/integration-test-author.md",
+    "./sub-agents/referee.md",
     "./sub-agents/reviewer.md",
     "./sub-agents/scribe.md",
     "./sub-agents/source-reader.md",
