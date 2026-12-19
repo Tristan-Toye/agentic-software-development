@@ -23,6 +23,7 @@ export type Config = {
   nav_grep_context: number
   nav_rewrite: boolean
   nav_read_windows: number
+  nav_subagents: string[]
   chain_hint: number
   no_poll_agents: string[]
   no_poll_sleep_max: number
@@ -48,6 +49,7 @@ export const DEFAULTS: Config = {
   nav_grep_context: 5,
   nav_rewrite: true,
   nav_read_windows: 0,
+  nav_subagents: ["reviewer", "code-scout"],
   chain_hint: 3,
   no_poll_agents: ["implementer", "stub-materialiser"],
   no_poll_sleep_max: 5,
@@ -109,6 +111,7 @@ export function configLoader(path: string): () => Config {
           nav_grep_context: num(raw.nav_grep_context, DEFAULTS.nav_grep_context, 1),
           nav_rewrite: bool(raw.nav_rewrite, DEFAULTS.nav_rewrite),
           nav_read_windows: num(raw.nav_read_windows, DEFAULTS.nav_read_windows),
+          nav_subagents: strings(raw.nav_subagents, DEFAULTS.nav_subagents),
           chain_hint: num(raw.chain_hint, DEFAULTS.chain_hint),
           no_poll_agents: strings(raw.no_poll_agents, DEFAULTS.no_poll_agents),
           no_poll_sleep_max: num(raw.no_poll_sleep_max, DEFAULTS.no_poll_sleep_max),

@@ -194,7 +194,8 @@ SCHEMA = {
     "product_model": {"path": str},
     "tracker": {"kind": ("jira", "linear", "none"), "via": ("api", "mcp"), "require_issue": bool, "team": _NULL_STR,
                 "token_file": _NULL_STR},
-    "nav": {"structural": bool, "contract": ("everywhere", "surface", "off"), "enforce": ("redirect", "surface", "off")},
+    "nav": {"structural": bool, "contract": ("everywhere", "surface", "off"), "enforce": ("redirect", "surface", "off"),
+            "subagents": ("off", "trial", "on")},
     "delivery": {
         "flows": _flows,
         "stub": {"branch": str, "target": str, "verify": ("stack-suite", "proofs", "ci"),
@@ -601,6 +602,10 @@ def selftest() -> int:
                 check(f"proofs.attach {mode} validates", validate(_merge(defaults(), {"proofs": {"attach": mode}})) == [])
             check("nav.enforce redirect is valid with nav.contract surface or off",
                   all(validate(_merge(defaults(), {"nav": {"contract": c, "enforce": "redirect"}})) == [] for c in ("surface", "off")))
+            check("nav.subagents defaults to off", defaults()["nav"]["subagents"] == "off")
+            check("nav.subagents off, trial and on validate",
+                  all(validate(_merge(defaults(), {"nav": {"subagents": v}})) == [] for v in ("off", "trial", "on")))
+            check("nav.subagents rejects another value", validate(_merge(defaults(), {"nav": {"subagents": "half"}})) != [])
             check("get() dotted", get(repo, "tracker.kind") == "linear")
             check("new switches default off", feature(repo, "stress_test") is False
                   and feature(repo, "closeout_review") is False and get(repo, "glossary") is None

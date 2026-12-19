@@ -1,13 +1,15 @@
 // PreToolUse hook for Read|Edit|Write|Grep|Bash. In the /work-on orchestrator (the main session of a
 // session that ran the work-on command) it applies the shared read guard: a Bash lookup is run through the
 // navigation engine (updatedInput, no decision), any other read the guard refuses is denied with the exact call.
-// A sub-agent of this plugin inside such a session gets the Bash rewrite only, never a refusal. Otherwise in a
-// subagent it applies only the unit test author's read and edit boundary, the integration test author's seal and
-// both authors' nav limit (code_outline, code_item in contract mode only) (shared/blind-read.ts). Denies with the
+// A sub-agent of this plugin inside such a session gets the Bash rewrite, and a source-code refusal only when it is
+// one of the navigation trial's agents (shared/claude/nav-trial.ts). Otherwise in a subagent it applies only the unit test
+// author's read and edit boundary, the integration test author's seal and both authors' nav limit (code_outline,
+// code_item in contract mode only) (shared/blind-read.ts). Denies with the
 // documented PreToolUse JSON. Fails open.
 import { BLIND_AGENT, INTEGRATION_AGENT, blindRead, isNavTool, navBodyGuard, sealedGrep, sealedRead } from "../blind-read"
 import { configLoader, type Config } from "../config"
 import { onContractSurface, loadProfile } from "../profile"
+import { navTrial, profileMode, trialAgent } from "./nav-trial"
 import { DEFAULT_NAV, bigGuardOn, navRewrite, phaseFileOf, phaseRereadReason, readGuard, readWindowReason, windowReason, type NavPolicy, type ReadGuardCall } from "../read-guard"
 import { agentTypeOf, configPath, isOrchestrator, loadState, log, pipelineRoot, readInput, runHook, saveState, type HookInput } from "./common"
 
@@ -46,6 +48,14 @@ await runHook(async () => {
       if (!reason) return undefined
       log("refused", input.session_id, `${INTEGRATION_AGENT} ${input.agent_id} ${input.tool_name}: ${reason}`)
       return deny(`sealed: ${reason}`)
+    }
+    if (input.tool_name === "Read" || input.tool_name === "Grep") {
+      // The navigation trial (shared/claude/nav-trial.ts): the orchestrator's refusals for the read-only agents of the config.
+      const cfg = configLoader(configPath())()
+      if (trialAgent(agent, cfg) && inOrchestratorSession(input, agent)) {
+        const reason = navTrial({ session: input.session_id, agentId: input.agent_id, agentType: agent, tool: input.tool_name, toolInput: ti, cwd }, cfg, navPolicy(cwd), () => profileMode(cwd), pipelineRoot())
+        if (reason) return deny(`context-guard: ${reason}`)
+      }
     }
     return input.tool_name === "Bash" && inOrchestratorSession(input, agent) ? rewrite(input, cwd, configLoader(configPath())(), true) : undefined
   }

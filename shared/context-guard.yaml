@@ -65,13 +65,19 @@ nav_grep_context: 5
 # A Bash lookup that names its lines (sed -n 'A,Bp', head, tail, cat, a content grep) on such a
 # file is not refused: the hook runs it through the navigation engine (scripts/code_nav.py lines,
 # outline, grep) in the same turn, also when it feeds head, tail, cut -c or a grep filter through
-# a pipe. A command that is not a pure lookup (an unsafe pipe stage, a redirect, a variable, a
+# a pipe, and when a variable in the path is set once, earlier, to a plain value by the same command.
+# A command that is not a pure lookup (an unsafe pipe stage, a redirect, any other variable, a
 # loop, a program such as pnpm or python3) is refused as before. ASD_NAV_REWRITE=0 turns the rewrite off.
 nav_rewrite: true
 # Read calls with offset or limit of one such file that pass before the next is refused with the
 # exact code_item / doc_section call (symbol or heading "@N-M"). The same refused call sent again
 # passes. 0: every windowed Read of a file above nav_small_bytes is refused once.
 nav_read_windows: 0
+# Read-only sub-agents (plugin prefix optional) in the navigation trial. The profile key
+# `nav.subagents` (`off`, `trial`, `on`) decides whether they get the refusals above for a whole
+# or windowed Read of source code and a content Grep; the Bash rewrite is not part of it. The same
+# refused call sent again passes, once. scripts/nav_trial_report.py judges the trial.
+nav_subagents: [reviewer, code-scout]
 
 # --- B2. lookup chains ----------------------------------------------------------------
 
