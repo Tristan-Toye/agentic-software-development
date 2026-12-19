@@ -44,7 +44,9 @@ the recorded checkpoints.
       It sends the owner's message into the same live process as a new user
       message: `OWNER ANSWER <id>: …` or `OWNER FOLLOWUP <id>: …`. On a
       follow-up the agent answers with `ask_owner.py reply` and ends the turn
-      with `RUNNER: WAITING <id>` again.
+      with `RUNNER: WAITING <id>` again. The rules only say that a follow-up
+      message says how to answer it: the runner adds that instruction, with the
+      real question id, after the owner's text of every follow-up.
       **A follow-up is delivered at once and takes no run slot**: the owner is
       reading the card, and a reply that waits behind the queue arrives after
       they have left it. The run stays `waiting` (`replying: <id>` in
@@ -59,6 +61,9 @@ the recorded checkpoints.
       spent while CI runs, and sends the verdict into the same live process:
       `CI RESULT <pr>: green|red|timeout|never-started|vacuous <failing checks + log tail>`
       (`vacuous`: `wait_ci.py` exit 9, no check ran a job, all were skipped).
+      The rules only say that the result message says what to do next: each
+      `red`, `timeout`, `vacuous` and `never-started` line carries the
+      instruction for its own result, and `green` carries none.
       Several PRs wait in parallel and come back together, one line each;
       `ci:` ids are never mixed with question ids. While it waits the run's state is
       `waiting` (event `waiting on CI #<pr>`, state field `ci`), so the slot
