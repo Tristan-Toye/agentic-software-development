@@ -96,7 +96,7 @@ def declared(dossier_file: str) -> list[tuple[str, list[str]]]:
     """(path, [member]) of each contract block of a dossier file."""
     lines = open(dossier_file, encoding="utf-8").read().split("\n")
     try:
-        blocks = de.contract_blocks(lines)
+        blocks = de.contract_blocks(lines, skipped=[])  # a data subsection with no code block is skipped (#837)
     except de.Refused:
         return []
     out = []
