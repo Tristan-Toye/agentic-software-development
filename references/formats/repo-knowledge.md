@@ -76,7 +76,7 @@ payload.
   written. A fact that cannot be checked stays out.
 - **No craft.** Advice that a competent engineer, the plugin core or a pack
   already gives is not knowledge. Delete it rather than restate it.
-- **Short.** 15 to 80 lines per file. One fact in one file; link, do not copy.
+- **Short.** One fact in one file; link, do not copy.
   The glossary stays in the glossary.
 - **No restating the code.** Write what a reader cannot infer from the
   implementation in a minute: the reason, the trap, the unwritten rule, the

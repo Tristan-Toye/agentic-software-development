@@ -13,6 +13,17 @@
 //          the uses of the property, field, accessor or constant declared at F:N (findReferences: member access and
 //          destructuring included), the declarations themselves left out
 //   {"op":"check","ts":"<typescript.js>","file":F,"text":"..."}  -> {"errors": ["line N: message", ...]}  (syntax only)
+//   {"op":"semantics","ts":"<typescript.js>","files":{F:[line...]},"limit":N}
+//       -> {"discarded": [{"file","line","callee","returns","awaited","declared"}],
+//           "write_only": [{"file","line","name","owner","writes","test_reads","project"}],
+//           "unmeasured": [{"file","why"}], "programs": {"<tsconfig or empty>": [source files of its program]},
+//           "calls": N, "props": N, "props_searched": N,
+//           "unresolved": {"<tsconfig or empty>": N}}   (imports of the given files the checker cannot name, per program;
+//                                                        such a program gets no write_only search)
+//          two facts the type checker has and a text scan does not, for the given (added) lines of each file: a call
+//          statement that drops the outcome its own-repository callee returns (boolean, a Result, a union of shapes
+//          told apart by one literal property), and a property of a declared type that is written and never read in
+//          the program of the nearest tsconfig. One program per tsconfig; at most `limit` properties are searched.
 //
 // Item: {kind, name, qname, head, attr, sig_start, sig_end, end, open, docs: [[s,e]...], children: [Item...], aliases}
 // Runs under bun or node; standard library only, plus the typescript module it is given.
@@ -242,16 +253,17 @@ function check(file, text) {
   return { errors: (sf.parseDiagnostics ?? []).map((d) => `line ${sf.getLineAndCharacterOfPosition(d.start).line + 1}: ${ts.flattenDiagnosticMessageText(d.messageText, " ")}`) }
 }
 
-function service(file) {
+function service(file, more = []) {
   const abs = resolve(file)
   const config = ts.findConfigFile(dirname(abs), ts.sys.fileExists, "tsconfig.json")
   let options = { allowJs: true, jsx: ts.JsxEmit.Preserve }
-  let names = [abs]
+  let names = [abs, ...more]
   if (config) {
     const parsed = ts.getParsedCommandLineOfConfigFile(config, {}, { ...ts.sys, onUnRecoverableConfigFileDiagnostic: () => {} })
     if (parsed) {
       options = parsed.options
-      names = parsed.fileNames.includes(abs) ? parsed.fileNames : parsed.fileNames.concat(abs)
+      const have = new Set(parsed.fileNames)
+      names = parsed.fileNames.concat(names.filter((n) => !have.has(n)))
     }
   }
   const host = {
@@ -309,10 +321,326 @@ function callers(file, pos) {
   return { project: config ?? null, files: names, sites }
 }
 
+const TEST_FILE = /(^|[\\/])(tests?|__tests__|__mocks__|e2e|fixtures|stories)[\\/]|\.(spec|test|stories|e2e)\.[cm]?[jt]sx?$/
+const inRepo = (sf) => !sf.isDeclarationFile && !/[\\/]node_modules[\\/]/.test(sf.fileName)
+const clip = (text, n) => (text.length > n ? text.slice(0, n - 1) + "…" : text).replace(/\s+/g, " ")
+
+// "" unless a caller must read this type: boolean, a Result, or a union of shapes told apart by one literal property.
+function outcomeOf(checker, type, at) {
+  if (type.flags & ts.TypeFlags.Boolean) return "boolean"
+  const alias = type.aliasSymbol?.name ?? ""
+  if (/(Result|Outcome)$/.test(alias)) return clip(checker.typeToString(type), 70)
+  if (!type.isUnion()) return ""
+  const shapes = type.types.filter((m) => !(m.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Void)))
+  if (shapes.length < 2 || !shapes.every((m) => m.flags & ts.TypeFlags.Object)) return ""
+  for (const p of shapes[0].getProperties()) {
+    const values = shapes.map((m) => {
+      const q = m.getProperty(p.name)
+      if (!q) return null
+      const t = checker.getTypeOfSymbolAtLocation(q, at)
+      return t.isLiteral() || t.flags & ts.TypeFlags.BooleanLiteral ? checker.typeToString(t) : null
+    })
+    if (values.every((v) => v !== null) && new Set(values).size >= 2) return clip(checker.typeToString(type), 70)
+  }
+  return ""
+}
+
+function discardedIn(sf, added, checker, out) {
+  let calls = 0
+  const visit = (node) => {
+    if (ts.isExpressionStatement(node)) {
+      let e = node.expression
+      let awaited = false
+      while (ts.isParenthesizedExpression(e)) e = e.expression
+      if (ts.isAwaitExpression(e)) {
+        awaited = true
+        e = e.expression
+        while (ts.isParenthesizedExpression(e)) e = e.expression
+      }
+      const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1
+      if (ts.isCallExpression(e) && added.has(line)) {
+        calls++
+        const sig = checker.getResolvedSignature(e)
+        const decl = sig?.declaration
+        if (decl && decl.kind !== ts.SyntaxKind.JSDocSignature && inRepo(decl.getSourceFile())) {
+          const ret = checker.getReturnTypeOfSignature(sig)
+          const settled = checker.getAwaitedType?.(ret) ?? ret
+          const returns = outcomeOf(checker, settled, e)
+          if (returns) {
+            const dsf = decl.getSourceFile()
+            out.push({
+              file: sf.fileName,
+              line,
+              callee: clip(e.expression.getText(sf), 60),
+              returns: settled === ret ? returns : `Promise<${returns}>`,
+              awaited: awaited || settled === ret,
+              declared: `${dsf.fileName}:${dsf.getLineAndCharacterOfPosition(decl.getStart(dsf)).line + 1}`,
+            })
+          }
+        }
+      }
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(sf)
+  return calls
+}
+
+function nodeAt(sf, pos) {
+  let node = sf
+  for (;;) {
+    let next
+    ts.forEachChild(node, (c) => {
+      if (!next && c.getStart(sf) <= pos && pos < c.end) next = c
+    })
+    if (!next) return node
+    node = next
+  }
+}
+
+function ownerOf(node) {
+  for (let p = node.parent; p; p = p.parent) {
+    if (ts.isTypeAliasDeclaration(p) || ts.isInterfaceDeclaration(p) || ts.isClassDeclaration(p)) return p.name?.text ?? ""
+    if (ts.isFunctionLike(p) || ts.isVariableDeclaration(p)) return p.name && ts.isIdentifier(p.name) ? `${p.name.text}()` : ""
+  }
+  return ""
+}
+
+// How one reference uses the property: "write" (it is given a value), "decl" (a declaration), else "read".
+function useOf(node) {
+  const p = node.parent
+  if (!p) return "read"
+  if (ts.isPropertySignature(p) || ts.isPropertyDeclaration(p) || ts.isMethodSignature(p) || ts.isParameter(p)) return "decl"
+  if (ts.isBindingElement(p)) return "read"
+  if (ts.isPropertyAssignment(p) && p.name === node) {
+    // `({ a: x } = value)` reads `a`; an object literal that is a value writes it
+    let o = p.parent
+    while (o.parent && (ts.isParenthesizedExpression(o.parent) || ts.isPropertyAssignment(o.parent) || ts.isObjectLiteralExpression(o.parent) || ts.isArrayLiteralExpression(o.parent))) o = o.parent
+    const up = o.parent
+    return up && ts.isBinaryExpression(up) && up.left === o && up.operatorToken.kind === ts.SyntaxKind.EqualsToken ? "read" : "write"
+  }
+  if (ts.isShorthandPropertyAssignment(p)) return "write"
+  if (ts.isJsxAttribute(p)) return "write"
+  if (ts.isPropertyAccessExpression(p) && p.name === node) {
+    const up = p.parent
+    return up && ts.isBinaryExpression(up) && up.left === p && up.operatorToken.kind === ts.SyntaxKind.EqualsToken ? "write" : "read"
+  }
+  return "read"
+}
+
+// True when a value that holds this property leaves for a place where the search cannot follow it: it is spread, or it
+// goes where another declared type (with its own property of this name) or any value at all is expected. The reads
+// then happen through that other type, so the property counts as read.
+function flowsOut(program, checker, files, name, decl) {
+  // the type itself, the members of a union, what a promise settles to, and the type arguments (the element of an
+  // array, the value of a map), two levels deep: a list of shapes carries the property as much as one shape does
+  const parts = (t, depth = 2, out = []) => {
+    if (!t) return out
+    out.push(t)
+    if (t.isUnion()) for (const m of t.types) parts(m, depth, out)
+    if (depth > 0) {
+      const settled = checker.getAwaitedType?.(t)
+      if (settled && settled !== t) parts(settled, depth - 1, out)
+      if (t.flags & ts.TypeFlags.Object && t.objectFlags & ts.ObjectFlags.Reference) for (const a of checker.getTypeArguments(t)) parts(a, depth - 1, out)
+      for (const a of t.aliasTypeArguments ?? []) parts(a, depth - 1, out)
+    }
+    return out
+  }
+  const holdsOne = (t) => Boolean(checker.getPropertyOfType(checker.getApparentType(t), name)?.declarations?.includes(decl))
+  const holds = (t) => parts(t).some(holdsOne)
+  const opaque = (t) =>
+    Boolean(t.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.TypeParameter | ts.TypeFlags.NonPrimitive)) ||
+    (Boolean(t.flags & ts.TypeFlags.Object) && (checker.getPropertiesOfType(t).length === 0 || Boolean(t.getStringIndexType())))
+  const foreign = (t) => {
+    const prop = checker.getPropertyOfType(checker.getApparentType(t), name)
+    return Boolean(prop) && !prop.declarations?.includes(decl)
+  }
+  const through = (p) => ts.isAwaitExpression(p) || ts.isParenthesizedExpression(p) || ts.isNonNullExpression(p) || ts.isAsExpression(p) || Boolean(ts.isSatisfiesExpression?.(p))
+  const carrier = (n) =>
+    ts.isIdentifier(n) || ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n) || ts.isCallExpression(n) || ts.isAwaitExpression(n) || n.kind === ts.SyntaxKind.ThisKeyword
+  // "spread", "value" (a place that can expect a type) or "" for the place this expression stands in
+  const place = (n) => {
+    const p = n.parent
+    if (!p) return ""
+    if (ts.isSpreadAssignment(p) || ts.isSpreadElement(p) || ts.isJsxSpreadAttribute(p)) return "spread"
+    if (through(p)) return place(p)
+    if (ts.isCallExpression(p) || ts.isNewExpression(p)) return p.arguments?.includes(n) ? "value" : ""
+    if (ts.isReturnStatement(p) || ts.isJsxExpression(p) || ts.isArrayLiteralExpression(p)) return "value"
+    if (ts.isVariableDeclaration(p) || ts.isPropertyAssignment(p) || ts.isPropertyDeclaration(p) || ts.isParameter(p)) return p.initializer === n ? "value" : ""
+    if (ts.isShorthandPropertyAssignment(p)) return "value"
+    if (ts.isArrowFunction(p)) return p.body === n ? "value" : ""
+    if (ts.isConditionalExpression(p)) return p.whenTrue === n || p.whenFalse === n ? place(p) : ""
+    if (ts.isBinaryExpression(p)) return p.right === n && p.operatorToken.kind === ts.SyntaxKind.EqualsToken ? "value" : ""
+    return ""
+  }
+  for (const f of files) {
+    const sf = program.getSourceFile(f)
+    if (!sf) continue
+    let found = false
+    const visit = (node) => {
+      if (found) return
+      if (carrier(node)) {
+        const where = place(node)
+        if (where) {
+          let type
+          try {
+            type = checker.getTypeAtLocation(node)
+          } catch {
+            type = undefined
+          }
+          if (type && holds(type)) {
+            if (where === "spread") found = true
+            else {
+              let expected
+              try {
+                if (ts.isShorthandPropertyAssignment(node.parent)) {
+                  const slot = checker.getContextualType(node.parent.parent)?.getProperty(node.text)
+                  expected = slot && checker.getTypeOfSymbolAtLocation(slot, node)
+                } else expected = checker.getContextualType(node)
+              } catch {
+                expected = undefined
+              }
+              if (expected && parts(expected).some((t) => opaque(t) || foreign(t))) found = true
+            }
+          }
+        }
+      }
+      if (!found) ts.forEachChild(node, visit)
+    }
+    visit(sf)
+    if (found) return true
+  }
+  return false
+}
+
+function writeOnlyIn(sf, added, ls, checker, config, budget, out) {
+  const program = ls.getProgram()
+  const props = []
+  // Two shapes are not asked about, because their reads go through other declarations. A shape in the parameter list
+  // of a callback type: whoever implements the callback reads it, under that function's own types. A shape that only
+  // checks a value (`satisfies T`, `as T`): the value keeps its own properties, and the reads name those.
+  const ofCallback = (node) => {
+    for (let p = node.parent; p && !ts.isStatement(p); p = p.parent) {
+      if (ts.isParameter(p)) return ts.isFunctionTypeNode(p.parent) || ts.isConstructorTypeNode(p.parent) || ts.isMethodSignature(p.parent) || ts.isCallSignatureDeclaration(p.parent)
+      if (ts.isAsExpression(p) || Boolean(ts.isSatisfiesExpression?.(p))) return true
+    }
+    return false
+  }
+  const collect = (node) => {
+    if ((ts.isPropertySignature(node) || ts.isPropertyDeclaration(node)) && node.name && ts.isIdentifier(node.name)) {
+      if (added.has(sf.getLineAndCharacterOfPosition(node.name.getStart(sf)).line + 1) && !ofCallback(node)) props.push(node)
+    }
+    ts.forEachChild(node, collect)
+  }
+  collect(sf)
+  budget.total += props.length
+  for (const decl of props) {
+    if (budget.left <= 0) break
+    budget.left--
+    budget.searched++
+    let writes = 0
+    let reads = 0
+    let testReads = 0
+    const files = new Set([sf.fileName])
+    for (const group of ls.findReferences(sf.fileName, decl.name.getStart(sf)) ?? []) {
+      for (const r of group.references) {
+        const rsf = program.getSourceFile(r.fileName)
+        if (!rsf) continue
+        const use = useOf(nodeAt(rsf, r.textSpan.start))
+        if (use === "decl") continue
+        files.add(r.fileName)
+        if (use === "write") writes++
+        else if (TEST_FILE.test(r.fileName)) testReads++
+        else reads++
+      }
+      if (reads) break
+    }
+    if (reads || !writes) continue
+    // a value of this type can leave in any file that names the type or touches one of its other properties
+    const anchors = (decl.parent.members ?? []).filter((m) => m !== decl && m.name).map((m) => m.name)
+    for (let p = decl.parent; p && !ts.isSourceFile(p); p = p.parent) {
+      if ((ts.isPropertySignature(p) || ts.isPropertyDeclaration(p)) && p.name) anchors.push(p.name)
+      else if ((ts.isTypeAliasDeclaration(p) || ts.isInterfaceDeclaration(p) || ts.isClassDeclaration(p) || ts.isFunctionDeclaration(p) || ts.isMethodDeclaration(p)) && p.name) {
+        anchors.push(p.name)
+        break
+      } else if (ts.isVariableDeclaration(p) && ts.isIdentifier(p.name)) {
+        anchors.push(p.name)
+        break
+      }
+    }
+    for (const anchor of anchors.slice(0, 16)) {
+      for (const group of ls.findReferences(sf.fileName, anchor.getStart(sf)) ?? []) for (const r of group.references) files.add(r.fileName)
+    }
+    if (flowsOut(program, checker, [...files].filter((f) => !/[\\/]node_modules[\\/]/.test(f)).slice(0, 40), decl.name.text, decl)) continue
+    out.push({
+      file: sf.fileName,
+      line: sf.getLineAndCharacterOfPosition(decl.name.getStart(sf)).line + 1,
+      name: decl.name.text,
+      owner: ownerOf(decl),
+      writes,
+      test_reads: testReads,
+      project: config ?? "",
+    })
+  }
+}
+
+function semantics(files, limit) {
+  const groups = new Map()
+  for (const f of Object.keys(files)) {
+    const abs = resolve(f)
+    const config = ts.findConfigFile(dirname(abs), ts.sys.fileExists, "tsconfig.json") ?? ""
+    if (!groups.has(config)) groups.set(config, [])
+    groups.get(config).push([abs, new Set(files[f])])
+  }
+  const res = { discarded: [], write_only: [], unmeasured: [], programs: {}, calls: 0, props: 0, props_searched: 0, unresolved: {} }
+  const budget = { left: limit ?? 400, total: 0, searched: 0 }
+  for (const [config, list] of groups) {
+    let ls
+    try {
+      ls = service(list[0][0], list.slice(1).map(([abs]) => abs)).ls
+    } catch (e) {
+      for (const [abs] of list) res.unmeasured.push({ file: abs, why: String(e?.message ?? e) })
+      continue
+    }
+    const program = ls.getProgram()
+    const checker = program.getTypeChecker()
+    res.programs[config] = program.getSourceFiles().filter(inRepo).map((f) => f.fileName)
+    const held = []
+    for (const [abs, added] of list) {
+      const sf = program.getSourceFile(abs)
+      if (!sf) {
+        res.unmeasured.push({ file: abs, why: "not in the program of " + (config || "no tsconfig") })
+        continue
+      }
+      held.push([sf, added])
+      // an import the checker cannot name makes its types `any`: a read through one is invisible. The checker's own
+      // answer counts, not a file lookup: `node:crypto` is an ambient module with no file of its own.
+      for (const stmt of sf.statements) {
+        if (ts.isImportDeclaration(stmt) && stmt.importClause && ts.isStringLiteral(stmt.moduleSpecifier) && !checker.getSymbolAtLocation(stmt.moduleSpecifier)) {
+          res.unresolved[config] = (res.unresolved[config] ?? 0) + 1
+        }
+      }
+    }
+    for (const [sf, added] of held) {
+      try {
+        res.calls += discardedIn(sf, added, checker, res.discarded)
+        // a program with an unresolved import is not searched for write-only properties: its answer would be a guess
+        if (!res.unresolved[config]) writeOnlyIn(sf, added, ls, checker, config, budget, res.write_only)
+      } catch (e) {
+        res.unmeasured.push({ file: sf.fileName, why: clip(String(e?.message ?? e), 120) })
+      }
+    }
+  }
+  res.props = budget.total
+  res.props_searched = budget.searched
+  return res
+}
+
 let out
 if (input.op === "parse") out = parse(input.files)
 else if (input.op === "callers") out = callers(input.file, input.pos)
 else if (input.op === "references") out = references(input.file, input.pos)
 else if (input.op === "check") out = check(input.file, input.text)
+else if (input.op === "semantics") out = semantics(input.files, input.limit)
 else out = { error: `unknown op ${input.op}` }
 process.stdout.write(JSON.stringify(out))

@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
-"""Turn the Phase 7 ledger lines of every dossier build log into one record per change request or defect.
+"""Turn the Phase 7 ledger lines of every dossier build log into one record per change request, defect or objection.
 
-Phase 7 writes what the code lenses (style, architecture, performance, tests) asked for as
+Phase 7 writes what the review passes (defects, design, or architecture, simplicity and surface
+in the deep layout; tests when due) asked for as
 one-line ledger entries in a dossier's `## Build log`, and later lines say what became of
-each: resolved, demoted, merged into another, overruled by an arbitration. That history is
+each: resolved, demoted, merged into another, overruled by an arbitration. A dossier built
+before the passes names the lens of that time (style, architecture, performance, correctness,
+security, ux): those names stay readable. An objection is read from its own lines: `OBJECTION:`
+files it, `OBJECTION-AMENDED:` resolves it, and a `FACT-RULED: objection` line overrules it
+(`not-a-defect`, `third-party`, `owner-accepted`) or defers it (`follow-up`). That history is
 the only evidence of which review requests were worth acting on, and it is scattered over
 hundreds of free-form lines. This script reads it back into structured records so that
 (a) a reviewer can be told, before it starts, what was already demoted or overruled on the
@@ -51,9 +56,15 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
 
-LENSES = ("style", "architecture", "performance", "tests", "ux")
-LENS_ALIAS = {"style": "style", "architecture": "architecture", "arch": "architecture",
-              "performance": "performance", "perf": "performance", "tests": "tests", "test": "tests", "ux": "ux"}
+# The passes of today (`review_shards.LAYOUTS`), then the lenses of the dossiers built before them.
+# `facts` is not a lens: it is the ledger name of the requests `fact_gate.py --crs` writes.
+LENSES = ("defects", "design", "simplicity", "surface",
+          "style", "architecture", "performance", "correctness", "security", "tests", "ux", "facts")
+LENS_ALIAS = {"defects": "defects", "design": "design", "simplicity": "simplicity", "surface": "surface",
+              "style": "style", "architecture": "architecture", "arch": "architecture",
+              "performance": "performance", "perf": "performance", "correctness": "correctness",
+              "security": "security", "sec": "security", "tests": "tests", "test": "tests", "ux": "ux",
+              "facts": "facts"}
 FINALS = ("resolved", "accepted", "demoted", "merged", "not-resolved", "proven", "refuted",
           "deferred", "overruled", "unknown")
 LENS_RE = "|".join(LENS_ALIAS)
@@ -63,6 +74,13 @@ FULL_ID_RE = re.compile(rf"\b(CR|DEFECT)-({LENS_RE})-(\d+)\b")
 RULING_RE = re.compile(r"^(ARBITRATION|PROVISIONAL-RULING|RULING|CONFLICTS|ROUTING|"
                        r"DEFECT-FIXED|DEFECT-SETTLED|DEFECT-RULED)\b")
 ESCAPE_RE = re.compile(r"^(POST-MERGE|CI-FIX|STUB-FIX)\b")
+# An objection has lines of its own (`fact_gate.py` holds the change on them): filed, amended, ruled.
+OBJ_ID = r"OBJECTION-([a-z]+)-(?:r(\d+)-)?\d+"
+OBJ_DASH = r"\s+(?:—|–|--)\s+"
+OBJ_FILED_RE = re.compile(r"^OBJECTION:\s*(%s)%s(\S+)%s(blocking|should-fix)%s(.+)$" % (OBJ_ID, OBJ_DASH, OBJ_DASH, OBJ_DASH), re.S)
+OBJ_AMENDED_RE = re.compile(r"^OBJECTION-AMENDED:\s*(%s)%s(.+)$" % (OBJ_ID, OBJ_DASH), re.S)
+OBJ_RULED_RE = re.compile(r"^FACT-RULED:\s*objection\s+(%s)%s([a-z-]+):\s*(.+)$" % (OBJ_ID, OBJ_DASH), re.S)
+OBJ_RULED = {"not-a-defect": "overruled", "third-party": "overruled", "owner-accepted": "overruled", "follow-up": "deferred"}
 DEFERRED_RE = re.compile(r"(?:^|[\s(])D-(\d+)\s+([a-z][a-z-]*)\b")
 OVERRULE_RE = re.compile(r"\b(overrid\w*|overrul\w*|rejected|declin\w*|withdrawn|not applied|"
                          r"dropped|stands against)\b", re.I)
@@ -248,6 +266,27 @@ def parse_dossier(path: str, repo: str) -> Parsed:
     parsed = Parsed(entries=entries, baseline=bm.group(1) if bm else None)
     recs: dict[str, dict[str, Any]] = {}
     for n, entry in enumerate(entries):
+        om = OBJ_FILED_RE.match(entry)
+        if om:
+            if om.group(1) not in recs and om.group(2) in LENS_ALIAS:
+                where = PATH_START_RE.match(om.group(4))
+                recs[om.group(1)] = {
+                    "repo": repo, "dossier": did, "dossier_path": path, "date": date,
+                    "lens": LENS_ALIAS[om.group(2)], "id": om.group(1), "kind": "OBJECTION",
+                    "round_filed": int(om.group(3) or 1), "claim": re.sub(r"\s*\(r\d+ [^()]*\)$", "", " ".join(om.group(6).split())),
+                    "path": where.group(1) if where else "", "line": int(where.group(2)) if where and where.group(2) else None,
+                    "severity": om.group(5), "events": [{"round": int(om.group(3) or 1), "status": "filed", "text": entry[:200]}],
+                    "rulings": [], "final": "unknown"}
+            continue
+        am, rm = OBJ_AMENDED_RE.match(entry), OBJ_RULED_RE.match(entry)
+        if am or rm:
+            rec = recs.get((am or rm).group(1))  # type: ignore[union-attr]
+            status = "resolved" if am else OBJ_RULED.get(rm.group(4), "")  # type: ignore[union-attr]
+            if rec is not None and status:
+                rec["events"].append({"round": rec["round_filed"], "status": status, "text": entry[:200]})
+                if rm:
+                    rec["rulings"].append({"kind": "FACT-RULED", "text": entry[:300]})
+            continue
         lm = LEDGER_RE.match(entry)
         if lm:
             rnd, lens, body = int(lm.group(1)), LENS_ALIAS[lm.group(2)], lm.group(3)
@@ -457,6 +496,15 @@ x
 - POST-MERGE: fix in src/z.rs:44 after a crash
 - D-3 latent-bug swallowed error — src/y.rs:12
 - D-4 architecture duplicated insert
+- r1 design: CR-design-1 name the unit — src/b.rs:9 — accepted
+- r1 defects: DEFECT-defects-1 proven — test_y red on abc1234
+- OBJECTION: OBJECTION-design-1 — src/b.rs:40 — should-fix — the catalog returns its load time, and no caller reads it (r1 design s1)
+- OBJECTION: OBJECTION-design-2 — `src/b.rs:70` — blocking — the loader retries, and the caller retries too (r1 design s1)
+- OBJECTION: OBJECTION-design-r2-1 — src/f.rs:3 — should-fix — the flag has one value (r2 design)
+- OBJECTION: OBJECTION-design-3 — src/b.rs:90 — should-fix — nobody answered this one (r1 design s1)
+- OBJECTION-AMENDED: OBJECTION-design-1 — abc1234 the contract drops loaded_at
+- FACT-RULED: objection OBJECTION-design-2 — not-a-defect: the caller at src/c.rs:7 passes retries 0, so one layer retries
+- FACT-RULED: objection OBJECTION-design-r2-1 — follow-up: ENG-140 removes the flag with the client
 """
 
 
@@ -491,6 +539,15 @@ def selftest() -> int:
         check("escapes: post-merge and latent-bug only", [e["kind"] for e in p.escapes] == ["POST-MERGE", "deferred-latent-bug"])
         check("escape paths", p.escapes[0]["paths"] == ["src/z.rs:44"] and p.escapes[1]["paths"] == ["src/y.rs:12"])
         check("first round-1 entry index", p.first_r1 == 1)
+        check("the passes of today are lenses of the ledger", recs["CR-design-1"]["final"] == "accepted" and recs["DEFECT-defects-1"]["final"] == "proven")
+        check("an amended objection is resolved, with its place and claim",
+              recs["OBJECTION-design-1"]["final"] == "resolved" and (recs["OBJECTION-design-1"]["path"], recs["OBJECTION-design-1"]["line"]) == ("src/b.rs", 40)
+              and recs["OBJECTION-design-1"]["claim"] == "the catalog returns its load time, and no caller reads it" and recs["OBJECTION-design-1"]["kind"] == "OBJECTION")
+        check("an objection ruled not-a-defect is overruled, and its ruling is kept",
+              recs["OBJECTION-design-2"]["final"] == "overruled" and "src/c.rs:7" in recs["OBJECTION-design-2"]["rulings"][0]["text"] and recs["OBJECTION-design-2"]["severity"] == "blocking")
+        check("a later round's objection is a record of its own, and a follow-up defers it",
+              recs["OBJECTION-design-r2-1"]["final"] == "deferred" and recs["OBJECTION-design-r2-1"]["round_filed"] == 2)
+        check("an objection nobody answered has no final", recs["OBJECTION-design-3"]["final"] == "unknown")
         st = stats(p.records)
         check("acted-on rate", st["style"]["acted_on"] == 0.5)
         check("same_path suffix", same_path("a/b/c.rs", "c.rs") and not same_path("a/bc.rs", "c.rs"))
@@ -508,7 +565,10 @@ def selftest() -> int:
         with redirect_stdout(buf):
             cmd_for_paths(ns)
         out = buf.getvalue()
-        check("for-paths prints field block", out.startswith("REVIEW_LEDGER: |") and "demoted — index the scan" in out and "1 entries for 2 paths (0 expired)" in out)
+        check("for-paths prints field block, and an overruled objection on the path is in it with its ruling",
+              out.startswith("REVIEW_LEDGER: |") and "demoted — index the scan" in out and "2 entries for 2 paths (0 expired)" in out
+              and "src/b.rs:70  design  OBJECTION-design-2 (W-117, 2026-03-02)  overruled — the loader retries, and the caller retries too" in out
+              and "ruling: FACT-RULED: objection OBJECTION-design-2 — not-a-defect: the caller at src/c.rs:7" in out and "OBJECTION-design-1" not in out)
     print(f"selftest: {len(failures)} failure(s)")
     return 1 if failures else 0
 

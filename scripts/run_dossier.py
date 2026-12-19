@@ -493,6 +493,10 @@ CI_NEVER_STARTED_NEXT = ("Next step: do NOT end the turn with RUNNER: WAITING ci
                          "State in your summary that CI did not run on PR #{n} (not that it failed; GitHub's mergeability for it is "
                          "unknown and a close/reopen did not start a run), then end the turn with `RUNNER: FAILED CI never started on "
                          "PR #{n}: GitHub created no workflow run for the head, the owner must unstick the PR` so it is reported as a blocker.")
+# `wait_ci.py` exit 9: nothing failed and nothing passed, because every check was skipped.
+CI_VACUOUS_NEXT = ("Next step: CI ran no check on #{n} (every check was skipped), so it verified nothing: this is not a green. "
+                      "Do not wait on CI for this head again. Take the verdict from a local run: the full gate list "
+                      "(`run_gates.py <gates file> --root <X> --build-log <dossier>`, without `--round`) and the tests your suite runner names.")
 MARKER = re.compile(r"^RUNNER:\s*(STAGE-DONE|WAITING|DONE|REPLAN|FAILED|ENV)\b[ \t]*(.*)$")
 # A FAILED whose reason says the owner sent the dossier back to /plan is a REPLAN under an older wording.
 REPLAN_WORDS = re.compile(r"\b(sent|send|sending|go(?:es|ing)?)\s+back\s+to\s+/?plan\b|\bre-?plan(?:ned|ning)?\b.*\b(ruling|ruled|owner)\b", re.I)
@@ -3067,7 +3071,7 @@ class Runner:
                             rkey = self.start_parent_resolve(parent)
                             resolving[n] = (parent, rkey, time.monotonic() + env_num("ASD_PARENT_RESOLVE_TIMEOUT", 4 * 3600), time.monotonic())
                             continue
-                        if p.returncode not in (0, 1, 3, 6, 7, 8, 9):   # 8: a workflow file did not parse (red: fix the YAML)
+                        if p.returncode not in (0, 1, 3, 6, 7, 8, 9):   # 8: a workflow file did not parse (red: fix the YAML); 9: every check was skipped
                             tail = f"(wait_ci exit {p.returncode}) " + tail
                         out[n] = (verdict, tail)
                 if self.stopping:
@@ -3697,6 +3701,7 @@ class Runner:
                 self.send("\n".join((f"CI RESULT {n}: never-started CI did not run on #{n} (it did not fail): {t} "
                                           + (CI_NEVER_STARTED_NEXT if n in self.ci_never_started else CI_PARENT_NEXT).format(n=n))
                                          if v == "never-started"
+                                         else f"CI RESULT {n}: vacuous {t} {CI_VACUOUS_NEXT.format(n=n)}" if v == "vacuous"
                                          else f"CI RESULT {n}: {v} {t}".rstrip() for n, v, t in res))
                 continue
             qids = [i for i in ids if QUESTION_ID.search(i)]

@@ -64,7 +64,8 @@ log` (append-only, `log` only) and any section that contains it, and a new body
 that holds a heading of the section's own level or higher.
 
 `sync-contract` refuses once the build log has a `- MERGE` line (the files then hold
-implementation detail; amend `## Contract` by hand, public members only). Before that it
+implementation detail; `rf_contract_drift.py --amend` writes a changed signature, and a member
+is added or removed by hand). Before that it
 rebuilds each `### <path>` code block under `## Contract` from
 that file under `--root` (signatures, doc comments and constants, bodies as
 `…`; the extraction is code_nav.py's: .rs, .py, .cs and TypeScript/JavaScript), writes the dossier, then
@@ -1217,12 +1218,13 @@ def sync_contract(text: str, root: str) -> tuple[str, list[str], list[str]]:
     if not blocks:
         raise Refused("`## Contract` holds no `### <path>` code block")
     # #535: once a MERGE line is in the build log the files hold implementation (private members, bodies' helpers);
-    # rebuilding would write them into `## Contract`. A review-round amendment is made by hand instead.
+    # rebuilding would write them into `## Contract`. A review-round amendment is made member by member instead.
     if re.search(r"^\s*[-*]\s*MERGE\b", text.split("\n## Build log", 1)[-1] if "\n## Build log" in text else "", re.M):
         raise Refused("the build log has a MERGE line: sync-contract would write the implemented files' private members "
-                      "into `## Contract`. Amend the contract by hand (`replace-section '## Contract'`) with the added "
-                      "public members only, then log `CONTRACT-AMEND:` and re-run the contract review "
-                      "(references/work-on/phase-7-conditional.md)")
+                      "into `## Contract`. For a member whose signature the code changed, run `rf_contract_drift.py "
+                      "--root X --dossier DOSSIER --amend --log DOSSIER`. Add or remove a member by hand "
+                      "(`replace-section '## Contract'`, public members only), log `CONTRACT-AMEND:` and re-run the "
+                      "contract review (references/work-on/phase-7-conditional.md)")
     notes: list[str] = []
     baseline = baseline_of(text)
     if baseline:
@@ -1811,7 +1813,8 @@ def selftest() -> int:
             sync_contract(DOS.replace("- first\n", "- first\n- MERGE P1 merged at abc1234\n"), td)
             check("sync-contract refuses after a MERGE line (#535)", False)
         except Refused as err:
-            check("sync-contract refuses after a MERGE line (#535)", "amend the contract by hand" in str(err).lower())
+            check("sync-contract refuses after a MERGE line (#535)",
+                  "rf_contract_drift.py" in str(err) and "member by hand" in str(err))
         MIXED = ("## Contract\n\n### New: `src/lib.rs`\n\n```rust\nstale\n```\n\n"
                  "### Changed: `src/Existing.cs`\n\nThe `Run` method now takes a token.\n\n## Build log\n\n- x\n")
         mnew, mnotes, mprob = sync_contract(MIXED, td)

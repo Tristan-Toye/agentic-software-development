@@ -46,8 +46,10 @@ library or framework provides>; gap: <what is missing, with the evidence>`, or
 (`/work-on` Phase 9).
 
 State the size next to the census: `Size: ~<n> production lines (<per
-package>), budget <plan.max_production_lines>`. Over the budget, the split or
-the decision row of Phase 3 ("Scope") is already made; the line names it.
+package>); expect ~<m>`. `<n>` is your estimate. `<m>` is the number that
+`plan_gates.py size --estimate <n>` prints for it (Phase 3, "Scope"). The line
+is a record for the reader and for later plans. No check reads it against a
+number.
 
 Write `touches_state: true|false` in the front matter. When `true`, copy the
 findings file's `## State sources` into `## Approach` as `### State sources`
@@ -177,7 +179,7 @@ that will never see the tests. The contract is the only thing they share.
 
 **A default flip needs its census named.** When a contract makes an always-on behaviour opt-in (absent = off), mark its `## Decisions` row `DEFAULT-FLIP:` and list in the work packages the owners of every test asserting the codes or messages it emits and every expected-defaults dump; `/work-on` Phase 3 logs the search as `CENSUS-EMITTED:`.
 
-**A call-site list names every registry (`Registries:`).** When the contract adds a member of an enumerated kind (a table, a route or page, a permission, a tool), grep the repository for an existing sibling's identifier (an existing table's schema export, an existing page's path). Each hit that holds the sibling only as one entry of a list or map is a whole-kind registry: a seed policy, a map of shared pages, a permission table. List every one on one `Registries: <path> — <what it lists>` line of `## Contract`, and give each to a work package or make it a contract-commit item: a registry in no package's `OWNED_PATHS` is a call site the build finds only after the merge. Write `Registries: none — <what was grepped>` when there is none. `plan_gates.py` fails a plan that adds a table, route, page or permission with no `Registries:` line.
+**A call-site list names every registry (`Registries:`).** When the contract adds a member of an enumerated kind (a table, a route or page, a permission, a tool), grep the repository for an existing sibling's identifier (an existing table's schema export, an existing page's path). Each hit that holds the sibling only as one entry of a list or map is a whole-kind registry: a seed policy, a map of shared pages, a permission table. List every one on one `Registries: <path> — <what it lists>` line of `## Contract`, and give each to a work package or make it a contract-commit item: a registry in no package's `OWNED_PATHS` is a call site the build finds only after the merge. Write `Registries: none — <what was grepped>` when there is none.
 
 **Fixtures and coverage specs are registries too (#860).** Run the sibling grep with no file-type filter: a JSON fixture directory, a snapshot, a seed file that holds one entry per member of the kind is a registry, and so is a spec that imports the source registry and iterates it (`for … of`, `Object.keys`, `.each`) to assert that every member has such an entry. Grep the specs that import the registry for those loops as well. Name both on the `Registries:` line and give them to a package. Worked example: the contract adds a chat tool `searchOrders`. `grep -rn "listVendors" .` (an existing sibling tool, no `--include`) hits `src/chat/tools/index.ts` (the source registry) and `tests/fixtures/chat-transcripts/listVendors.json` (a fixture directory with one transcript part per tool), and the grep of specs that import `tools/index.ts` finds `tests/chat/tool-coverage.spec.ts`, which loops over the registry and loads `chat-transcripts/<tool>.json`. The line reads `Registries: src/chat/tools/index.ts — chat tools; tests/fixtures/chat-transcripts/ — one transcript part per tool; tests/chat/tool-coverage.spec.ts — asserts a fixture for each registered tool`, and the fixture directory belongs to the package that adds the tool, so the coverage spec is green at the first test round, not the second. The contract reviewer asks the same question of each new tool or table: are its fixture and coverage registries listed?
 
@@ -262,8 +264,8 @@ packages `Depends on` nothing: the libraries compile at that commit.
 Numbered, and each one names the observation that would prove it false. Write
 the concrete numbers. Every criterion must be reachable from the contract — a
 criterion the contract cannot express is a gap in the contract, so fix the
-contract. Each criterion takes one of two shapes (`formats/dossier.md` §
-"Criterion shapes"; Phase 5 enforces them):
+contract. Two shapes help (`formats/dossier.md` § "Criterion shapes"); no
+check reads the shape:
 
 - **EARS**, for behaviour — `The <system> shall <response>.` (always),
   `When <trigger>, the <system> shall <response>.` (event), `While <state>, …`

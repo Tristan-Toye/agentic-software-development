@@ -149,7 +149,7 @@ only what needs the owner's judgement:
   product does for someone outside the code (see the ask policy above).
 - **Issues:** a blocker you cannot fix inside the dossier's scope, a failure
   you cannot attribute, evidence that the dossier is wrong or obsolete, a
-  conflict between review lenses.
+  conflict between the findings of two review passes.
 - **Actions outside the run's standing authority** (below): merging, a push
   to a protected branch, a force-push or history rewrite, a ticket create or
   transition, deleting anything not the run's own, finalizing time logs,

@@ -25,6 +25,7 @@ Prints one line per block, longest first, at most `--max` of them (the rest are 
 then one summary line for the build log:
 
     DUPLICATES: <n> blocks in <k> changed files (longest <m> lines) | none in <k> changed files
+    DUPLICATES: not measured — <why>        (no changed file is source this script reads)
 
 `--field` prints the same as one `DUPLICATES: |` payload block; `--out FILE.json` writes the
 blocks and the summary as JSON; `--log DOSSIER` appends the summary line to the dossier's
@@ -32,13 +33,18 @@ blocks and the summary as JSON; `--log DOSSIER` appends the summary line to the 
 
 # What is compared
 
-Source files (`.rs`, `.py`, `.cs`) outside the directories `code_nav.SKIP_DIRS` names plus
+Source files (`.rs`, `.py`, `.cs`, and TypeScript and JavaScript: `.ts .tsx .mts .cts .js .jsx .mjs .cjs`) outside the directories `code_nav.SKIP_DIRS` names plus
 `inspiration-repos`, `research` and `.discovery` (staging copies of the same code), read once from the working tree. Test files are neither
 source nor twin unless `--include-tests` is given. A line is normalised by removing all
 whitespace and emptying string literals; comment-only lines, bracket/punctuation-only lines,
-`use`/`import`/`using`/`from ... import` lines and lines under 4 non-space characters are
-ignored, so a window is 8 consecutive lines that carry code. The twin is another file, or the
-same file with no overlap. A block length counts normalised lines, not file lines.
+`use`/`import`/`using`/`from ... import` lines (a TypeScript `import {` or `export {` list
+that runs over several lines is skipped whole, and so is `export * from`) and lines under 4
+non-space characters are ignored, so a window is 8 consecutive lines that carry code. A window
+with fewer than 6 different lines is not compared: with the strings emptied, the arms of a
+`switch` over string cases, a union of `{ type: "..." }` members and a table of literals all read
+the same wherever they occur, and none of them is copied logic (`rf_value_sets.py` reports a
+repeated list of values). The twin is another file, or the same file with no overlap. A block
+length counts normalised lines, not file lines.
 
 Exit codes: 0 the report printed (blocks or none); 2 unusable input (not a git repository, an
 unknown base).
@@ -63,11 +69,13 @@ import code_nav
 import review_signals as rs
 
 WINDOW = 8
-EXT = {".rs", ".py", ".cs"}
+MIN_DISTINCT = 6  # a window with fewer different lines is a table, a list or switch arms, not logic
+EXT = {".rs", ".py", ".cs", *code_nav.TS_EXTS}
 EXTRA_SKIP = {"inspiration-repos", "research", ".discovery"}
 TEST_PATH = re.compile(rs.TEST_PATH.pattern + r"|(^|/)[^/]*Tests?/")
 TRIVIAL = re.compile(r"^[\W_]*$")
-IMPORT = re.compile(r"^(use|import|using|from\s+\S+\s+import)\b")
+IMPORT = re.compile(r"^(use|import|using|from\s+\S+\s+import)\b|^export\s*\*")
+TS_LIST_OPEN = re.compile(r"^(import\b|export\s+(type\s+)?\{)[^;]*\{[^}]*$|^export\s+(type\s+)?\{[^}]*$")
 MAX_TWINS = 50
 
 
@@ -113,7 +121,16 @@ def load(root: str, path: str) -> tuple[list[int], list[int]]:
     except OSError:
         return [], []
     nums, hs = [], []
+    in_list = False  # inside a TypeScript import or re-export list that runs over several lines
     for n, line in enumerate(raw.split("\n"), 1):
+        if ext in code_nav.TS_EXTS:
+            s = line.strip()
+            if in_list:
+                in_list = "}" not in s
+                continue
+            if TS_LIST_OPEN.match(s):
+                in_list = True
+                continue
         norm = normalise(line, ext)
         if norm is not None:
             nums.append(n)
@@ -136,6 +153,8 @@ def find_blocks(root: str, base: str, head: str, include_tests: bool) -> tuple[l
         nums.append(ns)
         hashes.append(hs)
         for i in range(len(hs) - WINDOW + 1):
+            if len(set(hs[i:i + WINDOW])) < MIN_DISTINCT:
+                continue
             k = hash(tuple(hs[i:i + WINDOW]))
             if k not in first:
                 first[k] = (fi, i)
@@ -155,7 +174,7 @@ def find_blocks(root: str, base: str, head: str, include_tests: bool) -> tuple[l
         runs: list[list[tuple[int, list[tuple[int, int]]]]] = []
         for i in range(len(hs) - WINDOW + 1):
             twins: list[tuple[int, int]] = []
-            if any(flag[i:i + WINDOW]):
+            if any(flag[i:i + WINDOW]) and len(set(hs[i:i + WINDOW])) >= MIN_DISTINCT:
                 k = hash(tuple(hs[i:i + WINDOW]))
                 cands = [first[k]] + more.get(k, [])
                 twins = [(tf, ti) for tf, ti in cands if (tf != fi or abs(ti - i) >= WINDOW)
@@ -231,8 +250,10 @@ def report(root: str, base: str, head: str, cap: int, include_tests: bool = Fals
         lines.append(f"... {len(blocks) - cap} more (raise --max to list them)")
     if blocks:
         summary = f"DUPLICATES: {len(blocks)} blocks in {k} changed files (longest {blocks[0]['lines']} lines)"
-    else:
+    elif k:
         summary = f"DUPLICATES: none in {k} changed files"
+    else:
+        summary = f"DUPLICATES: not measured — {rs.unread_note(rs.added_lines(root, base, head)[0])}"
     return lines, summary, blocks
 
 
@@ -315,6 +336,48 @@ def selftest() -> int:
         commit("solo")
         _, summary, _ = report(repo, "HEAD~1", "HEAD", 30)
         check("none", summary == "DUPLICATES: none in 1 changed files", summary)
+        # TypeScript: a copied component is found, a shared import list is not a duplicate
+        imports = ["import {", "  alphaHelper,", "  betaHelper,", "  gammaHelper,", "  deltaHelper,", "  epsilonHelper,",
+                   "  zetaHelper,", "  etaHelper,", "  thetaHelper,", "  iotaHelper,", '} from "./helpers"']
+        ts_body = ["export function Control(props: Props) {", "  const [busy, setBusy] = useState(false)",
+                   "  const onChange = async (next: boolean) => {", "    setBusy(true)", "    const result = await props.save(next)",
+                   "    if (!result.success) toast.error(result.error)", "    setBusy(false)", "  }",
+                   "  return <Switch checked={props.enabled} disabled={busy} onCheckedChange={onChange} />", "}"]
+        os.makedirs(os.path.join(repo, "web"))
+        put("web/phone.tsx", "\n".join(imports + ts_body) + "\n")
+        run("add", "-A")
+        commit("ts base")
+        put("web/web-calls.tsx", "\n".join(imports + ["// the web switch"] + ts_body) + "\n")
+        put("web/web-calls.spec.tsx", "\n".join(ts_body) + "\n")
+        run("add", "-A")
+        commit("ts change")
+        ts_lines, ts_summary, ts_blocks = report(repo, "HEAD~1", "HEAD", 30)
+        check("typescript: the copied component is one block", len(ts_blocks) == 1
+              and ts_lines[0].startswith("web/web-calls.tsx:13-21  ==  web/phone.tsx:12-20  (8 lines)"), ts_lines)
+        check("typescript: the summary counts the source file, not the spec", ts_summary == "DUPLICATES: 1 blocks in 1 changed files (longest 8 lines)", ts_summary)
+        put("web/only-imports.tsx", "\n".join(imports) + "\nexport const one = alphaHelper\n")
+        run("add", "-A")
+        commit("ts imports")
+        _, ts_summary, _ = report(repo, "HEAD~1", "HEAD", 30)
+        check("typescript: a repeated import list is not a duplicate", ts_summary == "DUPLICATES: none in 1 changed files", ts_summary)
+        arms = lambda fn, names: "\n".join([f"export function {fn}(kind: Kind): string {{", "  switch (kind) {"] + [
+            line for n in names for line in (f'    case "{n}":', f'      return "{n} text"')] + ["  }", "}"]) + "\n"
+        put("web/labels.ts", arms("labelOf", ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"]))
+        run("add", "-A")
+        commit("ts arms base")
+        put("web/messages.ts", arms("messageOf", ["one", "two", "three", "four", "five", "six"]))
+        run("add", "-A")
+        commit("ts arms")
+        _, arms_summary, _ = report(repo, "HEAD~1", "HEAD", 30)
+        check("typescript: switch arms over other string cases are not a duplicate",
+              arms_summary == "DUPLICATES: none in 1 changed files", arms_summary)
+        put("notes.kt", "fun a() {}\n")
+        run("add", "-A")
+        commit("kt")
+        _, kt_summary, _ = report(repo, "HEAD~1", "HEAD", 30)
+        check("a range with no source this script reads says not measured",
+              kt_summary == "DUPLICATES: not measured — no file this check reads among the 1 changed non-test files (.kt 1)", kt_summary)
+        run("reset", "-q", "--hard", "HEAD~6")
         dos = os.path.join(repo, "W-1.md")
         put("W-1.md", "---\nid: W-1\n---\n\n# T\n\n## Build log\n\n- first\n")
         with contextlib.redirect_stdout(io.StringIO()) as out:

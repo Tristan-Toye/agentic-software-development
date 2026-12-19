@@ -9,7 +9,7 @@ detect:
   - go.mod :: (github\.com/casbin/casbin|github\.com/osohq/go-oso|github\.com/openfga/go-sdk|github\.com/authzed/authzed-go|github\.com/cerbos/cerbos-sdk-go|github\.com/cedar-policy/cedar-go)
   - *.csproj :: Include="(Casbin\.NET|OpenFga\.Sdk|Cerbos\.Sdk|Authzed\.Net)[\w.]*"
   - Gemfile :: (?m)^\s*gem\s+["'](pundit|cancancan|action_policy)["']
-roles: [implementer, plan, integration-test-author, reviewer:architecture, reviewer:correctness]
+roles: [implementer, plan, integration-test-author, reviewer:architecture, reviewer:correctness, reviewer:security]
 ---
 
 # Authorisation

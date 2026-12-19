@@ -105,6 +105,8 @@ did not parse (GitHub names such a run by the file's path and starts none of its
 jobs, so it never shows in `gh pr checks`): checked when no run appears (before
 the parent check) and before an all-green verdict, since the workflows that did
 parse can be green while the broken one never ran. Fix the YAML and push.
+On exit 9 take the verdict from a local run of the gates and the suite. The
+logged line ends `; no check ran: not a verdict`.
 
 Two GitHub states are not taken at face value. A check can keep reading
 `pending` after its run finished (config-harness #801, 2026-12-10: "Changed
@@ -574,7 +576,11 @@ def ci_line(checks: list[dict], sha: str | None) -> str:
     failed = sum(1 for c in checks if c.get("bucket") in BAD_BUCKETS)
     passed = sum(1 for c in checks if c.get("bucket") == "pass")
     urls = [m.group(0) for c in checks if (m := RUN_URL_RE.search(str(c.get("link") or "")))]
-    return f"SUITE: ci run {urls[0] if urls else 'n/a'} on {(sha or 'unknown')[:12]} — {failed} failed / {passed} passed"
+    return (f"SUITE: ci run {urls[0] if urls else 'n/a'} on {(sha or 'unknown')[:12]} — {failed} failed / {passed} passed"
+            + ("" if failed or passed else NO_VERDICT_TAIL))
+
+
+NO_VERDICT_TAIL = "; no check ran: not a verdict"
 
 
 def write_ci_line(args: argparse.Namespace, checks: list[dict], sha: str | None) -> None:
@@ -927,6 +933,30 @@ def selftest() -> int:
         check("--log writes the SUITE: ci line with run url, sha and counts",
               "- SUITE: ci run https://github.com/o/r/actions/runs/111 on abcdef012345 — 1 failed / 1 passed\n" in got)
         check("the --log line matches the format the phase doc names", re.search(r"^- SUITE: ci run \S+ on \S+ — \d+ failed / \d+ passed$", got, re.M) is not None)
+
+        # 1d. Every check skipped: nothing failed and nothing passed, so CI verified nothing. Exit 9, and the line says so.
+        dos2 = os.path.join(td, "W-2.md")
+        open(dos2, "w", encoding="utf-8").write("---\nid: W-2\n---\n\n# T\n\n## Build log\n\n- first\n")
+        skipped = [{"name": n, "state": "SKIPPED", "bucket": "skipping", "link": "https://github.com/o/r/actions/runs/112/job/%d" % i, "workflow": "CI"}
+                   for i, n in enumerate(("plan", "preview", "scan"))]
+
+        def runner_skip(cmd: list[str]) -> tuple[int, str, str]:
+            if cmd[:3] == ["gh", "pr", "checks"]:
+                return 0, json.dumps(skipped), ""
+            if cmd[:3] == ["gh", "pr", "view"]:
+                return 0, json.dumps({"headRefOid": "abcdef0123456789", "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN"}), ""
+            if cmd[:3] == ["gh", "run", "view"]:
+                return 0, "abcdef0123456789\n", ""
+            return 0, "[]", ""
+
+        err_skip = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err_skip):
+            rc_skip = main(["--pr", "6", "--log", dos2, "--interval", "0.01"], runner=runner_skip)
+        got2 = open(dos2, encoding="utf-8").read()
+        check("a run in which every check was skipped is vacuous: exit 9, never green",
+              rc_skip == 9 and "verified nothing" in err_skip.getvalue())
+        check("its logged line says that no check ran",
+              "- SUITE: ci run https://github.com/o/r/actions/runs/112 on abcdef012345 — 0 failed / 0 passed; no check ran: not a verdict\n" in got2)
 
     # 2. a failure, with a fake --log-failed body that includes a huge line.
     huge = "boom" * 20000

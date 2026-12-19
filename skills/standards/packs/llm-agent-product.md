@@ -6,7 +6,7 @@ detect:
   - pyproject.toml :: (?m)(^|["'\s,\[])(anthropic|openai|langchain[\w-]*|llama[-_]index[\w-]*)\b
   - requirements*.txt :: (?m)^\s*(anthropic|openai|langchain[\w-]*|llama[-_]index[\w-]*)\b
   - Pipfile :: (?m)^\s*(anthropic|openai|langchain[\w-]*|llama[-_]index[\w-]*)\s*=
-roles: [implementer, plan, reviewer:architecture, reviewer:correctness]
+roles: [implementer, plan, reviewer:architecture, reviewer:correctness, reviewer:security]
 ---
 
 # Language-model products

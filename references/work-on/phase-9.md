@@ -56,8 +56,12 @@
    (through `implementer` for code, with the user for a judgement call),
    run `python3 ${PLUGIN_ROOT}/scripts/merge_guard.py` before committing the merge (it must
    exit 0; `/resolve-merge` Step 2 says how to read it), and
-   if the resolution touched the blast radius, **get the runner's verdict on
-   the merged head and re-run the three review lenses** before you go on.
+   if the resolution touched a file of the review's shard plan, **get the
+   runner's verdict on the merged head and review the resolution** before you
+   go on: make the shard plan again from `origin/<target>` (`phase-7`, "Shard
+   the scope, once per sweep"), then re-run the review passes on each shard
+   that holds a file the resolution touched. A plan with another id owes the
+   whole sweep again, and `review_shards.py --coverage` names the passes.
    **Bookkeeping-only merges re-run nothing**: when the sync (merge plus finalize) touched only `docs/adr/**`
    and `docs/learned-rules*.md`, the suite and review evidence already in the
    dossier stands — run the validators, not the tests.
@@ -164,6 +168,31 @@
     sweep its literal construction sites by text, because no build on the wrong
     platform names the misses.
 
+    **Run the gates over the whole change on that head**, after the last
+    commit that changes a source file:
+    `python3 ${PLUGIN_ROOT}/scripts/run_gates.py <gates file> --root <X> --round --affected-since <baseline_commit> --round-tests <the new and affected test gates> --build-log <live dossier>`.
+    The round checks of Phase 7 each ran on a part of the change; this run is
+    the one the PR gate reads. A red gate is answered by a change to the code,
+    or to the gate's command when it reads files that are not part of the
+    change, never by a line that explains it. Under `SUITE-RUNNER: ci` a CI
+    run on that tree with no failed check and at least one passed check
+    stands in for this run; a run in which every check was skipped is no
+    verdict. A document committed after the run does not make it stale; a
+    source file does.
+
+    **Write down every problem you know of, before the description.** Ask
+    working memory: *what product-code issues are you aware of that this run
+    did not tackle?* Sweep everything the run laid eyes on — the
+    primary-surface files you read in full, every arbitration's evidence,
+    every review reply, every change request demoted for missing evidence,
+    every `TOUCHED_BEYOND` path you accepted — verify each `path:line`, and
+    log each one that has no line yet: `dossier_edit.py log <dossier>
+    'NOTICED: <path:line> — <kind> — <issue>'`. The PR gate reads these lines.
+    One that names a file of this change holds the pull request until the
+    problem is fixed or ruled (`phase-7`, "Answer the measured facts"); the
+    others are listed in the description. A problem you keep in memory only
+    reaches nobody.
+
     **Produce the review packet** on the head the PR will carry: one command,
     `python3 ${PLUGIN_ROOT}/scripts/review_packet.py all --dossier <ID> --base <BASE> --log`,
     writes six JSON files under `.discovery/review-packet/<ID>/` and one
@@ -183,8 +212,7 @@
     leaked dossier id is a leaked local path. Two sections:
    `## Summary` — the problem and what this change does, from `## Problem` and
    `## Approach`, for a reviewer who has never seen the dossier.    `## What
-   changed` — opens with the `Size:` line (production and test lines apart,
-   `phase-9-review-packet`), then grouped by theme, with the non-obvious choices explained and the
+   changed` — grouped by theme, with the non-obvious choices explained and the
    verification stated. When Phase 8b drafted a rule, add a `## Pending
    ratification` section carrying the rule text, why, and its trail. Reference
    the **ticket** (its key, and its URL under `tracker.kind: linear`).
@@ -199,14 +227,27 @@
    paths>`, dossiers not `done`, and the retiring ones among them: "W-0NN
    retires the device-code flow this PR also hardens"), so a reviewer sees
    what is temporary. Add one line per `DEP-AUDIT:` advisory the build log
-   records as new (Phase 7). Check the written description before it is
+   records as new (Phase 7). **Append what the build kept, as the script
+   prints it**:
+   `python3 ${PLUGIN_ROOT}/scripts/fact_gate.py --root <X> --base origin/<target> --dossier <live dossier> --pr-section`
+   prints `## Kept exceptions` (each measured fact the build ruled and did not
+   fix) and `## Known issues` (each noticed problem it kept). Never shorten or
+   reword them: the person who reviews the PR decides on what the build kept.
+   Check the written description before it is
    posted: `python3 ${PLUGIN_ROOT}/scripts/validate_pipeline.py --root <X>
    --pr-gate --dossier <ID> --base origin/<target> --pr-body <draft>`. It
-   refuses a description with no `Size:` line (production and test lines
-   apart, within 10 percent of the diff, saying `over budget` when it is), with
+   refuses a description with
    no `## Why not the built-in / simplest option` section when the dossier's
-   `Built-in:` line is not `none`, or a knowledge file over 80 lines (under `delivery.tests_pr: stacked` add `--tests-head`/`--tests-body`, see the stacked block below), test lines over `plan.max_test_ratio` times the production lines with no `over ratio` reason, and a
-   `MOVED-CRITERION:` build-log line with no comment URL. The PR title is `<TICKET-KEY>: <title>`; under the profile's `commits.subject:
+   `Built-in:` line is not `none` (under `delivery.tests_pr: stacked` add `--tests-head`/`--tests-body`, see the stacked block below), and a
+   `MOVED-CRITERION:` build-log line with no comment URL. **It also refuses
+   what no profile switch turns off**: an open `fact_gate.py` item, a kept
+   exception or known issue the description does not list, no green gate run
+   over the whole change on the final source tree, a lens pass of the
+   shard plan with no complete return, and a kind of finding that an earlier
+   review already had with no route (`phase-8.md`, 8c). Each refusal names the command that
+   answers it. A build-log line you type answers none of them. The gate also writes the size it measured
+   to the build log (`SIZE: built <n> production lines (estimate <n>)`): a record that tells a later
+   plan what its estimate comes to. No check reads it against a number. The PR title is `<TICKET-KEY>: <title>`; under the profile's `commits.subject:
    conventional` it is `type(scope): summary`, and the key goes in the body
    only. **In local mode scrub the dossier ID and every
    `.discovery/` path** — they are local and gitignored. In committed mode
@@ -289,6 +330,17 @@
    proofs go to the PR's `## Proofs` section and to the ticket, and the build
    log gets its `PROOFS:` line. The validator refuses `status: pr` without it.
    The ticket comment of step 6 then names the proofs too.
+   **Signed local verdict (profile `delivery.evidence: signed`).** CI gives no
+   verdict for a pull request when every check is skipped (`wait_ci.py` exit
+   9). The verdict is then the local gate run. `run_gates.py --build-log`
+   writes the `GATES: run` line and, below it, an `EVIDENCE:` line that it
+   signs with the key of this machine. Copy both lines into the PR description
+   under `## Local verdict`. The PR gate refuses a local run when the build
+   log or the description has no `EVIDENCE:` line that `evidence.py` accepts.
+   Never type or edit an `EVIDENCE:` line. When the machine has no key, stop
+   and ask the owner to run `python3 ${PLUGIN_ROOT}/scripts/evidence.py
+   keygen` once.
+
    **Stacked tests PR (profile `delivery.tests_pr: stacked`).** `python3
    ${PLUGIN_ROOT}/scripts/repo_profile.py get delivery.tests_pr --root <repo>`
    says which; `inline` (the default) skips this block and the PR is one, as
@@ -305,21 +357,33 @@
    off (a file the build added is removed; a test file that already existed
    on the base and was modified or deleted is restored to its base version,
    never deleted), cuts the tests branch from that commit with one commit that
-   brings the tests back, runs `--verify` on the functional branch (`pnpm
-   check` and knip must stay green there: an export only a test used is fixed
-   on the functional branch, never by keeping a test on it) and prints
+   brings the tests back, runs `--verify` on the functional branch and prints
    `TEST-LINES:`, `PRODUCTION-LINES:` and `RATIO:`. `TESTS-BRANCH: none` means
-   the build changed no test file: there is no tests PR. Then:
+   the build changed no test file: there is no tests PR. The tests PR takes
+   spec and test files and the helpers under `testing/`, `__mocks__/` and
+   `e2e/`. A story (`*.stories.*`) stays on the functional branch and is not
+   counted as production.
 
-   1. Open the functional PR as step 4 says (its description's `## What
-      changed` opens with the `Size:` line; the test lines are the tests PR's).
+   The verdict of the check belongs to the tree that lands, and that is the
+   tests branch. Exit 3 with `VERIFY: split-only` means that only the
+   functional branch fails: a test that left was the one user of an export or
+   a helper. Copy the `VERIFY: split-only` line into the functional PR
+   description under `## What changed`. Do not add a suppression, an ignore
+   entry or a new export for it. When the target's CI checks the functional
+   branch alone (the target is not a stub branch), pass `--strict-functional`:
+   on that failure the script undoes the split and exits 4. Run it again with
+   `--keep <test file>` for each test that uses the named export or helper,
+   and those tests stay in the functional PR. Exit 1 is a failure of the whole
+   tree: fix it. Then:
+
+   1. Open the functional PR as step 4 says.
    2. Push `<branch>-tests` and open the tests PR **ready, never draft**
       (`pr_draft_state.py` does not own it), with base = the functional branch,
       title `test(<scope>): tests for #N` (N the functional PR), the **same
       scrutiny label** as the functional PR (`gh pr view N --json labels`,
       then `gh pr edit M --add-label`), and a description with the test lines,
-      the production lines and the ratio to `plan.max_test_ratio`; over the
-      ratio it says `over ratio` and why.
+      the production lines and their ratio, as `split_tests_pr.py` printed
+      them.
    3. Edit the functional PR's description to add `Tests: #M (stacked on
       this PR)`.
    4. Run the PR gate with the tests branch: `--pr-gate ... --tests-head
@@ -379,29 +443,29 @@
 7. **Finalize the Tempo session** (`references/time-logging.md`) and report the
    block. If finalize refuses — below the floor, or across a day boundary — say
    so and let the user hand-log. Never invent a duration.
- 8. **Capture the deferred issues.** Your awareness of the code is at its
-    highest now, and chat dies with the session; a later `/deferred` cannot
-    reconstruct what you read here. Start from the `NOTICED:` lines in
-    `## Build log` (`dossier_edit.py section <dossier> 'Build log' --all`; every stage logged them as it went, so a run whose stages
-    were separate processes keeps them), then ask working memory: *what
-    product-code issues are you aware of that this run did not tackle?* Sweep everything
-    the run laid eyes on — the primary-surface files you read in full, every
-    arbitration's evidence, every review reply, the `NOTICED:` harvest, every
-    change request demoted for missing evidence, every `TOUCHED_BEYOND` path
-    you accepted — write every item down before judging any, verify each
-    `path:line`, and record each one in the structured record
+ 8. **Record the deferred issues.** The list is the `## Known issues` section
+    of the PR description (step 3): every noticed problem the build kept. The
+    recall is step 2's, before the gate. A problem you remember only now is
+    one more `NOTICED:` line, and step 3's gate command runs again before you
+    go on. With `features.deferred: false` this step is `skipped — disabled
+    by repo profile (features.deferred)`: the PR description is then the only
+    list, and the gate has asked a tracker key for each follow-up. Record
+    each listed issue that has no `D-<n>` yet in the structured record
     `.discovery/deferred/<ID>.yaml`:
 
     ```
-    python3 scripts/build_records.py deferred add <ID> --kind <kind> --title '<title>' \
+    python3 scripts/build_records.py deferred add <ID> --kind <bug|latent-bug|architecture|performance|duplication|ssot|security> --title '<title>' \
         --loc <path:line> --evidence '<path:line — what you saw>' --fix '<proposed fix>' \
         --boundary '<none|internal|external>' --blast-radius '<risk>' \
         --note 'effort: <S|M|L>' --source '<own reads|NOTICED harvest|review replies>' --log <dossier>
     ```
 
-    Every item carries `boundary` and `effort`, test tooling and other
-    non-product items included: you judge them best now, and the dashboard
-    and `/fix-deferred` triage on them. `boundary` is what a fix crosses
+    Every item carries `boundary` and `effort`: the dashboard and
+    `/fix-deferred` triage on them. The script admits a problem in product
+    code only (`bug`, `latent-bug`, `architecture`, `performance`,
+    `duplication`, `ssot`, `security`). A naming, style or test note is fixed
+    in this change or dropped. A tooling, CI or pipeline problem goes to a
+    tracker issue or the report's footer. `boundary` is what a fix crosses
     (`none`; `internal` — a signature or module seam; `external` — a route,
     schema, event, config key or CLI with consumers); `effort` is `S` (under
     an hour), `M` (hours) or `L` (days), as `/deferred` defines them. `--log`
@@ -410,8 +474,9 @@
 
     No issue is a real answer: `build_records.py deferred none <ID>
     --source 'own reads' --log <dossier>` writes `items: []` plus the
-    sources. Defend it or do not write it. The D-IDs are minted here, once; the `/deferred` run that
-    follows — normally the very next command — reuses them and appends what
+    sources. Defend it or do not write it. A follow-up that Phase 7 ruled
+    already has its `D-<n>`; the `/deferred` run that
+    follows — normally the very next command — reuses the ids and appends what
     its own recall adds. Capture only; `/deferred` renders the report.
  9. **Report**: the ticket, the branch, the PR URL (and the tests PR's, when stacked), the suite runner and
     its final run (the CI run URL, or `local`), the arbitration count by
@@ -419,7 +484,8 @@
     survived, or skipped and why), the ADRs extracted, the drafted rules
     awaiting ratification, any graduation issues (created or awaiting your
     yes), the Tempo block, which dossiers this
-    unblocks, and the deferred
+    unblocks, how many kept exceptions and known issues the PR description
+    lists, and the deferred
     count from step 8 — `N deferred issues captured; /deferred renders them`
     — with the worst risk named in one clause when N is not zero.
 

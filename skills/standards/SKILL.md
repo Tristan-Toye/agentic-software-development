@@ -14,7 +14,7 @@ field; in a session of your own, read them in this order:
 1. **Core** — [engineering-standards.md](engineering-standards.md): priority →
    CR severity, how the standards apply, the citable rules (`TCG`), the plugin
    rules (`ASD`), security, and C#/backend conventions. With it,
-   `references/design-principles.md` and the reviewer lenses.
+   `references/design-principles.md` and the reviewer's question sets.
 2. **Technology packs** — [packs/](packs/README.md): one file per technology
    family (React, SQL migrations, authorisation, ...). A pack applies when the
    repository's manifests declare its technology and the change touches its

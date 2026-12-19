@@ -302,22 +302,26 @@ Step 6 as `--to-dossier`, run the batch once more for the rest, and go on.
 
 Call `phase_checkpoint` for `Fix-deferred — Step 5 — Review`.
 
-Run one review round with the `style` and `architecture` lenses, scoped to
-this branch's diff (`<fork>..HEAD` of `<WT>`). Compose each lens's payload with
-`compose_payloads.py --kind reviewer --review-base <fork>` (the same call
-/work-on's Phase 7 makes), then call the `phase7-review` workflow **once** with
-`args` an array of one object per lens, exactly:
+Run one review round with the passes `defects` and `design`, scoped to
+this branch's diff (`<fork>..HEAD` of `<WT>`). A fix is new code: `defects`
+reads it against the contract and the criteria, `design` against the
+structure around it. Compose each pass's payload with
+`compose_payloads.py --kind reviewer --set LENS=<pass> --review-base <fork>`
+(the same call /work-on's Phase 7 makes), then call the `phase7-review`
+workflow **once** with `args` an array of one object per pass, exactly:
 
 ```
-{ "lens": "style | architecture", "label": "r1 style", "round": 1,
+{ "lens": "defects | design", "label": "r1 design", "round": 1,
   "payloadPath": "<the linted reviewer final, absolute, under <WT>/.agent-staging/>",
   "payloadSha256": "<its hash>", "reportDir": "<WT>/.agent-staging/reviews" }
 ```
 
 (`pluginRoot` is an arg of the `phase4-wave` items only: `phase7-review` takes
 none, and never a pasted payload.) The workflow keeps each verbatim document in
-`reportDir` and returns one structured object per lens: read those, not the
-documents.
+`reportDir` and returns one structured object per pass: read those, not the
+documents. An `OBJECTION-n` is answered as Phase 7 answers one
+(`references/work-on/phase-7.md`, "Answer every objection before the fix
+round").
 
 Every change request is fixed in this run and lands in this stacked pull
 request: a review finding never becomes an open deferred item that holds the
@@ -329,15 +333,15 @@ the round:
 
    ```bash
    python3 ${PLUGIN_ROOT}/scripts/build_records.py deferred add <ID> --root <WT> --log <DOSSIER> \
-     --title '<the CR claim>' --kind <style|architecture> --loc '<path:line>' \
+     --title '<the CR claim>' --kind <bug|latent-bug|architecture|performance|duplication|ssot|security> --loc '<path:line>' \
      --evidence '<the CR evidence>' --fix '<its Required line>' \
      --boundary '<contract boundary>' --blast-radius '<blast radius>' --source 'fix-deferred review'
    python3 ${PLUGIN_ROOT}/scripts/build_records.py deferred set <ID> D-n --state fixing --root <WT> --log <DOSSIER>
    ```
 
-2. Triage it the way Step 2 triages an item: a direct fix (the usual case for
-   style and architecture findings), or, only when it truly needs one, an
-   owner question or its own dossier (`--to-dossier` in Step 6). Never "later".
+2. Triage it the way Step 2 triages an item: a direct fix (the usual case),
+   or, only when it truly needs one, an owner question or its own dossier
+   (`--to-dossier` in Step 6). Never "later".
 3. All direct fixes of the round go back through Step 4 together: one wave,
    one merge, test first, and after it the round check (`run_gates.py --round
    --affected-since`) plus the full tests of the packages the round changed,
@@ -349,6 +353,17 @@ again after its fix was merged did not converge: ask the owner about that one
 (Step 2's question form), and never loop on it. Each item fixed here goes to
 Step 6 like any direct item (`--fixed D-n=<sha>`), and the pull request body
 counts the review rounds and the items they added.
+
+Then hold the branch on the fact gate:
+`python3 ${PLUGIN_ROOT}/scripts/fact_gate.py --root <WT> --base <fork> --dossier <DOSSIER>`.
+Exit 1 means an item is open: a measured fact on the lines the fixes wrote, a
+`NOTICED:` line, an objection of this review, or a contract member whose
+signature the code does not carry. Answer each as
+`references/work-on/phase-7.md` says ("Answer the measured facts"). A fix that
+moved a contract member on purpose is an amendment:
+`rf_contract_drift.py --root <WT> --dossier <DOSSIER> --amend --log <DOSSIER>`
+writes the signature, and you update the documentation of that member when the
+fix moved what it promises.
 
 ## Step 6 — The pull request
 
@@ -415,7 +430,11 @@ uses it, the record rides in that PR.
 
 Under `stub` and `ci` mode, wait for the PR's CI with `wait_ci.py --pr <N>`
 after it (the number is in the printed URL): green ends the step; a red job
-is read through its digest and goes back through Step 4 once. A red job that is the
+is read through its digest and goes back through Step 4 once. Exit 9 (no check
+ran: a workflow that triggers only for another base branch reports its jobs as
+skipped) is no verdict: run the full gates list once on the head
+(`run_gates.py <gates file> --root <WT>`), and never log that CI run as green.
+A red job that is the
 repo's declared recovery, inherited from the dossier branch (sealed backup lacking a
 name the dossier made required), is not Step 4 work and not an owner question:
 `ci_recover.py recover` reseals on the dossier branch and pushes; wait again.

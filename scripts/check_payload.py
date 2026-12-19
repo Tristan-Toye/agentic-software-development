@@ -288,7 +288,7 @@ FIELDS: dict[str, dict[str, set[str]]] = {
         # from a payload composed before the rename. GROUPS requires one of the two.
         "optional": {
             "PACKAGE", "CRITERIA", "CRS", "CR_EXCERPTS", "FAILURES", "SHARED_IDIOM",
-            "VERIFY_EMBEDDED", "BASELINE_COUNTS_FROM", "COMMIT_ENV", "COMMIT_SUBJECT",
+            "VERIFY_EMBEDDED", "BASELINE_COUNTS_FROM", "COMMIT_ENV", "COMMIT_SUBJECT", "SELF_CHECK",
             # layers 2 and 3 of the standards, and the profile's glossary
             "PACKS", "REPO_STANDARDS", "REPO_KNOWLEDGE", "VOCABULARY",
             "TICKET_KEY", "JIRA_KEY", "COMMENT_RULE", "LINT_COMMAND",
@@ -299,13 +299,13 @@ FIELDS: dict[str, dict[str, set[str]]] = {
         "optional": {
             "LENS_DOC", "DOSSIER", "SCOPE", "CONTRACT", "RUN_EVIDENCE", "CRITERIA",
             "CONTEXT_DOCS", "ARBITRATIONS", "PRIOR_CRS", "RULES", "SIGNALS",
-            # the code lenses' context map, and the correctness lens's diff file
-            "CONTEXT_MAP", "DIFF",
+            # a pass over product code: the question sets it must answer, its context map and its diff file
+            "QUESTION_SETS", "CONTEXT_MAP", "DIFF",
             # LENS: proof (and ux, optionally) — the captures, the base captures and the customer-data level
             "CAPTURES", "BEFORE", "DATA_CHECK",
             # LENS: plan, the /plan Phase 7 product-coherence review
             "PRODUCT_MODEL", "ADR_INDEX", "RELATED_DOSSIERS", "READER",
-            # layers 2 and 3 of the standards, and the profile's glossary (style lens)
+            # layers 2 and 3 of the standards, and the profile's glossary (a pass that asks the style set)
             "PACKS", "REPO_STANDARDS", "REPO_KNOWLEDGE", "VOCABULARY",
         },
     },
@@ -317,8 +317,10 @@ FIELDS: dict[str, dict[str, set[str]]] = {
         "required": {"WORKTREE_DIR", "CONTRACT", "OWNED_PATHS", "STUB_STYLE", "BUILD_CHECK"},
         "optional": {"DEFINITIONS"},
     },
+    # sub-agents/blast-radius-scout.md "Payload": the file list is one shard of the review plan
+    # (review_shards.py --out), never a list the scout makes.
     "blast-radius-scout": {
-        "required": {"WORKTREE_DIR", "BASELINE", "HEAD", "HINT"},
+        "required": {"WORKTREE_DIR", "BASELINE", "HEAD", "SHARD_FILE", "SHARD", "HINT"},
         "optional": set(),
     },
     "document-drafter": {
@@ -546,22 +548,6 @@ CONDITIONAL: dict[tuple[str, str, str], tuple[set[str], list[set[str]]]] = {
     ("implementer", "MODE", "build"): ({"PACKAGE", "CRITERIA"}, []),
     ("implementer", "MODE", "fix"): (set(), [{"CRS", "FAILURES"}]),
     ("reviewer", "LENS", "plan"): ({"DOSSIER", "CRITERIA", "CONTEXT_DOCS"}, []),
-    ("reviewer", "LENS", "style"): (
-        {"SCOPE", "CONTRACT", "RUN_EVIDENCE", "CRITERIA", "CONTEXT_DOCS", "ARBITRATIONS",
-         "RULES"}, []),
-    ("reviewer", "LENS", "architecture"): (
-        {"SCOPE", "CONTRACT", "RUN_EVIDENCE", "CRITERIA", "CONTEXT_DOCS", "ARBITRATIONS",
-         "RULES", "SIGNALS"}, []),
-    ("reviewer", "LENS", "performance"): (
-        {"SCOPE", "CONTRACT", "RUN_EVIDENCE", "CRITERIA", "CONTEXT_DOCS", "ARBITRATIONS",
-         "RULES"}, []),
-    # The one lens that sees the change: the diff and the dossier are its subject matter.
-    ("reviewer", "LENS", "correctness"): (
-        {"SCOPE", "CONTRACT", "RUN_EVIDENCE", "CRITERIA", "CONTEXT_DOCS", "ARBITRATIONS",
-         "RULES", "DOSSIER", "DIFF", "CONTEXT_MAP"}, []),
-    ("reviewer", "LENS", "ux"): (
-        {"SCOPE", "CONTRACT", "RUN_EVIDENCE", "CRITERIA", "CONTEXT_DOCS", "ARBITRATIONS",
-         "RULES"}, []),
     ("reviewer", "LENS", "tests"): (
         {"SCOPE", "CONTRACT", "RUN_EVIDENCE", "CRITERIA", "CONTEXT_DOCS", "ARBITRATIONS",
          "RULES"}, []),
@@ -570,6 +556,31 @@ CONDITIONAL: dict[tuple[str, str, str], tuple[set[str], list[set[str]]]] = {
     ("document-drafter", "MODE", "adr"): ({"DECISIONS"}, []),
     ("document-drafter", "MODE", "pr"): ({"DOSSIER-EXCERPTS"}, []),
 }
+
+
+def _load_script(name: str):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(name, os.path.join(os.path.dirname(os.path.abspath(__file__)), name + ".py"))
+    if spec is None or spec.loader is None:
+        raise OSError("cannot load %s" % name)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+# A pass over product code reads the change of its part: the diff, the dossier and the context map are its
+# subject matter, SIGNALS are the places the scripts marked, and QUESTION_SETS says what it must answer.
+# The passes are the rows of one table, review_shards.LAYOUTS; a pass added there is a lens here.
+PASS_FIELDS = frozenset({
+    "SCOPE", "CONTRACT", "RUN_EVIDENCE", "CRITERIA", "CONTEXT_DOCS", "ARBITRATIONS", "RULES",
+    "DOSSIER", "DIFF", "CONTEXT_MAP", "SIGNALS", "QUESTION_SETS",
+})
+_SHARDS = _load_script("review_shards")
+PASS_LENSES: tuple[str, ...] = tuple(_SHARDS.PASS_LENSES)
+QUESTION_SET_NAMES: tuple[str, ...] = tuple(_SHARDS.ALL_SETS)
+for _lens in PASS_LENSES:
+    CONDITIONAL[("reviewer", "LENS", _lens)] = (set(PASS_FIELDS), [])
 
 # A field line at the start of a line: NAME: value  /  NAME: |  — and the
 # annotated forms NAME (note): value / NAME(note): |, which lint as NAME.
@@ -785,15 +796,8 @@ def support_digest_findings(lines: list[str], kind: str | None) -> list[str]:
         return ["SUPPORT_DIGEST: %s" % exc]
     return ["SUPPORT_DIGEST: %s covers %s, which the integration author's read policy seals; "
             "rebuild it with support_digest.py build" % (path, p) for p in sealed]
-def _load_script(name: str):
-    import importlib.util
-    spec = importlib.util.spec_from_file_location(name, os.path.join(os.path.dirname(os.path.abspath(__file__)), name + ".py"))
-    if spec is None or spec.loader is None:
-        raise OSError("cannot load %s" % name)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
-    return module
+
+
 def relative_path_findings(lines: list[str]) -> list[str]:
     """A path-valued field carrying a relative path: it resolves against the
     subagent's cwd — the HOST SESSION's working directory — never against
@@ -2106,6 +2110,21 @@ def lint(lines: list[str], kind: str | None, worktree: str | None,
                         "criteria and never sees the code or the change (references/reviewer-lenses/proof.md)."
                         % name
                     )
+        if kind == "reviewer" and "QUESTION_SETS" in present:
+            lens = field_value(lines, "LENS")
+            named = next((rest for _n, found, rest in field_lines(lines) if found == "QUESTION_SETS"), "").replace(",", " ").split()
+            unknown = [name for name in named if name not in QUESTION_SET_NAMES]
+            if lens not in PASS_LENSES:
+                defects.append(
+                    "QUESTION_SETS is in a %s-lens payload. Only a pass over product code (%s) takes question sets."
+                    % (lens, ", ".join(PASS_LENSES))
+                )
+            elif unknown or not named:
+                defects.append(
+                    "QUESTION_SETS names %s; a question set is one of %s. The reviewer reads one file per set "
+                    "(references/reviewer-lenses/<set>.md), so a set that does not exist is a pass that asks nothing."
+                    % (", ".join(unknown) or "no set", ", ".join(QUESTION_SET_NAMES))
+                )
         for disc in ("MODE", "LENS"):
             wanted = {v for (k, d, v) in CONDITIONAL if k == kind and d == disc}
             if wanted and disc in present and field_value(lines, disc) not in wanted:
@@ -2619,19 +2638,35 @@ def _selftest_cases() -> int:
          fix_body, "implementer", True, "BASELINE_COUNTS_FROM", host="claude")
     case("#149: FAILURES with BASELINE_COUNTS_FROM lints clean",
          fix_body + "BASELINE_COUNTS_FROM: 7a1486b\n", "implementer", False, host="claude")
-    arch = (
-        "LENS: architecture\nWORKTREE_DIR: {REAL}\nSCOPE: |\n  src/a.rs :: f (changed)\n"
+    design = (
+        "LENS: design\nQUESTION_SETS: architecture simplicity style performance\n"
+        "DOSSIER: {REAL}/scripts/check.py\nDIFF: {REAL}/scripts/check.py\nCONTEXT_MAP: {REAL}/scripts/check.py\n"
+        "WORKTREE_DIR: {REAL}\nSCOPE: |\n  src/a.rs :: f (changed)\n"
         "CONTRACT: |\n  fn f()\nRUN_EVIDENCE: 3 passed\nCRITERIA: |\n  1. x\n"
         "STANDARDS: {REAL}/scripts/check.py\nRULES: none\nCONTEXT_DOCS: none\n"
         "ARBITRATIONS: none\nROUND: 1\n"
     )
-    case("#159: architecture round 1 requires SIGNALS",
-         arch, "reviewer", True, "SIGNALS", host="claude")
+    signals = "SIGNALS: |\n  FAILURE-SIGNALS: none\n"
+    case("#159: a pass over product code requires SIGNALS in round 1",
+         design, "reviewer", True, "SIGNALS", host="claude")
+    case("a pass with its signals lints clean", design + signals, "reviewer", False, host="claude")
     case("#159: a check round with PRIOR_CRS needs no SIGNALS",
-         arch.replace("ROUND: 1", "ROUND: 2") + "PRIOR_CRS: |\n  CR-1: x\n",
+         design.replace("ROUND: 1", "ROUND: 2") + "PRIOR_CRS: |\n  CR-1: x\n",
          "reviewer", False, host="claude")
     case("#159: round 2 without PRIOR_CRS still requires SIGNALS",
-         arch.replace("ROUND: 1", "ROUND: 2"), "reviewer", True, "SIGNALS", host="claude")
+         design.replace("ROUND: 1", "ROUND: 2"), "reviewer", True, "SIGNALS", host="claude")
+    for lens in PASS_LENSES:
+        case("every pass of the layout table is a lens: %s" % lens,
+             design.replace("LENS: design", "LENS: %s" % lens) + signals, "reviewer", False, host="claude")
+    case("a pass names the question sets it must answer",
+         design.replace("QUESTION_SETS: architecture simplicity style performance\n", "") + signals,
+         "reviewer", True, "QUESTION_SETS is missing", host="claude")
+    case("a question set that does not exist is refused",
+         design.replace("simplicity style", "simplicity taste") + signals,
+         "reviewer", True, "QUESTION_SETS names taste", host="claude")
+    case("a lens of the old one-lens-per-pass layout is refused",
+         design.replace("LENS: design", "LENS: correctness") + signals,
+         "reviewer", True, "takes one of", host="claude")
     case("unit author without a host warns that paths went unchecked",
          unit_ok, "unit-test-author", False, must_warn="no --host")
     case("unit author needs a style sample in one of its two forms",
@@ -3111,23 +3146,24 @@ def _selftest_cases() -> int:
         "CONTEXT_DOCS: {REAL}/tests/unit/test_retry.py\nROUND: 1\n"
     )
     case("reviewer plan clean", plan, "reviewer", False)
-    case("reviewer style needs scope",
-         plan.replace("LENS: plan", "LENS: style"), "reviewer", True, "SCOPE is missing")
+    case("a pass over product code needs its scope",
+         plan.replace("LENS: plan", "LENS: defects"), "reviewer", True, "SCOPE is missing")
+    case("the plan lens takes no question sets",
+         plan + "QUESTION_SETS: style\n", "reviewer", True, "QUESTION_SETS is in a plan-lens payload")
 
-    style = (
-        "LENS: style\nWORKTREE_DIR: {REAL}\nSCOPE: |\n  src/flush.py :: flush (changed)\n"
+    bare = (
+        "LENS: defects\nQUESTION_SETS: correctness\nWORKTREE_DIR: {REAL}\nSCOPE: |\n  src/flush.py :: flush (changed)\n"
         "CONTRACT: |\n  fn flush()\nRUN_EVIDENCE: |\n  3 passed\nCRITERIA: |\n  1. x\n"
         "STANDARDS: {REAL}/tests/unit/test_retry.py\n"
         "RULES: |\n  #### Resource Management\n  Prefer `with` over manual close.\n"
         "CONTEXT_DOCS: {REAL}/tests/unit/test_retry.py\nARBITRATIONS: none\nROUND: 1\n"
+        "SIGNALS: |\n  FAILURE-SIGNALS: none\n"
     )
-    case("reviewer style clean", style, "reviewer", False)
-    correctness = style.replace("LENS: style", "LENS: correctness")
-    case("the correctness lens needs its diff, the dossier and the context map",
-         correctness, "reviewer", True, "DIFF is missing")
-    case("reviewer correctness clean",
-         correctness + "DOSSIER: {REAL}/tests/unit/test_retry.py\nDIFF: {REAL}/tests/unit/test_retry.py\n"
-         "CONTEXT_MAP: {REAL}/tests/unit/test_retry.py\n", "reviewer", False)
+    case("a pass over product code needs its diff, the dossier and the context map",
+         bare, "reviewer", True, "DIFF is missing")
+    style = (bare + "DOSSIER: {REAL}/tests/unit/test_retry.py\nDIFF: {REAL}/tests/unit/test_retry.py\n"
+             "CONTEXT_MAP: {REAL}/tests/unit/test_retry.py\n")
+    case("reviewer defects pass clean", style, "reviewer", False)
     proof = ("LENS: proof\nWORKTREE_DIR: {REAL}\nSTANDARDS: {REAL}/tests/unit/test_retry.py\nROUND: 1\n"
              "CRITERIA: |\n  1. x (owner: t.py; env: gui)\nCAPTURES: {REAL}/tests/unit/test_retry.py\nDATA_CHECK: warn\n")
     case("reviewer proof clean", proof, "reviewer", False)
@@ -3135,7 +3171,7 @@ def _selftest_cases() -> int:
          "reviewer", True, "CAPTURES is missing")
     case("the proof lens never gets the diff", proof + "DIFF: {REAL}/tests/unit/test_retry.py\n",
          "reviewer", True, "never sees the code")
-    case("reviewer style needs rules",
+    case("a pass over product code needs rules",
          style.replace("RULES: |\n  #### Resource Management\n  Prefer `with` over manual close.\n", ""),
          "reviewer", True, "RULES is missing")
     case("a parenthetical after the field name lints as the field",
@@ -3312,7 +3348,7 @@ def _selftest_cases() -> int:
          "implementer", True, "shaped like a live secret")
 
     # a payload field whose tool the agent lacks (issue #104)
-    scout = "WORKTREE_DIR: {REAL}\nBASELINE: 3f2611f\nHEAD: e09ab77\nHINT: |\n  flush\n"
+    scout = "WORKTREE_DIR: {REAL}\nBASELINE: 3f2611f\nHEAD: e09ab77\nSHARD_FILE: {REAL}\nSHARD: 1\nHINT: |\n  flush\n"
     case("drafter without Write is refused", drafter, "document-drafter", True, "grants no Write",
          host="claude", tools=["Read", "Grep", "Glob"])
     case("drafter with Write is clean", drafter, "document-drafter", False,

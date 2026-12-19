@@ -1,9 +1,9 @@
-## LENS: ux
+## SET: ux
 
 Would a person using the changed screens know what they can do, and is it the
 right amount? You judge the screens the change adds or alters, from their UI
 code in `SCOPE` and, when `CAPTURES` is in your payload, from the screenshots
-(open each image). You do not review code style or speed.
+(open each image). This set does not judge code style or speed.
 
 - **Discoverability** — can a user tell what the control or page does, what
   they can search, filter or act on, and why a result, row or state appears

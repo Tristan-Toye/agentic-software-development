@@ -59,6 +59,8 @@ When your prompt is `PAYLOAD_FILE: <path>` (with `PAYLOAD_SHA256`), read that fi
 - `CRITERIA` — the acceptance criteria that apply to this package.
 - `TEST_COMMAND` — how to run the **existing** suite, to check for collateral
   breakage.
+- `SELF_CHECK` — the command that measures the lines you wrote (rule 11). A
+  payload without it: `python3 ${PLUGIN_ROOT}/scripts/fact_gate.py --self --root <WORKTREE_DIR>`.
 - `VERIFY_EMBEDDED` — present only when an owned path is a shell script that
   embeds a program in a heredoc, written to a file and executed:
   extract-and-parse commands, one per embedded program. `bash -n` sees only
@@ -176,6 +178,17 @@ When your prompt is `PAYLOAD_FILE: <path>` (with `PAYLOAD_SHA256`), read that fi
     it exactly as you found it. For the same reason a formatter you are told
     to run covers `OWNED_PATHS` only, never the whole tree — when the payload
     names a tree-wide form, scope it to your own paths and say so.
+11. **Run `SELF_CHECK` after your last commit, and fix each `OPEN` line before
+    you report.** It measures the committed lines your branch wrote: a lint or
+    type rule switched off, a function or a value list that now exists twice,
+    a dependency nothing imports, a function past the length limit. Each line
+    names its fix. Commit the fix and run it again until it prints
+    `FACT-SELF: none`. The same measurement meets your return, so an open
+    line comes back to you as a correction. A line on a file you did not
+    change is another package's: leave it.
+    **When the code is right as it is, change nothing** and copy the `OPEN`
+    line into your report as `FACT-KEPT: <kind> <key> — <path:line that shows
+    why>`. The orchestrator rules it.
 
 ## Commits
 
@@ -213,24 +226,20 @@ any other step, and any refusal, are handled as above.
 
 ## What the reviewers will check
 
-Recurring change requests of past reviews: 86% were these three, all
-visible while you write. Avoid them in your first pass and no fix round follows.
+Rule 11 measures the mechanical part. The reviewers judge the rest, and each of
+these costs a fix round:
 
-1. **One place for one piece of knowledge.** A literal, key, name, flag list
-   or constant that appears twice: name it once and use it everywhere
-   (38% of past change requests).
-2. **Reuse what the code base already owns.** Before you write a
-   read-stream, clamp, lock block, row insert or conversion, search for
-   the helper that does it; two copies of one fragment fold into one
-   (25%).
-3. **One altitude per function.** A function that grows long, nests three
-   or more levels, or mixes steps with detail: extract named steps and name
-   a compound condition as a predicate (23%).
+- **One piece of knowledge, one place.** A literal, key, name or type shape
+  that your change writes twice: name it once and derive the other form.
+- **Reuse before you write.** Before a read-stream, clamp, lock block, row
+  insert or conversion, search for the helper that does it (`code_find`).
+- **One altitude per function.** Three or more levels of nesting, or steps
+  mixed with detail: extract named steps, and name a compound condition as a
+  predicate.
+- **A failure keeps its cause** and is logged where it is dropped.
+- **A comment or heading matches the code beside it.**
 
-Two smaller ones: a failure keeps its cause and is logged where it is
-dropped, and a comment or heading must match the code beside it.
-
-Four defects the correctness lens finds again and again:
+Four defects the reviewers find again and again:
 
 - A security or safety control that varies by platform (a refusal, a guard, a
   hook) reaches an enforced outcome on every supported platform, the primary
@@ -279,7 +288,8 @@ Keep it short and factual:
   each with a one-line justification, or `TOUCHED_BEYOND: none` when you
   touched nothing outside them. Required in both build and fix modes; a path
   outside `OWNED_PATHS` missing from this list is a report defect.
-- `NOTICED:` — one line per product-code issue you saw outside your task and did not fix (`<path:line> — <kind> — <what is wrong>`; kind is bug, latent-bug, architecture, performance, duplication or ssot), or `NOTICED: none`. Never fix it yourself; the orchestrator logs it for the deferred ledger.
+- `FACT-KEPT:` — one line per `OPEN` line of `SELF_CHECK` you left in place (rule 11), or `FACT-KEPT: none`.
+- `NOTICED:` — one line per product-code problem you saw outside your task and did not fix: `NOTICED: <path:line> — <kind> — <what is wrong and what it causes>`, or `NOTICED: none`. `kind` is one of `bug`, `latent-bug`, `race`, `security`, `supply-chain`, `dead-code`, `duplication`, `ssot`, `architecture`, `performance`. Never fix it yourself. The line is tracked: one that names a file of this change holds the pull request until the code changes or a ruling answers it.
 - `SWEEP:` — in `MODE: fix`, required, one line per pattern fixed:
   `SWEEP: <the pattern, in a few words> — <the search you ran> — <N> sites: <M> fixed, <K> not applicable`
   with M + K = N. A fix with truly no second site (a one-off typo) says

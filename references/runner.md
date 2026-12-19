@@ -64,8 +64,13 @@ the recorded checkpoints.
       `waiting` (event `waiting on CI #<pr>`, state field `ci`), so the slot
       is free and the keep-alive ping runs exactly as in an owner wait; the
       next step takes a slot again, ahead of runs not yet started. A `wait_ci`
-      exit other than 0, 3, 6 and 7 (1 failed; 2, 4, 5 error, stale green, conflict)
-      is `red` with the exit code and its output in the summary. Exit 6 is
+      exit other than 0, 3, 6, 7 and 9 (1 failed; 2, 4, 5 error, stale green, conflict)
+      is `red` with the exit code and its output in the summary. Exit 9 is
+      `vacuous`: every check was skipped (a workflow that triggers only for
+      another base branch), so CI verified nothing. The session is told that
+      this is not a green, to take the verdict from a local run of the full
+      gate list and its suite runner's tests, and not to wait on CI for that
+      head again. Exit 6 is
       `never-started`: the PR head has no workflow run even after `wait_ci`
       re-triggered it once (`gh pr close` + `gh pr reopen`, once per head sha,
       never a force-push). It means CI did not run, not that it failed. The

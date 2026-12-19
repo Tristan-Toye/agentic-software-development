@@ -52,6 +52,7 @@
     },
     "merge_method": "merge",
     "tests_pr": "inline",
+    "evidence": "log",
     "host": "github",
     "token_file": null,
     "token_var": null
@@ -122,11 +123,24 @@
     "layer_rules": []
   },
   "plan": {
-    "max_production_lines": 800,
     "max_test_ratio": 1.5
   },
   "review": {
-    "frame_reviewers": []
+    "frame_reviewers": [],
+    "depth": "standard",
+    "shard_lines": 1500,
+    "shard_files": 25,
+    "function_lines": 100,
+    "judged": [
+      {
+        "family": "race-condition",
+        "reason": "no script can tell a race from an interleaving that is safe. The plan question `Writes that can meet` and the correctness questions of the reviewer ask about each shared write"
+      },
+      {
+        "family": "work-amplification",
+        "reason": "the findings are a second read or scan of data that another call already has; a script cannot see that two calls read the same data. The plan question `One reader` and the performance questions of the reviewer ask about it"
+      }
+    ]
   },
   "auto_work": {
     "mode": "full",

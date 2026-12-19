@@ -222,11 +222,11 @@ Checkpoint as `Phase 6 — proofs after`.
 
 ### Phase 7 — the proof lens
 
-In the first review round, spawn the `proof` lens beside the code lenses, in
+In the first review round, spawn the `proof` lens beside the review passes, in
 the same message, when the after bundle has a capture. It is a separate spawn,
-never an item of the `phase7-review` workflow call: that call takes the code
-lenses only (at most six: style, architecture, performance, correctness, tests,
-ux), so round 1 has up to seven spawns with the proof lens:
+never an item of the `phase7-review` workflow call: that call takes the passes
+of one scope shard, and `tests` when it is due. So round 1 of a change with
+one shard has the two passes, `tests` when due, and the proof lens:
 
 ```
 python3 ${PLUGIN_ROOT}/scripts/compose_payloads.py --kind reviewer --dossier <live dossier> --root <X> \

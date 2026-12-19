@@ -81,7 +81,7 @@ Check, in this order:
 
 11. **A layer on top.** Read `Existing surfaces:` in `## Approach`, then open
     the UI surfaces, models and mechanisms it names and search for one it
-    misses. A new surface, panel, flag or mechanism that does what an existing
+    misses; a plan with no such line gets the same search. A new surface, panel, flag or mechanism that does what an existing
     one does (or renders what another already renders) with an `add` verdict
     that gives no cost of extending is BLOCKING. A change that patches display,
     permission or status logic around related states modelled apart (the
@@ -95,11 +95,11 @@ Check, in this order:
     whose `Built-in:` line (or `STANDARD:` line) gives no `default:` and `gap:` with evidence, is
     BLOCKING: the plan uses the default, or records what it lacks.
 
-13. **Size.** Read `Size:` in `## Approach` and `plan.max_production_lines`
-    (`repo_profile.py get plan.max_production_lines`). Sum the production
-    lines the packages' owned paths imply. A dossier over the budget with no
-    split and no decision row that says why it stays whole is BLOCKING; an
-    estimate far below what the owned paths and contract imply is a P5.
+13. **Size.** Read `Size:` in `## Approach`. Sum the production lines that the
+    packages' owned paths and the contract imply. An estimate far below that
+    sum is a P5: name the packages the estimate leaves out. A first slice
+    that is useful alone, in a large change the plan keeps whole, is a P5
+    too. Size alone is never BLOCKING.
 
 14. **Documentation budget.** For each work package that writes a document
     into the repository (knowledge, product model, guide, rules file): does it
@@ -116,6 +116,23 @@ Check, in this order:
     related state does not), with no DECIDE row that says `remodel first` or
     why to layer on top, is BLOCKING. `touches_state: false` on a dossier that
     changes a status is BLOCKING.
+16. **One reader.** For each piece of data that two or more members of
+    `## Contract` need (a tree, a label list, a settings row): one member
+    reads it, and the others take it as a parameter. Two members that each
+    read the same data, or a member that reads inside a call that runs once
+    for each item of a list, is BLOCKING: name the reader and the parameter.
+17. **Writes that can meet.** For each member that reads shared state and
+    then writes it (check then write, read then change, two writes that
+    must both happen): its docstring names the lock, the transaction or the
+    unique constraint that makes this safe. Members that lock the same rows
+    use the same key and the same order. A member with no such statement is
+    BLOCKING: the contract is the referee later, and no test fails on a race
+    that the contract does not rule out.
+18. **Registries.** When `## Contract` adds a member of an enumerated kind (a
+    table, a route or page, a permission, a tool), grep the repository for a
+    sibling's identifier. A file that holds every member of the kind as one
+    entry of a list or a map, and that no work package and no contract-commit
+    item owns, is BLOCKING: name the file.
 
 ### Product coherence — when `PRODUCT_MODEL` is in your payload
 

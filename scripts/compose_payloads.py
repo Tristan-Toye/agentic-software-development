@@ -119,7 +119,7 @@ composes, so it needs only `--root` and `--contract-paths`.
 
 Where CONTRACT comes from depends on the phase. The Phase 4 kinds (both test
 authors, the integration author, an implementer in MODE build) paste the
-`--contract-paths` files, which are still stubs. A reviewer's code lens and an
+`--contract-paths` files, which are still stubs. A reviewer's pass and an
 implementer in MODE fix run after the merge, when those files hold the
 implementation, so their CONTRACT is the dossier's `## Contract` section,
 byte for byte (an empty section is refused) and `--contract-paths` is refused
@@ -300,6 +300,19 @@ def dossier_minus_build_log(text: str) -> str:
     `## Build log`", because a Read with no limit returns the whole file)."""
     match = re.search(r"^## Build log\s*$", text, re.MULTILINE)
     return text if not match else text[: match.start()].rstrip("\n") + "\n"
+
+
+def dossier_for_review(text: str) -> str:
+    """The dossier a reviewer of the merged code reads for what the change is for: no `## Build log`, and no
+    `## Contract` body, because the payload hands the contract over as `CONTRACT` and a second copy is read twice
+    (the contract is three quarters of a typical dossier)."""
+    text = dossier_minus_build_log(text)
+    match = re.search(r"^## Contract[ \t]*$", text, re.MULTILINE)
+    if not match:
+        return text
+    after = re.search(r"^## ", text[match.end():], re.MULTILINE)
+    rest = text[match.end() + after.start():] if after else ""
+    return text[: match.end()] + "\n\nThe contract is the `CONTRACT` field of your payload.\n\n" + rest
 
 
 def work_packages(text: str) -> list[list[str]]:
@@ -505,7 +518,7 @@ def stage_oversized(fields: list, out_path: str, root: str) -> None:
 
 
 def dossier_contract(dossier_text: str, args: argparse.Namespace, who: str) -> str:
-    """CONTRACT for a spawn that runs after the merge (a reviewer's code lens, an
+    """CONTRACT for a spawn that runs after the merge (a reviewer's pass, an
     implementer in MODE fix): the dossier's `## Contract` section, verbatim. The
     contract files then hold the implementation, which is not what the field is
     the authority on, so naming them is refused rather than quietly ignored."""
@@ -712,6 +725,16 @@ def gates_test_command(root: str, dossier_text: str, dossier_id: str, since: str
     # the round check and the full list are the orchestrator's and CI's (run_gates.py, "The round check").
     cmd += " --round --round-kinds " + kinds
     return cmd + " --affected-since %s" % since if since else cmd
+
+
+def self_check_command(root: str, base: str = "") -> str:
+    """SELF_CHECK: the command an implementer runs before it reports, the measured facts on the lines
+    its branch wrote (`fact_gate.py --self`). The same measurement meets its return
+    (`verify_return.py --facts`). BASE is given in MODE fix, where the branch is older than the round;
+    without it the script measures from the commit the branch started at."""
+    cmd = "python3 %s --self --root %s" % (
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "fact_gate.py"), shlex.quote(root))
+    return cmd + " --base %s" % base if base else cmd
 
 
 def logged_test_command(cmd: str, dossier_id: str, tag: str) -> str:
@@ -926,14 +949,25 @@ def load_packs(plugin_root: str) -> list[dict]:
     return out
 
 
+def pass_sets(lens: str | None) -> tuple[str, ...]:
+    """Every question set the reviewer pass LENS can be asked, over all layouts of `review_shards.LAYOUTS` (the one
+    table of the passes); empty when LENS is not a pass over product code."""
+    shards = _load("review_shards")
+    return tuple(name for name in shards.ALL_SETS if any(name in passes.get(lens, ()) for passes in shards.LAYOUTS.values()))
+
+
 def role_takes(pack_roles: list[str], role: str) -> bool:
-    """`reviewer` in a pack reaches every lens; `plan` also reaches the plan lens; the
-    orchestrator, who writes the contract, reads every pack that applies."""
+    """`reviewer` in a pack reaches every lens; `plan` also reaches the plan lens; `reviewer:<set>`
+    reaches the pass that answers that question set (`reviewer:style` reaches `design` and `surface`);
+    the orchestrator, who writes the contract, reads every pack that applies."""
     if role == "orchestrator":
         return True
     lens_of = role.split(":", 1)[1] if role.startswith("reviewer:") else None
+    mine = pass_sets(lens_of)
     for r in pack_roles:
         if r == role or (lens_of and r == "reviewer") or (lens_of == "plan" and r == "plan"):
+            return True
+        if r.startswith("reviewer:") and r.split(":", 1)[1] in mine:
             return True
     return False
 
@@ -1042,6 +1076,10 @@ def select_standards(root: str, plugin_root: str, role: str, scope: list[str], p
     lens_role = role.split(":", 1)[0]
     std = profile.get("standards", {})
     named = list(std.get(role, [])) + (list(std.get(lens_role, [])) if lens_role != role else [])
+    if role.startswith("reviewer:"):
+        # A pass reads what the profile names for each of its question sets.
+        named += [rel for name in pass_sets(role.split(":", 1)[1]) for rel in std.get("reviewer:" + name, [])]
+        named = list(dict.fromkeys(named))
     out_repo: list[str] = []
     for rel in named + repo_files:
         path = rel if os.path.isabs(rel) else os.path.join(root, rel)
@@ -1311,7 +1349,8 @@ def add_standards(ctx: dict, fields: dict, role: str, staged: bool) -> None:
         if role in TEST_AUTHOR_ROLES and "CITATION" not in sets:
             fields["CITATION"] = Field("CITATION", CITATION_NO_COMMENTS, block=True)
     glossary = profile.get("glossary")
-    wants_vocab = role in TEST_AUTHOR_ROLES or role in ("implementer", "reviewer:style")
+    wants_vocab = (role in TEST_AUTHOR_ROLES or role == "implementer"
+                   or (role.startswith("reviewer:") and "style" in pass_sets(role.split(":", 1)[1])))
     if glossary and wants_vocab and "VOCABULARY" not in sets:
         gpath = glossary if os.path.isabs(glossary) else os.path.join(root, glossary)
         if not os.path.isfile(gpath):
@@ -1417,7 +1456,9 @@ def compose_implementer(ctx: dict) -> list[Field]:
     --test-command: `run_gates.py` over the run's gates file, see
     `gates_test_command`), else judgement
     (the orchestrator verifies these in its own shell first —
-    `references/work-on/phase-4.md`) — @@FILL. CRS/FAILURES (fix mode): pure
+    `references/work-on/phase-4.md`) — @@FILL. SELF_CHECK: mechanical, the
+    `fact_gate.py --self` command over the agent's worktree (`self_check_command`;
+    MODE fix names the commit the round starts at). CRS/FAILURES (fix mode): pure
     judgement (the merged review change requests, or a failing test's
     output) — always @@FILL unless given with --set. SHARED_IDIOM/
     VERIFY_EMBEDDED: optional judgement, included only when --set names
@@ -1456,7 +1497,7 @@ def compose_implementer(ctx: dict) -> list[Field]:
             owned_paths = [p.strip().strip("`") for p in row[1].split(",") if p.strip()]
         if "CRS" not in sets and "FAILURES" not in sets:
             fields["CRS"] = Field("CRS", placeholder(
-                "CRS", "the merged change-request documents from the lenses, "
+                "CRS", "the merged change-request documents from the review passes, "
                 "verbatim, plus any user arbitration that overrides one"), block=True)
     fields["MODE"] = Field("MODE", mode)
 
@@ -1505,6 +1546,11 @@ def compose_implementer(ctx: dict) -> list[Field]:
         run_root=getattr(args, "pkg_root", None) or "", kinds="lint") if mode == "fix" else None
     if lint_cmd:
         fields["LINT_COMMAND"] = Field("LINT_COMMAND", lint_cmd)
+    # MODE fix names the commit the round starts at: the branch is older than the round, and the
+    # agent answers only for the lines it writes now.
+    work_root = getattr(args, "pkg_root", None) or sets.get("WORKTREE_DIR") or fields["WORKTREE_DIR"].value
+    fix_base = (getattr(args, "base", None) or git_out(root, "rev-parse", "HEAD")[1].strip()) if mode == "fix" else ""
+    fields["SELF_CHECK"] = Field("SELF_CHECK", self_check_command(work_root, fix_base))
     fields["HOOKS"] = Field(
         "HOOKS", args.hooks if args.hooks else placeholder(
             "HOOKS", "what this repo's commit hooks do to a partly migrated tree, or "
@@ -1552,7 +1598,7 @@ def compose_implementer(ctx: dict) -> list[Field]:
     order = (["WORKTREE_DIR", "BRANCH", "MODE", "CONTRACT"]
              + (["PACKAGE", "SHARED_IDIOM", "OWNED_PATHS", "CRITERIA"] if mode == "build"
                 else ["CRS", "CR_EXCERPTS", "FAILURES", "OWNED_PATHS"])
-             + ["TEST_COMMAND", "LINT_COMMAND", "HOOKS", "COMMIT_ENV", "VERIFY_EMBEDDED", "STANDARDS", "PACKS", "REPO_STANDARDS", "REPO_KNOWLEDGE", "COMMENT_RULE", "VOCABULARY",
+             + ["TEST_COMMAND", "LINT_COMMAND", "SELF_CHECK", "HOOKS", "COMMIT_ENV", "VERIFY_EMBEDDED", "STANDARDS", "PACKS", "REPO_STANDARDS", "REPO_KNOWLEDGE", "COMMENT_RULE", "VOCABULARY",
                 "TICKET_KEY", "COMMIT_SUBJECT"])
     return ordered(fields, order)
 
@@ -2196,18 +2242,21 @@ REVIEW_DIFF_SKIP = re.compile(
 REVIEW_DIFF_TEST = re.compile(r"(^|/)(tests?|__tests__|[^/]*Tests?)/|(^|/)test_[^/]*$|_tests?\.[a-z]+$|\.(test|spec)\.[a-z]+$")
 
 
-def review_diff(root: str, base: str) -> str:
-    """The change the correctness lens reads, as one file it can read in parts: source
+def review_diff(root: str, base: str, only: list[str] | None = None) -> str:
+    """The change a review pass reads, as one file it can read in parts: source
     files first, then tests; lock files, snapshots, images and the pipeline's own records
     left out. It opens with an index (path, added and removed lines, the line range of that
-    file's hunks in this file), because a large change cannot be read in one Read."""
+    file's hunks in this file), because a large change cannot be read in one Read. `only`
+    keeps these paths, the files of one review shard: a lens that is handed the whole of a
+    large change reads a part of it."""
     def git(*argv: str) -> str:
         done = subprocess.run(["git", "-C", root, *argv], capture_output=True, text=True)
         if done.returncode != 0:
             raise ValueError("git %s: %s" % (" ".join(argv[:2]), done.stderr.strip()[:200]))
         return done.stdout
     stat = [l.split("\t") for l in git("diff", "--numstat", "--no-renames", "%s..HEAD" % base).splitlines() if l.count("\t") == 2]
-    kept = [(path, added, removed) for added, removed, path in stat if added != "-" and not REVIEW_DIFF_SKIP.search(path)]
+    kept = [(path, added, removed) for added, removed, path in stat if added != "-" and not REVIEW_DIFF_SKIP.search(path)
+            and (only is None or path in only)]
     kept.sort(key=lambda row: (bool(REVIEW_DIFF_TEST.search(row[0])), row[0]))
     left_out = len(stat) - len(kept)
     parts = [git("diff", "--no-color", "--no-renames", "%s..HEAD" % base, "--", path) for path, _a, _r in kept]
@@ -2218,10 +2267,126 @@ def review_diff(root: str, base: str) -> str:
         index.append("# %s  +%s -%s  lines %d-%d%s" % (path, added, removed, at, at + size - 1,
                                                       "  (test)" if REVIEW_DIFF_TEST.search(path) else ""))
         at += size
-    lines = ["# Change %s..HEAD: %d files, source first, then tests. %d left out (lock files, snapshots, "
-             "images, pipeline records)." % (base, len(kept), left_out),
-             "# Read a file's hunks with Read offset/limit from the line range below.", "#", *index, "#"]
+    title = ("# Change %s..HEAD: %d files, source first, then tests. %d left out (lock files, snapshots, "
+             "images, pipeline records)." % (base, len(kept), left_out) if only is None else
+             "# Change %s..HEAD, one review shard: %d of the %d changed files. The other files are another "
+             "shard's. A test file is in no shard: open it in the worktree when a claim depends on it."
+             % (base, len(kept), len(stat)))
+    lines = [title, "# Read a file's hunks with Read offset/limit from the line range below.", "#", *index, "#"]
     return "\n".join(lines) + "\n" + "".join(parts)
+
+
+def review_shard(spec: str) -> dict:
+    """Shard N of the file `review_shards.py --out` wrote, from `FILE.json:N`."""
+    path, _, number = spec.rpartition(":")
+    if not path or not number.isdigit():
+        raise Refusal("--review-shard takes FILE.json:N: the file review_shards.py --out wrote, and the shard number")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            whole = json.load(fh)
+        shards = whole["shards"]
+        found = [shard for shard in shards if shard["n"] == int(number)]
+        for shard in found:
+            shard["files"] = [{"path": str(f["path"]), "gui": bool(f.get("gui"))} for f in shard["files"]]
+            shard["sets"] = [str(name) for name in shard.get("sets", [])]
+            shard["passes"] = {str(lens): [str(name) for name in names] for lens, names in shard.get("passes", {}).items()}
+            # The id of the plan the shard is a part of: the payload's SCOPE names it, so the lens return counts
+            # for that plan only (review_shards.coverage).
+            shard["plan"] = str(whole.get("id") or "")
+    except (OSError, ValueError, KeyError, TypeError) as err:
+        raise Refusal("--review-shard: %s is not a file review_shards.py --out wrote (%s)" % (path, err))
+    if not found:
+        raise Refusal("--review-shard: %s has no shard %s (it has %d)" % (path, number, len(shards)))
+    return found[0]
+
+
+def line_ranges(numbers: set[int], limit: int = 8) -> str:
+    """`12-40, 88`: the numbers as ranges, two ranges at most three lines apart joined, the first LIMIT shown."""
+    spans: list[list[int]] = []
+    for n in sorted(numbers):
+        if spans and n - spans[-1][1] <= 4:
+            spans[-1][1] = n
+        else:
+            spans.append([n, n])
+    shown = ", ".join(str(a) if a == b else "%d-%d" % (a, b) for a, b in spans[:limit])
+    return shown + (", +%d more" % (len(spans) - limit) if len(spans) > limit else "")
+
+
+def shard_scope(root: str, base: str, shard: dict, paths: list[str], extra: list[str]) -> str:
+    """The SCOPE of one shard: every one of PATHS with the lines the range wrote there, then the
+    EXTRA locations (direct callers the orchestrator adds). Locations only, never a hunk."""
+    signals = _load("review_signals")
+    try:
+        _all, added = signals.added_lines(root, base, "HEAD")
+        new = set(signals.git(root, "diff", "--name-only", "--no-renames", "--diff-filter=A", "%s..HEAD" % base).split("\n"))
+    except ValueError as err:
+        raise Refusal("review_signals: %s" % err)
+    lines = [_load("review_shards").scope_header(shard["n"], plan=shard.get("plan", ""))]
+    for path in paths:
+        if path in new:
+            lines.append("  %s (new file)" % path)
+        elif added.get(path):
+            lines.append("  %s :: lines %s (changed)" % (path, line_ranges(added[path])))
+        else:
+            lines.append("  %s (changed: lines removed only)" % path)
+    lines.extend("  " + line.strip() for line in extra)
+    lines.append("Change requests must stay inside it.")
+    return "\n".join(lines)
+
+
+def rest_scope(root: str, shard: dict, lens: str, value: str, log: str) -> tuple[str, list[str]]:
+    """The SCOPE of a rest pass, and the files it names: the locations (VALUE, one per line) that this lens's
+    pass on the shard did not reach. Refused unless the build LOG holds such a pass: the first pass of a lens
+    on a shard reads the whole shard."""
+    shards = _load("review_shards")
+    seen = shards.passes(log, shard.get("plan", "")).get((lens, shard["n"]))
+    if not seen or seen["done"] or seen["partial"] is None:
+        raise Refusal("--scope-rest: the build log has no %s pass on shard %d that left locations unread (a `REVIEW-LENS: r<n> %s s%d — "
+                      "..., <k> unreached` line with k above 0%s). The first pass of a lens on a shard reads the whole shard: "
+                      "compose it with --review-shard alone" % (lens, shard["n"], lens, shard["n"],
+                                                                "; that pass is complete" if seen and seen["done"] else ""))
+    lines, files = [], []
+    for raw in value.splitlines():
+        line = raw.strip().lstrip("-* ").strip()
+        if not line:
+            continue
+        token = re.sub(r":\d+(?:-\d+)?$", "", line.split()[0].strip("`,;"))
+        if not os.path.isfile(os.path.join(root, token)):
+            raise Refusal("--scope-rest: `%s` names no file of the worktree. Copy the locations of the return's `unreached` list, one "
+                          "per line; when that list names no location, run the whole shard again with --review-shard alone" % line[:120])
+        lines.append("  " + line)
+        files.append(token)
+    if not lines:
+        raise Refusal("--scope-rest needs the unreached locations in --set SCOPE, one per line")
+    return "\n".join([shards.scope_header(shard["n"], rest=True, plan=shard.get("plan", "")), *lines,
+                      "Change requests must stay inside it."]), list(dict.fromkeys(files))
+
+
+# Every lens of the reviewer. `plan`, `tests` and `proof` each have a file under references/reviewer-lenses/.
+# The passes over product code (`review_shards.PASS_LENSES`: `defects`, `design`, ...) share one, `code.md`:
+# a pass is a reviewer with a focus, the question sets it must answer.
+PASS_LENSES = tuple(_load("review_shards").PASS_LENSES)
+REVIEW_LENSES = ("plan", *PASS_LENSES, "tests", "proof")
+
+
+def question_sets(value: str | None, shard: dict | None, lens: str) -> list[str]:
+    """The question sets of one pass over product code: `--set QUESTION_SETS=...` when given, else what the shard
+    plan names for this pass, else the sets of the pass that are due on every change (a check round, a fix with a
+    hand-written SCOPE). Refused on an unknown name, so a typed set is never silently skipped."""
+    shards = _load("review_shards")
+    if value:
+        names = value.replace(",", " ").split()
+    elif shard:
+        names = list(shard.get("passes", {}).get(lens, []))
+        if not names:
+            raise Refusal("shard %d of the plan has no pass `%s` (its passes: %s): compose the pass the plan names"
+                          % (shard["n"], lens, ", ".join(shard.get("passes", {})) or "none"))
+    else:
+        names = [name for name in pass_sets(lens) if name not in shards.CONDITIONAL_SETS]
+    bad = [n for n in names if n not in shards.ALL_SETS]
+    if bad or not names:
+        raise Refusal("QUESTION_SETS: %s; a set is one of %s" % (", ".join(bad) or "empty", ", ".join(shards.ALL_SETS)))
+    return [n for n in shards.ALL_SETS if n in names]
 
 
 def compose_reviewer(ctx: dict) -> list[Field]:
@@ -2234,17 +2399,24 @@ def compose_reviewer(ctx: dict) -> list[Field]:
     `.agent-staging/` (a Read with no limit returns the whole file
     otherwise — `references/payloads/reviewer.md`). CRITERIA: mechanical,
     the whole `## Acceptance criteria` section verbatim. CONTRACT
-    (code lenses): mechanical, the dossier's `## Contract` verbatim — never the
+    (a pass and `tests`): mechanical, the dossier's `## Contract` verbatim — never the
     contract files, which hold the merged implementation by then. ARBITRATIONS: judgement, never
     defaulted — the rulings accumulate across rounds, so `none` must be a
     decision, not a default. SCOPE/RUN_EVIDENCE/RULES/CONTEXT_DOCS/PRIOR_CRS: pure
-    judgement — the blast radius, the green run's output, the narrowed OCR
-    rules for this one lens, and which doc is relevant are all decisions
-    only the orchestrator makes; @@FILL unless --set."""
+    judgement — the blast radius, the green run's output, the resolved OCR
+    rules, and which doc is relevant are all decisions only the
+    orchestrator makes; @@FILL unless --set. A pass lens (LENS=defects,
+    LENS=design, ...) is one reviewer on one part of the change. QUESTION_SETS,
+    SCOPE, DIFF and SIGNALS are mechanical with --review-shard and
+    --review-base."""
     root, dossier_text, args, sets = ctx["root"], ctx["dossier_text"], ctx["args"], ctx["sets"]
     lens = sets.get("LENS")
-    if lens not in ("plan", "style", "architecture", "performance", "correctness", "tests", "proof", "ux"):
-        raise Refusal("reviewer needs --set LENS=plan|style|architecture|performance|correctness|tests|proof|ux")
+    if lens not in REVIEW_LENSES:
+        raise Refusal("reviewer needs --set LENS=" + "|".join(REVIEW_LENSES))
+    if args.review_base:
+        # After a mid-run sync the range from the baseline also holds the target's merged changes.
+        args.review_base = _load("review_signals").change_base(
+            root, args.review_base, "HEAD", section_body(dossier_text, "## Build log"))
 
     fields: dict[str, Field] = {
         "LENS": Field("LENS", lens),
@@ -2252,7 +2424,7 @@ def compose_reviewer(ctx: dict) -> list[Field]:
         "ROUND": Field("ROUND", sets.get("ROUND", "1")),
         # The lens's own instructions live in a file, so a spawn carries only its lens.
         "LENS_DOC": Field("LENS_DOC", os.path.join(
-            ctx["plugin_root"], "references", "reviewer-lenses", lens + ".md")),
+            ctx["plugin_root"], "references", "reviewer-lenses", ("code" if lens in PASS_LENSES else lens) + ".md")),
     }
     if lens == "plan":
         staging = os.path.join(root, ".agent-staging")
@@ -2283,34 +2455,63 @@ def compose_reviewer(ctx: dict) -> list[Field]:
                 raise Refusal("proof lens: the repository profile does not load: %s" % err)
         fields["DATA_CHECK"] = Field("DATA_CHECK", level)
     else:
-        contract_text = dossier_contract(dossier_text, args, "a reviewer's code lens")
+        contract_text = dossier_contract(dossier_text, args, "a reviewer's pass")
         scope_hint = ("the test files this build added or changed, each with its "
                       "FLAKE-RISK marked lines and any test STABILITY saw flip — never a diff"
                       if lens == "tests" else
                       "the blast radius as a location list (file :: member (changed) "
-                      "/ (direct caller, unchanged)) — never a diff")
+                      "/ (direct caller, unchanged)); the change itself is the DIFF file")
         fields["SCOPE"] = Field("SCOPE", placeholder("SCOPE", scope_hint), block=True)
+        # One shard of a change (review_shards.py): SCOPE, SIGNALS and DIFF hold that shard's files
+        # only, and SCOPE is written here, complete by construction: a file it leaves out is read
+        # by nobody. The first line of that SCOPE is what makes the return count for the shard
+        # (review_shards.lens_line), so it is never written by hand.
+        shard, shard_all = None, None
+        extra = list(getattr(args, "scope_add", None) or [])
+        rest = bool(getattr(args, "scope_rest", False))
+        if getattr(args, "review_shard", None):
+            shard = review_shard(args.review_shard)
+            if lens == "tests":
+                raise Refusal("--review-shard: the tests lens is not sharded; its SCOPE is the build's test files")
+            if not args.review_base:
+                raise Refusal("--review-shard needs --review-base: the shard's lines are read from that range")
+            shard_all = [f["path"] for f in shard["files"]]
+            mine = list(shard_all)
+            if rest:
+                if extra:
+                    raise Refusal("--scope-add goes with a whole shard; with --scope-rest write every location in --set SCOPE")
+                # A rest pass: the locations a part-read pass left, named by the orchestrator from the return.
+                sets["SCOPE"], shard_all = rest_scope(root, shard, lens, sets.get("SCOPE", ""), section_body(dossier_text, "## Build log"))
+            elif "SCOPE" in sets:
+                raise Refusal("with --review-shard the shard fills SCOPE: every file of shard %d, with the lines the change wrote. "
+                              "Add a direct caller with --scope-add. After a pass that left locations unread, compose the "
+                              "follow-up with --scope-rest and --set SCOPE=<those locations>" % shard["n"])
+            else:
+                fields["SCOPE"] = Field("SCOPE", shard_scope(root, args.review_base, shard, mine, extra), block=True)
+        elif extra or rest:
+            raise Refusal("%s needs --review-shard: it %s" % (
+                ("--scope-add", "adds locations to the SCOPE a shard fills") if extra else
+                ("--scope-rest", "names the locations a lens did not reach on one shard")))
         fields["CONTRACT"] = Field("CONTRACT", contract_text, block=True)
         fields["RUN_EVIDENCE"] = Field("RUN_EVIDENCE", placeholder(
             "RUN_EVIDENCE", "the full green test run's output, verbatim"), block=True)
         fields["CRITERIA"] = Field("CRITERIA", section_body(dossier_text, "## Acceptance criteria"), block=True)
         fields["RULES"] = Field("RULES", placeholder(
-            "RULES", "this lens's own slice of the resolved OCR checklist, or `none`"), block=True)
+            "RULES", "the resolved OCR checklist for the files in SCOPE, or `none`"), block=True)
         fields["CONTEXT_DOCS"] = Field("CONTEXT_DOCS", placeholder(
-            "CONTEXT_DOCS", "the ADR(s) relevant to this lens, if any"))
-        # What the change is for: the dossier without its build log, as a path. Every code
-        # lens gets it (the problem and the non-goals bound a change request); the
-        # correctness lens reads it whole.
+            "CONTEXT_DOCS", "the ADR(s) relevant to these files, if any"))
+        # What the change is for: the dossier without its build log and without the contract body
+        # (CONTRACT has it), as a path. The problem and the non-goals bound a change request.
         staging = os.path.join(root, ".agent-staging")
         os.makedirs(staging, exist_ok=True)
         dossier_id = ctx["fm"].get("id", "dossier")
         copy_path = os.path.join(staging, "%s.review-copy.md" % dossier_id)
         with open(copy_path, "w", encoding="utf-8") as fh:
-            fh.write(dossier_minus_build_log(dossier_text))
+            fh.write(dossier_for_review(dossier_text))
         fields["DOSSIER"] = Field("DOSSIER", copy_path)
         # Mechanical with --review-base: the context map (pointers to the diagrams, product
         # model sections, learned rules and earlier rulings on the scope files), written once
-        # per sweep and reused by every lens and round while the scope files stay the same.
+        # per sweep and reused by every pass and round while the scope files stay the same.
         if args.review_base:
             try:
                 map_path, _summary = _load("review_context").build(
@@ -2321,16 +2522,17 @@ def compose_reviewer(ctx: dict) -> list[Field]:
         else:
             fields["CONTEXT_MAP"] = Field("CONTEXT_MAP", placeholder(
                 "CONTEXT_MAP", "the file review_context.py wrote for this sweep, or pass --review-base"))
-        if lens == "ux" and sets.get("CAPTURES"):
-            # The ux lens reads the proof screenshots when the proof phase took them.
-            fields["CAPTURES"] = Field("CAPTURES", sets["CAPTURES"])
-        if lens == "correctness":
-            # The one lens that sees the change. The diff is a file, never payload text: it
-            # can be large, and the other lenses' payloads must not carry it by accident.
+        if lens in PASS_LENSES:
+            if shard and "QUESTION_SETS" in sets:
+                raise Refusal("with --review-shard the shard plan names the question sets (review_shards.py: `passes` of shard %d); "
+                              "drop --set QUESTION_SETS" % shard["n"])
+            due = question_sets(sets.pop("QUESTION_SETS", None), shard, lens)
+            fields["QUESTION_SETS"] = Field("QUESTION_SETS", " ".join(due))
+            # The change of this part. The diff is a file, never payload text: it can be large.
             if args.review_base:
-                diff_path = os.path.join(staging, "%s.review.diff" % dossier_id)
+                diff_path = os.path.join(staging, "%s.review%s.diff" % (dossier_id, ".s%d" % shard["n"] if shard else ""))
                 try:
-                    text = review_diff(root, args.review_base)
+                    text = review_diff(root, args.review_base, shard_all)
                 except ValueError as err:
                     raise Refusal(str(err))
                 with open(diff_path, "w", encoding="utf-8") as fh:
@@ -2339,7 +2541,7 @@ def compose_reviewer(ctx: dict) -> list[Field]:
             else:
                 fields["DIFF"] = Field("DIFF", placeholder(
                     "DIFF", "a file holding `git diff <baseline>..HEAD`, or pass --review-base"))
-        if lens == "architecture":
+        if lens in PASS_LENSES:
             # #159: a check round (ROUND > 1 with PRIOR_CRS) carries no SIGNALS —
             # round 1 established them; later rounds review change requests
             # against what round 1 saw. phase-7.md says the same.
@@ -2352,7 +2554,8 @@ def compose_reviewer(ctx: dict) -> list[Field]:
             elif args.review_base:
                 signals = _load("review_signals")
                 try:
-                    marks, sums = signals.report(root, args.review_base, "HEAD", 40)
+                    marks, sums = signals.report(root, args.review_base, "HEAD", 60,
+                                                 set(shard_all) if shard_all is not None else None)
                 except ValueError as err:
                     raise Refusal("review_signals: %s" % err)
                 block = signals.field_block(marks, sums)
@@ -2370,7 +2573,7 @@ def compose_reviewer(ctx: dict) -> list[Field]:
         "DOSSIER", "CRITERIA", "SCOPE", "CONTRACT", "RUN_EVIDENCE", "RULES",
         "ARBITRATIONS", "PRIOR_CRS", "SIGNALS", "PACKS", "REPO_STANDARDS", "REPO_KNOWLEDGE",
     })
-    order = ["LENS", "LENS_DOC", "DOSSIER", "DIFF", "WORKTREE_DIR", "SCOPE", "CONTRACT", "RUN_EVIDENCE",
+    order = ["LENS", "LENS_DOC", "QUESTION_SETS", "DOSSIER", "DIFF", "WORKTREE_DIR", "SCOPE", "CONTRACT", "RUN_EVIDENCE",
              "CRITERIA", "STANDARDS", "PACKS", "REPO_STANDARDS", "REPO_KNOWLEDGE", "VOCABULARY", "RULES", "SIGNALS", "CONTEXT_MAP", "CAPTURES", "CONTEXT_DOCS", "ARBITRATIONS",
              "PRIOR_CRS", "ROUND"]
     return ordered(fields, order)
@@ -3187,8 +3390,18 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--refresh-contract", nargs="+", metavar="PAYLOAD",
                         help="re-read --contract-paths and rewrite CONTRACT + CONTRACT_HASH in these payloads, in place")
     parser.add_argument("--review-base", metavar="SHA",
-                        help="reviewer code lenses: write the context map (CONTEXT_MAP) for SHA..HEAD; LENS=architecture: fill SIGNALS "
-                             "from review_signals.py; LENS=correctness: write the diff file (DIFF)")
+                        help="reviewer passes over product code and the tests lens: write the context map (CONTEXT_MAP) for SHA..HEAD; "
+                             "a pass also gets SIGNALS from review_signals.py and the diff file (DIFF)")
+    parser.add_argument("--review-shard", metavar="FILE.json:N",
+                        help="reviewer passes over product code, with --review-base: shard N of the file review_shards.py --out wrote. SCOPE is "
+                             "filled with the shard's files and the lines the change wrote in each; SIGNALS and DIFF hold "
+                             "that shard's files only; a --set SCOPE that leaves a file of the shard out is refused")
+    parser.add_argument("--scope-rest", action="store_true",
+                        help="with --review-shard and --set SCOPE=<locations, one per line>: the follow-up pass over the locations "
+                             "a lens did not reach on that shard. Refused unless the build log holds that part-read pass")
+    parser.add_argument("--scope-add", action="append", default=[], metavar="LOCATION",
+                        help="with --review-shard: one more SCOPE location, e.g. 'src/store.py :: Store.write_batch "
+                             "(direct caller, unchanged)'; repeatable")
     parser.add_argument("--failures-from", metavar="LOG", help="fill FAILURES from run_tests.py's digest of LOG")
     parser.add_argument("--excerpt", action="append", default=[], metavar="FILE:A-B",
                         help="paste lines A-B of FILE (bounded) into --excerpt-field; repeatable")
@@ -3616,7 +3829,7 @@ def selftest_standards(failures: list[str]) -> None:
                 with open(os.path.join(packs_dir, name + ".md"), "w") as fh:
                     fh.write(text)
             os.makedirs(os.path.join(plugin, "references", "reviewer-lenses"))
-            for lens_name in ("style", "architecture"):
+            for lens_name in ("code",):
                 with open(os.path.join(plugin, "references", "reviewer-lenses", lens_name + ".md"), "w") as fh:
                     fh.write("## LENS: %s\n" % lens_name)
             rp.PACKS_DIR = packs_dir
@@ -3650,6 +3863,9 @@ def selftest_standards(failures: list[str]) -> None:
             check("roles: the architecture lens takes no style-only pack",
                   names(sel("reviewer:architecture", ["web/App.tsx"])) == [])
             check("roles: reviewer:style takes it", names(sel("reviewer:style", ["web/App.tsx"])) == ["uipack"])
+            check("roles: a pack for one question set reaches the passes that ask it, and no other pass",
+                  names(sel("reviewer:design", ["web/App.tsx"])) == ["uipack"] and names(sel("reviewer:surface", ["web/App.tsx"])) == ["uipack"]
+                  and names(sel("reviewer:defects", ["web/App.tsx"])) == [] and names(sel("reviewer:simplicity", ["web/App.tsx"])) == [])
             check("not detected: the py pack stays out", names(sel("reviewer:architecture", ["src/flush.py"])) == [])
             with open(os.path.join(root, "requirements-dev.txt"), "w") as fh:
                 fh.write("sqlx==1\n")
@@ -3703,6 +3919,8 @@ def selftest_standards(failures: list[str]) -> None:
             check("no profile, no pack in scope: the implementer payload carries STANDARDS only",
                   rc == 0 and "STANDARDS: %s" % os.path.join(plugin, "skills", "standards", "engineering-standards.md") in text
                   and "PACKS" not in text and "REPO_STANDARDS" not in text and "VOCABULARY" not in text, text)
+            check("a build payload's SELF_CHECK measures the package's own worktree from where its branch started (no --base)",
+                  rc == 0 and ("fact_gate.py --self --root %s-P1\n" % root) in text, text)
             rc, text = compose_to("impl-ui.md", ["--kind", "implementer", "--package", "P3", "--contract-paths",
                                                  "src/flush.py", "--test-command", "pytest -q", "--hooks", "none"])
             check("a package that owns UI paths gets the ui pack in PACKS",
@@ -3732,15 +3950,15 @@ def selftest_standards(failures: list[str]) -> None:
             rc, text = compose_to("ut3.md", ["--kind", "unit-test-author", "--contract-paths", "src/flush.py",
                                              "--set", "VOCABULARY=drain, batch"])
             check("--set VOCABULARY wins over the glossary", rc == 0 and "VOCABULARY: drain, batch" in text, text)
-            rc, text = compose_to("rv-style.md", ["--kind", "reviewer", "--set", "LENS=style"])
-            check("the style lens gets the glossary path as VOCABULARY",
+            rc, text = compose_to("rv-style.md", ["--kind", "reviewer", "--set", "LENS=design"])
+            check("the pass that asks the style set gets the glossary path as VOCABULARY",
                   rc == 0 and "VOCABULARY: %s" % os.path.join(root, "GLOSSARY.md") in text, text)
             rc, text = compose_to("rv-arch.md", ["--kind", "reviewer", "--set", "LENS=architecture"])
-            check("the architecture lens gets no VOCABULARY", rc == 0 and "VOCABULARY" not in text, text)
+            check("a pass without the style set gets no VOCABULARY", rc == 0 and "VOCABULARY" not in text, text)
             with open(prof_path, "w") as fh:
                 json.dump({"packs": {"enable": ["nope"]}}, fh)
             os.environ["ASD_PROFILE"] = prof_path
-            rc, text = compose_to("bad.md", ["--kind", "reviewer", "--set", "LENS=style"])
+            rc, text = compose_to("bad.md", ["--kind", "reviewer", "--set", "LENS=design"])
             check("a profile that does not load refuses the compose", rc == 1 and "repo profile" in text, text)
             # Repository knowledge: area files gated by paths and roles, apart from the standards.
             kdir = os.path.join(root, "docs", "agent-knowledge")
@@ -3781,14 +3999,14 @@ def selftest_standards(failures: list[str]) -> None:
             check("knowledge (#750): a fix-mode implementer payload CONTAINS the facts of the area file its CR paths reach",
                   rc == 0 and "REPO_KNOWLEDGE: |" in text and "# Repository knowledge for the implementer" in text
                   and "No prose comments." in text, text)
-            rc, text = compose_to("rv-kn-style.md", ["--kind", "reviewer", "--set", "LENS=style", "--set",
+            rc, text = compose_to("rv-kn-style.md", ["--kind", "reviewer", "--set", "LENS=design", "--set",
                                                      "SCOPE=lib/core/x.ts :: run (changed)"])
-            check("knowledge (#750): a style reviewer payload CONTAINS the facts of the area files its footprint reaches",
-                  rc == 0 and "REPO_KNOWLEDGE: |" in text and "# Repository knowledge for the reviewer:style" in text
+            check("knowledge (#750): the payload of the pass that asks the style set CONTAINS the facts of the area files its footprint reaches",
+                  rc == 0 and "REPO_KNOWLEDGE: |" in text and "# Repository knowledge for the reviewer:design" in text
                   and "No prose comments." in text and "`make dev`" in text, text)
             rc, text = compose_to("rv-kn-arch.md", ["--kind", "reviewer", "--set", "LENS=architecture", "--set",
                                                     "SCOPE=lib/core/x.ts :: run (changed)"])
-            check("knowledge (#750): the architecture lens takes only the files whose roles reach it",
+            check("knowledge (#750): a pass takes only the files whose roles reach one of its question sets",
                   rc == 0 and "`make dev`" in text and "No prose comments." not in text, text)
             fake = [{"path": "/k/%s.md" % n, "name": n, "why": "every change", "body": b}
                     for n, b in (("a-web", "- **Web.** %s" % ("w" * 40)), ("z-lint-rules", "- **Lint.** no prose"),
@@ -3935,7 +4153,7 @@ def selftest() -> int:
                   "w", encoding="utf-8") as fh:
             fh.write("# engineering standards fixture\n")
         os.makedirs(os.path.join(plugin_root, "references", "reviewer-lenses"), exist_ok=True)
-        for lens_name in ("plan", "style", "architecture", "performance", "correctness", "tests", "proof", "ux"):
+        for lens_name in ("plan", "code", "tests", "proof"):
             with open(os.path.join(plugin_root, "references", "reviewer-lenses", lens_name + ".md"),
                       "w", encoding="utf-8") as fh:
                 fh.write("## LENS: %s\n" % lens_name)
@@ -4648,23 +4866,24 @@ def selftest() -> int:
                            "--plugin-root", plugin_root] + extra[1:])
             return rc, out_path, out_io.getvalue() + err_io.getvalue()
 
-        rc, rv_path, out = run_with(dossier2_path, "RV.md", ["reviewer", "--host", "claude", "--set", "LENS=style"])
+        rc, rv_path, out = run_with(dossier2_path, "RV.md", ["reviewer", "--host", "claude", "--set", "LENS=design"])
         rv_text = read_text(rv_path) if rc == 0 else ""
         want = section_body(read_text(dossier2_path), "## Contract")
         check("a reviewer's CONTRACT is the dossier's ## Contract byte for byte",
               rc == 0 and parsed_field(rv_text, "CONTRACT") == want and "return self._written" not in rv_text, out)
-        rc, _p, out = run_with(dossier2_path, "RVp.md", ["reviewer", "--host", "claude", "--set", "LENS=style", "--contract-paths", "src/merged.py"])
-        check("a reviewer's code lens refuses --contract-paths (the files hold the merge)", rc == 1 and "Drop --contract-paths" in out, out)
+        rc, _p, out = run_with(dossier2_path, "RVp.md", ["reviewer", "--host", "claude", "--set", "LENS=design", "--contract-paths", "src/merged.py"])
+        check("a reviewer's pass refuses --contract-paths (the files hold the merge)", rc == 1 and "Drop --contract-paths" in out, out)
         rc, rvt_path, out = run_with(dossier2_path, "RVt.md", ["reviewer", "--host", "claude", "--set", "LENS=tests"])
         rvt_text = read_text(rvt_path) if rc == 0 else ""
-        check("the tests lens composes like a code lens, its SCOPE asking for the marked test files",
+        check("the tests lens composes like a pass, its SCOPE asking for the marked test files",
               rc == 0 and parsed_field(rvt_text, "CONTRACT") == want and "FLAKE-RISK" in rvt_text
               and "RULES" in rvt_text, out)
         rc, rva_path, out = run_with(dossier2_path, "RVa.md", ["reviewer", "--host", "claude", "--set", "LENS=architecture"])
         rva_text = read_text(rva_path) if rc == 0 else ""
-        check("the architecture lens asks for SIGNALS when no --review-base is given",
+        check("a pass asks for SIGNALS when no --review-base is given, names its question sets and reads code.md",
               rc == 0 and "SIGNALS:" in rva_text and "review_signals.py" in rva_text
-              and "SIGNALS" not in read_text(rv_path), out)
+              and parsed_field(rva_text, "QUESTION_SETS").strip() == "architecture"
+              and parsed_field(rva_text, "LENS_DOC").strip().endswith(os.path.join("reviewer-lenses", "code.md")), out)
         subprocess.run(["git", "-C", root, "init", "-q"], check=True)
         subprocess.run(["git", "-C", root, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "base"], check=True)
         rc, rva_path, out = run_with(dossier2_path, "RVb.md", ["reviewer", "--host", "claude", "--set", "LENS=architecture",
@@ -4672,14 +4891,20 @@ def selftest() -> int:
         rva_text = read_text(rva_path) if rc == 0 else ""
         check("--review-base fills SIGNALS mechanically",
               rc == 0 and "FAILURE-SIGNALS: none" in parsed_field(rva_text, "SIGNALS") and "@@FILL" not in parsed_field(rva_text, "SIGNALS"), out)
-        rc, rvc_path, out = run_with(dossier2_path, "RVc.md", ["reviewer", "--host", "claude", "--set", "LENS=correctness"])
+        rc, rvc_path, out = run_with(dossier2_path, "RVc.md", ["reviewer", "--host", "claude", "--set", "LENS=defects"])
         rvc_text = read_text(rvc_path) if rc == 0 else ""
         copy = parsed_field(rvc_text, "DOSSIER").strip()
-        check("the correctness lens gets the dossier without its build log, as a path, and asks for DIFF and CONTEXT_MAP",
+        check("the defects pass gets the dossier without its build log and contract body, as a path, and asks for DIFF and CONTEXT_MAP",
               rc == 0 and copy.endswith(".review-copy.md") and "## Build log" not in read_text(copy)
               and "## Problem" in read_text(copy) and "@@FILL" in parsed_field(rvc_text, "DIFF")
+              and "The contract is the `CONTRACT` field of your payload." in read_text(copy)
+              and parsed_field(rvc_text, "QUESTION_SETS").strip() == "correctness"
               and "@@FILL" in parsed_field(rvc_text, "CONTEXT_MAP"), out)
-        rc, rvc_path, out = run_with(dossier2_path, "RVc2.md", ["reviewer", "--host", "claude", "--set", "LENS=correctness",
+        whole = "## Problem\n\np\n\n## Contract\n\n```ts\nexport function f(): void\n```\n\n## Work packages\n\nw\n\n## Build log\n\n- x\n"
+        check("the review copy keeps every section but the contract body and the build log",
+              dossier_for_review(whole) == "## Problem\n\np\n\n## Contract\n\nThe contract is the `CONTRACT` field of your payload.\n\n## Work packages\n\nw\n"
+              and dossier_for_review("## Problem\n\np\n") == "## Problem\n\np\n", dossier_for_review(whole))
+        rc, rvc_path, out = run_with(dossier2_path, "RVc2.md", ["reviewer", "--host", "claude", "--set", "LENS=defects",
                                                                 "--review-base", "HEAD"])
         rvc_text = read_text(rvc_path) if rc == 0 else ""
         check("the diff opens with an index of the files it holds",
@@ -4687,12 +4912,14 @@ def selftest() -> int:
         check("--review-base writes the diff file and the context map",
               rc == 0 and os.path.isfile(parsed_field(rvc_text, "DIFF").strip())
               and "# Context map" in read_text(parsed_field(rvc_text, "CONTEXT_MAP").strip()), out)
-        rc, rvs_path, out = run_with(dossier2_path, "RVs2.md", ["reviewer", "--host", "claude", "--set", "LENS=style",
+        rc, rvs_path, out = run_with(dossier2_path, "RVs2.md", ["reviewer", "--host", "claude", "--set", "LENS=design",
                                                                 "--review-base", "HEAD"])
         rvs_text = read_text(rvs_path) if rc == 0 else ""
-        check("a blind lens gets the same context map and the dossier copy, and never a DIFF",
+        check("every pass gets the same context map, the dossier copy, the diff and its own question sets",
               rc == 0 and parsed_field(rvs_text, "CONTEXT_MAP") == parsed_field(rvc_text, "CONTEXT_MAP")
-              and parsed_field(rvs_text, "DOSSIER").strip().endswith(".review-copy.md") and "DIFF" not in rvs_text, out)
+              and parsed_field(rvs_text, "DOSSIER").strip().endswith(".review-copy.md")
+              and parsed_field(rvs_text, "DIFF") == parsed_field(rvc_text, "DIFF")
+              and parsed_field(rvs_text, "QUESTION_SETS").strip() == "architecture simplicity style performance", out)
         rc, rvp_path, out = run_with(dossier2_path, "RVp.md", ["reviewer", "--host", "claude", "--set", "LENS=proof",
                                                                "--set", "DATA_CHECK=warn"])
         rvp_text = read_text(rvp_path) if rc == 0 else ""
@@ -4700,14 +4927,166 @@ def selftest() -> int:
               rc == 0 and parsed_field(rvp_text, "DATA_CHECK").strip() == "warn"
               and "@@FILL" in parsed_field(rvp_text, "CAPTURES")
               and all(f not in rvp_text for f in ("DIFF:", "SCOPE:", "CONTRACT:")), out)
-        rc, rvu_path, out = run_with(dossier2_path, "RVu.md", ["reviewer", "--host", "claude", "--set", "LENS=ux",
-                                                               "--set", "CAPTURES=/x/manifest.json"])
+        rc, rvu_path, out = run_with(dossier2_path, "RVu.md", ["reviewer", "--host", "claude", "--set", "LENS=surface",
+                                                               "--set", "QUESTION_SETS=ux, style", "--set", "CAPTURES=/x/manifest.json"])
         rvu_text = read_text(rvu_path) if rc == 0 else ""
-        check("the ux lens is a code lens that may also read the captures, never a diff",
+        check("a pass with the ux set due may also read the captures, and its sets are named in the table's order",
               rc == 0 and parsed_field(rvu_text, "CAPTURES").strip() == "/x/manifest.json"
-              and "SCOPE:" in rvu_text and "DIFF:" not in rvu_text, out)
+              and parsed_field(rvu_text, "QUESTION_SETS").strip() == "style ux" and "SCOPE:" in rvu_text, out)
+        rc, rvu_path, out = run_with(dossier2_path, "RVu2.md", ["reviewer", "--host", "claude", "--set", "LENS=surface"])
+        check("without a shard a pass is asked its sets that are due on every change (ux and security are per shard)",
+              rc == 0 and parsed_field(read_text(rvu_path), "QUESTION_SETS").strip() == "style performance", out)
+        rc, _p, out = run_with(dossier2_path, "RVq.md", ["reviewer", "--host", "claude", "--set", "LENS=design", "--set", "QUESTION_SETS=style taste"])
+        check("an unknown question set is refused", rc == 1 and "QUESTION_SETS: taste" in out, out)
         rc, _p, out = run_with(dossier2_path, "RVx.md", ["reviewer", "--host", "claude", "--set", "LENS=flaky"])
-        check("an unknown lens is refused", rc == 1 and "LENS=plan|style|architecture|performance|correctness|tests|proof|ux" in out, out)
+        check("an unknown lens is refused, and so is the lens name of an older plugin",
+              rc == 1 and "LENS=plan|defects|design|architecture|simplicity|surface|tests|proof" in out
+              and run_with(dossier2_path, "RVy.md", ["reviewer", "--host", "claude", "--set", "LENS=style"])[0] == 1, out)
+        rc, rvsec_path, out = run_with(dossier2_path, "RVsec.md", ["reviewer", "--host", "claude", "--set", "LENS=defects",
+                                                                   "--review-base", "HEAD"])
+        rvsec_text = read_text(rvsec_path) if rc == 0 else ""
+        check("a pass gets every signal line: the failure and logging markers and the security triggers",
+              rc == 0 and "SECURITY-TRIGGERS:" in parsed_field(rvsec_text, "SIGNALS")
+              and "FAILURE-SIGNALS:" in parsed_field(rvsec_text, "SIGNALS")
+              and "code.md" in parsed_field(rvsec_text, "LENS_DOC") and "SCOPE:" in rvsec_text, out)
+        # --- one review shard: SCOPE, DIFF and SIGNALS hold that shard's files only ---
+        shard_root = os.path.join(tmp, "repo-shards")
+        os.makedirs(os.path.join(shard_root, "src"))
+        os.makedirs(os.path.join(shard_root, "web"))
+
+        def shard_git(*argv: str) -> str:
+            return subprocess.run(["git", "-C", shard_root, "-c", "user.email=t@t", "-c", "user.name=t", *argv],
+                                  check=True, capture_output=True, text=True).stdout.strip()
+
+        def shard_file(rel: str, text: str) -> None:
+            with open(os.path.join(shard_root, rel), "w", encoding="utf-8") as fh:
+                fh.write(text)
+
+        shard_file("src/a.py", "".join("line %d\n" % n for n in range(1, 21)))
+        shard_file("web/page.tsx", "export const Page = () => null\n")
+        shard_git("init", "-q")
+        shard_git("add", "-A")
+        shard_git("commit", "-q", "-m", "base")
+        shard_base = shard_git("rev-parse", "HEAD")
+        shard_file("src/a.py", "".join(("new %d\n" if n in (3, 4, 15) else "line %d\n") % n for n in range(1, 21)))
+        shard_file("src/b.py", "def b():\n    try:\n        return 1\n    except Exception:\n        pass\n")
+        shard_file("web/page.tsx", "export const Page = () => <p>hi</p>\n")
+        shard_git("add", "-A")
+        shard_git("commit", "-q", "-m", "change")
+        shard_dossier = os.path.join(shard_root, "W-014-contract.md")
+        shard_file("W-014-contract.md", read_text(dossier2_path))
+        shards_json = os.path.join(tmp, "shards.json")
+        with open(shards_json, "w", encoding="utf-8") as fh:
+            json.dump({"shards": [
+                {"n": 1, "files": [{"path": "src/a.py", "added": 3, "gui": False}, {"path": "src/b.py", "added": 5, "gui": False}],
+                 "passes": {"defects": ["correctness", "security"], "design": ["architecture", "simplicity", "style", "performance"],
+                            "architecture": ["architecture"]}},
+                {"n": 2, "files": [{"path": "web/page.tsx", "added": 1, "gui": True}],
+                 "passes": {"defects": ["correctness"], "architecture": ["architecture"], "surface": ["style", "performance", "ux"]}}]}, fh)
+
+        def run_shard(out_name: str, extra: list[str]) -> tuple[int, str, str]:
+            out_path = os.path.join(shard_root, ".agent-staging", "payloads", out_name)
+            out_io, err_io = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out_io), contextlib.redirect_stderr(err_io):
+                rc = main(["--kind", "reviewer", "--dossier", shard_dossier, "--root", shard_root, "--out", out_path,
+                           "--plugin-root", plugin_root, "--host", "claude", "--review-base", shard_base] + extra)
+            return rc, (read_text(out_path) if rc == 0 else ""), out_io.getvalue() + err_io.getvalue()
+
+        rc, sh_text, out = run_shard("SH1.md", ["--set", "LENS=defects", "--review-shard", shards_json + ":1",
+                                                "--scope-add", "src/c.py :: caller (direct caller, unchanged)"])
+        sh_scope = parsed_field(sh_text, "SCOPE")
+        check("a shard fills SCOPE with each of its files and the lines the change wrote, then the added locations",
+              rc == 0 and "src/a.py :: lines 3-4, 15 (changed)" in sh_scope and "src/b.py (new file)" in sh_scope
+              and "src/c.py :: caller (direct caller, unchanged)" in sh_scope and "web/page.tsx" not in sh_scope
+              and sh_scope.strip().endswith("Change requests must stay inside it."), out + sh_scope)
+        sh_diff = read_text(parsed_field(sh_text, "DIFF").strip()) if rc == 0 else ""
+        check("a pass on a shard is asked the question sets the plan names for it",
+              rc == 0 and parsed_field(sh_text, "QUESTION_SETS").strip() == "correctness security", out)
+        check("a pass on a shard is handed that shard's hunks only",
+              rc == 0 and parsed_field(sh_text, "DIFF").strip().endswith(".review.s1.diff") and "one review shard: 2 of the 3 changed files" in sh_diff
+              and "+new 3" in sh_diff and "page.tsx" not in sh_diff, out + sh_diff[:400])
+        rc, sh_text, out = run_shard("SH2.md", ["--set", "LENS=architecture", "--review-shard", shards_json + ":2"])
+        sh_signals = parsed_field(sh_text, "SIGNALS")
+        check("a shard's SIGNALS keeps the summary of the whole change and lists the marked lines of its own files only",
+              rc == 0 and "FAILURE-SIGNALS: 1 markers in 1 files" in sh_signals and "src/b.py:" not in sh_signals, out + sh_signals)
+        rc, sh_text, out = run_shard("SH3.md", ["--set", "LENS=architecture", "--review-shard", shards_json + ":1"])
+        check("the shard that holds the marked file lists it",
+              rc == 0 and "src/b.py:" in parsed_field(sh_text, "SIGNALS"), out)
+        shards_mod = _load("review_shards")
+        check("the payload of a shard says which shard it covers, where the lens line reads it",
+              shards_mod.payload_pass(sh_text) == {"lens": "architecture", "round": 1, "shard": 1, "rest": False, "plan": ""}, shards_mod.payload_pass(sh_text))
+        rc, _t, out = run_shard("SH4.md", ["--set", "LENS=design", "--review-shard", shards_json + ":1",
+                                           "--set", "SCOPE=  src/a.py :: f (changed)\n  src/b.py :: b (changed)"])
+        check("a hand-written SCOPE is refused for a shard: the shard fills it",
+              rc == 1 and "with --review-shard the shard fills SCOPE" in out, out)
+        # --- the rest pass: the locations a part-read pass left, on the same shard ---
+        rest_args = ["--set", "LENS=defects", "--review-shard", shards_json + ":1", "--scope-rest"]
+        rc, _t, out = run_shard("SH5.md", rest_args + ["--set", "SCOPE=src/b.py (new file)"])
+        check("a rest pass is refused before any pass of that lens read a part of the shard",
+              rc == 1 and "has no defects pass on shard 1 that left locations unread" in out, out)
+
+        def shard_log(line: str) -> None:
+            with open(shard_dossier, "a", encoding="utf-8") as fh:
+                fh.write("- %s\n" % line)
+
+        shard_log("REVIEW-LENS: r1 defects s1 — incomplete, 0 requests, 1 unreached")
+        rc, sh_text, out = run_shard("SH5.md", rest_args + ["--set", "SCOPE=- `src/b.py` (new file)"])
+        sh_scope = parsed_field(sh_text, "SCOPE")
+        sh_diff = read_text(parsed_field(sh_text, "DIFF").strip()) if rc == 0 else ""
+        check("a rest pass names the unreached locations under its own first line, and its DIFF holds their files only",
+              rc == 0 and sh_scope.strip().startswith("The rest of shard 1,") and "`src/b.py` (new file)" in sh_scope and "src/a.py" not in sh_scope
+              and "one review shard: 1 of the 3 changed files" in sh_diff and "+new 3" not in sh_diff, out + sh_scope + sh_diff[:300])
+        check("the payload of a rest pass says so, where the lens line reads it",
+              shards_mod.payload_pass(sh_text) == {"lens": "defects", "round": 1, "shard": 1, "rest": True, "plan": ""}, shards_mod.payload_pass(sh_text))
+        rc, _t, out = run_shard("SH5b.md", rest_args + ["--set", "SCOPE=(unnamed: the notes say a SCOPE location was not read)"])
+        check("a rest pass whose location names no file is refused", rc == 1 and "names no file of the worktree" in out, out)
+        rc, _t, out = run_shard("SH5c.md", rest_args)
+        check("a rest pass with no location is refused", rc == 1 and "needs the unreached locations" in out, out)
+        rc, _t, out = run_shard("SH5d.md", ["--set", "LENS=defects", "--scope-rest", "--set", "SCOPE=src/b.py"])
+        check("--scope-rest without a shard is refused", rc == 1 and "--scope-rest needs --review-shard" in out, out)
+        rc, _t, out = run_shard("SH5e.md", rest_args + ["--set", "SCOPE=src/b.py", "--scope-add", "src/c.py :: caller (direct caller, unchanged)"])
+        check("--scope-add does not go with a rest pass", rc == 1 and "--scope-add goes with a whole shard" in out, out)
+        shard_log("REVIEW-LENS: r1 defects s1 rest — PASS, 0 requests, 0 unreached")
+        rc, _t, out = run_shard("SH5f.md", rest_args + ["--set", "SCOPE=src/b.py (new file)"])
+        check("a rest pass is refused once the lens has read the whole shard", rc == 1 and "that pass is complete" in out, out)
+        # --- the plan id: a payload names the plan it was composed from, and a rest pass follows a pass of that plan ---
+        planned_json = os.path.join(tmp, "shards-planned.json")
+        with open(shards_json, encoding="utf-8") as fh:
+            planned = json.load(fh)
+        planned["id"] = "ab12cd"
+        with open(planned_json, "w", encoding="utf-8") as fh:
+            json.dump(planned, fh)
+        rc, sh_text, out = run_shard("SH11.md", ["--set", "LENS=design", "--review-shard", planned_json + ":1"])
+        check("a payload composed from a plan names the plan in its SCOPE, so its return counts for that plan only",
+              rc == 0 and parsed_field(sh_text, "SCOPE").strip().startswith("Shard 1 (plan ab12cd) of the blast radius,")
+              and shards_mod.payload_pass(sh_text)["plan"] == "ab12cd"
+              and shards_mod.lens_line(sh_text, "PASS", 0, 2) == "REVIEW-LENS: r1 design s1@ab12cd — incomplete, 0 requests, 2 unreached", out)
+        style_rest = ["--set", "LENS=design", "--review-shard", planned_json + ":1", "--scope-rest", "--set", "SCOPE=src/b.py (new file)"]
+        shard_log("REVIEW-LENS: r1 design s1@ffffff — incomplete, 0 requests, 2 unreached")
+        rc, _t, out = run_shard("SH12.md", style_rest)
+        check("a rest pass is refused when the part-read pass was of another plan",
+              rc == 1 and "has no design pass on shard 1 that left locations unread" in out, out)
+        shard_log(shards_mod.lens_line(sh_text, "PASS", 0, 2))
+        rc, sh_text, out = run_shard("SH12.md", style_rest)
+        check("a rest pass follows a part-read pass of its own plan, and names that plan",
+              rc == 0 and shards_mod.payload_pass(sh_text) == {"lens": "design", "round": 1, "shard": 1, "rest": True, "plan": "ab12cd"}, out)
+        rc, sh_text, out = run_shard("SH6.md", ["--set", "LENS=surface", "--review-shard", shards_json + ":2"])
+        check("the pass that holds the ux set gets the shard's GUI files",
+              rc == 0 and "web/page.tsx (changed" in parsed_field(sh_text, "SCOPE").replace(" :: lines 1", "")
+              and parsed_field(sh_text, "QUESTION_SETS").strip() == "style performance ux", out)
+        rc, _t, out = run_shard("SH7.md", ["--set", "LENS=surface", "--review-shard", shards_json + ":1"])
+        check("a pass the plan does not name for a shard is refused", rc == 1 and "shard 1 of the plan has no pass `surface`" in out, out)
+        rc, _t, out = run_shard("SH7b.md", ["--set", "LENS=defects", "--review-shard", shards_json + ":1", "--set", "QUESTION_SETS=style"])
+        check("with a shard the plan names the question sets, never --set", rc == 1 and "drop --set QUESTION_SETS" in out, out)
+        rc, _t, out = run_shard("SH8.md", ["--set", "LENS=tests", "--review-shard", shards_json + ":1"])
+        check("the tests lens is not sharded", rc == 1 and "not sharded" in out, out)
+        rc, _t, out = run_shard("SH9.md", ["--set", "LENS=design", "--review-shard", shards_json + ":7"])
+        check("an unknown shard number is refused", rc == 1 and "has no shard 7 (it has 2)" in out, out)
+        rc, _t, out = run_shard("SH10.md", ["--set", "LENS=design", "--scope-add", "src/c.py :: caller (direct caller, unchanged)"])
+        check("--scope-add without a shard is refused", rc == 1 and "--scope-add needs --review-shard" in out, out)
+        check("line ranges join neighbours and cap the list",
+              line_ranges({1, 2, 3, 9, 30}) == "1-3, 9, 30" and line_ranges({1, 5}) == "1-5"
+              and line_ranges(set(range(1, 200, 10)), 3) == "1, 11, 21, +17 more", line_ranges(set(range(1, 200, 10)), 3))
         rc, r2_path, out = run_with(dossier2_path, "RVr2.md", ["reviewer", "--host", "claude", "--set", "LENS=architecture",
                                                                "--set", "ROUND=2", "--set", "PRIOR_CRS=CR-1: split the cache",
                                                                "--review-base", "HEAD"])
@@ -4729,7 +5108,7 @@ def selftest() -> int:
         empty_contract = os.path.join(root, "W-014-nocontract.md")
         with open(empty_contract, "w", encoding="utf-8") as fh:
             fh.write(DOSSIER_FIXTURE.replace("see src/flush.py\n", ""))
-        rc, _p, out = run_with(empty_contract, "RVe.md", ["reviewer", "--host", "claude", "--set", "LENS=style"])
+        rc, _p, out = run_with(empty_contract, "RVe.md", ["reviewer", "--host", "claude", "--set", "LENS=design"])
         check("an empty dossier ## Contract is refused for a reviewer", rc == 1 and "`## Contract` section is empty" in out, out)
 
         # --- #95: stub-location hints only for members declared in an owned contract file ---
@@ -5042,6 +5421,10 @@ def selftest() -> int:
               and all(o.startswith(root + "-P1/") for o in wt_items[0]["owned"]), out_io.getvalue() + str(wt_items)[:300])
         check("a fix payload's TEST_COMMAND runs the gates affected since the base, in the package's worktree",
               ("gates-W-014.txt --root %s-P1 --round --round-kinds compile,lint --affected-since %s" % (root, head)) in wt_text, wt_text[-900:])
+        check("a fix payload's SELF_CHECK measures the package's worktree from the base of the round",
+              ("fact_gate.py --self --root %s-P1 --base %s\n" % (root, head)) in wt_text, wt_text[-900:])
+        check("a fix payload in the base worktree names the base too",
+              "fact_gate.py --self --root %s --base abc1234\n" % root in t1, t1[-900:])
         if os.path.isdir(root + "-P1"):
             subprocess.run(["git", "-C", root, "worktree", "remove", "--force", root + "-P1"], capture_output=True)
         os.makedirs(root + "-P1", exist_ok=True)

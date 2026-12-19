@@ -170,6 +170,22 @@ and exits with the run's own exit code. Still running at the cap: it prints
 `run_gates: run ID still running ...` and exits 6; call it again. 125: the run
 died without writing an exit code. 2: no such run.
 
+# The build-log line: --build-log DOSSIER
+
+After a run, `--build-log DOSSIER` appends one line to that dossier's `## Build log`:
+
+    GATES: run <green|red> on <head sha> — <n> passed, <n> failed, <n> skipped (<n> reused); <scope>
+
+`<scope>` says how much of the list the run covered: `full list`; `affected since <rev>` (`--affected-since`
+alone); `round check since <rev>` (`--round --affected-since` with the default `--round-kinds`); `part of
+the list` for every other run (`--only`, `--compile-lint-only`, a round with no REV or with fewer kinds, a
+run that deferred the lint gates). The PR gate (`validate_pipeline.py --pr-gate`) reads this line: the
+newest run on the final source tree must be green, and its scope must be the full list or one of the two
+`since` forms with a REV at or before the point where the branch left its target. That is the run over the
+whole change: `--round --affected-since <the dossier's baseline_commit> --round-tests <the new and affected
+test gates>`, on the final head. The line is written by this script only; a red one is answered by a
+change to the code or to the gate's command, never by a second line that explains it.
+
 # Receipts: a green run is never repeated on the same tree
 
 A full run (no `--only`, `--affected-since` or `--compile-lint-only`) that passes writes a receipt into the worktree's own
@@ -1466,19 +1482,45 @@ def contract_docs_deferral(root: str, mode: str, gates: list[dict]) -> dict[str,
     return {n: "deferred: contract docs in the tree; lint runs after the strip" for n in names}
 
 
-def write_build_log(args: argparse.Namespace, root: str, passed: int, failed: int, skipped: int, reused: int) -> None:
+def short_sha(root: str, rev: str) -> str:
+    """The 12-character id of the commit REV names in ROOT, or "" when git cannot resolve it."""
+    try:
+        return subprocess.run(["git", "-C", root, "rev-parse", "--verify", "--quiet", rev + "^{commit}"],
+                              capture_output=True, text=True, check=True).stdout.strip()[:12]
+    except (OSError, subprocess.CalledProcessError):
+        return ""
+
+
+def run_scope(args: argparse.Namespace, root: str, full: bool) -> str:
+    """How much of the gate list this run covered, for the build-log line. The PR gate (`plan_gates.py`) takes
+    `full list` and the two `since <the baseline>` forms as a run over the whole change, nothing else."""
+    if full:
+        return "full list"
+    whole_kinds = args.round_kinds.replace(" ", "") == "compile,lint,format,check"
+    if args.only or args.compile_lint_only or not args.affected_since or (args.round_check and not whole_kinds):
+        return "part of the list"
+    since = short_sha(root, args.affected_since)
+    if not since:
+        return "part of the list"
+    return ("round check since " if args.round_check else "affected since ") + since
+
+
+def write_build_log(args: argparse.Namespace, root: str, passed: int, failed: int, skipped: int, reused: int,
+                    scope: str = "part of the list") -> None:
     """--build-log: append the one-line result to the dossier's Build log, through dossier_edit's lock."""
     if not args.build_log:
         return
     import dossier_edit
-    sha = "unknown"
-    try:
-        sha = subprocess.run(["git", "-C", root, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()[:12]
-    except (OSError, subprocess.CalledProcessError):
-        pass
+    sha = short_sha(root, "HEAD") or "unknown"
     line = (f"GATES: run {'red' if failed else 'green'} on {sha} — {passed} passed, {failed} failed, {skipped} skipped"
-            + (f" ({reused} reused)" if reused else ""))
-    print(dossier_edit.log_or_say(args.build_log, [line]))
+            + (f" ({reused} reused)" if reused else "") + f"; {scope}")
+    lines = [line]
+    if not failed:
+        import evidence
+        signed = evidence.sign(line)   # None on a machine with no key: the run is logged as before
+        if signed:
+            lines.append(signed)
+    print(dossier_edit.log_or_say(args.build_log, lines))
 
 
 def main(argv: list[str]) -> int:
@@ -1521,7 +1563,8 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--wait-cap", type=float, default=float(os.environ.get("ASD_WAIT_CAP") or 270), metavar="SECONDS",
                     help="--wait: longest block (default 270, or $ASD_WAIT_CAP); exit 6 when the run is still going")
     ap.add_argument("--build-log", metavar="DOSSIER",
-                    help="after a gate run, append `GATES: run <green|red> on <sha> — <counts>` to this dossier's Build log")
+                    help="after a gate run, append `GATES: run <green|red> on <sha> — <counts>; <scope>` to this dossier's Build log "
+                         "(scope: `full list`, `affected since <rev>`, `round check since <rev>` or `part of the list`)")
     ap.add_argument("--contract-docs", choices=("auto", "defer", "strict"), default="auto",
                     help="under contract_docs: strip_before_push: skip the lint gates while the tree holds contract "
                          "docs (auto), always (defer) or never (strict); lint runs after the strip and in CI")
@@ -1596,7 +1639,8 @@ def _run_selected(args: argparse.Namespace, gates: list[dict], gates_text: str, 
         print(f"REUSED {len(rec['passed']) + len(rec['skipped'])} gates — receipt {rec['at']} on "
               f"{rec['head'][:12]}, same gates file and tree; --fresh runs them again")
         print(f"run_gates: {len(rec['passed'])} passed, 0 failed, {len(rec['skipped'])} skipped (reused)")
-        write_build_log(args, os.path.abspath(args.root), len(rec['passed']), 0, len(rec['skipped']), len(rec['passed']))
+        # The receipt is of a full run that passed on this very tree, whatever this call's flags select.
+        write_build_log(args, os.path.abspath(args.root), len(rec['passed']), 0, len(rec['skipped']), len(rec['passed']), "full list")
         return 0
 
     autofix = parse_autofix(gates_text)
@@ -1741,7 +1785,8 @@ def _run_selected(args: argparse.Namespace, gates: list[dict], gates_text: str, 
             write_receipt(root, gates_sha, fingerprint,
                           [g["name"] for kind, g, _ in results if kind == "ran"],
                           [{"name": g["name"], "needs": g["needs"]} for kind, g, _ in results if kind == "skip"])
-    write_build_log(args, root, passed + nreused, failed, skipped, nreused)
+    write_build_log(args, root, passed + nreused, failed, skipped, nreused,
+                    "part of the list" if deferred else run_scope(args, root, full))
     return 1 if failed else 0
 
 
@@ -1979,6 +2024,12 @@ def selftest_contract_docs(check) -> None:
 
 
 def selftest() -> int:
+    import evidence
+    with evidence.no_host_key():   # this machine's evidence key must not change what a run logs here
+        return selftest_cases()
+
+
+def selftest_cases() -> int:
     os.environ["ASD_BUILD_SLOTS"] = "0"  # a self-test never waits on, or takes, a real host build slot
     failures: list[str] = []
 
@@ -2239,9 +2290,34 @@ def selftest() -> int:
                 fh.write("---\nid: W-bl\n---\n\n# T\n\n## Build log\n\n- first\n")
             _, outbl = rrun("--build-log", bl)
             gotbl = open(bl, encoding="utf-8").read()
-            check("--build-log appends a GATES: run line, also on a reused receipt",
-                  re.search(r"^- GATES: run green on [0-9a-f]{12} — 1 passed, 0 failed, 1 skipped \(1 reused\)$", gotbl, re.M) is not None
+            check("--build-log appends a GATES: run line with the run's scope, also on a reused receipt",
+                  re.search(r"^- GATES: run green on [0-9a-f]{12} — 1 passed, 0 failed, 1 skipped \(1 reused\); full list$", gotbl, re.M) is not None
                   and "build log: 1 line(s) written" in outbl)
+            import evidence
+            with evidence.no_host_key():   # a key that only this block sees
+                made, _signer = evidence.keygen()
+                bls = os.path.join(tmp, "W-signed.md")
+                with open(bls, "w", encoding="utf-8") as fh:
+                    fh.write("---\nid: W-signed\n---\n\n# T\n\n## Build log\n\n- first\n")
+                _, outs = rrun("--build-log", bls)
+                gots = open(bls, encoding="utf-8").read()
+                said = [l[2:] for l in gots.splitlines() if l.startswith("- GATES: run green")]
+                check("with an evidence key a green GATES line lands with its signed EVIDENCE line",
+                      made and "build log: 2 line(s) written" in outs and len(said) == 1 and evidence.find(gots, said[0])[0])
+
+            def scope_of(full: bool = False, **kw: object) -> str:
+                return run_scope(argparse.Namespace(**{"only": None, "compile_lint_only": False, "affected_since": None, "round_check": False,
+                                                       "round_kinds": "compile,lint,format,check", **kw}), rrepo, full)
+            head12 = rgit("rev-parse", "HEAD").stdout.strip()[:12]
+            check("the scope of a run: the full list, the two since-forms, and every other run is a part",
+                  scope_of(True) == "full list"
+                  and scope_of(affected_since="HEAD") == "affected since " + head12
+                  and scope_of(affected_since="HEAD", round_check=True) == "round check since " + head12
+                  and scope_of(round_check=True) == "part of the list"
+                  and scope_of(affected_since="HEAD", round_check=True, round_kinds="compile,lint") == "part of the list"
+                  and scope_of(affected_since="HEAD", only="count") == "part of the list"
+                  and scope_of(affected_since="HEAD", compile_lint_only=True) == "part of the list"
+                  and scope_of(affected_since="no-such-rev", round_check=True) == "part of the list")
             ebl = io.StringIO()
             with contextlib.redirect_stderr(ebl):
                 try:

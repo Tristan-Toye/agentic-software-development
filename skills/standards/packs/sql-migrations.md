@@ -21,7 +21,7 @@ diff:
   - "**/alembic/**"
   - "**/*.sql"
   - "**/schema.*"
-roles: [implementer, plan, integration-test-author, reviewer:architecture, reviewer:correctness]
+roles: [implementer, plan, integration-test-author, reviewer:architecture, reviewer:correctness, reviewer:security]
 ---
 
 # SQL migrations
