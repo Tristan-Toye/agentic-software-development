@@ -33,7 +33,7 @@ row, or a path with `integration`, `e2e` or `stack`) or whose env is not
 `local`/`ci` goes to `CRITERIA_NOT_FOR_STUBS` as id, owner and env: only the
 real implementation can show it, so the reviewer never reports it as a defect
 (a stub comment that contradicts it is still reported). `plan_mechanics.py
-review-payload` makes the split; a hand-composed payload follows the same rule.
+review-payload` (/plan) and `compose_payloads.py --kind contract-reviewer` (/work-on) make the split; a hand-composed payload follows the same rule.
 
 `BASE_TEMPLATES` is required in practice whenever a stub extends a base
 class that is not part of the contract: the base's template method can decide
