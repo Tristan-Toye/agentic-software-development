@@ -120,8 +120,8 @@ CLAUDE_MD_POINTER = ("- The target repo's own CLAUDE.md is not loaded in this se
                      "rules, or when a command fails on the environment; never the whole file.\n")
 RUNNER_RULES = """\
 You run under the dossier runner and nobody reads the terminal.
-- Ask the owner only through scripts/ask_owner.py, and never wait in the background: keep working on whatever is not blocked; when nothing can proceed, end the turn with the line `RUNNER: WAITING <id>[,<id>...]` and stop. The ids are question ids from ask_owner.py only; a wait on a background command or workflow is not a WAITING line: just end the turn, and Claude Code re-invokes you when it finishes. The runner waits for you and sends the owner's message into this session as `OWNER ANSWER <id>: ...` or `OWNER FOLLOWUP <id>: ...`. A follow-up is the owner's typed message and the question stays open, as a chat, until the owner presses a button: if it is a question, answer it with `ask_owner.py reply <id> --text "..."`; if it reads as an answer or an instruction, reply with your reading and add it as a button, `ask_owner.py reply <id> --text "<what you take it to mean, and what you will do>" --option "D|Confirm: <your reading in a few words>|<what happens>"` (a key the question does not have yet); if it is unclear, reply with your question. When what you recommend changes (a measurement, the owner's point), say so and move the highlighted button with `--recommend <key>` on that reply. Then end the turn with `RUNNER: WAITING <id>` again. Never close a question yourself: only the owner's button does, and every question ends with one.
-- To wait for CI never run `wait_ci.py` yourself in a loop (every call is a full turn): push, then end the turn with `RUNNER: WAITING ci:<pr number>` (several: `RUNNER: WAITING ci:12,ci:13`, one line per PR comes back together; never mix with question ids). The runner runs `wait_ci.py` for you (up to hours, no tokens) and sends `CI RESULT <pr>: green|red|timeout|never-started|vacuous <failing check names and the log tail>` into this session. On `vacuous` no check ran a job (all were skipped, for example a PR stacked on a feature branch whose quality workflow runs only on pull requests into main): CI verified nothing and is not green; log `CI-COVERAGE:` naming the local round checks as the evidence, say so in the PR description, and do not wait again. On `red`, fix and push, then wait again the same way; on `timeout`, wait once more, then ask the owner; on `never-started` CI did not run (it did not fail: GitHub created no run for the head, even after one close/reopen), so never wait on that PR again and end with `RUNNER: FAILED CI never started on PR <pr>: ...`. Use `wait_ci.py --job-log` / `--rerun-failed` directly only for a one-off read of a log.
+- Ask the owner only through scripts/ask_owner.py, and never wait in the background: keep working on whatever is not blocked; when nothing can proceed, end the turn with the line `RUNNER: WAITING <id>[,<id>...]` and stop. The ids are question ids from ask_owner.py only; a wait on a background command or workflow is not a WAITING line: just end the turn, and Claude Code re-invokes you when it finishes. The runner waits for you and sends the owner's message into this session as `OWNER ANSWER <id>: ...` or `OWNER FOLLOWUP <id>: ...`. A follow-up message says how to answer it. Never close a question yourself: only the owner's button does, and every question ends with one.
+- To wait for CI never run `wait_ci.py` yourself in a loop (every call is a full turn): push, then end the turn with `RUNNER: WAITING ci:<pr number>` (several: `RUNNER: WAITING ci:12,ci:13`, one line per PR comes back together; never mix with question ids). The runner runs `wait_ci.py` for you (up to hours, no tokens) and sends `CI RESULT <pr>: green|red|timeout|never-started|vacuous <failing check names and the log tail>` into this session. The result message says what to do next. Use `wait_ci.py --job-log` / `--rerun-failed` directly only for a one-off read of a log.
 - Never end a turn to wait for a command: run commands in the foreground (raise the Bash timeout up to 10 minutes) or wait for them inside the same turn. A workflow or background task that notifies you later is fine, but say `waiting for <what>` in plain text in that turn (never as a `RUNNER:` line); the runner keeps the session open for its notification.
 - When the auto-mode safety check blocks a call you need, never work around it: ask the owner with `ask_owner.py ask` (the decision, a `**Recommendation:**` line and the context bullets in the question body, as references/owner-questions.md "The card layout" says), quoting the exact command (or path) and what it is for, with options to allow it once, to allow it as a standing rule, or to go without it; carry on with what is not blocked. The dashboard's Blocked card answers that question; an approval names the exact command, so retry it as written.
 - A failing commit hook (pre-commit, lefthook, clippy, fmt, a lint) is a defect to fix, not a reason to skip it. The one exception is the Phase 2 hook policy of /work-on (references/work-on/phase-2-conditional.md): while the fan-out's packages are still unmerged the tree is mid-migration by construction, so the orchestrator's own commits may skip a workspace-wide hook, with the gate list as cover. Every other commit runs the hooks: a merge of the base or the stub, resolve-merge, /fix-deferred, every commit after the Phase 5 merge, Phase 9 included; a repository rule granting the Phase 2 bypass (such as a learned rule about commits that break another package) never stretches to them. There, never commit with `--no-verify`, `LEFTHOOK=0` or `gate_commit.py --no-verify`, and never ask the owner to allow it: read the hook's output, find the file and line it names, and fix it; an error that looks platform-only (a Linux-only module on macOS) is usually a misplaced `#[cfg]` or import in a file the branch changed (`git diff --name-only <base>...HEAD`). Only when the failing file is not changed by this branch and the failure also fails on the base may you ask, and the question then names the base commit where it fails and offers fixing it on the base as an option.
@@ -499,7 +499,21 @@ CI_NEVER_STARTED_NEXT = ("Next step: do NOT end the turn with RUNNER: WAITING ci
 # `wait_ci.py` exit 9: nothing failed and nothing passed, because every check was skipped.
 CI_VACUOUS_NEXT = ("Next step: CI ran no check on #{n} (every check was skipped), so it verified nothing: this is not a green. "
                       "Do not wait on CI for this head again. Take the verdict from a local run: the full gate list "
-                      "(`run_gates.py <gates file> --root <X> --build-log <dossier>`, without `--round`) and the tests your suite runner names.")
+                      "(`run_gates.py <gates file> --root <X> --build-log <dossier>`, without `--round`) and the tests your suite runner names. "
+                      "Log `CI-COVERAGE:` naming the local round checks as the evidence, and say so in the PR description.")
+# What a runner session must do with an owner follow-up. It travels with the message (the rules only say that it does), so
+# the words are read once, when a follow-up arrives, and not in every call of every session. {id} is the question id.
+FOLLOWUP_NEXT = ("\n\nRUNNER INSTRUCTION for this follow-up (the runner's text, not the owner's words): "
+                 "This follow-up is the owner's typed message and the question stays open, as a chat, until the owner presses a button: "
+                 "if it is a question, answer it with `ask_owner.py reply {id} --text \"...\"`; if it reads as an answer or an "
+                 "instruction, reply with your reading and add it as a button, `ask_owner.py reply {id} --text \"<what you take it to "
+                 "mean, and what you will do>\" --option \"D|Confirm: <your reading in a few words>|<what happens>\"` (a key the question "
+                 "does not have yet); if it is unclear, reply with your question. When what you recommend changes (a measurement, the "
+                 "owner's point), say so and move the highlighted button with `--recommend <key>` on that reply. Then end the turn with "
+                 "`RUNNER: WAITING {id}` again.")
+CI_RED_NEXT = "Next step: fix and push, then wait again the same way."
+# The line repeats on every timeout, so it names both cases: read alone, "wait once more" would ask for one more wait each time.
+CI_TIMEOUT_NEXT = "Next step: after the first timeout of a head, wait once more the same way; after the second, ask the owner."
 MARKER = re.compile(r"^RUNNER:\s*(STAGE-DONE|WAITING|DONE|REPLAN|FAILED|ENV)\b[ \t]*(.*)$")
 # A FAILED whose reason says the owner sent the dossier back to /plan is a REPLAN under an older wording.
 REPLAN_WORDS = re.compile(r"\b(sent|send|sending|go(?:es|ing)?)\s+back\s+to\s+/?plan\b|\bre-?plan(?:ned|ning)?\b.*\b(ruling|ruled|owner)\b", re.I)
@@ -2595,7 +2609,7 @@ class Runner:
                     self.send(f"OWNER ANSWER {qid}{f' [option {opt}]' if opt else ''}: {l.get('text', '')}")
                 else:
                     self.send(f"OWNER FOLLOWUP {qid}: {l.get('text', '')} (the owner wrote this on your open question while you worked; "
-                              "answer it in the question's chat with ask_owner.py reply)")
+                              "answer it in the question's chat with ask_owner.py reply)" + FOLLOWUP_NEXT.format(id=qid))
                 done[qid] = str(l.get("ts") or "")
                 sent += 1
         if sent:
@@ -3869,6 +3883,8 @@ class Runner:
                                           + (CI_NEVER_STARTED_NEXT if n in self.ci_never_started else CI_PARENT_NEXT).format(n=n))
                                          if v == "never-started"
                                          else f"CI RESULT {n}: vacuous {t} {CI_VACUOUS_NEXT.format(n=n)}" if v == "vacuous"
+                                         else f"CI RESULT {n}: {v} {t} {CI_RED_NEXT}" if v == "red"
+                                         else f"CI RESULT {n}: {v} {t} {CI_TIMEOUT_NEXT}" if v == "timeout"
                                          else f"CI RESULT {n}: {v} {t}".rstrip() for n, v, t in res))
                 continue
             qids = [i for i in ids if QUESTION_ID.search(i)]
@@ -3899,7 +3915,7 @@ class Runner:
                 self.reply_only = qid
                 self.save(questions=ids, replying=qid)
                 self.event(f"follow-up on {qid}: replying at once, without a run slot", "waiting")
-                self.send("OWNER " + out + REPLY_ONLY)
+                self.send("OWNER " + out + FOLLOWUP_NEXT.format(id=qid) + REPLY_ONLY)
                 continue
             self.save(questions=[i for i in ids if i != qid], replying=None)
             if not self.take_slot(first=True):
@@ -5352,7 +5368,18 @@ def selftest() -> int:
               "resume block missing: written from the runner's checkpoint record" in texts("W-1")
               and "closed: Phase 4" in open(os.path.join(root, ".discovery", "resume", "repo.W-1.md")).read())
         check("followup then answer went into the same process",
-              m2[2] == f"OWNER FOLLOWUP {q1}: why?" + REPLY_ONLY and m2[3] == f"OWNER ANSWER {q1} [option A]: go with A")
+              m2[2] == f"OWNER FOLLOWUP {q1}: why?" + FOLLOWUP_NEXT.format(id=q1) + REPLY_ONLY and m2[3] == f"OWNER ANSWER {q1} [option A]: go with A")
+        # The moved instructions are 1,266 characters of the rules (12,550 before, 11,284 after): one copy, sent with the message.
+        rules_ = runner_rules()
+        check("rules: the follow-up and CI-result instructions moved to the messages, the kept sentences stay, 1,200+ characters shorter",
+              all(x not in rules_ for x in ("Confirm: <your reading", "--recommend", "CI-COVERAGE", "then wait again the same way", "wait once more", "never wait on that PR again"))
+              and "Never close a question yourself" in rules_ and "RUNNER: WAITING ci:<pr number>" in rules_ and "wait_ci.py --job-log" in rules_
+              and "vacuous <failing check names" in rules_ and len(RUNNER_RULES) <= 12550 - 1200,
+              )
+        check("followup message: the instruction comes after the owner's text, names the real id and the button form; an answer holds none",
+              m2[2].index("why?") < m2[2].index("RUNNER INSTRUCTION") and f"ask_owner.py reply {q1} --text" in m2[2]
+              and "<id>" not in m2[2] and "--recommend <key>" in m2[2] and "Confirm: <your reading" in m2[2]
+              and "RUNNER INSTRUCTION" not in m2[3] and "--recommend" not in m2[3])
         m3 = msgs(3)
         check("stage 3 hand-off: the block of the last checkpoint, the earlier one as a line, the phase NEXT names",
               "1. Phase 2: contract committed NEXT: Phase 4 wave 1" in m3[1] and "closed: Phase 4" in m3[1] and "wave 1 merged" in m3[1]
@@ -6426,6 +6453,7 @@ def selftest() -> int:
         env.pop("ASD_RUNNER_QFWD_EVERY"); env["ASD_RUNNER_IDLE"] = "1"
         fwd = [m for m in msgs(1) if m.startswith(f"OWNER FOLLOWUP {q41}")]
         check("question reply: sent on mid-run, once, and the run goes on", rc == 0 and len(fwd) == 1 and "what exactly is the problem?" in fwd[0]
+              and f"ask_owner.py reply {q41} --text" in fwd[0] and fwd[0].index("what exactly") < fwd[0].index("RUNNER INSTRUCTION")
               and json.loads(open(qfile(q41)).readline()).get("run") == "repo.W-41")
 
         # ---- an earlier run's answer on the same dossier is history: a new run never receives it ----
@@ -6509,6 +6537,20 @@ def selftest() -> int:
             check(f"ci breakpoint {prs}: waits without a question and sends {' / '.join(w.split(':')[0] + ':' + w.split(':')[1] for w in want)}",
                   rc == 0 and all(w in sent for w in want) and any(t.startswith("waiting on CI #") for t in texts(dos))
                   and not any("asked" in t for t in texts(dos)))
+            # Each line carries the instruction of its own result and not the others'; green carries none.
+            own_ = {"green": "", "red": CI_RED_NEXT, "timeout": CI_TIMEOUT_NEXT, "vacuous": "Log `CI-COVERAGE:` naming",
+                    "never-started": "Next step:"}
+            others_ = (CI_RED_NEXT, CI_TIMEOUT_NEXT, "Log `CI-COVERAGE:` naming")
+            lines_ = [ln for ln in sent.split("\n") if ln.startswith("CI RESULT ")]
+            verdicts_ = [ln.split(": ", 1)[1].split(" ", 1)[0] for ln in lines_]
+            check(f"ci breakpoint {prs}: every result line carries the instruction of its own result only",
+                  rc == 0 and len(lines_) >= 1 and all(
+                      (own_[v_] in ln if own_[v_] else "Next step" not in ln)
+                      and not any(o_ in ln for o_ in others_ if o_ != own_[v_]) for ln, v_ in zip(lines_, verdicts_)))
+            if dos == "W-46":
+                red_, green_ = [ln for ln in lines_ if ": red " in ln], [ln for ln in lines_ if ": green" in ln]
+                check("ci breakpoint: several PRs with different results: each red line holds the red instruction, green none",
+                      len(red_) == 2 and all(CI_RED_NEXT in ln for ln in red_) and len(green_) == 1 and "Next step" not in green_[0])
             if not (rc == 0 and all(w in sent for w in want)):
                 print(f"   debug {dos}: rc={rc} sent={sent!r} texts={texts(dos)[-8:]}")
         res_args = open(os.path.join(tmp, "resolve.args")).read()
