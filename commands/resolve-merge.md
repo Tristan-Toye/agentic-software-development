@@ -61,6 +61,13 @@ For the bottom pull request: `before=$(git rev-parse HEAD)` (Step 4 needs it), t
 For each one above it: merge its updated base (the head below it) the same
 way, after that one is pushed. Then resolve each conflict:
 
+- While the merge is pending, run `python3 ${PLUGIN_ROOT}/scripts/bisect_changes.py
+  conflicts --root <worktree> --theirs origin/<base>` (for a layer above the
+  bottom: `--theirs <the head below it>`). For every conflicted file it names
+  the incoming changes that take part in the conflict, and your own changes to
+  the file. Read `git diff <sha>^ <sha> -- <path>` of each named change (it
+  also shows a merge commit's change) to learn what the other side meant. The
+  list is evidence; the resolution stays yours. On exit 2, go on without it.
 - Read both sides and the merge base for every conflicted hunk
   (`git diff --base`, `git show :1:<path> :2:<path> :3:<path>`). The result
   keeps what each side meant: a change that only one side made survives as it
