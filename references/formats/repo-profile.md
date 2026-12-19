@@ -37,6 +37,12 @@ is.
 - **An unknown key or a bad value is an error.** The pipeline never falls back
   to the defaults in silence. For example, a profile that says "strip the
   contract docs" and is ignored would ship the docs.
+- **A running process reads the profile through the code on disk.** A runner
+  can live for days. When a plugin update changes `scripts/repo_profile.py` or
+  `config/profile-defaults.json` in that time, the loader of that process asks
+  a new interpreter for the profile. A key that the update added is then not an
+  unknown key for a run in flight. A profile that does not validate is still an
+  error.
 - **A step a switch turns off is recorded, never run.** The record is
   `skipped — disabled by repo profile (<key>)`, in the place the step would
   write its own record (a front-matter field, a build-log line, a report).
