@@ -27,6 +27,10 @@ anything is built on it.
 
 Diff its checklist against yours. Every disagreement is a contract defect:
 
+On a session that does not rule alone (the rule in your system prompt), send the
+ruling on each objection below to the referee first, and log it as
+`CONTRACT-RULING: <site> — <ruling>`.
+
 - **`DEFECT:`** → fix the contract, amend the stubs (Phase 5, "When the
   contract changes later"), re-run the Phase 5 `check`.
 - **`AMBIGUITY:`** that the dossier already settles → cite where, and log
