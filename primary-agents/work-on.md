@@ -153,17 +153,18 @@ code with `code_item` mode `full` or `signature`.
 | A prose edit to the dossier or a document from facts you hold | spawn `scribe` with the edits and the facts |
 
 Under Claude Code the navigation tools are the plugin's MCP tools, named
-`mcp__plugin_agentic-software-development_nav__<tool>`. Read source and
-documents through these tools. Read a file whole only when it
-is small, and a range only when no item boundary fits; never `cd <X> && sed -n`
-or `cat` — the recorded runs spent more on those chains than on any other kind
-of step: about 500 of the orchestrator's ~1,180 Bash calls in a recorded Claude
-run were `grep`/`sed`/`cat` windows, one turn each. The read guard refuses a
-Bash reading window on a `.rs`, `.py`, `.cs` or `.md` file (`sed -n`, an `awk` NR
-range, `cat`/`head`/`tail` past 4 KB, `grep` with a context window of 5 lines
-or more) and names the tool to use; ask for every item you need in one call.
-A plain `grep -n` for usages stays yours, and so does `Read` with offset and
-limit when the nav tools cannot parse a file.
+`mcp__plugin_agentic-software-development_nav__<tool>`. Read code and
+Markdown through these tools, never `cd <X> && sed -n` or `cat`: a Bash line
+window was one turn each, about 500 of ~1,180 Bash calls in a recorded run.
+`@N-M` addresses lines (`code_item` `symbol`, `doc_section` `heading`; `@N`
+is the item or section that holds line N). `code_grep` searches body text and
+shows the item or section around each match. `code_item` mode `api` gives the
+exposed interface of a file. Read a file whole only when it is small. The read
+guard serves a plain `sed -n 'A,Bp'`, `head`, `tail`, `cat` or `grep` of such
+a file (no pipe, redirect or variable) through the same engine in the same
+turn. It refuses every other reader and every `Read` with offset and limit, and
+names the one call to use; repeat the identical `Read` when a file cannot be
+parsed. `ASD_NAV_REWRITE=0` turns the serving off.
 
 **Reading budget — measured, not guessed.** In 412 recorded orchestrator sessions
 the biggest context growth, after the phase files, came from windowed `Read`s of
@@ -171,9 +172,9 @@ source (the same file read in 3, 4, 5 windows), `grep -n` over source, `Read` of
 documents you had already read, and phase files read twice. So: a file you need
 in several places is one `code_outline`, then one `code_item` call naming every
 item (`A | B::c`), never a second and third `Read` window — the read guard
-refuses the 4th window on one source file and any window over 200 lines on a
-`.rs`/`.py`/`.cs`/`.md` file (repeat the identical call to override, when a file
-cannot be parsed). A usage search is `code_find`, or `grep -n <pat> <path> | head -40`
+refuses a `Read` window of a `.rs`/`.py`/`.cs`/`.md` file above 4 KB (repeat the
+identical call to override, when a file cannot be parsed). A usage search is
+`code_find`, `code_grep`, or `grep -n <pat> <path> | head -40`
 (`grep -c` or `-l` first when the count is unknown); never an unbounded
 `grep -rn`. A phase file is read whole once per phase and once more only after a
 compaction; for one rule of it use `ref_section` with the heading. The guard

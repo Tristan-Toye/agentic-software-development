@@ -368,7 +368,9 @@ members on the contract surface of the dossier carry one
 surface is empty and only the structural tools are left. `nav.enforce` does
 the same for the read guard: `redirect` (default) sends a raw read of a
 source file to the tools, `surface` only for a file on the contract surface
-(to `code_item` mode `contract`), `off` never. `code_nav.py` applies the same
+(to `code_item` mode `contract`), `off` never. `redirect` with `contract:
+surface` guards every file the engine parses and names only the calls that need
+no doc comment. `code_nav.py` applies the same
 switches (exit 3), so the script fallback and the tools give the same answer.
 One key changes the build itself: `contract_docs: strip_before_push`. The
 contract's doc comments still exist during the build, for the blind agents and
@@ -605,7 +607,7 @@ and a thin Claude Code adapter:
 | Mechanism | One source | Claude Code adapter |
 |---|---|---|
 | Config | `shared/context-guard.yaml`, loaded by `shared/config.ts` | `shared/claude/*.ts` (same file) |
-| Read guard — whole reads of a dossier or of a large file (never a phase file) and VM test runs that bypass `run_tests.py` are refused with the tool to use instead | `shared/read-guard.ts` | `shared/claude/pre-tool-use.ts`, PreToolUse `Read\|Bash`, a deny, for the `/work-on` main session only |
+| Read guard — a Bash lookup of a source or Markdown file (`sed -n 'A,Bp'`, `head`, `tail`, `cat`, a content `grep`; a pipe only into `head`, `tail`, `cut -c` or a grep filter; no other redirect, no variable) runs through the navigation engine in the same turn (`code_nav.py lines`, `outline`, `grep`); a whole read of a dossier or of a large file (never a phase file), a `Read` window, a content `Grep` and VM test runs that bypass `run_tests.py` are refused with the one call to use instead (`code_item` or `doc_section` with `@N-M`, `code_grep`) | `shared/read-guard.ts` | `shared/claude/pre-tool-use.ts`, PreToolUse `Read\|Grep\|Bash`, a deny or a changed command (`updatedInput`), for the `/work-on` main session; the changed command also for the plugin's sub-agents in such a session |
 | Checkpoints — the orchestrator closes a phase or a stage (a wave, a test or review round, an investigation) with `phase_checkpoint`; after 80 tool calls without one a result reminds it | `shared/checkpoint.ts` | the MCP tool records (the call is the record); `post-tool-use.ts` counts and reminds; `session-start.ts` (matcher `compact`) restores the task and the summaries from the transcript after a compaction, plus the spawns and workflow runs in flight since the last checkpoint (with their agent and run IDs) and the last 40 lines of the dossier's `## Build log` |
 | Code tools — `code_outline`, `code_item`, `code_find`, `code_callers` (the call sites of a function: rust-analyzer for Rust and the repository's own TypeScript compiler for TypeScript, within a time limit, else a name search whose rows are marked `inferred`; a member used without call parentheses lists every use in code, in every language: a C# property or event, a Rust field, variant, const or static, a Python `@property`, class attribute or module constant, a TypeScript or JavaScript property, getter or const; rust-analyzer references and the TypeScript compiler's findReferences answer first, the name search matches `x.f`, `S { f, .. }`, `Enum::Variant`, `nameof(P)`, `{ p }` destructuring and the like; the declaration, comments and strings are never listed), `code_search` (keywords over item names and doc comments, never bodies), `doc_section`, `ref_section` (a plugin reference by short name and heading), `code_replace`, so a read returns the item, not the file. The repository profile chooses which tools a repository gets (`nav.*`, see [Code navigation](#code-navigation)) | `shared/tools.ts`, wrapping `scripts/code_nav.py` | `shared/claude/mcp.ts`, a stdio MCP server registered by `.mcp.json`; tools are named `mcp__plugin_agentic-software-development_nav__<tool>` |
 | Runs tools — `runs_overview`, `run_detail`, `stubs`, `questions`, `answer_question`, `message_run`, `run_control`, `merge` and more: the dashboard's state and buttons for any agent | the dashboard's HTTP API (`shared/questions/server.ts`) | `shared/claude/runs-mcp.ts`, registered by `.mcp.json` as `runs`; tools are named `mcp__plugin_agentic-software-development_runs__<tool>` |
@@ -648,7 +650,9 @@ What Claude Code cannot do:
   `phase_checkpoint` cannot drop earlier steps. The checkpoint is recorded, and
   compaction keeps it.
 
-The read guard is tuned in `shared/context-guard.yaml`.
+The read guard is tuned in `shared/context-guard.yaml`. `nav_rewrite: false` or
+`ASD_NAV_REWRITE=0` turns the serving of Bash lookups off, and `nav_read_windows`
+sets how many `Read` windows of one file pass before the first refusal.
 
 **Plugin evals.** `evals/` holds three starter cases for `claude plugin eval`
 (`/work-on` refuses an unready dossier, the spawn hook refuses a payload-file

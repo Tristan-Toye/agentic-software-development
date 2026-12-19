@@ -432,3 +432,12 @@ It refuses a description with no `Size:` line (production and test lines apart
 The gate also writes the size it measured to the build log (`SIZE: built <n> production lines (estimate <n>, budget <n>)`)
 Open the functional PR as step 4 says (its description's `## What changed` opens with the `Size:` line
 Push `<branch>-tests` and open the tests PR **ready, never draft** (`pr_draft_state.py` does not own it), with base = the functional branch
+
+# The read guard serves a Bash lookup through the navigation engine and refuses a Read window: the paragraphs that
+# described the old refusals are reworded
+Read source and documents through these tools.
+Read a file whole only when it is small, and a range only when no item boundary fits
+The read guard refuses a Bash reading window on a `.rs`
+A plain `grep -n` for usages stays yours
+So: a file you need in several places is one `code_outline`
+A usage search is `code_find`, or `grep -n <pat> <path> | head -40`

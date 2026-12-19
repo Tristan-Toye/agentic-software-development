@@ -10,6 +10,7 @@ import { protectRegexes, type Config } from "./config"
 export type ReadGuardCall =
   | { kind: "read"; path: string; offset?: number; limit?: number }
   | { kind: "bash"; command: string }
+  | { kind: "grep"; path: string | undefined; outputMode: string | undefined; glob: string | undefined; type: string | undefined }
 
 const DOSSIER_RE = /\/\.discovery\/dossiers\/[^/]+\.md$/
 const SOURCE_EXT = new Set([
@@ -43,11 +44,11 @@ function bigFileReason(file: string, size: { bytes: number; lines: number }): st
     ext === ".md" && ref && /agentic-software-development/.test(file)
       ? `use ref_section with name \`${ref[1].replace(/^work-on\//, "")}\` and the heading you need (\`--list\` for the headings)`
       : ext === ".md"
-      ? "use doc_section for the heading you need"
+      ? "use doc_section with heading `--list` for the headings, then the heading you need"
       : SOURCE_EXT.has(ext)
-        ? "use code_outline for the shape of the file and code_item for one item"
+        ? "use code_outline for the map of the file, then code_item for one item"
         : "use code_outline / code_item (source) or doc_section (markdown)"
-  return `${file} is ${size.bytes} bytes, ${size.lines} lines; reading it whole costs the context of every later step: ${how}, or read with offset and limit.`
+  return `${file} is ${size.bytes} bytes, ${size.lines} lines; reading it whole costs the context of every later step: ${how}.`
 }
 
 // ---- the navigation policy of the repository profile ------------------------------------
@@ -61,8 +62,9 @@ function bigFileReason(file: string, size: { bytes: number; lines: number }): st
 // refusal is about to fire.
 
 export type NavEnforce = "redirect" | "surface" | "off"
-export type NavPolicy = { enforce: NavEnforce; typescript: boolean; onSurface: (file: string) => boolean }
-export const DEFAULT_NAV: NavPolicy = { enforce: "redirect", typescript: false, onSurface: () => true }
+export type NavContract = "everywhere" | "surface" | "off"
+export type NavPolicy = { enforce: NavEnforce; contract: NavContract; typescript: boolean; onSurface: (file: string) => boolean }
+export const DEFAULT_NAV: NavPolicy = { enforce: "redirect", contract: "everywhere", typescript: false, onSurface: () => true }
 type NavSource = (() => NavPolicy) | undefined
 
 const TS_EXT = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]
@@ -73,14 +75,19 @@ function lazy(src: NavSource): () => NavPolicy {
   return () => (p ??= src ? src() : DEFAULT_NAV)
 }
 
+type NavMode = "redirect" | "contract" | "structural"
+
 /** undefined: no refusal for this source file under the policy; "redirect": the usual text; "contract": the
- *  surface text (code_item mode contract). Markdown is never governed here. */
-function enforceFor(file: string, nav: () => NavPolicy, cwd: string): "redirect" | "contract" | undefined {
+ *  surface text (code_item mode contract); "structural": every parsed file is enforced but this one carries no
+ *  doc comment (`nav.contract` surface or off), so the texts never name mode contract or doc. Markdown is never
+ *  governed here. */
+function enforceFor(file: string, nav: () => NavPolicy, cwd: string): NavMode | undefined {
   if (isMd(file)) return "redirect"
   const p = nav()
   if (p.enforce === "off") return undefined
-  if (p.enforce === "redirect") return "redirect"
-  return p.onSurface(isAbsolute(file) ? file : resolve(cwd, file)) ? "contract" : undefined
+  const abs = isAbsolute(file) ? file : resolve(cwd, file)
+  if (p.enforce === "redirect") return p.contract === "everywhere" || (p.contract === "surface" && p.onSurface(abs)) ? "redirect" : "structural"
+  return p.onSurface(abs) ? "contract" : undefined
 }
 
 const CONTRACT_HOW =
@@ -145,7 +152,7 @@ export function simpleCommands(line: string): string[][] {
 }
 
 // The command a simple command runs, past env assignments and wrappers (`rtk`, `time`, `command`).
-function program(words: string[]): { name: string; args: string[] } {
+export function program(words: string[]): { name: string; args: string[] } {
   let i = 0
   while (i < words.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]) || ["rtk", "time", "command", "exec"].includes(words[i]))) i++
   return { name: (words[i] ?? "").split("/").pop() ?? "", args: words.slice(i + 1) }
@@ -167,15 +174,23 @@ function navFiles(args: string[], nav: () => NavPolicy): string[] {
 }
 const writesHeredoc = (args: string[]) => args.some((a) => a.startsWith("<<"))
 
-function navReason(file: string, how: string, pipelineRoot: string, mode: "redirect" | "contract" = "redirect"): string {
-  const ext = extname(file).toLowerCase()
+// The one call that returns lines N to M of a file: the engine behind the navigation tools addresses a line range
+// as `@N-M` (the lines under the header of the item or section that holds them). Never names mode contract or doc:
+// a file outside the contract surface refuses them.
+function linesCall(file: string, range: string): string {
+  return extname(file).toLowerCase() === ".md"
+    ? `doc_section with path ${file} and heading "${range}"`
+    : `code_item with path ${file} and symbol "${range}"`
+}
+
+function navReason(file: string, how: string, pipelineRoot: string, mode: NavMode = "redirect", range = "@N-M"): string {
   if (mode === "contract") return `${how} ${file} is a read through Bash: ${CONTRACT_HOW}.`
   const use = DOSSIER_RE.test(file)
     ? `python3 ${pipelineRoot}/scripts/dossier_edit.py section <dossier> '<heading>'`
-    : ext === ".md"
-      ? "doc_section (several headings at once: `heading A | heading B`)"
-      : "code_item (mode contract for the API, members for a type with all its impl blocks, doc for the doc comment, full for the body; several symbols at once: `A | B::c`), or code_outline for the file's map"
-  return `${how} ${file} is a read through Bash, one turn per window: use ${use}. Read with offset and limit stays allowed when those cannot parse the file.`
+    : /^(?:grep|rg|ugrep) /.test(how)
+      ? `code_grep with pattern and path ${file} (the item or section around each match)`
+      : linesCall(file, range)
+  return `${how} ${file} is a read through Bash, one turn per window: use ${use}.`
 }
 
 const READERS = new Set(["sed", "awk", "cat", "head", "tail", "less", "bat", "grep", "rg", "ugrep"])
@@ -206,9 +221,304 @@ function navRedirect(command: string, cwd: string, cfg: Config, pipelineRoot: st
     }
     if (!why) continue
     const mode = enforceFor(file, nav, cwd)
-    if (mode) return navReason(file, why, pipelineRoot, mode)
+    if (mode) return navReason(file, why, pipelineRoot, mode, firstRange(name, args))
   }
   return undefined
+}
+
+// ---- serving a Bash lookup through the navigation engine ---------------------------------
+//
+// A refusal costs the orchestrator a turn and mostly does not steer it to the navigation tools. A command that only
+// looks something up is therefore run in the engine behind those tools in the same turn: the hook prints the changed
+// command as `updatedInput` and no permission decision. The engine (scripts/code_nav.py) has three commands for it:
+// `lines FILE RANGE...` (RANGE is `N-M`, `N` or `-N`), `outline FILE` and `grep [--program P] -- ARGS`. Each rewritten
+// reader keeps its original as the fallback (`ENGINE 2>/dev/null || ORIGINAL`), so an engine that fails costs nothing.
+
+// `end` closes the words; `stop` also closes a trailing `2>/dev/null` or `2>&1` (equal to `end` with none).
+// `piped` marks a stage fed by a pipe from the part before it (only with `pipes`, see lookupParts).
+type Part = { words: string[]; start: number; end: number; stop: number; piped: boolean }
+
+// The simple commands of a line that has no shell feature beyond `cd`-style chains, each with its words (quotes
+// removed) and its source span, or undefined for any other line: a pipe, a redirect, `&`, a substitution, a variable,
+// a glob, a brace, a subshell, a here-document, a comment, a `~`, a backslash or an unclosed quote. The separators
+// are `;`, `&&`, `||` and newlines. A `2>/dev/null` or `2>&1` that closes a simple command is the one redirect it
+// accepts (it is no word of the command); any other redirect gives undefined. With `pipes`, a single `|` is accepted
+// too: it ends a stage and marks the next one `piped`; a pipe with no stage on a side gives undefined.
+export function lookupParts(line: string, pipes = false): Part[] | undefined {
+  const parts: Part[] = []
+  let words: string[] = []
+  let word = ""
+  let inWord = false
+  let start = -1
+  let end = -1
+  let stop = -1
+  let piped = false
+  let dangling = false
+  const endWord = (at: number) => {
+    if (inWord) {
+      words.push(word)
+      end = at
+    }
+    word = ""
+    inWord = false
+  }
+  const endCommand = (at: number) => {
+    endWord(at)
+    if (!words.length && piped) dangling = true
+    if (words.length) parts.push({ words, start, end, stop: stop < 0 ? end : stop, piped })
+    piped = false
+    words = []
+    start = -1
+    stop = -1
+  }
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i]
+    const redirect = c === "2" && !inWord && words.length > 0 ? /^2>(?:\/dev\/null|&1)(?=[\s;&|]|$)/.exec(line.slice(i))?.[0] : undefined
+    if (stop >= 0 && !redirect && c !== " " && c !== "\t" && c !== ";" && c !== "\n" && c !== "&" && c !== "|") return undefined
+    if (redirect) {
+      endWord(i)
+      stop = i + redirect.length
+      i = stop - 1
+    } else if (c === "'" || c === '"') {
+      const close = line.indexOf(c, i + 1)
+      if (close < 0) return undefined
+      const body = line.slice(i + 1, close)
+      if (c === '"' && /[$`\\]/.test(body)) return undefined
+      if (start < 0) start = i
+      word += body
+      inWord = true
+      i = close
+    } else if (c === " " || c === "\t") endWord(i)
+    else if (c === ";" || c === "\n") endCommand(i)
+    else if ((c === "&" || c === "|") && line[i + 1] === c) {
+      endCommand(i)
+      i++
+    } else if (pipes && c === "|") {
+      endWord(i)
+      if (!words.length) return undefined
+      endCommand(i)
+      piped = true
+      continue
+    } else if ("&|$`\\(){}<>!*?[\r".includes(c)) return undefined
+    else {
+      if (!inWord && (c === "#" || c === "~")) return undefined
+      if (start < 0) start = i
+      word += c
+      inWord = true
+    }
+  }
+  endCommand(line.length)
+  return dangling ? undefined : parts
+}
+
+const ENGINE_COMMANDS = new Set(["lines", "outline", "grep"])
+export const READ_PROGRAMS = new Set(["sed", "head", "tail", "cat", "less", "bat"])
+export const GREP_PROGRAMS = new Set(["grep", "egrep", "fgrep"])
+// The inert programs: a segment that starts with one reads no file the guard enforces, so the rewrite leaves it as it is.
+// Any other program (python3, pnpm, bun, node, gh, find, awk, a variable assignment, a loop) in any segment means no
+// rewrite of the whole command, so the nav rewrite and the verdict rewrite of scripts/hooks/bash_guard.py never both
+// fire on one command.
+const INERT_PROGRAMS = new Set(["cd", "echo", "printf", "pwd", "ls", "wc", "true"])
+const INERT_GIT = new Set(["log", "show", "diff", "status", "branch", "rev-parse", "ls-files", "merge-base"])
+export const isInert = (name: string, args: string[]) => INERT_PROGRAMS.has(name) || (name === "git" && INERT_GIT.has(args[0] ?? ""))
+const FILTER_PROGRAMS = new Set(["head", "tail", "cut", ...GREP_PROGRAMS])
+const LOOKUP_PROGRAMS = new Set([...READ_PROGRAMS, ...GREP_PROGRAMS, ...INERT_PROGRAMS, "git", "cut"])
+const isEngineCall = (words: string[]) =>
+  words[0] === "python3" && (words[1] ?? "").endsWith("/scripts/code_nav.py") && ENGINE_COMMANDS.has(words[2] ?? "")
+
+/** Whether a command is a pure lookup that runs the navigation engine: what the rewrite below produces. The hooks
+ *  that read a command AFTER the call (PostToolUse) use it to take such a command for no gate, no script run and no
+ *  step of the run, whatever text its arguments carry. */
+export function servedByEngine(command: string): boolean {
+  // a served pipeline is `{ ENGINE 2>/dev/null || ORIGINAL; } | FILTER`: lift the group, then read it as a pipeline
+  const parts = lookupParts(command.replace(/(^|[;&|\n]\s*)\{ /g, "$1").replace(/; \}/g, ""), true)
+  if (!parts || !parts.some((p) => isEngineCall(p.words))) return false
+  return parts.every((p) => isEngineCall(p.words) || ((p.piped ? FILTER_PROGRAMS : LOOKUP_PROGRAMS).has(p.words[0]) && (p.words[0] !== "git" || isInert("git", p.words.slice(1)))))
+}
+
+/** ASD_NAV_REWRITE=0 turns the rewrite off; the guard then refuses as before. */
+export const navRewriteOn = (cfg: Config, env: Record<string, string | undefined> = process.env) => cfg.nav_rewrite && cfg.nav_redirect && env.ASD_NAV_REWRITE !== "0"
+
+type ExactRead = { file: string; ranges: string[] | undefined }
+
+// The readers that name their lines exactly (the parser of the closed bash-window branch, now producing engine
+// ranges): `sed -n 'A,Bp;Cp;A,+Np' F`, `head` and `tail` with a count, and `cat`, `less`, `bat` of one file (ranges
+// undefined: the whole file). Any other form gives undefined, as does a range wider than `widest` lines.
+export function exactRead(name: string, args: string[], widest = MAX_WINDOW_LINES): ExactRead | undefined {
+  const file = args[args.length - 1]
+  if (file === undefined || file.startsWith("-")) return undefined
+  const options = args.slice(0, -1)
+  if (name === "cat" || name === "less" || name === "bat") return options.length === 0 ? { file, ranges: undefined } : undefined
+  if (name === "head" || name === "tail") {
+    const count = options.length === 0 ? "10" : options.length === 2 && options[0] === "-n" ? options[1] : options.length === 1 ? (/^-n?(\d+)$/.exec(options[0])?.[1] ?? "") : ""
+    if (!/^\d+$/.test(count) || Number(count) < 1 || Number(count) > widest) return undefined
+    return { file, ranges: [name === "head" ? `1-${count}` : `-${count}`] }
+  }
+  if (name !== "sed" || options.length !== 2 || options[0] !== "-n") return undefined
+  const ranges: string[] = []
+  for (const part of options[1].split(";").map((p) => p.trim()).filter(Boolean)) {
+    if (/^\d+q$/.test(part)) continue
+    const m = /^(\d+)(?:,(\+?)(\d+))?p$/.exec(part)
+    if (!m) return undefined
+    const first = Number(m[1])
+    const last = m[3] === undefined ? first : m[2] ? first + Number(m[3]) : Number(m[3])
+    if (first < 1 || last < first || last - first + 1 > widest) return undefined
+    ranges.push(`${first}-${last}`)
+  }
+  return ranges.length ? { file, ranges } : undefined
+}
+
+// The first range a reader asks for, as the `@N-M` address of the refusal's exact call.
+function firstRange(name: string, args: string[]): string {
+  const r = exactRead(name, args, Infinity)?.ranges?.[0]
+  return r && /^\d+-\d+$/.test(r) ? `@${r}` : "@N-M"
+}
+
+const quote = (word: string) => `'${word.replace(/'/g, `'\\''`)}'`
+
+// The grep call shape: the file arguments, and whether an output-shape flag (list, count, quiet, only-matching) means
+// the call is not a content grep. Options that take a value are skipped with it; `-e`/`-f` give the pattern.
+export function grepShape(args: string[]): { files: string[]; shape: boolean } {
+  const valued = new Set(["--regexp", "--file", "--max-count", "--after-context", "--before-context", "--context", "--include", "--exclude", "--exclude-dir", "--exclude-from", "--binary-files", "--directories", "--devices", "--label"])
+  const positional: string[] = []
+  let shape = false
+  let patternGiven = false
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]
+    if (a === "--") {
+      positional.push(...args.slice(i + 1))
+      break
+    }
+    if (a.startsWith("--")) {
+      if (/^--(?:count|files-with-matches|files-without-match|quiet|silent|only-matching)$/.test(a)) shape = true
+      if (a === "--regexp" || a === "--file" || a.startsWith("--regexp=") || a.startsWith("--file=")) patternGiven = true
+      if (valued.has(a)) i++
+    } else if (a.length > 1 && a.startsWith("-")) {
+      for (let k = 1; k < a.length; k++) {
+        const letter = a[k]
+        if ("lLcqo".includes(letter)) shape = true
+        if ("efmABCdD".includes(letter)) {
+          if (letter === "e" || letter === "f") patternGiven = true
+          if (k === a.length - 1) i++
+          break
+        }
+      }
+    } else positional.push(a)
+  }
+  return { files: patternGiven ? positional : positional.slice(1), shape }
+}
+
+// Whether a file argument is one the guard enforces under the profile: a parsed kind (never a dossier or a protected
+// phase file) that exists. `bigger` is the size it must exceed to be worth the engine; sed windows pass 0 because
+// the guard refuses every `sed -n` window of such a file, whatever its size.
+function enforced(file: string, at: string, cfg: Config, nav: () => NavPolicy, bigger: number): boolean {
+  if (!navExt(file, nav)) return false
+  const abs = isAbsolute(file) ? file : resolve(at, file)
+  if (DOSSIER_RE.test(abs) || protectRegexes(cfg).some((re) => re.test(file) || re.test(abs))) return false
+  const size = sizeOf(abs, at)
+  if (!size || size.bytes <= bigger) return false
+  return enforceFor(abs, nav, at) !== undefined
+}
+
+function isDir(file: string, at: string): boolean {
+  try {
+    return statSync(isAbsolute(file) ? file : resolve(at, file)).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+// The filters a served first stage may feed. After a reader: `head`, `tail` (counts only), `cut -c`, and `grep` as a
+// pure filter (no file operand, none of the listing, counting, quiet or recursive flags). After a grep: `head`, `tail`
+// and `cut -c` only, because the engine prints one path line per file and then rows, and a filter could detach rows
+// from their file.
+const countArgs = (args: string[]) =>
+  args.every((a, k) => (args[k - 1] === "-n" || args[k - 1] === "-c" ? /^[+-]?\d+$/.test(a) : a === "-n" || a === "-c" || /^-[nc]?[+-]?\d+$/.test(a)))
+const cutArgs = (args: string[]) => (args.length === 1 && /^-c[\d,-]+$/.test(args[0])) || (args.length === 2 && args[0] === "-c" && /^[\d,-]+$/.test(args[1]))
+export function safeFilter(name: string, args: string[], afterGrep: boolean): boolean {
+  if (name === "head" || name === "tail") return countArgs(args)
+  if (name === "cut") return cutArgs(args)
+  if (afterGrep || !GREP_PROGRAMS.has(name)) return false
+  const { files, shape } = grepShape(args)
+  return files.length === 0 && !shape && !args.some((a) => /^-[A-Za-z]*[rR]|^--(?:dereference-)?recursive$/.test(a))
+}
+
+// `cat F | head ARGS`, `cat F | tail ARGS`, `cat F | sed -n 'A,Bp'` and `cat F | grep ARGS` as the one command
+// `head ARGS F` ... (cat takes one file and no flag, the second stage no file), else undefined.
+export function mergeCat(cat: string[], next: string[]): string[] | undefined {
+  const [name, ...args] = next
+  if (cat[0] !== "cat" || cat.length !== 2 || cat[1].startsWith("-")) return undefined
+  const merged = [...next, cat[1]]
+  if (name === "head" || name === "tail" || name === "sed") return exactRead(name, [...args, cat[1]]) ? merged : undefined
+  if (!GREP_PROGRAMS.has(name)) return undefined
+  const { files, shape } = grepShape(merged.slice(1))
+  return !shape && files.length === 1 && safeFilter(name, args, false) ? merged : undefined
+}
+
+/** The command run through the navigation engine, or undefined to leave it to the guard as it is. Only a pure lookup
+ *  is changed: every segment (split at `;`, `&&`, `||` and newlines) is a pipeline of simple commands, and its first
+ *  stage is `cd <literal directory>`, an inert program (see INERT_PROGRAMS), an exact reader (see exactRead), a grep, or
+ *  an `echo`/`printf` of a literal. A reader of a file the guard enforces is served (`sed -n` windows of any size;
+ *  `head`, `tail` and `cat` above `nav_small_bytes`); a content grep whose files include an enforced file above that
+ *  size or a directory is served; every other first stage stays as written. Later stages of a pipeline must be safe
+ *  filters (see safeFilter); the first stage alone is rewritten, `{ ENGINE 2>/dev/null || ORIGINAL; } | LATER`, and
+ *  `cat F | head ARGS` and its kin are read as one stage. Any other program or stage means no rewrite at all.
+ *  With `refuseRest`, the command is changed only when the guard would pass what is left, so the rewrite never
+ *  lets through a read the guard refuses for another reason. */
+export function navRewrite(command: string, cwd: string, cfg: Config, pipelineRoot: string, nav: () => NavPolicy, refuseRest: boolean): string | undefined {
+  if (!navRewriteOn(cfg)) return undefined
+  const parts = lookupParts(command, true)
+  if (!parts) return undefined
+  const engine = `python3 ${quote(`${pipelineRoot}/scripts/code_nav.py`)}`
+  const cuts: { start: number; end: number; text: string }[] = []
+  let at = cwd
+  for (let first = 0; first < parts.length; ) {
+    let next = first + 1
+    while (next < parts.length && parts[next].piped) next++
+    const stages = parts.slice(first, next)
+    first = next
+    let { words, start, stop } = stages[0]
+    let later = stages.slice(1)
+    if (later.length) {
+      const merged = mergeCat(words, later[0].words)
+      if (merged) {
+        words = merged
+        stop = later[0].stop
+        later = later.slice(1)
+      }
+    }
+    const [name, ...args] = words
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(name)) return undefined
+    if (!later.every((l) => safeFilter(l.words[0], l.words.slice(1), GREP_PROGRAMS.has(name)))) return undefined
+    const piped = later.length > 0
+    // every served call is one group, so `A && { ENGINE || ORIGINAL; }` runs nothing when A fails; the caller's own
+    // trailing `2>/dev/null` or `2>&1` stays inside ORIGINAL
+    const original = command.slice(start, stop)
+    const group = (call: string, hint = "") => ({ start, end: stop, text: `{ ${call} 2>/dev/null${hint} || ${original}; }` })
+    if (name === "cd") {
+      if (piped || args.length !== 1 || args[0].startsWith("-")) return undefined
+      at = resolve(at, args[0])
+    } else if (isInert(name, args)) continue
+    else if (GREP_PROGRAMS.has(name)) {
+      const { files, shape } = grepShape(args)
+      if (shape || !files.some((f) => isDir(f, at) || enforced(f, at, cfg, nav, cfg.nav_small_bytes))) continue
+      const call = `${engine} grep ${name === "grep" ? "" : `--program ${name} `}-- ${args.map(quote).join(" ")}`
+      cuts.push(group(call))
+    } else {
+      const read = READ_PROGRAMS.has(name) ? exactRead(name, args) : undefined
+      if (!read) return undefined
+      if (!enforced(read.file, at, cfg, nav, name === "sed" ? 0 : cfg.nav_small_bytes)) continue
+      const call = read.ranges ? `${engine} lines ${quote(read.file)} ${read.ranges.map(quote).join(" ")}` : `${engine} outline ${quote(read.file)}`
+      const tool = extname(read.file).toLowerCase() === ".md" ? "doc_section" : "code_item"
+      const hint = piped || read.ranges ? "" : ` && echo 'The outline replaced a whole-file read: read one part with sed -n A,Bp FILE, or with ${tool}.'`
+      cuts.push(group(call, hint))
+    }
+  }
+  if (cuts.length === 0) return undefined
+  const apply = (texts: (cut: { text: string }) => string) =>
+    cuts.reduceRight((text, cut) => text.slice(0, cut.start) + texts(cut) + text.slice(cut.end), command)
+  if (refuseRest && readGuard({ kind: "bash", command: apply(() => "true") }, cwd, cfg, pipelineRoot, undefined, nav)) return undefined
+  return apply((cut) => cut.text)
 }
 
 // A whole read of a big file: a source file follows nav.enforce; any other file is refused for its size alone.
@@ -216,7 +526,23 @@ function bigReason(file: string, size: { bytes: number; lines: number }, nav: ()
   if (!SOURCE_EXT.has(extname(file).toLowerCase())) return bigFileReason(file, size)
   const mode = enforceFor(file, nav, cwd)
   if (!mode) return undefined
-  return mode === "contract" ? `${file} is ${size.bytes} bytes, ${size.lines} lines; ${CONTRACT_HOW}, or read with offset and limit.` : bigFileReason(file, size)
+  return mode === "contract" ? `${file} is ${size.bytes} bytes, ${size.lines} lines; ${CONTRACT_HOW}.` : bigFileReason(file, size)
+}
+
+// A `Grep` tool call with content output on an enforced file or tree is a read of it. Its answer is the engine's
+// `grep` (code_grep): the same matches with the item or section that holds each. The modes that list files or
+// count pass, as does a glob or type that selects only files the engine does not parse.
+const GREP_TYPES = new Set(["rust", "py", "python", "cs", "md", "markdown", "ts", "tsx", "js", "jsx", "typescript", "javascript"])
+
+function grepReason(call: Extract<ReadGuardCall, { kind: "grep" }>, cwd: string, cfg: Config, nav: () => NavPolicy): string | undefined {
+  if (call.outputMode !== "content") return undefined
+  if (call.type && !GREP_TYPES.has(call.type)) return undefined
+  if (call.glob && !/\.(?:rs|py|cs|md|ts|tsx|js|jsx|mjs|cjs)\b/.test(call.glob)) return undefined
+  const target = call.path || "."
+  const abs = isAbsolute(target) ? target : resolve(cwd, target)
+  if (protectRegexes(cfg).some((re) => re.test(abs))) return undefined
+  if (!isDir(abs, cwd) && !enforced(abs, cwd, cfg, nav, cfg.nav_small_bytes)) return undefined
+  return `a content Grep of ${target} is a read: use code_grep with pattern and path ${target} (the item or section around each match). A Bash \`grep -n <pattern> ${target}\` is served by the same engine, for a session that has no code_grep tool.`
 }
 
 // Agents that read their staged inputs whole: the reviewer gets its payload, lens file, dossier copy, diff file and
@@ -237,6 +563,7 @@ function readsWhole(agent: string | undefined, file: string, cwd: string): boole
 // paths point into; `agent` is the guarded agent's name where the host knows it.
 export function readGuard(call: ReadGuardCall, cwd: string, cfg: Config, pipelineRoot: string, agent?: string, navPolicy?: () => NavPolicy): string | undefined {
   const nav = lazy(navPolicy)
+  if (call.kind === "grep") return grepReason(call, cwd, cfg, nav)
   if (call.kind === "read") {
     const file = call.path
     if (!file || call.limit !== undefined) return undefined
@@ -245,7 +572,11 @@ export function readGuard(call: ReadGuardCall, cwd: string, cfg: Config, pipelin
     if (DOSSIER_RE.test(file))
       return `read a dossier by section: python3 ${pipelineRoot}/scripts/dossier_edit.py section <dossier> '<heading>' — or read with offset/limit`
     const size = sizeOf(file, cwd)
-    if (size && size.bytes > cfg.max_read_bytes) return bigReason(file, size, nav, cwd)
+    // A file the guard enforces is read through the navigation tools above nav_small_bytes: with a higher bar a
+    // window of a 10 KB file is refused while the whole file passes, and the whole Read would be the way around a
+    // served `cat`. Any other file keeps max_read_bytes.
+    const bar = enforced(file, cwd, cfg, nav, cfg.nav_small_bytes) ? cfg.nav_small_bytes : cfg.max_read_bytes
+    if (size && size.bytes > bar) return bigReason(file, size, nav, cwd)
     return undefined
   }
   const command = call.command
@@ -281,6 +612,19 @@ const PHASE_FILE_RE = /\/references\/work-on\/(phase-\d+)\.md$/
 /** The source and markdown files code_outline / code_item / doc_section can parse (TypeScript and JavaScript when
  *  the profile names typescript). */
 export const parseable = (file: string, navPolicy?: () => NavPolicy) => navExt(file, lazy(navPolicy))
+
+/** The refusal for a windowed Read (offset or limit) of an enforced file above `nav_small_bytes`, once
+ *  `nav_read_windows` such Reads of it have passed: the exact call that returns the same lines through the
+ *  navigation engine. Undefined to allow. A dossier and the protected phase files are not here. The caller lets the
+ *  identical call through on its repeat. */
+export function readWindowReason(file: string, offset: number | undefined, limit: number | undefined, priorWindows: number, cfg: Config, navPolicy?: () => NavPolicy, cwd = process.cwd()): string | undefined {
+  const nav = lazy(navPolicy)
+  if (priorWindows < cfg.nav_read_windows || !enforced(file, cwd, cfg, nav, cfg.nav_small_bytes)) return undefined
+  const first = Math.max(1, offset ?? 1)
+  const last = limit !== undefined ? first + limit - 1 : (sizeOf(file, cwd)?.lines ?? first)
+  const map = extname(file).toLowerCase() === ".md" ? "" : ", or code_outline for the map"
+  return `a Read window of ${file} is a read of its lines by another name: use ${linesCall(file, `@${first}-${last}`)}${map}. Repeat the identical Read to read it anyway.`
+}
 
 /** The refusal for a Read window: wider than MAX_WINDOW_LINES on a parseable file, or the
  *  window after MAX_WINDOWS_PER_FILE earlier ones on the same file; undefined to allow.

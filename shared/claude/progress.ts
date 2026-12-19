@@ -2,6 +2,7 @@
 // functions, so the hook test can call them without running the hook.
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
+import { servedByEngine } from "../read-guard"
 
 // ---- Automatic progress updates (references/runner.md, "The updates store") ----
 // The orchestrator's own tool calls already say what it is doing, so the hook turns the
@@ -34,6 +35,7 @@ export function keyFromStubRecord(text: string, cwd: string): string | undefined
 }
 
 export function keyFromCommand(cmd: string, cwd: string): string | undefined {
+  if (servedByEngine(cmd)) return undefined // a lookup the read guard ran through the engine only names a file
   const m = cmd.match(DOSSIER_PATH)
   let root: string | undefined, id: string | undefined
   if (m) { id = m[2]; root = m[1] ? (m[1].startsWith("/") ? m[1] : join(cwd, m[1])) : cwd }
@@ -78,6 +80,7 @@ export function invokes(cmd: string, script: string): boolean {
 export function updateFor(tool: string, input: any, resp: any): string | undefined {
   if (tool === "Bash") {
     const cmd = String(input?.command ?? "")
+    if (servedByEngine(cmd)) return undefined // the hook after the call sees the changed command: no gate, script run or PR in it
     const out = textOf(resp)
     if (/\bdossier_edit\.py\s+log\b/.test(cmd)) {
       const q = cmd.match(/\blog\s+\S+\s+(?:'([^']*)'|"([^"]*)")/)
@@ -202,6 +205,7 @@ export function stepFor(tool: string, input: any, title: (path: string) => strin
   }
   if (tool !== "Bash") return undefined
   const cmd = String(i.command ?? "")
+  if (servedByEngine(cmd)) return undefined
   const what = typeof i.description === "string" && i.description.trim() ? `: ${i.description.trim().slice(0, 140)}` : ""
   if (invokes(cmd, "run_tests.py")) {
     if (/\s--(?:help|print-cmd|selftest|digest)\b|\s-h\b/.test(cmd)) return undefined

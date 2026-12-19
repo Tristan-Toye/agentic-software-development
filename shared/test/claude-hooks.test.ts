@@ -17,16 +17,17 @@ delete (env as any).CLAUDE_PLUGIN_ROOT
 const fails: string[] = []
 const check = (name: string, ok: boolean) => ok || fails.push(name)
 
-function hook(file: string, stdin: string) {
+function hook(file: string, stdin: string, extraEnv: Record<string, string> = {}) {
   const p = Bun.spawnSync(["bun", "--no-install", join(root, "shared", "claude", file)], {
     stdin: new TextEncoder().encode(stdin),
-    env,
+    env: { ...env, ...extraEnv },
     stdout: "pipe",
     stderr: "pipe",
   })
   return { out: p.stdout.toString().trim(), code: p.exitCode }
 }
 const json = (s: string) => JSON.parse(s)
+const reasonOf = (out: string): string => (out ? json(out).hookSpecificOutput?.permissionDecisionReason ?? "" : "")
 
 // ---- fixture transcripts ----------------------------------------------------------
 const NAV = "mcp__plugin_agentic-software-development_nav__"
@@ -64,10 +65,65 @@ check("pre: reason names the tool to use", o?.hookSpecificOutput?.permissionDeci
 check("pre: reason uses the plugin root", o?.hookSpecificOutput?.permissionDecisionReason?.includes(root) === true)
 check("pre: dossier with limit allowed", hook("pre-tool-use.ts", pre({ tool_input: { file_path: dossier, offset: 1, limit: 40 } })).out === "")
 check("pre: big file denied", hook("pre-tool-use.ts", pre({ tool_input: { file_path: big } })).out.includes("code_outline"))
-check("pre: bash cat of big file denied", hook("pre-tool-use.ts", pre({ tool_name: "Bash", tool_input: { command: `cat ${big}` } })).out.includes('"deny"'))
+check("pre: bash cat of big file with a pipe denied", hook("pre-tool-use.ts", pre({ tool_name: "Bash", tool_input: { command: `cat ${big} | wc -l` } })).out.includes('"deny"'))
+// A pure lookup is served: the changed command, no permission decision, the rest of the tool input kept.
+{
+  const bashPre = (command: string, over: object = {}, extraEnv: Record<string, string> = {}) =>
+    hook("pre-tool-use.ts", pre({ tool_name: "Bash", tool_input: { command, description: "look", timeout: 5000 }, ...over }), extraEnv)
+  const hso = (out: string) => (out ? json(out).hookSpecificOutput : undefined)
+  const engine = `python3 '${root}/scripts/code_nav.py'`
+  let b = bashPre(`cat ${big}`)
+  check("serve: cat of a big source file runs the outline, no decision", hso(b.out)?.permissionDecision === undefined && hso(b.out)?.updatedInput?.command?.startsWith(`{ ${engine} outline '${big}' 2>/dev/null && echo `) === true && hso(b.out).updatedInput.command.endsWith(`|| cat ${big}; }`))
+  check("serve: the rest of the tool input is kept", hso(b.out)?.updatedInput?.description === "look" && hso(b.out)?.updatedInput?.timeout === 5000 && hso(b.out)?.hookEventName === "PreToolUse")
+  b = bashPre(`cd ${tmp} && sed -n '5,9p;20p' big.rs`)
+  check("serve: a sed window runs lines with the ranges, the original is the fallback", hso(b.out)?.updatedInput?.command === `cd ${tmp} && { ${engine} lines 'big.rs' '5-9' '20-20' 2>/dev/null || sed -n '5,9p;20p' big.rs; }`)
+  b = bashPre(`grep -n -A 20 fn ${big}`)
+  check("serve: a content grep with a context window runs the engine's grep", hso(b.out)?.updatedInput?.command === `{ ${engine} grep -- '-n' '-A' '20' 'fn' '${big}' 2>/dev/null || grep -n -A 20 fn ${big}; }`)
+  check("serve: a grep that lists files is left alone", bashPre(`grep -l fn ${big}`).out === "")
+  check("serve: a not parseable window is refused as before", bashPre(`sed -n '/a/,/b/p' ${big}`).out.includes('"deny"'))
+  check("serve: a window of over 200 lines is refused as before", bashPre(`sed -n 1,400p ${big}`).out.includes('"deny"'))
+  check("serve: a pipe is refused as before", bashPre(`sed -n 1,9p ${big} | cat`).out.includes('"deny"'))
+  check("serve: a lookup of an unenforced file passes as written", bashPre(`head -3 ${join(tmp, "x.txt")}`).out === "")
+  check("serve: ASD_NAV_REWRITE=0 refuses as before", bashPre(`sed -n 1,9p ${big}`, {}, { ASD_NAV_REWRITE: "0" }).out.includes('"deny"'))
+  check("serve: a sub-agent of the plugin in an orchestrator session is served", hso(bashPre(`sed -n 1,9p ${big}`, { agent_id: "a1", agent_type: "agentic-software-development:implementer" }).out)?.updatedInput?.command?.includes("code_nav.py' lines") === true)
+  check("serve: a sub-agent's call the guard would refuse is not refused when it cannot be served", bashPre(`sed -n '/a/,/b/p' ${big}`, { agent_id: "a1", agent_type: "agentic-software-development:implementer" }).out === "")
+  check("serve: another plugin's sub-agent is left alone", bashPre(`sed -n 1,9p ${big}`, { agent_id: "a1", agent_type: "other:agent" }).out === "")
+  check("serve: a sub-agent in a session that is no orchestrator is left alone", bashPre(`sed -n 1,9p ${big}`, { session_id: "s-plan3", transcript_path: plan, agent_id: "a1", agent_type: "agentic-software-development:implementer" }).out === "")
+  // The two rewrites never meet: the bash guard changes only a verdict pipe, this hook only a pure lookup.
+  const bashGuard = (command: string) =>
+    Bun.spawnSync(["python3", join(root, "scripts", "hooks", "bash_guard.py")], {
+      stdin: new TextEncoder().encode(JSON.stringify({ tool_name: "Bash", tool_input: { command }, cwd: tmp })),
+      env: { ...env, ASD_BASH_GUARD: "all" },
+      stdout: "pipe",
+    }).stdout.toString().trim()
+  const verdict = "python3 scripts/run_tests.py --log x.log -- cargo test | tail -5"
+  check("serve: the bash guard rewrites a verdict pipe", bashGuard(verdict).includes("updatedInput"))
+  check("serve: this hook leaves that verdict pipe alone", bashPre(verdict).out === "")
+  for (const lookup of [`sed -n 1,9p ${big}`, `cat ${big}`, `grep -n fn ${big}`]) {
+    check(`serve: the bash guard leaves a lookup alone: ${lookup.replace(tmp, "")}`, bashGuard(lookup) === "")
+    check(`serve: and this hook changes it: ${lookup.replace(tmp, "")}`, bashPre(lookup).out.includes("updatedInput"))
+  }
+  for (const mixed of [`${verdict}; sed -n 1,9p ${big}`, `python3 scripts/run_tests.py --log x.log -- cargo test && sed -n 1,9p ${big}`, `sed -n 1,9p ${big} && python3 scripts/run_gates.py g.txt`]) {
+    check(`serve: a command that holds a verdict script is no lookup: ${mixed.slice(0, 40)}`, !bashPre(mixed).out.includes("code_nav.py"))
+  }
+}
 check("pre: bash cargo via limactl denied", hook("pre-tool-use.ts", pre({ tool_name: "Bash", tool_input: { command: "limactl shell vm -- cargo test" } })).out.includes("run_tests.py"))
 check("pre: ordinary bash allowed", hook("pre-tool-use.ts", pre({ tool_name: "Bash", tool_input: { command: "ls" } })).out === "")
-check("pre: other tool ignored", hook("pre-tool-use.ts", pre({ tool_name: "Grep", tool_input: { pattern: "x" } })).out === "")
+check("pre: a Grep that lists files is allowed", hook("pre-tool-use.ts", pre({ tool_name: "Grep", tool_input: { pattern: "x" } })).out === "")
+// The Grep tool with content output on an enforced file or tree: refused with code_grep; the modes that list or count pass.
+{
+  const grep = (input: object, over: object = {}) => hook("pre-tool-use.ts", pre({ tool_name: "Grep", tool_input: input, ...over })).out
+  const r1 = grep({ pattern: "fn", path: big, output_mode: "content" })
+  check("grep: content on a big source file is refused with code_grep and the Bash form", r1.includes('"deny"') && r1.includes("code_grep") && r1.includes("grep -n"))
+  check("grep: content on a tree is refused", grep({ pattern: "fn", path: tmp, output_mode: "content" }).includes("code_grep"))
+  check("grep: content with no path (the working tree) is refused", grep({ pattern: "fn", output_mode: "content" }).includes("code_grep"))
+  check("grep: a file list passes", grep({ pattern: "fn", path: tmp, output_mode: "files_with_matches" }) === "")
+  check("grep: a count passes", grep({ pattern: "fn", path: big, output_mode: "count" }) === "")
+  check("grep: content of a type the engine does not parse passes", grep({ pattern: "fn", path: tmp, output_mode: "content", type: "yaml" }) === "" && grep({ pattern: "fn", path: tmp, output_mode: "content", glob: "*.yaml" }) === "")
+  check("grep: content of a small file passes", grep({ pattern: "fn", path: join(tmp, "x.txt"), output_mode: "content" }) === "")
+  check("grep: a sub-agent's Grep is not refused", grep({ pattern: "fn", path: big, output_mode: "content" }, { agent_id: "a1", agent_type: "agentic-software-development:implementer" }) === "")
+}
+writeFileSync(join(tmp, "x.txt"), "hello\n")
 // Not the orchestrator: a subagent, another command's session, a session without a transcript.
 check("pre: subagent is a no-op", hook("pre-tool-use.ts", pre({ agent_id: "a1", agent_type: "implementer" })).out === "")
 // The unit test author's read boundary, by agent_type or by the subagent's record on disk.
@@ -149,16 +205,26 @@ check("pre: cached answer used without the transcript", hook("pre-tool-use.ts", 
   const src = join(tmp, "win.rs"); writeFileSync(src, "fn a() {}\n".repeat(500))
   const phaseDir = join(tmp, "plugin", "references", "work-on"); mkdirSync(phaseDir, { recursive: true })
   const ph = join(phaseDir, "phase-4.md"); writeFileSync(ph, "# Phase 4\nbody\n")
-  const rd = (session: string, input: object, extra: object = {}) =>
-    hook("pre-tool-use.ts", pre({ session_id: session, tool_input: input, ...extra })).out
-  check("win: a window over 200 lines of source is denied", rd("s-w1", { file_path: src, offset: 1, limit: 300 }).includes("code_item"))
-  check("win: the identical call goes through", rd("s-w1", { file_path: src, offset: 1, limit: 300 }) === "")
-  check("win: a 200-line window is allowed", rd("s-w2", { file_path: src, offset: 1, limit: 200 }) === "")
-  for (const off of [10, 20]) check(`win: window ${off} of the same file allowed`, rd("s-w2", { file_path: src, offset: off, limit: 50 }) === "")
-  const fourth = rd("s-w2", { file_path: src, offset: 30, limit: 50 })
+  const rd = (session: string, input: object, extra: object = {}, extraEnv: Record<string, string> = {}) =>
+    hook("pre-tool-use.ts", pre({ session_id: session, tool_input: input, ...extra }), extraEnv).out
+  // nav_read_windows 3 lets the first three windows of a file pass: the counts of the older rule.
+  const threeCfg = join(tmp, "three-windows.yaml")
+  writeFileSync(threeCfg, "nav_read_windows: 3\n")
+  const rd3 = (session: string, input: object, extra: object = {}) => rd(session, input, extra, { CLAUDE_CONTEXT_GUARD_CONFIG: threeCfg })
+  const first = rd("s-w0", { file_path: src, offset: 40, limit: 20 })
+  check("win: a windowed Read of a big source file is refused with the exact call", first.includes('"deny"') && reasonOf(first).includes(`code_item with path ${src} and symbol "@40-59"`))
+  check("win: the identical call goes through", rd("s-w0", { file_path: src, offset: 40, limit: 20 }) === "")
+  const md = join(tmp, "win.md"); writeFileSync(md, "# h\n\ntext line\n".repeat(500))
+  check("win: a markdown window names doc_section with the address", reasonOf(rd("s-w0", { file_path: md, offset: 3, limit: 4 })).includes(`doc_section with path ${md} and heading "@3-6"`))
+  check("win: a small file's window passes", rd("s-w0", { file_path: join(tmp, "tiny.rs"), offset: 1, limit: 2 }) === "")
+  check("win: a window over 200 lines of source is denied", rd3("s-w1", { file_path: src, offset: 1, limit: 300 }).includes("code_item"))
+  check("win: the identical call goes through", rd3("s-w1", { file_path: src, offset: 1, limit: 300 }) === "")
+  check("win: a 200-line window is allowed", rd3("s-w2", { file_path: src, offset: 1, limit: 200 }) === "")
+  for (const off of [10, 20]) check(`win: window ${off} of the same file allowed`, rd3("s-w2", { file_path: src, offset: off, limit: 50 }) === "")
+  const fourth = rd3("s-w2", { file_path: src, offset: 30, limit: 50 })
   check("win: the 4th window of one file is denied (3 allowed)", fourth.includes('"deny"') && fourth.includes("code_outline"))
-  check("win: another file's windows are counted apart", rd("s-w2", { file_path: join(tmp, "big.rs"), offset: 1, limit: 50 }) === "")
-  check("win: a non-source file has no window limit", rd("s-w3", { file_path: join(tmp, "x.txt"), offset: 1, limit: 900 }) === "")
+  check("win: another file's windows are counted apart", rd3("s-w2", { file_path: join(tmp, "big.rs"), offset: 1, limit: 50 }) === "")
+  check("win: a non-source file has no window limit", rd3("s-w3", { file_path: join(tmp, "x.txt"), offset: 1, limit: 900 }) === "")
   check("win: a subagent's windows are not guarded", rd("s-w4", { file_path: src, offset: 1, limit: 900 }, { agent_id: "a1", agent_type: "agentic-software-development:implementer" }) === "")
   check("phase: first whole read allowed", rd("s-p1", { file_path: ph }) === "")
   const again = rd("s-p1", { file_path: ph })
@@ -201,6 +267,54 @@ for (const bad of ["", "{", "[]", '{"session_id":"q"}']) {
   check(`post: broken input ${JSON.stringify(bad)} fails open`, r.code === 0 && r.out === "")
 }
 
+// The lookup-chain hint: after the third response in a row that makes only lookup calls, once per chain.
+{
+  const path = join(tmp, "chain.jsonl")
+  const records: object[] = [cmd("work-on")]
+  let n = 0
+  const noNudge = { PHASE_CHECKPOINT_NUDGE_CALLS: "0" }
+  // One response with the given calls, written to the transcript before its hooks run, as Claude Code does.
+  const respond = (calls: [string, object][], over: object = {}, extraEnv: Record<string, string> = noNudge, hookIndexes?: number[]) => {
+    const id = `m${++n}`
+    const uses = calls.map(([name, input], i) => ({ type: "tool_use", id: `t${n}-${i}`, name, input }))
+    records.push({ type: "assistant", message: { id, role: "assistant", content: uses } })
+    writeFileSync(path, records.map((r) => JSON.stringify(r)).join("\n") + "\n")
+    const outs = uses.map((u, i) => (hookIndexes && !hookIndexes.includes(i) ? "" : hook("post-tool-use.ts", post({ session_id: "s-chain", transcript_path: path, tool_name: u.name, tool_input: u.input, tool_use_id: u.id, ...over }), extraEnv).out))
+    records.push({ type: "user", message: { role: "user", content: uses.map((u) => ({ type: "tool_result", tool_use_id: u.id, content: "ok" })) } })
+    return outs
+  }
+  const hinted = (outs: string[]) => outs.some((o) => o.includes("[lookup chain]"))
+  const read: [string, object] = ["Read", { file_path: "/a.txt" }]
+  const grepBash: [string, object] = ["Bash", { command: "grep -rn foo src | head -20" }]
+  const navCall: [string, object] = [NAV + "code_item", { path: "a.rs", symbol: "A | B" }]
+  const edit: [string, object] = ["Edit", { file_path: "/a.txt" }]
+  check("chain: no hint at the first and second lookup response", !hinted(respond([read])) && !hinted(respond([grepBash])))
+  const third = respond([navCall])
+  check("chain: the hint comes with the third", hinted(third) && third[0].includes("code-scout") && third[0].includes("` | `"))
+  check("chain: not again in the same chain", !hinted(respond([read])) && !hinted(respond([["Glob", { pattern: "*.rs" }]])))
+  check("chain: a response with a call that is not a lookup ends the chain", !hinted(respond([edit])))
+  check("chain: a new chain starts again", !hinted(respond([read])) && !hinted(respond([read])) && hinted(respond([read])))
+  check("chain: a response with no call ends it too", !hinted(respond([])) && !hinted(respond([read])) && !hinted(respond([read])) && hinted(respond([read])))
+  check("chain: a Bash call that writes is not a lookup", !hinted(respond([["Bash", { command: "sed -i s/a/b/ f.rs" }]])) && !hinted(respond([read])) && !hinted(respond([read])) && hinted(respond([read])))
+  respond([edit])
+  const pair = respond([read, grepBash])
+  check("chain: a response with several lookup calls counts once", !hinted(pair) && !hinted(respond([read])) && hinted(respond([read])))
+  const twoCalls = respond([edit])
+  const par = (() => { respond([read]); respond([read]); return respond([read, navCall]) })()
+  check("chain: the hint comes with the last call of the completing response, and only once", par[0] === "" && par[1].includes("[lookup chain]") && twoCalls[0] === "")
+  const both = respond([edit], {}, { PHASE_CHECKPOINT_NUDGE_CALLS: "1" })
+  check("chain: it joins the checkpoint reminder when both are due", (() => { respond([read]); respond([read]); const o = respond([read], {}, { PHASE_CHECKPOINT_NUDGE_CALLS: "1" })[0]; return o.includes("tool calls since the last checkpoint") && o.includes("[lookup chain]") })() && both.length === 1)
+  check("chain: a phase_checkpoint call ends a chain", (() => { respond([edit]); respond([read]); respond([read]); respond([[NAV + "phase_checkpoint", { phase: "Phase 4", summary: "x\nNEXT: y" }]]); return !hinted(respond([read])) })())
+  const offCfg = join(tmp, "chain-off.yaml")
+  writeFileSync(offCfg, "chain_hint: 0\n")
+  check("chain: chain_hint 0 turns it off", !hinted([respond([edit]), respond([read], {}, { ...noNudge, CLAUDE_CONTEXT_GUARD_CONFIG: offCfg }), respond([read], {}, { ...noNudge, CLAUDE_CONTEXT_GUARD_CONFIG: offCfg }), respond([read], {}, { ...noNudge, CLAUDE_CONTEXT_GUARD_CONFIG: offCfg })].flat()))
+  const fiveCfg = join(tmp, "chain-two.yaml")
+  writeFileSync(fiveCfg, "chain_hint: 2\n")
+  check("chain: the threshold is the config key", (() => { respond([edit]); const e = { ...noNudge, CLAUDE_CONTEXT_GUARD_CONFIG: fiveCfg }; return !hinted(respond([read], {}, e)) && hinted(respond([read], {}, e)) })())
+  check("chain: never for a sub-agent", !hinted([respond([edit]), respond([read], { agent_id: "a1" }), respond([read], { agent_id: "a1" }), respond([read], { agent_id: "a1" }), respond([read], { agent_id: "a1" })].flat()))
+  check("chain: a session that is no orchestrator gets none", !hinted([respond([edit]), respond([read], { session_id: "s-plan9", transcript_path: plan }), respond([read], { session_id: "s-plan9", transcript_path: plan }), respond([read], { session_id: "s-plan9", transcript_path: plan })].flat()))
+}
+
 // Under the runner: a checkpoint call is a `stage` line in $ASD_RUNS_DIR/<ASD_RUN_KEY>.jsonl.
 {
   const runs = join(tmp, "runs")
@@ -215,6 +329,12 @@ for (const bad of ["", "{", "[]", '{"session_id":"q"}']) {
   check("run: stage line fields", rows[0]?.kind === "stage" && rows[0].stage === "Phase 4 - wave 1" && rows[0].text === "wave 1 merged" && /^\d{4}-\d\d-\d\dT[\d:]+Z$/.test(rows[0].ts))
   runHookPost(post({ session_id: "s-run", transcript_path: plan }), runEnv)
   check("run: other tools write nothing", readFileSync(file, "utf8").trim().split("\n").length === 1)
+  // A lookup the read guard ran through the engine reaches this hook as the changed command: no update line, even when
+  // the text it searches for names a PR merge, a test run or a dossier.
+  for (const lookup of [`python3 '${root}/scripts/code_nav.py' grep -- 'gh pr merge' 'docs'`, `cd /r && python3 '${root}/scripts/code_nav.py' lines 'a.md' '1-9' 2>/dev/null || sed -n '1,9p' a.md`]) {
+    runHookPost(post({ session_id: "s-run-lookup", transcript_path: plan, tool_input: { command: lookup } }), runEnv)
+    check(`run: a served lookup writes no update line: ${lookup.slice(-30)}`, readFileSync(file, "utf8").trim().split("\n").length === 1)
+  }
   runHookPost(cp, { ...env, ASD_RUNS_DIR: runs })
   check("run: no ASD_RUN_KEY writes nothing", readFileSync(file, "utf8").trim().split("\n").length === 1)
   const bad = runHookPost(cp, { ...runEnv, ASD_RUNS_DIR: join(file, "nope") })
@@ -274,6 +394,14 @@ for (const bad of ["", "{", "[]", '{"session_id":"q"}']) {
     check("step: tests, waits, gates, CI", stepFor("Bash", { command: "python3 run_tests.py --vm v -- cargo test -p x", description: "Run the D-1 proving test" }) === "Running tests: Run the D-1 proving test"
       && stepFor("Bash", { command: "python3 run_tests.py --wait /x.log" }) === "Waiting for the test run to finish" && stepFor("Bash", { command: "python3 run_gates.py --list g" }) === "Running the gates"
       && stepFor("Bash", { command: "python3 wait_ci.py 42" }) === "Waiting for CI on the pull request" && stepFor("Bash", { command: "ls" }) === undefined)
+  }
+  {
+    const { stepFor } = await import("../claude/progress")
+    const engine = `python3 '${root}/scripts/code_nav.py'`
+    for (const c of [`${engine} grep -- 'gh pr merge' 'docs'`, `${engine} grep -- 'x' '${repo}/.discovery/dossiers/W-031-thing.md'`, `cd ${repo} && ${engine} lines 'run_tests.py' '1-9' 2>/dev/null || sed -n '1,9p' run_tests.py`, `${engine} outline 'a.md' 2>/dev/null && echo 'x' || cat a.md`]) {
+      check(`progress: a lookup served by the engine is no update, step or run key: ${c.slice(-40)}`, updateFor("Bash", { command: c }, { stdout: "x" }) === undefined && stepFor("Bash", { command: c }) === undefined && keyFromCommand(c, tmp) === undefined)
+    }
+    check("progress: a gate beside an engine call is still a gate", updateFor("Bash", { command: `${engine} outline 'a.md'; python3 run_gates.py g.txt` }, { stdout: "GATES ok" }) === "gates: GATES ok")
   }
   check("progress: PR opened", updateFor("Bash", { command: "gh pr create --base x" }, { stdout: "https://github.com/o/r/pull/12\n" }) === "PR opened: https://github.com/o/r/pull/12")
   check("progress: workflow started", updateFor("Workflow", { name: "agentic-software-development:phase4-wave", args: [{}, {}] }, {}) === "workflow started: agentic-software-development:phase4-wave — 2 agent(s)")
@@ -465,11 +593,12 @@ check("nav: the orchestrator keeps code_item full", hook("pre-tool-use.ts", pre(
 // ---- the log ----------------------------------------------------------------------
 const lines = readFileSync(join(tmp, "agentic-software-development", "claude", "claude-hooks.log"), "utf8").trim().split("\n")
 const count = (e: string) => lines.filter((l) => l.split(" ")[1] === e).length
-check("log: timestamped, one line per event", lines.every((l) => /^\d{4}-\d\d-\d\dT[\d:.]+Z (refused|nudge|recorded|restored) \S+ /.test(l)))
-check("log: refusals (six orchestrator, one a runner-style /plan session; seven blind-read; eight integration seal; three stateful reads; 30 nav limits of the two test authors)", count("refused") === 54)
-check("log: nudges (two call-count, two pressure, one call-count in the pressure session)", count("nudge") === 5)
+check("log: timestamped, one line per event", lines.every((l) => /^\d{4}-\d\d-\d\dT[\d:.]+Z (refused|served|nudge|recorded|restored) \S+ /.test(l)))
+check("log: refusals (six orchestrator less the cat that is now served, one a runner-style /plan session; seven blind-read; eight integration seal; three stateful reads; 30 nav limits of the two test authors; five Bash lookups the engine cannot serve, three of them mixed with a verdict script; two windowed Reads; three content Greps)", count("refused") === 66)
+check("log: served lookups (the main session's, and the sub-agent's)", count("served") === 7)
+check("log: nudges (two call-count, two pressure, one call-count in the pressure session; the chain test adds two call-count and eight lookup-chain hints)", count("nudge") === 15 && lines.filter((l) => l.endsWith(" lookup chain")).length === 8)
 check("log: restores (the rules case adds one)", count("restored") === 3 + restores)
-check("log: checkpoints recorded (the interactive one, and the runner stage's two: a runner stage is an orchestrator now)", count("recorded") === 3)
+check("log: checkpoints recorded (the interactive one, the runner stage's two: a runner stage is an orchestrator now; the chain test's one)", count("recorded") === 4)
 
 // ---- the read guard under the repository profile's nav.enforce (after the log counts above)
 function preWith(profile: object, over: object) {
@@ -487,6 +616,19 @@ check("profile nav.enforce redirect: a big source read is denied as before", pre
 check("profile nav.enforce off: a big source read passes", preWith({ nav: { enforce: "off" } }, { tool_input: { file_path: big } }) === "")
 check("profile nav.enforce off: a dossier read is still sent to dossier_edit", preWith({ nav: { enforce: "off" } }, {}).includes("dossier_edit.py section"))
 check("profile nav.enforce surface: a file with no dossier being built passes", preWith({ nav: { enforce: "surface" } }, { tool_name: "Bash", tool_input: { command: `sed -n 1,9p ${big}` } }) === "")
+// A repository whose build strips the doc comments: enforce redirect with contract surface enforces every parsed file,
+// and what it says to do names no mode that needs a doc comment.
+{
+  const strip = { nav: { enforce: "redirect", contract: "surface" } }
+  const whole = reasonOf(preWith(strip, { tool_input: { file_path: big } }))
+  check("profile redirect + contract surface: a big source read is refused with the structural calls", whole.includes("code_outline") && !/mode `?(contract|doc)\b/.test(whole))
+  const win = reasonOf(preWith(strip, { tool_name: "Read", tool_input: { file_path: big, offset: 5, limit: 10 } }))
+  check("profile redirect + contract surface: a Read window gets the exact call", win.includes(`code_item with path ${big} and symbol "@5-14"`) && !/mode `?(contract|doc)\b/.test(win))
+  const served = preWith(strip, { tool_name: "Bash", tool_input: { command: `sed -n 5,9p ${big}` } })
+  check("profile redirect + contract surface: a Bash window is served through the engine", json(served).hookSpecificOutput.updatedInput.command.includes("code_nav.py' lines"))
+  check("profile redirect + contract surface: a window the engine cannot serve is refused with the structural call", reasonOf(preWith(strip, { tool_name: "Bash", tool_input: { command: `awk 'NR>5' ${big}` } })).includes(`code_item with path ${big} and symbol "@N-M"`))
+  check("profile enforce surface (as before): a file off the surface is neither refused nor served", preWith({ nav: { enforce: "surface", contract: "surface" } }, { tool_name: "Bash", tool_input: { command: `sed -n 5,9p ${big}` } }) === "")
+}
 
 console.log(fails.length ? "FAIL " + fails.join(" | ") : "PASS (all cases)")
 process.exit(fails.length ? 1 : 0)

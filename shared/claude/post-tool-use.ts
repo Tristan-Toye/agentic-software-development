@@ -8,9 +8,13 @@ import { appendFileSync, mkdirSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { nudgeEvery, reminderText } from "../checkpoint"
+import { configLoader } from "../config"
+import { chainStep, responsesOf, tailOf } from "../lookup-chain"
+import { servedByEngine } from "../read-guard"
 import { keyFromCommand, keyFromStubRecord, spawnFor, updateFor } from "./progress"
 import {
   compactWindow,
+  configPath,
   contextTokens,
   isCheckpointTool,
   isOrchestrator,
@@ -74,6 +78,7 @@ function recordProgress(input: any) {
     if (!key) {
       const cwd = String(input.cwd ?? process.cwd())
       const ref = input.tool_name === "Bash" ? String(input.tool_input?.command ?? "") : String(input.tool_input?.file_path ?? "")
+      if (input.tool_name === "Bash" && servedByEngine(ref)) return // a lookup names a file, it does not start the run
       // A /stub run is known by its record file; any other run by the first command naming a dossier.
       key = keyFromStubRecord(ref, cwd) ?? (input.tool_name === "Bash" ? keyFromCommand(ref, cwd) : undefined)
       if (key) saveState(input.session_id, { ...state, runKey: key })
@@ -113,6 +118,22 @@ await runHook(async () => {
   const n = (state.calls ?? 0) + 1
   const next = { ...state, calls: n }
 
+  // The lookup-chain hint: once per chain of consecutive lookup responses (shared/lookup-chain.ts). It joins any
+  // other text this call returns.
+  let hint: string | undefined
+  const threshold = configLoader(configPath())().chain_hint
+  if (threshold > 0 && input.transcript_path) {
+    try {
+      const step = chainStep(responsesOf(tailOf(input.transcript_path)), input.tool_use_id, threshold, state.chainHinted)
+      next.chainHinted = step.hinted
+      hint = step.text
+      if (hint) log("nudge", input.session_id, "lookup chain")
+    } catch {
+      // no transcript, no hint
+    }
+  }
+  const withHint = (text?: string) => [text, hint].filter(Boolean).join("\n\n")
+
   // Context pressure: once per compaction cycle; the flag clears when the context falls back.
   const ratio = pressureRatio()
   const window = ratio > 0 ? compactWindow(input.cwd) : undefined
@@ -124,13 +145,13 @@ await runHook(async () => {
       next.pressureNudged = true
       saveState(input.session_id, next)
       log("nudge", input.session_id, `context ${tokens} of window ${window}`)
-      return out(pressureText(tokens, window))
+      return out(withHint(pressureText(tokens, window)))
     }
   }
 
   saveState(input.session_id, next)
   const every = nudgeEvery()
-  if (every === 0 || n % every !== 0) return undefined
+  if (every === 0 || n % every !== 0) return hint ? out(hint) : undefined
   log("nudge", input.session_id, `${n} tool calls since the last checkpoint`)
-  return out(reminderText(n))
+  return out(withHint(reminderText(n)))
 })
