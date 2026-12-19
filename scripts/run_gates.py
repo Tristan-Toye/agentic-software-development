@@ -1939,6 +1939,12 @@ def selftest_contract_docs(check) -> None:
 
 
 def selftest() -> int:
+    import evidence
+    with evidence.no_host_key():   # this machine's evidence key must not change what a run logs here
+        return selftest_cases()
+
+
+def selftest_cases() -> int:
     os.environ["ASD_BUILD_SLOTS"] = "0"  # a self-test never waits on, or takes, a real host build slot
     failures: list[str] = []
 
@@ -2202,6 +2208,17 @@ def selftest() -> int:
             check("--build-log appends a GATES: run line with the run's scope, also on a reused receipt",
                   re.search(r"^- GATES: run green on [0-9a-f]{12} — 1 passed, 0 failed, 1 skipped \(1 reused\); full list$", gotbl, re.M) is not None
                   and "build log: 1 line(s) written" in outbl)
+            import evidence
+            with evidence.no_host_key():   # a key that only this block sees
+                made, _signer = evidence.keygen()
+                bls = os.path.join(tmp, "W-signed.md")
+                with open(bls, "w", encoding="utf-8") as fh:
+                    fh.write("---\nid: W-signed\n---\n\n# T\n\n## Build log\n\n- first\n")
+                _, outs = rrun("--build-log", bls)
+                gots = open(bls, encoding="utf-8").read()
+                said = [l[2:] for l in gots.splitlines() if l.startswith("- GATES: run green")]
+                check("with an evidence key a green GATES line lands with its signed EVIDENCE line",
+                      made and "build log: 2 line(s) written" in outs and len(said) == 1 and evidence.find(gots, said[0])[0])
 
             def scope_of(full: bool = False, **kw: object) -> str:
                 return run_scope(argparse.Namespace(**{"only": None, "compile_lint_only": False, "affected_since": None, "round_check": False,

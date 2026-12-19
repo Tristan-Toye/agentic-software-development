@@ -1846,6 +1846,12 @@ def selftest_vitest(check) -> None:
 
 
 def selftest() -> int:
+    import evidence
+    with evidence.no_host_key():   # this machine's evidence key must not change what a run logs here
+        return selftest_cases()
+
+
+def selftest_cases() -> int:
     os.environ["ASD_BUILD_SLOTS"] = "0"  # a self-test never waits on, or takes, a real host build slot
     failures_list: list[str] = []
 
@@ -2243,6 +2249,16 @@ test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; 
         check("--build-log writes SUITE: local with sha, base, counts and log path",
               rc_l == 0 and f"- SUITE: local on {head}, base {'a' * 12} — 3 passed, 0 failed, 1 skipped, passed; {os.path.join(td, 't.log')}\n" in got)
         check("the digest says the build-log line landed", "build log: 1 line(s) written" in buf.getvalue())
+        import evidence
+        with evidence.no_host_key():   # a key that only this block sees
+            made, _signer = evidence.keygen()
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                main(["--cwd", td, "--log", os.path.join(td, "t2.log"), "--build-log", dos, "--suite-base", "a" * 40, "--", "bash", "-c", "echo 'test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured'"])
+            got = open(dos, encoding="utf-8").read()
+            said = [l[2:] for l in got.splitlines() if l.startswith("- SUITE: local") and "4 passed" in l]
+            check("with an evidence key a green SUITE line lands with its signed EVIDENCE line",
+                  made and "build log: 2 line(s) written" in buf.getvalue() and len(said) == 1 and evidence.find(got, said[0])[0])
         check("the SUITE: local line has the shape the phase doc names",
               re.search(r"^- SUITE: local on \S+, base \S+ — .+; \S+$", got, re.M) is not None)
     # The stack-env preflight: a stack run whose stack settings are behind, which no up.sh can fix yet, runs with

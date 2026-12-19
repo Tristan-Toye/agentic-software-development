@@ -28,6 +28,7 @@ access to `~/.agentic/keys` (a sandbox rule or a permission rule) to close that 
 """
 from __future__ import annotations
 
+import contextlib
 import getpass
 import os
 import re
@@ -51,6 +52,22 @@ def key_path() -> str:
 
 def signers_path() -> str:
     return os.path.join(keys_dir(), "allowed_signers")
+
+
+@contextlib.contextmanager
+def no_host_key():
+    """An empty keys folder while the block runs (also as a decorator): for a selftest, so this machine's own key
+    never changes what a run logs. `keygen()` inside the block makes a key that only the block sees."""
+    old = os.environ.get("ASD_KEYS_DIR")
+    with tempfile.TemporaryDirectory() as tmp:
+        os.environ["ASD_KEYS_DIR"] = os.path.join(tmp, "keys")
+        try:
+            yield os.environ["ASD_KEYS_DIR"]
+        finally:
+            if old is None:
+                os.environ.pop("ASD_KEYS_DIR", None)
+            else:
+                os.environ["ASD_KEYS_DIR"] = old
 
 
 def public_key() -> tuple[str, str, str] | None:
