@@ -315,6 +315,26 @@ def checklist_members(text: str) -> list[str]:
     return seen
 
 
+def checklist_tag_counts(text: str) -> str:
+    """`N line(s): a [IT], b [UT], c untagged` for the promise lines of a checklist, so the
+    caller never counts tags with grep and wc."""
+    it = ut = both = other = 0
+    for line in text.splitlines():
+        if not CHECKLIST_LINE_RE.match(line):
+            continue
+        has_it, has_ut = "[IT]" in line, "[UT]" in line
+        if has_it and has_ut:
+            both += 1
+        elif has_it:
+            it += 1
+        elif has_ut:
+            ut += 1
+        else:
+            other += 1
+    parts = [f"{it + both} [IT]", f"{ut + both} [UT]", f"{other} untagged"]
+    return f"{it + ut + both + other} line(s): " + ", ".join(parts)
+
+
 def split_members(spec: str, known: list[str]) -> list[str]:
     """`--surface` members: commas inside (), [], {} or <> belong to the name (`Map<K, V>.get`,
     `f(a, b)`); a bare comma still splits, unless the pieces it joins form a known member
@@ -527,7 +547,8 @@ def run(argv: list[str]) -> int:
                 if not members:
                     raise Refused("no `<member> — <category>: <promise>` line in the checklist")
                 atomic_write(path, text if text.endswith("\n") else text + "\n")
-                print(f"build_records: checklist for {len(members)} member(s) written to {path}")
+                print(f"build_records: checklist for {len(members)} member(s) written to {path} "
+                      f"({checklist_tag_counts(text)})")
                 say_log(args, f"- PROMISE_CHECKLIST: {len(members)} member(s) — record: {path}")
     except Refused as err:
         print(f"build_records: REFUSED — {err}", file=sys.stderr)
@@ -601,6 +622,9 @@ def selftest() -> int:
         check("a bad dossier id is refused", refused(record_path, tmp, "deferred", "x"))
         text = "flush — return meaning: count written\n- flush — order: oldest first\nparse — empty case: 0\n"
         check("checklist members are read", checklist_members(text) == ["flush", "parse"])
+        check("tag counts: lines per [IT], [UT] and untagged",
+              checklist_tag_counts("- a — return: x [IT]\n- b — error: y [UT]\n- c — order: z\nnote\n")
+              == "3 line(s): 1 [IT], 1 [UT], 1 untagged")
         check("an ID-prefixed checklist line reads the member, not the ID",
               checklist_members("RB1.1 CHECKPOINT_BUILD_TARGET — order: first\n"
                                 "- NU1.2 [whole-value] Queue.flush — return: n\nparse — x: y\n")

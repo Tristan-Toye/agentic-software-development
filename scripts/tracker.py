@@ -263,8 +263,10 @@ LINEAR_MCP = {
                   "one's state with get_issue: a state of type completed or canceled is finished"),
     "comment": "call mcp__linear-server__save_comment with issueId <KEY> and the body file's text as body",
     "attach": ("call mcp__linear-server__prepare_attachment_upload (issue <KEY>, filename, contentType, size), "
-               "PUT the file's bytes to the uploadUrl it returns with its headers (curl -X PUT --data-binary @<file>), "
-               "then mcp__linear-server__create_attachment_from_upload (issue <KEY>, assetUrl, title)"),
+               "PUT the file's bytes to the uploadUrl it returns with its headers, "
+               "then mcp__linear-server__create_attachment_from_upload (issue <KEY>, assetUrl, title). "
+               "For several files batch it: all prepare calls in one message, one `proof_run.py put-uploads --manifest <file>` "
+               "Bash call, all create calls in one message"),
     "create": "call mcp__linear-server__save_issue with team <tracker.team>, title and the body file's text as description",
 }
 

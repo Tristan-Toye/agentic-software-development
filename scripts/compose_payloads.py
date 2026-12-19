@@ -3268,8 +3268,91 @@ def batch_main(path: str, argv: list[str]) -> int:
     return 1 if bad else 0
 
 
+COMMON_FLAGS = "--dossier <live dossier> --root <X> --host claude --out <X>/.agent-staging/payloads/<id>.md"
+KIND_USAGE = {
+    "implementer": (
+        "required: " + COMMON_FLAGS + " --package <P> --contract-paths '<f1,f2>'",
+        "optional: --test-command --hooks --manifest --set FIELD=VALUE --path-prepend --env-script --hook-outputs; fix round: --set MODE=fix --crs",
+        "example: compose_payloads.py --kind implementer --dossier D.md --root X --host claude --out X/.agent-staging/payloads/P1.md --package P1 --contract-paths 'src/a.py' --test-command 'pytest'",
+    ),
+    "unit-test-author": (
+        "required: " + COMMON_FLAGS + " --contract-paths '<f1,f2>'",
+        "optional: --test-command --hooks --manifest --set FIELD=VALUE (SEAM_FACTS, CENSUS)",
+        "example: compose_payloads.py --kind unit-test-author --dossier D.md --root X --host claude --out X/.agent-staging/payloads/UT1.md --contract-paths 'src/a.py'",
+    ),
+    "integration-test-author": (
+        "required: " + COMMON_FLAGS + " --contract-paths '<f1,f2>'",
+        "optional: --test-command --hooks --manifest --set FIELD=VALUE (SEAM_FACTS)",
+        "example: compose_payloads.py --kind integration-test-author --dossier D.md --root X --host claude --out X/.agent-staging/payloads/IT1.md --contract-paths 'src/a.py'",
+    ),
+    "reviewer": (
+        "required: " + COMMON_FLAGS + " --set LENS=<pass>",
+        "optional: --review-base <sha> --review-shard FILE.json:N --failures-from LOG --manifest --set FIELD=VALUE",
+        "example: compose_payloads.py --kind reviewer --dossier D.md --root X --host claude --out X/.agent-staging/payloads/R1.md --set LENS=style --review-base <sha>",
+    ),
+}
+KINDS_LINE = "kinds: " + ", ".join(sorted(KIND_USAGE)) + "; other modes: --batch FILE, --seal PAYLOAD, --emit-prompt PAYLOAD, --standards-for ROLE, --refresh-contract PAYLOAD"
+ARG_REFUSAL = re.compile(r"needs --|requires --|was not given|is required|needs --set|--set \w+=")
+
+
+HELP_TEXT = """compose_payloads.py: compose one spawn payload with every mechanical field filled.
+Output, one line per payload: wrote <path> kind=<kind> fill: <@@FILL_ fields left, or none>.
+A call with a missing flag prints the usage of that kind on stderr and exits 2 or 1.
+
+Compose one payload (all kinds):
+  --kind K --dossier <live dossier> --root <X> --host claude --out <path>
+K = implementer | unit-test-author | integration-test-author | reviewer
+  implementer:             --package <P> --contract-paths '<f1,f2>' [--test-command C] [--hooks H]
+  unit-test-author:        --contract-paths '<f1,f2>' [--test-command C] [--hooks H]
+  integration-test-author: --contract-paths '<f1,f2>' [--test-command C] [--hooks H]
+  reviewer:                --set LENS=<pass> [--review-base SHA] [--review-shard FILE.json:N]
+Common optional: --manifest FILE (append the prepare_wave.py line), --set FIELD=VALUE (repeat;
+  quote the value), --force (overwrite), --verbose (list filled fields), --plugin-root DIR,
+  --contract-ref REF, --contract-extra HEADING, --excerpt FILE:A-B with --excerpt-field F,
+  --no-stub-hints.
+Implementer only: --path-prepend DIR, --env-script FILE, --hook-outputs STEP:GLOB,
+  --failures-from LOG (fix round).
+Reviewer only: --scope-rest, --scope-add LOCATION (both with --review-shard).
+
+Other forms:
+  --batch FILE [shared flags]       compose a wave: one payload per line of FILE, each line the
+                                    per-payload flags; exit 1 if any line failed
+  --seal PAYLOAD                    append the PAYLOAD-END sentinel to a hand-written payload
+  --emit-prompt PAYLOAD             print the payload and its PAYLOAD_SHA256 line
+  --standards-for ROLE --root X [--dossier D]   list the standards ROLE reads
+  --refresh-contract PAYLOAD...  --root X --contract-paths '<f1,f2>'   re-read the contract
+  --crs DOC[,DOC] [--assign ID=PKG] [--group-conflicts] [--package-worktrees] [--base SHA]
+                                    route change requests to one fix payload per package
+  --selftest                        run the built-in checks
+Details: references/work-on/phase-4.md and references/payloads/<kind>.md."""
+
+def usage_text(kind: str | None) -> str:
+    """At most 12 lines: the usage for KIND, or the kind list when KIND is unknown."""
+    if kind in KIND_USAGE:
+        return "\n".join(("usage for --kind %s:" % kind,) + KIND_USAGE[kind] + ("see --help for every flag",))
+    return "\n".join((KINDS_LINE, "every kind needs: " + COMMON_FLAGS, "see --help for every flag"))
+
+
+class UsageParser(argparse.ArgumentParser):
+    """An argument error prints the usage of the kind in the call, on stderr."""
+
+    def error(self, message: str) -> None:
+        kind = None
+        argv = self.compose_argv
+        for i, tok in enumerate(argv):
+            if tok == "--kind" and i + 1 < len(argv):
+                kind = argv[i + 1]
+            elif tok.startswith("--kind="):
+                kind = tok.split("=", 1)[1]
+        print("compose_payloads: %s" % message, file=sys.stderr)
+        print(usage_text(kind), file=sys.stderr)
+        sys.exit(2)
+
+
 def main(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser = UsageParser(description=__doc__.split("\n")[0], add_help=False)
+    parser.compose_argv = argv
+    parser.add_argument("-h", "--help", action="store_true")
     parser.add_argument("--kind", choices=sorted(COMPOSERS))
     parser.add_argument("--dossier", help="the run's live dossier")
     parser.add_argument("--root", help="X — the base worktree the payload's paths resolve against")
@@ -3346,6 +3429,9 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--selftest", action="store_true")
     args = parser.parse_args(argv)
 
+    if args.help:
+        print(HELP_TEXT)
+        return 0
     if args.selftest:
         return selftest()
     if args.batch:
@@ -3405,6 +3491,8 @@ def main(argv: list[str]) -> int:
                       VERBATIM_FIELDS + ((args.excerpt_field,) if args.excerpt else ()))
     except Refusal as err:
         print("compose_payloads: REFUSED — %s" % err, file=sys.stderr)
+        if ARG_REFUSAL.search(str(err)):
+            print(usage_text(args.kind), file=sys.stderr)
         return 1
 
     filled = [f.name for f in fields if not is_placeholder(f.value)]
@@ -3414,9 +3502,7 @@ def main(argv: list[str]) -> int:
     if args.verbose:
         print("wrote %s" % os.path.abspath(args.out))
         print("filled: %s" % (", ".join(filled) or "none"))
-        print("left as @@FILL: %s" % (", ".join(left) or "none"))
-    else:
-        print("wrote %s; filled %d; left as @@FILL: %s" % (os.path.abspath(args.out), len(filled), ", ".join(left) or "none"))
+    print("wrote %s kind=%s fill: %s" % (os.path.abspath(args.out), args.kind, ",".join(left) or "none"))
     if args.manifest:
         line = manifest_line(args, args.out, fields)
         append_manifest(args.manifest, line)
@@ -3989,6 +4075,46 @@ def selftest_standards(failures: list[str]) -> None:
                 os.environ[k] = v
 
 
+def selftest_call_help(failures: list[str]) -> None:
+    """The error usage, the short --help and the one-line output (token levers)."""
+    import contextlib
+    import io
+
+    def call(argv: list[str]) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                rc = main(argv)
+        except SystemExit as exit_:
+            rc = exit_.code if isinstance(exit_.code, int) else 2
+        return rc, out.getvalue(), err.getvalue()
+
+    for kind in sorted(KIND_USAGE):
+        rc, _out, err = call(["--kind", kind, "--dossier", "x"])
+        lines = err.splitlines()
+        usage = err[err.index("usage for"):] if "usage for" in err else ""
+        if not (rc != 0 and "usage for --kind %s:" % kind in err and "required:" in err
+                and "optional:" in err and "example:" in err and len(usage.splitlines()) <= 12):
+            failures.append("A: missing flags for %s print its usage on stderr (rc=%s): %s" % (kind, rc, err))
+    rc, _out, err = call(["--kind", "bogus"])
+    if not (rc != 0 and "kinds:" in err and len(err.splitlines()) <= 12):
+        failures.append("A: an unknown kind prints the kind list on stderr: %s" % err)
+    rc, _out, err = call(["--kind", "reviewer", "--nosuchflag"])
+    if not (rc != 0 and "usage for --kind reviewer:" in err):
+        failures.append("A: an unknown flag prints the usage of the kind: %s" % err)
+    rc, out, _err = call(["--help"])
+    if not (rc == 0 and len(out.splitlines()) <= 45 and all(k in out for k in KIND_USAGE) and "--seal" in out and "--batch" in out):
+        failures.append("B: --help is at most 45 lines and names every kind, --seal and --batch (%d lines)" % len(out.splitlines()))
+    with tempfile.TemporaryDirectory() as tmp:
+        dossier = os.path.join(tmp, "d.md")
+        with open(dossier, "w", encoding="utf-8") as fh:
+            fh.write("---\nid: W-1\nbranch: b\n---\n")
+        rc, out, err = call(["--kind", "reviewer", "--dossier", dossier, "--root", tmp, "--host", "claude",
+                             "--out", os.path.join(tmp, "p.md")])
+        if not (rc != 0 and "usage for --kind reviewer:" in err and "LENS" in err):
+            failures.append("A: a refusal that names a missing flag adds the usage (rc=%s): %s" % (rc, err))
+
+
 def selftest() -> int:
     import contextlib
     import io
@@ -4428,6 +4554,11 @@ def selftest() -> int:
         base_impl = ["implementer", "--host", "claude", "--package", "P1", "--contract-paths", "src/flush.py", "--hooks", "none"]
         rc, ml_path, out = run_compose("ML.md", base_impl + ["--test-command", "pytest -q\n  -x"])
         ml_text = read_text(ml_path) if rc == 0 else ""
+        out_lines = [ln for ln in out.splitlines() if ln.startswith("wrote ")]
+        check("C: a composed payload prints one line: path, kind, fields left to fill",
+              len(out_lines) == 1 and out_lines[0] == "wrote %s kind=implementer fill: %s" % (
+                  ml_path, ",".join(m for m in re.findall(r"@@FILL_(\w+)@@", ml_text)) or "none")
+              or (len(out_lines) == 1 and " kind=implementer fill: " in out_lines[0] and ml_path in out_lines[0]), out)
         check("a multi-line TEST_COMMAND is written as a block",
               "TEST_COMMAND: |\n  python3 " in ml_text and "-- bash -c 'pytest -q\n    -x'\n" in ml_text, out)
         check("a --test-command runs once through run_tests.py into a per-package log",
@@ -5381,6 +5512,7 @@ def selftest() -> int:
 
     selftest_blind_inputs(failures)
     selftest_standards(failures)
+    selftest_call_help(failures)
 
     for item in failures:
         print("SELFTEST FAIL  %s" % item)

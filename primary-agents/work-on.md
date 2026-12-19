@@ -107,7 +107,9 @@ first assertion or panic with `file:line`, per failing suite binary and per
 failing gate its parsed first errors (compile errors once each, with `file:line`).
 Open the log only when that summary ends in a `(+K more … truncated` marker or
 says `see log`, and then only the bounded slice you need
-(`grep -n … | cut -c1-400 | head -40`), never the whole log. Never re-run a
+(`grep -n … | cut -c1-400 | head -40`), never the whole log. A failed run's
+output ends with the path of its log. When the output is in a format the parsers do not know, it shows the first error lines instead.
+The summary is enough unless it does not show the cause. Never re-run a
 suite or gate to read its output another way, and never `tail`/`cat` a log
 the summary already covered. A tool result over the host's output limit arrives as a
 preview plus the path of the full text: grep or read that path in slices.
@@ -217,6 +219,12 @@ Never keep it in memory only: under the runner each stage is a new process.
 `fact_gate.py` reads these lines. One that names a file of this change holds
 the pull request until the problem is fixed or ruled (Phase 7); the others are
 listed in the PR description.
+
+**Calls that do not depend on each other go in one message.** Each message
+sends the whole context again: three reads in three messages cost the context
+three times, and three reads in one message cost it once. Send independent
+reads, lookups and script calls together. Put commands that must run in order
+in one Bash call, joined with `&&`.
 
 **A log line or owner note that is not a checkpoint's goes in the same message
 as the next tool call, never a turn of its own.** Write the
