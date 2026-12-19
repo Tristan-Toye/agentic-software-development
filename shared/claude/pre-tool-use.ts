@@ -6,7 +6,7 @@
 import { BLIND_AGENT, INTEGRATION_AGENT, blindRead, isNavTool, navBodyGuard, sealedGrep, sealedRead } from "../blind-read"
 import { configLoader } from "../config"
 import { onContractSurface, loadProfile } from "../profile"
-import { DEFAULT_NAV, bigGuardOn, phaseFileOf, phaseRereadReason, readGuard, windowReason, type NavPolicy, type ReadGuardCall } from "../read-guard"
+import { DEFAULT_NAV, bigGuardOn, phaseFileOf, phaseRereadReason, readGuard, windowReason, type BashRead, type NavPolicy, type ReadGuardCall } from "../read-guard"
 import { agentTypeOf, configPath, isOrchestrator, loadState, log, pipelineRoot, readInput, runHook, saveState } from "./common"
 
 const deny = (reason: string) => ({
@@ -62,12 +62,40 @@ await runHook(async () => {
   const cfg = configLoader(configPath())()
   const cwd = input.cwd ?? process.cwd()
   const nav = navPolicy(cwd)
-  let reason = readGuard(call, cwd, cfg, pipelineRoot(), undefined, nav)
-  if (!reason && call.kind === "read" && bigGuardOn()) reason = statefulRead(input.session_id, call, cwd, nav)
+  const same: BashRead[] = []
+  let reason = readGuard(call, cwd, cfg, pipelineRoot(), undefined, nav, same)
+  if (!reason && bigGuardOn())
+    reason = call.kind === "read" ? statefulRead(input.session_id, call, cwd, nav) : statefulBash(input.session_id, call.command, same, cwd, nav)
   if (!reason) return undefined
   log("refused", input.session_id, `work-on ${input.tool_name}: ${reason}`)
   return deny(`context-guard: ${reason}`)
 })
+
+// The Read windows that a Bash call's readers stand for (read-guard.ts sameAsRead) get the limits of a Read window:
+// the same width, and one count for each file together with the Read windows. The count is kept only when every
+// window of the call passes. A refused command repeated verbatim goes through, as a refused Read does.
+function statefulBash(session: string, command: string, reads: BashRead[], cwd: string, nav: () => NavPolicy): string | undefined {
+  const windows = reads.filter((read) => read.limit !== undefined)
+  if (windows.length === 0) return undefined
+  const state = loadState(session)
+  const key = `bash:${command}`
+  if (state.lastRefused === key) {
+    saveState(session, { ...state, lastRefused: undefined })
+    return undefined
+  }
+  const counts: Record<string, number> = { ...state.windows }
+  for (const read of windows) {
+    const prior = counts[read.path] ?? 0
+    const why = windowReason(read.path, read.limit, prior, nav, cwd)
+    if (why) {
+      saveState(session, { ...state, lastRefused: key })
+      return why
+    }
+    counts[read.path] = prior + 1
+  }
+  saveState(session, { ...state, windows: counts })
+  return undefined
+}
 
 // nav.enforce and languages of the repository profile, read only when a source-file refusal is about to fire. A
 // profile that does not load keeps the default guard (the session-start hook reports the error).

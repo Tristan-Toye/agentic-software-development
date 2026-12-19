@@ -648,7 +648,11 @@ What Claude Code cannot do:
   `phase_checkpoint` cannot drop earlier steps. The checkpoint is recorded, and
   compaction keeps it.
 
-The read guard is tuned in `shared/context-guard.yaml`.
+The read guard is tuned in `shared/context-guard.yaml`. One key there,
+`nav_bash_windows` (on by default), judges a Bash reader of a Markdown file
+that names its lines exactly (`sed -n 'A,Bp'`, `head -N`, `tail -N`, a whole
+`cat`) as the `Read` call that reads the same lines: the same size limits, and
+one count of windows for each file. `false` refuses every such reader.
 
 **Plugin evals.** `evals/` holds three starter cases for `claude plugin eval`
 (`/work-on` refuses an unready dossier, the spawn hook refuses a payload-file

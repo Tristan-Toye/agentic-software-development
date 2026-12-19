@@ -162,6 +162,9 @@ run were `grep`/`sed`/`cat` windows, one turn each. The read guard refuses a
 Bash reading window on a `.rs`, `.py`, `.cs` or `.md` file (`sed -n`, an `awk` NR
 range, `cat`/`head`/`tail` past 4 KB, `grep` with a context window of 5 lines
 or more) and names the tool to use; ask for every item you need in one call.
+On a `.md` file, a reader that names its lines exactly (`sed -n 'A,Bp'`,
+`head -N`, `tail -N`, a whole `cat`) is not refused for its form: it counts as
+the `Read` of those lines, with the limits of a `Read`.
 A plain `grep -n` for usages stays yours, and so does `Read` with offset and
 limit when the nav tools cannot parse a file.
 

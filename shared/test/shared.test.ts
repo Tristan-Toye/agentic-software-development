@@ -7,7 +7,7 @@ import { join } from "node:path"
 import { DEFAULTS, configLoader, protectRegexes } from "../config"
 import { MAX_SUMMARY_CHARS, nextLine, nudgeEvery, phaseNumber, reminderText, summaryText, validateCheckpoint } from "../checkpoint"
 import { BLIND_READ_DIRS, BLIND_READ_FILES, blindRead } from "../blind-read"
-import { DEFAULT_NAV, readGuard, windowReason, type NavPolicy } from "../read-guard"
+import { DEFAULT_NAV, readGuard, windowReason, type BashRead, type NavPolicy } from "../read-guard"
 import { navTools } from "../tools"
 import { TOOLS, describeTool, inputSchema } from "../tools"
 
@@ -92,6 +92,56 @@ check("nav: yaml and toml are not its business", nav("sed -n 5,9p /w/deploy/x.ya
 check("nav: protected phase files pass", nav("sed -n 1,5p /w/references/work-on/phase-4.md") === undefined)
 check("nav: tail -f follows a log", nav("tail -f /w/run.md") === undefined)
 check("nav: off when nav_redirect is false", readGuard({ kind: "bash", command: "sed -n 1,9p a.rs" }, tmp, { ...DEFAULTS, nav_redirect: false }, "/pipe") === undefined)
+// A Bash reader of markdown that names its lines exactly comes back as the Read calls it stands for.
+{
+  const midMd = join(tmp, "mid.md")
+  const bigMd = join(tmp, "bigdoc.md")
+  writeFileSync(midMd, "line of text\n".repeat(600))
+  writeFileSync(bigMd, "line of text\n".repeat(3000))
+  const same = (command: string, cfg = DEFAULTS) => {
+    const reads: BashRead[] = []
+    return { why: readGuard({ kind: "bash", command }, tmp, cfg, "/pipe", undefined, undefined, reads), reads }
+  }
+  const spans = (reads: BashRead[]) => reads.map((r) => `${r.offset ?? "end"}+${r.limit ?? "all"}`).join()
+  let s = same(`sed -n '5,9p' ${midMd}`)
+  check("same: a sed window is the Read of those lines", s.why === undefined && spans(s.reads) === "5+5" && s.reads[0].path === midMd)
+  s = same("sed -n '5,9p;20,+4p;31p;40q' mid.md 2>/dev/null | cut -c1-80")
+  check("same: each range is one Read, and a relative path is resolved", s.why === undefined && spans(s.reads) === "5+5,20+5,31+1" && s.reads[0].path === midMd)
+  s = same(`cd ${tmp} && head -50 ${midMd}; tail -n 20 ${midMd}; head -n7 ${midMd}`)
+  check("same: head and tail with a count", s.why === undefined && spans(s.reads) === "1+50,end+20,1+7")
+  s = same(`head ${midMd}`)
+  check("same: head with no count is ten lines", s.why === undefined && spans(s.reads) === "1+10")
+  s = same(`cat ${midMd}`)
+  check("same: cat is the whole Read", s.why === undefined && spans(s.reads) === "end+all")
+  const smallMd = join(tmp, "small.md")
+  writeFileSync(smallMd, "# title\n")
+  s = same(`head -3 ${smallMd}; cat ${smallMd} > /dev/null`)
+  check("same: a small file passes with no Read to count", s.why === undefined && s.reads.length === 0)
+  check("same: cat of a big file gets the Read's refusal", same(`cat ${bigMd}`).why?.includes("doc_section") === true)
+  check("same: cat of a dossier gets the Read's refusal", same("cat /r/.discovery/dossiers/x.md").why?.includes("dossier_edit.py section") === true)
+  check("same: a window of a dossier is a Read window", spans(same("sed -n 1,400p /r/.discovery/dossiers/x.md").reads) === "1+400")
+  for (const command of [
+    `sed -n '/^## /,/^## /p' ${midMd}`,
+    `sed -n '9,5p' ${midMd}`,
+    `sed -n -e 5,9p ${midMd}`,
+    `tail -n +20 ${midMd}`,
+    `head -c 900 ${midMd}`,
+    `head -n -5 ${midMd}`,
+    `cat -n ${midMd}`,
+    `cat ${midMd} ${bigMd}`,
+    `grep -n -A 20 foo ${midMd}`,
+    `awk 'NR>=5 && NR<=9' ${midMd}`,
+  ]) {
+    s = same(command)
+    check(`same: another form keeps the refusal: ${command.replace(tmp, "")}`, s.why?.includes("doc_section") === true && s.reads.length === 0)
+  }
+  s = same(`sed -n 5,9p ${midMd}; sed -n '/a/,/b/p' ${midMd}`)
+  check("same: one refused reader refuses the call, and no Read comes back", s.why?.includes("doc_section") === true && s.reads.length === 0)
+  check("same: a source file keeps the refusal", same("sed -n 1,9p /w/src/lib.rs").why?.includes("code_item") === true)
+  check("same: off when nav_bash_windows is false", same(`sed -n 5,9p ${midMd}`, { ...DEFAULTS, nav_bash_windows: false }).why?.includes("doc_section") === true)
+  check("same: without the list the reader is refused", readGuard({ kind: "bash", command: `sed -n 5,9p ${midMd}` }, tmp, DEFAULTS, "/pipe")?.includes("doc_section") === true)
+  check("config: the shipped yaml turns nav_bash_windows on", configLoader(join(repo, "shared", "context-guard.yaml"))().nav_bash_windows === true)
+}
 
 // ---- read guard under the profile's nav.enforce ----------------------------------------
 const bigTs = join(tmp, "big.ts")

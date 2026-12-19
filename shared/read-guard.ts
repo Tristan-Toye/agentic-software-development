@@ -11,6 +11,9 @@ export type ReadGuardCall =
   | { kind: "read"; path: string; offset?: number; limit?: number }
   | { kind: "bash"; command: string }
 
+/** The Read call that reads the same lines as a Bash reader that names its lines exactly. */
+export type BashRead = Extract<ReadGuardCall, { kind: "read" }>
+
 const DOSSIER_RE = /\/\.discovery\/dossiers\/[^/]+\.md$/
 const SOURCE_EXT = new Set([
   ".rs", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".py", ".go", ".java", ".kt", ".c", ".h", ".cpp", ".hpp", ".cs", ".rb", ".swift", ".sh",
@@ -180,8 +183,45 @@ function navReason(file: string, how: string, pipelineRoot: string, mode: "redir
 
 const READERS = new Set(["sed", "awk", "cat", "head", "tail", "less", "bat", "grep", "rg", "ugrep"])
 
-// The refusal for a Bash command that reads a window of a source or markdown file, or undefined.
-function navRedirect(command: string, cwd: string, cfg: Config, pipelineRoot: string, nav: () => NavPolicy): string | undefined {
+// The Read calls that read the same lines as a Bash reader, for the forms that name their lines exactly:
+// `sed -n 'A,Bp' F` (also `Ap`, `A,+Np`, several ranges joined by `;`, a closing `Nq`), `head` and `tail` with a
+// line count, `cat`/`less`/`bat` of the whole file. Another form (a pattern range, `tail -n +K`, `head -c`, a
+// flag, a second file) gives undefined.
+function sameAsRead(name: string, args: string[], file: string, cwd: string): BashRead[] | undefined {
+  const plain: string[] = []
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]
+    if (/^\d*>>?$/.test(a) || a === "<") i++
+    else if (!/^\d*>/.test(a) && !a.startsWith("<")) plain.push(a)
+  }
+  if (plain[plain.length - 1] !== file) return undefined
+  const path = isAbsolute(file) ? file : resolve(cwd, file)
+  const options = plain.slice(0, -1)
+  if (name === "cat" || name === "less" || name === "bat") return options.length === 0 ? [{ kind: "read", path }] : undefined
+  if (name === "head" || name === "tail") {
+    const count =
+      options.length === 0 ? "10" : options.length === 2 && options[0] === "-n" ? options[1] : options.length === 1 ? (/^-n?(\d+)$/.exec(options[0])?.[1] ?? "") : ""
+    if (!/^\d+$/.test(count) || Number(count) < 1) return undefined
+    return [name === "head" ? { kind: "read", path, offset: 1, limit: Number(count) } : { kind: "read", path, limit: Number(count) }]
+  }
+  if (name !== "sed" || options.length !== 2 || options[0] !== "-n") return undefined
+  const reads: BashRead[] = []
+  for (const part of options[1].split(";").map((p) => p.trim()).filter(Boolean)) {
+    if (/^\d+q$/.test(part)) continue
+    const m = /^(\d+)(?:,(\+?)(\d+))?p$/.exec(part)
+    if (!m) return undefined
+    const first = Number(m[1])
+    const limit = m[3] === undefined ? 1 : m[2] ? Number(m[3]) + 1 : Number(m[3]) - first + 1
+    if (first < 1 || limit < 1) return undefined
+    reads.push({ kind: "read", path, offset: first, limit })
+  }
+  return reads.length ? reads : undefined
+}
+
+// The refusal for a Bash command that reads a window of a source or markdown file, or undefined. With `reads`, a
+// reader of a markdown file that names its lines exactly is not refused here: the Read calls it stands for are
+// added to `reads`, and the caller judges them as it judges a Read.
+function navRedirect(command: string, cwd: string, cfg: Config, pipelineRoot: string, nav: () => NavPolicy, reads?: BashRead[]): string | undefined {
   for (const words of simpleCommands(command)) {
     const { name, args } = program(words)
     if (!READERS.has(name)) continue // before navFiles: a .ts argument would read the profile
@@ -206,7 +246,10 @@ function navRedirect(command: string, cwd: string, cfg: Config, pipelineRoot: st
     }
     if (!why) continue
     const mode = enforceFor(file, nav, cwd)
-    if (mode) return navReason(file, why, pipelineRoot, mode)
+    if (!mode) continue
+    const same = reads && isMd(file) ? sameAsRead(name, args, file, cwd) : undefined
+    if (!reads || !same) return navReason(file, why, pipelineRoot, mode)
+    reads.push(...same)
   }
   return undefined
 }
@@ -234,8 +277,12 @@ function readsWhole(agent: string | undefined, file: string, cwd: string): boole
 }
 
 // `cwd` resolves relative paths; `pipelineRoot` is the pipeline repo the refusal's script
-// paths point into; `agent` is the guarded agent's name where the host knows it.
-export function readGuard(call: ReadGuardCall, cwd: string, cfg: Config, pipelineRoot: string, agent?: string, navPolicy?: () => NavPolicy): string | undefined {
+// paths point into; `agent` is the guarded agent's name where the host knows it. A host that
+// counts Read windows passes `reads` (and nav_bash_windows is on): a Bash reader of a markdown
+// file that names its lines exactly then gets the answer of the Read calls it stands for, and
+// those calls come back in `reads` for the host's count of windows. Without `reads` such a
+// reader is refused.
+export function readGuard(call: ReadGuardCall, cwd: string, cfg: Config, pipelineRoot: string, agent?: string, navPolicy?: () => NavPolicy, reads?: BashRead[]): string | undefined {
   const nav = lazy(navPolicy)
   if (call.kind === "read") {
     const file = call.path
@@ -252,8 +299,14 @@ export function readGuard(call: ReadGuardCall, cwd: string, cfg: Config, pipelin
   if (LIMACTL_CARGO_RE.test(command) && !command.includes("run_tests.py"))
     return `use python3 ${pipelineRoot}/scripts/run_tests.py --vm nightwatch --workdir <X> --env-script deploy/host/test-env.sh -- <command>`
   if (cfg.nav_redirect) {
-    const why = navRedirect(command, cwd, cfg, pipelineRoot, nav)
+    const same: BashRead[] = []
+    const why = navRedirect(command, cwd, cfg, pipelineRoot, nav, reads && cfg.nav_bash_windows ? same : undefined)
     if (why) return why
+    for (const read of same) {
+      const whole = readGuard(read, cwd, cfg, pipelineRoot, agent, nav)
+      if (whole) return whole
+    }
+    reads?.push(...same)
   }
   const cat = CAT_RE.exec(command)
   if (cat) {

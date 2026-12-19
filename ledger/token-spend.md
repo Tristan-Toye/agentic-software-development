@@ -935,6 +935,38 @@ measurable claim, how to verify, and the result.
   call ended with the status of the verdict stage.
 - **Result**: pending.
 
+### C-148 — A Bash reader of a Markdown file that names its lines is judged as the Read it stands for
+
+- **Change**: for the orchestrator, `shared/read-guard.ts` does not refuse a
+  Bash reader of a Markdown file for its form when the command names its
+  lines exactly: `sed -n 'A,Bp' F` (also `Ap`, `A,+Np`, several ranges),
+  `head` and `tail` with a line count, and `cat`, `less` or `bat` of the
+  whole file. `shared/claude/pre-tool-use.ts` judges each one as the `Read`
+  call that reads the same lines: a window of at most 200 lines, three
+  windows for each file in one context (one count together with the `Read`
+  windows), a whole file up to `max_read_bytes`, a dossier by section only.
+  Another form keeps the refusal: a pattern range, `tail -n +K`, `head -c`,
+  a flag, a second file, `awk`, a `grep` context window. A source file keeps
+  the refusal. `nav_bash_windows: false` in `shared/context-guard.yaml`
+  refuses every such reader, as before.
+- **Why**: in the orchestrator transcripts from 2026-12-08 to 2026-12-19 the
+  read guard refused 3,657 Bash calls, and 3,345 of them read a Markdown
+  file. The call after the refusal was a nav tool in 11% of the cases. It
+  was a Bash reader again in 40%, a whole `Read` in 23% and a `Read` with
+  offset or limit in 19%. So the refusal mostly bought the same lines, or
+  the whole file, for one more request.
+- **Hypothesis**: 2,611 of the 3,657 refused calls (71%) name their lines
+  exactly. At about $0.03 for the request after a refusal, that is up to
+  $85 for each ten days at the same volume, and less where a limit of the
+  `Read` refuses the call (a fourth window, a file above `max_read_bytes`).
+  The risk: in 258 of those 2,611 cases the refusal did send the
+  orchestrator to a nav tool, and that push is lost for the first three
+  windows of a file.
+- **Verify**: in the orchestrator transcripts, count the refusals of Bash
+  calls that start with `context-guard:`, before and after, and the share
+  of nav tool calls among the reads of Markdown files.
+- **Result**: pending.
+
 ## Next measurement
 
 After the next runs, from the time the C-108–C-111 merge is pulled into the

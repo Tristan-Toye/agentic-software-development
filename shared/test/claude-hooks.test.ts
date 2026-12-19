@@ -160,6 +160,24 @@ check("pre: cached answer used without the transcript", hook("pre-tool-use.ts", 
   check("win: another file's windows are counted apart", rd("s-w2", { file_path: join(tmp, "big.rs"), offset: 1, limit: 50 }) === "")
   check("win: a non-source file has no window limit", rd("s-w3", { file_path: join(tmp, "x.txt"), offset: 1, limit: 900 }) === "")
   check("win: a subagent's windows are not guarded", rd("s-w4", { file_path: src, offset: 1, limit: 900 }, { agent_id: "a1", agent_type: "agentic-software-development:implementer" }) === "")
+  // A Bash reader of markdown that names its lines exactly is judged as the Read it stands for.
+  const doc = join(tmp, "win.md"); writeFileSync(doc, "line of text\n".repeat(900))
+  const sh = (session: string, command: string) => rd(session, { command }, { tool_name: "Bash" })
+  check("bash win: a sed window of markdown passes", sh("s-b1", `sed -n '1,50p' ${doc}`) === "")
+  check("bash win: head and tail pass", sh("s-b1", `head -40 ${doc}`) === "" && sh("s-b1", `tail -n 30 ${doc} | cut -c1-80`) === "")
+  const fourthSh = sh("s-b1", `sed -n '100,150p' ${doc}`)
+  check("bash win: the 4th window of one file is denied with the Read's text", fourthSh.includes('"deny"') && fourthSh.includes("4th window") && fourthSh.includes("doc_section"))
+  check("bash win: the refused command repeated verbatim goes through", sh("s-b1", `sed -n '100,150p' ${doc}`) === "")
+  check("bash win: a Read window after three Bash windows is denied", rd("s-b1", { file_path: doc, offset: 200, limit: 20 }).includes("4th window"))
+  check("bash win: two Read windows and one Bash window pass", rd("s-b2", { file_path: doc, offset: 1, limit: 20 }) === "" && rd("s-b2", { file_path: doc, offset: 30, limit: 20 }) === "" && sh("s-b2", `sed -n 60,80p ${doc}`) === "")
+  check("bash win: the next Bash window is the 4th", sh("s-b2", `head -20 ${doc}`).includes("4th window"))
+  check("bash win: a window above 200 lines is denied", sh("s-b3", `sed -n '1,300p' ${doc}`).includes("300-line window"))
+  check("bash win: two ranges in one call are two windows", sh("s-b4", `sed -n '1,20p;40,60p' ${doc}`) === "")
+  check("bash win: a call that holds the 4th window is denied whole", sh("s-b4", `sed -n '70,80p;90,95p' ${doc}`).includes("4th window"))
+  check("bash win: a denied call adds no window", sh("s-b4", `sed -n 70,80p ${doc}`) === "" && sh("s-b4", `sed -n 90,95p ${doc}`).includes("4th window"))
+  check("bash win: cat of a markdown file under the read limit passes", sh("s-b5", `cat ${doc}`) === "")
+  check("bash win: a pattern range keeps the refusal", sh("s-b5", `sed -n '/^a/,/^b/p' ${doc}`).includes("read through Bash"))
+  check("bash win: a subagent's Bash windows are not guarded", rd("s-b6", { command: `sed -n '1,900p' ${doc}` }, { tool_name: "Bash", agent_id: "a1", agent_type: "agentic-software-development:implementer" }) === "")
   check("phase: first whole read allowed", rd("s-p1", { file_path: ph }) === "")
   const again = rd("s-p1", { file_path: ph })
   check("phase: second whole read denied with ref_section", again.includes('"deny"') && again.includes("ref_section") && again.includes("phase-4"))
@@ -173,6 +191,8 @@ check("pre: cached answer used without the transcript", hook("pre-tool-use.ts", 
   const offHook = (input: object) =>
     Bun.spawnSync(["bun", "--no-install", join(root, "shared", "claude", "pre-tool-use.ts")], { stdin: new TextEncoder().encode(pre({ session_id: "s-off", tool_input: input })), env: off, stdout: "pipe" }).stdout.toString().trim()
   check("env: ASD_READ_GUARD_BIG=0 allows a wide window", offHook({ file_path: src, offset: 1, limit: 400 }) === "")
+  check("env: ASD_READ_GUARD_BIG=0 allows a wide Bash window of markdown",
+    Bun.spawnSync(["bun", "--no-install", join(root, "shared", "claude", "pre-tool-use.ts")], { stdin: new TextEncoder().encode(pre({ session_id: "s-off", tool_name: "Bash", tool_input: { command: `sed -n '1,400p' ${doc}` } })), env: off, stdout: "pipe" }).stdout.toString().trim() === "")
   check("env: ASD_READ_GUARD_BIG=0 allows a phase file twice", offHook({ file_path: ph }) === "" && offHook({ file_path: ph }) === "")
 }
 // Broken input: exit 0, no output.
@@ -466,7 +486,7 @@ check("nav: the orchestrator keeps code_item full", hook("pre-tool-use.ts", pre(
 const lines = readFileSync(join(tmp, "agentic-software-development", "claude", "claude-hooks.log"), "utf8").trim().split("\n")
 const count = (e: string) => lines.filter((l) => l.split(" ")[1] === e).length
 check("log: timestamped, one line per event", lines.every((l) => /^\d{4}-\d\d-\d\dT[\d:.]+Z (refused|nudge|recorded|restored) \S+ /.test(l)))
-check("log: refusals (six orchestrator, one a runner-style /plan session; seven blind-read; eight integration seal; three stateful reads; 30 nav limits of the two test authors)", count("refused") === 54)
+check("log: refusals (six orchestrator, one a runner-style /plan session; seven blind-read; eight integration seal; three stateful reads; seven Bash readers judged as Reads; 30 nav limits of the two test authors)", count("refused") === 61)
 check("log: nudges (two call-count, two pressure, one call-count in the pressure session)", count("nudge") === 5)
 check("log: restores (the rules case adds one)", count("restored") === 3 + restores)
 check("log: checkpoints recorded (the interactive one, and the runner stage's two: a runner stage is an orchestrator now)", count("recorded") === 3)

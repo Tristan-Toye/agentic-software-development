@@ -62,6 +62,13 @@ nav_redirect: true
 nav_small_bytes: 4000
 # A grep with -A/-B/-C of at least this many lines on source is a read, not a search.
 nav_grep_context: 5
+# A Bash reader of a markdown file that names its lines exactly (`sed -n 'A,Bp' F`, `head -N F`,
+# `tail -N F`, a whole `cat F`) is judged as the Read call that reads the same lines: the Read's
+# size limits, and one count of windows for each file together with the Read windows. In the
+# recorded runs the refusal of such a reader sent the orchestrator to a nav tool in one case
+# out of ten; in the others it read the same lines, or the whole file, in one more turn.
+# false refuses every such reader, as before. Source files keep the refusal.
+nav_bash_windows: true
 
 # --- C. no-polling guard --------------------------------------------------------------
 
