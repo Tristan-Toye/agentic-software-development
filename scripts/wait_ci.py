@@ -87,7 +87,10 @@ every few polls (no output unless it trips: a PR that turns DIRTY mid-wait
 exits 5) and once more when the result would be green, so the head compared
 and the conflict guard are the ones at the END of the wait, not the start.
 
-Exit codes: 0 every check passed; 1 any check failed or was cancelled;
+Exit codes: 0 every check passed and at least one ran a job that did not skip; 9 `vacuous`: no check passed,
+every one was skipped (or neutral), for example a PR stacked on a feature branch whose quality workflow triggers
+only on pull requests into main: nothing was verified, so it is never `green` (the last stdout line is
+`vacuous <names of the checks that were skipped>`); 1 any check failed or was cancelled;
 3 timed out with checks still pending (or the idle wait timed out); 2 unusable
 input or a `gh` error (e.g. `gh pr checks` did not return JSON);
 4 the green checks ran on a head that is not the PR's current head (stale
@@ -837,7 +840,15 @@ def main(argv: list[str] | None = None, runner: Runner | None = None) -> int:
     if not checks:
         print("wait_ci: no workflow run appeared for the branch", file=sys.stderr)
         return 3
-    return 1 if any(c.get("bucket") in BAD_BUCKETS for c in checks) else 0
+    if any(c.get("bucket") in BAD_BUCKETS for c in checks):
+        return 1
+    if not any(c.get("bucket") == "pass" for c in checks):
+        names = ", ".join(str(c.get("name")) for c in checks)
+        print(f"wait_ci: vacuous: no check executed a job (all skipped: {names}); "
+              "the repository's own checks did not run on this head, so CI verified nothing", file=sys.stderr)
+        print(f"vacuous {names}")
+        return 9
+    return 0
 
 
 # -------------------------------------------------------------------- selftest
@@ -1346,6 +1357,26 @@ def selftest() -> int:
               "never a retrigger or a parent verdict",
               rc8 == 8 and ".github/workflows/ci.yml" in e8.getvalue() and "did not parse" in e8.getvalue()
               and "Enforce" not in e8.getvalue().split("did not parse")[0])
+
+    # 15. vacuous: every check skipped (a stacked PR whose quality workflow triggers only on main) is never green
+    def runner_vacuous(cmd: list[str]) -> tuple[int, str, str]:
+        return 0, json.dumps([{"name": "preview", "state": "SKIPPED", "bucket": "skipping", "link": "", "workflow": "P"},
+                              {"name": "plan", "state": "SKIPPED", "bucket": "skipping", "link": "", "workflow": "P"}]), ""
+
+    def runner_one_ran(cmd: list[str]) -> tuple[int, str, str]:
+        return 0, json.dumps([{"name": "preview", "state": "SKIPPED", "bucket": "skipping", "link": "", "workflow": "P"},
+                              {"name": "unit", "state": "SUCCESS", "bucket": "pass", "link": "", "workflow": "Q"}]), ""
+
+    for label, rn, want_rc in (("all skipped", runner_vacuous, 9), ("one ran and passed", runner_one_ran, 0)):
+        ov, ev = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(ov), contextlib.redirect_stderr(ev):
+            rcv = main(["--pr", "9", "--interval", "0.01"], runner=rn)
+        check(f"vacuous: {label} exits {want_rc}", rcv == want_rc)
+        if want_rc == 9:
+            check("vacuous: the last stdout line is `vacuous <check names>`, the stderr says nothing was verified",
+                  ov.getvalue().strip().splitlines()[-1] == "vacuous preview, plan" and "verified nothing" in ev.getvalue())
+        else:
+            check("a passing check keeps the verdict green", "vacuous" not in ov.getvalue() + ev.getvalue())
 
     for item in failures_list:
         print("SELFTEST FAIL  " + item)

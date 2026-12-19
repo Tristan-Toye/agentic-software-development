@@ -57,7 +57,8 @@ the recorded checkpoints.
       runs `wait_ci.py --pr <pr> --timeout <ASD_CI_TIMEOUT, 5400>` itself
       (with `--log <dossier>` when the run has a dossier file), so no tokens are
       spent while CI runs, and sends the verdict into the same live process:
-      `CI RESULT <pr>: green|red|timeout|never-started <failing checks + log tail>`.
+      `CI RESULT <pr>: green|red|timeout|never-started|vacuous <failing checks + log tail>`
+      (`vacuous`: `wait_ci.py` exit 9, no check ran a job, all were skipped).
       Several PRs wait in parallel and come back together, one line each;
       `ci:` ids are never mixed with question ids. While it waits the run's state is
       `waiting` (event `waiting on CI #<pr>`, state field `ci`), so the slot
