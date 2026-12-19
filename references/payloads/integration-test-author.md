@@ -201,3 +201,14 @@ Routing note: a Phase 6 row-1 ruling on a pre-existing test — its hoisted
 expected value is assertion-bearing, so the orchestrator may not edit it,
 and the implementer never edits a test — or a census literal a sync merge
 moved onto the same test, is this author's round, every time.
+
+**Write assertion lines that pass the usual lint rules (#859).** A blind author
+cannot run the linter; the rules that most often fail on assertion lines are
+string coercion of a non-string (`no-base-to-string`: format the value
+yourself or compare the field), `.sort()` with no comparator
+(`require-array-sort-compare`: pass `(a, b) => a.localeCompare(b)` or a numeric
+comparator), a one-line `if` or arrow body with no braces (`curly`: write the
+braces), and a long assertion the formatter wraps (write it wrapped). A
+repository whose profile lists other rules in `REPO_KNOWLEDGE` outranks this
+list. The orchestrator runs the repository's autofix on the file after the
+return, so only a finding the autofix cannot fix comes back as a correction.

@@ -22,7 +22,7 @@ agent's tool list makes impossible.
         [--payload FILE --payload-sha256 H]
         [--file-gates FILE [--file-gate NAMES]] [--log DOSSIER --agent ID] [--print-line --agent ID]
         [--report FILE --kind KIND [--host claude] [--mode build|fix]] [--uncommitted]
-        [--preexisting FILE] [--orchestrator-paths p1,p2]
+        [--preexisting FILE] [--orchestrator-paths p1,p2] [--optional-ok MEMBER=RULING]
         [--guard-root DIR --guard-head SHA [--guard-branch B]]
     verify_return.py --root DIR --snapshot FILE
     verify_return.py --selftest
@@ -52,6 +52,15 @@ line missing from the returned file beyond the `--staged-allow N` the payload sa
 0) is flagged `staged-delta` with the first lost lines: re-emission corrupted preserved bytes
 (heredoc fixtures, indent, brackets) that a green suite cannot see and that no commit diff shows
 while the author's tree is uncommitted. Additions are never a finding.
+
+`OPTIONAL-INPUT` (#868): a new commit that relaxes an input of a member the dossier's CONTRACT names to
+optional is flagged `optional-input` with `file:line member`: an added `?:` or `b?` parameter, a parameter
+gaining a default (`= ...`), a zod `.optional()` / `.default(` / `.nullish()`, or a Python parameter gaining a
+default / `Optional[...]` / `| None`. The members come from the dossier (`--dossier-id`, else the same lookup
+as contract_surface.py); a function outside the contract is never judged, and a shape the same hunk removed
+elsewhere is a move. `--optional-ok MEMBER=RULING` (repeatable) waives one member and prints the ruling; it
+must cite the repository rule that allows the optional input (AGENTS.md: "only library inputs may be
+optional"), otherwise the census of callers is done instead.
 
 `--uncommitted` is for an agent that writes files and never commits
 (`document-drafter`: `--owned` is its `TARGET_PATHS`). Files it wrote under
@@ -573,6 +582,147 @@ def sweep_check(report: str) -> tuple[list[str], list[str]]:
     return problems, opened
 
 
+# ---------------------------------------------------------------- optional-input (#868)
+
+OPT_FN_KINDS = ("function", "fn", "method", "constructor", "def", "arrow")
+OPT_TS = (
+    ("`?:`", re.compile(r"[A-Za-z_$][\w$]*\s*\?\s*:")),
+    ("`?` parameter", re.compile(r"[A-Za-z_$][\w$]*\?\s*[,)]")),
+    ("zod `.optional()`", re.compile(r"\.optional\s*\(\s*\)")),
+    ("zod `.default(`", re.compile(r"\.default\s*\(")),
+    ("zod `.nullish()`", re.compile(r"\.nullish\s*\(\s*\)")),
+)
+OPT_PY = (
+    ("`Optional[...]`", re.compile(r"\bOptional\s*\[")),
+    ("`| None`", re.compile(r"\|\s*None\b")),
+)
+OPT_DEFAULT = re.compile(r"(?<![=!<>:])=(?![=>])")
+
+
+def _nav():
+    """code_nav, loaded on first use (the check is the only reader)."""
+    return sys.modules.get("code_nav") or _load("code_nav")
+
+
+def _optional_hits(line: str, ext: str, in_sig: bool, container: bool, first_sig: bool) -> list[str]:
+    """What this line relaxes: the labels of the optional/default shapes it carries."""
+    hits: list[str] = []
+    if ext == ".py":
+        text = line.split("#", 1)[0]
+        for label, rx in OPT_PY:
+            if (in_sig or container) and rx.search(text):
+                hits.append(label)
+        seg = text.split("(", 1)[1] if first_sig and "(" in text else text
+        seg = seg.split("->", 1)[0]
+        if in_sig and not container and OPT_DEFAULT.search(seg):
+            hits.append("a parameter default")
+        return hits
+    text = line.split("//", 1)[0]
+    for label, rx in OPT_TS:
+        if label.startswith("zod") or container or in_sig:
+            if rx.search(text):
+                hits.append(label)
+    if in_sig and not container:
+        seg = text.split("(", 1)[1] if first_sig and "(" in text else text
+        seg = re.sub(r"<[^()<>]*>", "", seg)
+        if OPT_DEFAULT.search(seg):
+            hits.append("a parameter default")
+    return hits
+
+
+def _diff_added(root: str, base: str, rel: str) -> list[tuple[int, str, int]]:
+    """(new line number, text, net) for each added line of `rel` in base..HEAD, hunk by hunk. `net` is the number
+    of relaxing shapes the hunk's added lines carry beyond its removed lines (set later), 0 here."""
+    rc, diff = git(root, "diff", "-U0", "--no-color", base, "HEAD", "--", rel, strip=False)
+    rows: list[tuple[int, str, int]] = []
+    if rc != 0:
+        return rows
+    new = 0
+    for ln in diff.splitlines():
+        m = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@", ln)
+        if m:
+            new = int(m.group(1))
+            rows.append((-1, "", 0))   # hunk boundary
+        elif ln.startswith("+") and not ln.startswith("+++"):
+            rows.append((new, ln[1:], 1))
+            new += 1
+        elif ln.startswith("-") and not ln.startswith("---"):
+            rows.append((0, ln[1:], -1))
+    return rows
+
+
+def optional_input_findings(root: str, base: str, symbols: list[dict], waivers: dict[str, str] | None = None) -> tuple[list[str], list[str]]:
+    """#868: (findings, waived notes). A finding is `file:line member — what`: a commit in base..HEAD relaxed an input
+    of a contract member to optional (`?:`, a parameter default, `Optional[...]`/`| None`, zod `.optional()` /
+    `.default(` / `.nullish()`). Only members the contract names are judged, and a shape the hunk already carried on
+    a removed line is a move, not a relaxation. `waivers` maps a member name to the ruling that cites the repository
+    rule allowing it."""
+    nav = _nav()
+    names: dict[str, set[str]] = {}
+    for s in symbols:
+        names.setdefault(s["file"], set()).add(s["name"])
+    findings: list[str] = []
+    waived: list[str] = []
+    for rel, members in sorted(names.items()):
+        ext = os.path.splitext(rel)[1].lower()
+        if ext != ".py" and ext not in nav.TS_EXTS:
+            continue
+        rows = _diff_added(root, base, rel)
+        if not any(r[2] == 1 for r in rows):
+            continue
+        rc, text = git(root, "show", f"HEAD:{rel}", strip=False)
+        if rc != 0:
+            continue
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = os.path.join(tmp, "f" + ext)
+            with open(copy, "w", encoding="utf-8", newline="") as fh:
+                fh.write(text)
+            try:
+                _, src, items = nav.load(copy)
+            except (nav.Unusable, OSError, SyntaxError):
+                continue
+        flat = [it for it, _ in nav.flatten(items) if it.qname in members]
+        hunks: list[list[tuple[int, str, int]]] = []
+        for r in rows:
+            if r[0] == -1:
+                hunks.append([])
+            elif hunks:
+                hunks[-1].append(r)
+        for hunk in hunks:
+            removed = sum(len(_optional_hits(t, ext, True, False, False)) for n, t, k in hunk if k == -1)
+            added = [(n, t) for n, t, k in hunk if k == 1]
+            budget = removed
+            for n, t in added:
+                owners = [it for it in flat if it.start_line <= n <= it.end_line]
+                if not owners:
+                    continue
+                it = min(owners, key=lambda o: o.end_line - o.start_line)
+                s0, s1 = src.line(it.sig_start), src.line(it.sig_end)
+                container = it.kind not in OPT_FN_KINDS
+                hits = _optional_hits(t, ext, s0 <= n <= s1, container, n == s0)
+                if hits and budget >= len(hits):
+                    budget -= len(hits)
+                    continue
+                if not hits:
+                    continue
+                what = f"{rel}:{n} {it.qname} — {', '.join(hits)} added; the input was required"
+                if it.qname in (waivers or {}):
+                    waived.append(f"{rel}:{n} {it.qname} waived by ruling: {waivers[it.qname]}")
+                else:
+                    findings.append(what)
+    return findings, waived
+
+
+def optional_input_check(root: str, base: str, dossier: str | None, waivers: dict[str, str]) -> tuple[list[str], list[str]]:
+    """The #868 check for `verify`: the contract members come from the dossier's declared contract blocks
+    (contract_surface.py, `declared`, so a stripped docs surface still counts). No dossier or no members: nothing judged."""
+    cs = sys.modules.get("contract_surface") or _load("contract_surface")
+    symbols = cs.surface(root, dossier, declared_only=True).get("symbols", [])
+    if not symbols:
+        return [], []
+    return optional_input_findings(root, base, symbols, waivers)
+
+
 def base_moved(root: str, head: str, branch: str = "") -> list[str]:
     """#799: the findings when the base worktree `root` is no longer at the HEAD (and branch) recorded at launch."""
     root = os.path.abspath(root)
@@ -716,6 +866,15 @@ def verify(args: argparse.Namespace) -> tuple[list[str], list[str], list[str]]:
         if problems:
             flags.append("staged-delta")
             parts.append("STAGED-COPY: " + problems[0])
+
+    if commits:
+        found, waived = optional_input_check(root, args.base, getattr(args, "dossier_id", None) or None,
+                                             dict(getattr(args, "optional_ok", None) or {}))
+        out += [f"OPTIONAL-INPUT: {f}" for f in found[:3]]
+        out += [f"OPTIONAL-INPUT: {w}" for w in waived[:2]]
+        if found:
+            parts.append(f"OPTIONAL-INPUT: {found[0].split(' — ')[0]}")
+            flags.append("optional-input")
 
     report_text: str | None = None
     if args.report:
@@ -925,6 +1084,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--guard-root", metavar="DIR", help="a worktree the agent only reads (the base worktree): flagged base-moved when its HEAD or branch changed")
     ap.add_argument("--guard-head", metavar="SHA", help="with --guard-root: its HEAD at the launch")
     ap.add_argument("--guard-branch", metavar="B", default="", help="with --guard-root: its branch at the launch")
+    ap.add_argument("--optional-ok", action="append", default=[], metavar="MEMBER=RULING",
+                    help="#868: let a contract member's input become optional because a ruling cites the repository rule "
+                         "that allows it (e.g. 'send=AGENTS.md: only library inputs may be optional'); repeatable")
     ap.add_argument("--snapshot", metavar="FILE", help="with --root: write the tree's dirty paths and content hashes to FILE and exit")
     ap.add_argument("--selftest", action="store_true", help="check the checker")
     args = ap.parse_args(sys.argv[1:] if argv is None else argv)
@@ -953,6 +1115,13 @@ def main(argv: list[str] | None = None) -> int:
                  "it whole from .agent-staging/wave-*.hashes" % len(args.payload_sha256))
     if args.report and not args.kind:
         ap.error("--report needs --kind")
+    ok: dict[str, str] = {}
+    for item in args.optional_ok:
+        member, _, cite = item.partition("=")
+        if not member.strip() or not cite.strip():
+            ap.error("--optional-ok needs MEMBER=RULING with the cited repository rule")
+        ok[member.strip()] = cite.strip()
+    args.optional_ok = ok
     if bool(args.guard_root) != bool(args.guard_head):
         ap.error("--guard-root and --guard-head go together")
     if (args.log or args.print_line) and not args.agent:
@@ -1434,6 +1603,72 @@ def selftest() -> int:
         for bad in (["--contract-hash", "ab"], ["--log", dossier]):
             rc, _ = call(["--root", root, "--branch", "b", "--base", base, *bad])
             check(f"{bad[0]} without its companions is unusable input", rc == 2)
+
+        # --- #868: a return that relaxes a contract member's input to optional ---
+        with tempfile.TemporaryDirectory() as t2:
+            r2 = os.path.join(t2, "r")
+            os.makedirs(r2)
+            git(t2, "init", "-q", r2)
+            for key, value in (("user.name", "t"), ("user.email", "t@example.com"), ("commit.gpgsign", "false"), ("core.hooksPath", "/dev/null")):
+                git(r2, "config", key, value)
+            ts0 = ("/** d */\nexport function send(a: string, b: boolean): void {\n  return;\n}\n"
+                   "/** d */\nexport function helper(x: number): number {\n  return x;\n}\n"
+                   "/** d */\nexport interface Opts {\n  /** d */\n  flag: boolean;\n}\n"
+                   "/** d */\nexport const schema = z.object({\n  a: z.string(),\n});\n")
+            py0 = '"""m"""\n\n\ndef fetch(a, b):\n    """d"""\n    return a\n'
+            put(r2, "src/m.ts", ts0)
+            put(r2, "src/m.py", py0)
+            put(r2, "dossier.md", "---\nid: W-9\n---\n\n# T\n\n## Contract\n\n### src/m.ts\n\n```ts\n"
+                 "/** d */\nexport function send(a: string, b: boolean): void;\n/** d */\nexport interface Opts {\n  /** d */\n  flag: boolean;\n}\n"
+                 "/** d */\nexport const schema: unknown;\n```\n\n### src/m.py\n\n```python\ndef fetch(a, b):\n    \"\"\"d\"\"\"\n    ...\n```\n\n## Build log\n")
+            git(r2, "add", "-A")
+            git(r2, "commit", "-q", "-m", "base")
+            _, b2 = git(r2, "rev-parse", "HEAD")
+            dfile = os.path.join(r2, "dossier.md")
+            cs2 = _load("contract_surface")
+            syms = cs2.surface(r2, dfile, declared_only=True)["symbols"]
+            check("#868: the contract members come from the dossier", {"send", "Opts.flag", "schema", "fetch"} <= {x["name"] for x in syms})
+
+            def relax(old: str, new: str, path: str = "src/m.ts", waive: dict | None = None) -> list[str]:
+                git(r2, "reset", "-q", "--hard", b2)
+                put(r2, path, open(os.path.join(r2, path), encoding="utf-8").read().replace(old, new))
+                git(r2, "commit", "-q", "-am", "relax")
+                return optional_input_findings(r2, b2, syms, waive)[0]
+
+            hit = relax("send(a: string, b: boolean)", "send(a: string, b?: boolean)")
+            check("#868: `?:` added to a contract member's input is flagged with file:line and member",
+                  len(hit) == 1 and hit[0].startswith("src/m.ts:2 send") and "`?:`" in hit[0])
+            check("#868: the same `?:` on a non-contract function is not flagged",
+                  not relax("helper(x: number)", "helper(x?: number)"))
+            check("#868: a parameter default added to a contract function is flagged",
+                  len(relax("send(a: string, b: boolean)", "send(a: string, b: boolean = false)")) == 1)
+            check("#868: `?:` added to a contract interface property is flagged",
+                  any("Opts.flag" in f for f in relax("flag: boolean;", "flag?: boolean;")))
+            check("#868: zod `.optional()` added is flagged",
+                  any("schema" in f and ".optional()" in f for f in relax("z.string()", "z.string().optional()")))
+            check("#868: zod `.default(` added is flagged", bool(relax("z.string()", "z.string().default('x')")))
+            check("#868: zod `.nullish()` added is flagged", bool(relax("z.string()", "z.string().nullish()")))
+            check("#868: a Python parameter default added is flagged",
+                  any("fetch" in f for f in relax("def fetch(a, b):", "def fetch(a, b=None):", "src/m.py")))
+            check("#868: a Python `Optional[...]` annotation added is flagged",
+                  bool(relax("def fetch(a, b):", "def fetch(a, b: Optional[int]):", "src/m.py")))
+            check("#868: a Python `| None` annotation added is flagged",
+                  bool(relax("def fetch(a, b):", "def fetch(a, b: int | None):", "src/m.py")))
+            check("#868: a body default is not an input default",
+                  not relax("  return;", "  const c = 1;\n  return;"))
+            check("#868: a tightening (optional removed) is not flagged", not relax("a: string, b: boolean", "a: string, c: boolean"))
+            f2, w2 = (lambda: (relax("send(a: string, b: boolean)", "send(a: string, b?: boolean)", waive={"send": "AGENTS.md: only library inputs may be optional"}),
+                               optional_input_findings(r2, b2, syms, {"send": "AGENTS.md: only library inputs may be optional"})[1]))()
+            check("#868: a cited ruling waives the member and the ruling is printed",
+                  not f2 and w2 and "AGENTS.md: only library inputs may be optional" in w2[0])
+            relax("send(a: string, b: boolean)", "send(a: string, b?: boolean)")
+            rc, out = call(["--root", r2, "--branch", "master", "--base", b2, "--owned", "src", "--dossier-id", dfile])
+            check("#868: the return is flagged optional-input end to end", "OPTIONAL-INPUT: src/m.ts:2 send" in out and "optional-input" in out.splitlines()[0])
+            rc, out = call(["--root", r2, "--branch", "master", "--base", b2, "--owned", "src", "--dossier-id", dfile,
+                            "--optional-ok", "send=AGENTS.md: only library inputs may be optional"])
+            check("#868: --optional-ok with a cited ruling clears the flag", "optional-input" not in out.splitlines()[0] and "waived by ruling" in out)
+            rc, _ = call(["--root", r2, "--branch", "master", "--base", b2, "--optional-ok", "send="])
+            check("#868: --optional-ok without a citation is unusable input", rc == 2)
 
     for item in failures:
         print("SELFTEST FAIL  " + item)

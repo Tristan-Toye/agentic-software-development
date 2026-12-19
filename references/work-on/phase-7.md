@@ -170,6 +170,10 @@ Detail: `ref_section` with `phase-7-conditional` and the heading "The style lens
   the packages that round changed. No full gates run on the final head: the PR's
   CI is the full verification, and a red CI job is compared with the base's CI
   only when it is doubtful the change caused it, else that one gate runs locally.
+  only when it is doubtful the change caused it, else that one gate runs locally.
+  Under `contract_docs: strip_before_push` the round check also runs every gate
+  marked `[deferred: strip]` (#836): a lint rule that refuses prose comments
+  checks the fix agents' work here, not first in CI.
 - Get the runner's verdict on the fixed head (Phase 6: under `ci`, push the
   fix commit and read CI's run; under `local`, run it). Any test that turns
   red means the fix was not behaviour-preserving: return it to the
