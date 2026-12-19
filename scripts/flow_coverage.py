@@ -689,6 +689,9 @@ def _selftest() -> int:
             g("config", "user.email", "t@example.invalid")
             g("config", "user.name", "selftest")
             g("config", "commit.gpgsign", "false")
+            # git >= 2.49 detaches auto-maintenance; it would write into .git while the directory is removed.
+            g("config", "maintenance.auto", "false")
+            g("config", "gc.auto", "0")
             g("add", "-A")
             g("commit", "-qm", "base")
             check("changed:nothing-changed", run(root, False, "HEAD") == 0)

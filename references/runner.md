@@ -57,7 +57,8 @@ the recorded checkpoints.
       runs `wait_ci.py --pr <pr> --timeout <ASD_CI_TIMEOUT, 5400>` itself
       (with `--log <dossier>` when the run has a dossier file), so no tokens are
       spent while CI runs, and sends the verdict into the same live process:
-      `CI RESULT <pr>: green|red|timeout|never-started|no-verdict <failing checks + log tail>`.
+      `CI RESULT <pr>: green|red|timeout|never-started|vacuous <failing checks + log tail>`
+      (`vacuous`: `wait_ci.py` exit 9, no check ran a job, all were skipped).
       Several PRs wait in parallel and come back together, one line each;
       `ci:` ids are never mixed with question ids. While it waits the run's state is
       `waiting` (event `waiting on CI #<pr>`, state field `ci`), so the slot
@@ -65,7 +66,7 @@ the recorded checkpoints.
       next step takes a slot again, ahead of runs not yet started. A `wait_ci`
       exit other than 0, 3, 6, 7 and 9 (1 failed; 2, 4, 5 error, stale green, conflict)
       is `red` with the exit code and its output in the summary. Exit 9 is
-      `no-verdict`: every check was skipped (a workflow that triggers only for
+      `vacuous`: every check was skipped (a workflow that triggers only for
       another base branch), so CI verified nothing. The session is told that
       this is not a green, to take the verdict from a local run of the full
       gate list and its suite runner's tests, and not to wait on CI for that
@@ -207,8 +208,8 @@ the recorded checkpoints.
   least one), because the shared cap sums every account. A run that resumes
   a session stays on its account until that stage ends; a changed `repos`
   applies from the next account choice. Set it with
-  `setup_claude_account.sh NAME --repos a,b` or `--reserve NAME [a,b]`; the
-  dashboard shows "only a, b" on the account, and its "next runs use this"
+  `setup_claude_account.sh NAME --repos a,b` or `--reserve NAME [a,b]`, or
+  with **change** on the account's dashboard card; the dashboard shows "only a, b" on the account, and its "next runs use this"
   marks an open account while one exists (the owner's own agent uses that
   one). `run_dossier.py usage` still reads every account.
 - **Run slots:** at most `ASD_RUNNER_MAX_LIVE` runs (default 4; 0 = no limit)
@@ -456,7 +457,16 @@ the recorded checkpoints.
   `gh pr view` every `ASD_PR_POLL` seconds (default 120) with no tokens, and
   sends `PR RESULT <pr>: merged into <base>` or `PR RESULT <pr>: closed without
   merging` into the same session. Closed unmerged is the owner's decision, so
-  the agent asks then. A blocker that only affects the build stays in
+  the agent asks then. Under `delivery.flows.branched_work` the agent first runs
+  `stub_target.py --blockers`: when the blockers can be stacked on (or could be,
+  by dropping one blocker that only shares files), it asks the owner whether to
+  stack instead of waiting (`primary-agents/plan.md`). The line carries
+  `dossier:<ID>` (`RUNNER: WAITING merged:<pr> dossier:<ID>`; a seed run's key
+  names no dossier). With it, every merged PR (the `<repo>.merged.wake` stamp)
+  re-runs `stub_target.py`'s stack check for that dossier. When its blockers now
+  sit on one branch not offered before, the wait ends with `STACK READY <branch>: ..`
+  and the agent asks the owner whether to stack. A branch is offered once per run
+  (`stack_offered` in the run record). A blocker that only affects the build stays in
   `blocked_by`: no wait, no question.
 - **The CI breakpoint, `RUNNER: WAITING ci:<pr>`:** a headless agent never
   calls `wait_ci.py` in a loop (each call is a full turn that re-reads the

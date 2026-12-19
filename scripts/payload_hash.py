@@ -112,6 +112,20 @@ def extract_contract_block(payload_text: str) -> str | None:
     return "\n".join(out) + "\n"
 
 
+def contract_path_of(payload_text: str) -> str | None:
+    """The staged file a single-line CONTRACT field names (a surface file or a staged
+    contract), or None when the field is a pasted block or names no existing file (#878)."""
+    value = extract_contract_block(payload_text)
+    if value is None:
+        return None
+    stripped = value.strip()
+    if "\n" not in stripped and "/.agent-staging/" in stripped:
+        candidate = stripped.split(" (")[0].strip()
+        if os.path.isfile(candidate):
+            return candidate
+    return None
+
+
 def resolve_contract_block(payload_text: str) -> str | None:
     """The CONTRACT field's content: the block itself, or — the staged form
     (issue #146, compose_payloads.py stage_oversized) — the content of the
@@ -121,10 +135,8 @@ def resolve_contract_block(payload_text: str) -> str | None:
     value = extract_contract_block(payload_text)
     if value is None:
         return None
-    stripped = value.strip()
-    if "\n" not in stripped and "/.agent-staging/" in stripped:
-        candidate = stripped.split(" (")[0].strip()
-        if os.path.isfile(candidate):
-            with open(candidate, encoding="utf-8") as fh:
-                return fh.read()
+    path = contract_path_of(payload_text)
+    if path is not None:
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
     return value

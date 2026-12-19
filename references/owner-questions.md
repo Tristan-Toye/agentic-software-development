@@ -313,7 +313,12 @@ with the approval lint.
     stage starts on, a "blocked until …" chip while the runner has it marked limited, the
     5-hour and weekly meters with their reset times (`~/.agentic/usage/`), and
     how many live runs use it. **↻ Check usage** POSTs `/api/accounts/refresh`,
-    which runs `run_dossier.py usage` in the background.
+    which runs `run_dossier.py usage` in the background. Each card shows the
+    repos the account is reserved for ("only a, b", or "every repo");
+    **change** opens one toggle per known or already reserved repo, and a
+    toggle POSTs `/api/accounts/repos` (`{name, repos}`), which writes the
+    entry's `repos` in `accounts.json` (an empty list removes it). The change
+    applies from the next account choice of the runner.
   - **Accounts:** a limit the runner recorded no longer shows once a later
     reading says the account's windows are open (`limitSuperseded`; the
     runner's `pick_account` uses the same rule). Two accounts logged in with

@@ -67,6 +67,26 @@ the merge. The same check runs on a `planned` or `ready` dossier in
 file, or log `PIN-OK: <pin path> — <why it stays valid>` where the scan
 misjudged (a test that names the file without comparing its bytes).
 
+**The contract lint runs before anything spawns (#851, #854, #855, #862, #873).**
+`validate_pipeline.py --dossier <ID> --pre-fanout` refuses, one DEFECT per line, with
+the contract line in the message:
+
+- an object type literal of two or more members that two places of the contract
+  repeat (declare one exported `type` alias);
+- an `export const x: PgTable` or `: InngestFunction` annotation (declare it by
+  its initializer);
+- under `contract_docs: strip_before_push`, a doc comment that keeps an export
+  alive with `@internal` or `@public` next to prose (the strip removes it; the
+  keep-alive is a line in the dead-export configuration, owned by a package);
+- under `strip_before_push`, an `@external-contract` or `@invariant` tag that
+  breaks the allowed shape (`// @external-contract <topic>: <text>`, one whole
+  line, a one-token topic) or the profile's `contract_lint.tag_shape`;
+- the layer gate: a contract block, or its stub file in `--worktree`, with a line
+  that a profile `contract_lint.layer_rules` entry forbids (the repository's import
+  and layer lint, copied from its knowledge file). It runs on the contract
+  commit while the contract docs are still in the files, so a transaction-opening
+  writer in a layer the lint forbids fails here, not at the Phase 6 gate.
+
 ### Rules that hold in this phase
 
 - **Owned paths are disjoint**, checked mechanically before the fan-out. A

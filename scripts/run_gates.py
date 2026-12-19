@@ -19,7 +19,9 @@ One gate per line, `name: command`; `command` runs with `bash -c` in --root.
 found on PATH. Two more optional trailing annotations, in any order with it:
 ` [paths: glob,glob]` names the files whose change can alter the gate (see "Path-affected
 gates"), ` [kind: compile|lint|format|test|check]` classifies it (see "The contract commit") and
-` [lock: GROUP]` puts it in a lock group (see "Lock groups").
+` [lock: GROUP]` puts it in a lock group (see "Lock groups"). ` [deferred: strip]` marks a gate that
+cannot pass while the contract's doc comments exist (see "Contract docs and lint"). A line `autofix: COMMAND`
+is no gate (see "The round check").
 Gate names must be unique and match `[A-Za-z0-9_.-]+`.
 
     lint: ruff check .
@@ -105,6 +107,8 @@ In this mode a gate that already passed on the same inputs is not rerun: it prin
 the worktree's git dir (`run_gates-receipts/gates/`), keyed by gate name, command and a
 hash of the tree entries its paths claim (the whole tree for a gate with no paths); a
 pass writes one only when the tree is unchanged after the run. `--fresh` ignores them.
+A gate's declared paths also claim the directory of every file its command names, so a
+changed check script, or a baseline beside it, reruns the gate.
 Without `--affected-since` the list runs in full and per-gate receipts are not read:
 that is the mode for the first push of a branch and the final head before the PR.
 # The contract commit: --compile-lint-only
@@ -125,6 +129,12 @@ when their own files changed); and the named test gates. Every other gate is rep
 `skipped: not part of the round check`, a gate of unknown kind included. It never reads or writes
 the whole-list receipt. The full mode (no `--round`) stays for /stub.
 
+An optional `autofix: COMMAND` line in the gates file (`autofix: pnpm exec eslint --fix {files}`; `{files}`
+is replaced by the shell-quoted changed test files, else they are appended) runs once, before the gates, in
+`--round --affected-since REV`, on the changed test files (`*.test.*`, `*.spec.*`, `test_*.py`, `tests/`, ...).
+Blind test authors cannot run the linter: the repository's own autofix and formatter fix what they can, and
+the lint gate then reports only what is left. It prints `AUTOFIX: ...`; a failing autofix does not fail the run.
+
 # Contract docs and lint: --contract-docs auto|defer|strict
 
 A repository whose profile says `contract_docs: strip_before_push` forbids the contract's doc comments in
@@ -136,7 +146,10 @@ reported `SKIP <gate> — deferred: contract docs in the tree; lint runs after t
 prints `CONTRACT-DOCS: present — lint gate(s) deferred to after the strip: ...`. Lint runs on the stripped
 tree: the round check before the first push, and CI. Once the tree holds none, the gates run as written
 and print `CONTRACT-DOCS: none in the tree`. `defer` skips the lint gates without asking; `strict` never
-skips them. A run that deferred a gate never writes the whole-list receipt, so a later `--receipt` never
+skips them. A gate of any kind that cannot pass with contract docs in the tree carries ` [deferred: strip]`:
+it is deferred the same way (reason `deferred: strip`) and, once the strip has run, it comes back in
+`--round` and `--affected-since` runs whatever its kind or paths, so it runs on the round check after the
+strip and after every fix round. A run that deferred a gate never writes the whole-list receipt, so a later `--receipt` never
 takes it for a full run. Without a profile, or with `contract_docs: persistent`, nothing changes and
 nothing is printed.
 
@@ -527,13 +540,32 @@ def path_matches(path: str, globs: list[str]) -> bool:
     return any(glob_regex(g).match(path) for g in globs)
 
 
+def command_file_dirs(command: str) -> list[str]:
+    """The directory of every file the command names (`python3 scripts/check.py` gives `scripts/`).
+    A check script and the baseline it reads sit side by side, so a change to either is a change
+    to the gate itself."""
+    out: list[str] = []
+    for word in re.findall(r"[\w.@+/-]+", command):
+        word = word[2:] if word.startswith("./") else word
+        head, _, base = word.rpartition("/")
+        if not head or word.startswith(("-", "/")) or "." not in base.strip("."):
+            continue
+        if head + "/" not in out:
+            out.append(head + "/")
+    return out
+
+
 def resolve_gate_paths(gates: list[dict]) -> None:
-    """Fill each gate's `paths` from its command when the line declares none."""
+    """Fill each gate's `paths` from its command when the line declares none. Declared paths
+    gain the directories of the files the command names: a gate is affected by a change to its
+    own script, and its receipt is not reused across one."""
     for g in gates:
         if g.get("paths") is None:
             inferred = infer_paths(g["command"])
             if inferred:
                 g["paths"], g["paths_src"] = inferred, "inferred"
+        else:
+            g["paths"] = g["paths"] + [d for d in command_file_dirs(g["command"]) if d not in g["paths"]]
 
 
 def _git_raw(root: str, *args: str) -> str | None:
@@ -565,7 +597,7 @@ def select_affected(gates: list[dict], changed: list[str]) -> tuple[dict[str, st
         more = f" (+{len(unclaimed) - 1} more)" if len(unclaimed) > 1 else ""
         return {}, f"changed path {unclaimed[0]!r}{more} maps to no gate; running every gate"
     skips = {g["name"]: "skipped: no changed paths" for g in known
-             if not any(path_matches(p, g["paths"]) for p in changed)}
+             if g.get("deferred") != "strip" and not any(path_matches(p, g["paths"]) for p in changed)}
     return skips, f"{len(changed)} changed path(s)"
 
 
@@ -590,7 +622,7 @@ def select_round(gates: list[dict], changed: list[str] | None, tests: set[str],
     skips: dict[str, str] = {}
     for g in gates:
         kind = infer_kind(g)
-        if kind in kinds or g["name"] in tests:
+        if kind in kinds or g["name"] in tests or g.get("deferred") == "strip":
             continue
         if changed and g.get("paths") and any(path_matches(p, g["paths"]) for p in changed):
             continue
@@ -1096,8 +1128,43 @@ class GateFileError(Exception):
     pass
 
 
-ANNOT_RE = re.compile(r"^(?P<rest>.*)\[(?P<key>needs|paths|kind|lock):\s*(?P<val>[^\]]+)\]\s*$")
+ANNOT_RE = re.compile(r"^(?P<rest>.*)\[(?P<key>needs|paths|kind|lock|deferred):\s*(?P<val>[^\]]+)\]\s*$")
 KINDS = ("compile", "lint", "format", "test", "check")
+
+
+AUTOFIX_NAME = "autofix"
+TEST_FILE_GLOBS = ["*.test.*", "*.spec.*", "test_*.py", "*_test.py", "*_test.go", "*_test.rs", "tests/**",
+                   "test/**", "__tests__/**", "**/__tests__/**", "*.snap"]
+
+
+def parse_autofix(text: str) -> str | None:
+    """The optional `autofix: COMMAND` line of the gates file (None when absent). It is not a gate: it runs
+    once, before the gates, on the changed test files of a `--round --affected-since` run."""
+    for raw in text.splitlines():
+        stripped = raw.strip()
+        if stripped.startswith(AUTOFIX_NAME + ":"):
+            return stripped.partition(":")[2].strip() or None
+    return None
+
+
+def autofix_command(command: str, files: list[str]) -> str:
+    """COMMAND with `{files}` replaced by the shell-quoted files, else the files appended."""
+    import shlex
+    quoted = " ".join(shlex.quote(f) for f in files)
+    return command.replace("{files}", quoted) if "{files}" in command else f"{command} {quoted}"
+
+
+def run_autofix(root: str, command: str, changed: list[str], env: dict, env_script: str | None) -> bool:
+    """Run the autofix on the changed test files; True when it ran (a failing autofix only warns: the lint
+    gate then reports what is left)."""
+    files = [p for p in changed if path_matches(p, TEST_FILE_GLOBS) and os.path.isfile(os.path.join(root, p))]
+    if not files:
+        print("AUTOFIX: no changed test files; nothing to fix")
+        return False
+    res = run_gate(autofix_command(command, files), root, None, env, env_script)
+    print(f"AUTOFIX: ran on {len(files)} changed test file(s) before the gates (exit {res['rc']}); "
+          "findings it cannot fix are left to the lint gate")
+    return True
 
 
 def parse_gates(text: str) -> list[dict]:
@@ -1120,6 +1187,8 @@ def parse_gates(text: str) -> list[dict]:
         command = command.strip()
         if not sep or not name or not command or not NAME_RE.match(name):
             raise GateFileError(f"line {lineno}: malformed gate line: {raw!r}")
+        if name == AUTOFIX_NAME:  # the reserved autofix line is no gate; see parse_autofix
+            continue
         if name in seen:
             raise GateFileError(f"line {lineno}: duplicate gate name {name!r}")
         kind = annot.get("kind")
@@ -1128,12 +1197,16 @@ def parse_gates(text: str) -> list[dict]:
         lock = annot.get("lock")
         if lock is not None and not NAME_RE.match(lock):
             raise GateFileError(f"line {lineno}: [lock: {lock}] is not a group name ([A-Za-z0-9_.-]+)")
+        deferred = annot.get("deferred")
+        if deferred is not None and deferred != "strip":
+            raise GateFileError(f"line {lineno}: [deferred: {deferred}] must be [deferred: strip]")
         paths = [x.strip() for x in annot["paths"].split(",") if x.strip()] if "paths" in annot else None
         if "paths" in annot and not paths:
             raise GateFileError(f"line {lineno}: empty [paths: ] list")
         seen.add(name)
         gates.append({"name": name, "command": command, "needs": needs, "line": lineno,
-                      "paths": paths, "paths_src": "declared" if paths else None, "kind": kind, "lock": lock})
+                      "paths": paths, "paths_src": "declared" if paths else None, "kind": kind, "lock": lock,
+                      "deferred": deferred})
     if not gates:
         raise GateFileError("the gates file names no gate")
     return gates
@@ -1403,7 +1476,7 @@ def contract_docs_deferral(root: str, mode: str, gates: list[dict]) -> dict[str,
             print("CONTRACT-DOCS: none in the tree" + (" (or unknown)" if present is None else "")
                   + " — lint gates run as written")
             return {}
-    names = [g["name"] for g in gates if infer_kind(g) == "lint"]
+    names = [g["name"] for g in gates if infer_kind(g) == "lint" or g.get("deferred") == "strip"]
     print(f"CONTRACT-DOCS: present — lint gate(s) deferred to after the strip: {', '.join(names) or '(none)'} "
           f"(profile contract_docs: strip_before_push); they run on the stripped tree before the push, and in CI")
     return {n: "deferred: contract docs in the tree; lint runs after the strip" for n in names}
@@ -1569,6 +1642,13 @@ def _run_selected(args: argparse.Namespace, gates: list[dict], gates_text: str, 
         # The receipt is of a full run that passed on this very tree, whatever this call's flags select.
         write_build_log(args, os.path.abspath(args.root), len(rec['passed']), 0, len(rec['skipped']), len(rec['passed']), "full list")
         return 0
+
+    autofix = parse_autofix(gates_text)
+    if autofix and args.round_check and args.affected_since and fingerprint:
+        af_changed = changed_paths(root, args.affected_since, fingerprint[0])
+        if af_changed and run_autofix(root, autofix, af_changed, build_slots.held_env(gate_env(args.path_prepend)),
+                                      args.env_script):
+            fingerprint = tree_fingerprint(root) or fingerprint  # the autofix rewrote files: gate on the new tree
 
     # Selection: which gates this call leaves out, each with a printed reason (never silent).
     skip_reason: dict[str, str] = dict(deferred)
@@ -1880,6 +1960,11 @@ def selftest_contract_docs(check) -> None:
                 got = contract_docs_deferral(td, "defer", gates)
             check("defer: every lint gate, no other gate", sorted(got) == ["check", "lint"]
                   and "after the strip" in got["lint"] and "deferred to after the strip: lint, check" in buf.getvalue())
+            with contextlib.redirect_stdout(io.StringIO()):
+                got2 = contract_docs_deferral(td, "defer", gates + [{"name": "late", "command": "x", "kind": "test",
+                                                                     "deferred": "strip"}])
+            check("defer: a [deferred: strip] gate of any kind is deferred with the lint gates",
+                  sorted(got2) == ["check", "late", "lint"])
             check("defer: the commands are untouched", gates[0]["command"] == "oxlint ." and gates[1]["command"] == "pnpm check")
             with contextlib.redirect_stdout(io.StringIO()):
                 check("strict: never", contract_docs_deferral(td, "strict", gates) == {})
@@ -2288,6 +2373,19 @@ def selftest_cases() -> int:
         check("glob: ** and directory patterns", path_matches("x/y/z.rs", ["**/*.rs"]) and path_matches("docs/a/b.md", ["docs/"])
               and not path_matches("xdocs/a.md", ["docs/"]) and path_matches("Cargo.toml", ["Cargo.toml"])
               and path_matches("crates/a/Cargo.toml", ["Cargo.toml"]) and not path_matches("src/a/b.rs", ["src/*.rs"]))
+        check("command files: the directory of each named file, once; flags, bare words and absolute paths are not",
+              command_file_dirs("python3 ./scripts/check.py --root crates/harness/src && bash scripts/x.sh -o /tmp/a.log")
+              == ["scripts/"] and command_file_dirs("cargo test -p harness") == [])
+        own = parse_gates("m: python3 scripts/check_modules.py [paths: crates/harness/]\nn: ./x.sh\n")
+        resolve_gate_paths(own)
+        check("declared paths gain the gate's own script directory; a gate with no paths stays path-unknown",
+              own[0]["paths"] == ["crates/harness/", "scripts/"] and own[1]["paths"] is None)
+        own_entries = [("crates/harness/a.rs", "1"), ("scripts/check_modules.py", "2"), ("scripts/baseline.txt", "3"), ("docs/a.md", "4")]
+        moved = [(pth, "9" if pth == "scripts/baseline.txt" else ident) for pth, ident in own_entries]
+        other = [(pth, "9" if pth == "docs/a.md" else ident) for pth, ident in own_entries]
+        check("a changed baseline beside the gate's script changes its inputs hash; an unclaimed path does not",
+              gate_inputs_hash(own[0], ("t", "h"), own_entries) != gate_inputs_hash(own[0], ("t", "h"), moved)
+              and gate_inputs_hash(own[0], ("t", "h"), own_entries) == gate_inputs_hash(own[0], ("t", "h"), other))
         check("infer: cargo and ruff chains are path-known, scripts and pipes are not",
               infer_paths("cargo clippy --all-targets -- -D warnings") == RUST_PATHS
               and infer_paths("ruff check . && ruff format --check .") == PY_PATHS
@@ -2333,6 +2431,38 @@ def selftest_cases() -> int:
         sk, _ = select_round(pg, ["b.py"], set())
         check("select_round: check and format run; tests, unknown kinds and unrelated self-tests are skipped",
               set(sk) == {"unit", "selft", "who"})
+        dg = parse_gates("lint: oxlint .\nautofix: eslint --fix {files}\nlate: check_x [deferred: strip] [kind: test] [paths: a.py]\n")
+        check("deferred: strip parses; the autofix line is no gate", [g["name"] for g in dg] == ["lint", "late"]
+              and dg[1]["deferred"] == "strip" and dg[0]["deferred"] is None)
+        try:
+            parse_gates("x: true [deferred: later]")
+            check("an unknown deferred value is refused", False)
+        except GateFileError:
+            check("an unknown deferred value is refused", True)
+        sk, _ = select_round(dg, ["zzz.md"], set())
+        check("select_round: a deferred: strip gate comes back whatever its kind or paths", "late" not in sk)
+        sk, _ = select_affected(dg, ["a.rs"])
+        check("select_affected: a deferred: strip gate comes back whatever its paths", "late" not in sk)
+        check("autofix: the line is read, `{files}` is filled with quoted files, else files are appended",
+              parse_autofix("autofix: eslint --fix {files}\n") == "eslint --fix {files}"
+              and parse_autofix("lint: x\n") is None
+              and autofix_command("eslint --fix {files} --quiet", ["a b.spec.ts"]) == "eslint --fix 'a b.spec.ts' --quiet"
+              and autofix_command("fmt", ["a.test.ts", "b.test.ts"]) == "fmt a.test.ts b.test.ts")
+        with tempfile.TemporaryDirectory() as atd:
+            open(os.path.join(atd, "a.test.ts"), "w").close()
+            open(os.path.join(atd, "src.ts"), "w").close()
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                ran = run_autofix(atd, "echo fixed >> log.txt; echo {files} >> log.txt", ["a.test.ts", "src.ts", "gone.spec.ts"],
+                                  dict(os.environ), None)
+            with open(os.path.join(atd, "log.txt"), encoding="utf-8") as lf:
+                logged = lf.read()
+            check("autofix runs on the changed test files only, never on source or deleted files",
+                  ran and logged == "fixed\na.test.ts\n" and "AUTOFIX: ran on 1 changed test file(s)" in buf.getvalue())
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                ran = run_autofix(atd, "exit 9", ["src.ts"], dict(os.environ), None)
+            check("autofix with no changed test file runs nothing", not ran and "no changed test files" in buf.getvalue())
         sk, _ = select_round(pg, ["a.py"], {"unit"})
         check("select_round: a named test and a gate its own file changed run",
               set(sk) == {"who"})
@@ -2434,6 +2564,18 @@ def selftest_cases() -> int:
             check("round: --round-kinds narrows the always-run kinds", rc == 0 and "SKIP fmt" in out and "SKIP chk" in out)
             rc, out = arun("--round", "--round-tests", "nope")
             check("round: an unknown --round-tests name is refused", rc == 2)
+            af_log = os.path.join(tmp, "cnt-af")
+            late_log = os.path.join(tmp, "cnt-late")
+            with open(ag, "a", encoding="utf-8") as fh:
+                fh.write(f"autofix: echo {{files}} >> {af_log}\n"
+                         f"late: echo l >> {late_log} [kind: test] [paths: *.nothing] [deferred: strip]\n")
+            edit("app/b.spec.ts")
+            rc, out = arun("--round", "--affected-since", "HEAD", "--fresh")
+            with open(af_log, encoding="utf-8") as lf:
+                af_seen = lf.read()
+            check("round: the autofix line runs on the changed test files before the gates, and a deferred: strip "
+                  "gate runs on the round check", rc == 0 and af_seen == "app/b.spec.ts\n" and "AUTOFIX: ran on 1" in out
+                  and os.path.isfile(late_log))
             rc, out = arun("--round", "--receipt")
             check("round never claims the whole-list receipt", rc == EXIT_NO_RECEIPT)
             with open(ag, "w", encoding="utf-8") as fh:

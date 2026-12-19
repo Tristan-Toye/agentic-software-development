@@ -87,7 +87,10 @@ every few polls (no output unless it trips: a PR that turns DIRTY mid-wait
 exits 5) and once more when the result would be green, so the head compared
 and the conflict guard are the ones at the END of the wait, not the start.
 
-Exit codes: 0 every check passed; 1 any check failed or was cancelled;
+Exit codes: 0 every check passed and at least one ran a job that did not skip; 9 `vacuous`: no check passed,
+every one was skipped (or neutral), for example a PR stacked on a feature branch whose quality workflow triggers
+only on pull requests into main: nothing was verified, so it is never `green` (the last stdout line is
+`vacuous <names of the checks that were skipped>`); 1 any check failed or was cancelled;
 3 timed out with checks still pending (or the idle wait timed out); 2 unusable
 input or a `gh` error (e.g. `gh pr checks` did not return JSON);
 4 the green checks ran on a head that is not the PR's current head (stale
@@ -101,12 +104,9 @@ after the register wait) even after one retrigger; 8 a workflow file of the head
 did not parse (GitHub names such a run by the file's path and starts none of its
 jobs, so it never shows in `gh pr checks`): checked when no run appears (before
 the parent check) and before an all-green verdict, since the workflows that did
-parse can be green while the broken one never ran. Fix the YAML and push;
-9 no check ran: nothing failed and nothing passed, because every check was
-skipped (a workflow that triggers only for another base branch reports its jobs
-as skipped). That is no verdict about the head: take the verdict from a local
-run of the gates and the suite. The logged line ends `; no check ran: not a
-verdict`.
+parse can be green while the broken one never ran. Fix the YAML and push.
+On exit 9 take the verdict from a local run of the gates and the suite. The
+logged line ends `; no check ran: not a verdict`.
 
 Two GitHub states are not taken at face value. A check can keep reading
 `pending` after its run finished (config-harness #801, 2026-12-10: "Changed
@@ -581,12 +581,6 @@ def ci_line(checks: list[dict], sha: str | None) -> str:
 
 
 NO_VERDICT_TAIL = "; no check ran: not a verdict"
-EXIT_NO_CHECK_RAN = 9
-
-
-def no_check_ran(checks: list[dict]) -> bool:
-    """True when the checks have ended and none failed or passed: every one was skipped, so CI verified nothing."""
-    return bool(checks) and not any(c.get("bucket") in BAD_BUCKETS or c.get("bucket") == "pass" for c in checks)
 
 
 def write_ci_line(args: argparse.Namespace, checks: list[dict], sha: str | None) -> None:
@@ -852,11 +846,15 @@ def main(argv: list[str] | None = None, runner: Runner | None = None) -> int:
     if not checks:
         print("wait_ci: no workflow run appeared for the branch", file=sys.stderr)
         return 3
-    if no_check_ran(checks):
-        print(f"wait_ci: no verdict: none of the {len(checks)} check(s) ran (all skipped), so CI verified nothing on this head; "
-              "run the full gate list and the suite locally and take the verdict from them", file=sys.stderr)
-        return EXIT_NO_CHECK_RAN
-    return 1 if any(c.get("bucket") in BAD_BUCKETS for c in checks) else 0
+    if any(c.get("bucket") in BAD_BUCKETS for c in checks):
+        return 1
+    if not any(c.get("bucket") == "pass" for c in checks):
+        names = ", ".join(str(c.get("name")) for c in checks)
+        print(f"wait_ci: vacuous: no check executed a job (all skipped: {names}); "
+              "the repository's own checks did not run on this head, so CI verified nothing", file=sys.stderr)
+        print(f"vacuous {names}")
+        return 9
+    return 0
 
 
 # -------------------------------------------------------------------- selftest
@@ -955,12 +953,10 @@ def selftest() -> int:
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err_skip):
             rc_skip = main(["--pr", "6", "--log", dos2, "--interval", "0.01"], runner=runner_skip)
         got2 = open(dos2, encoding="utf-8").read()
-        check("a run in which every check was skipped is no verdict: exit 9, never green",
-              rc_skip == EXIT_NO_CHECK_RAN and "no verdict: none of the 3 check(s) ran" in err_skip.getvalue())
+        check("a run in which every check was skipped is vacuous: exit 9, never green",
+              rc_skip == 9 and "verified nothing" in err_skip.getvalue())
         check("its logged line says that no check ran",
               "- SUITE: ci run https://github.com/o/r/actions/runs/112 on abcdef012345 — 0 failed / 0 passed; no check ran: not a verdict\n" in got2)
-        check("one passed check beside skipped ones is a verdict",
-              not no_check_ran(skipped + [{"name": "build", "bucket": "pass"}]) and not no_check_ran([]) and no_check_ran(skipped))
 
     # 2. a failure, with a fake --log-failed body that includes a huge line.
     huge = "boom" * 20000
@@ -1391,6 +1387,26 @@ def selftest() -> int:
               "never a retrigger or a parent verdict",
               rc8 == 8 and ".github/workflows/ci.yml" in e8.getvalue() and "did not parse" in e8.getvalue()
               and "Enforce" not in e8.getvalue().split("did not parse")[0])
+
+    # 15. vacuous: every check skipped (a stacked PR whose quality workflow triggers only on main) is never green
+    def runner_vacuous(cmd: list[str]) -> tuple[int, str, str]:
+        return 0, json.dumps([{"name": "preview", "state": "SKIPPED", "bucket": "skipping", "link": "", "workflow": "P"},
+                              {"name": "plan", "state": "SKIPPED", "bucket": "skipping", "link": "", "workflow": "P"}]), ""
+
+    def runner_one_ran(cmd: list[str]) -> tuple[int, str, str]:
+        return 0, json.dumps([{"name": "preview", "state": "SKIPPED", "bucket": "skipping", "link": "", "workflow": "P"},
+                              {"name": "unit", "state": "SUCCESS", "bucket": "pass", "link": "", "workflow": "Q"}]), ""
+
+    for label, rn, want_rc in (("all skipped", runner_vacuous, 9), ("one ran and passed", runner_one_ran, 0)):
+        ov, ev = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(ov), contextlib.redirect_stderr(ev):
+            rcv = main(["--pr", "9", "--interval", "0.01"], runner=rn)
+        check(f"vacuous: {label} exits {want_rc}", rcv == want_rc)
+        if want_rc == 9:
+            check("vacuous: the last stdout line is `vacuous <check names>`, the stderr says nothing was verified",
+                  ov.getvalue().strip().splitlines()[-1] == "vacuous preview, plan" and "verified nothing" in ev.getvalue())
+        else:
+            check("a passing check keeps the verdict green", "vacuous" not in ov.getvalue() + ev.getvalue())
 
     for item in failures_list:
         print("SELFTEST FAIL  " + item)

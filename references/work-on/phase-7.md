@@ -317,6 +317,9 @@ Detail: `ref_section` with `phase-7-conditional` and the heading "One fix spawn 
   the packages that round changed. A red gate is answered by a change, never
   by a line that explains it away. The gates run over the whole change once
   more on the final head (Phase 9, step 2), and the PR gate reads that run.
+  Under `contract_docs: strip_before_push` the round check also runs every gate
+  marked `[deferred: strip]` (#836): a lint rule that refuses prose comments
+  checks the fix agents' work here, not first in CI.
 - Get the runner's verdict on the fixed head (Phase 6: under `ci`, push the
   fix commit and read CI's run; under `local`, run it). Any test that turns
   red means the fix was not behaviour-preserving: return it to the

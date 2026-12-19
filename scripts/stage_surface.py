@@ -11,6 +11,8 @@ items; an author then returns GAP: for a shape past the cut). This script writes
   stage_surface.py stage --root X --ref SHA --name grant PATH#Type[,Type2] ...
       stages only the declarations of those types and the types they reach in the same file
       (a type-alias chain included), as line ranges with their doc comments, not the whole file (#825)
+      a `const` member (`export const X = z.strictObject({...})`, an `as const` table) is staged with its
+      whole initializer, up to 200 lines (#871)
   stage_surface.py check --root X FILE...
       exit 1 when a staged surface differs from its source slice, or ends mid-item
       (unbalanced braces/brackets in the slice)
@@ -29,6 +31,8 @@ import tempfile
 DECL_KEYWORDS = r"(?:class|record|struct|enum|interface|trait|type|union)"
 PASCAL = re.compile(r"\b[A-Z][a-z0-9]+(?:[A-Z][A-Za-z0-9]*)+\b")
 MAX_DECL = 20000
+MAX_CONST_LINES = 200  # a `const` member's initializer is staged whole, up to this many lines (#871)
+CONST_DECL = re.compile(r"^(?:export\s+)?(?:declare\s+)?const\s+(?!enum\b)([A-Za-z_$][A-Za-z0-9_$]*)", re.M)
 HEADER = re.compile(r"^<!-- stage_surface: (?P<path>.+) @ (?P<ref>\S+) lines (?P<a>\d+)-(?P<b>\d+) of (?P<n>\d+) -->$")
 
 
@@ -41,12 +45,34 @@ def show(root: str, ref: str, path: str) -> list[str]:
 
 def decl_end(text: str, start: int) -> int:
     """End offset of the declaration that starts at `start`: the `;` at depth 0, or the `}` that closes
-    its body. A `type` alias runs on past a `}` while the next line continues it with `|` or `&`."""
+    its body. A `type` alias runs on past a `}` while the next line continues it with `|` or `&`. A
+    top-level `const` (zod schema, `as const` table) runs through its whole initializer to the `;` or to
+    the line break that no `.`, `|`, `&`, `?` or `:` continues, and stops after MAX_CONST_LINES (#871)."""
     is_alias = re.match(r"\s*type\b", text[start:start + 12]) is not None
+    is_const = CONST_DECL.match(text, start) is not None
     depth = 0
     limit = min(len(text), start + MAX_DECL)
+    if is_const:
+        cut = start
+        for _ in range(MAX_CONST_LINES):
+            cut = text.find("\n", cut + 1)
+            if cut < 0:
+                cut = len(text)
+                break
+        limit = min(len(text), cut)
     for i in range(start, limit):
         c = text[i]
+        if is_const:
+            if c in "({[":
+                depth += 1
+            elif c in ")}]":
+                depth -= 1
+            elif c == ";" and depth <= 0:
+                return i + 1
+            elif c == "\n" and depth <= 0 and "=" in text[start:i] and text[start:i].rstrip()[-1:] not in "=,(+-*/|&?:.<" \
+                    and not re.match(r"\s*(?:[.|&?:]|as\s)", text[i + 1:i + 40]):
+                return i
+            continue
         if c in "({[":
             depth += 1
         elif c in ")}]":
@@ -67,6 +93,8 @@ def declarations(text: str) -> dict[str, list[tuple[int, int]]]:
     """Every declared type name of `text` with the (start, end) offsets of each declaration."""
     found: dict[str, list[tuple[int, int]]] = {}
     for m in re.finditer(r"\b%s\s+([A-Za-z_][A-Za-z0-9_]*)" % DECL_KEYWORDS, text):
+        found.setdefault(m.group(1), []).append((m.start(), decl_end(text, m.start())))
+    for m in CONST_DECL.finditer(text):
         found.setdefault(m.group(1), []).append((m.start(), decl_end(text, m.start())))
     return found
 
@@ -133,6 +161,158 @@ def symbol_ranges(src: list[str], symbols: list[str]) -> list[tuple[int, int]]:
         else:
             merged.append((a, b))
     return merged
+
+
+# --- the imports of a contract file and the signatures they bring in (#857) ----------------------------
+IDENT = r"[A-Za-z_$][A-Za-z0-9_$]*"
+TS_IMPORT = re.compile(r"""^[ \t]*import\s+(?:type\s+)?([^;'"]*?)\s*from\s*["']([^"']+)["']""", re.M)
+PY_FROM = re.compile(r"^[ \t]*from\s+(\.*[\w.]*)\s+import\s+(\([^)]*\)|[^\n]+)", re.M)
+TS_EXTS = (".ts", ".tsx", ".js", ".jsx", ".mjs")
+MAX_SIGNATURE_LINES = 30
+
+
+def language_of(path: str) -> str | None:
+    """`ts` for TypeScript / JavaScript, `py` for Python, None for a language the import reader skips."""
+    if path.endswith(TS_EXTS):
+        return "ts"
+    return "py" if path.endswith(".py") else None
+
+
+def imported_names(text: str, lang: str) -> list[tuple[str, list[str]]]:
+    """[(module specifier, [imported names])] of `text`: the named imports of a TS/JS file (`{ a, b as c }`,
+    default and namespace imports left out: a local name says nothing about the export) or the names of a
+    Python `from x import a, b`. The name is the exported one, before any `as`."""
+    out: list[tuple[str, list[str]]] = []
+    if lang == "ts":
+        for m in TS_IMPORT.finditer(text):
+            brace = re.search(r"\{([^}]*)\}", m.group(1))
+            if not brace:
+                continue
+            names = []
+            for part in brace.group(1).split(","):
+                name = re.sub(r"^\s*type\s+", "", part).split(" as ")[0].strip()
+                if re.fullmatch(IDENT, name):
+                    names.append(name)
+            if names:
+                out.append((m.group(2), names))
+    else:
+        for m in PY_FROM.finditer(text):
+            names = [re.sub(r"#.*$", "", p).split(" as ")[0].strip() for p in m.group(2).strip("() \n").split(",")]
+            names = [n for n in names if re.fullmatch(r"[A-Za-z_]\w*", n)]
+            if names:
+                out.append((m.group(1), names))
+    return out
+
+
+def resolve_module(spec: str, lang: str, from_rel: str, read) -> tuple[str, str] | None:
+    """(repo-relative path, text) of the repository file an import names, or None (a package, a missing
+    file). `read(rel)` returns the file's text or "". A TS specifier resolves only when relative; a Python
+    one relative to the importing file, or from the root or `src/`."""
+    here = os.path.dirname(from_rel)
+    cands: list[str] = []
+    if lang == "ts":
+        if not spec.startswith("."):
+            return None
+        base = os.path.normpath(os.path.join(here, spec)).replace(os.sep, "/")
+        stem = re.sub(r"\.(?:m?js|jsx)$", "", base)
+        cands = [base] + [stem + e for e in TS_EXTS] + [stem + "/index" + e for e in TS_EXTS]
+    else:
+        dots = len(spec) - len(spec.lstrip("."))
+        mod = spec.lstrip(".").replace(".", "/")
+        if dots:
+            up = here
+            for _ in range(dots - 1):
+                up = os.path.dirname(up)
+            roots = [up]
+        else:
+            roots = ["", "src"]
+        for r in roots:
+            base = os.path.normpath(os.path.join(r, mod)).replace(os.sep, "/") if mod else r
+            cands += [base + ".py", base + "/__init__.py"]
+    for cand in cands:
+        if cand.startswith("..") or cand in ("", "."):
+            continue
+        body = read(cand)
+        if body:
+            return cand, body
+    return None
+
+
+def _scan_header(text: str, start: int, end_at: str) -> int:
+    """Offset where a signature that begins at `start` ends: the body-opening `{` at bracket depth 0
+    (a `{` after `:`, `|`, `&`, `<` or `,` is an object type, not the body) for `end_at == "{"`, or the
+    `:` at depth 0 for `end_at == ":"`. -1 when none comes within MAX_SIGNATURE_LINES lines."""
+    depth = 0
+    type_braces = 0
+    lines = 0
+    for i in range(start, len(text)):
+        c = text[i]
+        if c == "\n":
+            lines += 1
+            if lines > MAX_SIGNATURE_LINES:
+                return -1
+        if c in "([":
+            depth += 1
+        elif c in ")]":
+            depth -= 1
+        elif end_at == "{" and c == "{":
+            prev = text[start:i].rstrip()[-1:]
+            if depth == 0 and type_braces == 0 and prev not in (":", "|", "&", "<", ","):
+                return i
+            type_braces += 1
+        elif end_at == "{" and c == "}" and type_braces:
+            type_braces -= 1
+        elif end_at == "{" and c == ";" and depth == 0 and type_braces == 0:
+            return i
+        elif end_at == ":" and c == ":" and depth == 0:
+            return i
+    return -1
+
+
+def signature_of(text: str, name: str, lang: str) -> str:
+    """The signature of the function or const `name` in `text`, its body left out: `function f(a): T`,
+    an arrow `const f = (a): T =>`, a Python `def f(a) -> T:`; a non-function `const` is returned whole
+    (up to MAX_SIGNATURE_LINES lines). "" when `name` is not such a declaration (a class or type goes
+    through the type views of compose_payloads.py)."""
+    n = re.escape(name)
+    if lang == "ts":
+        m = re.search(r"^[ \t]*(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:async\s+)?function\s*\*?\s*%s\b" % n, text, re.M)
+        if m:
+            end = _scan_header(text, m.start(), "{")
+            return (text[m.start():end] if end > 0 else text[m.start():m.start() + 200]).strip() + " { ... }"
+        m = re.search(r"^[ \t]*(?:export\s+)?(?:declare\s+)?const\s+%s\b" % n, text, re.M)
+        if not m:
+            return ""
+        depth, lines, i = 0, 0, m.start()
+        while i < len(text):
+            c = text[i]
+            if c == "\n":
+                lines += 1
+                if lines > MAX_SIGNATURE_LINES:
+                    break
+            if c in "([{":
+                depth += 1
+            elif c in ")]}":
+                depth -= 1
+            elif c == "=" and text[i + 1:i + 2] == ">" and depth <= 0:
+                return text[m.start():i + 2].strip() + " ..."
+            elif c == ";" and depth <= 0:
+                break
+            i += 1
+        end = decl_end(text, m.start())
+        return "\n".join(text[m.start():end].splitlines()[:MAX_SIGNATURE_LINES]).strip()
+    m = re.search(r"^[ \t]*(?:async\s+)?def\s+%s\s*\(" % n, text, re.M)
+    if not m:
+        return ""
+    end = _scan_header(text, m.start(), ":")
+    if end < 0:
+        return ""
+    return text[m.start():end + 1].strip("\n") + "\n    ..."
+
+
+def declares_type(text: str, name: str) -> bool:
+    """True when `text` declares `name` as a class, interface, type alias, enum or record."""
+    return re.search(r"\b%s\s+(?:(?:struct|class)\s+)?%s\b" % (DECL_KEYWORDS, re.escape(name)), text) is not None
 
 
 def parse_spec(spec: str) -> tuple[str, int | None, int | None]:
@@ -249,6 +429,56 @@ def selftest() -> int:
         ok("a symbol stages its declaration chain", "record Used" in sym and "record LeafNode" in sym, sym)
         ok("a symbol leaves unreached declarations out", "Other" not in sym and "Wide" not in sym, sym)
         ok("a symbol surface checks clean", check(tmp, stage(tmp, "HEAD", "sym", ["big.cs#Used"])) == [])
+        zod = ("import { z } from \"zod\"\n\n"
+               "export const CreateUser = z.strictObject({\n  name: z.string().max(40),\n  age: z.number().min(18),\n})\n\n"
+               "export type CreateUser = z.infer<typeof CreateUser>\n\n"
+               "export const ROLES = [\n  \"admin\",\n  \"user\",\n] as const\n\n"
+               "export const Semi = z.object({ a: z.string() });\n"
+               "export const Unrelated = z.object({ zzz: z.string() })\n")
+        with open(os.path.join(tmp, "s.ts"), "w") as fh:
+            fh.write(zod)
+        git("add", "s.ts")
+        git("commit", "-qm", "z")
+        zs = open(stage(tmp, "HEAD", "zod", ["s.ts#CreateUser,ROLES,Semi"])).read()
+        ok("a zod const is staged with its body (#871)", "z.string().max(40)" in zs and "z.number().min(18)" in zs and "strictObject" in zs, zs)
+        ok("a zod const keeps its derived type", "z.infer<typeof CreateUser>" in zs, zs)
+        ok("an `as const` array is staged whole", '"user",' in zs and "] as const" in zs, zs)
+        ok("a semicolon-terminated const is staged", "z.object({ a: z.string() });" in zs, zs)
+        ok("an unnamed const stays out", "zzz" not in zs, zs)
+        ok("a const surface checks clean", check(tmp, stage(tmp, "HEAD", "zod", ["s.ts#CreateUser,ROLES"])) == [])
+        # --- #857: the imports of a contract file and the signatures they bring in ---
+        ts_src = ("import { fetchOrder, type Row, save as persist } from \"./repo\"\n"
+                  "import { z } from \"zod\"\n"
+                  "import {\n  notify,\n  log,\n} from \"../util/notify\"\n")
+        ok("TS named imports are read, `type` and `as` stripped",
+           imported_names(ts_src, "ts") == [("./repo", ["fetchOrder", "Row", "save"]), ("zod", ["z"]),
+                                           ("../util/notify", ["notify", "log"])], imported_names(ts_src, "ts"))
+        py_src = "from .repo import (fetch,\n    save)\nfrom pkg.util import log as lg, notify\nimport os\n"
+        ok("Python from-imports are read", imported_names(py_src, "py") == [(".repo", ["fetch", "save"]), ("pkg.util", ["log", "notify"])],
+           imported_names(py_src, "py"))
+        files = {"src/repo.ts": "export async function fetchOrder(id: string, opts?: { deep: boolean }): Promise<Order | null> {\n  return null\n}\n"
+                                "export const save = async (o: Order): Promise<void> => {\n  await 1\n}\n"
+                                "export const LIMIT = 5\n",
+                 "src/util/notify.ts": "export function notify(to: string): void {}\n",
+                 "pkg/util.py": "def log(msg: str,\n        level: int = 0) -> None:\n    print(msg)\n"}
+        reader = lambda rel: files.get(rel, "")
+        got = resolve_module("./repo", "ts", "src/svc.ts", reader)
+        ok("a relative TS import resolves to the file", got is not None and got[0] == "src/repo.ts", got)
+        ok("a package import does not resolve", resolve_module("zod", "ts", "src/svc.ts", reader) is None)
+        got = resolve_module("../util/notify", "ts", "src/a/svc.ts", reader)
+        ok("a parent-relative import resolves", got is not None and got[0] == "src/util/notify.ts", got)
+        got = resolve_module("pkg.util", "py", "pkg/svc.py", reader)
+        ok("a dotted Python import resolves from the root", got is not None and got[0] == "pkg/util.py", got)
+        rt = files["src/repo.ts"]
+        ok("a TS function signature stops before the body",
+           signature_of(rt, "fetchOrder", "ts") == "export async function fetchOrder(id: string, opts?: { deep: boolean }): Promise<Order | null> { ... }",
+           signature_of(rt, "fetchOrder", "ts"))
+        ok("an arrow const keeps its parameters and return type",
+           signature_of(rt, "save", "ts") == "export const save = async (o: Order): Promise<void> => ...", signature_of(rt, "save", "ts"))
+        ok("a plain const is returned whole", signature_of(rt, "LIMIT", "ts") == "export const LIMIT = 5", signature_of(rt, "LIMIT", "ts"))
+        ok("a Python def keeps a multi-line header", signature_of(files["pkg/util.py"], "log", "py")
+           == "def log(msg: str,\n        level: int = 0) -> None:\n    ...", signature_of(files["pkg/util.py"], "log", "py"))
+        ok("an unknown name has no signature", signature_of(rt, "nope", "ts") == "")
         ok("a surface with no header is reported", any("no stage_surface header" in b for b in check(tmp, raw)))
     for f in fails:
         print("SELFTEST FAIL", f)
