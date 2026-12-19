@@ -187,7 +187,7 @@ check("window: default policy, unchanged for Rust", windowReason(big, 500, 0)?.i
   // what is not a pure lookup is never changed
   const never: [string, string][] = [
     ["a pipe", `sed -n 1,9p ${big} | cat`], ["a redirect", `sed -n 1,9p ${big} > out.txt`], ["stdout discarded", `sed -n 1,9p ${big} >/dev/null`], ["stderr into a file", `sed -n 1,9p ${big} 2>err.txt`], ["stdout and stderr redirected together", `sed -n 1,9p ${big} 2>&1 >out.txt`], ["a stderr redirect before an argument", `sed -n 1,9p 2>/dev/null ${big}`],
-    ["a variable", `sed -n 1,9p $F`], ["a variable beside a literal", `sed -n 1,9p ${big}; echo $HOME`], ["a command substitution", `sed -n 1,9p $(ls ${big})`], ["a backtick", `sed -n 1,9p \`ls\``],
+    ["a variable", `sed -n 1,9p $F`], ["a variable beside a literal", `sed -n 1,9p ${big}; echo $OTHER`], ["a command substitution", `sed -n 1,9p $(ls ${big})`], ["a backtick", `sed -n 1,9p \`ls\``],
     ["an unquoted glob", `sed -n 1,9p ${tmp}/*.rs`], ["a quoted glob is a file name", `sed -n 1,9p '${tmp}/*.rs'`], ["a here-document", `cat <<EOF\nfn\nEOF`], ["a subshell", `(sed -n 1,9p ${big})`],
     ["a group", `{ sed -n 1,9p ${big}; }`], ["a background job", `sed -n 1,9p ${big} &`], ["a loop", `for f in a; do sed -n 1,9p ${big}; done`], ["a condition", `test -f ${big} && sed -n 1,9p ${big}`],
     ["awk", `awk 'NR>=1 && NR<=9' ${big}`], ["a sed pattern range", `sed -n '/a/,/b/p' ${big}`], ["an in-place sed", `sed -i s/a/b/ ${big}`], ["a sed -e script", `sed -n -e 1,9p ${big}`], ["sed to the end", `sed -n '5,$p' ${big}`],

@@ -1,4 +1,5 @@
 import { readFileSync, statSync } from "node:fs"
+import { homedir } from "node:os"
 import { extname, isAbsolute, resolve } from "node:path"
 import { protectRegexes, type Config } from "./config"
 
@@ -13,7 +14,7 @@ export type ReadGuardCall =
   | { kind: "grep"; path: string | undefined; outputMode: string | undefined; glob: string | undefined; type: string | undefined }
 
 const DOSSIER_RE = /\/\.discovery\/dossiers\/[^/]+\.md$/
-const SOURCE_EXT = new Set([
+export const SOURCE_EXT = new Set([
   ".rs", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".py", ".go", ".java", ".kt", ".c", ".h", ".cpp", ".hpp", ".cs", ".rb", ".swift", ".sh",
 ])
 // limactl as the command run: at the start, or after a separator, `then`, `do`, `exec`,
@@ -95,6 +96,8 @@ const CONTRACT_HOW =
 
 // ---- Bash reading windows on source and markdown ---------------------------------------
 
+// The shell expands `~` and $HOME from the HOME it was started with, which is the hook's own.
+const hookHome = () => process.env.HOME || homedir()
 const NAV_EXT = new Set([".rs", ".py", ".cs", ".md"])
 const navExt = (file: string, nav: () => NavPolicy) => {
   const ext = extname(file).toLowerCase()
@@ -197,7 +200,9 @@ const READERS = new Set(["sed", "awk", "cat", "head", "tail", "less", "bat", "gr
 
 // The refusal for a Bash command that reads a window of a source or markdown file, or undefined.
 function navRedirect(command: string, cwd: string, cfg: Config, pipelineRoot: string, nav: () => NavPolicy): string | undefined {
-  for (const words of simpleCommands(command)) {
+  // a path through a variable the command itself sets is judged as the literal path, as navRewrite serves it
+  const commands = command.includes("$") ? (lookupParts(command, true, hookHome())?.map((p) => p.words) ?? simpleCommands(command)) : simpleCommands(command)
+  for (const words of commands) {
     const { name, args } = program(words)
     if (!READERS.has(name)) continue // before navFiles: a .ts argument would read the profile
     const files = navFiles(args, nav)
@@ -236,7 +241,9 @@ function navRedirect(command: string, cwd: string, cfg: Config, pipelineRoot: st
 
 // `end` closes the words; `stop` also closes a trailing `2>/dev/null` or `2>&1` (equal to `end` with none).
 // `piped` marks a stage fed by a pipe from the part before it (only with `pipes`, see lookupParts).
-type Part = { words: string[]; start: number; end: number; stop: number; piped: boolean }
+// `assigns` marks a part that only sets variables the later parts may use (only with `home`), one entry per variable;
+// `used` says a later word reads it.
+type Part = { words: string[]; start: number; end: number; stop: number; piped: boolean; assigns?: { used: boolean }[] }
 
 // The simple commands of a line that has no shell feature beyond `cd`-style chains, each with its words (quotes
 // removed) and its source span, or undefined for any other line: a pipe, a redirect, `&`, a substitution, a variable,
@@ -244,7 +251,14 @@ type Part = { words: string[]; start: number; end: number; stop: number; piped: 
 // are `;`, `&&`, `||` and newlines. A `2>/dev/null` or `2>&1` that closes a simple command is the one redirect it
 // accepts (it is no word of the command); any other redirect gives undefined. With `pipes`, a single `|` is accepted
 // too: it ends a stage and marks the next one `piped`; a pipe with no stage on a side gives undefined.
-export function lookupParts(line: string, pipes = false): Part[] | undefined {
+// With `home` (the home directory), a variable the line itself sets is read as its value: `NAME=value` (or `export
+// NAME=value`) as a command of its own, set once on the line, with a plain value (see SAFE_VALUE; a leading `~` is
+// `home`), that runs before the use and whenever the use runs (a part of the group of `&&` it stands in, or the
+// first of an earlier `;` or newline group, never after `||`, never in a pipe). `$HOME` is `home` unless the line
+// sets it. `$NAME` and `${NAME}` only; any other `$` form, or a variable it cannot resolve, gives undefined.
+const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/
+const SAFE_VALUE = /^[A-Za-z0-9_@%+=:,./~-]+$/
+export function lookupParts(line: string, pipes = false, home?: string): Part[] | undefined {
   const parts: Part[] = []
   let words: string[] = []
   let word = ""
@@ -254,6 +268,43 @@ export function lookupParts(line: string, pipes = false): Part[] | undefined {
   let stop = -1
   let piped = false
   let dangling = false
+  const counts = new Map<string, number>()
+  const vars = new Map<string, { value: string; first: boolean; ref: { used: boolean } }>()
+  let inGroup = 0
+  let sawOr = false
+  let resolved = false
+  if (home !== undefined) for (const m of line.matchAll(/(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_]*)\+?=/g)) counts.set(m[1], (counts.get(m[1]) ?? 0) + 1)
+  const valueOf = (name: string) => {
+    const v = vars.get(name)
+    if (v) v.ref.used = true
+    const value = v ? v.value : name === "HOME" && !counts.has("HOME") && home !== undefined && SAFE_VALUE.test(home) ? home : undefined
+    if (value !== undefined) resolved = true
+    return value
+  }
+  // every `$` of a text as its value, or undefined when one is not a plain `$NAME` / `${NAME}` that resolves
+  const expand = (text: string) => {
+    let ok = true
+    const out = text.replace(/\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\})?/g, (_, a, b) => {
+      const v = a || b ? valueOf(a ?? b) : undefined
+      if (v === undefined) ok = false
+      return v ?? ""
+    })
+    return ok ? out : undefined
+  }
+  const assignments = (ws: string[], first: boolean) => {
+    const set = ws[0] === "export" ? ws.slice(1) : ws
+    if (!set.length || !set.every((w) => ASSIGNMENT.test(w))) return undefined
+    const made: { used: boolean }[] = []
+    for (const w of set) {
+      const name = w.slice(0, w.indexOf("="))
+      const value = w.slice(name.length + 1)
+      if (counts.get(name) !== 1 || !SAFE_VALUE.test(value) || value.includes(":~")) return undefined
+      const ref = { used: false }
+      vars.set(name, { value, first, ref })
+      made.push(ref)
+    }
+    return made
+  }
   const endWord = (at: number) => {
     if (inWord) {
       words.push(word)
@@ -262,10 +313,20 @@ export function lookupParts(line: string, pipes = false): Part[] | undefined {
     word = ""
     inWord = false
   }
-  const endCommand = (at: number) => {
+  const endCommand = (at: number, sep: string) => {
     endWord(at)
     if (!words.length && piped) dangling = true
-    if (words.length) parts.push({ words, start, end, stop: stop < 0 ? end : stop, piped })
+    if (words.length) {
+      const assigns = home !== undefined && !piped && sep !== "|" && !sawOr ? assignments(words, inGroup === 0) : undefined
+      parts.push({ words, start, end, stop: stop < 0 ? end : stop, piped, ...(assigns && { assigns }) })
+    }
+    if (home !== undefined) {
+      // what a later part may rely on: a set that was the first of its `;` group always ran, one after `&&` only inside its group
+      if (sep !== "&&" && sep !== "|") for (const [name, v] of vars) if (!v.first) vars.delete(name)
+      if (sep === "||") sawOr = true
+      inGroup = sep === "||" || sep === "&&" || sep === "|" ? inGroup + 1 : 0
+      if (sep !== "||" && sep !== "&&" && sep !== "|") sawOr = false
+    }
     piped = false
     words = []
     start = -1
@@ -283,22 +344,35 @@ export function lookupParts(line: string, pipes = false): Part[] | undefined {
       const close = line.indexOf(c, i + 1)
       if (close < 0) return undefined
       const body = line.slice(i + 1, close)
-      if (c === '"' && /[$`\\]/.test(body)) return undefined
+      const text = c === '"' && /[$`\\]/.test(body) ? (home !== undefined && !/[`\\]/.test(body) ? expand(body) : undefined) : body
+      if (text === undefined) return undefined
       if (start < 0) start = i
-      word += body
+      word += text
       inWord = true
       i = close
     } else if (c === " " || c === "\t") endWord(i)
-    else if (c === ";" || c === "\n") endCommand(i)
+    else if (c === ";" || c === "\n") endCommand(i, c)
     else if ((c === "&" || c === "|") && line[i + 1] === c) {
-      endCommand(i)
+      endCommand(i, c + c)
       i++
     } else if (pipes && c === "|") {
       endWord(i)
       if (!words.length) return undefined
-      endCommand(i)
+      endCommand(i, "|")
       piped = true
       continue
+    } else if (c === "$" && home !== undefined) {
+      const ref = /^\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})/.exec(line.slice(i))?.[0]
+      const value = ref === undefined ? undefined : expand(ref)
+      if (ref === undefined || value === undefined) return undefined
+      if (start < 0) start = i
+      word += value
+      inWord = true
+      i += ref.length - 1
+    } else if (c === "~" && home !== undefined && inWord && /^[A-Za-z_][A-Za-z0-9_]*=$/.test(word)) {
+      // `NAME=~/x` is the home directory; `NAME=~user` is not read
+      if (line[i + 1] !== undefined && !"/ \t;\n&|".includes(line[i + 1])) return undefined
+      word += home
     } else if ("&|$`\\(){}<>!*?[\r".includes(c)) return undefined
     else {
       if (!inWord && (c === "#" || c === "~")) return undefined
@@ -307,7 +381,9 @@ export function lookupParts(line: string, pipes = false): Part[] | undefined {
       inWord = true
     }
   }
-  endCommand(line.length)
+  endCommand(line.length, "")
+  // `printf -v NAME` sets a variable and is otherwise a lookup program: with it on the line no value is trusted
+  if (resolved && parts.some((p) => p.words[0] === "printf" && p.words.includes("-v"))) return undefined
   return dangling ? undefined : parts
 }
 
@@ -411,7 +487,7 @@ export function grepShape(args: string[]): { files: string[]; shape: boolean } {
 // Whether a file argument is one the guard enforces under the profile: a parsed kind (never a dossier or a protected
 // phase file) that exists. `bigger` is the size it must exceed to be worth the engine; sed windows pass 0 because
 // the guard refuses every `sed -n` window of such a file, whatever its size.
-function enforced(file: string, at: string, cfg: Config, nav: () => NavPolicy, bigger: number): boolean {
+export function enforced(file: string, at: string, cfg: Config, nav: () => NavPolicy, bigger: number): boolean {
   if (!navExt(file, nav)) return false
   const abs = isAbsolute(file) ? file : resolve(at, file)
   if (DOSSIER_RE.test(abs) || protectRegexes(cfg).some((re) => re.test(file) || re.test(abs))) return false
@@ -467,7 +543,7 @@ export function mergeCat(cat: string[], next: string[]): string[] | undefined {
  *  lets through a read the guard refuses for another reason. */
 export function navRewrite(command: string, cwd: string, cfg: Config, pipelineRoot: string, nav: () => NavPolicy, refuseRest: boolean): string | undefined {
   if (!navRewriteOn(cfg)) return undefined
-  const parts = lookupParts(command, true)
+  const parts = lookupParts(command, true, hookHome())
   if (!parts) return undefined
   const engine = `python3 ${quote(`${pipelineRoot}/scripts/code_nav.py`)}`
   const cuts: { start: number; end: number; text: string }[] = []
@@ -477,6 +553,11 @@ export function navRewrite(command: string, cwd: string, cfg: Config, pipelineRo
     while (next < parts.length && parts[next].piped) next++
     const stages = parts.slice(first, next)
     first = next
+    // an assignment the lookups rely on stays where it is; one nothing reads is no lookup, as before
+    if (stages[0].assigns) {
+      if (!stages[0].assigns.every((a) => a.used)) return undefined
+      continue
+    }
     let { words, start, stop } = stages[0]
     let later = stages.slice(1)
     if (later.length) {
@@ -551,7 +632,7 @@ function grepReason(call: Extract<ReadGuardCall, { kind: "grep" }>, cwd: string,
 // file (markdown, yaml, json, text, diff) is never refused for size; a large source file still is (code_outline /
 // code_item are its tools).
 export const WHOLE_READ_AGENTS: ReadonlySet<string> = new Set(["reviewer"])
-const STAGING_RE = /(?:^|\/)\.agent-staging\//
+export const STAGING_RE = /(?:^|\/)\.agent-staging\//
 
 function readsWhole(agent: string | undefined, file: string, cwd: string): boolean {
   if (!agent || !WHOLE_READ_AGENTS.has(agent)) return false

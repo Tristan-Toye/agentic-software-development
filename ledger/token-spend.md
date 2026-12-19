@@ -1072,6 +1072,58 @@ measurable claim, how to verify, and the result.
   refuses a profile that the code on disk refuses.
 - **Result**: the selftest passes; no measurement of runs is planned.
 
+### C-155 — A shell lookup that names its file through a variable is served
+
+- **Change**: the rewrite of C-152 reads a variable that the command itself
+  sets once, earlier, as its own `NAME=value` command with a plain value, and
+  `$HOME`. The engine gets the resolved file. The assignment and the original
+  text stay as written, and the fallback after `||` is the original. The
+  refusal path judges the same resolved words. Every other form of a
+  variable keeps the result it had.
+- **Why**: in ten days the guard refused 3,658 shell lookups of the
+  orchestrator. The rewrite of C-152 serves 1,480 of them. Of the 2,178 that
+  it leaves, 462 name the file through a variable
+  (`WT=... && sed -n 'A,Bp' "$WT/file"`). Each refused lookup costs one more
+  model call.
+- **Hypothesis**: most of the 462 are served in the same turn.
+- **Verify**: `shared/test/read-guard-vars.test.ts` runs each served form and
+  compares its output with the engine's output for the literal path; the
+  forms that the rule does not cover stay as they were. On twelve days of
+  recorded commands with a `$` in an argument (17,771), the rewrite served 10
+  before and 701 after. Both are a floor: many of the files no longer exist.
+- **Result**: pending. Count the `served` and `refused` lines of shell
+  lookups in the hook log after ten days.
+
+### C-156 — The sub-agent navigation trial
+
+- **Change**: the profile key `nav.subagents` (`off`, `trial`, `on`; default
+  `off`) and the config key `nav_subagents` (default `reviewer` and
+  `code-scout`). For those agents, inside a pipeline session, a whole `Read`
+  and a windowed `Read` of an enforced source file above `nav_small_bytes`,
+  and a content `Grep`, are refused with the exact navigation call. Under
+  `trial` only the spawns whose agent ID hashes to the arm `nav` get the
+  refusals. The same refused call sent again passes once. The hook logs each
+  refusal and each escape. `scripts/nav_trial_report.py` judges the trial.
+- **Why**: in ten days the `reviewer` made 935 spawns with 7,586 whole Reads,
+  7,274 windowed Reads and 9,131 Greps against 876 navigation-tool calls,
+  although it holds the navigation tools and its instructions prefer them.
+  Whole Reads of source files above 4,000 bytes by sub-agents were about
+  12.3 million prompt tokens. A refusal has a cost too: a refused call is one
+  more model call unless another call of the same message passed. The net
+  effect is not known.
+- **Hypothesis**: none. The trial decides.
+- **Verify**: `python3 scripts/nav_trial_report.py --since <the time the
+  profile was set to trial>`. It needs 200 `reviewer` spawns in each arm. It
+  compares list-price dollars and findings inside blocks: the reviewers of
+  one session that read the same diff in the same round. Before the trial,
+  on 857 `reviewer` spawns of ten days, the two arms differed by +$0.025 for
+  each spawn with a 90% interval from -$0.021 to +$0.073 (79 blocks with both
+  arms). So ten days of data show a difference of about 9% of the cost of a
+  spawn, and of about 14% of its findings. The verdict is `keep`,
+  `turn off`, `undecided` (the difference is inside the noise) or
+  `not enough data`.
+- **Result**: pending.
+
 ## Next measurement
 
 After the next runs, from the time the C-108–C-111 merge is pulled into the
