@@ -108,7 +108,8 @@ row in Phase 3. Log `SPIKE: <question> — <result>` in the findings file.
    as `FACT` needs a `path:line` anchor you actually opened.
 5. **Use history when history answers the question.** `git log`, `git blame`,
    `git show` are a command away. A regression window or a churn hotspot is
-   evidence.
+   evidence. Run `rf_cochange.py --root X --files <the files the approach
+   names>`: for each file it reports that the plan leaves out, give a reason.
 6. **Run an experiment when you need one.** For a suspected bug, reproduce it.
    For an empirical unknown, run a timeboxed experiment in a throwaway
    `git worktree`, then remove it. Ask before you run anything that writes

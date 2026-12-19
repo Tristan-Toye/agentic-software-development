@@ -47,7 +47,7 @@ send({ jsonrpc: "2.0", method: "notifications/initialized" }) // a notification:
 check("ping", JSON.stringify((await rpc("ping")).result) === "{}")
 
 const list = (await rpc("tools/list")).result.tools
-check("tools/list: ten", list.map((t: any) => t.name).join() === "code_outline,code_item,code_find,code_callers,code_search,doc_section,ref_section,arch_find,code_replace,phase_checkpoint")
+check("tools/list: eleven", list.map((t: any) => t.name).join() === "code_outline,code_item,code_find,code_callers,code_search,code_grep,doc_section,ref_section,arch_find,code_replace,phase_checkpoint")
 check(
   "tools/list: valid JSON Schema",
   list.every(
@@ -103,6 +103,25 @@ check("arch_find: no match is a plain line, not an error", (await af({ query: "z
 check("arch_find: repo without docs/architecture", (await af({ query: "x", repo_root: tmpdir() })).content[0].text.includes("no docs/architecture"))
 writeFileSync(join(arch, "many.json"), JSON.stringify({ title: "many", nodes: Array.from({ length: 50 }, (_, i) => ({ id: `n:${i}`, label: `zebra${i}`, kind: "x", evidence: [] })), edges: [] }))
 check("arch_find: caps at 40 matches and says how many were dropped", (await af({ query: "zebra" })).content[0].text.includes("10 more match(es) dropped"))
+
+// code_grep: one row per match with its item or section; the skipped directories; the flags; no match is an answer.
+mkdirSync(join(dir, "src", "node_modules"), { recursive: true })
+writeFileSync(join(dir, "src", "app.py"), "def alpha(x):\n    needle = 1\n    return needle\n\n\ndef beta():\n    return 2\n")
+writeFileSync(join(dir, "src", "node_modules", "dep.py"), "needle = 1\n")
+writeFileSync(join(dir, "src", "notes.txt"), "Needle in a plain file (a+b)\n")
+const cg = async (args: object) => (await rpc("tools/call", { name: "code_grep", arguments: args })).result
+const g1 = await cg({ pattern: "needle", path: "src" })
+const g1t: string = g1.content[0].text
+check("code_grep: rows grouped by file, with the enclosing item named once", g1.isError === undefined && g1t.includes("src/app.py\n  2  alpha  — needle = 1\n  3  — return needle") && g1t.includes("src/notes.txt") === false)
+check("code_grep: skips node_modules", !g1t.includes("node_modules"))
+check("code_grep: ignore_case and a file without a parser: the row has no item", (await cg({ pattern: "needle", path: "src", ignore_case: true })).content[0].text.includes("  1  — Needle in a plain file (a+b)"))
+check("code_grep: fixed matches a plain string", (await cg({ pattern: "(a+b)", path: "src", fixed: true })).content[0].text.includes("notes.txt") && (await cg({ pattern: "(a+b)", path: "src" })).content[0].text.includes("no matches"))
+check("code_grep: word and include", (await cg({ pattern: "need", path: "src", word: true })).content[0].text === "no matches" && (await cg({ pattern: "needle", path: "src", include: "*.txt", ignore_case: true })).content[0].text.includes("notes.txt") && !(await cg({ pattern: "needle", path: "src", include: "*.txt", ignore_case: true })).content[0].text.includes("app.py"))
+check("code_grep: context stays in the item", (await cg({ pattern: "needle = 1", path: "src/app.py", context: 3 })).content[0].text.includes("  1- def alpha(x):") && !(await cg({ pattern: "needle = 1", path: "src/app.py", context: 3 })).content[0].text.includes("beta"))
+check("code_grep: limit says how many more", (await cg({ pattern: "needle", path: "src", limit: 1 })).content[0].text.trimEnd().endsWith("… 1 more matches in 1 files: narrow the pattern or the path"))
+check("code_grep: files_only lists file names", (await cg({ pattern: "needle", path: "src", files_only: true })).content[0].text.trim().endsWith("src/app.py") && !(await cg({ pattern: "needle", path: "src", files_only: true })).content[0].text.includes("—"))
+check("code_grep: no match is a plain answer, not an error", (await cg({ pattern: "zzz-none", path: "src" })).isError === undefined)
+check("code_grep: a bad pattern is an error", (await cg({ pattern: "(", path: "src" })).isError === true)
 
 const bad = (await rpc("tools/call", { name: "code_outline", arguments: { path: "notes.txt" } })).result
 check("code_* script failure is isError", bad.isError === true && bad.content[0].text.includes("code_nav failed"))
@@ -184,17 +203,17 @@ const names = (r: any[]) => r[0].result.tools.map((t: any) => t.name).join()
 const modesOf = (r: any[]) => r[0].result.tools.find((t: any) => t.name === "code_item")?.inputSchema.properties.mode.enum.join()
 
 let r = serve({}, [])
-check("profile defaults: the ten tools, every code_item mode", names(r) === list.map((t: any) => t.name).join() && modesOf(r) === "full,contract,members,doc,signature")
+check("profile defaults: the eleven tools, every code_item mode", names(r) === list.map((t: any) => t.name).join() && modesOf(r) === "full,contract,members,doc,signature,api")
 r = serve({ nav: { structural: false } }, [{ name: "code_item", arguments: { path: tsFile, symbol: "add" } }, { name: "code_outline", arguments: { path: tsFile } }])
-check("nav.structural false: no structural tool, code_item keeps contract and doc", !names(r).includes("code_outline") && !names(r).includes("code_callers") && !names(r).includes("code_replace") && modesOf(r) === "contract,doc")
+check("nav.structural false: no structural tool, code_item keeps contract and doc", !names(r).includes("code_outline") && !names(r).includes("code_callers") && !names(r).includes("code_replace") && !names(r).includes("code_grep") && modesOf(r) === "contract,doc")
 check("nav.structural false: code_item defaults to contract", r[1].result.content[0].text.includes("{ … }") && !r[1].result.content[0].text.includes("const t ="))
 check("nav.structural false: a hidden tool is an unknown tool", r[2].error?.code === -32602)
 r = serve({ nav: { contract: "off" } }, [{ name: "code_item", arguments: { path: tsFile, symbol: "add", mode: "contract" } }])
-check("nav.contract off: code_item without contract and doc", modesOf(r) === "full,members,signature" && names(r).includes("code_outline"))
+check("nav.contract off: code_item without contract and doc", modesOf(r) === "full,members,signature,api" && names(r).includes("code_outline"))
 check("nav.contract off: a contract call is refused by the schema check", r[1].result.isError === true)
 r = serve({ nav: { contract: "surface" } }, [{ name: "code_item", arguments: { path: tsFile, symbol: "add", mode: "contract" } }, { name: "code_item", arguments: { path: tsFile, symbol: "add", mode: "signature" } }])
 const surf = r[0].result.tools.find((t: any) => t.name === "code_item")
-check("nav.contract surface: every mode, and the description says contract reads are surface-only", modesOf(r) === "full,contract,members,doc,signature" && surf.description.includes("contract surface"))
+check("nav.contract surface: every mode, and the description says contract reads are surface-only", modesOf(r) === "full,contract,members,doc,signature,api" && surf.description.includes("contract surface"))
 check("nav.contract surface: off the surface, a clear refusal that is not a tool error", r[1].result.isError === undefined && r[1].result.content[0].text.includes("no contract here") && r[1].result.content[0].text.includes("read the code"))
 check("nav.contract surface: structural modes answer", r[2].result.content[0].text.includes("export function add(a: any, b: any): any"))
 

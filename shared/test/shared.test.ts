@@ -364,7 +364,7 @@ check("chain: tools", isLookupCall("Read", {}) && isLookupCall("Grep", {}) && is
 // ---- tools under the profile's nav switches ----------------------------------------------
 check("navTools: the defaults give the list unchanged", navTools({ structural: true, contract: "everywhere" }) === TOOLS && navTools(undefined) === TOOLS)
 const both = navTools({ structural: false, contract: "off" }).map((t) => t.name)
-check("navTools: structural and contract off drop every code tool", !both.includes("code_item") && !both.includes("code_outline") && both.includes("doc_section") && both.includes("phase_checkpoint"))
+check("navTools: structural and contract off drop every code tool", !both.includes("code_item") && !both.includes("code_outline") && !both.includes("code_grep") && both.includes("doc_section") && both.includes("phase_checkpoint"))
 
 // ---- checkpoint --------------------------------------------------------------------
 check("checkpoint: phase number", phaseNumber("Phase 4 — wave 1") === 4 && phaseNumber("stubs") === undefined)
@@ -381,11 +381,11 @@ const text = summaryText([{ phase: "Phase 1", summary: " a " }, { phase: "Phase 
 check("checkpoint: summary in order", text.startsWith("## Completed phases") && text.indexOf("### Phase 1\n\na") < text.indexOf("### Phase 2"))
 
 // ---- tools -------------------------------------------------------------------------
-check("tools: ten, named", TOOLS.map((t) => t.name).join() === "code_outline,code_item,code_find,code_callers,code_search,doc_section,ref_section,arch_find,code_replace,phase_checkpoint")
+check("tools: eleven, named", TOOLS.map((t) => t.name).join() === "code_outline,code_item,code_find,code_callers,code_search,code_grep,doc_section,ref_section,arch_find,code_replace,phase_checkpoint")
 const pc = TOOLS.find((t) => t.name === "phase_checkpoint")!
 check("tools: checkpoint host sentence and limit", describeTool(pc, "claude").includes("does not cut") && describeTool(pc, "claude").includes("At most 6000 characters"))
 const schema: any = inputSchema(TOOLS.find((t) => t.name === "code_item")!)
-check("tools: schema", schema.type === "object" && schema.required.join() === "path,symbol" && schema.properties.mode.enum.length === 5 && schema.properties.mode.type === "string")
+check("tools: schema", schema.type === "object" && schema.required.join() === "path,symbol" && schema.properties.mode.enum.length === 6 && schema.properties.mode.type === "string")
 check("tools: boolean param", (inputSchema(TOOLS.find((t) => t.name === "code_replace")!) as any).properties.with_docs.type === "boolean")
 
 // ---- blind read: one boundary -------------------------------------------

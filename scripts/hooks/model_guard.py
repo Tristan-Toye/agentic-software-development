@@ -110,12 +110,13 @@ def user_text(line: str) -> str:
     """The text the user (or the runner) sent in one transcript line; "" for any other record.
 
     A tool result is a user record too, and holds no text of the user's: a file the session read may quote a command.
+    So is a compaction summary: it may quote a command tag in prose. The real command record stays in the transcript.
     """
     try:
         rec = json.loads(line)
     except ValueError:
         return ""
-    if not isinstance(rec, dict) or rec.get("type") != "user" or rec.get("isSidechain"):
+    if not isinstance(rec, dict) or rec.get("type") != "user" or rec.get("isSidechain") or rec.get("isCompactSummary"):
         return ""
     content = (rec.get("message") or {}).get("content")
     if isinstance(content, str):
@@ -246,6 +247,11 @@ def selftest() -> int:
             wrote = json.dumps({"type": "assistant", "message": {"model": "claude-fable-5-2", "content": [{"type": "tool_use", "input": {"content": "<command-name>/work-on</command-name>"}}]}})
             check("a command a tool result or the session's own text quotes does not count",
                   call(transcript("quoted.jsonl", [user("fix the plugin"), wrote, quoted, user("the /plan command is slow"), reply("claude-fable-5-2")])) is None)
+            summary = json.dumps({"type": "user", "isCompactSummary": True, "message": {"content": f"The user ran the tag <command-name>/{PLUGIN}:work-on</command-name> earlier."}})
+            check("a compaction summary that quotes a command tag does not count",
+                  call(transcript("summary.jsonl", [user("fix the plugin"), summary, reply("claude-fable-5-2")])) is None)
+            check("a real command before a compaction summary still counts",
+                  call(transcript("before.jsonl", [command, summary, reply("claude-fable-5-2")])) is not None)
             check("a synthetic reply is skipped", call(transcript("syn.jsonl", [command, reply("claude-fable-5-2"), reply("<synthetic>")])) is not None)
             check("no transcript, an unreadable one and an empty one allow the call",
                   call("") is None and call(os.path.join(td, "missing.jsonl")) is None and call(transcript("empty.jsonl", [])) is None)

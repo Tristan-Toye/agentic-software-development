@@ -107,6 +107,8 @@ rulings, surviving mutants, measured facts) that every pass gets as
 ${PLUGIN_ROOT}/scripts/review_context.py --root X --dossier <live dossier>
 --base <baseline> --log`. A part it could not compute says `skipped` with the
 reason; that never blocks the round.
+Its measured facts include `rf_cochange.py`: the files that usually change with a
+changed file and did not, a reason to look and never a verdict.
 
 **Answer the measured facts, once per sweep and again at the exit.** Run
 `python3 ${PLUGIN_ROOT}/scripts/fact_gate.py --root X --base <baseline>
@@ -166,7 +168,7 @@ Spawn the round's reviewers in **one message** so they run concurrently:
   the shards the plan names for them: a shard that holds a `SECURITY-TRIGGERS`
   place, a shard that holds a GUI path. The script decides; you never type a
   set, and you log no `not due` line for either.
-  The full call: `python3 "${PLUGIN_ROOT}/scripts/compose_payloads.py" --kind reviewer --dossier <live dossier> --root <X> --host claude --out <X>/.agent-staging/payloads/<id>.md --set LENS=<pass> --review-base <baseline> --review-shard <shards.json>:<n>`. A bad call prints its own usage; never run `--help`.
+  The full call: `python3 "${PLUGIN_ROOT}/scripts/compose_payloads.py" --kind reviewer --dossier <live dossier> --root <X> --host claude --out <X>/.agent-staging/payloads/<id>.md --set LENS=<pass> --review-base <baseline> --review-shard <shards.json>:<n>`. Add `--run-evidence-from <the green run's run_tests.py log>` (it writes `RUN_EVIDENCE` from the digest and refuses a log that holds a failure) and `--arbitrations-from-log` (it writes `ARBITRATIONS` from the `ARBITRATION:`, `OWNER-RULING` and `PROVISIONAL-RULING` lines of `## Build log`, or `none`). What stays yours is `RULES` and `CONTEXT_DOCS` (`--set`). A bad call prints its own usage; never run `--help`.
 - **`tests` once, when it is due** (below). It is not sharded.
 - **`proof` once, when the proof phase took captures** (`ref_section` with
   `phase-proofs` and the heading "Phase 7 — the proof lens").

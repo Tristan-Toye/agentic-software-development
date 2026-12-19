@@ -16,7 +16,7 @@ python3 ${PLUGIN_ROOT}/scripts/plan_mechanics.py review-payload --root ${RUN_ROO
 
 It writes `WORKTREE_DIR`, `CONTRACT_PATHS`, `CRITERIA` (the acceptance
 criteria the stubs must carry, verbatim), `CRITERIA_NOT_FOR_STUBS` (id and owner of the ones an integration test or the stack owns), `CHECKLIST_RULES` (the observability checklist from
-`references/formats/dossier.md`, verbatim) and the optional `BASE_TEMPLATES` to
+`references/formats/dossier.md`, verbatim, as a staged file the reviewer reads whole, so the prompt you paste stays short) and the optional `BASE_TEMPLATES` to
 `.agent-staging/plan-W-NNN/contract-reviewer-payload.md`, lints it with
 `check_payload.py` and prints `lint=ok` or the lint failures. The one thing you
 add is `--base-templates`, for any base class outside the contract that a stub
@@ -26,6 +26,10 @@ never the dossier or your own checklist — so a thin contract is caught before
 anything is built on it.
 
 Diff its checklist against yours. Every disagreement is a contract defect:
+
+On a session that does not rule alone (the rule in your system prompt), send the
+ruling on each objection below to the referee first, and log it as
+`CONTRACT-RULING: <site> — <ruling>`.
 
 - **`DEFECT:`** → fix the contract, amend the stubs (Phase 5, "When the
   contract changes later"), re-run the Phase 5 `check`.

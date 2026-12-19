@@ -2,8 +2,9 @@
 """The one statement of which model the pipeline runs on.
 
 An orchestrator (the session that runs /plan, /work-on, /fix-deferred or /stub) runs on DEFAULT_MODEL. One exception:
-a fresh /work-on of a repository whose build-model switch is on runs on REFEREED_MODEL, and each ruling of that session
-goes to the `referee`, which runs on DEFAULT_MODEL (run_dossier.py `initial_model`). No session of
+a fresh /work-on of a repository whose build-model switch is on runs on REFEREED_MODEL, and so do Phases 5 to 8 of a
+fresh /plan (REFEREED_DEFAULTS). Each ruling of such a session goes to the `referee`, which runs on DEFAULT_MODEL
+(run_dossier.py `initial_model`, `referee_models`). No session of
 the pipeline runs on a model FORBIDDEN_MODEL matches: on one account the alias `opus` resolved to a Fable model, at a
 multiple of the price, and ran every orchestrator on it for a day. Four places enforce this and all read it here:
 
@@ -28,6 +29,13 @@ import sys
 DEFAULT_MODEL = "claude-opus-5-5"
 # The model of a session that does not rule alone: each of its rulings goes to the referee, on DEFAULT_MODEL.
 REFEREED_MODEL = "claude-sonnet-5-5"
+# The build-model switch's default, as one table: (command, phases, model). "*" is every phase: the run starts on the
+# model. A tuple names the phases that run on it while the run starts on DEFAULT_MODEL (run_dossier.py
+# `referee_models`). Another command or phase is one more entry.
+REFEREED_DEFAULTS = (
+    ("work-on", "*", REFEREED_MODEL),
+    ("plan", (5, 6, 7, 8), REFEREED_MODEL),
+)
 FORBIDDEN_MODEL = re.compile(r"fable", re.I)
 
 
@@ -46,6 +54,8 @@ def selftest() -> int:
 
     check("a Fable id and the alias are forbidden, in any case", forbidden("claude-fable-5-2") and forbidden("Fable") and forbidden("claude-fable-5-1[1m]"))
     check("Opus, Sonnet and Haiku ids are allowed", not forbidden("claude-opus-5-5") and not forbidden("claude-sonnet-5-5") and not forbidden("claude-haiku-5-5"))
+    check("every default entry names an allowed model that is not the default one",
+          all(not forbidden(m) and m != DEFAULT_MODEL and (ph == "*" or all(isinstance(n, int) for n in ph)) for _, ph, m in REFEREED_DEFAULTS))
     check("no model is not a forbidden model", not forbidden(None) and not forbidden("") and not forbidden(5))
     check("the default model is allowed", not forbidden(DEFAULT_MODEL))
     check("the refereed model is allowed, and it is another model than the default one", not forbidden(REFEREED_MODEL) and REFEREED_MODEL != DEFAULT_MODEL)

@@ -37,7 +37,7 @@ ROUND: 1
 
 The four product fields come from `/plan` Phase 7: the product model, the ADR
 index, the dossiers that overlap this one (in flight, done, and the sources of
-deferred items) and which reader this is. A dossier planned before the v9 flow
+deferred items) and which reader this is; `compose_payloads.py --kind reviewer --set LENS=plan` writes all four (`--set READER=second` for the second reader). A dossier planned before the v9 flow
 may omit them; the reviewer then runs the eight buildability checks only.
 
 `LENS: defects | design` — the review passes, after the suite is green. A
@@ -264,7 +264,8 @@ PRIOR_CRS: |
   what the contract says". `compose_payloads.py --kind reviewer` reads the
   section itself, refuses an empty one, and refuses `--contract-paths`.
 - **`RUN_EVIDENCE` is green when a pass sees it.** A reviewer never runs
-  anything and never needs to check the suite's claim.
+  anything and never needs to check the suite's claim. `--run-evidence-from LOG`
+  writes it from the digest of the run's log and refuses a log with a failure.
 - **Every reply ends with `UNREACHED:`** — `none`, or the `SCOPE` locations the
   reviewer did not read in full. A `PASS` that is not `UNREACHED: none` is
   `incomplete`, never a pass (`references/work-on/phase-7.md`). Every `SCOPE`
@@ -272,3 +273,4 @@ PRIOR_CRS: |
   beside `UNREACHED: none` is a malformed return, flagged incomplete.
 - **`ARBITRATIONS` accumulates across rounds** and goes into every later spawn,
   so no reviewer re-litigates a question the user already settled.
+  `--arbitrations-from-log` writes it from the ruling lines of the build log.

@@ -583,7 +583,7 @@ for (const [label, agent] of [["unit author", UT], ["integration author", IT]] a
   for (const mode of ["full", "members", "signature", "doc", "CONTRACT", ""]) {
     check(`nav: ${label} code_item mode ${JSON.stringify(mode)} denied`, navCall(agent, "code_item", { path: "src/lib.rs", symbol: "x", mode }).includes('"deny"'))
   }
-  for (const tool of ["code_find", "code_callers", "code_search", "code_replace", "doc_section", "ref_section", "arch_find", "phase_checkpoint"]) {
+  for (const tool of ["code_find", "code_callers", "code_search", "code_grep", "code_replace", "doc_section", "ref_section", "arch_find", "phase_checkpoint"]) {
     check(`nav: ${label} ${tool} denied`, navCall(agent, tool, { symbol: "x" }).includes('"deny"'))
   }
 }
@@ -594,7 +594,7 @@ check("nav: the orchestrator keeps code_item full", hook("pre-tool-use.ts", pre(
 const lines = readFileSync(join(tmp, "agentic-software-development", "claude", "claude-hooks.log"), "utf8").trim().split("\n")
 const count = (e: string) => lines.filter((l) => l.split(" ")[1] === e).length
 check("log: timestamped, one line per event", lines.every((l) => /^\d{4}-\d\d-\d\dT[\d:.]+Z (refused|served|nudge|recorded|restored) \S+ /.test(l)))
-check("log: refusals (six orchestrator less the cat that is now served, one a runner-style /plan session; seven blind-read; eight integration seal; three stateful reads; 30 nav limits of the two test authors; five Bash lookups the engine cannot serve, three of them mixed with a verdict script; two windowed Reads; three content Greps)", count("refused") === 66)
+check("log: refusals (six orchestrator less the cat that is now served, one a runner-style /plan session; seven blind-read; eight integration seal; three stateful reads; 32 nav limits of the two test authors; five Bash lookups the engine cannot serve, three of them mixed with a verdict script; two windowed Reads; three content Greps)", count("refused") === 68)
 check("log: served lookups (the main session's, and the sub-agent's)", count("served") === 7)
 check("log: nudges (two call-count, two pressure, one call-count in the pressure session; the chain test adds two call-count and eight lookup-chain hints)", count("nudge") === 15 && lines.filter((l) => l.endsWith(" lookup chain")).length === 8)
 check("log: restores (the rules case adds one)", count("restored") === 3 + restores)

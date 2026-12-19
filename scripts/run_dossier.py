@@ -104,7 +104,7 @@ import driver_modes  # noqa: E402
 import planning_runs  # noqa: E402
 import resume_pack  # noqa: E402
 import otel_receiver  # noqa: E402
-from model_policy import DEFAULT_MODEL, FORBIDDEN_MODEL, REFEREED_MODEL  # noqa: E402
+from model_policy import DEFAULT_MODEL, FORBIDDEN_MODEL, REFEREED_DEFAULTS, REFEREED_MODEL  # noqa: E402
 ASK_OWNER = os.path.join(HERE, "ask_owner.py")
 PLUGIN = "agentic-software-development"
 
@@ -892,6 +892,7 @@ HOLD_MAX = 1   # after this many held ends (one: a task that never notifies is s
 # phases their own model (`phase_models`): unset, every phase runs on the one model, as before.
 # A fresh /work-on starts on REFEREED_MODEL when the build-model switch of its repository is on (`initial_model`): the
 # referee guard (hooks/referee_guard.py) then sends each ruling to the referee. An unfinished run keeps its model.
+# The same switch puts Phases 5 to 8 of a fresh /plan on it (`referee_models`, the table REFEREED_DEFAULTS).
 # DEFAULT_MODEL and FORBIDDEN_MODEL are stated once, in model_policy.py: the runner and both model hooks read them there.
 
 # ---- a smaller fixed prefix for runner sessions (ASD_RUNNER_LEAN, default on; "0" = the argv of 1.52.35 and before) ----
@@ -1071,15 +1072,31 @@ def referee_default(repo: str) -> bool:
     return not (isinstance(entry, dict) and entry.get("referee") is False)
 
 
+def referee_models(command: str, repo: str) -> tuple[str, dict]:
+    """What the build-model switch of REPO gives COMMAND (the table REFEREED_DEFAULTS): the model the run starts on ("" for
+    none) and the model of single phases ({} for none). Both are empty when the switch is off."""
+    if not referee_default(repo):
+        return "", {}
+    run, phases = "", {}
+    for cmd, which, model in REFEREED_DEFAULTS:
+        if cmd != command:
+            continue
+        if which == "*":
+            run = model
+        else:
+            phases.update({n: model for n in which})
+    return run, phases
+
+
 def initial_model(requested: str | None, command: str, repo: str, prev: dict) -> str:
     """The model a run starts on. In this order: `--model` (REQUESTED); ASD_RUNNER_MODEL; the model that an unfinished
     run of COMMAND started on (PREV is its record; a record from before the `model` field started on DEFAULT_MODEL),
-    so a restart never changes the model of a run in flight; REFEREED_MODEL for a fresh /work-on of a repository whose
-    build-model switch is on; DEFAULT_MODEL."""
+    so a restart never changes the model of a run in flight; the model the build-model switch gives a fresh run
+    (`referee_models`); DEFAULT_MODEL."""
     kept = ""
     if prev.get("command") == command and prev.get("state") != "done":
         kept = str(prev.get("model") or DEFAULT_MODEL)
-    return runner_model(requested, kept or (REFEREED_MODEL if command == "work-on" and referee_default(repo) else ""))
+    return runner_model(requested, kept or referee_models(command, repo)[0])
 
 
 _REFEREE_GUARD = None
@@ -1826,6 +1843,11 @@ class Runner:
         if not pm_text and prev.get("command") == command and prev.get("state") != "done":
             pm_text, pm_flag = str(prev.get("phase_models") or ""), True
         self.phase_models = phase_models(pm_text, command, flag=pm_flag) if command != "product-summary" else {}
+        # Nothing set and no run in flight: a fresh run takes the phase models of the build-model switch. A run in
+        # flight without saved phase models (it started before them, or with the switch off) keeps its one model.
+        in_flight = prev.get("command") == command and prev.get("state") != "done"
+        if not pm_text and not in_flight and not model and not os.environ.get("ASD_RUNNER_MODEL") and command != "product-summary":
+            self.phase_models = referee_models(command, repo_of_key(run_key(root, dossier, command, items)))[1]
         self.phase_models_command = command   # a short extra process under another command name never takes them
         self.cur_model = ""   # the model of the stage's session, set when it starts (`spawn`)
         self.key = run_key(root, dossier, command, items)
@@ -7475,6 +7497,60 @@ def selftest() -> int:
                   and fresh.expected_model() == REFEREED_MODEL and Runner(root, "W-250", "plan", None, "auto", 1).model == DEFAULT_MODEL)
         finally:
             os.environ["ASD_BUILD_MODEL_FILE"] = bm_saved
+        # /plan under the switch: Phases 5 to 8 on the refereed model, Phases 0 to 4 on the default one.
+        sw_file = os.path.join(tmp, "plan-switch.json")
+        pm_env = {k: os.environ.pop(k, None) for k in ("ASD_RUNNER_MODEL", "ASD_RUNNER_PHASE_MODELS")}
+        try:
+            def plan_run(dossier: str, switch_on: bool, model: str | None = None, pm_arg: str = "") -> Runner:
+                with open(sw_file, "w", encoding="utf-8") as fh:
+                    json.dump({} if switch_on else {"*": {"referee": False}}, fh)
+                os.environ["ASD_BUILD_MODEL_FILE"] = sw_file
+                return Runner(root, dossier, "plan", model, "auto", 1, "", "", pm_arg)
+
+            def model_after(r: Runner, phase: int) -> str:
+                r.checkpoints = [{"name": f"Phase {phase - 1} — x", "summary": f"done\nNEXT: Phase {phase} — y"}]
+                return r.stage_model()
+
+            on = plan_run("W-260", True)
+            per_phase = [model_after(on, n) for n in range(4, 10)]
+            check("build model: a fresh /plan with the switch on runs Phases 0 to 4 on the default model and Phases 5 to 8 on the refereed model",
+                  on.model == DEFAULT_MODEL and per_phase[:1] == [DEFAULT_MODEL] and per_phase[1:5] == [REFEREED_MODEL] * 4
+                  and on.state["phase_models"] == "plan:5=%s,plan:6=%s,plan:7=%s,plan:8=%s" % ((REFEREED_MODEL,) * 4)
+                  and model_after(on, 3) == DEFAULT_MODEL)
+            on.cur_model = REFEREED_MODEL
+            check("build model: the check of the session's model follows the phase's model", on.expected_model() == REFEREED_MODEL
+                  and model_ok(on.expected_model(), REFEREED_MODEL) and not model_ok(on.expected_model(), "claude-fable-5-2"))
+            check("build model: a fresh /plan with the switch off runs every phase on the default model",
+                  not plan_run("W-261", False).phase_models and model_after(plan_run("W-261", False), 6) == DEFAULT_MODEL)
+            check("build model: --model, --phase-models and ASD_RUNNER_PHASE_MODELS win over the default",
+                  plan_run("W-262", True, model=DEFAULT_MODEL).phase_models == {}
+                  and plan_run("W-263", True, pm_arg="2=claude-haiku-5-5").phase_models == {2: "claude-haiku-5-5"}
+                  and plan_run("W-263", True, pm_arg="plan:2=claude-haiku-5-5").phase_models == {2: "claude-haiku-5-5"})
+            os.environ["ASD_RUNNER_PHASE_MODELS"] = "plan:7=claude-haiku-5-5"
+            check("build model: ASD_RUNNER_PHASE_MODELS wins over the default", plan_run("W-264", True).phase_models == {7: "claude-haiku-5-5"})
+            os.environ.pop("ASD_RUNNER_PHASE_MODELS")
+            os.environ["ASD_RUNNER_MODEL"] = DEFAULT_MODEL
+            check("build model: ASD_RUNNER_MODEL wins over the default", plan_run("W-265", True).phase_models == {})
+            os.environ.pop("ASD_RUNNER_MODEL")
+
+            def save_state(r: Runner, **more) -> None:
+                with open(r.state_path, "w", encoding="utf-8") as fh:
+                    json.dump({**r.state, "state": "running", **more}, fh)
+
+            save_state(on)
+            check("build model: a restart keeps the saved default, also when the switch has been turned off since",
+                  plan_run("W-260", True).phase_models == on.phase_models and plan_run("W-260", False).phase_models == on.phase_models)
+            old = plan_run("W-266", False)
+            save_state(old)
+            check("build model: a /plan in flight with no saved phase models keeps its one model, also after the switch was turned on",
+                  plan_run("W-266", True).phase_models == {} and model_after(plan_run("W-266", True), 7) == DEFAULT_MODEL)
+            save_state(on, state="done")
+            check("build model: a finished /plan is not a run in flight", plan_run("W-260", True).phase_models == on.phase_models)
+        finally:
+            os.environ["ASD_BUILD_MODEL_FILE"] = bm_saved
+            for k, v in pm_env.items():
+                if v is not None:
+                    os.environ[k] = v
         check("build model: the fixture switch is off, so every other fixture /work-on is on the default model", rk.model == DEFAULT_MODEL)
         rule_saved = os.environ.pop("ASD_REFEREE", None)
         try:

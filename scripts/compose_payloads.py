@@ -177,9 +177,11 @@ No third-party imports: this runs wherever python3 does.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fnmatch
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import re
@@ -417,8 +419,10 @@ STAGEABLE_FIELDS = {
     "CONTRACT", "CRITERIA", "CRS", "FAILURES", "RUN_EVIDENCE", "HARNESS",
     "STYLE_SAMPLE", "SUPPORT", "SCOPE", "RULES", "ARBITRATIONS", "PRIOR_CRS",
     "PROMISE_CHECKLIST", "CONVENTIONS", "FIXTURES", "CONTEXT_DOCS", "CORRECTION",
-    "CR_EXCERPTS",
+    "CR_EXCERPTS", "CHECKLIST_RULES",
 }
+# --stage-blocks leaves a block this small in the payload: a path costs about as much to paste.
+STAGE_MIN_BYTES = 600
 # TEST_PATHS and its siblings are written absolute under --root: a relative
 # entry resolves against the composer's cwd here and the subagent's cwd there.
 ABS_LIST_FIELDS = ("TEST_PATHS", "SUPPORT_PATHS", "STYLE_PATHS")
@@ -481,26 +485,30 @@ def absolutise_list_field(field: Field, root: str) -> None:
     field.value = "\n".join(out_lines)
 
 
-def stage_oversized(fields: list, out_path: str, root: str) -> None:
+def stage_oversized(fields: list, out_path: str, root: str, always: bool = False) -> None:
     """Fields that push the payload past the read guard's whole-read limit
     travel as staged paths (#146): the largest block field is written under
     .agent-staging/contract-support/ and the field names that absolute path
     with a read-it-whole note, again and again until the payload fits; the
     small fields stay pasted. CONTRACT's staged file holds the contract text
     itself, and verify_return.py resolves the staged form, so CONTRACT_HASH
-    still verifies."""
+    still verifies. With `always` (--stage-blocks) every stageable block of
+    STAGE_MIN_BYTES or more is staged, whatever the size of the payload: a spawn
+    that is not sent through a workflow carries the payload in its prompt, and
+    the orchestrator types that prompt."""
     def rendered() -> str:
         return MARKER + "\n" + "".join(render_field(f) for f in fields)
 
-    if len(rendered().encode("utf-8")) <= READ_GUARD_BYTES - STAGE_MARGIN:
+    if not always and len(rendered().encode("utf-8")) <= READ_GUARD_BYTES - STAGE_MARGIN:
         return
     staging = os.path.join(root, ".agent-staging", "contract-support")
     os.makedirs(staging, exist_ok=True)
     stem = re.sub(r"[^\w.-]+", "_", os.path.basename(out_path))
     staged = []
-    while len(rendered().encode("utf-8")) > READ_GUARD_BYTES - STAGE_MARGIN:
+    while always or len(rendered().encode("utf-8")) > READ_GUARD_BYTES - STAGE_MARGIN:
         candidates = [f for f in fields
-                      if f.name in STAGEABLE_FIELDS and f.block and not is_placeholder(f.value)]
+                      if f.name in STAGEABLE_FIELDS and f.block and not is_placeholder(f.value)
+                      and (not always or len(f.value.encode("utf-8")) >= STAGE_MIN_BYTES)]
         if not candidates:
             break
         biggest = max(candidates, key=lambda f: len(f.value.encode("utf-8")))
@@ -514,7 +522,7 @@ def stage_oversized(fields: list, out_path: str, root: str) -> None:
         biggest.block = False
         staged.append("%s -> %s" % (biggest.name, path))
     if staged:
-        print("staged over the read guard's whole-read limit: " + "; ".join(staged))
+        print("staged %s: " % ("by --stage-blocks" if always else "over the read guard's whole-read limit") + "; ".join(staged))
 
 
 def dossier_contract(dossier_text: str, args: argparse.Namespace, who: str) -> str:
@@ -2389,6 +2397,69 @@ def question_sets(value: str | None, shard: dict | None, lens: str) -> list[str]
     return [n for n in shards.ALL_SETS if n in names]
 
 
+def adr_index_path(root: str) -> str:
+    """The ADR index: `index.md`, in any case, in the repository profile's `adr.dir` (default `docs/adr`).
+    The default path when the folder holds none, so the caller's file test gives `none`."""
+    folder = os.path.join(root, load_profile(root)["adr"]["dir"])
+    names = sorted(os.listdir(folder)) if os.path.isdir(folder) else []
+    return os.path.join(folder, next((n for n in names if n.lower() == "index.md"), "index.md"))
+
+
+def plan_product_fields(root: str, dossier: str, reader: str) -> dict[str, Field]:
+    """The `LENS: plan` product-coherence fields (/plan Phase 7): the product model and the ADR index
+    when they exist (`none` otherwise), the dossiers `plan_flow.py overlap` finds, one path per line,
+    and the reader. The four are facts of the tree; only the reader is the orchestrator's call."""
+    if reader not in ("first", "second"):
+        raise Refusal("READER is first or second, not %r" % reader)
+    model = os.path.join(root, _load("review_context").model_rel(root))
+    index = adr_index_path(root)
+    plan_flow = _load("plan_flow")
+    found = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(found):
+            plan_flow.cmd_overlap(argparse.Namespace(root=root, dossier=dossier, files=None, terms=None))
+    except plan_flow.Fail as err:
+        raise Refusal("plan_flow overlap: %s" % err)
+    related: list[str] = []
+    for line in found.getvalue().splitlines():
+        hit = re.match(r"(?:file|concept|deferred) (\S+) \(", line)
+        if not hit:
+            continue
+        try:
+            path = os.path.abspath(plan_flow.resolve(root, hit.group(1)))
+        except plan_flow.Fail:
+            continue  # a deferred-ledger row names no dossier
+        if path not in related:
+            related.append(path)
+    return {
+        "PRODUCT_MODEL": Field("PRODUCT_MODEL", model if os.path.isfile(model) else "none"),
+        "ADR_INDEX": Field("ADR_INDEX", index if os.path.isfile(index) else "none"),
+        "RELATED_DOSSIERS": Field("RELATED_DOSSIERS", "\n".join(related) or "none", block=True),
+        "READER": Field("READER", reader),
+    }
+
+
+RULING_LINE = re.compile(r"^\W*(?:ARBITRATION|OWNER-RULING|PROVISIONAL-RULING)\b")
+
+
+def logged_rulings(dossier_text: str) -> str:
+    """ARBITRATIONS from the build log: every ruling line the run wrote, in order, or `none`.
+    Asking for it is the decision that `none` is right when the log holds no ruling."""
+    lines = [l.rstrip() for l in section_body(dossier_text, "## Build log").splitlines() if RULING_LINE.match(l)]
+    return "\n".join(lines) or "none"
+
+
+def run_evidence_digest(log: str, root: str) -> str:
+    """RUN_EVIDENCE from a run_tests.py log: its digest body, never the raw log. A pass sees a green run only."""
+    path = log if os.path.isabs(log) else os.path.join(root, log)
+    if not os.path.isfile(path):
+        raise Refusal("--run-evidence-from log not found: %s" % path)
+    _kind, _totals, failures = _load("run_tests").parse_log(read_text(path))
+    if failures:
+        raise Refusal("--run-evidence-from %s holds %d failing test(s): a reviewer gets the green run" % (log, len(failures)))
+    return failures_digest(log, root)
+
+
 def compose_reviewer(ctx: dict) -> list[Field]:
     """LENS: pure judgement at the CLI level — there is no safe default, so
     it must arrive via --set LENS=... or the payload cannot be composed at
@@ -2437,6 +2508,7 @@ def compose_reviewer(ctx: dict) -> list[Field]:
         fields["CRITERIA"] = Field("CRITERIA", section_body(dossier_text, "## Acceptance criteria"), block=True)
         fields["CONTEXT_DOCS"] = Field("CONTEXT_DOCS", placeholder(
             "CONTEXT_DOCS", "the ADR(s) this plan should be checked against, if any"))
+        fields.update(plan_product_fields(root, args.dossier, sets.get("READER", "first")))
     elif lens == "proof":
         # The proof lens sees captures and criteria, never the code or the change
         # (references/reviewer-lenses/proof.md). DATA_CHECK is the profile's level.
@@ -2493,8 +2565,13 @@ def compose_reviewer(ctx: dict) -> list[Field]:
                 ("--scope-add", "adds locations to the SCOPE a shard fills") if extra else
                 ("--scope-rest", "names the locations a lens did not reach on one shard")))
         fields["CONTRACT"] = Field("CONTRACT", contract_text, block=True)
-        fields["RUN_EVIDENCE"] = Field("RUN_EVIDENCE", placeholder(
-            "RUN_EVIDENCE", "the full green test run's output, verbatim"), block=True)
+        if getattr(args, "run_evidence_from", None):
+            if "RUN_EVIDENCE" in sets:
+                raise Refusal("RUN_EVIDENCE is given twice: --set and --run-evidence-from")
+            fields["RUN_EVIDENCE"] = Field("RUN_EVIDENCE", run_evidence_digest(args.run_evidence_from, root), block=True)
+        else:
+            fields["RUN_EVIDENCE"] = Field("RUN_EVIDENCE", placeholder(
+                "RUN_EVIDENCE", "the green run's digest: --run-evidence-from <run_tests log>"), block=True)
         fields["CRITERIA"] = Field("CRITERIA", section_body(dossier_text, "## Acceptance criteria"), block=True)
         fields["RULES"] = Field("RULES", placeholder(
             "RULES", "the resolved OCR checklist for the files in SCOPE, or `none`"), block=True)
@@ -2565,8 +2642,13 @@ def compose_reviewer(ctx: dict) -> list[Field]:
                     "SIGNALS", "review_signals.py --root X --base <baseline> --field, or pass --review-base"), block=True)
         # Never defaulted: the rulings accumulate across rounds and go into
         # every later spawn, so a silent `none` could drop a real one.
-        fields["ARBITRATIONS"] = Field("ARBITRATIONS", placeholder(
-            "ARBITRATIONS", "every Phase 6 ruling so far, one per line, or `none`"), block=True)
+        if getattr(args, "arbitrations_from_log", False):
+            if "ARBITRATIONS" in sets:
+                raise Refusal("ARBITRATIONS is given twice: --set and --arbitrations-from-log")
+            fields["ARBITRATIONS"] = Field("ARBITRATIONS", logged_rulings(dossier_text), block=True)
+        else:
+            fields["ARBITRATIONS"] = Field("ARBITRATIONS", placeholder(
+                "ARBITRATIONS", "every Phase 6 ruling so far, one per line, or `none`; or --arbitrations-from-log"), block=True)
 
     add_standards(ctx, fields, "reviewer:%s" % lens, staged=False)
     apply_overrides(fields, sets, blocks={
@@ -2574,9 +2656,39 @@ def compose_reviewer(ctx: dict) -> list[Field]:
         "ARBITRATIONS", "PRIOR_CRS", "SIGNALS", "PACKS", "REPO_STANDARDS", "REPO_KNOWLEDGE",
     })
     order = ["LENS", "LENS_DOC", "QUESTION_SETS", "DOSSIER", "DIFF", "WORKTREE_DIR", "SCOPE", "CONTRACT", "RUN_EVIDENCE",
-             "CRITERIA", "STANDARDS", "PACKS", "REPO_STANDARDS", "REPO_KNOWLEDGE", "VOCABULARY", "RULES", "SIGNALS", "CONTEXT_MAP", "CAPTURES", "CONTEXT_DOCS", "ARBITRATIONS",
+             "CRITERIA", "STANDARDS", "PACKS", "REPO_STANDARDS", "REPO_KNOWLEDGE", "VOCABULARY", "RULES", "SIGNALS", "CONTEXT_MAP", "CAPTURES", "CONTEXT_DOCS",
+             "PRODUCT_MODEL", "ADR_INDEX", "RELATED_DOSSIERS", "READER", "ARBITRATIONS",
              "PRIOR_CRS", "ROUND"]
     return ordered(fields, order)
+
+
+def compose_contract_reviewer(ctx: dict) -> list[Field]:
+    """The independent check of the stub files, from the dossier's acceptance criteria and the dossier
+    format's observability checklist, the same split `plan_mechanics.py review-payload` makes for /plan.
+    WORKTREE_DIR: mechanical, --root. CONTRACT_PATHS: --contract-paths as given (relative to --root).
+    CRITERIA / CRITERIA_NOT_FOR_STUBS / CHECKLIST_RULES: mechanical. BASE_TEMPLATES: judgement,
+    `--set BASE_TEMPLATES=path:A-B` for a base class outside the contract that a stub extends."""
+    root, dossier_text, args, sets = ctx["root"], ctx["dossier_text"], ctx["args"], ctx["sets"]
+    if not args.contract_paths:
+        raise Refusal("contract-reviewer needs --contract-paths '<stub files>'")
+    pm = _load("plan_mechanics")
+    criteria = section_body(dossier_text, "## Acceptance criteria").rstrip("\n").split("\n")
+    if not any(l.strip() for l in criteria):
+        raise Refusal("the dossier has no acceptance criteria")
+    kept, away = pm.split_criteria(criteria, pm.integration_paths(dossier_text))
+    if not any(l.strip() for l in kept):
+        kept = ["none: every criterion is owned by an integration test or the stack (see CRITERIA_NOT_FOR_STUBS)"]
+    fields = {
+        "WORKTREE_DIR": Field("WORKTREE_DIR", root),
+        "CONTRACT_PATHS": Field("CONTRACT_PATHS", ", ".join(args.contract_paths)),
+        "CRITERIA": Field("CRITERIA", "\n".join(kept), block=True),
+        "CHECKLIST_RULES": Field("CHECKLIST_RULES", "\n".join(pm.checklist_rules()), block=True),
+    }
+    if away:
+        fields["CRITERIA_NOT_FOR_STUBS"] = Field(
+            "CRITERIA_NOT_FOR_STUBS", "\n".join("%s — owner %s, env %s" % row for row in away), block=True)
+    apply_overrides(fields, sets, blocks=set())
+    return ordered(fields, ["WORKTREE_DIR", "CONTRACT_PATHS", "CRITERIA", "CRITERIA_NOT_FOR_STUBS", "BASE_TEMPLATES", "CHECKLIST_RULES"])
 
 
 COMPOSERS = {
@@ -2584,6 +2696,7 @@ COMPOSERS = {
     "unit-test-author": compose_unit_test_author,
     "integration-test-author": compose_integration_test_author,
     "reviewer": compose_reviewer,
+    "contract-reviewer": compose_contract_reviewer,
 }
 
 
@@ -3381,6 +3494,12 @@ KIND_USAGE = {
         "required: " + COMMON_FLAGS + " --set LENS=<pass>",
         "optional: --review-base <sha> --review-shard FILE.json:N --failures-from LOG --manifest --set FIELD=VALUE",
         "example: compose_payloads.py --kind reviewer --dossier D.md --root X --host claude --out X/.agent-staging/payloads/R1.md --set LENS=style --review-base <sha>",
+        "a pass: --run-evidence-from <run_tests log> --arbitrations-from-log; LENS=plan: --set READER=second (the product fields are filled)",
+    ),
+    "contract-reviewer": (
+        "required: " + COMMON_FLAGS + " --contract-paths '<stub files, relative to --root>'",
+        "optional: --set BASE_TEMPLATES=path:A-B (a base class outside the contract that a stub extends)",
+        "example: compose_payloads.py --kind contract-reviewer --dossier D.md --root X --host claude --out X/.agent-staging/payloads/CR.md --contract-paths 'src/a.py'",
     ),
 }
 KINDS_LINE = "kinds: " + ", ".join(sorted(KIND_USAGE)) + "; other modes: --batch FILE, --seal PAYLOAD, --emit-prompt PAYLOAD, --standards-for ROLE, --refresh-contract PAYLOAD"
@@ -3393,13 +3512,16 @@ A call with a missing flag prints the usage of that kind on stderr and exits 2 o
 
 Compose one payload (all kinds):
   --kind K --dossier <live dossier> --root <X> --host claude --out <path>
-K = implementer | unit-test-author | integration-test-author | reviewer
+K = implementer | unit-test-author | integration-test-author | reviewer | contract-reviewer
   implementer:             --package <P> --contract-paths '<f1,f2>' [--test-command C] [--hooks H]
   unit-test-author:        --contract-paths '<f1,f2>' [--test-command C] [--hooks H]
   integration-test-author: --contract-paths '<f1,f2>' [--test-command C] [--hooks H]
   reviewer:                --set LENS=<pass> [--review-base SHA] [--review-shard FILE.json:N]
+                           [--run-evidence-from LOG] [--arbitrations-from-log]
+  contract-reviewer:       --contract-paths '<f1,f2>' [--set BASE_TEMPLATES=path:A-B]
 Common optional: --manifest FILE (append the prepare_wave.py line), --set FIELD=VALUE (repeat;
-  quote the value), --force (overwrite), --verbose (list filled fields), --plugin-root DIR,
+  quote the value), --force (overwrite), --verbose (list filled fields), --stage-blocks (large blocks
+  as staged files: a short pasted prompt), --plugin-root DIR,
   --contract-ref REF, --contract-extra HEADING, --excerpt FILE:A-B with --excerpt-field F,
   --no-stub-hints.
 Implementer only: --path-prepend DIR, --env-script FILE, --hook-outputs STEP:GLOB,
@@ -3486,6 +3608,14 @@ def main(argv: list[str]) -> int:
                         help="with --review-shard: one more SCOPE location, e.g. 'src/store.py :: Store.write_batch "
                              "(direct caller, unchanged)'; repeatable")
     parser.add_argument("--failures-from", metavar="LOG", help="fill FAILURES from run_tests.py's digest of LOG")
+    parser.add_argument("--stage-blocks", action="store_true",
+                        help="stage every large verbatim block (CRITERIA, CONTRACT, ...) as a file the payload names, so a spawn "
+                             "that is not sent through a workflow pastes a short prompt")
+    parser.add_argument("--run-evidence-from", metavar="LOG",
+                        help="reviewer pass over product code: fill RUN_EVIDENCE from run_tests.py's digest of LOG (refused when the run failed)")
+    parser.add_argument("--arbitrations-from-log", action="store_true",
+                        help="reviewer pass over product code: fill ARBITRATIONS with every ARBITRATION, OWNER-RULING and "
+                             "PROVISIONAL-RULING line of the dossier's build log, or `none` when it holds none")
     parser.add_argument("--excerpt", action="append", default=[], metavar="FILE:A-B",
                         help="paste lines A-B of FILE (bounded) into --excerpt-field; repeatable")
     parser.add_argument("--excerpt-field", metavar="FIELD", help="the payload field --excerpt fills")
@@ -3578,7 +3708,7 @@ def main(argv: list[str]) -> int:
         for field in fields:
             if field.name in ABS_LIST_FIELDS:
                 absolutise_list_field(field, args.root)
-        stage_oversized(fields, args.out, args.root)
+        stage_oversized(fields, args.out, args.root, args.stage_blocks)
         write_payload(args.out, fields, args.force,
                       VERBATIM_FIELDS + ((args.excerpt_field,) if args.excerpt else ()))
     except Refusal as err:
@@ -5073,6 +5203,145 @@ def selftest() -> int:
         check("an unknown lens is refused, and so is the lens name of an older plugin",
               rc == 1 and "LENS=plan|defects|design|architecture|simplicity|surface|tests|proof" in out
               and run_with(dossier2_path, "RVy.md", ["reviewer", "--host", "claude", "--set", "LENS=style"])[0] == 1, out)
+        # --- a pass: RUN_EVIDENCE from a run log, ARBITRATIONS from the build log ---
+        green_log = os.path.join(tmp, "green.log")
+        with open(green_log, "w", encoding="utf-8") as fh:
+            fh.write("tests/test_flush.py ...\n============ 3 passed in 0.10s ============\n")
+        red_log = os.path.join(tmp, "red.log")
+        with open(red_log, "w", encoding="utf-8") as fh:
+            fh.write("FAILED tests/test_flush.py::test_x - assert 1 == 2\n============ 1 failed, 2 passed in 0.10s ============\n")
+        ruled_path = os.path.join(root, "W-014-ruled.md")
+        with open(ruled_path, "w", encoding="utf-8") as fh:
+            fh.write(read_text(dossier2_path).replace(
+                "- secret build-log line that must never reach a blind author\n",
+                "- ARBITRATION: test_flush red — contract ambiguous, row 3\n- note: not a ruling\n"
+                "- OWNER-RULING (2026-08-10): keep the retry inside flush()\n"))
+        rc, rve_path, out = run_with(ruled_path, "RVe.md", ["reviewer", "--host", "claude", "--set", "LENS=defects",
+                                                            "--run-evidence-from", green_log, "--arbitrations-from-log"])
+        rve_text = read_text(rve_path) if rc == 0 else ""
+        check("a pass takes RUN_EVIDENCE from the run's digest and ARBITRATIONS from the build log's ruling lines",
+              rc == 0 and "3" in parsed_field(rve_text, "RUN_EVIDENCE") and "@@FILL_RUN_EVIDENCE" not in rve_text
+              and "- ARBITRATION: test_flush red" in parsed_field(rve_text, "ARBITRATIONS")
+              and "OWNER-RULING (2026-08-10)" in parsed_field(rve_text, "ARBITRATIONS")
+              and "not a ruling" not in rve_text, out)
+        rc, rvn_path, out = run_with(dossier2_path, "RVn.md", ["reviewer", "--host", "claude", "--set", "LENS=defects",
+                                                              "--arbitrations-from-log"])
+        check("--arbitrations-from-log with no ruling in the log writes `none`, a decision the flag records",
+              rc == 0 and parsed_field(read_text(rvn_path), "ARBITRATIONS").strip() == "none", out)
+        rc, _p, out = run_with(dossier2_path, "RVr.md", ["reviewer", "--host", "claude", "--set", "LENS=defects",
+                                                         "--run-evidence-from", red_log])
+        check("--run-evidence-from refuses a run that failed", rc == 1 and "failing" in out, out)
+        rc, _p, out = run_with(dossier2_path, "RVd.md", ["reviewer", "--host", "claude", "--set", "LENS=defects",
+                                                         "--run-evidence-from", green_log, "--set", "RUN_EVIDENCE=x"])
+        check("RUN_EVIDENCE given twice is refused", rc == 1 and "given twice" in out, out)
+        rc, _p, out = run_with(dossier2_path, "RVm.md", ["reviewer", "--host", "claude", "--set", "LENS=defects",
+                                                         "--run-evidence-from", os.path.join(tmp, "absent.log")])
+        check("--run-evidence-from refuses a missing log", rc == 1 and "not found" in out, out)
+
+        # --- LENS: plan carries the product-coherence fields ---
+        adr_dir = os.path.join(root, "docs", "adr")
+        os.makedirs(adr_dir, exist_ok=True)
+        with open(os.path.join(adr_dir, "index.md"), "w", encoding="utf-8") as fh:
+            fh.write("# ADR index\n")
+        dossier_dir = os.path.join(root, ".discovery", "dossiers")
+        os.makedirs(dossier_dir, exist_ok=True)
+        live_path = os.path.join(dossier_dir, "W-014-flush-coalescing.md")
+        with open(live_path, "w", encoding="utf-8") as fh:
+            fh.write(DOSSIER_FIXTURE)
+        other_path = os.path.join(dossier_dir, "W-009-flush-metrics.md")
+        with open(other_path, "w", encoding="utf-8") as fh:
+            fh.write(DOSSIER_FIXTURE.replace("id: W-014", "id: W-009").replace("status: ready", "status: planned"))
+        rc, rpl_path, out = run_with(live_path, "RPl.md", ["reviewer", "--host", "claude", "--set", "LENS=plan"])
+        rpl_text = read_text(rpl_path) if rc == 0 else ""
+        check("the plan lens gets the ADR index, the overlapping dossiers and the first reader from the tree",
+              rc == 0 and parsed_field(rpl_text, "ADR_INDEX").strip() == os.path.join(adr_dir, "index.md")
+              and parsed_field(rpl_text, "PRODUCT_MODEL").strip() == "none"
+              and parsed_field(rpl_text, "RELATED_DOSSIERS").strip() == other_path
+              and parsed_field(rpl_text, "READER").strip() == "first", out)
+        own_adr_dir, adr_prof, old_adr_prof = os.path.join(root, "docs", "decisions"), os.path.join(tmp, "adr-profile.json"), os.environ.get("ASD_PROFILE")
+        os.makedirs(own_adr_dir, exist_ok=True)
+        with open(os.path.join(own_adr_dir, "INDEX.md"), "w", encoding="utf-8") as fh:
+            fh.write("# ADR index\n")
+        with open(adr_prof, "w", encoding="utf-8") as fh:
+            json.dump({"adr": {"dir": "docs/decisions"}}, fh)
+        os.environ["ASD_PROFILE"] = adr_prof
+        try:
+            rc_adr, adr_path, out_adr = run_with(live_path, "RPadr.md", ["reviewer", "--host", "claude", "--set", "LENS=plan"])
+        finally:
+            if old_adr_prof is None:
+                os.environ.pop("ASD_PROFILE", None)
+            else:
+                os.environ["ASD_PROFILE"] = old_adr_prof
+        check("the ADR index is index.md, in any case, in the profile's adr.dir",
+              rc_adr == 0 and parsed_field(read_text(adr_path), "ADR_INDEX").strip() == os.path.join(own_adr_dir, "INDEX.md"), out_adr)
+        if rc == 0:
+            filled_pl = rpl_path + ".filled.md"
+            with open(filled_pl, "w", encoding="utf-8") as fh:
+                fh.write(_fill_placeholders(rpl_text, style_path, new_test_path))
+            seal_payload(filled_pl)
+            rc2, out2 = _run([sys.executable, os.path.join(SCRIPTS_DIR, "check_payload.py"), filled_pl,
+                              "--kind", "reviewer", "--host", "claude", "--worktree", root])
+            check("a plan payload with the product fields lints clean", rc2 == 0, out2)
+        long_path = os.path.join(dossier_dir, "W-014-long.md")
+        with open(long_path, "w", encoding="utf-8") as fh:
+            fh.write(DOSSIER_FIXTURE.replace("2. flush() on an empty queue", "".join(
+                "%d. When the queue holds %d items, flush() writes them in order and returns %d. (owner: tests/unit/test_flush.py; env: local)\n" % (n, n, n)
+                for n in range(3, 20)) + "2. flush() on an empty queue"))
+        rc, rps_path, out = run_with(long_path, "RPs.md", ["reviewer", "--host", "claude", "--set", "LENS=plan", "--stage-blocks"])
+        rps_text = read_text(rps_path) if rc == 0 else ""
+        check("--stage-blocks on the plan lens stages a long CRITERIA and the payload still lints",
+              rc == 0 and STAGE_NOTE in parsed_field(rps_text, "CRITERIA") and "When the queue holds 9 items" not in rps_text, out)
+        if rc == 0:
+            filled_ps = rps_path + ".filled.md"
+            with open(filled_ps, "w", encoding="utf-8") as fh:
+                fh.write(_fill_placeholders(rps_text, style_path, new_test_path))
+            seal_payload(filled_ps)
+            rc2, out2 = _run([sys.executable, os.path.join(SCRIPTS_DIR, "check_payload.py"), filled_ps,
+                              "--kind", "reviewer", "--host", "claude", "--worktree", root])
+            check("a plan payload with a staged CRITERIA lints clean", rc2 == 0, out2)
+        rc, rp2_path, out = run_with(live_path, "RPl2.md", ["reviewer", "--host", "claude", "--set", "LENS=plan",
+                                                            "--set", "READER=second"])
+        check("--set READER=second is the one flag of the second reader",
+              rc == 0 and parsed_field(read_text(rp2_path), "READER").strip() == "second", out)
+        rc, _p, out = run_with(live_path, "RPl3.md", ["reviewer", "--host", "claude", "--set", "LENS=plan", "--set", "READER=third"])
+        check("a reader that is neither first nor second is refused", rc == 1 and "READER" in out, out)
+        shutil.rmtree(dossier_dir)
+        rc, rpn_path, out = run_with(dossier2_path, "RPl4.md", ["reviewer", "--host", "claude", "--set", "LENS=plan"])
+        check("a plan with no overlapping dossier writes `none`",
+              rc == 0 and parsed_field(read_text(rpn_path), "RELATED_DOSSIERS").strip() == "none", out)
+
+        # --- contract-reviewer: the stubs, the criteria that stubs carry and the checklist ---
+        rc, crp_path, out = run_with(dossier2_path, "CR.md", ["contract-reviewer", "--host", "claude", "--contract-paths", "src/flush.py"])
+        crp_text = read_text(crp_path) if rc == 0 else ""
+        check("the contract reviewer gets the stub paths, the stub criteria and the checklist, never the dossier",
+              rc == 0 and parsed_field(crp_text, "CONTRACT_PATHS").strip() == "src/flush.py"
+              and "empty queue returns 0" in parsed_field(crp_text, "CRITERIA")
+              and "receives each item one time" not in parsed_field(crp_text, "CRITERIA")
+              and "tests/integration/test_flush_flow.py" in parsed_field(crp_text, "CRITERIA_NOT_FOR_STUBS")
+              and parsed_field(crp_text, "CHECKLIST_RULES").strip() and "Approach" not in crp_text, out)
+        if rc == 0:
+            rc2, out2 = _run([sys.executable, os.path.join(SCRIPTS_DIR, "check_payload.py"), crp_path,
+                              "--kind", "contract-reviewer", "--host", "claude", "--worktree", root])
+            check("the composed contract-reviewer payload lints clean", rc2 == 0, out2)
+        rc, crs_path, out = run_with(dossier2_path, "CRs.md", ["contract-reviewer", "--host", "claude", "--contract-paths", "src/flush.py",
+                                                               "--stage-blocks"])
+        crs_text = read_text(crs_path) if rc == 0 else ""
+        staged_rules = parsed_field(crs_text, "CHECKLIST_RULES").strip()
+        check("--stage-blocks names each large block as a staged file the agent reads whole, and leaves the small ones",
+              rc == 0 and staged_rules.startswith(os.path.join(root, ".agent-staging", "contract-support"))
+              and STAGE_NOTE in staged_rules and read_text(staged_rules.split(" (")[0]).strip()
+              and "receives" not in crs_text and "empty queue returns 0" in parsed_field(crs_text, "CRITERIA"), out)
+        if rc == 0:
+            rc2, out2 = _run([sys.executable, os.path.join(SCRIPTS_DIR, "check_payload.py"), crs_path,
+                              "--kind", "contract-reviewer", "--host", "claude", "--worktree", root])
+            check("a payload with staged blocks lints clean", rc2 == 0, out2)
+        rc, crb_path, out = run_with(dossier2_path, "CRb.md", ["contract-reviewer", "--host", "claude", "--contract-paths", "src/flush.py",
+                                                               "--set", "BASE_TEMPLATES=src/base.py:40-88"])
+        check("--set BASE_TEMPLATES is carried",
+              rc == 0 and parsed_field(read_text(crb_path), "BASE_TEMPLATES").strip() == "src/base.py:40-88", out)
+        rc, _p, out = run_with(dossier2_path, "CRn.md", ["contract-reviewer", "--host", "claude"])
+        check("a contract reviewer with no --contract-paths is refused", rc == 1 and "--contract-paths" in out, out)
+
         rc, rvsec_path, out = run_with(dossier2_path, "RVsec.md", ["reviewer", "--host", "claude", "--set", "LENS=defects",
                                                                    "--review-base", "HEAD"])
         rvsec_text = read_text(rvsec_path) if rc == 0 else ""

@@ -21,14 +21,27 @@ build it and a test prove it, without asking anybody anything? It has no write
 tools. Its `DOSSIER` and `WORKTREE_DIR` both point into `${RUN_ROOT}`, so the
 anchors it spot-checks are the tree the dossier was written against.
 
-Fill the payload's plan fields:
+Compose the payload with one call, lint it, and spawn from the file:
 
-- `PRODUCT_MODEL` — `${RUN_ROOT}/docs/product/model.md`.
-- `ADR_INDEX` — `${RUN_ROOT}/docs/adr/index.md`.
-- `RELATED_DOSSIERS` — every dossier `plan_flow.py overlap --dossier W-NNN`
-  lists (in flight, done and the sources of deferred items), one absolute path
-  per line, or `none`.
-- `READER` — `first`, or `second` for the second reader.
+```bash
+python3 ${PLUGIN_ROOT}/scripts/compose_payloads.py --kind reviewer --dossier <live dossier> \
+  --root ${RUN_ROOT} --host claude --stage-blocks --set LENS=plan \
+  --set 'CONTEXT_DOCS=<ADR paths, one per line, or none>' \
+  --out ${RUN_ROOT}/.agent-staging/plan-W-NNN/reviewer-payload.md
+python3 ${PLUGIN_ROOT}/scripts/check_payload.py <that file> --kind reviewer --host claude --worktree ${RUN_ROOT}
+```
+
+The call writes the payload fields the tree decides: `DOSSIER` (a copy
+without `## Build log`), `CRITERIA`, the standards, `PRODUCT_MODEL`
+(`${RUN_ROOT}/docs/product/model.md`, or the profile's path), `ADR_INDEX`
+(`index.md` in the profile's `adr.dir`, by default `${RUN_ROOT}/docs/adr`), `RELATED_DOSSIERS` (every dossier that
+`plan_flow.py overlap --dossier W-NNN` lists, or `none`) and `READER: first`.
+The two things you add are `CONTEXT_DOCS` (the ADRs this plan must be checked
+against, or `none`) and, for the second reader, `--set READER=second` and
+another `--out`. `--stage-blocks` keeps the long verbatim blocks as files the
+reviewer reads whole, so the prompt you paste stays short. Spawn with a
+one-line task statement and the file's fields verbatim
+(`primary-agents/plan.md`, the spawn rule).
 
 ### The second reader
 
@@ -79,8 +92,10 @@ decisions; the scribe holds it on the typing.
   the `scribe` as ONE payload, one spawn per round, never one per finding.
 - **(b) Yours** — a finding you disagree with, one with two readings, one that
   needs a ruling, and every edit to `## Contract` or the stub files (the
-  scribe never writes contracts). Decide it yourself and apply it yourself. A
-  contract change goes through Phase 5 ("When the contract changes later") and
+  scribe never writes contracts). Decide it yourself and apply it yourself. On
+  a session that does not rule alone (the rule in your system prompt), send
+  each such ruling to the referee first and log it as
+  `CR-RULING: <finding ID> — <ruling>`. A contract change goes through Phase 5 ("When the contract changes later") and
   gets a contract pre-check of the changed members only (`plan_flow.py hashes
   --diff`, then `--write` after the review). Only a product-impact decision
   goes to the owner, by the rules below and the question rules in
@@ -112,8 +127,9 @@ apply to a dossier edit; do not run it here. Read a section only when a diff
 line contradicts its edit.
 
 **Round 2 reviews only what changed.** Re-spawn the reader(s) only when a
-BLOCKING finding was fixed or a contract member changed, with `PRIOR_CRS` and
-`ROUND: 2`, so they answer only whether each finding is resolved and must not
+BLOCKING finding was fixed or a contract member changed, composed again with
+`--set ROUND=2` and `PRIOR_CRS` (`--excerpt <dossier>:A-B --excerpt-field
+PRIOR_CRS` pastes the findings from `## Build log`), so they answer only whether each finding is resolved and must not
 open new subjects. Give them just the changed sections: the diff hunks and
 the headings they sit under, as the round-2 copy. When only (a) prose edits
 of NOTE or P5 findings were made and the check is green, no second round runs.
