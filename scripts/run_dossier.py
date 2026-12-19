@@ -902,6 +902,13 @@ HOLD_MAX = 1   # after this many held ends (one: a task that never notifies is s
 LEAN_DISALLOWED = ["CronCreate", "CronDelete", "CronList", "DesignSync", "ListAgents", "PublishPlugin", "PushNotification",
                    "RemoteTrigger", "ReportFindings", "ScheduleWakeup", "ShareOnboardingGuide", "NotebookEdit",
                    "EnterWorktree", "ExitWorktree"]
+# Built-in agent types no command, phase file, skill or sub-agent of the plugin names; each one's description rides in the Agent tool.
+LEAN_AGENTS_OFF = ["Explore", "Plan", "statusline-setup"]
+# Measured on a one-turn session of Claude Code 2.1.339 (account with three MCP servers and synced skills): 34.4k prompt
+# tokens with the lean settings above; syncClaudeAiSkills false -3.6k; deniedMcpServers for two servers -3.5k; the three
+# agent types -0.4k; the arch_find tool -0.5k; all four 26.4k (-7.9k, 23%). `--disallowedTools mcp__<server>` drops only
+# a server's tool names, not its instructions, so a server is denied through deniedMcpServers. See references/runner.md.
+ARCH_FIND_TOOL = f"mcp__plugin_{PLUGIN}_nav__arch_find"
 # Claude Code's bundled skills: listed by name only (skillOverrides "name-only"; "off" would widen the budget of the
 # plugin's own skills and cost more). The plugin's skills are not touched.
 LEAN_NAME_ONLY = ["deep-research", "design", "design-sync", "dataviz", "update-config", "verify", "debug", "code-review",
@@ -1007,8 +1014,29 @@ def repo_skills_off(root: str) -> dict[str, str]:
     return {n: "off" for n in repo_skill_names(root)}
 
 
+def repo_mcp_servers_off(root: str) -> list[str]:
+    """The MCP server names the profile's `mcp_servers_off` lists: servers this repository's pipeline never calls, denied in
+    a runner session (their tool names and instructions leave the prefix). [] when none, or the profile does not load."""
+    try:
+        sys.path.insert(0, HERE)
+        import repo_profile
+        return list(repo_profile.get(root, "mcp_servers_off"))
+    except Exception:  # noqa: BLE001 — no profile, or one that does not load: the session is unchanged
+        return []
+
+
+def repo_arch_off(root: str) -> bool:
+    """True when the profile sets `features.architecture_diagrams` to false (no diagrams: `arch_find` is never called)."""
+    try:
+        sys.path.insert(0, HERE)
+        import repo_profile
+        return repo_profile.get(root, "features.architecture_diagrams") is False
+    except Exception:  # noqa: BLE001 — no profile, or one that does not load: the tool stays
+        return False
+
+
 def lean_on(name: str) -> bool:
-    """A lean runner session's opt-out `name` (CLAUDEMD, GIT, MEMORY, CONTEXT7) is on unless ASD_RUNNER_LEAN is 0 or
+    """A lean runner session's opt-out `name` (CLAUDEMD, GIT, MEMORY, CONTEXT7, SKILLS, AGENTS) is on unless ASD_RUNNER_LEAN is 0 or
     ASD_RUNNER_LEAN_<NAME> is 0."""
     return (os.environ.get("ASD_RUNNER_LEAN") or "1").strip() != "0" and (os.environ.get(f"ASD_RUNNER_LEAN_{name}") or "1").strip() != "0"
 
@@ -1017,10 +1045,12 @@ def lean_settings(root: str | None = None) -> str:
     """The --settings JSON of a lean runner session: it merges over the project's and the user's settings.
     `claudeMdExcludes` skips the target repo's own CLAUDE.md (its worktrees too) in the session and in every sub-agent it
     spawns (measured); the user's and the org's CLAUDE.md stay. The context7 plugin is left out; org-managed plugins are
-    not touched."""
+    not touched. `syncClaudeAiSkills` false drops the account's synced skills from the listing."""
     plugins = list(LEAN_PLUGINS_OFF) + ([LEAN_PLUGIN_CONTEXT7] if lean_on("CONTEXT7") else [])
     cfg: dict = {"enabledPlugins": {p: False for p in plugins},
                  "skillOverrides": {k: "name-only" for k in LEAN_NAME_ONLY}}
+    if lean_on("SKILLS"):
+        cfg["syncClaudeAiSkills"] = False
     if root and lean_on("CLAUDEMD"):
         r = os.path.abspath(root).rstrip("/")
         cfg["claudeMdExcludes"] = [f"{r}/CLAUDE.md", f"{r}-*/CLAUDE.md"]
@@ -2065,16 +2095,24 @@ class Runner:
         lean = (os.environ.get("ASD_RUNNER_LEAN") or "1").strip() != "0"
         rules = repo_rulings(main_repo_name(self.root)) + (STUB_OWN_MERGE_ALLOW if self.command == "stub" else [])
         skills_off = repo_skills_off(self.root)
-        if lean or rules or skills_off:
+        mcp_off = repo_mcp_servers_off(self.root)
+        if lean or rules or skills_off or mcp_off:
             st = json.loads(lean_settings(self.root)) if lean else {}
             if rules:   # the owner's standing rulings for this repo; the deny list is passed with them and outranks them
                 st["permissions"] = {"allow": rules, "deny": RULING_DENY}
             if skills_off:   # profile `repo_skills: off`: the repository's own skills are not offered in the session
                 st["skillOverrides"] = {**st.get("skillOverrides", {}), **skills_off}
-            cmd += ["--settings", lean_settings(self.root) if lean and not rules and not skills_off
+            if mcp_off:   # profile `mcp_servers_off`: servers the pipeline never calls are denied (tool names and instructions)
+                st["deniedMcpServers"] = [{"serverName": n} for n in mcp_off]
+            cmd += ["--settings", lean_settings(self.root) if lean and not rules and not skills_off and not mcp_off
                     else json.dumps(st, separators=(",", ":"))]
         if lean:
-            cmd += ["--disallowedTools", ",".join(LEAN_DISALLOWED)]
+            off = list(LEAN_DISALLOWED)
+            if lean_on("AGENTS"):
+                off += [f"Agent({a})" for a in LEAN_AGENTS_OFF]
+            if repo_arch_off(self.root):   # no diagrams in this repository: nothing calls the tool
+                off.append(ARCH_FIND_TOOL)
+            cmd += ["--disallowedTools", ",".join(off)]
         win = compact_window(model)
         if win:
             cmd += ["--autocompact", str(win)]
@@ -7611,6 +7649,60 @@ def selftest() -> int:
               [x for x in lean if x not in (lean[lean.index("--settings") + 1], lean[lean.index("--disallowedTools") + 1], "--settings", "--disallowedTools", rules_of(lean))]
               == [x for x in plain if x != rules_of(plain)]
               and rules_of(lean).replace(CLAUDE_MD_POINTER, "") == rules_of(plain))
+        # ---- the four parts of the lean prefix added later: account skills, built-in agent types, arch_find, denied MCP servers ----
+        sett = lambda a: json.loads(a[a.index("--settings") + 1])  # noqa: E731
+        dis_of = lambda a: a[a.index("--disallowedTools") + 1].split(",") if "--disallowedTools" in a else []  # noqa: E731
+        agents_on = [f"Agent({a})" for a in ("Explore", "Plan", "statusline-setup")]
+        check("lean on: syncClaudeAiSkills is false in --settings; ASD_RUNNER_LEAN_SKILLS=0 leaves the key out",
+              sett(lean).get("syncClaudeAiSkills") is False
+              and "syncClaudeAiSkills" not in sett(argv_of(ASD_RUNNER_LEAN_SKILLS="0", ASD_RUNNER_COMPACT_WINDOW="0")))
+        check("lean on: the three built-in agent types are disallowed, general-purpose and web-fetch are not; ASD_RUNNER_LEAN_AGENTS=0 leaves them out",
+              set(agents_on) <= set(dis_of(lean)) and not {"Agent(general-purpose)", "Agent(web-fetch)"} & set(dis_of(lean))
+              and not any(d.startswith("Agent(") for d in dis_of(argv_of(ASD_RUNNER_LEAN_AGENTS="0", ASD_RUNNER_COMPACT_WINDOW="0"))))
+        pf_saved = {k: os.environ.get(k) for k in ("ASD_PROFILE", "ASD_PROFILES_DIR")}
+        pf_path = os.path.join(rk.root, "..", "lean-profile.json")
+        pf_rule = os.path.join(rulings_tmp, f"{main_repo_name(root)}.json")
+
+        def with_profile(doc: dict | None, **e) -> list[str]:
+            if doc is None:
+                os.environ.pop("ASD_PROFILE", None)
+            else:
+                with open(pf_path, "w") as fh:
+                    json.dump(doc, fh)
+                os.environ["ASD_PROFILE"] = pf_path
+            return argv_of(ASD_RUNNER_COMPACT_WINDOW="0", **e)
+
+        try:
+            os.environ["ASD_PROFILES_DIR"] = os.path.join(rk.root, "..", "no-profiles")
+            arch_tool = f"mcp__plugin_{PLUGIN}_nav__arch_find"
+            check("arch_find: disallowed with lean on and architecture_diagrams false; kept with the feature on, with no profile and with lean off",
+                  arch_tool in dis_of(with_profile({"features": {"architecture_diagrams": False}}))
+                  and arch_tool not in dis_of(with_profile({"features": {"architecture_diagrams": True}}))
+                  and arch_tool not in dis_of(with_profile({}))
+                  and arch_tool not in dis_of(with_profile(None))
+                  and arch_tool not in dis_of(with_profile({"features": {"architecture_diagrams": False}}, ASD_RUNNER_LEAN="0")))
+            two = {"mcp_servers_off": ["meetings", "notes"]}
+            want = [{"serverName": "meetings"}, {"serverName": "notes"}]
+            check("mcp_servers_off: two names give two deniedMcpServers entries beside the lean settings; lean off gives them alone",
+                  sett(with_profile(two)).get("deniedMcpServers") == want and sett(with_profile(two))["enabledPlugins"]
+                  and sett(with_profile(two, ASD_RUNNER_LEAN="0")) == {"deniedMcpServers": want}
+                  and "--disallowedTools" not in with_profile(two, ASD_RUNNER_LEAN="0"))
+            write_json(pf_rule, {"repo": main_repo_name(root), "rules": [
+                {"rule": "Bash(limactl shell vm -- docker compose build *)", "kind": "allow", "by": "owner", "ts": now(), "question": "Q1"}]})
+            both = sett(with_profile({**two, "repo_skills": "off"}, ASD_RULINGS_DIR=rulings_tmp))
+            check("mcp_servers_off: also together with stored rulings and repo_skills off",
+                  both.get("deniedMcpServers") == want and both["permissions"]["allow"] == ["Bash(limactl shell vm -- docker compose build *)"]
+                  and both["skillOverrides"].get("verify") == "name-only")
+            os.remove(pf_rule)
+            check("mcp_servers_off: an empty list or no key leaves deniedMcpServers out, and the lean settings are passed unchanged",
+                  all("deniedMcpServers" not in sett(with_profile(d)) for d in (None, {}, {"mcp_servers_off": []}))
+                  and with_profile({"mcp_servers_off": []})[with_profile({}).index("--settings") + 1] == lean_settings(rk.root))
+            check("mcp_servers_off: a profile that does not validate leaves the session unchanged",
+                  "deniedMcpServers" not in sett(with_profile({"mcp_servers_off": ["plugin:nav:nav"]})))
+        finally:
+            for k, v in pf_saved.items():
+                if v is None: os.environ.pop(k, None)
+                else: os.environ[k] = v
         # ---- the owner's standing rulings: stored per repo, applied to every session of that repo, never past the deny list ----
         rrepo = main_repo_name(root)
         write_json(os.path.join(rulings_tmp, f"{rrepo}.json"), {"repo": rrepo, "rules": [

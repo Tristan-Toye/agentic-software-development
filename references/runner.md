@@ -725,11 +725,13 @@ settings keep that down. All three are built in `claude_cmd()` or the stage loop
 
 | Variable | Default | Effect |
 |---|---|---|
-| `ASD_RUNNER_LEAN` | on | `0` gives the argv of 1.52.35 and before. On adds `--settings` and `--disallowedTools` (below) and the four opt-outs next. |
+| `ASD_RUNNER_LEAN` | on | `0` gives the argv of 1.52.35 and before. On adds `--settings` and `--disallowedTools` (below) and the six opt-outs next. |
 | `ASD_RUNNER_LEAN_CLAUDEMD` | on | `0` loads the target repo's own `CLAUDE.md`. On: `claudeMdExcludes` in `--settings` skips `<root>/CLAUDE.md` and `<root>-*/CLAUDE.md` (its worktrees) in the session and in every sub-agent, and the runner rules carry a pointer instead (below). |
 | `ASD_RUNNER_LEAN_GIT` | on | `0` keeps Claude Code's built-in git instructions. On: `CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1` in the child's environment (also drops the git status snapshot). |
 | `ASD_RUNNER_LEAN_MEMORY` | on | `0` keeps auto-memory. On: `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`. |
 | `ASD_RUNNER_LEAN_CONTEXT7` | on | `0` keeps the context7 plugin. On: `context7@claude-plugins-official` is false in `enabledPlugins`. |
+| `ASD_RUNNER_LEAN_SKILLS` | on | `0` keeps the account's synced skills in the listing. On: `"syncClaudeAiSkills": false` in `--settings`. |
+| `ASD_RUNNER_LEAN_AGENTS` | on | `0` keeps the built-in agent types. On: `Agent(Explore)`, `Agent(Plan)` and `Agent(statusline-setup)` in `--disallowedTools`. |
 | `ASD_RUNNER_SPLIT_AT` | 135000 | context at a `phase_checkpoint` above which the stage ends and the next one starts fresh. `0` = off (all splits). |
 | `ASD_RUNNER_PLAN_SESSIONS` | 1 | `/plan` only: every checkpoint that closes a phase ends the session, whatever the context. `0` = off (and the plain hand-off). |
 | `ASD_RUNNER_WORKON_SESSIONS` | 1 | `/work-on` only: the same, from the Phase 2 checkpoint on. `0` = off (and the plain hand-off). |
@@ -748,6 +750,32 @@ with `ASD_RUNNER_LEAN=0` and 26.3k with it on, 5.6k (17%) fewer, and 35 tools be
   skills listed the budget widens and the plugin's own skill descriptions print in full, which cost 4k more, measured.
 - the context-mode plugin (`enabledPlugins` false in `--settings`; the owner already turned it off for config-harness,
   so it measures 0 there and counts where it is still on).
+
+Four more parts of the prefix are never used by a runner session. One-turn session, Claude Code 2.1.339, an account with
+three MCP servers and synced skills, the lean settings above as the base:
+
+| Session | Prompt tokens | Change |
+|---|---|---|
+| lean settings before this change | 34,388 | |
+| `"syncClaudeAiSkills": false` | 30,803 | -3,585 |
+| `deniedMcpServers` for two servers the pipeline never calls | 30,924 | -3,464 |
+| `Agent(Explore)`, `Agent(Plan)`, `Agent(statusline-setup)` in `--disallowedTools` | 34,013 | -375 |
+| the `arch_find` tool in `--disallowedTools` | 33,872 | -516 |
+| all four | 26,448 | -7,940 (23%) |
+
+- Account skills: `syncClaudeAiSkills` false (`ASD_RUNNER_LEAN_SKILLS=0` keeps them). `skillOverrides` with each skill
+  set to `off` gives the same saving, but needs a list of names for each account.
+- Built-in agent types: no command, phase file, skill or sub-agent names these three. `general-purpose` and `web-fetch` stay.
+- `arch_find`: disallowed when the lean session is on and the repository profile sets `features.architecture_diagrams`
+  to false. No profile, or a profile that does not load: the tool stays. It has no switch of its own.
+- MCP servers the repository's pipeline never calls: the profile key `mcp_servers_off` (`formats/repo-profile.md`) gives
+  `deniedMcpServers` in `--settings`. It applies with the lean session on or off, like `repo_skills: off`. A denied server
+  loses its tool names and its instructions. `--disallowedTools "mcp__<server>"` drops only the tool names (about
+  a third of the saving), so it is not used.
+
+Measured and not used: `SLASH_COMMAND_TOOL_CHAR_BUDGET=4000` (-1,222 tokens more, but it cuts some skill descriptions to
+two words), `--disallowedTools Workflow` (-2,064, but a command that runs a workflow needs it) and
+`CLAUDE_CODE_DISABLE_EXPLORE_PLAN_AGENTS=1` (-333, nothing beyond the `Agent(...)` entries).
 
 What stays: the nav and runs MCP servers, the plugin's agents, skills, hooks and commands, Workflow, Monitor,
 SendMessage, TaskStop, ToolSearch, LSP, WebFetch, WebSearch, Skill, Task, and the context7 and LSP plugins.
