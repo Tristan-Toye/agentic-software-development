@@ -24,7 +24,10 @@ the `result` event ends a turn and the turn's RUNNER: line decides:
     RUNNER: WAITING merged:<pr>[,merged:<pr>..]
                                 planning is blocked on code only that pull request adds: the runner polls the PR (no tokens,
                                 the slot is free, the dashboard says "waiting for PR n to merge") and sends
-                                `PR RESULT <pr>: merged|closed ..` into the same live process; closed unmerged is the owner's call
+                                `PR RESULT <pr>: merged|closed ..` into the same live process; closed unmerged is the owner's call.
+                                Add `dossier:<ID>` (the dossier being planned) and, under branched_work, every merged PR makes the
+                                runner check whether that dossier's blockers can now be stacked on: once per branch it ends the wait
+                                with `STACK READY <branch>: ..` so the session asks the owner whether to stack or keep waiting
     RUNNER: ENV <vm|stack|disk> <detail>
                                 a broken environment (the Lima VM down, a compose service unhealthy, the disk low),
                                 reported instead of asked about; with ASD_STACK_REPAIR=1 (or a /stub run) the runner repairs vm and
@@ -476,6 +479,9 @@ QUESTION_ID = re.compile(r"(?:^|\.)Q\d+$")
 CI_ID = re.compile(r"^ci:\d+$")
 # A merge wait: `merged:<pr number>`, planning blocked on code only that PR adds (see merge_wait).
 MERGE_ID = re.compile(r"^merged:\d+$")
+# Beside merge ids: `dossier:<ID>`, the dossier a /plan is planning (a seed run's key names no dossier), for the stack check.
+DOSSIER_TAG = re.compile(r"^dossier:([A-Za-z][A-Za-z0-9]*-\d+)$")
+DOSSIER_ID = re.compile(r"^[A-Za-z][A-Za-z0-9]*-\d+$")
 CI_PARENT_NEXT = ("Next step: the cause is the parent PR of #{n} (see above). The runner already had a resolve-merge run work on it and "
                   "it still conflicts: do NOT resolve it yourself (that PR is not yours to edit) and do NOT ask the owner how. End the turn with "
                   "`RUNNER: FAILED CI not started on PR #{n}: its parent PR still conflicts after the runner's resolve-merge` so it is reported as a blocker.")
@@ -3092,11 +3098,30 @@ class Runner:
         state = "MERGED" if row.get("mergedAt") else str(row["state"]).upper()
         return state, str(row.get("baseRefName") or "")
 
-    def merge_wait(self, prs: list[int]) -> list[tuple[int, str, str]] | str | None:
+    def stack_tip(self, dossier: str) -> str:
+        """The branch `dossier`'s blockers can be stacked on now (scripts/stub_target.py `stack_target`, the check /work-on
+        Phase 0 runs against the build's base), "" when they cannot or the check fails. ASD_STACK_CHECK_BIN replaces it
+        (called with the root and the dossier; prints the branch, exit 0) for the selftest."""
+        try:
+            alt = os.environ.get("ASD_STACK_CHECK_BIN")
+            if alt:
+                r = subprocess.run(shlex.split(alt) + [self.root, dossier], capture_output=True, text=True, timeout=120)
+                return r.stdout.strip() if r.returncode == 0 else ""
+            import stub_target   # noqa: E402 (scripts/ is on the path, beside branches)
+            base = stub_target.build_base(self.root, stub_target.batch_of(self.root, dossier) or None)
+            return stub_target.stack_target(self.root, dossier, base)[0]
+        except Exception as e:   # the check is an offer to the owner, never a reason to end the wait
+            self.log(f"stack check for {dossier} failed: {e}")
+            return ""
+
+    def merge_wait(self, prs: list[int], dossier: str = "") -> list[tuple[int, str, str]] | tuple[str, str] | str | None:
         """`RUNNER: WAITING merged:<pr>`: planning is blocked on code only these pull requests add. Poll them here with no
         token spent, in state `waiting` (the slot is free, the keepalive runs, the dashboard says "waiting for PR n to
         merge"), until each is merged or closed. Returns [(pr, merged|closed, detail)]; None when stopped; "message" when
-        the owner wrote to the run. A PR that cannot be read is retried; it never ends the wait."""
+        the owner wrote to the run. A PR that cannot be read is retried; it never ends the wait.
+        Under `delivery.flows.branched_work` with `dossier` known, every merged PR (the `<repo>.merged.wake` stamp) re-runs
+        the stack check: when the dossier's blockers now sit on one branch not offered before, it returns ("stack", branch)
+        so the session asks the owner whether to stack instead of waiting. Each branch is offered once per run."""
         poll = env_num("ASD_PR_POLL", 120)
         self.save(state="waiting", questions=[], waiting_for="pr", merge_prs=prs)
         self.event("waiting for " + ", ".join(f"PR {n}" for n in prs) + " to merge", "waiting")
@@ -3106,6 +3131,12 @@ class Runner:
             while len(out) < len(prs):
                 if self.merge_wake() != wake:   # a pull request merged (branched-work, the dashboard's detector): look at once
                     wake, next_at = self.merge_wake(), 0.0
+                    if dossier:
+                        tip = self.stack_tip(dossier)
+                        offered = list(self.state.get("stack_offered") or [])
+                        if tip and tip not in offered:
+                            self.save(stack_offered=offered + [tip])
+                            return ("stack", tip)
                 if time.monotonic() >= next_at:
                     next_at = time.monotonic() + poll
                     for n in prs:
@@ -3584,6 +3615,8 @@ class Runner:
                 self.end_process()
                 return "failed", rest or "no reason given"
             ids = [i for i in re.split(r"[,\s]+", rest) if i]
+            tags = [m.group(1) for m in map(DOSSIER_TAG.match, ids) if m]
+            ids = [i for i in ids if not DOSSIER_TAG.match(i)]
             if ids[:1] == ["stub"]:
                 # The breakpoint for a new stub: the current one is being integrated, and a new stub is cut only once it
                 # is in development. Wait here, spending nothing, then hand the session the branch to build on.
@@ -3602,12 +3635,24 @@ class Runner:
                               "End the turn again with only the ids you need first.")
                     quiet = True
                     continue
-                res = self.merge_wait([int(i[7:]) for i in mps])
+                stack_for = tags[0] if tags else (str(self.dossier) if DOSSIER_ID.match(str(self.dossier)) else "")
+                res = self.merge_wait([int(i[7:]) for i in mps], stack_for)
                 if res is None:
                     return "stopped", ""
                 if res == "message":
                     self.save(state="running")
                     self.deliver_inbox()
+                    continue
+                if isinstance(res, tuple):
+                    if not self.take_slot(first=True):
+                        return "stopped", ""
+                    tip = res[1]
+                    self.event(f"{stack_for} can now stack on {tip}: asking the owner", "running")
+                    self.send(f"STACK READY {tip}: while you waited for " + ", ".join(f"PR {i[7:]}" for i in mps) +
+                              f", the blockers of {stack_for} came to sit on one branch, {tip}. Ask the owner now whether to stack on it "
+                              "or keep waiting (primary-agents/plan.md, \"Under branched work, a dossier that could stack asks before it "
+                              "waits\"). On stack, write `stack_on:` and carry on; on wait, end the turn with the same RUNNER: WAITING "
+                              "line again (this branch is not offered again).")
                     continue
                 if not self.take_slot(first=True):
                     return "stopped", ""
@@ -7581,6 +7626,51 @@ def selftest() -> int:
         finally:
             for k, v in sv.items():
                 os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+
+    # Branched-work: a merge wait that knows its dossier re-runs the stack check on every merged PR and offers a branch once
+    with tempfile.TemporaryDirectory() as ts:
+        sv = os.environ.get("ASD_RUNS_DIR")
+        import types
+        try:
+            os.environ["ASD_RUNS_DIR"] = ts
+
+            def stand_for(tips: list[str], merge_after: int):
+                seen = {"wake": 0.0, "pr": 0, "tips": []}
+                st: dict = {}
+
+                def wake() -> float:   # moves on every look: as if a PR merged each time
+                    seen["wake"] += 1
+                    return seen["wake"]
+
+                def pr_state(n: int):
+                    seen["pr"] += 1
+                    return ("MERGED", "main") if seen["pr"] > merge_after else ("OPEN", "main")
+
+                def tip(d: str) -> str:
+                    seen["tips"].append(d)
+                    return tips.pop(0) if tips else ""
+                return seen, st, types.SimpleNamespace(
+                    state=st, stopping=False, key="selftest.stack", ka_since=None, save=lambda **kw: st.update(kw),
+                    event=lambda *a, **k: None, log=lambda *a: None, pr_state=pr_state, merge_wake=wake,
+                    stack_tip=tip, keepalive_tick=lambda: None)
+            os.environ["ASD_PR_POLL"] = "0"
+            seen, st, stand = stand_for(["", "feat/w1"], 1000)
+            r1 = Runner.merge_wait(stand, [636], "W-24")
+            check("stack wait: a merge that lets the dossier stack ends the wait with the branch, recorded as offered",
+                  r1 == ("stack", "feat/w1") and st.get("stack_offered") == ["feat/w1"] and seen["tips"][:1] == ["W-24"])
+            seen["pr"], stand.stack_tip = 0, (lambda d: "feat/w1")
+            stand.pr_state = (lambda n: ("MERGED", "main"))
+            r2 = Runner.merge_wait(stand, [636], "W-24")
+            check("stack wait: a branch already offered is not offered again; the wait ends on the merge as before",
+                  r2 == [(636, "merged", "into main")])
+            seen, st, stand = stand_for(["feat/w1"], 2)
+            r3 = Runner.merge_wait(stand, [636], "")
+            check("stack wait: without a dossier no stack check runs", r3 == [(636, "merged", "into main")] and not seen["tips"])
+        finally:
+            os.environ.pop("ASD_PR_POLL", None)
+            os.environ.pop("ASD_RUNS_DIR", None) if sv is None else os.environ.__setitem__("ASD_RUNS_DIR", sv)
+    check("WAITING parse: dossier:<ID> is a tag beside merged:<pr>, not an id",
+          bool(DOSSIER_TAG.match("dossier:W-024")) and not MERGE_ID.match("dossier:W-024") and not DOSSIER_TAG.match("dossier:seed-x"))
 
     leaked = {d: sorted(n - before_real[d]) for d, n in listing().items() if n - before_real[d]}
     check("no fixture file was created in the real questions or runs dir during the selftest", not leaked)
