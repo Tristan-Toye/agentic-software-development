@@ -19,6 +19,7 @@ permission:
   # It must not see implementation call sites or search results over a tree: blindness. (Claude Code lists only outline and item.)
   code_callers: deny
   code_search: deny
+  code_grep: deny
   question: deny
   todowrite: deny
   # Pipeline skills are read by path (STANDARDS in the payload); the catalogue buys nothing.
