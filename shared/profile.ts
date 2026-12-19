@@ -39,6 +39,7 @@ export type Profile = {
   packs: { enable: string[]; disable: string[]; override: Record<string, string[]> }
   glossary: string | null
   repo_skills: "load" | "off"
+  mcp_servers_off: string[]
   command_runs: "session" | "runner"
   knowledge: string | null
   closeout_review: { command: string | null }

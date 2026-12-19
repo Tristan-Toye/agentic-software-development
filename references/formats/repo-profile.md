@@ -66,7 +66,7 @@ through `scripts/worktree_cmd.py`.
 | `contract_docs` | `persistent`, `strip_before_push` | `strip_before_push`: the contract's doc comments exist during the build (blind agents and arbitration read them), and `scripts/strip_contract_docs.py` removes them before the first push, together with the `promise:` citation comments (`//`, `#` or `/* */`, whole line or after code; TypeScript/JavaScript, Go, Java, Kotlin, C#, Rust, Python, Ruby) of the files the build added. Use it for a repository that allows no doc comments. See "Contract docs that are stripped before the push" below. |
 | `features.adr` | `true` | Phase 8a. The format comes from `adr.format`. |
 | `features.visual_review` | `true` | The Phase 3 visual review (`vr_prepare.py`). |
-| `features.architecture_diagrams` | `true` | The Phase 9 diagram gate and the `/stub` map refresh. |
+| `features.architecture_diagrams` | `true` | The Phase 9 diagram gate and the `/stub` map refresh. `false` also removes the `arch_find` tool from a lean runner session. |
 | `features.learned_rules` | `true` | Phase 8b. |
 | `features.product_model` | `true` | The `/plan` product model (`product_model.path`). |
 | `features.time_logging` | `true` | The time-logging gate (`references/time-logging.md`). |
@@ -136,6 +136,7 @@ through `scripts/worktree_cmd.py`.
 | `packs.override` | `{}` | Pack to a list of repository files that replace it: the pack does not load, and the files join `REPO_STANDARDS` of each role the pack would reach. Replaced whole, never merged. |
 | `glossary` | `null` | The repository's glossary file (`formats/glossary.md`). It fills `VOCABULARY` for the test authors (a staged copy), the implementer and the reviewer pass that answers the `style` questions. |
 | `repo_skills` | `load` | `off` switches the repository's own Claude Code skills (`.claude/skills/*/SKILL.md`) off in every runner session, through `skillOverrides` in `--settings`. Use it when the plugin's standards carry the instructions and the repository's facts live in `knowledge`. An interactive session the owner starts is not touched. |
+| `mcp_servers_off` | `[]` | A list of MCP server names that this repository's pipeline never calls, for example `["meetings", "notes"]`. Every runner session denies them (`deniedMcpServers` in `--settings`), so their tool names and instructions leave the prompt: about 1.7k tokens for each server that has long instructions. The switch applies with the lean runner session on or off. An entry that starts with `plugin:` is refused (the plugin's own servers are needed). With `tracker.via` `mcp`, an entry that contains `tracker.kind` is refused (the tracker's server is needed). An interactive session the owner starts is not touched. |
 | `command_runs` | `session` | Where an interactive `/plan`, `/work-on` or `/fix-deferred` runs. `session` runs it in the session the owner typed it in. `runner` hands it to the dashboard's background runner (`scripts/handoff.py`, the command's first action) and the session ends its turn; every owner card then comes through the dashboard. `--here` in the arguments, or `ASD_HANDOFF=0`, runs one command in the session anyway. A runner session never hands off. |
 | `knowledge` | `null` | The directory of the repository's knowledge files (`formats/repo-knowledge.md`): facts about this repository, apart from the instructions. Each area file loads for the roles and the change paths its front matter names, as the role's `REPO_KNOWLEDGE` field (a staged copy for a test author). With `features.learned_rules`, Phase 8b writes the build's repository lessons there instead of a rules file. |
 
@@ -261,7 +262,8 @@ them in its history.
   "packs": { "enable": ["authz"] },
   "glossary": "GLOSSARY.md",
   "knowledge": "docs/agent-knowledge",
-  "repo_skills": "off"
+  "repo_skills": "off",
+  "mcp_servers_off": ["meetings", "notes"]
 }
 ```
 

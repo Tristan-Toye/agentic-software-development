@@ -225,6 +225,7 @@ SCHEMA = {
     "packs": {"enable": _pack_list, "disable": _pack_list, "override": _pack_override},
     "glossary": _NULL_STR,
     "repo_skills": ("load", "off"),
+    "mcp_servers_off": _str_list_or_empty,
     "command_runs": ("session", "runner"),
     "knowledge": _NULL_STR,
     "closeout_review": {"command": _NULL_STR},
@@ -276,6 +277,13 @@ def validate(profile: dict) -> list[str]:
         return out
     if profile.get("features", {}).get("closeout_review") and not profile.get("closeout_review", {}).get("command"):
         out.append("features.closeout_review: is true, but closeout_review.command names no command")
+    tracker = profile.get("tracker", {})
+    kind = tracker.get("kind")
+    for name in profile.get("mcp_servers_off", []):
+        if name.startswith("plugin:"):
+            out.append(f"mcp_servers_off: {name!r} is a plugin's own server; the pipeline needs those")
+        elif tracker.get("via") == "mcp" and kind != "none" and kind in name.lower():
+            out.append(f"mcp_servers_off: {name!r} is the tracker's server (tracker.via is mcp, tracker.kind is {kind})")
     packs = profile.get("packs", {})
     both = sorted(set(packs.get("enable", [])) & set(packs.get("disable", [])))
     if both:
@@ -463,6 +471,11 @@ def selftest() -> int:
                 check("a pack enabled and disabled is refused",
                       any("both enabled and disabled" in e for e in validate(
                           _merge(defaults(), {"packs": {"enable": [some[0]], "disable": [some[0]]}}))))
+            check("mcp_servers_off defaults to an empty list", defaults()["mcp_servers_off"] == [])
+            check("a good mcp_servers_off list validates", validate(_merge(defaults(), {"mcp_servers_off": ["meetings", "notes"]})) == [])
+            check("the tracker's server is allowed off when the tracker is not read through MCP",
+                  validate(_merge(defaults(), {"tracker": {"kind": "linear", "via": "api"}, "mcp_servers_off": ["linear-server"]})) == []
+                  and validate(_merge(defaults(), {"tracker": {"kind": "none", "via": "mcp"}, "mcp_servers_off": ["notes"]})) == [])
             s = summary(repo)
             check("summary lists only the differences", "`contract_docs`" in s and "`features.visual_review`" in s
                   and "`features.adr`" not in s)
@@ -506,6 +519,11 @@ def selftest() -> int:
                     ({"review": {"frame_reviewers": "alice"}}, "review.frame_reviewers"),
                     ({"review": {"depth": "thorough"}}, "review.depth"),
                     ({"knowledge": ["docs"]}, "knowledge"),
+                    ({"mcp_servers_off": "meetings"}, "mcp_servers_off"),
+                    ({"mcp_servers_off": ["meetings", 3]}, "mcp_servers_off"),
+                    ({"mcp_servers_off": [""]}, "mcp_servers_off"),
+                    ({"mcp_servers_off": ["plugin:nav:nav"]}, "plugin's own server"),
+                    ({"tracker": {"kind": "linear", "via": "mcp"}, "mcp_servers_off": ["Linear-Server"]}, "tracker's server"),
                     ({"proofs": {"data_check": "maybe"}}, "proofs.data_check"),
                     ({"proofs": {"attach": "commit:../x"}}, "proofs.attach"),
                     ({"proofs": {"attach": "pr-links"}}, "proofs.attach"),
