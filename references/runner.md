@@ -169,7 +169,9 @@ the recorded checkpoints.
   time the CLI printed (an epoch after `|` or an ISO time; else it retries
   every 30 minutes, `ASD_RUNNER_LIMIT_WAIT`), then runs the same stage again
   from its checkpoints. `stop` ends a paused run.
-- **The model:** the orchestrator runs on `claude-opus-5-5`, passed as an exact
+- **The model:** the orchestrator runs on `claude-opus-5-5` (a fresh
+  `/work-on` under the build-model switch runs on another model: see below),
+  passed as an exact
   id (`ASD_RUNNER_MODEL` overrides it), never on an alias: `opus` resolves per
   login, and on one it resolved to `claude-fable-5-1` for a day. `--model` with
   Fable is refused before anything starts, and the model the session reports
@@ -192,11 +194,29 @@ the recorded checkpoints.
   smaller model: C-143 in `ledger/token-spend.md` gives the protocol, and
   `ledger/optimisations/scripts/phase_model_cost.py` prints the cost of each
   phase by model.
-- **A referee for a session on another model:** a session that
-  `ASD_RUNNER_MODEL` or `--phase-models` puts on a model other than the
-  default one does not rule alone. `scripts/hooks/referee_guard.py` refuses a
+- **The build-model switch (on by default):** a fresh `/work-on` starts on
+  `claude-sonnet-5-5` and sends each ruling to the `referee`, which runs on
+  the default model (the next rule). Most turns of a build run scripts and
+  read results, and the smaller model costs less for each turn. The rulings
+  stay with the default model. The switch is for one repository. The
+  dashboard shows it as "Build model" and writes
+  `~/.agentic/build-model.json` (`ASD_BUILD_MODEL_FILE`), and the runner
+  reads the file when a run starts. `{"<repo>": {"referee": false}}` turns
+  the switch off for that repository, and the entry `*` is the switch of
+  every repository with no entry of its own. With the switch off, the run
+  starts on the default model. `--model` and `ASD_RUNNER_MODEL` win over the
+  switch. An unfinished run keeps the model it started on, also after a
+  restart: the switch never changes a run in flight. Every other command
+  starts on the default model. `scripts/model_policy.py` states both model
+  ids.
+- **A referee for a session on another model:** a session that the
+  build-model switch, `ASD_RUNNER_MODEL` or `--phase-models` puts on a model
+  other than the default one does not rule alone.
+  `scripts/hooks/referee_guard.py` refuses a
   ruling line in the build log until the `referee` agent (the default model,
-  read-only) returned a verdict for it. `ASD_REFEREE=0` turns the guard off:
+  read-only) returned a verdict for it. The runner tells such a session the
+  rule at its start, in the words of the guard, so the session does not
+  learn it from a refused call. `ASD_REFEREE=0` turns the guard off:
   that is the arm of the experiment where the other model rules alone (C-145
   in `ledger/token-spend.md`).
 - **Gates settled once:** every stage is a new session running the command

@@ -78,6 +78,7 @@ import argparse
 import datetime
 import fcntl
 import glob
+import importlib.util
 import json
 import os
 import queue
@@ -103,7 +104,7 @@ import driver_modes  # noqa: E402
 import planning_runs  # noqa: E402
 import resume_pack  # noqa: E402
 import otel_receiver  # noqa: E402
-from model_policy import DEFAULT_MODEL, FORBIDDEN_MODEL  # noqa: E402
+from model_policy import DEFAULT_MODEL, FORBIDDEN_MODEL, REFEREED_MODEL  # noqa: E402
 ASK_OWNER = os.path.join(HERE, "ask_owner.py")
 PLUGIN = "agentic-software-development"
 
@@ -889,6 +890,8 @@ HOLD_MAX = 1   # after this many held ends (one: a task that never notifies is s
 # price, and ran every orchestrator on it for a day. The runner passes an exact id and checks the one the session
 # reports; ASD_RUNNER_MODEL overrides it (an Opus or Sonnet id). ASD_RUNNER_PHASE_MODELS (or --phase-models) gives single
 # phases their own model (`phase_models`): unset, every phase runs on the one model, as before.
+# A fresh /work-on starts on REFEREED_MODEL when the build-model switch of its repository is on (`initial_model`): the
+# referee guard (hooks/referee_guard.py) then sends each ruling to the referee. An unfinished run keeps its model.
 # DEFAULT_MODEL and FORBIDDEN_MODEL are stated once, in model_policy.py: the runner and both model hooks read them there.
 
 # ---- a smaller fixed prefix for runner sessions (ASD_RUNNER_LEAN, default on; "0" = the argv of 1.52.35 and before) ----
@@ -1041,14 +1044,64 @@ def compact_window(model: str) -> int:
     return min(max(n, 100000), 1000000)
 
 
-def runner_model(requested: str | None) -> str:
-    m = (requested or os.environ.get("ASD_RUNNER_MODEL") or DEFAULT_MODEL).strip()
+def runner_model(requested: str | None, fallback: str = "") -> str:
+    """The model id of a session: REQUESTED, else ASD_RUNNER_MODEL, else FALLBACK, else DEFAULT_MODEL. A model that
+    FORBIDDEN_MODEL matches stops the runner before anything starts."""
+    m = (requested or os.environ.get("ASD_RUNNER_MODEL") or fallback or DEFAULT_MODEL).strip()
     if FORBIDDEN_MODEL.search(m):
         raise SystemExit(f"run_dossier.py: model {m} is not allowed; the orchestrator runs on {DEFAULT_MODEL}")
     return m
 
 
 PHASE_MODEL_ENTRY = re.compile(r"^(?:([a-z-]+):)?(\d+|\*)=(\S+)$")
+
+
+def build_model_file() -> str:
+    return os.environ.get("ASD_BUILD_MODEL_FILE") or os.path.expanduser("~/.agentic/build-model.json")
+
+
+def referee_default(repo: str) -> bool:
+    """The build-model switch of REPO (the dashboard writes the file; references/owner-questions.md, "Build model"). On: a
+    fresh /work-on starts on REFEREED_MODEL and sends each ruling to the referee. `{"<repo>": {"referee": false}}` turns
+    it off for one repository; the entry `*` is the switch of every repository with no entry of its own. The switch is
+    on when the file, the entry or the key is missing, and when the file does not parse."""
+    data = read_json(build_model_file(), {})
+    data = data if isinstance(data, dict) else {}
+    entry = data.get(repo) if isinstance(data.get(repo), dict) else data.get("*")
+    return not (isinstance(entry, dict) and entry.get("referee") is False)
+
+
+def initial_model(requested: str | None, command: str, repo: str, prev: dict) -> str:
+    """The model a run starts on. In this order: `--model` (REQUESTED); ASD_RUNNER_MODEL; the model that an unfinished
+    run of COMMAND started on (PREV is its record; a record from before the `model` field started on DEFAULT_MODEL),
+    so a restart never changes the model of a run in flight; REFEREED_MODEL for a fresh /work-on of a repository whose
+    build-model switch is on; DEFAULT_MODEL."""
+    kept = ""
+    if prev.get("command") == command and prev.get("state") != "done":
+        kept = str(prev.get("model") or DEFAULT_MODEL)
+    return runner_model(requested, kept or (REFEREED_MODEL if command == "work-on" and referee_default(repo) else ""))
+
+
+_REFEREE_GUARD = None
+
+
+def referee_rule(command: str, model: str) -> str:
+    """The referee rule for a session that the referee guard covers (hooks/referee_guard.py: a guarded command on a model
+    other than the default one, the guard not turned off), in the words of the guard; "" for every other session. A
+    session that has the rule from its start does not spend a refused call in each stage to learn it."""
+    global _REFEREE_GUARD
+    if (os.environ.get("ASD_REFEREE") or "1").strip() == "0" or not model or model.startswith(DEFAULT_MODEL):
+        return ""
+    if _REFEREE_GUARD is None:
+        spec = importlib.util.spec_from_file_location(
+            "referee_guard", os.path.join(os.path.dirname(os.path.abspath(__file__)), "hooks", "referee_guard.py"))
+        guard, saved = importlib.util.module_from_spec(spec), list(sys.path)
+        try:
+            spec.loader.exec_module(guard)   # the hook puts its own folders first on sys.path
+        finally:
+            sys.path[:] = saved
+        _REFEREE_GUARD = guard
+    return f" (RUNNER: {_REFEREE_GUARD.rule_text()})" if command in _REFEREE_GUARD.model_guard.GUARDED else ""
 
 
 def phase_models(text: str | None, command: str, flag: bool = False) -> dict:
@@ -1752,13 +1805,15 @@ class Runner:
         self.command = command
         self.seed = seed_path(root, dossier) if command == "plan" and not items and SEED_RE.fullmatch(dossier) else ""
         self.items = items  # fix-deferred: the D-ids the owner selected, "D-1,D-3" (empty = all); after-merge: the merged PR numbers, "429,430"
-        self.model = runner_model(model) if command != "product-summary" else model
         self.permission_mode = permission_mode
         self.max_stages = max_stages
         self.ci_never_started: set[int] = set()
         self.parent_tries: dict[int, int] = {}   # parent PR -> resolve-merge runs the runner started for it
         prev = read_json(os.path.join(runs_dir(), run_key(root, dossier, command, items) + ".runner.json"), {}) or {}
         prev_acct = prev.get("account", "")
+        # A fresh /work-on takes the build-model switch of its repository; an unfinished run keeps its own model.
+        self.model = (initial_model(model, command, repo_of_key(run_key(root, dossier, command, items)), prev)
+                      if command != "product-summary" else model)
         # /work-on stacked on a re-plan's unmerged plan branch (committed mode): a restart of the same unfinished build
         # keeps the branch it was started with.
         if command == "work-on" and not plan_branch and prev.get("command") == "work-on" and prev.get("state") != "done":
@@ -1980,9 +2035,9 @@ class Runner:
 
     def claude_cmd(self) -> list[str]:
         cmd = shlex.split(os.environ.get("ASD_CLAUDE_BIN") or "claude")
-        cmd += ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-                "--permission-mode", self.permission_mode, "--append-system-prompt", runner_rules()]
         model = self.expected_model()
+        cmd += ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+                "--permission-mode", self.permission_mode, "--append-system-prompt", runner_rules() + referee_rule(self.command, model)]
         cmd += ["--model", model]
         # The keep-alive resume ping is claude_cmd() + --resume, so everything that shapes the prefix is built here only.
         lean = (os.environ.get("ASD_RUNNER_LEAN") or "1").strip() != "0"
@@ -5003,6 +5058,55 @@ def selftest_reserved(check) -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def selftest_initial_model(check) -> None:
+    """The model a run starts on: the flag, the environment, the unfinished run's own, the build-model switch, the default."""
+    saved = {k: os.environ.get(k) for k in ("ASD_BUILD_MODEL_FILE", "ASD_RUNNER_MODEL")}
+    with tempfile.TemporaryDirectory() as tmp:
+        f = os.path.join(tmp, "build-model.json")
+        os.environ["ASD_BUILD_MODEL_FILE"] = f
+        os.environ.pop("ASD_RUNNER_MODEL", None)
+
+        def switch(data) -> None:
+            with open(f, "w", encoding="utf-8") as fh:
+                fh.write(data if isinstance(data, str) else json.dumps(data))
+
+        try:
+            check("build model: with no file a fresh /work-on starts on the refereed model, and every other command on the default one",
+                  initial_model(None, "work-on", "app", {}) == REFEREED_MODEL
+                  and all(initial_model(None, c, "app", {}) == DEFAULT_MODEL for c in ("plan", "stub", "fix-deferred", "after-merge")))
+            switch({"app": {"referee": False}, "lib": {}})
+            check("build model: the switch is for one repository, and an entry with no key leaves it on",
+                  initial_model(None, "work-on", "app", {}) == DEFAULT_MODEL and initial_model(None, "work-on", "lib", {}) == REFEREED_MODEL
+                  and initial_model(None, "work-on", "other", {}) == REFEREED_MODEL)
+            switch({"*": {"referee": False}, "app": {"referee": True}})
+            check("build model: `*` is the switch of a repository with no entry of its own",
+                  initial_model(None, "work-on", "other", {}) == DEFAULT_MODEL and initial_model(None, "work-on", "app", {}) == REFEREED_MODEL)
+            switch("{not json")
+            check("build model: a file that does not parse reads as on", initial_model(None, "work-on", "app", {}) == REFEREED_MODEL)
+            switch([1, 2])
+            check("build model: a file that is not an object reads as on", initial_model(None, "work-on", "app", {}) == REFEREED_MODEL)
+            os.remove(f)
+            unfinished = {"command": "work-on", "state": "stopped", "model": DEFAULT_MODEL}
+            check("build model: an unfinished run keeps the model it started on, also a record from before the model field",
+                  initial_model(None, "work-on", "app", unfinished) == DEFAULT_MODEL
+                  and initial_model(None, "work-on", "app", {"command": "work-on", "state": "waiting"}) == DEFAULT_MODEL
+                  and initial_model(None, "work-on", "app", {"command": "work-on", "state": "running", "model": REFEREED_MODEL}) == REFEREED_MODEL)
+            check("build model: a finished run, or the record of another command, is not a run in flight",
+                  initial_model(None, "work-on", "app", {"command": "work-on", "state": "done", "model": DEFAULT_MODEL}) == REFEREED_MODEL
+                  and initial_model(None, "work-on", "app", {"command": "plan", "state": "running", "model": DEFAULT_MODEL}) == REFEREED_MODEL)
+            check("build model: --model wins over the model of the run in flight",
+                  initial_model(DEFAULT_MODEL, "work-on", "app", {"command": "work-on", "state": "running", "model": REFEREED_MODEL}) == DEFAULT_MODEL)
+            os.environ["ASD_RUNNER_MODEL"] = "claude-haiku-5-5"
+            check("build model: ASD_RUNNER_MODEL wins over the model of the run in flight and over the switch",
+                  initial_model(None, "work-on", "app", unfinished) == "claude-haiku-5-5" and initial_model(None, "plan", "app", {}) == "claude-haiku-5-5")
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+
 def selftest_main_lock(check) -> None:
     """The runner's status write never edits a committed-mode main checkout: notes, or WORKTREE GONE for an open branch."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -5044,6 +5148,11 @@ def selftest() -> int:
     os.environ["ASD_RULINGS_DIR"] = rulings_tmp
     # The owner's active-repos file would reserve slots for real repos and starve the fixture runs (children inherit this).
     os.environ["ASD_ACTIVE_REPOS_FILE"] = os.path.join(rulings_tmp, "no-active-repos.json")
+    # The owner's build-model switch would put the fixture /work-on runs on the refereed model (children inherit this).
+    os.environ["ASD_BUILD_MODEL_FILE"] = os.path.join(rulings_tmp, "build-model.json")
+    with open(os.environ["ASD_BUILD_MODEL_FILE"], "w", encoding="utf-8") as fh:
+        json.dump({"*": {"referee": False}}, fh)
+    os.environ.pop("ASD_REFEREE", None)   # the owner's referee switch would change what a fixture session is told
 
     def check(name: str, ok: bool) -> None:
         print(("ok   " if ok else "FAIL ") + name, flush=True)
@@ -5083,6 +5192,7 @@ def selftest() -> int:
 
     selftest_reserved(check)
     selftest_main_lock(check)
+    selftest_initial_model(check)
 
     def lines_of(path: str) -> list[dict]:
         try:
@@ -7356,6 +7466,32 @@ def selftest() -> int:
         check("phase models: the phase the next session starts picks the model, every other phase keeps the run's, and the session is started on it",
               to_four == "claude-sonnet-5-5" and to_five == DEFAULT_MODEL and argv_four[-2:] == ["--model", "claude-sonnet-5-5"]
               and rk.expected_model() == DEFAULT_MODEL)
+        bm_saved = os.environ["ASD_BUILD_MODEL_FILE"]
+        os.environ["ASD_BUILD_MODEL_FILE"] = os.path.join(tmp, "no-build-model.json")
+        try:
+            fresh = Runner(root, "W-249", "work-on", None, "auto", 1)
+            check("build model: with the switch on, a fresh /work-on records and starts its sessions on the refereed model; a plan stays on the default one",
+                  fresh.model == REFEREED_MODEL and fresh.state["model"] == REFEREED_MODEL and fresh.stage_model() == REFEREED_MODEL
+                  and fresh.expected_model() == REFEREED_MODEL and Runner(root, "W-250", "plan", None, "auto", 1).model == DEFAULT_MODEL)
+        finally:
+            os.environ["ASD_BUILD_MODEL_FILE"] = bm_saved
+        check("build model: the fixture switch is off, so every other fixture /work-on is on the default model", rk.model == DEFAULT_MODEL)
+        rule_saved = os.environ.pop("ASD_REFEREE", None)
+        try:
+            told = referee_rule("work-on", "claude-sonnet-5-5")
+            rules_of = lambda argv: argv[argv.index("--append-system-prompt") + 1]  # noqa: E731
+            check("referee rule: a session of a guarded command on another model is told the rule at its start, in the guard's words",
+                  "does not rule alone" in told and "agentic-software-development:referee" in told and "`ARBITRATION`" in told
+                  and rules_of(argv_four) == rules_of(plain) + told)
+            check("referee rule: a session on the default model, and a command the guard does not cover, get no such rule",
+                  "does not rule alone" not in rules_of(plain) and referee_rule("work-on", DEFAULT_MODEL) == "" and referee_rule("work-on", DEFAULT_MODEL + "[1m]") == ""
+                  and referee_rule("after-merge", "claude-sonnet-5-5") == "" and referee_rule("work-on", "") == "")
+            os.environ["ASD_REFEREE"] = "0"
+            check("referee rule: ASD_REFEREE=0 turns the rule off with the guard", referee_rule("work-on", "claude-sonnet-5-5") == "")
+        finally:
+            os.environ.pop("ASD_REFEREE", None)
+            if rule_saved is not None:
+                os.environ["ASD_REFEREE"] = rule_saved
         lean = argv_of(ASD_RUNNER_LEAN=None, ASD_RUNNER_COMPACT_WINDOW="0")
         sj = json.loads(lean[lean.index("--settings") + 1])
         check("lean on (the default): --settings turns context-mode off and lists the bundled skills by name only",

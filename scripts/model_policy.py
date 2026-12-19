@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """The one statement of which model the pipeline runs on.
 
-An orchestrator (the session that runs /plan, /work-on, /fix-deferred or /stub) runs on DEFAULT_MODEL. No session of
+An orchestrator (the session that runs /plan, /work-on, /fix-deferred or /stub) runs on DEFAULT_MODEL. One exception:
+a fresh /work-on of a repository whose build-model switch is on runs on REFEREED_MODEL, and each ruling of that session
+goes to the `referee`, which runs on DEFAULT_MODEL (run_dossier.py `initial_model`). No session of
 the pipeline runs on a model FORBIDDEN_MODEL matches: on one account the alias `opus` resolved to a Fable model, at a
 multiple of the price, and ran every orchestrator on it for a day. Four places enforce this and all read it here:
 
@@ -24,6 +26,8 @@ import re
 import sys
 
 DEFAULT_MODEL = "claude-opus-5-5"
+# The model of a session that does not rule alone: each of its rulings goes to the referee, on DEFAULT_MODEL.
+REFEREED_MODEL = "claude-sonnet-5-5"
 FORBIDDEN_MODEL = re.compile(r"fable", re.I)
 
 
@@ -44,6 +48,7 @@ def selftest() -> int:
     check("Opus, Sonnet and Haiku ids are allowed", not forbidden("claude-opus-5-5") and not forbidden("claude-sonnet-5-5") and not forbidden("claude-haiku-5-5"))
     check("no model is not a forbidden model", not forbidden(None) and not forbidden("") and not forbidden(5))
     check("the default model is allowed", not forbidden(DEFAULT_MODEL))
+    check("the refereed model is allowed, and it is another model than the default one", not forbidden(REFEREED_MODEL) and REFEREED_MODEL != DEFAULT_MODEL)
     print(f"selftest: {len(failures)} failure(s)")
     return 1 if failures else 0
 

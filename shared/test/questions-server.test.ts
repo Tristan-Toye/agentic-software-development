@@ -926,7 +926,7 @@ const cdir = mkdtempSync(join(tmpdir(), "chat-"))
 const fakeClaude = join(cdir, "claude.sh")
 writeFileSync(fakeClaude, `#!/bin/sh\necho "$*" >> ${cdir}/argv\nq=$(cat)\nprintf '{"result":"**echo:** %s"}\\n' "$q"\n`, { mode: 0o755 })
 const proc = Bun.spawn(["/opt/homebrew/bin/bun", "--no-install", join(import.meta.dir, "..", "questions", "server.ts")], {
-  env: { ...process.env, ASD_QUESTIONS_DIR: sdir, ASD_QUESTIONS_PORT: "0", ASD_QUESTIONS_NO_NOTIFY: "1", ASD_DISK_WATCH: "0", ASD_QUESTIONS_NO_SLACK: "1", ASD_SLACK_USER: "", ASD_RUNS_ROOTS: `${repoA}:${repoB}:${repoC}`, ASD_OPEN_WORK_DIR: odir, ASD_RUNS_DIR: runsDir, ASD_CLAUDE_PROJECTS: projects, ASD_RUNS_NO_GH: "1", ASD_RUNNER_BIN: fakeRunner, ASD_FAKE_ARGV: argvLog, ASD_BLOCK_LOG: blockLog, ASD_CLAUDE_BIN: fakeClaude, ASD_CHAT_DIR: join(cdir, "chats"), ASD_DM_AGENT_FILE: join(cdir, "dm-agent.json"), ASD_DELIVERY_FLOWS: join(cdir, "flows.json"), ASD_ACTIVE_REPOS_FILE: join(cdir, "no-active-repos.json") },
+  env: { ...process.env, ASD_QUESTIONS_DIR: sdir, ASD_QUESTIONS_PORT: "0", ASD_QUESTIONS_NO_NOTIFY: "1", ASD_DISK_WATCH: "0", ASD_QUESTIONS_NO_SLACK: "1", ASD_SLACK_USER: "", ASD_RUNS_ROOTS: `${repoA}:${repoB}:${repoC}`, ASD_OPEN_WORK_DIR: odir, ASD_RUNS_DIR: runsDir, ASD_CLAUDE_PROJECTS: projects, ASD_RUNS_NO_GH: "1", ASD_RUNNER_BIN: fakeRunner, ASD_FAKE_ARGV: argvLog, ASD_BLOCK_LOG: blockLog, ASD_CLAUDE_BIN: fakeClaude, ASD_CHAT_DIR: join(cdir, "chats"), ASD_DM_AGENT_FILE: join(cdir, "dm-agent.json"), ASD_DELIVERY_FLOWS: join(cdir, "flows.json"), ASD_BUILD_MODEL_FILE: join(cdir, "build-model.json"), ASD_ACTIVE_REPOS_FILE: join(cdir, "no-active-repos.json") },
   stdout: "pipe", stderr: "pipe",
 })
 const reader = proc.stdout.getReader()
@@ -1078,6 +1078,16 @@ try {
   const f3 = await fp({ repo: "repoA", flow: "stub", on: false })
   check("server: the last flow off is 409 with a message; an unknown repo is 404", f3.status === 409 && /at least one flow/.test(((await f3.json()) as any).error) && (await fp({ repo: "nope", flow: "stub", on: true })).status === 404)
   check("server: a foreign origin is refused", (await fetch(`${base}/api/delivery-flows`, { method: "POST", headers: { "content-type": "application/json", origin: "http://evil.example" }, body: JSON.stringify({ repo: "repoA", flow: "kanban", on: true }) })).status === 403)
+  const bp = (body: unknown, origin?: string) => fetch(`${base}/api/build-model`, { method: "POST", headers: { "content-type": "application/json", ...(origin ? { origin } : {}) }, body: JSON.stringify(body) })
+  const b0: any = await (await fetch(`${base}/api/build-model`)).json()
+  check("server: GET /api/build-model lists the repos with the referee on by default and the two model ids", b0.repos?.length >= 2 && b0.repos.every((v: any) => v.referee === true && /^claude-/.test(v.driver) && /^claude-/.test(v.judge) && v.driver !== v.judge), JSON.stringify(b0))
+  const b1 = await bp({ repo: "repoB", on: false })
+  const b2: any = await (await fetch(`${base}/api/build-model`)).json()
+  check("server: POST turns the referee off for that repo only, in the file the runner reads", b1.status === 200 && b2.repos.find((v: any) => v.repo === "repoB").referee === false && b2.repos.filter((v: any) => !v.referee).length === 1
+    && JSON.parse(readFileSync(join(cdir, "build-model.json"), "utf8")).repoB.referee === false, JSON.stringify(b2))
+  check("server: POST turns it on again", (await bp({ repo: "repoB", on: true })).status === 200 && ((await (await fetch(`${base}/api/build-model`)).json()) as any).repos.every((v: any) => v.referee === true))
+  check("server: a build-model POST with no boolean is 400, an unknown repo is 404, a foreign origin is 403",
+    (await bp({ repo: "repoA" })).status === 400 && (await bp({ repo: "nope", on: false })).status === 404 && (await bp({ repo: "repoA", on: false }, "http://evil.example")).status === 403)
   check("server: answered questions link to their dossier in /api/runs", rv.runs.find((r: any) => r.id === "W-1") === undefined)
   const sv: any = await (await fetch(`${base}/api/stubs`)).json()
   const c = sv.repos?.find((x: any) => x.repo === "repoC")?.stubs?.[0]
