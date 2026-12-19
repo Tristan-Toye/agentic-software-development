@@ -284,7 +284,11 @@ def decision_add(path: str, fields: dict) -> dict:
 
 # -- checklist --------------------------------------------------------------
 
-CHECKLIST_LINE_RE = re.compile(r"^\s*[-*]?\s*(?P<member>[^\s—:][^—:]*?)\s+—\s+(?P<cat>[^:]+?):\s*\S")
+# A member may hold `::` (`Type::method`); a single `:` still ends the read, so a prose
+# line with a colon before its dash is no checklist line.
+CHECKLIST_LINE_RE = re.compile(
+    r"^\s*[-*]?\s*(?P<member>[^\s—:](?:[^—:]|::)*?)\s+—\s+(?P<cat>[^:]+?):\s*\S"
+)
 
 
 CHECKLIST_ID_RE = re.compile(r"^(?:[A-Z]+\d+(?:\.\d+)*\s+)?(?:\[[^\]]*\]\s+)*")
@@ -582,6 +586,11 @@ def selftest() -> int:
         check("a bad dossier id is refused", refused(record_path, tmp, "deferred", "x"))
         text = "flush — return meaning: count written\n- flush — order: oldest first\nparse — empty case: 0\n"
         check("checklist members are read", checklist_members(text) == ["flush", "parse"])
+        check("a qualified member is read",
+              checklist_members("Store::flush — order: first\n- RB1.2 `Type::new` — error: refuses\n")
+              == ["Store::flush", "`Type::new`"])
+        check("a prose line with a colon before its dash is no member",
+              checklist_members("Note: see below — order: first\n") == [])
         check("an ID-prefixed checklist line reads the member, not the ID",
               checklist_members("RB1.1 CHECKPOINT_BUILD_TARGET — order: first\n"
                                 "- NU1.2 [whole-value] Queue.flush — return: n\nparse — x: y\n")
