@@ -84,6 +84,9 @@ import os
 import re
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from model_policy import FORBIDDEN_MODEL  # noqa: E402
+
 PLUGIN = "agentic-software-development:"
 
 FIELD_LINE = re.compile(r"^\s*([A-Z][A-Z0-9_]{2,}):", re.M)
@@ -263,7 +266,7 @@ def decide(event: dict) -> dict | None:
         return None
     tool_input = event.get("tool_input") or {}
     # No agent, of this plugin or any other, runs on Fable: it costs 2.5x Opus and the pipeline never needs it.
-    if event.get("tool_name") in ("Agent", "Task", "Workflow") and re.search(r"fable", json.dumps(tool_input.get("model", "")) + (json.dumps(tool_input.get("script", "")) if event.get("tool_name") == "Workflow" else ""), re.I):
+    if event.get("tool_name") in ("Agent", "Task", "Workflow") and FORBIDDEN_MODEL.search(json.dumps(tool_input.get("model", "")) + (json.dumps(tool_input.get("script", "")) if event.get("tool_name") == "Workflow" else "")):
         return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                 "permissionDecisionReason": "spawn guard: no agent runs on Fable. Orchestrators run on Opus, sub-agents on Sonnet or Haiku; drop the model or name one of those."}}
     if event.get("tool_name") == "Workflow":

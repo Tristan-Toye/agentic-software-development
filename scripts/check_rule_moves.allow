@@ -3,6 +3,12 @@
 The rule is here; the phase that names it carries the why
 A disagreement between this list and a phase is a defect in this list
 
+# The MCP proof upload is three batched steps (one message of prepare calls, one `proof_run.py put-uploads`, one
+# message of create calls) in place of three turns for each file; the rule is the same, the wording is new
+Under `tracker.via: mcp` a script cannot reach the tracker, so the session uploads:
+`mcp__linear-server__prepare_attachment_upload` (issue, filename, contentType, size), a `curl -X PUT --data-binary @<path>`
+Write `{key: url}` to a JSON file and run `attach` with `--ticket-urls <file>`
+
 # Part A: sentences rewritten by the ask policy (owner questions only for design, product or uncertainty)
 State your pick and continue on confirmation or silent assent.
 This is a revision; it goes to the user (below).

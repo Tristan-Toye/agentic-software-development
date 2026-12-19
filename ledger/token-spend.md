@@ -727,6 +727,122 @@ measurable claim, how to verify, and the result.
     no requests.
 - **Result**: pending.
 
+### C-139 — Digests for log output with no known format; tag counts of a checklist
+
+- **Change**: `run_gates.py` and `run_tests.py` clean a log before they print
+  its digest (colour codes stripped, blank lines dropped, a run of identical
+  lines collapsed to one with `(xN)`), and `run_gates.py` prints `log: <path>`.
+  For output with no recognised test format, `run_tests.py` prints the first
+  lines that match an error pattern, and the last lines only when none match.
+  `build_records.py` prints the tag counts of a checklist
+  (`N line(s): a [IT], b [UT], c untagged`).
+- **Why**: on one host (December 2026, 12,105 `/work-on` orchestrator
+  requests), 2,041 turns asked a recurring question about pipeline state, a
+  log or the dossier with `grep`, `tail` and `wc`: $97 at list prices. The
+  digests existed for the known formats; these are the gaps.
+- **Hypothesis**: fewer shell reads of a log after a red gate or suite. The
+  gain is small: the pool is a long tail of different questions.
+- **Verify**: `bookkeeping_requests.py` before and after; count the shell
+  reads that follow a `run_gates.py` or `run_tests.py` call.
+- **Result**: pending.
+
+### C-140 — `compose_payloads.py`: usage on a bad call, a short `--help`, one line for each payload
+
+- **Change**: a call with a missing or unknown argument prints the usage of
+  its mode; `--help` fits one screen; each written payload prints
+  `wrote <path> kind=<kind> fill: …`. The phase documents name the exact call.
+- **Why**: 97 turns in the C-139 window ran `compose_payloads.py --help` and
+  paid for the whole help text each time; 394 turns composed and sealed
+  payloads.
+- **Hypothesis**: the `--help` turns of this script go to near 0.
+- **Verify**: count the Bash calls that hold `compose_payloads.py --help` in
+  each `/work-on` session.
+- **Result**: pending.
+
+### C-141 — Proof uploads in one batch
+
+- **Change**: `proof_run.py put-uploads --manifest <file>` sends every
+  prepared upload in one call. The proof phase and `tracker.py` say: all
+  prepare calls in one message, one `put-uploads` call, all create calls in
+  one message.
+- **Why**: 202 turns in the C-139 window uploaded proof files one at a time,
+  three turns for each file (prepare, `curl`, create).
+- **Hypothesis**: about 3 turns per dossier for the proof upload, for any
+  number of files.
+- **Verify**: count the upload turns per dossier
+  (`prepare_attachment_upload`, `curl -X PUT`, `put-uploads`).
+- **Result**: pending.
+
+### C-142 — Independent calls in one message; repository questions to `code-scout`
+
+- **Change**: the runner's appended rules, `/work-on` and `/plan` say: calls
+  that do not depend on each other go in one message; commands that must run
+  in order go in one Bash call joined with `&&`; a repository question that
+  needs more than two reads goes to the `code-scout` agent.
+- **Why**: each message sends the whole context again. In the C-139 window
+  6.4% of 17,577 orchestrator responses held more than one tool call; 3,122
+  read turns followed a read turn ($151, plus $55 in `/plan`); `code-scout`
+  ran 7 times against 4,856 shell reads.
+- **Hypothesis**: the share of orchestrator responses with more than one tool
+  call rises, and the read turns that follow a read turn fall.
+- **Verify**: `measure_orchestrator_phases.py` for the requests per dossier;
+  the share of responses with more than one `tool_use` block.
+- **Result**: pending.
+
+### C-143 — A model for single phases (off by default); a measure for the model experiment
+
+- **Change**: `run_dossier.py --phase-models work-on:4=<model>,…` (or
+  `ASD_RUNNER_PHASE_MODELS`) gives the sessions of the named phases another
+  model; every other phase keeps the run's model. It is off by default, a
+  resumed session keeps its model, and a forbidden model is refused.
+  `ledger/optimisations/scripts/phase_model_cost.py` prints, for each dossier,
+  the cost at list prices by phase, role and model, and the build-log lines
+  that show rework.
+- **Why**: most orchestrator requests are mechanical (the classifier of
+  `bookkeeping_requests.py`: 29% only run pipeline scripts, 64% are other
+  mechanical calls, 2.4% carry a decision text or an edit), and each one pays
+  the price of the model that makes the decisions. Baseline on one host,
+  `/work-on`, 68 dossiers, 2026-12-08 to 2026-12-18: $3,730 at list prices,
+  of which the orchestrator $2,436 (65%) and the sub-agents $1,294.
+  Orchestrator dollars by phase: 0 and 1 $48, 2 $170, 3 $131, 4 $501, 5 $187,
+  6 $662, 7 $383, 8 $107, 9 $196, no checkpoint $53.
+- **Hypothesis**: a model at half the price saves at most half of a phase's
+  orchestrator cost: Phases 4 and 9 at most $348 (9% of the total), every
+  phase at most $1,218 (33%). The saving is real only when rework does not
+  rise: one more correction round costs sub-agent waves and orchestrator
+  turns. The earlier ruling that Phases 3, 5, 6 and 8 need the large model is
+  a prior, not a measurement.
+- **Verify**: three arms, at least three dossiers of similar size in each
+  (the `SIZE: built` line gives the size). Arm A: every phase on the default
+  model. Arm B: `work-on:4` and `work-on:9` on the smaller model. Arm C:
+  `ASD_RUNNER_MODEL` set to the smaller model. For each arm run
+  `phase_model_cost.py --dossier <ID> --root <repo>` and compare: dollars per
+  dossier and per 1,000 production lines; the ARBITRATION, FIX, QUESTION and
+  red-run counts; the findings the Phase 7 review kept; the owner's findings
+  on the pull request. Arm B or C replaces arm A when its cost is lower and
+  no quality count is worse.
+- **Result**: pending; no arm has run.
+
+### C-144 — One model policy; a guard for sessions the runner did not start
+
+- **Change**: `scripts/model_policy.py` is the one place that names the
+  default model and the forbidden one; the runner and the spawn guard read
+  it. `scripts/hooks/model_guard.py` (PreToolUse) denies the pipeline's own
+  calls (its scripts, its agents, the start of a command) in a `/plan`,
+  `/work-on`, `/fix-deferred` or `/stub` session whose newest reply came from
+  the forbidden model. Every other call and session passes; the guard fails
+  open; `ASD_MODEL_GUARD=0` turns it off.
+- **Why**: the runner pins the model of the sessions it starts, and the spawn
+  guard covers the sub-agents. A session that another client starts runs on
+  that client's model. On Fable each token costs twice the default model's
+  price (input $8 against $4, output $40 against $20 per million).
+- **Hypothesis**: no pipeline request on the forbidden model. In the newest
+  400 transcripts of one host, none of the 357 pipeline sessions ran on it;
+  the guard keeps it so.
+- **Verify**: `phase_model_cost.py --since <date>` shows no row with the
+  forbidden model.
+- **Result**: pending.
+
 ## Next measurement
 
 After the next runs, from the time the C-108–C-111 merge is pulled into the

@@ -483,6 +483,18 @@ A runaway agent stops two ways:
   secret-named file such as `.env` or `*.pem` (LRN-0044); a `git checkout`/`switch`
   without `-C` when the repo has several checkouts (LRN-0165). Each refusal
   names the form that passes. `ASD_BASH_GUARD=0` turns it off; it fails open.
+- **A model guard.** `hooks/hooks.json` runs `scripts/hooks/model_guard.py`
+  before Bash, Skill and spawn calls. The runner pins the model of the sessions
+  it starts; a session started another way (a desktop client's thread, a
+  terminal) takes the model that client has selected. In a `/plan`, `/work-on`,
+  `/fix-deferred` or `/stub` session whose newest reply came from a forbidden
+  model (Fable), the guard denies the pipeline's own calls: a plugin script, a
+  plugin agent, the Skill call that starts one of those commands. The reason
+  tells the session to stop and tells the owner to switch the model. Every
+  other call passes, and so does every session that ran none of those
+  commands. `scripts/model_policy.py` states the pinned model and the
+  forbidden pattern once, for the runner, the spawn guard and this guard.
+  `ASD_MODEL_GUARD=0` turns it off; it fails open.
 
 - **A hard block for the owner's agent.** `hooks/hooks.json` runs
   `shared/claude/hard-block.ts` before file tools and Bash. It does nothing

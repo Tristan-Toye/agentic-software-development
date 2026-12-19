@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""The one statement of which model the pipeline runs on.
+
+An orchestrator (the session that runs /plan, /work-on, /fix-deferred or /stub) runs on DEFAULT_MODEL. No session of
+the pipeline runs on a model FORBIDDEN_MODEL matches: on one account the alias `opus` resolved to a Fable model, at a
+multiple of the price, and ran every orchestrator on it for a day. Three places enforce this and all read it here:
+
+    run_dossier.py          pins the model of a runner session and stops a stage that reports another one
+    hooks/spawn_guard.py    refuses a sub-agent spawn that names a forbidden model
+    hooks/model_guard.py    refuses the pipeline's own calls in a session that runs on a forbidden model
+
+# Usage
+
+    model_policy.py --selftest
+
+No third-party imports: the hooks import this file on every tool call.
+"""
+
+from __future__ import annotations
+
+import re
+import sys
+
+DEFAULT_MODEL = "claude-opus-5-5"
+FORBIDDEN_MODEL = re.compile(r"fable", re.I)
+
+
+def forbidden(model: object) -> bool:
+    """Whether MODEL (an id or an alias, any case) is one the pipeline never runs on."""
+    return isinstance(model, str) and bool(FORBIDDEN_MODEL.search(model))
+
+
+def selftest() -> int:
+    failures: list[str] = []
+
+    def check(name: str, ok: bool) -> None:
+        if not ok:
+            failures.append(name)
+            print(f"FAIL {name}")
+
+    check("a Fable id and the alias are forbidden, in any case", forbidden("claude-fable-5-2") and forbidden("Fable") and forbidden("claude-fable-5-1[1m]"))
+    check("Opus, Sonnet and Haiku ids are allowed", not forbidden("claude-opus-5-5") and not forbidden("claude-sonnet-5-5") and not forbidden("claude-haiku-5-5"))
+    check("no model is not a forbidden model", not forbidden(None) and not forbidden("") and not forbidden(5))
+    check("the default model is allowed", not forbidden(DEFAULT_MODEL))
+    print(f"selftest: {len(failures)} failure(s)")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(selftest() if sys.argv[1:] == ["--selftest"] else (print(__doc__) or 0))

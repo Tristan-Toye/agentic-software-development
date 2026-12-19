@@ -929,6 +929,24 @@ def parse_log(text: str, vitest_json: str | None = None, root: str | None = None
 # --------------------------------------------------------------------- digest
 
 
+UNPARSED_ERR = re.compile(r"error TS\d+|\berror\b|\bERROR\b|\bFAIL(?:ED)?\b|\bpanicked\b|Traceback|\bnot ok\b|✗|✘")
+
+
+def clean_log_lines(text: str) -> list[str]:
+    """Log lines for a digest: colour codes stripped, blank lines dropped, a run of identical
+    lines collapsed into one with `(xN)`."""
+    rows: list[list] = []
+    for raw in ANSI_RE.sub("", text).splitlines():
+        line = raw.rstrip()
+        if not line.strip():
+            continue
+        if rows and rows[-1][0] == line:
+            rows[-1][1] += 1
+        else:
+            rows.append([line, 1])
+    return [l if n == 1 else f"{l} (x{n})" for l, n in rows]
+
+
 def format_body(
     parser: str,
     totals: Totals,
@@ -971,8 +989,15 @@ def format_body(
         if suites:
             out += [cut(l, line_chars) for l in suite_notes(log_text, root, max_failures)]
     else:
-        out.append("no recognized test output; last lines of the log (truncated, open the log for more):")
-        for l in log_text.splitlines()[-lines_n:]:
+        rows = clean_log_lines(log_text)
+        errs = [l for l in rows if UNPARSED_ERR.search(l)]
+        if errs:
+            out.append("no recognized test output; first error lines of the log (truncated, open the log for more):")
+            shown = errs[:lines_n]
+        else:
+            out.append("no recognized test output; last lines of the log (truncated, open the log for more):")
+            shown = rows[-lines_n:]
+        for l in shown:
             out.append("  " + cut(l, line_chars))
     return out
 
@@ -1124,6 +1149,8 @@ def single_run(args: argparse.Namespace, argv: list[str], display: str, log_path
             if signed:
                 suite.append(signed)
         out += "\n" + dossier_edit.log_or_say(args.build_log, suite)
+    if rc != 0:
+        out += f"\nlog: {log_path}"   # a failure's digest ends with the path of the full log
     print(out)
     return rc
 
@@ -2013,6 +2040,22 @@ test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; 
 
         rc = main(["--log", log_path, "--", "python3", "-c", "import sys; sys.exit(7)"])
         check("real run propagates the exit code", rc == 7)
+
+        import contextlib as _cl, io as _io
+        bad = ("import sys\nprint('\\x1b[31msrc/a.ts(3,1): error TS2322: bad\\x1b[0m')\nprint()\n"
+               "for _ in range(3): print('noise line')\nsys.exit(2)")
+        buf = _io.StringIO()
+        with _cl.redirect_stdout(buf):
+            rc = main(["--log", log_path, "--", "python3", "-c", bad])
+        lines = buf.getvalue().splitlines()
+        check("an unparsed failure shows the first error lines, colour stripped", rc == 2 and "  src/a.ts(3,1): error TS2322: bad" in lines
+              and "first error lines" in buf.getvalue())
+        check("a failure's digest ends with the log path", lines[-1] == f"log: {log_path}")
+        check("clean_log_lines drops blanks and collapses repeats", clean_log_lines("a\n\n\x1b[1mb\x1b[0m\nb\nb\n") == ["a", "b (x3)"])
+        buf = _io.StringIO()
+        with _cl.redirect_stdout(buf):
+            main(["--log", log_path, "--", "python3", "-c", "print('x')"])
+        check("a pass prints no closing log line", buf.getvalue().count("log: ") == 1)
 
         rc = main(["--vm", "nightwatch", "--", "true"])
         check("--vm without --workdir is unusable input", rc == 2)
