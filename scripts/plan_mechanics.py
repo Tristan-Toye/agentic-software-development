@@ -333,7 +333,12 @@ def cmd_review_payload(a):
                   indent([f"{n} — owner {o}, env {e}" for n, o, e in away])]
     if a.base_templates:
         parts.append(f"BASE_TEMPLATES: {a.base_templates}")
-    parts += ["CHECKLIST_RULES: |", indent(checklist_rules())]
+    # The spawn is a direct one, so its prompt carries the payload and the orchestrator types it: the
+    # 13 KB checklist travels as a file the reviewer reads whole, like compose_payloads.py --stage-blocks.
+    rules_path = os.path.join(staging(a), "contract-reviewer-checklist-rules.md")
+    with open(rules_path, "w", encoding="utf-8") as f:
+        f.write("\n".join(checklist_rules()) + "\n")
+    parts.append(f"CHECKLIST_RULES: {rules_path} (staged — read it whole, in parts with offset and limit if Read refuses the whole file)")
     body = "\n".join(parts).rstrip("\n") + "\n"
     out = a.out or os.path.join(staging(a), "contract-reviewer-payload.md")
     with open(out, "w", encoding="utf-8") as f:
@@ -813,7 +818,10 @@ def selftest():
         rc, out = call("review-payload", "--root", plan, "--dossier", "W-001", "--worktree", wt, "--paths", "src/flush.py")
         pay = open(os.path.join(plan, ".agent-staging", "plan-W-001", "contract-reviewer-payload.md")).read()
         check("review-payload content", rc == 0 and "CONTRACT_PATHS: src/flush.py" in pay and "  1. When x, the system shall y." in pay
-              and "CHECKLIST_RULES: |" in pay and "Is the empty case stated?" in pay and "lint=ok" in out)
+              and "Is the empty case stated?" not in pay and "lint=ok" in out)
+        rules_file = os.path.join(plan, ".agent-staging", "plan-W-001", "contract-reviewer-checklist-rules.md")
+        check("review-payload stages the checklist as a file the field names",
+              f"CHECKLIST_RULES: {rules_file} (staged" in pay and "Is the empty case stated?" in open(rules_file).read())
         crit_in = ["1. a (owner: tests/unit/test_a.py; env: local)", "2. b (owner: tests/it/test_b.py; env: local)",
                    "   continued", "3. c (owner: tests/unit/test_c.py; env: vm)", "4. d, no annotation",
                    "5. e (owner: tests/integration/test_e.py; env: ci)"]

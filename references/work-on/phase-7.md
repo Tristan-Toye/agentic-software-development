@@ -166,7 +166,7 @@ Spawn the round's reviewers in **one message** so they run concurrently:
   the shards the plan names for them: a shard that holds a `SECURITY-TRIGGERS`
   place, a shard that holds a GUI path. The script decides; you never type a
   set, and you log no `not due` line for either.
-  The full call: `python3 "${PLUGIN_ROOT}/scripts/compose_payloads.py" --kind reviewer --dossier <live dossier> --root <X> --host claude --out <X>/.agent-staging/payloads/<id>.md --set LENS=<pass> --review-base <baseline> --review-shard <shards.json>:<n>`. A bad call prints its own usage; never run `--help`.
+  The full call: `python3 "${PLUGIN_ROOT}/scripts/compose_payloads.py" --kind reviewer --dossier <live dossier> --root <X> --host claude --out <X>/.agent-staging/payloads/<id>.md --set LENS=<pass> --review-base <baseline> --review-shard <shards.json>:<n>`. Add `--run-evidence-from <the green run's run_tests.py log>` (it writes `RUN_EVIDENCE` from the digest and refuses a log that holds a failure) and `--arbitrations-from-log` (it writes `ARBITRATIONS` from the `ARBITRATION:`, `OWNER-RULING` and `PROVISIONAL-RULING` lines of `## Build log`, or `none`). What stays yours is `RULES` and `CONTEXT_DOCS` (`--set`). A bad call prints its own usage; never run `--help`.
 - **`tests` once, when it is due** (below). It is not sharded.
 - **`proof` once, when the proof phase took captures** (`ref_section` with
   `phase-proofs` and the heading "Phase 7 — the proof lens").
