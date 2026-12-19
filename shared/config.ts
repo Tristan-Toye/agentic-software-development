@@ -21,6 +21,9 @@ export type Config = {
   nav_redirect: boolean
   nav_small_bytes: number
   nav_grep_context: number
+  nav_rewrite: boolean
+  nav_read_windows: number
+  chain_hint: number
   no_poll_agents: string[]
   no_poll_sleep_max: number
   bash_rules_agents: string[]
@@ -43,6 +46,9 @@ export const DEFAULTS: Config = {
   nav_redirect: true,
   nav_small_bytes: 4000,
   nav_grep_context: 5,
+  nav_rewrite: true,
+  nav_read_windows: 0,
+  chain_hint: 3,
   no_poll_agents: ["implementer", "stub-materialiser"],
   no_poll_sleep_max: 5,
   bash_rules_agents: ["implementer", "stub-materialiser"],
@@ -101,6 +107,9 @@ export function configLoader(path: string): () => Config {
           nav_redirect: bool(raw.nav_redirect, DEFAULTS.nav_redirect),
           nav_small_bytes: num(raw.nav_small_bytes, DEFAULTS.nav_small_bytes),
           nav_grep_context: num(raw.nav_grep_context, DEFAULTS.nav_grep_context, 1),
+          nav_rewrite: bool(raw.nav_rewrite, DEFAULTS.nav_rewrite),
+          nav_read_windows: num(raw.nav_read_windows, DEFAULTS.nav_read_windows),
+          chain_hint: num(raw.chain_hint, DEFAULTS.chain_hint),
           no_poll_agents: strings(raw.no_poll_agents, DEFAULTS.no_poll_agents),
           no_poll_sleep_max: num(raw.no_poll_sleep_max, DEFAULTS.no_poll_sleep_max),
           bash_rules_agents: strings(raw.bash_rules_agents, DEFAULTS.bash_rules_agents),

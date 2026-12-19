@@ -62,6 +62,24 @@ nav_redirect: true
 nav_small_bytes: 4000
 # A grep with -A/-B/-C of at least this many lines on source is a read, not a search.
 nav_grep_context: 5
+# A Bash lookup that names its lines (sed -n 'A,Bp', head, tail, cat, a content grep) on such a
+# file is not refused: the hook runs it through the navigation engine (scripts/code_nav.py lines,
+# outline, grep) in the same turn, also when it feeds head, tail, cut -c or a grep filter through
+# a pipe. A command that is not a pure lookup (an unsafe pipe stage, a redirect, a variable, a
+# loop, a program such as pnpm or python3) is refused as before. ASD_NAV_REWRITE=0 turns the rewrite off.
+nav_rewrite: true
+# Read calls with offset or limit of one such file that pass before the next is refused with the
+# exact code_item / doc_section call (symbol or heading "@N-M"). The same refused call sent again
+# passes. 0: every windowed Read of a file above nav_small_bytes is refused once.
+nav_read_windows: 0
+
+# --- B2. lookup chains ----------------------------------------------------------------
+
+# When this many responses in a row make only lookup calls (Bash readers, grep, ls, find; Read, Grep,
+# Glob; the navigation tools), the orchestrator gets one hint, once per chain: send the lookups you
+# still need together in one response, and hand a longer question to code-scout. A response with any
+# other call, or with none, ends the chain. 0 turns the hint off.
+chain_hint: 3
 
 # --- C. no-polling guard --------------------------------------------------------------
 

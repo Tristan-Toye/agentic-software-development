@@ -22,9 +22,12 @@ spent their largest share of context on the same source file read in three,
 four, five `Read` windows, on `grep -n` without `| head`, and on documents read
 twice. Take a file's map with `code_outline`, then every item you will cite in
 one `code_item` call (`A | B::c`) and every heading in one `doc_section` call
-(`a | b`); a dossier only by `dossier_edit.py section`. The read guard refuses a
-4th window on one source file and a window over 200 lines on `.rs`, `.py`,
-`.cs` or `.md` files; repeating the identical call overrides it.
+(`a | b`); a dossier only by `dossier_edit.py section`. `@N-M` addresses
+lines in both, `code_grep` searches body text and `code_item` mode `api` gives
+the exposed interface. The read guard serves a plain `sed -n 'A,Bp'`, `head`,
+`tail`, `cat` or `grep` of such a file through the same engine, and refuses a
+`Read` window of a `.rs`, `.py`, `.cs` or `.md` file above 4 KB; repeating the
+identical call overrides it.
 
 **Keep the findings on disk as you go**, in
 `${RUN_ROOT}/.agent-staging/plan-<key>/findings.md` (`<key>` is the dossier id,

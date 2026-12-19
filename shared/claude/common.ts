@@ -15,6 +15,7 @@ export type HookInput = {
   agent_id?: string
   agent_type?: string
   tool_name?: string
+  tool_use_id?: string
   tool_input?: Record<string, any>
   source?: string
 }
@@ -102,6 +103,8 @@ export type SessionState = {
   windows?: Record<string, number>
   phaseReads?: string[]
   lastRefused?: string
+  // The lookup-chain hint (shared/lookup-chain.ts) was given in the chain that is running.
+  chainHinted?: string
 }
 const stateFile = (session: string) => join(dataDir(), `${session.replace(/[^\w.-]/g, "_")}.json`)
 

@@ -444,6 +444,8 @@ def selftest() -> int:
                            "vrt": {"local_check": "make vrt-tags", "ci_check": "VRT", "comment_marker": "<!-- vrt -->"}}})) == [])
             for mode in ("pr-inline", "ticket-links"):
                 check(f"proofs.attach {mode} validates", validate(_merge(defaults(), {"proofs": {"attach": mode}})) == [])
+            check("nav.enforce redirect is valid with nav.contract surface or off",
+                  all(validate(_merge(defaults(), {"nav": {"contract": c, "enforce": "redirect"}})) == [] for c in ("surface", "off")))
             check("get() dotted", get(repo, "tracker.kind") == "linear")
             check("new switches default off", feature(repo, "stress_test") is False
                   and feature(repo, "closeout_review") is False and get(repo, "glossary") is None
