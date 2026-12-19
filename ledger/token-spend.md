@@ -1151,6 +1151,70 @@ measurable claim, how to verify, and the result.
   without a reply in the question's chat, and the pull requests on which a
   session waited more than twice after a timeout.
 
+### C-158 — A merge conflict names the incoming changes that cause it
+
+- **Change**: `scripts/bisect_changes.py conflicts` lists, for each file
+  that conflicts when a base is merged, the incoming changes that take part
+  in the conflict. It tries the merge with one incoming change after the
+  other, in memory, and keeps a change when the conflict of the file
+  changes with it. `/resolve-merge` Step 2 runs it while the merge is
+  pending and reads the diff of each named change. The working tree, the
+  index, the refs and the object store stay as they are.
+- **Why**: a conflict is resolved well when the intent of both sides is
+  known. The session searched for the incoming change with `git log`,
+  `git show` and `git blame` on the path, and a base that is some weeks
+  ahead has more than a hundred incoming changes. In twelve days 32
+  command results held a `CONFLICT (` line: 14 in `/resolve-merge`, 15 in
+  `/work-on` and 3 in `/stub`.
+- **Hypothesis**: no token number is claimed. One command names the
+  changes, where the session ran several history commands for each file,
+  and the resolution reads the change that made the conflict.
+- **Verify**: the selftest builds repositories with a content conflict, two
+  changes on one region, a modify/delete conflict, a rename, a merge commit
+  as the incoming change and a probe bound, and it checks that a run during
+  a pending merge leaves the repository untouched. On two pending merges of
+  a large repository: 11 conflicted files against 177 incoming changes gave
+  6 named changes in 17 probes and 10 seconds; 10 files against 163
+  incoming changes gave 19 named changes in 42 probes and 26 seconds.
+- **Result**: pending. After ten days, count the `git log`, `git show` and
+  `git blame` commands between a `CONFLICT (` result and the merge commit
+  in `/resolve-merge` sessions, against the same count before this change,
+  and the share of those sessions that ran the script.
+
+### C-159 — The test selection answers in seconds
+
+- **Change**: the two slow paths of `scripts/affected_literals.py` are
+  gone, and the output is the same byte for byte. `importers` compared each
+  alias import with the stem of every tracked file; a suffix index, built
+  once for a run, answers it with a lookup (`scripts/mutation_run.py` uses
+  the same import graph). The default mode compiled one expression for each
+  token and searched every line of every test file with it; one pass over a
+  file now looks up the text after each quote in the set of tokens.
+- **Why**: in twelve days of sessions, 40 `importers` calls had a median of
+  117.5 seconds (90th percentile 208, longest 602), and 11 of them passed
+  the 120-second limit of the shell tool, so the session waited for a
+  background task and spent one more model call on it. The 127 calls of the
+  default mode had a median of 5.6 seconds, but a 90th percentile of 208.7
+  and a longest of 601. The selection rule itself stays. A wider rule was
+  measured on 186 changes of a repository with 3,285 test files: the files
+  that import a changed file directly are a median of 23, and all files
+  that reach it through imports are a median of 1,622, about half of the
+  suite, and 100 or fewer for only 30% of the changes.
+- **Hypothesis**: no token number is claimed, except one model call for
+  each call that passed the limit. A test round waits seconds for its
+  selection where it waited minutes.
+- **Verify**: each selftest keeps the loop it replaced as the reference and
+  compares the two on fixed and on generated inputs. On a repository of
+  about 10,500 tracked source files and 3,200 test files: `importers` for a
+  change of 10 commits went from 183 to 6 seconds, and for 40 commits from
+  209 to 10 seconds, with the same output; the default mode for a change of
+  one commit (581 tokens) went from 207 to 1.1 seconds, with the same 2,736
+  lines of output. For 10 commits (2,556 tokens) the old sweep did not end
+  in 600 seconds and the new one takes 1.5 seconds.
+- **Result**: measured as above. After ten days, read the duration of both
+  modes from the session records; no call passes the limit when the change
+  holds.
+
 ## Next measurement
 
 After the next runs, from the time the C-108–C-111 merge is pulled into the

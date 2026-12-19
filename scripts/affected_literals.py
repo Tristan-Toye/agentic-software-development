@@ -151,32 +151,68 @@ def build_groups(hunks: list[dict]) -> tuple[set[str], list[set[str]]]:
     return strong, groups
 
 
-def lit_re(token: str, quoted: bool) -> re.Pattern:
-    body = re.escape(token)
-    if quoted:
-        return re.compile(r"[\"']" + body + r"[\"']")
-    return re.compile(r"(?<![\w.])" + body + r"(?![\w])")
+def lit_re(token: str) -> re.Pattern:
+    """A `--literal` value that stands alone: not a part of a longer name or number, and not after a dot."""
+    return re.compile(r"(?<![\w.])" + re.escape(token) + r"(?![\w])")
 
 
-def sweep_file(text: str, strong: set[str], groups: list[set[str]], literals: list[str]) -> list[tuple[int, str]]:
-    """(line, token) hits when the file is affected, else []."""
+QUOTES = "\"'"
+QUOTE_RE = re.compile(r"[\"']")
+HEAD = 2  # the first characters of a token, which pick the lengths to try after a quote
+
+
+def sweep_plan(strong: set[str], groups: list[set[str]], literals: list[str]) -> dict:
+    """What `sweep_file` needs, built once for all files: the quoted tokens (the strong ones and those of every
+    group), the groups that each token is in, the lengths of the tokens that start with each head, and one
+    compiled expression per `--literal`."""
+    member: dict[str, list[int]] = {}
+    for n, group in enumerate(groups):
+        for tok in group:
+            member.setdefault(tok, []).append(n)
+    quoted = set(strong) | set(member)
+    lengths: dict[str, set[int]] = {}
+    for tok in quoted:
+        lengths.setdefault(tok[:HEAD], set()).add(len(tok))
+    return {"strong": set(strong), "member": member, "quoted": quoted,
+            "lengths": {head: sorted(sizes) for head, sizes in lengths.items()},
+            # a token shorter than HEAD is its own head
+            "head_sizes": sorted({len(head) for head in lengths}, reverse=True),
+            "literals": [(tok, lit_re(tok)) for tok in sorted(set(literals))]}
+
+
+def sweep_file(text: str, plan: dict) -> list[tuple[int, str]]:
+    """(line, token) hits when the file is affected, else []. A quoted token hits a line that holds it between
+    two quote characters. The scan reads each line once: the characters after a quote are a head, the head gives
+    the lengths of the tokens that start with it, and a text of such a length counts when a quote closes it and
+    it is a token. The cost does not grow with the number of tokens (one expression per token per file took
+    minutes), and a line that is full of quotes costs one lookup per quote."""
     lines = text.splitlines()
-
-    def hits_of(tokens, quoted):
-        out = []
-        for tok in sorted(tokens):
-            rx = lit_re(tok, quoted)
-            for i, line in enumerate(lines, 1):
-                if rx.search(line):
-                    out.append((i, tok))
-        return out
-
-    found = hits_of(strong, True) + hits_of(literals, False)
-    for group in groups:
-        g = hits_of(group, True)
-        if len({t for _, t in g}) >= 2:
-            found += g
-    return sorted(set(found))
+    quoted, lengths, head_sizes, member = plan["quoted"], plan["lengths"], plan["head_sizes"], plan["member"]
+    at: dict[str, set[int]] = {}
+    if quoted:
+        for i, line in enumerate(lines, 1):
+            if '"' not in line and "'" not in line:
+                continue
+            end = len(line)
+            for m in QUOTE_RE.finditer(line):
+                first = m.end()
+                for size in head_sizes:
+                    for length in lengths.get(line[first:first + size], ()):
+                        stop = first + length
+                        if stop < end and line[stop] in QUOTES and line[first:stop] in quoted:
+                            at.setdefault(line[first:stop], set()).add(i)
+    count: dict[int, int] = {}
+    for tok in at:
+        for n in member.get(tok, ()):
+            count[n] = count.get(n, 0) + 1
+    # a group counts when the file spells two or more of its tokens
+    full = {n for n, c in count.items() if c >= 2}
+    found = {(i, tok) for tok, where in at.items()
+             if tok in plan["strong"] or any(n in full for n in member.get(tok, ())) for i in where}
+    for tok, rx in plan["literals"]:
+        if tok in text:
+            found |= {(i, tok) for i, line in enumerate(lines, 1) if rx.search(line)}
+    return sorted(found)
 
 
 def baseline_of(dossier: str) -> str:
@@ -203,6 +239,7 @@ def run(root: str, dossier: str, base: str | None, head: str | None, literals: l
     git(root, "rev-parse", "--verify", base + "^{commit}")
     diff = git(root, "diff", "-U2", "--no-color", base, *([head] if head else []))
     strong, groups = build_groups(parse_diff(diff))
+    plan = sweep_plan(strong, groups, literals)
     tests = [p for p in git(root, "ls-tree", "-r", "--name-only", base).splitlines()
              if is_test(p) and not p.endswith(SKIP_SUFFIX)]
     out: list[str] = []
@@ -213,7 +250,7 @@ def run(root: str, dossier: str, base: str | None, head: str | None, literals: l
             continue
         try:
             with open(full, encoding="utf-8", errors="replace") as fh:
-                hits = sweep_file(fh.read(), strong, groups, literals)
+                hits = sweep_file(fh.read(), plan)
         except OSError:
             continue
         if not hits:
@@ -349,7 +386,21 @@ def _stem(path: str) -> str:
     return re.sub(r"\.(?:[mc]?[jt]sx?|py)$", "", path)
 
 
-def resolve_specifier(spec: str, from_rel: str, known: set[str], stems: dict[str, list[str]]) -> list[str]:
+def suffix_index(stems: dict[str, list[str]]) -> dict[str, list[str]]:
+    """Every path suffix of every stem, cut at `/` boundaries (the whole stem included), mapped to the stems
+    that end with it. Built once per graph, so an alias lookup is a dictionary read, not a scan of all stems."""
+    index: dict[str, list[str]] = {}
+    for stem in stems:
+        index.setdefault(stem, []).append(stem)
+        cut = stem.find("/")
+        while cut != -1:
+            index.setdefault(stem[cut + 1:], []).append(stem)
+            cut = stem.find("/", cut + 1)
+    return index
+
+
+def resolve_specifier(spec: str, from_rel: str, known: set[str], stems: dict[str, list[str]],
+                      suffixes: dict[str, list[str]]) -> list[str]:
     """The tracked files a module specifier names, from the file `from_rel`. A relative specifier resolves by the
     disk rules (extension, `index`); an alias (`@/x`, `~/x`, `src/x`) or a dotted Python path by its path suffix."""
     py = from_rel.endswith(".py")
@@ -368,13 +419,10 @@ def resolve_specifier(spec: str, from_rel: str, known: set[str], stems: dict[str
     if not py and "/" not in spec:
         return []  # a bare package name
     tail = spec.replace(".", "/") if py else JS_EXT_RE.sub("", re.sub(r"^(?:@|~)/", "", spec))
-    out: list[str] = []
-    for stem, files in stems.items():
-        for form in (tail, tail + "/index", tail + "/__init__"):
-            if stem == form or stem.endswith("/" + form):
-                out += files
-                break
-    return out
+    hit: dict[str, None] = {}  # a stem that matches under two forms counts once
+    for form in (tail, tail + "/index", tail + "/__init__"):
+        hit.update(dict.fromkeys(suffixes.get(form, ())))
+    return [f for stem in hit for f in stems[stem]]
 
 
 def import_graph(root: str, files: list[str]) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
@@ -383,6 +431,7 @@ def import_graph(root: str, files: list[str]) -> tuple[dict[str, set[str]], dict
     stems: dict[str, list[str]] = {}
     for f in files:
         stems.setdefault(_stem(f), []).append(f)
+    suffixes = suffix_index(stems)
     imports: dict[str, set[str]] = {}
     reexports: dict[str, set[str]] = {}
     for rel in files:
@@ -400,9 +449,9 @@ def import_graph(root: str, files: list[str]) -> tuple[dict[str, set[str]], dict
                 specs += [m.group(2) for m in rx.finditer(text)]
             res = [m.group(2) for m in JS_REEXPORT_RE.finditer(text)]
         for spec in specs:
-            imports.setdefault(rel, set()).update(t for t in resolve_specifier(spec, rel, known, stems) if t != rel)
+            imports.setdefault(rel, set()).update(t for t in resolve_specifier(spec, rel, known, stems, suffixes) if t != rel)
         for spec in res:
-            reexports.setdefault(rel, set()).update(t for t in resolve_specifier(spec, rel, known, stems) if t != rel)
+            reexports.setdefault(rel, set()).update(t for t in resolve_specifier(spec, rel, known, stems, suffixes) if t != rel)
     return imports, reexports
 
 
@@ -567,6 +616,118 @@ def selftest() -> int:
               text.startswith("AFFECTED_SPECS: none") and "NO-IMPORTER src/orphan.ts" in text)
         code, text = run_importers(tmp, ["app/svc.py"], None, None)
         check("importers: a Python test importing the changed module is selected", "tests/test_svc.py (imports app/svc.py)" in text)
+    # the one-pass sweep answers as the old loop did: one expression per token, searched in every line
+    def oracle_sweep(text: str, strong: set[str], groups: list[set[str]],
+                     literals: list[str]) -> list[tuple[int, str]]:
+        """The pre-plan sweep, kept here whole as the reference for `sweep_file`."""
+        lines = text.splitlines()
+
+        def hits_of(tokens, quoted):
+            out = []
+            for tok in sorted(tokens):
+                body = re.escape(tok)
+                rx = re.compile(r"[\"']" + body + r"[\"']" if quoted else r"(?<![\w.])" + body + r"(?![\w])")
+                out += [(i, tok) for i, line in enumerate(lines, 1) if rx.search(line)]
+            return out
+
+        found = hits_of(strong, True) + hits_of(literals, False)
+        for group in groups:
+            g = hits_of(group, True)
+            if len({t for _, t in g}) >= 2:
+                found += g
+        return sorted(set(found))
+
+    import random
+    rs = random.Random(7)
+    atoms = ["id", "name", "it's", 'say \\"hi\\"', "a b", "total", "x.y", "26", "é", "", "'", '"', "id2", "na",
+             "a\u2028b", "tab\there"]
+
+    def phrase() -> str:
+        if rs.random() < 0.7:
+            return rs.choice(atoms)
+        return rs.choice(atoms) + rs.choice([" ", "_", ""]) + rs.choice(atoms)
+
+    def some_line() -> str:
+        parts = []
+        for _ in range(rs.randint(0, 6)):
+            q1, q2 = rs.choice("\"'"), rs.choice("\"'")
+            parts.append(rs.choice(["", "x = ", ", ", "[", "f(", "id", "total.", "26", " "]) + q1 + phrase() + q2)
+        return "".join(parts) + rs.choice(["", " // id", " 26", "\r", " name.total", "\u2028 'id'"])
+
+    wrong = []
+    for case in range(300):
+        strong_t = {phrase() for _ in range(rs.randint(0, 4))}
+        groups_t = [{phrase() for _ in range(rs.randint(1, 5))} for _ in range(rs.randint(0, 4))]
+        lits_t = [rs.choice(["26", "id", "x.y", "total", "é", "na"]) for _ in range(rs.randint(0, 3))]
+        text_t = "\n".join(some_line() for _ in range(rs.randint(0, 12)))
+        got_t = sweep_file(text_t, sweep_plan(strong_t, groups_t, lits_t))
+        if got_t != oracle_sweep(text_t, strong_t, groups_t, lits_t):
+            wrong.append(case)
+    check("the one-pass sweep equals the old loop on generated files: %s" % wrong[:5], not wrong)
+    dense = "'" * 9 + '"' * 3 + "x'" + '"'
+    crowd = [{"''"}, {"'", ""}, {"'\"", '"' * 3, "x"}, {"'" * 4, "x'"}, {"'" * 9 + '"' * 3 + "x"}]
+    check("sweep: a line that is full of quotes answers as the old loop did",
+          all(sweep_file(dense, sweep_plan(toks, [], [])) == oracle_sweep(dense, toks, [], []) for toks in crowd)
+          and sweep_file(dense, sweep_plan({"'" * 4}, [], [])) == [(1, "'" * 4)])
+    plan_t = sweep_plan({"old_name"}, [{"id", "name", "total"}], ["26"])
+    check("sweep: a strong token between mixed quotes hits; one group token alone does not; two do",
+          sweep_file("a = \"old_name'\nb = 'id'\n", plan_t) == [(1, "old_name")]
+          and sweep_file("cols = ['id', \"name\"]\n", plan_t) == [(1, "id"), (1, "name")])
+    check("sweep: a literal needs its word boundary, a quoted token its two quotes",
+          sweep_file("n = 26\nm = 126\nk = x.26\nold_name\n", plan_t) == [(1, "26")])
+
+    # the suffix index answers an alias import as the old scan of every stem did
+    def oracle_resolve(spec: str, from_rel: str, stems: dict[str, list[str]]) -> list[str]:
+        """The pre-index loop over every stem, kept here as the reference for `suffix_index`."""
+        py = from_rel.endswith(".py")
+        if not py and "/" not in spec:
+            return []
+        tail = spec.replace(".", "/") if py else JS_EXT_RE.sub("", re.sub(r"^(?:@|~)/", "", spec))
+        out: list[str] = []
+        for stem, files in stems.items():
+            for form in (tail, tail + "/index", tail + "/__init__"):
+                if stem == form or stem.endswith("/" + form):
+                    out += files
+                    break
+        return out
+
+    paths = ["lib/orders.ts", "mylib/orders.ts", "src/lib/orders.ts", "a/b.ts", "a/b.tsx", "a/b/index.ts",
+             "a/b/c.ts", "x/a/b/index.js", "pkg/mod.py", "pkg/sub/__init__.py", "pkg/sub/leaf.py", "top.ts",
+             "index.ts", "x/index/index.ts", "src/x/index/index.ts", "web/app/index.tsx", "web/app/util.js"]
+    stems_t: dict[str, list[str]] = {}
+    for f in paths:
+        stems_t.setdefault(_stem(f), []).append(f)
+    sfx = suffix_index(stems_t)
+    known_t = set(paths)
+    specs_t = ["@/lib/orders", "~/lib/orders.js", "src/lib/orders", "lib/orders", "orders", "a/b", "@/a/b.tsx",
+               "@/a/b/index", "b/index", "a/b/c", "index", "@/index", "x/index", "@/x/index/index", "app",
+               "web/app", "@/web/app/util.js", "@/missing/file", "@/", "mylib/orders", "@//a/b", "pkg.mod",
+               "pkg.sub", "pkg.sub.leaf", "sub.leaf", "pkg", "mod", "leaf.py"]
+    bad = [(sp, frm) for frm in ("src/t.ts", "tests/t.py") for sp in specs_t
+           if sorted(resolve_specifier(sp, frm, known_t, stems_t, sfx)) != sorted(oracle_resolve(sp, frm, stems_t))]
+    check("alias resolution equals the old scan of every stem: %s" % bad[:3], not bad)
+    rnd = random.Random(3)
+    words = ["a", "b", "lib", "index", "orders", "x"]
+    gen = ["/".join(rnd.choice(words) for _ in range(rnd.randint(1, 4))) + rnd.choice([".ts", ".tsx", ".py", ".js"])
+           for _ in range(200)]
+    gstems: dict[str, list[str]] = {}
+    for f in gen:
+        gstems.setdefault(_stem(f), []).append(f)
+    gsfx = suffix_index(gstems)
+    gspecs = ["@/" + "/".join(rnd.choice(words) for _ in range(rnd.randint(1, 3))) for _ in range(300)]
+    check("alias resolution equals the old scan on generated stems",
+          all(sorted(resolve_specifier(sp, "src/t.ts", set(gen), gstems, gsfx))
+              == sorted(oracle_resolve(sp, "src/t.ts", gstems)) for sp in gspecs)
+          and all(sorted(resolve_specifier(sp.replace("/", ".")[2:], "t.py", set(gen), gstems, gsfx))
+                  == sorted(oracle_resolve(sp.replace("/", ".")[2:], "t.py", gstems)) for sp in gspecs))
+    check("alias: a tail that ends a longer directory name has no boundary",
+          resolve_specifier("@/lib/orders", "src/t.ts", known_t, stems_t, sfx) == ["lib/orders.ts", "src/lib/orders.ts"])
+    check("alias: two files with one stem both resolve",
+          sorted(resolve_specifier("@/a/b", "src/t.ts", known_t, stems_t, sfx))
+          == ["a/b.ts", "a/b.tsx", "a/b/index.ts", "x/a/b/index.js"])
+    check("alias: no match is empty", resolve_specifier("@/nope/x", "src/t.ts", known_t, stems_t, sfx) == [])
+    check("alias: a stem matching under two forms is listed once",
+          resolve_specifier("@/x/index", "src/t.ts", known_t, stems_t, sfx).count("x/index/index.ts") == 1)
     print("selftest: %d failure(s)" % len(failures))
     return 1 if failures else 0
 
