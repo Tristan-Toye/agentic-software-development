@@ -65,7 +65,8 @@ nav_grep_context: 5
 # A Bash lookup that names its lines (sed -n 'A,Bp', head, tail, cat, a content grep) on such a
 # file is not refused: the hook runs it through the navigation engine (scripts/code_nav.py lines,
 # outline, grep) in the same turn, also when it feeds head, tail, cut -c or a grep filter through
-# a pipe. A command that is not a pure lookup (an unsafe pipe stage, a redirect, a variable, a
+# a pipe, and when a variable in the path is set once, earlier, to a plain value by the same command.
+# A command that is not a pure lookup (an unsafe pipe stage, a redirect, any other variable, a
 # loop, a program such as pnpm or python3) is refused as before. ASD_NAV_REWRITE=0 turns the rewrite off.
 nav_rewrite: true
 # Read calls with offset or limit of one such file that pass before the next is refused with the
