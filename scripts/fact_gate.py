@@ -1,0 +1,1194 @@
+#!/usr/bin/env python3
+"""Hold a change until every measured fact that needs an answer has one: the code changed and the fact is gone, or the build log carries a ruling for it.
+
+A review finding that a script can measure must not depend on a reviewer who sees it and an
+orchestrator who acts on it. Some facts the `rf_*.py` producers measure are of that kind: a
+lint rule the change switched off, a list of values that now exists twice, a dependency nothing
+imports, a helper written a second time, a call that drops the outcome it was given. A second
+source is the build log itself: a `NOTICED:` line that names a file of this change is a problem
+the build saw in its own code, and an `OBJECTION:` line is a reviewer's finding that the
+contract, a behaviour or the approach must be different. A third is the contract: after the
+merge the dossier's `## Contract` is amended by hand, so a member whose signature the code no
+longer carries is a change that nobody recorded. This script collects all of them and matches
+them with the rulings in the dossier's `## Build log`. It prints what is open and exits 1 while
+one item is open.
+
+# Usage
+
+    fact_gate.py --root DIR --base SHA [--head HEAD] --dossier PATH [--pr-section] [--out FILE.json] [--log]
+    fact_gate.py --root DIR --base SHA --dossier PATH --crs FILE.md [--round N] [--fix-noticed KEY|all ...] [--log]
+    fact_gate.py --self [--root DIR] [--base SHA]
+    fact_gate.py --selftest
+
+Prints one line per item, open ones first, then one summary line:
+
+    OPEN   suppression  apps/api/store.ts acme/tenant-scope  — apps/api/store.ts:310  comment — oxlint-disable-next-line; no reason given (4 places in this file)
+    OPEN   noticed      apps/api/auth.ts:153  — latent-bug — the call is not refused while the organisation is set up
+    OPEN   objection    OBJECTION-design-1  — apps/api/mint.ts:40  should-fix — the mint returns expiresInSeconds, and no client reads it
+    RULED  value-set    apps/api/kinds.ts [active,closed,+2]  — owner-accepted: DR-4 keeps the worker free of the API package
+    FIXED  noticed      apps/api/poll.ts:74  — 1a2b3c4 the poller waits for the lock
+    BAD    FACT-RULED: discarded apps/api/bind.ts bindChat — follow-up: later  (the tag `follow-up` is not for a discarded outcome)
+    FACT-GATE: 9 items, 6 answered, 3 open | FACT-GATE: no item needs an answer
+
+`--pr-section` prints instead the Markdown that the PR description must carry, so that the
+person who reviews the PR reads every exception the build kept: `## Kept exceptions` (the ruled
+facts) and `## Known issues` (the `NOTICED:` items that were kept, and those in files the change
+did not touch). `--log` appends the summary line to the dossier's Build log.
+
+`--crs FILE.md` writes the open measured facts as a change-request document in the form
+`check_crs.py` checks, one `## CR-<n>` per item, so that the Phase 7 fix round takes them like a
+lens's requests (`compose_payloads.py --crs`). With `--log` it also appends one ledger line per
+request, `r1 facts: CR-facts-<n> ... [cat: fact-<kind>] — accepted blocker`. `--round N` names the
+review round: the requests of round 2 start at `CR-1001`, those of round 3 at `CR-2001`, so an id
+names one request in the whole build.
+
+An open `noticed` item joins that document only when `--fix-noticed <key>` names it (the key as
+the `OPEN` line prints it; `all` takes every open one): a problem that a person or a lens
+described needs its triage first, and this flag is how a triage of `blocker` reaches the fix
+round. A key that is not an open `noticed` item is refused with exit 2.
+
+`--self` is for the agent that writes the code, before it reports: the measured facts on the lines
+its branch wrote, each with what to change, and no dossier. The base is the commit the current
+branch started from (the oldest entry of its reflog) unless `--base` names one. It prints
+`FACT-SELF: <n> open` or `FACT-SELF: none` and exits 1 while a fact is open. `verify_return.py
+--facts` measures the same on the returned branch, so a fact the agent leaves comes back to it.
+Both leave out the compiler pass (`discarded`), which takes a minute or more: the run over the
+whole change measures it.
+
+# The items
+
+| Kind | Measured by | Key |
+|---|---|---|
+| `suppression` | `rf_suppressions.py`: a suppression comment, a type escape, a rule switched off, an ignore entry, a skipped test | `<path> <rule>` |
+| `value-set` | `rf_value_sets.py`: a list of values that exists at a second place | `<path> [v1,v2,+n]` |
+| `unused-dep` | `rf_dependencies.py`: a new runtime dependency that nothing uses | `<manifest> <name>` |
+| `twin` | `rf_twins.py`: a new function whose body another function has | `<path> <name>` |
+| `discarded` | `rf_ts_semantics.py`: a call that drops the outcome its callee returns | `<path> <callee>` |
+| `swallowed-error` | `rf_error_paths.py`: a `catch` that drops the error it caught, in TypeScript and JavaScript (the `failure/swallow` markers of `review_signals.py`; a handler that only checks input is left out) | `<path> <function>` |
+| `long-function` | `rf_observables.py`: a function this change wrote, or made longer, past the profile's `review.function_lines` | `<path> <name>` |
+| `noticed` | a build-log line `NOTICED: <path[:line]> — <kind> — <issue>` whose path the change touched, or whose path names no file of the repository (a wrong path must not hide the item) | `<path[:line]>` |
+| `objection` | a build-log line `OBJECTION: <id> — <path:line> — <severity> — <claim>`, which the review round's script writes for each `OBJECTION-n` section a reviewer filed | `<id>`, as `OBJECTION-design-1` (`OBJECTION-design-r2-1` from round 2) |
+| `set-aside` | a ledger line whose newest triage is `follow-up` or `escalate`, for a change request that no `NOTICED:` line names | the request's ledger id, as `CR-design-3` |
+| `contract-drift` | `rf_contract_drift.py`, once the build log has a `MERGE` line: a member of `## Contract` whose signature the code does not carry, or that the code does not have | `<path> <member>` |
+
+# The answers
+
+1. Change the code. The fact is gone at the next run. For a `noticed` item, log
+   `NOTICED-FIXED: <path[:line]> — <commit> <what changed>`; the commit must be in this change.
+   For an `objection`, amend the contract, write the tests first, change the code, and log
+   `OBJECTION-AMENDED: <id> — <commit> <what changed> [cat: <slug>]`; the commit must be in this
+   change. The slug names the kind of finding as a ledger line does, so that Phase 8c counts it.
+2. Or rule it, one build-log line per item:
+
+       FACT-RULED: <kind> <key> — <tag>: <reason>
+
+| Tag | Meaning | The reason must name | Not for |
+|---|---|---|---|
+| `not-a-defect` | the fact is correct and is no problem here | a `path:line` that shows it | |
+| `rule-misfit` | the rule or check does not fit this case | why, in four words or more | `noticed`, `objection` |
+| `third-party` | generated or vendored code, or a library forces the form | which, in four words or more | `noticed`, `discarded` |
+| `owner-accepted` | the owner decided to keep it | a `DR-<n>` of this dossier, or the id of an `OWNER-RULING` line | |
+| `follow-up` | real, and tracked outside this change | a tracker key, a dossier id, a deferred id or a URL | `suppression`, `discarded`, `swallowed-error`, a `long-function` this change wrote, a `noticed` defect on lines this change wrote, and a `blocking` objection |
+
+For an `objection`, `not-a-defect` says that the present form is right: the reason names the
+place that shows it (the reader the reviewer did not find, the caller that needs the member).
+A `blocking` objection is amended here, shown wrong, or accepted by the owner. The build alone
+never moves it to a later change.
+
+The `REVIEW-LENS:` line of a review return names the objections that return filed. An id it names
+with no `OBJECTION:` line in the build log is an open item that no ruling answers: append the
+line the review result holds (`objections[].line`), or run the pass again.
+
+A `set-aside` item has one answer: the `NOTICED:` line that names the request's id. The triage
+decided that this round does not fix the request, so that line is all that tracks it. With the
+line the item is gone, and the `noticed` item of that place is held and listed as any other.
+
+A `contract-drift` item has two answers, and no tag but `rule-misfit` (the comparison read the
+two signatures wrongly). When the code is right, the contract takes its signature:
+`rf_contract_drift.py --root <root> --dossier <dossier> --amend --log <dossier>` writes it and
+logs `CONTRACT-AMEND:`. When the contract is right, the code changes back. A member that the
+code no longer has leaves `## Contract` by hand. What the comparison never reads as drift (a
+line the formatter wrapped, the body of a function) is in the header of that script. A member
+of a test file is not held once the build log has a `TESTS-SPLIT:` line: the tests branch has
+the file.
+
+A `follow-up` must name something a person will meet again. A tracker key or a URL is taken as
+written. A dossier id (`W-<n>`) must be a dossier of this repository. A deferred id (`D-<n>`)
+must be an item of this dossier's deferred record that is not `wontfix`
+(`build_records.py deferred add` writes the item and prints its id), and it is refused when the
+repository profile turns the deferred report off (`features.deferred: false`): nobody reads the
+record there, so the id tracks nothing.
+
+The change is what `--base..--head` wrote, measured from a later commit when one bounds it
+better (`review_signals.change_base`): the newest `SYNC: merged <target>@<sha>` commit of the
+build log, or the merge base when `--base` is a target branch that moved. The target's merged
+code is never held against this change; a `NOTE   base:` line says when the base moved.
+
+A defect kind is one that names `bug`, `race`, `security`, `supply-chain`, `data-loss`,
+`correctness`, `regression` or `leak`. A defect on lines this change wrote is fixed here, shown
+not to be one, or accepted by the owner. The build alone never moves it to a later change. The
+change wrote the lines when the file is new, when an added line of the range lies within three
+lines of the place, or when the `NOTICED:` line names no line number. A defect in the older code
+of a file the change touched may be a `follow-up` with its tracker key: the open line says which
+of the two it is (`[lines of this change]`, `[older code]`).
+
+Exit codes: 0 no item is open; 1 an item is open or a ruling is not valid; 2 unusable input.
+
+No third-party imports: this runs wherever python3 does.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import importlib
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+import dossier_edit
+import review_shards
+import review_signals as rs
+
+PRODUCERS = ("rf_suppressions", "rf_value_sets", "rf_dependencies", "rf_twins", "rf_ts_semantics", "rf_observables", "rf_error_paths")
+# What one agent's return is measured with: every producer but the compiler pass, which takes a minute or more.
+# The whole-change run (Phase 7, the PR gate) uses PRODUCERS.
+FAST_PRODUCERS = tuple(p for p in PRODUCERS if p != "rf_ts_semantics")
+KINDS = ("suppression", "value-set", "unused-dep", "twin", "discarded", "swallowed-error", "long-function", "noticed", "objection", "set-aside", "contract-drift")
+DASH = r"(?:—|–|--)"
+NOTICED = re.compile(r"^\s*-?\s*NOTICED:\s*(.+?)\s*$")
+RULED = re.compile(r"^\s*-?\s*FACT-RULED:\s*(\S+)\s+(.+?)\s+" + DASH + r"\s+([A-Za-z-]+):\s*(.*?)\s*$")
+KEPT = re.compile(r"^\s*[-*]?\s*`?FACT-KEPT:`?\s*(\S+)\s+(.+?)\s+" + DASH + r"\s+(.+?)\s*$")
+FIXED = re.compile(r"^\s*-?\s*NOTICED-FIXED:\s*(.+?)\s+" + DASH + r"\s+([0-9a-f]{7,40})\b\s*(.*?)\s*$")
+# What the review round's script writes for an `OBJECTION-n` section (workflows/phase7-review.js), and its answer by a change.
+OBJECTION = re.compile(r"^\s*-?\s*OBJECTION:\s*(%s)\s+" % review_shards.OBJECTION_ID + DASH + r"\s+(\S+)\s+" + DASH + r"\s+(blocking|should-fix)\s+" + DASH + r"\s+(.+?)\s*$")
+AMENDED = re.compile(r"^\s*-?\s*OBJECTION-AMENDED:\s*(%s)\s+" % review_shards.OBJECTION_ID + DASH + r"\s+([0-9a-f]{7,40})\b\s*(.*?)\s*$")
+# An objection that a `REVIEW-LENS:` line names and that has no `OBJECTION:` line: nobody can read what it says.
+LOST = ("filed by `%s`; its `OBJECTION:` line is not in the build log. Append the line the review result holds "
+        "(`objections[].line`), or run the pass again. No ruling answers an objection nobody can read")
+CATEGORY = re.compile(r"\[cat:\s*[a-z0-9][a-z0-9-]*\s*\]")
+# A ledger line of a review round or of the closeout review, and the class its triage gave the request.
+TRIAGED = re.compile(r"^\s*-?\s*(?:r\d+ [a-z]+|closeout):\s+((?:CR|DEFECT)-[a-z]+-\d+|CL-\d+)\b(.*)$")
+TRIAGE_CLASS = re.compile(r"(?:accepted|retriaged|" + DASH + r")\s+(blocker|follow-up|escalate)\b")
+SET_ASIDE = ("the ledger classes it `%s`, and no `NOTICED:` line names it, so nothing tracks it. Log `NOTICED: <path:line> — <kind> — "
+             "%s <issue>`, or fix it in this round and log it `retriaged blocker`")
+LOCATION = re.compile(r"^`?([^\s`:]+)(?::(\d+)(?:[-–](\d+))?)?`?")
+NEAR = 3  # a NOTICED line number is of the head it was written on: lines move a little before the gate reads it
+ANCHOR = re.compile(r"[\w./@()\[\]-]+\.[A-Za-z0-9]+:\d+")
+DECISION = re.compile(r"\bDR-\d+\b")
+QUESTION = re.compile(r"\b[\w.-]*Q\d+\b")
+TRACKER_KEY = re.compile(r"\b(?!DR-\d|D-\d|W-\d)[A-Z][A-Z0-9]*-\d+\b|https?://\S+")
+DEFERRED_ID = re.compile(r"\bD-\d+\b")
+DOSSIER_ID = re.compile(r"\bW-\d+\b")
+DEFECT = re.compile(r"bug|race|security|supply-chain|data-loss|correctness|regression|leak")
+EXCEPTIONS_HEADING = "## Kept exceptions"
+ISSUES_HEADING = "## Known issues"
+
+# tag -> (the kinds it is not for, what the reason must name)
+TAGS = {
+    "not-a-defect": (("contract-drift",), "a `path:line` that shows it"),
+    "rule-misfit": (("noticed", "objection"), "why, in four words or more"),
+    "third-party": (("noticed", "discarded", "contract-drift"), "which code or library, in four words or more"),
+    "owner-accepted": (("contract-drift",), "a `DR-<n>` of this dossier or the id of an `OWNER-RULING` line"),
+    "follow-up": (("suppression", "discarded", "swallowed-error", "contract-drift"), "a tracker key, a dossier id, a deferred id or a URL"),
+}
+MERGED = re.compile(r"^\s*[-*]?\s*MERGE\b", re.M)  # from this line on `dossier_edit.py sync-contract` refuses
+SPLIT = re.compile(r"^\s*[-*]?\s*TESTS-SPLIT:", re.M)
+HELP = """Answer each OPEN item. Change the code so that the fact is gone, or add one build-log line:
+  FACT-RULED: <kind> <key> — <tag>: <reason>
+Tags: not-a-defect (name the path:line that shows it) | rule-misfit | third-party | owner-accepted (name the DR-<n> or the OWNER-RULING id) | follow-up (name the tracker key; never for a suppression, a discarded outcome, a swallowed error, a long function or a defect that this change wrote).
+A NOTICED item that this change must fix: run again with `--crs FILE.md --fix-noticed <key>`, and the fix round takes the document.
+A fixed NOTICED item closes with: NOTICED-FIXED: <path[:line]> — <commit> <what changed>
+An OBJECTION item: amend the contract, write the tests first, change the code, then log OBJECTION-AMENDED: <id> — <commit> <what changed> [cat: <slug>].
+Or rule it: not-a-defect (name the path:line that shows the present form is right) | third-party | owner-accepted | follow-up (never for a blocking one).
+A SET-ASIDE item: the triage classed the request `follow-up` or `escalate`. Log the NOTICED line that names its id, or fix it in this round.
+A CONTRACT-DRIFT item: when the code is right, run `rf_contract_drift.py --root <root> --dossier <dossier> --amend --log <dossier>`; when the contract is right, change the code back. The one tag is rule-misfit."""
+
+
+# What the fix round is asked for, per measured kind: (the requirement, the change, the rule at stake).
+FIX = {
+    "suppression": ("Remove the suppression at {where} and fix what the rule reports",
+                    "Delete the suppression and change the code so that the rule passes. When the rule cannot fit this code, "
+                    "change nothing here and say why in your return: the orchestrator rules it.",
+                    "A rule that a change switches off needs a recorded reason (`fact_gate.py`, kind `suppression`)"),
+    "value-set": ("Keep the list of values at {where} in one place",
+                  "Import the list from the place that already holds it, or move it to a module that both places import, "
+                  "and delete the second copy.",
+                  "Duplicated knowledge: two places that must change together"),
+    "unused-dep": ("Remove the dependency that nothing uses ({key})",
+                   "Delete the entry from the manifest and update the lockfile with the repository's install command, "
+                   "or use the package where this change needs it.",
+                   "A dependency that the code does not use adds attack surface and install time, and no function"),
+    "twin": ("Use the existing function in place of the copy at {where}",
+             "Call the function that already exists (export it from its module when needed) and delete the copy.",
+             "Duplicated knowledge: two places that must change together"),
+    "discarded": ("Handle the outcome that the call at {where} drops",
+                  "Read the value the callee returns: return the failure to the caller, or act on it here when this code is "
+                  "the last that can. When that changes a signature or a promise of the contract, stop and return `CONTRACT-CHANGE:`.",
+                  "ASD 1: an expected failure is a return value that the caller must handle"),
+    "swallowed-error": ("Handle the error that the handler at {where} drops",
+                        "Name the error that the handler catches and carry it: return it in the failure value, log it with the "
+                        "repository's logger, or throw with it as the `cause`. When the drop is right (a cleanup that must not "
+                        "fail, a fallback that the contract names), change nothing and say so in your return with the "
+                        "`path:line` that shows it: the orchestrator rules it.",
+                        "A failure that leaves no trace: the handler hides the cause from the caller and from the log"),
+    "long-function": ("Split the function at {where} into named steps",
+                      "Extract the steps of the function into named functions of the same module, each at one level of detail, "
+                      "until the body is under the limit. Keep the behaviour and every signature of the contract. When the function "
+                      "is one flat list with no steps (a table, one switch over a closed set), change nothing and say so in your "
+                      "return: the orchestrator rules it.",
+                      "One altitude per function: a body past the limit mixes the steps with their detail (profile `review.function_lines`)"),
+}
+
+
+# A long function that is older than this change: the change takes back what it added, and no more.
+GROWN_FIX = ("Take the lines this change added out of the function at {where}",
+             "Move what this change added to the function into named functions of the same module, so that the function is no "
+             "longer than it was before this change. The older body is not this change's to split.",
+             FIX["long-function"][2])
+# The same for a `noticed` item that the triage made a blocker (`--fix-noticed`).
+NOTICED_FIX = ("Fix the problem the build noticed at {where}",
+               "Change the code so that the problem is gone. When the code is right as it is, change nothing and name in "
+               "your return the `path:line` that shows it: the orchestrator rules it.",
+               "A problem that the build saw in the code it wrote is fixed in the change that wrote it (`fact_gate.py`, kind `noticed`)")
+ROUND_IDS = 1000  # round k numbers its requests from (k - 1) * ROUND_IDS + 1
+
+
+def fix_of(item: dict) -> tuple[str, str, str]:
+    """(the requirement, the change, the rule at stake) for ITEM."""
+    if item["kind"] == "long-function" and not item.get("new", True):
+        return GROWN_FIX
+    return FIX.get(item["kind"], NOTICED_FIX)
+
+
+def open_measured(res: dict) -> list[dict]:
+    return sorted((i for i in res["items"] if i["state"] == "open" and i["kind"] in FIX),
+                  key=lambda i: (KINDS.index(i["kind"]), i["key"]))
+
+
+def open_noticed(res: dict) -> list[dict]:
+    return [i for i in res["items"] if i["state"] == "open" and i["kind"] == "noticed"]
+
+
+def noticed_to_fix(res: dict, asked: list[str]) -> tuple[list[str], list[str]]:
+    """(the keys of the open `noticed` items that ASKED names, the entries of ASKED that name none). `all` names every one."""
+    have = [i["key"] for i in open_noticed(res)]
+    want = [squeeze(a) for a in asked]
+    if "all" in want:
+        return have, [a for a in want if a != "all" and a not in have]
+    return [k for k in have if k in want], [a for a in want if a not in have]
+
+
+def crs_document(res: dict, round_no: int = 1, noticed: tuple | list = ()) -> tuple[str, list[str]]:
+    """(the open measured facts, and the open `noticed` items whose key is in NOTICED, as a change-request
+    document; their ledger lines). ('', []) when there is none. The measured facts come first, so a later
+    run that adds a `noticed` item keeps their numbers."""
+    todo = open_measured(res) + [i for i in open_noticed(res) if i["key"] in noticed]
+    if not todo:
+        return "", []
+    doc = ["# Change requests — facts (round %d)" % round_no, ""]
+    ledger = []
+    for n, item in enumerate(todo, (round_no - 1) * ROUND_IDS + 1):
+        title, required, rule = fix_of(item)
+        title = title.format(where=item["where"], key=item["key"])
+        where = item["where"]
+        siblings = "the fact producers list every place in this change, each as its own request"
+        if item["kind"] == "noticed":
+            siblings = "the build log, which names this one place"
+            if not re.search(r":\d", where):  # `check_crs.py` wants a line; the NOTICED line names the file only
+                where += ":1 (the build log names the file, no line)"
+        doc += ["## CR-%d: %s" % (n, title),
+                "- Location: %s" % where,
+                "- Observed: %s" % item["text"],
+                "- Required: %s" % required,
+                "- Behaviour held fixed: every test of the suite stays green and no contract member changes.",
+                "- Rule: %s" % rule,
+                "- Severity: blocking",
+                "- Siblings: none (searched: %s)" % siblings,
+                ""]
+        ledger.append("r%d facts: CR-facts-%d %s — %s [cat: fact-%s] — accepted blocker" % (round_no, n, title, item["where"], item["kind"]))
+    return "\n".join(doc), ledger
+
+
+def squeeze(text: str) -> str:
+    return re.sub(r"\s+", " ", text.replace("`", "")).strip()
+
+
+def kept_in(report: str) -> dict[tuple[str, str], str]:
+    """{(kind, key): reason} of the `FACT-KEPT: <kind> <key> — <reason>` lines of an agent's report: the
+    open facts its author left in place and says are right. A claim for the orchestrator to rule, never
+    a ruling: only a `FACT-RULED:` line of the build log closes a fact."""
+    out: dict[tuple[str, str], str] = {}
+    for line in report.splitlines():
+        m = KEPT.match(line)
+        if m and m.group(1) in KINDS:
+            out[(m.group(1), squeeze(m.group(2)))] = m.group(3)
+    return out
+
+
+def measured(root: str, base: str, head: str, producers: tuple = PRODUCERS) -> tuple[list[dict], list[str]]:
+    """(the gated items of every producer, one note per producer that could not measure)."""
+    items: list[dict] = []
+    notes: list[str] = []
+    for name in producers:
+        mod = importlib.import_module(name) if isinstance(name, str) else name
+        label = getattr(mod, "__name__", str(name))
+        try:
+            if hasattr(mod, "gated_with_note"):
+                got, note = mod.gated_with_note(root, base, head)
+                if note:
+                    notes.append(f"{label}: not measured — {note}")
+            else:
+                got = mod.gated(root, base, head)
+        except ValueError:
+            raise
+        except Exception as err:  # a producer that breaks must not open the gate silently
+            notes.append(f"{label}: not measured — {type(err).__name__}: {err}")
+            continue
+        items += got
+    return items, notes
+
+
+def wrote(span: tuple[int, int] | None, added: set[int] | None, is_new: bool) -> bool:
+    """True when the change wrote the place: a new file, no line number to check, or an added line within NEAR of SPAN."""
+    if is_new or span is None or added is None:
+        return True
+    return any(span[0] - NEAR <= n <= span[1] + NEAR for n in added)
+
+
+def noticed_items(log: str, changed: set[str], added: dict[str, set[int]] | None = None, new_files: set[str] | None = None) -> tuple[list[dict], list[dict]]:
+    """(the NOTICED items in files of this change, those in other files). A line without
+    `<location> — <kind> — <issue>` is no item: it has no place to check. ADDED (the added line numbers
+    per path) and NEW_FILES tell whether the change wrote the place (`written_here`); without them it did."""
+    own: list[dict] = []
+    outside: list[dict] = []
+    seen: set[str] = set()
+    for line in log.splitlines():
+        m = NOTICED.match(line)
+        if not m or m.group(1).lower().startswith("none"):
+            continue
+        parts = re.split(r"\s+" + DASH + r"\s+", m.group(1), maxsplit=2)
+        loc = LOCATION.match(parts[0]) if len(parts) == 3 else None
+        if not loc or "/" not in loc.group(1) and "." not in loc.group(1):
+            continue
+        key = squeeze(parts[0].split(" (")[0])
+        if key in seen:
+            continue
+        seen.add(key)
+        path = loc.group(1)
+        span = (int(loc.group(2)), int(loc.group(3) or loc.group(2))) if loc.group(2) else None
+        item = {"kind": "noticed", "key": key, "where": key, "path": path, "issue_kind": squeeze(parts[1]).lower(), "text": "%s — %s" % (squeeze(parts[1]), squeeze(parts[2])),
+                "written_here": wrote(span, None if added is None else added.get(path, set()), new_files is None or path in new_files)}
+        (own if path in changed else outside).append(item)
+    return own, outside
+
+
+PIPELINE_PATH = re.compile(r"^(\./)*(\.discovery|\.agent-staging)/")
+NO_FILE = ("the path names no file of this repository, so nobody can tell whether this change wrote the place. Log the problem "
+           "again with the right `path:line`, then rule this line `not-a-defect: <the right path:line>` — ")
+
+
+def unplaced(root: str, head: str, outside: list[dict]) -> tuple[list[dict], list[dict]]:
+    """(the NOTICED items whose path names nothing in the tree of HEAD, the other items of OUTSIDE). A wrong path made
+    an item of a file this change wrote look like one in another file, and those are only listed. A pipeline file and
+    a path outside the repository are no such item: the tree never holds them."""
+    lost: list[dict] = []
+    rest: list[dict] = []
+    for item in outside:
+        path = item["path"].rstrip("/")
+        there = (PIPELINE_PATH.match(path) or os.path.isabs(path) or path.startswith("~")
+                 or subprocess.run(["git", "-C", root, "cat-file", "-e", "%s:%s" % (head, path)], capture_output=True).returncode == 0)
+        if there:
+            rest.append(item)
+        else:
+            lost.append(dict(item, text=NO_FILE + item["text"], written_here=True))
+    return lost, rest
+
+
+def objection_items(log: str) -> list[dict]:
+    """The OBJECTION items of the build LOG, one per id: a reviewer's finding whose fix moves a contract member, a
+    behaviour or a test. The review round's script writes the line, so the item exists whether or not anybody rules it.
+    An id that a `REVIEW-LENS:` line names and no `OBJECTION:` line holds is an item too, marked `lost`."""
+    out: list[dict] = []
+    seen: set[str] = set()
+    for line in log.splitlines():
+        m = OBJECTION.match(line)
+        if not m or m.group(1) in seen:
+            continue
+        seen.add(m.group(1))
+        claim = re.sub(r"\s*\(r\d+ [^()]*\)$", "", squeeze(m.group(4)))   # the pass that filed it, which the script appends
+        out.append({"kind": "objection", "key": m.group(1), "where": m.group(2).strip("`"), "severity": m.group(3),
+                    "text": "%s — %s" % (m.group(3), claim)})
+    for oid, filed_by in review_shards.filed_objections(log):
+        if oid not in seen:
+            seen.add(oid)
+            out.append({"kind": "objection", "key": oid, "where": "no-location", "severity": "blocking", "lost": True,
+                        "text": LOST % filed_by})
+    return out
+
+
+def set_aside_items(log: str) -> list[dict]:
+    """The change requests whose newest ledger line classes them `follow-up` or `escalate` and that no `NOTICED:`
+    line names. The triage decided that this round does not fix them, and the `NOTICED:` line is what the gate
+    holds and what the PR description lists: without it the request is tracked by nobody."""
+    newest: dict[str, tuple[str, str]] = {}
+    for line in log.splitlines():
+        m = TRIAGED.match(line)
+        classes = TRIAGE_CLASS.findall(m.group(2)) if m else []
+        if classes:
+            place = ANCHOR.search(m.group(2))
+            newest[m.group(1)] = (classes[-1], place.group(0) if place else newest.get(m.group(1), ("", "no-location"))[1])
+    noted = "\n".join(l for l in log.splitlines() if NOTICED.match(l))
+    return [{"kind": "set-aside", "key": cr, "where": where, "lost": True, "text": SET_ASIDE % (triage, cr)}
+            for cr, (triage, where) in newest.items()
+            if triage != "blocker" and not re.search(r"(?<![\w-])%s(?![\w-])" % re.escape(cr), noted)]
+
+
+def contract_items(root: str, dossier_text: str, log: str) -> tuple[list[dict], list[str]]:
+    """(the contract members whose signature the code does not carry, a note when the comparison could not run).
+    None before the merge: until then `dossier_edit.py sync-contract` keeps the two equal."""
+    if not MERGED.search(log):
+        return [], []
+    try:
+        import rf_contract_drift
+        held = rf_contract_drift.gated(root, dossier_text)
+    except Exception as err:  # a comparison that breaks must not open the gate silently
+        return [], ["rf_contract_drift: not measured — %s: %s" % (type(err).__name__, err)]
+    split = bool(SPLIT.search(log))
+    return [i for i in held if not (split and i["no_file"] and rs.TEST_PATH.search(i["path"]))], []
+
+
+def in_change(root: str, base: str, head: str, sha: str) -> bool:
+    def ancestor(a: str, b: str) -> bool:
+        return subprocess.run(["git", "-C", root, "merge-base", "--is-ancestor", a, b], capture_output=True).returncode == 0
+    return ancestor(sha, head) and not ancestor(sha, base)
+
+
+def tracking(root: str, dossier_id: str) -> dict:
+    """What a `follow-up` may name besides a tracker key: {deferred, dossiers}. `deferred` is the ids of this
+    dossier's deferred items that are not `wontfix`, or None when the profile turns the deferred report off.
+    `dossiers` is the ids of the repository's dossiers. Both are read from ROOT and from its main checkout."""
+    import glob
+    import repo_profile
+    homes = list(dict.fromkeys([os.path.realpath(root), repo_profile.main_checkout(root)]))
+    try:
+        on = bool(repo_profile.load(root)["features"]["deferred"])
+    except Exception:  # a profile that does not load stops the session elsewhere
+        on = True
+    deferred: set[str] | None = set() if on else None
+    dossiers: set[str] = set()
+    for home in homes:
+        for name in glob.glob(os.path.join(home, ".discovery", "dossiers", "W-*.md")):
+            dossiers.update(DOSSIER_ID.findall(os.path.basename(name))[:1])
+        if deferred is None or not dossier_id:
+            continue
+        try:
+            with open(os.path.join(home, ".discovery", "deferred", dossier_id + ".yaml"), encoding="utf-8") as fh:
+                rows = json.load(fh).get("items", [])
+        except (OSError, ValueError, AttributeError):
+            continue
+        deferred.update(str(r.get("id")) for r in rows if isinstance(r, dict) and r.get("state") != "wontfix")
+    return {"deferred": deferred, "dossiers": dossiers}
+
+
+def follow_up_problem(reason: str, tracks: dict | None) -> str:
+    """Why REASON names nothing that tracks the item, or "". TRACKS None checks the form only."""
+    if TRACKER_KEY.search(reason):
+        return ""
+    deferred, dossiers = DEFERRED_ID.findall(reason), DOSSIER_ID.findall(reason)
+    if not deferred and not dossiers:
+        return "the reason must name %s" % TAGS["follow-up"][1]
+    if tracks is None or any(d in tracks["dossiers"] for d in dossiers):
+        return ""
+    if deferred and tracks["deferred"] is None:
+        return ("the repository profile turns the deferred report off (`features.deferred: false`), so %s tracks nothing: "
+                "name a tracker key or a URL" % deferred[0])
+    if any(d in tracks["deferred"] for d in deferred):
+        return ""
+    if deferred:
+        return ("%s is not an open item of this dossier's deferred record: `build_records.py deferred add` writes the "
+                "item and prints its id" % deferred[0])
+    return "%s is not a dossier of this repository" % dossiers[0]
+
+
+def ruling_problem(item: dict, tag: str, reason: str, dossier: str, log: str, tracks: dict | None = None) -> str:
+    """Why this ruling does not answer the item, or "". TRACKS (`tracking`) lets a `follow-up` id be checked."""
+    if tag not in TAGS:
+        return "the tag `%s` is not one of %s" % (tag, ", ".join(TAGS))
+    not_for, needs = TAGS[tag]
+    kind = item["kind"]
+    if kind in not_for:
+        return "the tag `%s` is not for a %s item" % (tag, kind)
+    if tag == "follow-up" and kind == "long-function" and item.get("new", True):
+        return "a function that this change wrote is split here, or kept with a reason: `follow-up` does not close it"
+    if tag == "follow-up" and kind == "objection" and item.get("severity") == "blocking":
+        return "a blocking objection is amended here, shown wrong (`not-a-defect`), or accepted by the owner: `follow-up` does not close it"
+    if tag == "follow-up" and kind == "noticed" and DEFECT.search(item.get("issue_kind", "")) and item.get("written_here", True):
+        return "a %s on lines this change wrote is fixed here, shown to be no defect, or accepted by the owner: `follow-up` does not close it" % item["issue_kind"]
+    if len(reason.split()) < 4:
+        return "the reason is shorter than four words"
+    ok = True
+    if tag == "not-a-defect":
+        ok = bool(ANCHOR.search(reason))
+    elif tag == "owner-accepted":
+        elsewhere = "\n".join(l for l in dossier.splitlines() if "FACT-RULED:" not in l)
+        rulings = "\n".join(l for l in log.splitlines() if "OWNER-RULING" in l)
+        ok = any(re.search(r"\b%s\b" % re.escape(d), elsewhere) for d in DECISION.findall(reason)) or any(q in rulings for q in QUESTION.findall(reason))
+    elif tag == "follow-up":
+        return follow_up_problem(reason, tracks)
+    return "" if ok else "the reason must name %s" % needs
+
+
+def judge(root: str, base: str, head: str, dossier_text: str, producers: tuple = PRODUCERS, tracks: dict | None = None) -> dict:
+    """{items, outside, bad, notes}: every item with its `state` (`open`, `ruled`, `fixed`) and `answer`.
+    TRACKS replaces what `tracking` reads from the repository (the selftest passes it)."""
+    fm, body = dossier_edit.split_front_matter(dossier_text)
+    log = dossier_edit.build_log_text(body)
+    if tracks is None:
+        ids = [m.group(1) for m in (re.match(r"id:\s*[\"']?(W-\d+)", line) for line in fm) if m]
+        tracks = tracking(root, ids[0] if ids else "")
+    # A mid-run sync, or a target that moved, must not put other people's code on this change.
+    given, base = base, rs.change_base(root, base, head, log)
+    paths, added = rs.added_lines(root, base, head)
+    new_files = {p for p in rs.git(root, "diff", "--name-only", "--diff-filter=A", f"{base}..{head}").splitlines() if p}
+    items, notes = measured(root, base, head, producers)
+    if base != given:
+        notes.append("base: measured from %s, the sync commit or merge base, not from %s" % (base[:12], given[:24]))
+    own, outside = noticed_items(log, set(paths), added, new_files)
+    lost, outside = unplaced(root, head, outside)
+    drifted, drift_notes = contract_items(root, dossier_text, log)
+    items += own + lost + objection_items(log) + set_aside_items(log) + drifted
+    notes += drift_notes
+    rulings: dict[tuple[str, str], tuple[str, str, str]] = {}
+    # A change that answers an item, per kind: `NOTICED-FIXED` for a noticed item, `OBJECTION-AMENDED` for an objection.
+    fixes: dict[tuple[str, str], tuple[str, str, str]] = {}
+    for line in log.splitlines():
+        m = RULED.match(line)
+        if m:
+            rulings[(m.group(1).lower(), squeeze(m.group(2)))] = (m.group(3).lower(), m.group(4), line.strip().lstrip("- "))
+            continue
+        for kind, pattern in (("noticed", FIXED), ("objection", AMENDED)):
+            m = pattern.match(line)
+            if m:
+                fixes[(kind, squeeze(m.group(1)))] = (m.group(2), m.group(3), line.strip().lstrip("- "))
+    bad: list[str] = []
+    used: set[tuple[str, str]] = set()
+    for item in items:
+        item["state"], item["answer"] = "open", ""
+        key = (item["kind"], squeeze(item["key"]))
+        if item.get("lost"):
+            if key in rulings:
+                used.add(key)
+                why = ("no `NOTICED:` line names %s: log that line, and rule on the place it names" if item["kind"] == "set-aside"
+                       else "the `OBJECTION:` line of %s is not in the build log: nobody can read what the ruling answers") % item["key"]
+                bad.append("%s  (%s)" % (rulings[key][2], why))
+            continue
+        if key in fixes:
+            sha, what, line = fixes[key]
+            if not in_change(root, base, head, sha):
+                bad.append("%s  (the commit %s is not in this change)" % (line, sha[:10]))
+            elif item["kind"] == "objection" and not CATEGORY.search(what):
+                # The answered objection is a finding of this run: Phase 8c counts its kind (`review_categories.py`).
+                bad.append("%s  (name the kind of finding: end the line with `[cat: <slug>]`, a family of `review_categories.py families` or a new slug)" % line)
+            else:
+                item["state"], item["answer"] = "fixed", ("%s %s" % (sha[:10], what)).strip()
+                continue
+        if key in rulings:
+            used.add(key)
+            tag, reason, line = rulings[key]
+            why = ruling_problem(item, tag, reason, dossier_text, log, tracks)
+            if why:
+                bad.append("%s  (%s)" % (line, why))
+            else:
+                item["state"], item["answer"], item["tag"] = "ruled", "%s: %s" % (tag, reason), tag
+    for key, (_tag, _reason, line) in rulings.items():
+        if key not in used and key[0] not in KINDS:
+            bad.append("%s  (`%s` is not a kind: %s)" % (line, key[0], ", ".join(KINDS)))
+    return {"items": items, "outside": outside, "bad": bad, "notes": notes}
+
+
+def render(res: dict) -> tuple[list[str], str]:
+    order = {"open": 0, "ruled": 1, "fixed": 2}
+    lines = []
+    for i in sorted(res["items"], key=lambda i: (order[i["state"]], KINDS.index(i["kind"]), i["key"])):
+        if i["state"] != "open":
+            tail = i["answer"]
+        elif i["kind"] == "noticed":
+            tail = "%s  [%s]" % (i["text"], "lines of this change" if i.get("written_here", True) else "older code")
+        else:
+            tail = "%s  %s" % (i["where"], i["text"])
+        lines.append("%-6s %-12s %s  — %s" % (i["state"].upper(), i["kind"], i["key"], tail))
+    lines += ["BAD    " + b for b in res["bad"]]
+    lines += ["NOTE   " + n for n in res["notes"]]
+    n_open = sum(1 for i in res["items"] if i["state"] == "open")
+    if not res["items"] and not res["bad"]:
+        return lines, "FACT-GATE: no item needs an answer"
+    summary = "FACT-GATE: %d items, %d answered, %d open" % (len(res["items"]), len(res["items"]) - n_open, n_open)
+    if res["bad"]:
+        summary += ", %d rulings not valid" % len(res["bad"])
+    return lines, summary
+
+
+def branch_start(root: str) -> str:
+    """The commit the current branch of ROOT started from: the oldest entry of its reflog. Raises ValueError."""
+    branch = rs.git(root, "rev-parse", "--abbrev-ref", "HEAD").strip()
+    shas = [l for l in rs.git(root, "reflog", "show", "--format=%H", branch).splitlines() if l] if branch != "HEAD" else []
+    if not shas:
+        raise ValueError("no reflog tells where this branch started: give --base <sha>")
+    return shas[-1]
+
+
+def self_check(root: str, base: str, head: str = "HEAD", producers: tuple = FAST_PRODUCERS) -> tuple[list[str], int]:
+    """(the lines for the agent that wrote the code, the count of open measured facts): no dossier, no ruling."""
+    items, notes = measured(root, base, head, producers)
+    lines = []
+    for i in sorted(items, key=lambda i: (KINDS.index(i["kind"]), i["key"])):
+        lines += ["OPEN   %-12s %s  — %s  %s" % (i["kind"], i["key"], i["where"], i["text"]), "       fix: " + fix_of(i)[1]]
+    lines += ["NOTE   " + n for n in notes]
+    lines.append("FACT-SELF: %d open on the lines this branch wrote. Fix each one and commit. For code that is right as it is, "
+                 "put `FACT-KEPT: <kind> <key> — <path:line that shows why>` in your report." % len(items) if items else "FACT-SELF: none")
+    return lines, len(items)
+
+
+def is_open(res: dict) -> bool:
+    return bool(res["bad"]) or any(i["state"] == "open" for i in res["items"])
+
+
+def pr_section(res: dict) -> str:
+    """The Markdown the PR description carries: the facts and issues the build kept. "" when there is none."""
+    kept = [i for i in res["items"] if i["state"] == "ruled" and i["kind"] != "noticed"]
+    issues = [i for i in res["items"] if i["state"] == "ruled" and i["kind"] == "noticed"]
+    out: list[str] = []
+    if kept:
+        out += [EXCEPTIONS_HEADING, "", "A check measured each of these on this change, or a reviewer objected to it. The build kept it, with this ruling.", ""]
+        for i in sorted(kept, key=lambda i: (KINDS.index(i["kind"]), i["key"])):
+            count = " (%d places)" % i["count"] if i.get("count", 1) > 1 else ""
+            said = " — %s" % i["text"] if i["kind"] == "objection" else ""
+            out.append("- **%s** `%s`%s, at `%s`%s — %s" % (i["kind"], i["key"], count, i["where"], said, i["answer"]))
+        out.append("")
+    if issues or res["outside"]:
+        out += [ISSUES_HEADING, ""]
+        if issues:
+            out += ["Seen in the files of this change, and kept:", ""]
+            out += ["- `%s` — %s — %s" % (i["key"], i["text"], i["answer"]) for i in issues]
+            out.append("")
+        if res["outside"]:
+            out += ["Seen in files this change does not touch:", ""]
+            out += ["- `%s` — %s" % (i["key"], i["text"]) for i in res["outside"]]
+            out.append("")
+    return "\n".join(out).rstrip() + ("\n" if out else "")
+
+
+def pr_problems(res: dict, body: str) -> list[str]:
+    """What stops the PR: an open item, a ruling that is not valid, or a description that hides what was kept."""
+    out = []
+    n_open = sum(1 for i in res["items"] if i["state"] == "open")
+    if n_open or res["bad"]:
+        out.append("fact_gate.py: %d open item(s) and %d ruling(s) that are not valid: run it and answer each" % (n_open, len(res["bad"])))
+    kept = [i for i in res["items"] if i["state"] == "ruled" and i["kind"] != "noticed"]
+    issues = [i for i in res["items"] if i["state"] == "ruled" and i["kind"] == "noticed"] + res["outside"]
+    flat = body.replace("`", "")
+    for heading, group in ((EXCEPTIONS_HEADING, kept), (ISSUES_HEADING, issues)):
+        if not group:
+            continue
+        if heading not in body:
+            out.append("the PR description has no `%s` section: paste the output of `fact_gate.py --pr-section`" % heading)
+            continue
+        missing = [i["key"] for i in group if squeeze(i["key"]) not in squeeze(flat)]
+        if missing:
+            out.append("`%s` in the PR description does not list: %s" % (heading, "; ".join(missing[:6]) + (" (+%d more)" % (len(missing) - 6) if len(missing) > 6 else "")))
+    return out
+
+
+# ---------------------------------------------------------------- selftest
+
+DOSSIER = """---
+id: W-1
+---
+
+# T
+
+## Approach
+
+- DR-4: the worker keeps its own copy of the kinds, it must not import the API package.
+
+## Build log
+
+- first
+"""
+
+
+class Fake:
+    """A producer with fixed gated items."""
+
+    def __init__(self, name: str, items: list[dict], note: str = "") -> None:
+        self.__name__, self.items, self.note = name, items, note
+
+    def gated_with_note(self, root: str, base: str, head: str) -> tuple[list[dict], str]:
+        return [dict(i) for i in self.items], self.note
+
+
+def selftest() -> int:
+    failures = []
+
+    def check(name: str, cond: bool, detail: object = "") -> None:
+        print(("PASS  " if cond else "FAIL  ") + name + ("" if cond else f"  {detail}"))
+        if not cond:
+            failures.append(name)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = os.path.join(tmp, "repo")
+        os.makedirs(os.path.join(repo, "api"))
+        os.makedirs(os.path.join(repo, "ui"))
+
+        def run(*args: str) -> str:
+            return subprocess.run(["git", "-C", repo, "-c", "user.email=t@t", "-c", "user.name=t", *args], capture_output=True, check=True, text=True).stdout
+
+        def put(rel: str, text: str) -> None:
+            with open(os.path.join(repo, rel), "w", encoding="utf-8") as fh:
+                fh.write(text)
+        run("init", "-q")
+        put("api/store.ts", "export const a = 1\n")
+        put("ui/form.tsx", "export const f = 1\n")
+        run("add", "-A")
+        run("commit", "-q", "-m", "base")
+        base = run("rev-parse", "HEAD").strip()
+        put("api/store.ts", "export const a = 1\n// oxlint-disable-next-line acme/tenant-scope\nexport const b = 2\n")
+        put("api/auth.ts", "export const c = 3\n")
+        run("add", "-A")
+        run("commit", "-q", "-m", "change")
+        fix = run("rev-parse", "HEAD").strip()
+        fakes = (importlib.import_module("rf_suppressions"),
+                 Fake("values", [{"kind": "value-set", "key": "api/kinds.ts [active,closed,+2]", "where": "api/kinds.ts:3", "text": "[active, closed, done, open] (4 values) is also at web/kinds.ts:9"}]),
+                 Fake("deps", [{"kind": "unused-dep", "key": "api/package.json left-pad", "where": "api/package.json", "text": "left-pad is new in dependencies and no import under api"}]),
+                 Fake("semantics", [{"kind": "discarded", "key": "api/bind.ts bindChat", "where": "api/bind.ts:50", "count": 2, "text": "the call drops the Promise<boolean> that bindChat() returns"}],
+                      note="no typescript with a JavaScript API"))
+
+        def judged(*log: str) -> dict:
+            return judge(repo, base, "HEAD", DOSSIER + "".join("- %s\n" % l for l in log), fakes)
+
+        res = judged("NOTICED: api/auth.ts:153 — latent-bug — the call is not refused while the organisation is set up",
+                     "NOTICED: api/store.ts:2-9 — duplication — two compares do the same",
+                     "NOTICED: ui/form.tsx:37 — bug — the success message is blanked",
+                     "NOTICED: none", "NOTICED (reviewer): a note in free text",
+                     "NOTICED: api/auth.ts:153 — latent-bug — said twice")
+        lines, summary = render(res)
+        check("every producer's items and the NOTICED items of this change's files are open",
+              summary == "FACT-GATE: 6 items, 0 answered, 6 open" and is_open(res), (summary, lines))
+        check("a real producer is asked (the suppression the change added)",
+              any(l.startswith("OPEN   suppression  api/store.ts acme/tenant-scope  — api/store.ts:2") for l in lines), lines)
+        check("a NOTICED item in a file the change does not touch is listed apart, and never gated",
+              [i["key"] for i in res["outside"]] == ["ui/form.tsx:37"] and not any("ui/form.tsx" in l for l in lines), res["outside"])
+        check("a producer that cannot measure is a note, never silence", "NOTE   semantics: not measured — no typescript with a JavaScript API" in lines, lines)
+
+        res = judged("NOTICED: api/nowhere.ts:210 — bug — the index is missing",
+                     "NOTICED: .agent-staging/notes.md:3 — tooling — a pipeline file",
+                     "NOTICED: /tmp/outside.ts:1 — tooling — a file outside the repository")
+        held = [i for i in res["items"] if i["kind"] == "noticed"]
+        check("a NOTICED line whose path names no file is held; a pipeline file and a path outside the repository are only listed",
+              [i["key"] for i in held] == ["api/nowhere.ts:210"] and held[0]["state"] == "open" and "names no file" in held[0]["text"]
+              and sorted(i["key"] for i in res["outside"]) == [".agent-staging/notes.md:3", "/tmp/outside.ts:1"], (held, res["outside"]))
+        res = judged("NOTICED: api/nowhere.ts:210 — bug — the index is missing",
+                     "NOTICED: api/auth.ts:12 — bug — the index is missing",
+                     "FACT-RULED: noticed api/nowhere.ts:210 — follow-up: ENG-9 adds the index")
+        check("a defect at a path that names no file is not moved to a later change",
+              [i["state"] for i in res["items"] if i["key"] == "api/nowhere.ts:210"] == ["open"] and any("`follow-up` does not close it" in b for b in res["bad"]), (res["items"], res["bad"]))
+        res = judged("NOTICED: api/nowhere.ts:210 — bug — the index is missing",
+                     "NOTICED: api/auth.ts:12 — bug — the index is missing",
+                     "FACT-RULED: noticed api/nowhere.ts:210 — not-a-defect: api/auth.ts:12 is the place, logged again")
+        check("the wrong path is closed by `not-a-defect` with the right place, and the right place is held",
+              {i["key"]: i["state"] for i in res["items"] if i["kind"] == "noticed"} == {"api/nowhere.ts:210": "ruled", "api/auth.ts:12": "open"}, res["items"])
+
+        res = judged("NOTICED: api/auth.ts:153 — latent-bug — the call is not refused",
+                     "NOTICED: api/store.ts:2-9 — duplication — two compares do the same",
+                     "NOTICED: ui/form.tsx:37 — bug — the success message is blanked",
+                     "FACT-RULED: suppression api/store.ts acme/tenant-scope — rule-misfit: the table has no tenant column before the bind",
+                     "FACT-RULED: value-set api/kinds.ts [active,closed,+2] — owner-accepted: DR-4 keeps the worker free of the API package",
+                     "FACT-RULED: unused-dep api/package.json left-pad — not-a-defect: the worker entry loads it at api/worker.mjs:12 by name",
+                     "FACT-RULED: discarded `api/bind.ts bindChat` — not-a-defect: the loser of the bind is handled at api/bind.ts:58 by the delete",
+                     "NOTICED-FIXED: api/auth.ts:153 — %s the call is refused while the organisation is set up" % fix[:10],
+                     "FACT-RULED: noticed api/store.ts:2-9 — follow-up: ENG-123 moves both compares to one helper")
+        lines, summary = render(res)
+        check("each valid answer closes its item", summary == "FACT-GATE: 6 items, 6 answered, 0 open" and not is_open(res), (summary, lines))
+        check("a fixed NOTICED item names its commit", any(l.startswith("FIXED  noticed      api/auth.ts:153  — %s the call is refused" % fix[:10]) for l in lines), lines)
+        section = pr_section(res)
+        check("the PR section lists the kept facts with their rulings",
+              section.startswith(EXCEPTIONS_HEADING) and "- **suppression** `api/store.ts acme/tenant-scope`, at `api/store.ts:2` — rule-misfit: the table has no tenant column before the bind" in section
+              and "- **discarded** `api/bind.ts bindChat` (2 places), at `api/bind.ts:50` — not-a-defect:" in section, section)
+        check("the PR section lists the kept issue and the one outside the change, and not the fixed one",
+              ISSUES_HEADING in section and "- `api/store.ts:2-9` — duplication — two compares do the same — follow-up: ENG-123" in section
+              and "- `ui/form.tsx:37` — bug — the success message is blanked" in section and "api/auth.ts:153" not in section, section)
+        check("PR gate: a description without the sections is a problem",
+              pr_problems(res, "## Summary\n\nx\n") == ["the PR description has no `## Kept exceptions` section: paste the output of `fact_gate.py --pr-section`",
+                                                         "the PR description has no `## Known issues` section: paste the output of `fact_gate.py --pr-section`"], pr_problems(res, "x"))
+        check("PR gate: the pasted section passes", pr_problems(res, "## Summary\n\nx\n\n" + section) == [], pr_problems(res, section))
+        check("PR gate: a section that drops one item is a problem",
+              pr_problems(res, section.replace("- **unused-dep** `api/package.json left-pad`", "- x"))
+              == ["`## Kept exceptions` in the PR description does not list: api/package.json left-pad"], pr_problems(res, section.replace("- **unused-dep** `api/package.json left-pad`", "- x")))
+
+        res = judged("NOTICED: api/auth.ts:153 — latent-bug — the call is not refused",
+                     "NOTICED: api/store.ts:2-9 — duplication — two compares do the same",
+                     "FACT-RULED: noticed api/auth.ts:153 — follow-up: ENG-124 refuses the call in a later change",
+                     "FACT-RULED: suppression api/store.ts acme/tenant-scope — follow-up: ENG-125 removes the comment later on",
+                     "FACT-RULED: value-set api/kinds.ts [active,closed,+2] — owner-accepted: DR-9 says the copy stays here",
+                     "FACT-RULED: unused-dep api/package.json left-pad — not-a-defect: it is used somewhere in the worker",
+                     "FACT-RULED: discarded api/bind.ts bindChat — third-party: the library wants it this way",
+                     "FACT-RULED: noticed api/store.ts:2-9 — later: we fix this in another change",
+                     "FACT-RULED: smell api/x.ts y — not-a-defect: fine at api/x.ts:1 as it is")
+        lines, summary = render(res)
+        check("a ruling that is not valid closes nothing", summary == "FACT-GATE: 6 items, 0 answered, 6 open, 7 rulings not valid", (summary, lines))
+        bad = "\n".join(res["bad"])
+        check("a defect on lines the change wrote cannot be moved to a follow-up", "a latent-bug on lines this change wrote is fixed here" in bad, bad)
+        check("a suppression cannot be a follow-up", "the tag `follow-up` is not for a suppression item" in bad, bad)
+        check("owner-accepted needs a decision this dossier has", "the reason must name a `DR-<n>` of this dossier or the id of an `OWNER-RULING` line" in bad, bad)
+        check("not-a-defect needs a path:line", "the reason must name a `path:line` that shows it" in bad, bad)
+        check("third-party is not for a discarded outcome", "the tag `third-party` is not for a discarded item" in bad, bad)
+        check("a swallowed error is a kind with a fix text, and never a follow-up",
+              "swallowed-error" in KINDS and "swallowed-error" in FIX and "swallowed-error" in TAGS["follow-up"][0])
+        check("every producer gives the gate its items",
+              all(hasattr(importlib.import_module(p), "gated") or hasattr(importlib.import_module(p), "gated_with_note") for p in PRODUCERS))
+        check("an unknown tag and an unknown kind are named", "the tag `later` is not one of" in bad and "`smell` is not a kind" in bad, bad)
+        check("PR gate: open items stop the PR", pr_problems(res, "")[0] == "fact_gate.py: 6 open item(s) and 7 ruling(s) that are not valid: run it and answer each", pr_problems(res, ""))
+
+        res = judged("NOTICED: api/auth.ts:153 — race — two writers pass the gate",
+                     "OWNER-RULING (2026-12-14): repo.W-1.Q2 — keep the race, the cap bounds it",
+                     "FACT-RULED: noticed api/auth.ts:153 — owner-accepted: repo.W-1.Q2 the cap bounds the race",
+                     "NOTICED-FIXED: api/auth.ts:153 — %s not this change" % base[:10])
+        check("an OWNER-RULING id answers owner-accepted, and a commit outside the change fixes nothing",
+              [i["state"] for i in res["items"] if i["kind"] == "noticed"] == ["ruled"] and any("is not in this change" in b for b in res["bad"]), (res["items"], res["bad"]))
+
+        res = judged("NOTICED: api/store.ts:40 — bug — the older compare reads a stale value",
+                     "NOTICED: api/store.ts:5 — bug — the new compare reads a stale value",
+                     "NOTICED: api/store.ts — race — two writers",
+                     "FACT-RULED: noticed api/store.ts:40 — follow-up: ENG-130 fixes the older compare",
+                     "FACT-RULED: noticed api/store.ts:5 — follow-up: ENG-131 fixes the new compare",
+                     "FACT-RULED: noticed api/store.ts — follow-up: ENG-132 serialises the two writers")
+        lines, _summary = render(res)
+        states = {i["key"]: (i["state"], i["written_here"]) for i in res["items"] if i["kind"] == "noticed"}
+        check("a defect in the older code of a touched file may be a follow-up with its tracker key; one within three lines of an added line, or with no line number, may not",
+              states == {"api/store.ts:40": ("ruled", False), "api/store.ts:5": ("open", True), "api/store.ts": ("open", True)}
+              and sum("on lines this change wrote" in b for b in res["bad"]) == 2, (states, res["bad"]))
+        check("an open NOTICED line says whether the change wrote the place",
+              any(l.startswith("OPEN   noticed      api/store.ts:5  — bug — the new compare reads a stale value  [lines of this change]") for l in lines), lines)
+        older = judged("NOTICED: api/store.ts:40 — bug — the older compare reads a stale value")
+        check("the older code is marked on its open line", any(l.endswith("[older code]") for l in render(older)[0]), render(older)[0])
+        check("without the diff every NOTICED item counts as written by the change",
+              noticed_items("- NOTICED: api/store.ts:40 — bug — x y z", {"api/store.ts"})[0][0]["written_here"] is True)
+
+        # what a follow-up names is checked: a deferred id against the record, a dossier id against the dossiers
+        dup = "NOTICED: api/store.ts:40 — duplication — the older compare is written twice"
+
+        def tracked(reason: str, tracks: dict | None = None) -> tuple[str, str]:
+            got = judge(repo, base, "HEAD", DOSSIER + "- %s\n- FACT-RULED: noticed api/store.ts:40 — follow-up: %s\n" % (dup, reason),
+                        (Fake("values", []),), tracks)
+            return got["items"][0]["state"], "\n".join(got["bad"])
+        check("a follow-up that names a deferred id no record holds closes nothing",
+              tracked("D-3 moves both compares to one helper") == ("open", tracked("D-3 moves both compares to one helper")[1])
+              and "D-3 is not an open item of this dossier's deferred record" in tracked("D-3 moves both compares to one helper")[1],
+              tracked("D-3 moves both compares to one helper"))
+        os.makedirs(os.path.join(repo, ".discovery", "deferred"))
+        os.makedirs(os.path.join(repo, ".discovery", "dossiers"))
+        put(".discovery/deferred/W-1.yaml", json.dumps({"items": [{"id": "D-3", "state": "open"}, {"id": "D-4", "state": "wontfix"}], "sources": []}))
+        put(".discovery/dossiers/W-7-later.md", "---\nid: W-7\n---\n")
+        check("tracking: the deferred items that are not wontfix, and the repository's dossiers",
+              tracking(repo, "W-1") == {"deferred": {"D-3"}, "dossiers": {"W-7"}}, tracking(repo, "W-1"))
+        check("a follow-up that names an item of the deferred record closes the item",
+              tracked("D-3 moves both compares to one helper")[0] == "ruled", tracked("D-3 moves both compares to one helper"))
+        check("a wontfix item tracks nothing", "D-4 is not an open item" in tracked("D-4 moves both compares to one helper")[1])
+        check("a dossier of the repository tracks the item, an unknown dossier id does not",
+              tracked("W-7 moves both compares to one helper")[0] == "ruled"
+              and "W-9 is not a dossier of this repository" in tracked("W-9 moves both compares to one helper")[1])
+        off = {"deferred": None, "dossiers": set()}
+        check("with the deferred report off a deferred id tracks nothing, and a tracker key still does",
+              "turns the deferred report off (`features.deferred: false`), so D-3 tracks nothing" in tracked("D-3 moves both compares to one helper", off)[1]
+              and tracked("ENG-140 moves both compares to one helper", off)[0] == "ruled", tracked("D-3 moves both compares to one helper", off))
+        check("a follow-up that names nothing says what it needs",
+              "the reason must name a tracker key, a dossier id, a deferred id or a URL" in tracked("we fix this in a later change")[1])
+        check("a decision id is not a tracker key", "the reason must name" in tracked("DR-4 covers this one as well")[1])
+
+        clean = judge(repo, base, "HEAD", DOSSIER, (Fake("values", []),))
+        check("nothing to answer", render(clean) == ([], "FACT-GATE: no item needs an answer") and not is_open(clean) and pr_section(clean) == "" and pr_problems(clean, "") == [])
+        head_now = run("rev-parse", "HEAD").strip()
+        synced = judge(repo, base, "HEAD", DOSSIER + "- SYNC: merged main@%s mid-run, 0 conflicts\n"
+                       "- NOTICED: api/auth.ts:1 — bug — a problem in code the target merged in\n" % head_now[:10], (Fake("values", []),))
+        check("after a logged sync the change is measured from the sync commit: merged code is not held against it",
+              not is_open(synced) and [i["key"] for i in synced["outside"]] == ["api/auth.ts:1"]
+              and any(n.startswith("base: measured from " + head_now[:12]) for n in synced["notes"]), (synced["notes"], synced["items"]))
+
+        dos = os.path.join(repo, "W-1.md")
+        put("W-1.md", DOSSIER)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = main(["--root", repo, "--base", base, "--dossier", dos, "--log"])
+        check("the command exits 1 while an item is open, prints the help and logs the summary",
+              code == 1 and "Answer each OPEN item" in out.getvalue() and "- FACT-GATE: 1 items, 0 answered, 1 open" in open(dos, encoding="utf-8").read(), (code, out.getvalue()))
+        crs_path = os.path.join(tmp, "facts.md")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = main(["--root", repo, "--base", base, "--dossier", dos, "--crs", crs_path, "--log"])
+        import check_crs
+        crs_text = open(crs_path, encoding="utf-8").read()
+        check("--crs writes the open measured fact as a change request that check_crs.py accepts",
+              code == 1 and "FACT-CRS: 1 change request(s)" in out.getvalue()
+              and check_crs.summary_lines(crs_text)[0] == "CR-1 ok" and "- Location: api/store.ts:" in crs_text, (out.getvalue(), crs_text))
+        check("--crs with --log adds the request's ledger line",
+              "- r1 facts: CR-facts-1 Remove the suppression at api/store.ts:" in open(dos, encoding="utf-8").read()
+              and "[cat: fact-suppression] — accepted blocker" in open(dos, encoding="utf-8").read(), open(dos, encoding="utf-8").read())
+        doc_none, ledger_none = crs_document(clean)
+        check("no open measured fact, no document", doc_none == "" and ledger_none == [])
+
+        longs = (Fake("observables", [{"kind": "long-function", "key": "api/big.ts build", "where": "api/big.ts:4", "new": True, "text": "the body of build is 140 lines, the limit is 100; this change wrote it"},
+                                      {"kind": "long-function", "key": "api/old.ts render", "where": "api/old.ts:9", "new": False, "text": "the body of render is 300 lines, the limit is 100; this change made it 40 lines longer (it was 260)"}]),)
+        lres = judge(repo, base, "HEAD", DOSSIER + "- FACT-RULED: long-function api/big.ts build — follow-up: ENG-150 splits the build function later\n"
+                     "- FACT-RULED: long-function api/old.ts render — follow-up: ENG-151 splits the old render function\n", longs)
+        check("a long function that this change wrote takes no follow-up; an old one that it made longer does",
+              {i["key"]: i["state"] for i in lres["items"]} == {"api/big.ts build": "open", "api/old.ts render": "ruled"}
+              and any("a function that this change wrote is split here" in b for b in lres["bad"]), (lres["items"], lres["bad"]))
+        lres = judge(repo, base, "HEAD", DOSSIER + "- FACT-RULED: long-function api/big.ts build — rule-misfit: one flat switch over the event kinds\n", longs)
+        ldoc, lledger = crs_document(lres)
+        check("a long function is ruled with a reason, and the open one becomes a change request",
+              [i["state"] for i in lres["items"]] == ["ruled", "open"] and check_crs.summary_lines(ldoc)[0] == "CR-1 ok"
+              and "## CR-1: Take the lines this change added out of the function at api/old.ts:9" in ldoc and "[cat: fact-long-function] — accepted blocker" in lledger[0], (ldoc, lledger))
+
+        lines_self, n_self = self_check(repo, base, "HEAD", (importlib.import_module("rf_suppressions"),) + longs)
+        check("--self lists the measured facts with what to change, and needs no dossier",
+              n_self == 3 and lines_self[0].startswith("OPEN   suppression  api/store.ts acme/tenant-scope") and lines_self[1].startswith("       fix: Delete the suppression")
+              and lines_self[-1].startswith("FACT-SELF: 3 open on the lines this branch wrote"), lines_self)
+        check("--self with nothing to answer", self_check(repo, base, "HEAD", (Fake("values", []),)) == (["FACT-SELF: none"], 0))
+        kept = kept_in("Done.\n- `FACT-KEPT:` suppression `api/store.ts acme/tenant-scope` — api/store.ts:3 reads one tenant by its key\n"
+                       "FACT-KEPT: twin api/a.ts  clamp -- lib/num.ts:4\nFACT-KEPT: mood api/a.ts x — y\nFACT-KEPT: twin no reason\n")
+        check("a report's FACT-KEPT lines are read by kind and key; an unknown kind or a line with no reason is no claim",
+              kept == {("suppression", "api/store.ts acme/tenant-scope"): "api/store.ts:3 reads one tenant by its key", ("twin", "api/a.ts clamp"): "lib/num.ts:4"}, kept)
+        run("checkout", "-q", "-b", "pkg", base)
+        put("api/extra.ts", "// oxlint-disable-next-line acme/tenant-scope\nexport const z = 1\n")
+        run("add", "-A")
+        run("commit", "-q", "-m", "package")
+        check("--self finds where the branch started", branch_start(repo) == base, (branch_start(repo), base))
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = main(["--self", "--root", repo])
+        check("the --self command exits 1 while a fact is open", code == 1 and "OPEN   suppression  api/extra.ts acme/tenant-scope" in out.getvalue() and "api/store.ts" not in out.getvalue(), out.getvalue())
+        run("checkout", "-q", "-")
+        put("W-1.md", DOSSIER + "- NOTICED: api/auth.ts:153 — latent-bug — the call is not refused\n- NOTICED: api/store.ts — duplication — two compares do the same\n")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = main(["--root", repo, "--base", base, "--dossier", dos, "--crs", crs_path, "--fix-noticed", "`api/auth.ts:153`", "--log"])
+        crs_text, log_now = open(crs_path, encoding="utf-8").read(), open(dos, encoding="utf-8").read()
+        check("--fix-noticed adds the named noticed item after the measured facts, in the form check_crs.py accepts",
+              code == 1 and "FACT-CRS: 2 change request(s)" in out.getvalue() and check_crs.summary_lines(crs_text)[:2] == ["CR-1 ok", "CR-2 ok"]
+              and "## CR-2: Fix the problem the build noticed at api/auth.ts:153" in crs_text and "- Observed: latent-bug — the call is not refused" in crs_text
+              and "api/store.ts — duplication" not in crs_text, (out.getvalue(), crs_text))
+        check("its ledger line says what the triage decided",
+              "- r1 facts: CR-facts-2 Fix the problem the build noticed at api/auth.ts:153 — api/auth.ts:153 [cat: fact-noticed] — accepted blocker" in log_now, log_now)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = main(["--root", repo, "--base", base, "--dossier", dos, "--crs", crs_path, "--round", "2", "--fix-noticed", "all"])
+        crs_text = open(crs_path, encoding="utf-8").read()
+        check("`all` takes every open noticed item, a place with no line gets one, and round 2 numbers from 1001",
+              check_crs.summary_lines(crs_text)[:3] == ["CR-1001 ok", "CR-1002 ok", "CR-1003 ok"]
+              and "- Location: api/store.ts:1 (the build log names the file, no line)" in crs_text, crs_text)
+        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            code = main(["--root", repo, "--base", base, "--dossier", dos, "--crs", crs_path, "--fix-noticed", "api/none.ts:4"])
+        check("a key that names no open noticed item is refused, with the open keys",
+              code == 2 and out.getvalue() == "" and "names no open `noticed` item of this change. Open: api/auth.ts:153, api/store.ts" in err.getvalue(), (code, err.getvalue()))
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            check("--fix-noticed without --crs is refused", main(["--root", repo, "--base", base, "--dossier", dos, "--fix-noticed", "all"]) == 2 and "give --crs" in err.getvalue())
+        put("W-1.md", DOSSIER + "- NOTICED: api/auth.ts:153 — latent-bug — the call is not refused\n- NOTICED-FIXED: api/auth.ts:153 — %s the call is refused\n" % fix[:10])
+        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            code = main(["--root", repo, "--base", base, "--dossier", dos, "--crs", crs_path, "--fix-noticed", "api/auth.ts:153"])
+        check("a fixed noticed item is no longer one to fix", code == 2 and "Open: none" in err.getvalue(), (code, err.getvalue()))
+        # An objection is held from the line the review round's script wrote until the contract is amended or a ruling answers it.
+        quiet = (Fake("none", []),)
+        obj = ["OBJECTION: OBJECTION-design-1 — api/auth.ts:1 — should-fix — the mint returns expiresInSeconds, and no client reads it (r1 design s1)",
+               "OBJECTION: OBJECTION-design-2 — api/store.ts:3 — blocking — the store retries, and the caller retries too (r1 design s1)",
+               "OBJECTION: OBJECTION-design-1 — api/auth.ts:1 — should-fix — said twice (r1 design s1 rest)",
+               "OBJECTION: a line in free text that names no id"]
+
+        def objected(*more: str) -> dict:
+            return judge(repo, base, "HEAD", DOSSIER + "".join("- %s\n" % l for l in obj + list(more)), quiet, {"deferred": None, "dossiers": set()})
+
+        res = objected()
+        lines, summary = render(res)
+        check("every OBJECTION line of the build log is an open item, once per id",
+              summary == "FACT-GATE: 2 items, 0 answered, 2 open"
+              and lines[0] == "OPEN   objection    OBJECTION-design-1  — api/auth.ts:1  should-fix — the mint returns expiresInSeconds, and no client reads it", (summary, lines))
+        res = objected("OBJECTION-AMENDED: OBJECTION-design-1 — %s the contract drops expiresInSeconds" % fix)
+        check("an amendment that does not name the kind of finding does not answer",
+              all(i["state"] == "open" for i in res["items"]) and len(res["bad"]) == 1 and "[cat: <slug>]" in res["bad"][0], res["bad"])
+        res = objected("OBJECTION-AMENDED: OBJECTION-design-1 — %s the contract drops expiresInSeconds [cat: unused-member]" % fix,
+                       "FACT-RULED: objection OBJECTION-design-2 — not-a-defect: the caller at api/store.ts:3 passes retries: 0, so one layer retries")
+        check("an amended objection names its commit, and one shown wrong is ruled with the place that shows it",
+              sorted((i["key"], i["state"]) for i in res["items"]) == [("OBJECTION-design-1", "fixed"), ("OBJECTION-design-2", "ruled")] and not res["bad"], (res["items"], res["bad"]))
+        check("a kept objection is in the PR description with what the reviewer said and the ruling",
+              "- **objection** `OBJECTION-design-2`, at `api/store.ts:3` — blocking — the store retries, and the caller retries too — not-a-defect: the caller at" in pr_section(res)
+              and pr_problems(res, "no section") == ["the PR description has no `## Kept exceptions` section: paste the output of `fact_gate.py --pr-section`"], pr_section(res))
+        res = objected("OBJECTION-AMENDED: OBJECTION-design-1 — %s a commit of the base" % base,
+                       "FACT-RULED: objection OBJECTION-design-2 — follow-up: ENG-140 moves the retry to the caller")
+        check("an amendment outside this change does not answer, and a blocking objection is never a follow-up",
+              all(i["state"] == "open" for i in res["items"]) and len(res["bad"]) == 2 and any("is not in this change" in b for b in res["bad"])
+              and any("a blocking objection is amended here" in b for b in res["bad"]), res["bad"])
+        res = objected("FACT-RULED: objection OBJECTION-design-1 — follow-up: ENG-141 removes the field with the client change",
+                       "FACT-RULED: objection OBJECTION-design-2 — rule-misfit: the reviewer did not see the caller")
+        check("a should-fix objection may be a tracked follow-up, and `rule-misfit` is not an answer to an objection",
+              {i["key"]: i["state"] for i in res["items"]} == {"OBJECTION-design-1": "ruled", "OBJECTION-design-2": "open"}
+              and any("is not for a objection item" in b for b in res["bad"]), res["bad"])
+        # The REVIEW-LENS line, which a script writes, names the objections of its return. One with no OBJECTION line is held.
+        named = "REVIEW-LENS: r2 design s1@ab12cd — CHANGES-REQUIRED, 2 requests, 0 unreached, objections OBJECTION-design-2 OBJECTION-design-r2-7"
+        res = objected(named, "FACT-RULED: objection OBJECTION-design-r2-7 — not-a-defect: the reader is at api/auth.ts:1 in the mint")
+        lost = [i for i in res["items"] if i.get("lost")]
+        check("an objection that a REVIEW-LENS line names and no OBJECTION line holds is open, and no ruling answers it",
+              len(res["items"]) == 3 and [i["key"] for i in lost] == ["OBJECTION-design-r2-7"] and lost[0]["state"] == "open"
+              and "filed by `r2 design s1@ab12cd`" in lost[0]["text"] and len(res["bad"]) == 1 and "nobody can read what the ruling answers" in res["bad"][0], (res["items"], res["bad"]))
+        res = objected(named, "OBJECTION: OBJECTION-design-r2-7 — api/auth.ts:1 — should-fix — the grant is minted twice (r2 design s1)",
+                       "FACT-RULED: objection OBJECTION-design-r2-7 — not-a-defect: the reader is at api/auth.ts:1 in the mint")
+        check("with its OBJECTION line, a later round's objection is an item of its own and is ruled as any other",
+              {i["key"]: i["state"] for i in res["items"]}.get("OBJECTION-design-r2-7") == "ruled" and not any(i.get("lost") for i in res["items"]) and not res["bad"], (res["items"], res["bad"]))
+        # A request the triage set aside is tracked only by the NOTICED line that names it.
+        aside = ["r1 design: CR-design-3 the mint needs a second exported member — api/auth.ts:1 [cat: contract-gap] — accepted escalate (owner Q2)",
+                 "r1 design: CR-design-4 the store compares twice — api/store.ts:3 [cat: duplication] — accepted follow-up",
+                 "r1 design: CR-design-5 a name that misleads — api/store.ts:9 [cat: naming] — accepted blocker",
+                 "r1 design: CR-design-6 a helper that exists twice — api/store.ts:12 [cat: duplication] — accepted follow-up",
+                 "r2 design: CR-design-6 retriaged blocker — the fix is two lines",
+                 "closeout: CL-1 the retry has no limit — api/store.ts:3 — follow-up"]
+
+        def triaged(*more: str) -> dict:
+            return judge(repo, base, "HEAD", DOSSIER + "".join("- %s\n" % l for l in aside + list(more)), quiet, {"deferred": None, "dossiers": set()})
+
+        res = triaged()
+        held = {i["key"]: i for i in res["items"] if i["kind"] == "set-aside"}
+        check("a request classed `follow-up` or `escalate` that no NOTICED line names is open, and a blocker is not",
+              sorted(held) == ["CL-1", "CR-design-3", "CR-design-4"] and all(i["state"] == "open" for i in held.values())
+              and held["CR-design-3"]["where"] == "api/auth.ts:1" and "classes it `escalate`" in held["CR-design-3"]["text"]
+              and "NOTICED: <path:line> — <kind> — CR-design-3 <issue>" in held["CR-design-3"]["text"], res["items"])
+        check("its line of the report names the request and the line to log",
+              any(l.startswith("OPEN   set-aside    CR-design-4  — api/store.ts:3  the ledger classes it `follow-up`") for l in render(res)[0]), render(res)[0])
+        res = triaged("NOTICED: api/auth.ts:1 — architecture — CR-design-3 the mint needs a second exported member",
+                      "NOTICED: api/store.ts:3 — duplication — CR-design-4 the store compares twice; CL-1 the retry has no limit")
+        check("with the NOTICED line that names it the request is a noticed item of that place",
+              not [i for i in res["items"] if i["kind"] == "set-aside"]
+              and sorted(i["key"] for i in res["items"] if i["kind"] == "noticed") == ["api/auth.ts:1", "api/store.ts:3"] and not res["bad"], (res["items"], res["bad"]))
+        res = triaged("NOTICED: api/store.ts:3 — duplication — CR-design-40 another request", "FACT-RULED: set-aside CR-design-4 — follow-up: ENG-9 removes the second compare")
+        check("a NOTICED line that names another id tracks nothing, and a ruling for the request is refused",
+              "CR-design-4" in {i["key"] for i in res["items"] if i["kind"] == "set-aside"}
+              and any("no `NOTICED:` line names CR-design-4" in b for b in res["bad"]), (res["items"], res["bad"]))
+        # After the merge the contract is amended by hand: a signature that the code does not carry is held.
+        contract = ("\n## Contract\n\n### New: `api/auth.ts`\n\n```ts\n/** The count. */\nexport const c = 3\n\n"
+                    "/** Mints. */\nexport function mint(id: string): Grant { … }\n```\n\n"
+                    "### New: `api/testing/fake.ts`\n\n```ts\nexport function fake(): Grant { … }\n```\n\n## Build log\n")
+        with_contract = DOSSIER.replace("\n## Build log\n", contract)
+        put("api/auth.ts", "export const c = 3\n\nexport function mint(\n  id: string,\n  scope: string,\n): Grant {\n  return go(id, scope)\n}\n")
+
+        def drifted(*log: str) -> dict:
+            return judge(repo, base, "HEAD", with_contract + "".join("- %s\n" % l for l in log), quiet, {"deferred": None, "dossiers": set()})
+
+        check("before the merge no contract member is held", not [i for i in drifted()["items"] if i["kind"] == "contract-drift"])
+        res = drifted("MERGE P1 merged at abc1234")
+        held = {i["key"]: i for i in res["items"] if i["kind"] == "contract-drift"}
+        check("after the merge a signature the code does not carry is open, and so is a member the code does not have",
+              sorted(held) == ["api/auth.ts mint", "api/testing/fake.ts fake"] and all(i["state"] == "open" for i in held.values())
+              and held["api/auth.ts mint"]["where"] == "api/auth.ts:3" and "contract `" in held["api/auth.ts mint"]["text"], res["items"])
+        check("its line of the report shows both signatures",
+              any(l.startswith("OPEN   contract-drift api/auth.ts mint  — api/auth.ts:3  the code's signature is not the contract's: contract `")
+                  for l in render(res)[0]), render(res)[0])
+        res = drifted("MERGE P1 merged at abc1234", "TESTS-SPLIT: abc1234 moves 1 test files to feat/x-tests")
+        check("a member of a test file is not held once the tests are split off",
+              [i["key"] for i in res["items"] if i["kind"] == "contract-drift"] == ["api/auth.ts mint"], res["items"])
+        res = drifted("MERGE P1 merged at abc1234", "TESTS-SPLIT: abc1234 moves 1 test files to feat/x-tests",
+                      "FACT-RULED: contract-drift api/auth.ts mint — follow-up: ENG-9 updates the contract")
+        check("no tag but rule-misfit answers a contract drift",
+              any("the tag `follow-up` is not for a contract-drift item" in b for b in res["bad"]), res["bad"])
+        res = drifted("MERGE P1 merged at abc1234", "TESTS-SPLIT: abc1234 moves 1 test files to feat/x-tests",
+                      "FACT-RULED: contract-drift api/auth.ts mint — rule-misfit: the parser reads the overload as one member")
+        check("rule-misfit closes it, and the PR section lists it",
+              not is_open(res) and "**contract-drift** `api/auth.ts mint`" in pr_section(res), (res["items"], res["bad"]))
+        put("api/auth.ts", "export const c = 3\n\nexport function mint(\n  id: string,\n): Grant {\n  return go(id)\n}\n")
+        check("a signature that the formatter wrapped is no item",
+              not [i for i in drifted("MERGE P1 merged at abc1234", "TESTS-SPLIT: abc1234 moves 1 test files to feat/x-tests")["items"] if i["kind"] == "contract-drift"])
+        put("api/auth.ts", "export const c = 3\n")
+        put("W-1.md", DOSSIER + "- FACT-RULED: suppression api/store.ts acme/tenant-scope — rule-misfit: the table has no tenant column yet\n")
+        outp = os.path.join(tmp, "o.json")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = main(["--root", repo, "--base", base, "--dossier", dos, "--out", outp])
+        check("the command exits 0 when every item is answered, and --out writes them",
+              code == 0 and "FACT-GATE: 1 items, 1 answered, 0 open" in out.getvalue() and json.load(open(outp))["items"][0]["state"] == "ruled", (code, out.getvalue()))
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = main(["--root", repo, "--base", base, "--dossier", dos, "--pr-section"])
+        check("--pr-section prints only the Markdown", code == 0 and out.getvalue().startswith(EXCEPTIONS_HEADING), out.getvalue())
+        with contextlib.redirect_stderr(io.StringIO()):
+            check("an unknown base exits 2", main(["--root", repo, "--base", "nope", "--dossier", dos]) == 2)
+            check("a missing dossier exits 2", main(["--root", repo, "--base", base, "--dossier", os.path.join(repo, "none.md")]) == 2)
+    print(f"selftest: {len(failures)} failure(s)")
+    return 1 if failures else 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--root")
+    ap.add_argument("--base")
+    ap.add_argument("--head", default="HEAD")
+    ap.add_argument("--dossier", metavar="PATH")
+    ap.add_argument("--pr-section", action="store_true", help="print the Markdown the PR description must carry")
+    ap.add_argument("--crs", metavar="FILE.md", help="write the open measured facts as a change-request document for the fix round")
+    ap.add_argument("--round", type=int, default=1, help="the review round the --crs document is for (default 1)")
+    ap.add_argument("--fix-noticed", action="append", default=[], metavar="KEY",
+                    help="with --crs: add this open `noticed` item to the document (repeatable; `all` takes every open one)")
+    ap.add_argument("--out", metavar="FILE.json", help="write every item with its state as JSON")
+    ap.add_argument("--log", action="store_true", help="append the summary line to the dossier's Build log")
+    ap.add_argument("--self", dest="self_check", action="store_true",
+                    help="for the agent that wrote the code: the measured facts on the lines its branch wrote, with no dossier")
+    ap.add_argument("--selftest", action="store_true")
+    args = ap.parse_args(argv)
+    if args.selftest:
+        return selftest()
+    if args.self_check:
+        root = os.path.abspath(args.root or ".")
+        try:
+            lines, n = self_check(root, args.base or branch_start(root), args.head)
+        except (OSError, ValueError) as err:
+            print(f"fact_gate: {err}", file=sys.stderr)
+            return 2
+        print("\n".join(lines))
+        return 1 if n else 0
+    if not args.root or not args.base or not args.dossier:
+        print("fact_gate: --root, --base and --dossier are required", file=sys.stderr)
+        return 2
+    if args.fix_noticed and not args.crs:
+        print("fact_gate: --fix-noticed adds an item to the --crs document: give --crs FILE.md", file=sys.stderr)
+        return 2
+    try:
+        text = dossier_edit.read_overlaid(args.dossier)
+        res = judge(os.path.abspath(args.root), args.base, args.head, text)
+    except (OSError, ValueError, dossier_edit.Refused) as err:
+        print(f"fact_gate: {err}", file=sys.stderr)
+        return 2
+    if args.out:
+        with open(args.out, "w", encoding="utf-8") as fh:
+            json.dump(res, fh, indent=1)
+    if args.pr_section:
+        sys.stdout.write(pr_section(res))
+        return 1 if is_open(res) else 0
+    to_fix, unknown = noticed_to_fix(res, args.fix_noticed)
+    if unknown:
+        print("fact_gate: --fix-noticed %s names no open `noticed` item of this change. Open: %s"
+              % (", ".join(unknown), ", ".join(i["key"] for i in open_noticed(res)) or "none"), file=sys.stderr)
+        return 2
+    lines, summary = render(res)
+    print("\n".join(lines + [summary]))
+    if is_open(res):
+        print(HELP)
+    to_log = [summary]
+    if args.crs:
+        doc, ledger = crs_document(res, args.round, to_fix)
+        if doc:
+            with open(args.crs, "w", encoding="utf-8") as fh:
+                fh.write(doc)
+            print("FACT-CRS: %d change request(s) written to %s" % (len(ledger), args.crs))
+            to_log += ledger
+        else:
+            print("FACT-CRS: none (no measured fact is open, and --fix-noticed names no item)")
+    if args.log:
+        print(dossier_edit.log_or_say(args.dossier, to_log))
+    return 1 if is_open(res) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -6,7 +6,7 @@ change that touches it, and only for the roles that need it.
 
 | Layer | What | Who loads it |
 |---|---|---|
-| 1. Core | `skills/standards/engineering-standards.md`, `references/design-principles.md`, the reviewer lenses | Every repository, every build. |
+| 1. Core | `skills/standards/engineering-standards.md`, `references/design-principles.md`, the reviewer's question sets (`references/reviewer-lenses/`) | Every repository, every build. |
 | 2. Pack | `skills/standards/packs/<family>.md` | `compose_payloads.py`, when the pack's `detect:` matches a manifest and its `diff:` matches the change. |
 | 3. Repository | The files the profile names under `standards` | `compose_payloads.py`, as the `REPO_STANDARDS` field of each role. |
 

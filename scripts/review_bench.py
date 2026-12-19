@@ -342,9 +342,14 @@ def selftest() -> int:
     check("report totals", agg["lenses"]["TOTAL"]["expected"] == 6 and agg["lenses"]["TOTAL"]["hit"] == 2)
 
     with tempfile.TemporaryDirectory() as tmp:
+        # Fixed dates make the two commit ids the same on every run: `find_head` reads a
+        # short id only when it holds a digit and a letter, and a random one is all digits
+        # about once in forty runs.
+        fixed = {**os.environ, "GIT_AUTHOR_DATE": "2026-01-01T00:00:00Z", "GIT_COMMITTER_DATE": "2026-01-01T00:00:00Z"}
+
         def g(*a: str) -> str:
-            return subprocess.run(["git", "-C", tmp, "-c", "user.email=t@t", "-c", "user.name=t", *a],
-                                  capture_output=True, text=True, check=True).stdout.strip()
+            return subprocess.run(["git", "-C", tmp, "-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", *a],
+                                  capture_output=True, text=True, check=True, env=fixed).stdout.strip()
         g("init", "-q", "-b", "main")
         os.makedirs(os.path.join(tmp, "src"))
         with open(os.path.join(tmp, "src", "a.rs"), "w") as fh:
@@ -355,6 +360,8 @@ def selftest() -> int:
             fh.write("two\n")
         g("commit", "-q", "-am", "head")
         head = g("rev-parse", "--short=8", "HEAD")
+        mixed = all(re.search(r"\d", x) and re.search(r"[a-f]", x) for x in (base, head))
+        check(f"the fixture's commit ids hold a digit and a letter ({base}, {head})", mixed)
         ddir = os.path.join(tmp, ".discovery", "dossiers")
         os.makedirs(ddir)
         log = (f"---\ncreated: 2026-01-01\n---\n## Build log\n- BASELINE: stamped from {base}\n"

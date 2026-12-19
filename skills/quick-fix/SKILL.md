@@ -4,7 +4,7 @@ description: >-
   Fix one small, well-understood bug in one pull request with no dossier: gate
   (one work package, no contract or migration change, about 5 production files
   or fewer), reproduce with a failing test first, root cause with file:line,
-  fix in its own worktree, prove, one review pass, PR with cause, evidence and
+  fix in its own worktree, prove, one review round, PR with cause, evidence and
   tests. Refuses and points to /plan when it is not small. Never merges.
 argument-hint: "<bug description | ticket key | log, proof bundle, /stub finding or deferred item> [--base <branch>]"
 ---
@@ -155,15 +155,16 @@ WT; never touch the main checkout.
    `proofs.stack.up`/`url`) cannot take a UI quick fix: refuse and point to
    `/plan`, or to the profile gap. A UI fix without proofs does not open its PR.
 
-## Step 6 — one review pass
+## Step 6 — one review round
 
-Spawn the `reviewer` agent **twice in one message**, `LENS: correctness` and
-`LENS: style`. There is no dossier: write a short brief to
+Spawn the `reviewer` agent **twice in one message**: `LENS: defects` with
+`QUESTION_SETS: correctness`, and `LENS: design` with `QUESTION_SETS:
+architecture simplicity style`. There is no dossier: write a short brief to
 `WT/.agent-staging/quick-fix.brief.md` (the bug, the cause with `file:line`,
 the reproduction, the acceptance "the reproduction passes and nothing else
 changes") and give it as `DOSSIER`, with `CONTRACT: none (quick fix: no
 contract change)`, a `SCOPE` of the changed files plus their direct callers, and
-for correctness `DIFF` (`git -C WT diff origin/BASE > WT/.agent-staging/quick-fix.diff`);
+`DIFF` (`git -C WT diff origin/BASE > WT/.agent-staging/quick-fix.diff`);
 the other fields as `references/payloads/reviewer.md` lists them. Fix every
 finding you accept, with a reason written down for each one you reject; re-run
 Step 5 for what you touched. For a UI fix add a third spawn in the same message, `LENS: proof` (the
@@ -190,7 +191,7 @@ cannot settle goes in the PR body as an open point.
    `github`). The body: **Cause** (one sentence, `file:line`), **Reproduction**
    (the failing test or command, and its output before), **Fix**, **Evidence**
    (the passing output, the gates, the proof links), **Tests**, **Review** (what
-   the lenses found, what you did), **Also seen**, and the ticket line. Add no
+   the reviewers found, what you did), **Also seen**, and the ticket line. Add no
    attribution line your instructions do not give.
 4. **UI fix: attach.** `python3 <S>/proof_run.py attach --root WT --dossier
    QF-<slug> --bundle <the after bundle> --pr <URL>` puts before and after on the

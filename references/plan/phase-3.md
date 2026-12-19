@@ -216,19 +216,19 @@ express, because a dossier has one branch. Nothing else forces a split:
 - **Many files, or parallel workstreams?** One dossier. That is what
   `## Work packages` is for — the fan-out runs them concurrently inside this
   one dossier.
-- **A large change?** One dossier, more packages, **up to the size budget**:
-  `plan.max_production_lines` in the profile (`repo_profile.py get
-  plan.max_production_lines --root ${RUN_ROOT}`, default 800 added and
-  changed lines of production code: tests and docs do not count). A
-  reviewer reads a PR; a very large one is read badly. Estimate the
-  production lines per package from the contract and the files it owns. An
-  estimate over the budget means the dossier **splits** along its seams (a
-  mergeable first slice that works alone, the rest in a follow-up that
-  `blocked_by` the first), or a DECIDE row says why the whole stays one. The row's text
-  names the size (it says "size", "budget" or "production lines") and what a
-  split would break; it needs no `against 8:` tag. A split of this kind needs
-  no merge-ordering dependency: size is the reason, and the first slice must
-  be useful alone.
+- **A large change?** One dossier, more packages. Size alone forces no split,
+  and no check reads a line count against a number. A reviewer reads a very
+  large PR badly, so say what size to expect. Estimate the production lines
+  of each package from the contract and the files it owns (tests and docs do
+  not count). Then run `python3 ${PLUGIN_ROOT}/scripts/plan_gates.py size
+  --root ${RUN_ROOT} --dossier <ID> --estimate <n>`: it multiplies the
+  estimate by what the finished changes of this repository came to against
+  their own estimates. Write both numbers in the `Size:` line of
+  `## Approach` (Phase 4). When the change is large and a first slice is
+  useful alone, offer that split to the owner as a `CONFIRM` row: its part on
+  the card gives the expected size, the split and what each slice delivers
+  alone. The owner decides. A split of this kind needs no merge-ordering
+  dependency.
 - **Paths that cannot be made disjoint?** One dossier. Sequence the packages
   with `Depends on` instead.
 

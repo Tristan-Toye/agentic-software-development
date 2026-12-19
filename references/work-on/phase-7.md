@@ -2,7 +2,7 @@
      in every phase stay in primary-agents/work-on.md. -->
 <!-- Reads: Contract, Build log -->
 
-## Phase 7 — The review cycle: the code lenses, concurrently
+## Phase 7 — The review cycle: the passes, concurrently
 
 ### Rules that hold in this phase
 
@@ -11,11 +11,23 @@
   wrong, never that the test was. (Phase 7)
 
 - **Reviewers reply; you write.** They have no write tools. Each change
-  request becomes one `## Build log` ledger line; the full document travels
-  only in the fix implementer's payload, byte-for-byte.
+  request becomes one `## Build log` ledger line. Each kept `CR-n` section
+  goes to the fix implementer as the reviewer wrote it. A script writes each
+  objection to the build log, and no implementer gets one.
 
 - **You detect review conflicts; you rule the low-impact ones, the owner the rest.** You are the only party
-  who sees every lens.
+  who sees every return.
+
+- **A script says when the review is complete, never your reading of the
+  returns.** `review_shards.py --coverage` counts the passes. `fact_gate.py`
+  holds the measured facts, the `NOTICED:` lines and the objections. The PR
+  gate runs both again, so a line you write cannot stand in for either.
+
+- **After a mid-run sync, `<baseline>` is the `<sha>` of the newest `SYNC:
+  merged <target>@<sha>` line**, else the dossier's `baseline_commit`: from
+  `baseline_commit` the range also holds the files the target merged in. The
+  scripts given the dossier or `--review-base` move the base themselves;
+  `stale_names.py` and a typed `git diff` need the `<sha>`.
 
 **Spawning and workflows.** The rules for spawning an agent and for the two plugin
 workflows are in `phase-4-conditional.md`: `ref_section` with `phase-4-conditional` and the headings
@@ -24,20 +36,41 @@ workflows are in `phase-4-conditional.md`: `ref_section` with `phase-4-condition
 **Delegation and its size gates** are in `phase-2.md`: `ref_section` with `phase-2`
 and the headings "Delegation — mechanical work only, evidence never verdicts" and "The gate table".
 
-Compute the **blast radius**. The file list comes from
-`ocr delegate preview --format json --repo X --from <baseline> --to HEAD`, not
-from a hand-rolled `git diff --name-only`: it returns `reviewable_files` and,
-just as important, `excluded_files` with the reason each was dropped. Narrow
-`reviewable_files` to the functions and regions the change touched, plus their
-direct callers. When it holds more than five files, delegate the listing to
-`blast-radius-scout` — it runs the same `preview`, returns the location list
-marked `changed` or `caller`, one hop deep, and reports `EXCLUDED:` — then
-validate it against your own `git diff --stat <baseline>..HEAD` and narrow it
-before it becomes `SCOPE`. Log the gate decision either way. Pass `SCOPE`
-as a **location list, never the diff**, so the reviewers stay blind to the
-history. `correctness` is the one lens that sees the change: its payload names
-the diff as a file (`DIFF`, written by `--review-base`), and it files defects
-only, each proven red before anyone fixes it.
+**Shard the scope, once per sweep.** Run `python3
+${PLUGIN_ROOT}/scripts/review_shards.py --root X --base <baseline> --out
+<X>/.agent-staging/reviews/shards.json --log <live dossier>`. It splits the
+changed files into shards of at most 25 files and 1,500 added lines (the
+profile's `review.shard_files` and `review.shard_lines`), names the passes due
+on each shard, and appends the plan to `## Build log` as one `REVIEW-SHARDS:`
+line. A reviewer reads once and has a fixed number of steps, so one spawn reads
+one shard; a change within the limits is one shard, composed the same way. This
+plan is the one file list of the review: never make a second one by hand.
+
+**A pass is one reviewer with a focus.** The focus is a list of question
+sets. The profile's `review.depth` names the layout. `standard`, the default,
+is two passes per shard: `defects` (the sets `correctness` and `security`) and
+`design` (`architecture`, `simplicity`, `style`, `performance`, `ux`). `deep`
+splits `design` into `architecture`, `simplicity` and `surface`. The sets
+`security` and `ux` are asked only on the shards the plan names for them. A
+reviewer must answer the sets of its focus, and it reports what it sees
+outside them too. The one table is `review_shards.LAYOUTS`: never name a pass
+or a set that it does not hold.
+
+**The blast radius of a shard is its files plus their direct callers.**
+`compose_payloads.py --review-base <baseline> --review-shard
+<shards.json>:<n>` writes the shard's files into `SCOPE`, each with the lines
+the change wrote, and narrows `SIGNALS` and `DIFF` to them; a `SCOPE` typed by
+hand is refused. Add the direct callers of the members the shard changed, one
+hop, with one `--scope-add '<path:line> (caller)'` each, the same list on
+every pass of the shard. `blast-radius-scout` lists them for a shard of more
+than five files (one spawn per shard, all in one message); below that, run
+`code_callers` on the changed, exported members yourself. Log the gate
+decision either way. `SCOPE` is a **location list**. Every pass also gets the
+change of its shard as a file (`DIFF`) and a copy of the dossier without its
+build log (`DOSSIER`); `--review-base` writes both. A reviewer that does not
+see what the change wrote, and what it is for, cannot say what should not
+exist. No reviewer reads `git log`, the build log or another reviewer's
+result.
 
 **Stale names.** When the change removed or renamed a constant, type or function, run
 `python3 ${PLUGIN_ROOT}/scripts/stale_names.py --root X --base <baseline>`: it lists the comments and
@@ -45,9 +78,9 @@ only, each proven red before anyone fixes it.
 
 **Mark the signals, once per sweep.** Run `python3 ${PLUGIN_ROOT}/scripts/review_signals.py
 --root X --base <baseline> --log <live dossier>`, which appends its three summary lines
-(`FAILURE-SIGNALS:`, `LOG-SIGNALS:`, `SECURITY-TRIGGERS:`) to `## Build log` as they print. Compose the architecture payload
-with `--review-base <baseline>`: `SIGNALS` is then filled by the same script, as
-current-state locations, and you never retype it. A check round carries no `SIGNALS`.
+(`FAILURE-SIGNALS:`, `LOG-SIGNALS:`, `SECURITY-TRIGGERS:`) to `## Build log` as they print. Compose every pass
+payload with `--review-base <baseline>`: `SIGNALS` is then filled by the same script, as
+current-state locations in the payload's shard, and you never retype it. A check round carries no `SIGNALS`.
 
 **Audit the dependencies when a lockfile changed.** When
 `SECURITY-TRIGGERS:` (above) lists the `deps` category for a lockfile
@@ -66,45 +99,110 @@ the base already has is not this change's, and goes to the PR description's
 one-line note only. The audit never blocks on the base's advisories.
 
 **Build the context map, once per sweep.** `compose_payloads.py --review-base
-<baseline>` runs `review_context.py` for the first lens and reuses its file for
+<baseline>` runs `review_context.py` for the first pass and reuses its file for
 the others and for later rounds while the scope files are unchanged: one file
 of pointers (diagrams, product-model sections, learned rules, earlier review
-rulings, surviving mutants, measured facts) that every code lens gets as
+rulings, surviving mutants, measured facts) that every pass gets as
 `CONTEXT_MAP`. Log its summary line once: `python3
 ${PLUGIN_ROOT}/scripts/review_context.py --root X --dossier <live dossier>
 --base <baseline> --log`. A part it could not compute says `skipped` with the
 reason; that never blocks the round.
 
-Spawn the round's lenses — the four code lenses (`style`, `architecture`,
-`performance`, `correctness`), plus `tests` when it is due
-(below), plus `ux` when the change touches GUI paths (below), plus `proof` when the proof phase took captures (`ref_section` with
-`phase-proofs` and the heading "Phase 7 — the proof lens") — in **one message**
-so they run concurrently. Under Claude Code the `phase7-review` workflow call
-takes the code lenses only, at most six; the `proof` lens is always its own
-spawn in the same message, beside the workflow call, and the round table counts
+**Answer the measured facts, once per sweep and again at the exit.** Run
+`python3 ${PLUGIN_ROOT}/scripts/fact_gate.py --root X --base <baseline>
+--dossier <live dossier> --crs <X>/.agent-staging/reviews/r1_facts.md --log`.
+It measures, on the lines this change wrote, what a reviewer would otherwise
+have to notice (a rule switched off, a value list or a function that now
+exists twice, a dependency nothing imports, a dropped result, a function past
+the length limit of the profile's `review.function_lines`). It reads every
+`NOTICED:` line that names a file of the change, every `OBJECTION:` line a
+review pass filed, and every ledger line whose triage set a request aside.
+It compares each member of `## Contract` with the code, because a signature
+that changed after the merge is a contract change nobody recorded.
+Before the first
+run, log each problem in this change's code that you saw in Phases 4 to 6
+and have not logged (`NOTICED: <path:line> — <kind> — <issue>`): its fix then
+joins this round's fix spawn, never a late one. Exit 1 means an item is open:
+
+- **An open measured fact is a blocker of this round.** The `--crs` document
+  joins the fix round's `--crs` list beside the review documents; its `r1
+  facts:` ledger lines are already written.
+- **An open `noticed` item is triaged like a change request** (below). For
+  each blocker, run the command again with `--fix-noticed '<key>'` (the key as
+  its `OPEN` line prints it): the script adds the item to the `--crs` document
+  and writes its ledger line. After the fix commit, log `NOTICED-FIXED:
+  <path:line> — <commit> <what changed>`.
+- **Rule an item only when no change is the right answer**: the code is
+  right as it is, the owner accepted it, or it is in older code and a tracked
+  follow-up owns it. One line each: `FACT-RULED: <kind> <key> — <tag>:
+  <reason>`. The script prints the key, and refuses a tag that is not for the
+  kind or a reason that does not name what the tag needs.
+- **An open `objection` item has its own answers** (below, "Answer every
+  objection before the fix round").
+- **An open `set-aside` item is a request you classed `follow-up` or
+  `escalate` and did not log.** Its answer is the `NOTICED:` line that names
+  its id (below, "Triage every accepted CR").
+- **An open `contract-drift` item is a member whose signature the code does
+  not carry.** Find the commit that moved it. When a ruling of yours or an
+  amended objection asked for the change, the code is right: run `python3
+  ${PLUGIN_ROOT}/scripts/rf_contract_drift.py --root X --dossier <live
+  dossier> --amend --log <live dossier>`. It writes the code's signature into
+  `## Contract`, keeps the documentation, and logs `CONTRACT-AMEND:`. When
+  nothing asked for the change, the contract is right: the fix round changes
+  the code back. Update the documentation of an amended member yourself when
+  the change moved what the member promises: the script cannot read a
+  promise.
+
+The PR gate runs the same script on the final head, and no profile switch
+turns it off.
+
+Spawn the round's reviewers in **one message** so they run concurrently:
+
+- **The passes of the `REVIEW-SHARDS:` line on every shard**: `defects` and
+  `design`, or the four passes of the deep layout. Compose each one with
+  `compose_payloads.py --set LENS=<pass> --review-base <baseline>
+  --review-shard <shards.json>:<n>`. The composer writes the question sets of
+  the pass into the payload (`QUESTION_SETS`), with `security` and `ux` only on
+  the shards the plan names for them: a shard that holds a `SECURITY-TRIGGERS`
+  place, a shard that holds a GUI path. The script decides; you never type a
+  set, and you log no `not due` line for either.
+- **`tests` once, when it is due** (below). It is not sharded.
+- **`proof` once, when the proof phase took captures** (`ref_section` with
+  `phase-proofs` and the heading "Phase 7 — the proof lens").
+
+Under Claude Code each shard is one `phase7-review` workflow call with that
+shard's passes, and every call goes in the same message;
+`tests` goes in the call of shard 1. The `proof` lens is always its own
+spawn in the same message, beside the workflow calls, and the round table counts
 it. There is no chain,
 no short-circuit, and no restart: they review the same green state and return
-their change requests together. Each payload's `CONTRACT` is the dossier's
+their findings together. The workflow writes one `REVIEW-LENS:` line
+per return to `## Build log`, and one `OBJECTION:` line per objection. On a
+host with no workflow, run `python3
+${PLUGIN_ROOT}/scripts/review_shards.py --lens-line <the payload final> --verdict <PASS|CHANGES-REQUIRED|incomplete|died> --requests <n> --unreached <k> --document <the return's document> --log <live dossier>`
+for each return: the script reads the pass, the round and the shard from the
+payload, and the objections from the document (leave `--document` out for a
+`PASS`). Never type either line. Each payload's `CONTRACT` is the dossier's
 `## Contract` (`compose_payloads.py` reads it; never `--contract-paths`, whose
 files hold the merged code now). Each spawn prompt is the
 payload itself, pasted (`compose_payloads.py --emit-prompt <final>`).
 A field built from several documents (`ARBITRATIONS`, `PRIOR_CRS`) is either one
 `--excerpt FILE:A-B ... --excerpt-field FIELD` (FILE under `<X>`, relative or
 absolute; one outside `<X>` is refused) or a `--set 'FIELD=# FILE:A-B' ...`
-value whose first line of each slice is a `# FILE:A-B` header, so the lens can
+value whose first line of each slice is a `# FILE:A-B` header, so the reviewer can
 cite the file and lines of every pasted slice. Quote the value; the command
 runs the same under bash and zsh.
 
 Detail: `ref_section` with `phase-7-conditional` and the heading "Under Claude Code, send the round through the workflow, once". (every review round under Claude Code.)
 
-Detail: `ref_section` with `phase-7-conditional` and the heading "Resolve RULES once, narrow it four ways, and the evidence bars". (before the first lens spawns.)
+Detail: `ref_section` with `phase-7-conditional` and the heading "Resolve RULES once, narrow it by question set, and the evidence bars". (before the first reviewer spawns.)
 
 ### Triggered parts — read the section only when its trigger fires
 
 `ref_section` with `phase-7-conditional` and the heading:
 
-- `ocr delegate preview` returns excluded files: "Rule on every exclusion before you spawn".
-- A reviewer lens that died or returned a partial text: "A lens that died mid-pass has reviewed nothing".
+- `review_shards.py` printed files under `not sharded`: "Rule on every exclusion before you spawn".
+- A reviewer lens that died, returned a partial text or left locations unread: "A lens that died mid-pass has reviewed nothing".
 - A change request of kind `DEFECT`: "Prove each DEFECT before anyone fixes it".
 - A change request against a test path: "Check who may apply each CR before you route it".
 - A check round, or a fix that goes back to an agent that holds the context: "A fix or check round goes to the agent that holds the context".
@@ -113,31 +211,35 @@ Detail: `ref_section` with `phase-7-conditional` and the heading "Resolve RULES 
 
 **Apply the change requests:**
 
-- Collect every lens's reply. Record each reply as a
-  **one-line-per-CR ledger**, appended to `## Build log` through the round's checkpoint `log` — one line per change request, in this form:
+- Collect every return. Record each one as a
+  **one-line-per-CR ledger**, appended to `## Build log` through the round's checkpoint `log` — one line per change request, in this form (`<lens>` is the return's `lens`: the pass, or `tests`):
 
   ```
   - r1 <lens>: CR-<lens>-<n> <one-line requirement> — <path:line> [cat: <slug>] — accepted <blocker|follow-up|escalate> | demoted (<missing evidence>)
   ```
 
-  `<slug>` is a short lower-case kebab-case name for the kind of finding (the CR's `Rule`,
-  reduced: `bare-except`, `unchecked-index`); reuse a slug already in this repo's ledgers
-  (`grep -rhoE '\[cat: [^]]+' .discovery/dossiers`). Phase 8c counts it.
+  `<slug>` names the kind of finding. Use the family name when
+  `python3 ${PLUGIN_ROOT}/scripts/review_categories.py families` lists one for it
+  (`duplication`, `long-function`, `swallowed-error`). Otherwise write a short lower-case
+  kebab-case name (the CR's `Rule`, reduced: `bare-except`, `unchecked-index`). `phase-8.md` (8c)
+  counts the findings by family, over every dossier of the repository.
 
   Never paste a reviewer document into the dossier — a document has its own
-  headings, and the dossier body has six fixed sections. The full document is
-  the **fix implementer's payload**: pass it there byte-for-byte, unparaphrased
-  and unsoftened — it is the reviewer's work order, not yours to edit. The
-  dossier records the ledger; the payload carries the transcript.
+  headings, and the dossier body has six fixed sections. The kept `CR-n` and
+  `DEFECT-n` sections are the **fix implementer's payload**: pass them there
+  as the reviewer wrote them, unparaphrased and unsoftened — they are the
+  reviewer's work order, not yours to edit. The dossier records the ledger;
+  the payload carries the transcript.
 - **Demote non-conforming CRs — by the fields, never the merits.** The fields
   are checked by script (`missing`, or `check_crs.py`), `Siblings` included; you
   never overrule a reviewer because you disagree with a CR that carries its
   evidence — a disagreement about design or product goes to the owner like any other conflict. The
   fix implementer gets the document without the demoted sections:
   `check_crs.py <document> --drop <ids> --out <fix doc>`, every kept byte as
-  the reviewer wrote it.
-- **Detect conflicts first.** You are the only party that sees every lens,
-  so a performance request that undoes a style request is yours to catch. A conflict
+  the reviewer wrote it. The command never writes an `OBJECTION-n` section
+  to the fix document.
+- **Detect conflicts first.** You are the only party that sees every return,
+  so a request of one pass that undoes a request of the other is yours to catch. A conflict
   with a recommended side and a low impact (no behaviour or contract changes)
   is yours: take the recommendation, record it in `## Build log` as an
   arbitration, and log `PROVISIONAL-RULING:` for it. A conflict that changes
@@ -150,26 +252,71 @@ Detail: `ref_section` with `phase-7-conditional` and the heading "Resolve RULES 
   - **blocker**: this change breaks the invariant the CR names, inside this
     dossier's packages, and a fix keeps the contract. This round fixes it.
     Only blockers reach the fix doc: `--drop` the other classes too.
-  - **follow-up**: real, but it belongs to another owner, bug class or
-    hardening track. No fix now: log `NOTICED: <path:line> — <kind> — <CR
-    id> <issue>`, and Phase 9 makes it a deferred item. The CR is closed.
-  - **escalate**: the CR shows that the plan or the contract is wrong (a new
-    public member, a changed promise, a storage, protocol, security or
-    migration decision). Stop the loop for that CR. A contract that is only
-    silent, with a low-impact fix, is your row-3 arbitration and a contract
-    amendment; anything more goes to the owner as one question (`--kind
-    design`). Keep fixing what does not depend on it.
+  - **follow-up**: real, in code this change did not write, and it belongs
+    to another owner, bug class or hardening track. No fix now: log `NOTICED:
+    <path:line> — <kind> — <CR id> <issue>`; the PR description lists it
+    under `## Known issues`. In a file the change touched, `fact_gate.py`
+    holds it open until a `FACT-RULED: noticed <path:line> — follow-up: <id>`
+    line names what tracks it: a tracker key or a URL. Where the profile keeps
+    the deferred report (`features.deferred: true`), the `D-<n>` that
+    `build_records.py deferred add` prints also counts. The script refuses an
+    id that tracks nothing. The CR is closed.
+  - **A CR on lines this change added or changed is a blocker or an
+    escalation, never a follow-up.** The change that wrote a problem fixes
+    it; `fact_gate.py` refuses a `follow-up` for a defect there.
+  - **escalate**: the fix cannot keep the contract (a new public member, a
+    changed promise, a storage, protocol, security or migration decision).
+    It is an objection that the reviewer filed as a CR. Stop the loop for
+    that CR, and log `NOTICED: <path:line> — <kind> — <CR id> <issue>`. A
+    contract that is only silent, with a low-impact fix, is your row-3
+    arbitration and a contract amendment; anything more goes to the owner as
+    one question (`--kind design`). Keep fixing what does not depend on it.
+    The `NOTICED:` line closes with the amendment's commit (`NOTICED-FIXED:`)
+    or with the ruling (`FACT-RULED: noticed <path:line> — owner-accepted:
+    <DR-n>`).
+  - **`fact_gate.py` holds a `follow-up` or an `escalate` that no `NOTICED:`
+    line names** (kind `set-aside`). The ledger line alone tracks nothing.
+- **Answer every objection before the fix round.** An `OBJECTION-n` is a
+  finding whose fix moves a contract member, a behaviour or a test, so no
+  implementer may apply it. The result lists each one (`objections`), and
+  the round's script writes its `OBJECTION:` line to `## Build log`. When
+  `objections_logged` is false, put each `objections[].line` in the round
+  checkpoint's `log` as it stands. `fact_gate.py` holds the pull request on
+  each one until it has one of these answers:
+  - **Amend.** The objection is right and the amendment is yours: it removes
+    or tightens a member that this change added, and no owner decision fixed
+    the present form. Amend `## Contract` (`phase-7-conditional`, "A contract
+    amendment after the merge is made member by member"). Have the tests of the
+    amended members written first (`unit-test-author`;
+    `integration-test-author` for a criterion). Then send the change through
+    the fix round. After the fix commit, log `OBJECTION-AMENDED: <id> —
+    <commit> <what changed> [cat: <slug>]`.
+  - **Rule.** The present form is right, or it is not this change's to move:
+    `FACT-RULED: objection <id> — <tag>: <reason>`. `not-a-defect` names the
+    `path:line` that shows the present form is right: the reader the reviewer
+    did not find, the caller that needs the member. `owner-accepted` names
+    the `DR-<n>` or the `OWNER-RULING` id. `follow-up` names a tracker key,
+    and is for a `should-fix` objection only. `third-party` names the code
+    that is not ours.
+  - **Ask the owner** (`--kind design`): one question with both forms and
+    your recommendation. Ask when the objection is `blocking` and you would
+    not amend, when the amendment changes what a user gets, or when an owner
+    decision fixed the present form. Keep working on what does not depend on
+    it. The answer is then the amendment, or the `owner-accepted` ruling.
+
+  An objection with `missing` fields is still held: answer it the same way.
+  The PR description lists every kept objection under `## Kept exceptions`,
+  with what the reviewer wrote (`fact_gate.py --pr-section` prints it).
 Detail: `ref_section` with `phase-7-conditional` and the heading "Spawn the implementer in MODE: fix with the merged change requests". (routing, payloads and the fix-round limits.)
 Detail: `ref_section` with `phase-7-conditional` and the heading "One fix spawn per package per round, with the place to start". (every fix round: one spawn per package, the CR excerpts.)
-Detail: `ref_section` with `phase-7-conditional` and the heading "The style lens may start early, beside the Phase 6 suite run". (the cheap lens runs with Phase 6.)
 
 - **Run the ROUND CHECK (Phase 2) on the fixed head before you push**:
   `run_gates.py --build-log <live dossier> --round --affected-since <sha of the
   last round's head>` (compile, lint, format, `[kind: check]` gates, the gates the
   changed paths touch, and the tests the round changed), then the full tests of
-  the packages that round changed. No full gates run on the final head: the PR's
-  CI is the full verification, and a red CI job is compared with the base's CI
-  only when it is doubtful the change caused it, else that one gate runs locally.
+  the packages that round changed. A red gate is answered by a change, never
+  by a line that explains it away. The gates run over the whole change once
+  more on the final head (Phase 9, step 2), and the PR gate reads that run.
 - Get the runner's verdict on the fixed head (Phase 6: under `ci`, push the
   fix commit and read CI's run; under `local`, run it). Any test that turns
   red means the fix was not behaviour-preserving: return it to the
@@ -184,38 +331,51 @@ and its branch at the launch. A step that needs another commit (a proof
 re-capture of the base state, a probe of the stub tip) runs in a separate
 throwaway worktree. Under the workflow, pass `baseRoot`, `baseHead` and
 `baseBranch` on each lens: a return whose base worktree moved is `incomplete`
-with `base_moved: true`, and you re-run that lens whole.
+with `base_moved: true`, its build-log line says `base-moved`, and you re-run
+that lens whole on its shard.
 
 ### The round setup
 
 | Round | Spawns | Who | Answers |
 |---|---|---|---|
-| **1 — sweep** | **4–6** code lenses, **+1** `proof` when proofs took captures (a separate spawn, up to 7), concurrent | the four code lenses, plus `tests` when due and `ux` for a GUI change | Fresh subject matter, full `SCOPE`, **one pass**. |
+| **1 — sweep** | **2 per shard** (4 with `review.depth: deep`), **+1** `tests` when due, **+1** `proof` when proofs took captures (a separate spawn), concurrent | the passes of the plan on every shard | Fresh subject matter, the whole shard, **one read**. |
+| rest | 0–k, concurrent | a pass that left locations of its shard unread | those locations only (`--scope-rest`), once |
 | proof | 0–k | `unit-test-author`, one per `DEFECT` | a failing test, `--expect red`, before the fix |
-| fix | 1 | `implementer MODE: fix` | the merged open CRs, proven defects, any arbitration |
+| amend | 0–k | `unit-test-author` or `integration-test-author`, one per amended contract surface | the tests of the amended contract, before the fix |
+| fix | 1 per package | `implementer MODE: fix` | the merged open CRs, the open measured facts, proven defects, amended contract members, any arbitration |
 | — | 0 | you | the runner's verdict on the fixed head; red means the fix was not behaviour-preserving |
-| **2 — check** | **0–6**, concurrent | **only lenses with an open CR** | own CRs: resolved / not resolved |
-| fix | 1 | `implementer MODE: fix` | what is still open |
-| **3 — check** | **0–6**, concurrent | only lenses still open | same |
+| **2 — check** | **0–k**, concurrent | **only the passes with an open CR** | own CRs: resolved / not resolved |
+| fix | 1 per package | `implementer MODE: fix` | what is still open |
+| **3 — check** | **0–k**, concurrent | only the passes still open | same |
 | stop | — | — | escalate with the round history |
 
-**A lens with every CR resolved and no structural follow-up is done, and you
-never re-spawn it.** A clean run costs 4 spawns (5 with `tests`
-or `ux` due, 6 with both); one lens filing, fixed and confirmed costs 6 (7 or 8 with
-one or both due); the worst case is 14 (four lenses open in rounds 1 to 3, two
-fix rounds), 17 with `tests` or `ux` open every round, and 20 with both. Re-spawning a satisfied lens buys
-nothing — it has no question left to answer, and its one pass is already spent.
+**A pass with every CR resolved and no structural follow-up is done, and you
+never re-spawn it.** A clean sweep costs 2 spawns per shard (4 in the deep
+layout), and 1 for `tests` when due. One
+pass filing, fixed and confirmed costs 2 more. Re-spawning a satisfied pass buys
+nothing — it has no question left to answer, and its one read is already spent.
 
 **Checkpoint after each round.** When a round's CRs are ruled, its fixes have
 returned and been verified, and the round's ledger lines are written,
 call `phase_checkpoint` with `Phase 7 — round <n>`, `dossier`, the ledger lines as `log`, the
 round's owner note as `note`, and the hand-off: the head
-SHA, the open CRs per lens with their ledger ids, the rounds spent against the
-budget, and which lenses the next round re-spawns. The next round reads the
+SHA, the open CRs per pass with their ledger ids, the open objections with
+their ids, the rounds spent against the
+budget, and which passes the next round re-spawns. The next round reads the
 CRs from the ledger, not from this round's transcript.
 
-**Exit condition:** every lens at zero open CRs. A follow-up closes with its
-`NOTICED:` line, an escalation with its ruling.
+**Exit condition, three parts:**
+
+- Every pass, and `tests` when it ran, is at zero open CRs. A follow-up or an escalation leaves the
+  ledger with its `NOTICED:` line, which the fact gate then holds.
+- `python3 ${PLUGIN_ROOT}/scripts/review_shards.py --coverage <live dossier>`
+  exits 0: every pass due on a shard returned a verdict with nothing unread.
+  Each `OPEN` line names a spawn that is still due, never a line for you to
+  write.
+- `fact_gate.py` (the command above) exits 0 on the head the last fix round
+  left: no measured fact, no `NOTICED:` line, no objection and no request
+  set aside is open. Run it after every fix round with `--round <k>` and `--crs
+  <X>/.agent-staging/reviews/r<k>_facts.md`: a fix can write a new fact.
 **Budget: 2 fix rounds.** A CR still open after the second is never patched a
 third time by default. Re-triage each one explicitly, one ledger line each:
 `- r<k> <lens>: CR-<lens>-<n> retriaged <blocker|follow-up|escalate> — <why>`.
@@ -224,7 +384,7 @@ round is your recommendation; log it. If that round fails too, put the round
 history and the unresolved tensions to the owner as one question (`--kind
 uncertainty`).
 
-**The reviewers know there is one pass** — their prompt says so, and this budget
+**The reviewers know they read once** — their prompt says so, and this budget
 is why. A reviewer that expects another sweep holds back marginal findings, and
 there is no sweep to hold them for.
 
@@ -236,7 +396,7 @@ switch is off, log `CLOSEOUT: skipped — disabled by repo profile
 `closeout_review.command`. Never put a reviewer command in a payload or a
 script: the profile names it.
 
-Every lens comes from one model family, so the lenses share its blind spots. A
+Every reviewer comes from one model family, so they share its blind spots. A
 reviewer from another family reads the same change with different ones. Run
 it once, when the exit condition holds, on the final head, before Phase 8.
 

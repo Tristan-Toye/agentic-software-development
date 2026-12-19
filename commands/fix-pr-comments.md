@@ -84,6 +84,8 @@ verdict:
   external contract, or the comment conflicts with the dossier's contract.
   One `ask_owner.py ask --root <R> --dossier <ID> --kind product --question $'<decision?>\n**Recommendation:** A — <why>\n- <context>' --option 'A|<label>|<consequence>' --option 'B|…|…' --recommend A --blocks '<thread url>'`
   per thread. The thread waits for the ruling, then becomes a fix or a reply.
+  A fix that the owner ruled in moves the contract: Step 4 amends the contract
+  before any code changes.
 
 ## Step 3 — A fresh worktree on the PR's head
 
@@ -93,27 +95,48 @@ from `<R>`. Record the head sha as `<fork>`.
 
 ## Step 4 — Fix the kept threads
 
-1. Write one change request per kept thread in one document under
+1. **A fix that moves the contract is an amendment first.** A thread that the
+   owner ruled into a fix changes a contract member, or a behaviour that the
+   dossier promises. Before any code changes: amend `## Contract` and each
+   acceptance criterion that the ruling makes stale, log `CONTRACT-AMEND:
+   <member list>`, and have the tests of the amended members written, as
+   `/work-on` does for an amended objection
+   (`references/work-on/phase-7.md`, "Answer every objection before the fix
+   round"). The implementer then builds against the amended contract, and the
+   review of item 7 reads the fix against it.
+2. Write one change request per kept thread in one document under
    `<WT>/.agent-staging/`, in the fields `check_crs.py` checks. The
    `Observed` field quotes the comment and names its URL. Run
    `python3 <S>/check_crs.py <CRS file>`; a demoted request goes back to
    Step 2 as a reply or an escalation.
-2. Compose one implementer fix payload per owning package:
+3. Compose one implementer fix payload per owning package:
    `python3 <S>/compose_payloads.py --kind implementer --set MODE=fix --dossier <DOSSIER> --root <WT> --out <WT>/.agent-staging/payloads/pr-wave.json --crs <CRS file> --group-conflicts --package-worktrees`.
    An `UNROUTED:` line needs your ruling and a re-run with `--assign`.
-3. Call the `phase4-wave` workflow once with that args file. Each implementer
+4. Call the `phase4-wave` workflow once with that args file. Each implementer
    writes a failing test where the comment names a defect, fixes it, and makes
    **one commit per thread**.
-4. Merge the packages:
+5. Merge the packages:
    `python3 <S>/merge_packages.py --dossier <ID> --worktree <WT> --wave-args <WT>/.agent-staging/payloads/pr-wave.json`.
-5. Prove the batch once:
+6. Prove the batch once:
    `python3 <S>/run_gates.py <gates file> --root <WT> --round --affected-since <fork>`,
    plus one `run_tests.py` call over the proving tests.
-6. A reviewer lens re-checks the diff `<fork>..HEAD`:
-   `compose_payloads.py --kind reviewer --review-base <fork>` per lens (`style`,
-   and `architecture` when a fix crossed a package), then the `phase7-review`
-   workflow once. A change request goes back through this step; one that
-   returns after its fix is an escalation, never a loop.
+7. Two review passes read the diff `<fork>..HEAD`: compose one payload for
+   `defects` and one for `design` with
+   `compose_payloads.py --kind reviewer --set LENS=<pass> --review-base <fork>`,
+   then call the `phase7-review` workflow once. A fix is new code: `defects`
+   reads it against the contract and the criteria, `design` against the
+   structure around it. A change request goes back through this step; one
+   that returns after its fix is an escalation, never a loop. An
+   `OBJECTION-n` is answered as Phase 7 answers one.
+8. Hold the batch on the fact gate:
+   `python3 <S>/fact_gate.py --root <WT> --base <fork> --dossier <DOSSIER>`.
+   Exit 1 means an item is open: a measured fact on the lines the fixes wrote
+   (a rule switched off, a copied function, a dropped result), a `NOTICED:`
+   line, an objection of item 7, or a contract member whose signature the code
+   does not carry. Answer each as `references/work-on/phase-7.md` says
+   ("Answer the measured facts"). A `contract-drift` item that an earlier run
+   left is answered here too: one `rf_contract_drift.py --amend` call writes
+   them all.
 
 ## Step 5 — Push, reply, resolve
 

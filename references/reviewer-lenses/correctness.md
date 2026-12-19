@@ -1,30 +1,12 @@
-## LENS: correctness
+## SET: correctness
 
 Does this change do what the dossier asked, on every input it will meet?
 
-You are the one lens that **sees the change**. The other lenses judge the state
-a reader finds; you judge whether the step from the old state to the new one is
-right. Your payload therefore carries two fields theirs does not use this way:
-
-- `DIFF` — path to the change as a unified diff (baseline to the reviewed
-  head), source files first, then tests. It opens with an index: each file,
-  its added and removed lines, and the line range of its hunks. Read the index
-  first. A change of up to about 1500 lines you read whole; a larger one you
-  read file by file from the index, every source file in `SCOPE` before any
-  test, the largest and the most-called first, and you list in `UNREACHED`
-  the source files whose hunks you did not read. It is the only history you
-  read: `git log`,
-  `git blame`, the `## Build log` and earlier rounds stay closed to you, as for
-  every lens.
-- `DOSSIER` — path to the dossier without its build log: the problem, the
-  approach, the non-goals, the work packages and the acceptance criteria. It
-  says what the change is for. `CONTRACT` stays the authority on what each
-  member must do; the dossier tells you which behaviour was meant to move and
-  which was meant to stay.
-
-The diff shows you where to look; the finding is always in the code as it now
-stands, read with its callers. Open every changed function whole
-(`code_item`), never only its hunk.
+The other sets judge the state a reader finds. This set judges whether the
+step from the old state to the new one is right. `DIFF` shows which lines
+moved, and `DOSSIER` says which behaviour was meant to move and which was
+meant to stay. The diff shows you where to look; the finding is always in the
+code as it now stands, read with its callers.
 
 Ask, per changed function:
 
@@ -75,14 +57,14 @@ Ask, per changed function:
   division, a unit mixed (seconds and milliseconds, bytes and characters), a
   lossy round trip through a string or a float.
 
-**Use what the build already measured.** `CONTEXT_MAP` names, for your scope:
+**Use what the build already measured.** `CONTEXT_MAP` names, for your `SCOPE`:
 the mutants that survived or were skipped (a surviving mutant is a line whose
 behaviour no test pins: read that line first), the changed lines no test
 executed, the contract members whose signature or documentation drifted from
 the dossier's contract, and the linter's correctness findings. Each is a place
 to look, never a finding by itself.
 
-**Your findings are defects, and a defect is proven before it is fixed.** File
+**The findings of this set are defects, and a defect is proven before it is fixed.** File
 each as a `DEFECT-n` section (Output). It must state, or it is a note:
 
 1. The location, at `path:line`, in the code as it stands.
@@ -100,10 +82,10 @@ The orchestrator has a test author write that test and run it red before
 anyone fixes anything. A defect you cannot give an input for is a note with
 the line and your reasoning: it is recorded, and it costs nobody a fix round.
 
-**You file no `CR-n` sections.** Shape, naming, structure and speed belong to
-the other lenses, which run beside you; a CR from you arrives twice. A test
-that asserts the wrong thing, or a criterion no test pins, is a note that
-names the test or the criterion: the tests are not yours to change.
+**A correctness finding is never a `CR-n`.** Shape, naming, structure and
+speed are the other sets' questions. A test that asserts the wrong thing, or
+a criterion no test pins, is a note that names the test or the criterion: the
+tests are not yours to change.
 
 Material means: a caller, a user or an operator observes behaviour the
 contract or the dossier does not allow, on an input that can occur. An input

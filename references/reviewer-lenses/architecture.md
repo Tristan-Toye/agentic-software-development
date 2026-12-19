@@ -1,4 +1,4 @@
-## LENS: architecture
+## SET: architecture
 
 Will the shape of this age well?
 
@@ -25,16 +25,13 @@ Will the shape of this age well?
   a convention?
 - **Consistency** — an improvement that makes this one corner architecturally
   alien is usually worse than local consistency. Respect `CONTEXT_DOCS`.
-- **Security at the boundaries** — this question is yours, and nobody else
-  asks it. Where input in `SCOPE` crosses a trust boundary: is it validated
-  there? Is authorisation checked on each new path, not assumed from the
-  caller? Do secrets stay out of logs, errors, and return values? Is data
-  that reaches a query, a shell, a path, or a deserialiser constrained
-  first? A concrete miss here is a **blocking** CR with the standard cited
-  (`STANDARDS` includes the secure-coding rules). For every category
-  `SECURITY-TRIGGERS` names, end your notes with one line,
-  `SECURITY <category>: <what you checked> — clean | CR-n`, so the trigger is
-  answered on the record.
+- **Security** belongs to the `security` set. Where a script marked a
+  security category on your part, a reviewer answers that set: you, when
+  `QUESTION_SETS` names it, or the reviewer beside you. A concrete miss you
+  see anyway (input used unvalidated at a trust boundary, a path with no
+  authorisation check, a secret in a log or a return value) is a
+  **blocking** CR with the standard cited. Do not leave it to the other
+  reviewer.
 - **Failure handling** — when what this code depends on fails, is slow, or
   returns garbage, does the caller learn it? Flag an error swallowed into a
   default or `Ok`, a conversion that drops the cause (`map_err(|_| ..)`), a

@@ -20,7 +20,7 @@ agent's tool list makes impossible.
         [--staged-copy REL=STAGED[,...] [--staged-allow N]]
         [--contract-hash H [--contract-files f1,f2]]
         [--payload FILE --payload-sha256 H]
-        [--file-gates FILE [--file-gate NAMES]] [--log DOSSIER --agent ID] [--print-line --agent ID]
+        [--file-gates FILE [--file-gate NAMES]] [--facts] [--log DOSSIER --agent ID] [--print-line --agent ID]
         [--report FILE --kind KIND [--host claude] [--mode build|fix]] [--uncommitted]
         [--preexisting FILE] [--orchestrator-paths p1,p2]
         [--guard-root DIR --guard-head SHA [--guard-branch B]]
@@ -86,8 +86,11 @@ truncation still has the verdict, then the detail:
   excluded: a concurrent author's files are judged by that author's own
   verification, never this one's, and its dirty-tree flag likewise counts only
   its own paths;
-- `STUBS_LEFT`: the number of `unimplemented!(` / `todo!(` calls left in the owned
-  Rust files (comment lines skipped); an implementer's answer is 0;
+- `STUBS_LEFT`: the number of stub bodies left in the owned source files (comment
+  lines skipped): `unimplemented!(` / `todo!(` in Rust, `throw new Error("not
+  implemented…` in TypeScript and JavaScript, `throw new NotImplementedException(`
+  in C#, and the placeholder of the repository's `.agentic/stubs.json`. A test file
+  outside Rust is not counted. An implementer's answer is 0;
 - the contract hash: with `--payload`, sha256 of the CONTRACT block extracted
   from that payload — payload_hash.py's canonical recipe, the same bytes
   compose_payloads.py stamped — against `--contract-hash` (a full hash or a
@@ -111,6 +114,15 @@ truncation still has the verdict, then the detail:
   `file-gate`, and `file gates green` / `FILE-GATE FAILED` joins the RETURNED
   line. The orchestrator sends the failure back to that author in the same wave
   as a CORRECTION;
+- with `--facts` (an implementer's return): the measured facts of `fact_gate.py` on the lines the
+  return wrote (a rule switched off, a copied function or value list, a dependency nothing uses,
+  a function past the length limit; the compiler pass for a dropped result is left to the run
+  over the whole change), under `--owned` when it is given. `facts:
+  <n> open` is the report line with the first three facts below it; one open fact flags the return
+  `facts`, and `FACTS: <n> open` / `facts none` joins the RETURNED line. The orchestrator sends
+  the facts back to that author in the same wave as a CORRECTION. A fact that the `--report` names in
+  a `FACT-KEPT: <kind> <key> — <reason>` line is listed with that reason and flags the return
+  `facts-kept`: the orchestrator rules it (`FACT-RULED:`) or sends a CORRECTION;
 - with `--log DOSSIER --agent ID`: the mechanical half of the build-log line is
   appended through `dossier_edit.py` and echoed:
   `<ID> RETURNED: <sha> on <branch>, <files>, <n> unimplemented left, hash stable,
@@ -185,8 +197,15 @@ def _load(name: str):
 ph = _load("payload_hash")  # the one CONTRACT_HASH recipe, shared with compose_payloads.py
 
 MAX_LINES = 20
-STUB_RE = re.compile(r"\b(?:unimplemented|todo)!\s*\(")
-MAX_RS_FILES = 200
+# The body a stub holds, by language: `materialise_stubs.py` writes it (its DEFAULT_PLACEHOLDER; the selftest
+# holds the two lists together). `stub_res` adds the placeholder of the repository's `.agentic/stubs.json`.
+STUB_LANGS = {"rust": (".rs",), "csharp": (".cs",),
+              "typescript": (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")}
+STUB_BODY = {"rust": r"\b(?:unimplemented|todo)!\s*\(",
+             "csharp": r"\bthrow\s+new\s+NotImplementedException\s*\(",
+             "typescript": r"\bthrow\s+new\s+Error\s*\(\s*[\"'`]not implemented"}
+STUB_EXTS = tuple(ext for exts in STUB_LANGS.values() for ext in exts)
+MAX_STUB_FILES = 200
 AGENTS_DIR = os.path.join(os.path.dirname(SCRIPTS_DIR), "sub-agents")
 # Conservative: each pattern is a run's own phrasing, matched outside fences and quotes.
 SHELL_CLAIMS = (
@@ -346,28 +365,61 @@ def parse_porcelain_z(raw: str) -> list[str]:
     return out
 
 
-def rust_files(root: str, owned: list[str]) -> list[str]:
+def stub_files(root: str, owned: list[str]) -> list[str]:
+    """The owned files that can hold a stub body: the files of a stub language (`STUB_LANGS`). Outside Rust a
+    test file is left out: a test double that throws `not implemented` is no stub, and Rust keeps its tests in
+    the source file."""
+    import review_signals
+
+    def holds(rel: str) -> bool:
+        return rel.endswith(STUB_EXTS) and (rel.endswith(".rs") or not review_signals.TEST_PATH.search(rel))
+
     files: list[str] = []
     for entry in owned:
         full = os.path.join(root, entry)
-        if os.path.isfile(full) and entry.endswith(".rs"):
+        if os.path.isfile(full) and holds(entry):
             files.append(entry)
         elif os.path.isdir(full):
             for dirpath, _dirs, names in os.walk(full):
                 for name in sorted(names):
-                    if name.endswith(".rs"):
-                        files.append(os.path.relpath(os.path.join(dirpath, name), root))
-                    if len(files) >= MAX_RS_FILES:
+                    rel = os.path.relpath(os.path.join(dirpath, name), root)
+                    if holds(rel):
+                        files.append(rel)
+                    if len(files) >= MAX_STUB_FILES:
                         return files
     return sorted(set(files))
 
 
+def stub_res(root: str) -> dict[str, re.Pattern]:
+    """{file extension: the pattern of a stub body in such a file}: the built-in body of the language, plus the
+    placeholder that the repository's `.agentic/stubs.json` gives the language (its text before `{name}`)."""
+    try:
+        with open(os.path.join(root, ".agentic", "stubs.json"), encoding="utf-8") as fh:
+            own = json.load(fh)
+    except (OSError, ValueError):
+        own = {}
+    out: dict[str, re.Pattern] = {}
+    for lang, exts in STUB_LANGS.items():
+        pats = [STUB_BODY[lang]]
+        prof = own.get(lang) if isinstance(own, dict) else None
+        text = str(prof.get("placeholder", "")).split("{name}")[0].strip() if isinstance(prof, dict) else ""
+        if len(text) >= 5:
+            pats.append(re.escape(text))
+        out.update(dict.fromkeys(exts, re.compile("|".join(pats))))
+    return out
+
+
 def count_stubs(root: str, files: list[str]) -> tuple[int, list[tuple[str, int]]]:
+    """(the stub bodies left in `files`, [(file, its count)]); a comment line is no body."""
+    res = stub_res(root)
     per: list[tuple[str, int]] = []
     for rel in files:
+        pat = res.get(os.path.splitext(rel)[1])
+        if pat is None:
+            continue
         try:
             with open(os.path.join(root, rel), encoding="utf-8", errors="replace") as fh:
-                n = sum(1 for line in fh if not line.lstrip().startswith("//") and STUB_RE.search(line))
+                n = sum(1 for line in fh if not line.lstrip().startswith(("//", "*", "/*")) and pat.search(line))
         except OSError:
             continue
         if n:
@@ -689,16 +741,16 @@ def verify(args: argparse.Namespace) -> tuple[list[str], list[str], list[str]]:
         if sibling_paths:
             out.append(f"shared-tree: {len(sibling_paths)} path(s) belong to sibling authors "
                        "in this worktree, judged by their own verification")
-        rs = rust_files(root, owned)
-        if rs:
-            total, per = count_stubs(root, rs)
+        src = stub_files(root, owned)
+        if src:
+            total, per = count_stubs(root, src)
             detail = ", ".join(f"{f}:{n}" for f, n in per[:3])
-            out.append(f"STUBS_LEFT: {total}" + (f" ({detail})" if detail else "") + f" in {len(rs)} owned .rs file(s)")
+            out.append(f"STUBS_LEFT: {total}" + (f" ({detail})" if detail else "") + f" in {len(src)} owned source file(s)")
             parts.append(f"{total} unimplemented left")
             if total:
                 flags.append("stubs")
         else:
-            out.append("STUBS_LEFT: not checked (no owned .rs file)")
+            out.append("STUBS_LEFT: not checked (no owned Rust, C#, TypeScript or JavaScript source file)")
     else:
         out.append("TOUCHED_BEYOND: not checked (no --owned)")
 
@@ -829,6 +881,32 @@ def verify(args: argparse.Namespace) -> tuple[list[str], list[str], list[str]]:
         else:
             out.append("file gates: no path written to check")
 
+    if args.facts:
+        import fact_gate
+        try:
+            items, _notes = fact_gate.measured(root, args.base, "HEAD", fact_gate.FAST_PRODUCERS)
+        except ValueError as err:
+            items = None
+            out.append(f"facts: not measured — {err}")
+        if items is not None:
+            mine = [i for i in items if not owned or is_owned(i["where"].rsplit(":", 1)[0] if i["where"].rsplit(":", 1)[-1].isdigit() else i["where"], owned)]
+            claims = fact_gate.kept_in(report_text or "")
+            kept_facts = [i for i in mine if (i["kind"], fact_gate.squeeze(i["key"])) in claims]
+            open_facts = [i for i in mine if i not in kept_facts]
+            if open_facts:
+                out.append(f"facts: {len(open_facts)} open on the lines this return wrote (`fact_gate.py --self --root {root} --base {args.base[:12]}` lists each with its fix)")
+                out += ["  %s %s — %s  %s" % (i["kind"], i["key"], i["where"], i["text"][:120]) for i in open_facts[:3]]
+                flags.append("facts")
+            if kept_facts:
+                out.append(f"facts: {len(kept_facts)} kept by the author with a reason. Rule each one: a `FACT-RULED:` line, or a CORRECTION")
+                out += ["  %s %s — %s  kept: %s" % (i["kind"], i["key"], i["where"], claims[(i["kind"], fact_gate.squeeze(i["key"]))][:120]) for i in kept_facts]
+                flags.append("facts-kept")
+            if mine:
+                parts.append("FACTS: " + ", ".join(f"{len(group)} {word}" for group, word in ((open_facts, "open"), (kept_facts, "kept")) if group))
+            else:
+                out.append("facts: none")
+                parts.append("facts none")
+
     if args.report:
         tools = agent_tools(args.kind, args.host)
         claims = shell_claims(report_text) if report_text is not None else []
@@ -916,6 +994,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--file-gates", metavar="FILE",
                     help="a gates file of the repository's file-level static checks (those that read $GATE_PATHS); run over the paths the return wrote, a failure flags it FILE-GATE")
     ap.add_argument("--file-gate", default="", metavar="NAMES", help="with --file-gates: only these gate names (comma list)")
+    ap.add_argument("--facts", action="store_true",
+                    help="measure the facts fact_gate.py holds, on the lines this return wrote; an open one flags the return `facts`")
     ap.add_argument("--uncommitted", action="store_true",
                     help="the agent writes files and never commits (document-drafter): owned files are expected dirty, no commit is expected")
     ap.add_argument("--preexisting", metavar="FILE",
@@ -1044,7 +1124,7 @@ def selftest() -> int:
         rc, out = call(base_args)
         check("a one-file return inside --owned has no TOUCHED_BEYOND", "TOUCHED_BEYOND: none" in out)
         check("the new commit and its +/- are listed", "commits: 1 since" in out and "src/lib.rs +2/-2" in out)
-        check("stubs left are counted without the comment line", "STUBS_LEFT: 1 (src/lib.rs:1) in 1 owned .rs" in out)
+        check("stubs left are counted without the comment line", "STUBS_LEFT: 1 (src/lib.rs:1) in 1 owned source file(s)" in out)
         check("a stable contract hash is reported", f"contract hash: stable ({digest[:8]})" in out)
         rc, out = call(base_args + ["--dossier-id", "P1"])
         check("#431: a commit subject carrying the dossier ID is flagged COMMIT-ID-LEAK", "COMMIT-ID-LEAK" in out and "commit-id-leak" in out.splitlines()[0])
@@ -1064,6 +1144,34 @@ def selftest() -> int:
         check("#489 --file-gate narrows the run to the named gates, which pass",
               "file gates over 1 path(s): 1 passed, 0 failed" in out and "file gates green" in out
               and "file-gate" not in out.split("verdict:")[1].splitlines()[0])
+
+        # --- --facts: the measured facts on the lines the return wrote ---
+        rc, out = call(base_args + ["--facts", "--print-line", "--agent", "P1"])
+        check("--facts on a return with nothing to answer says none",
+              "facts: none" in out and "facts none" in out and "facts" not in out.split("verdict:")[1].splitlines()[0])
+        import fact_gate
+        real_measured = fact_gate.measured
+        fact_gate.measured = lambda _root, _base, _head, _producers: (
+            [{"kind": "twin", "key": "src/lib.rs clamp", "where": "src/lib.rs:2", "text": "the body of clamp (6 lines) is the body of src/util.rs:9 clamp"},
+             {"kind": "unused-dep", "key": "other/Cargo.toml rand", "where": "other/Cargo.toml", "text": "rand is new and nothing uses it"}], [])
+        try:
+            rc, out = call(base_args + ["--facts", "--print-line", "--agent", "P1"])
+        finally:
+            fact_gate.measured = real_measured
+        check("--facts flags a return that leaves a measured fact on an owned path, and never one outside --owned",
+              "facts: 1 open on the lines this return wrote" in out and "  twin src/lib.rs clamp — src/lib.rs:2" in out and "FACTS: 1 open" in out
+              and "facts" in out.split("verdict:")[1].splitlines()[0] and "rand" not in out)
+        put(tmp, "kept-report.md", "Done.\nFACT-KEPT: twin src/lib.rs clamp — src/util.rs:9 clamps to another range\n")
+        fact_gate.measured = lambda _root, _base, _head, _producers: (
+            [{"kind": "twin", "key": "src/lib.rs clamp", "where": "src/lib.rs:2", "text": "the body of clamp (6 lines) is the body of src/util.rs:9 clamp"}], [])
+        try:
+            rc, out = call(base_args + ["--facts", "--report", os.path.join(tmp, "kept-report.md"), "--kind", "implementer", "--print-line", "--agent", "P1"])
+        finally:
+            fact_gate.measured = real_measured
+        verdict = out.split("verdict:")[1].splitlines()[0]
+        check("--facts: a fact the report keeps with a reason is the orchestrator's to rule, never a silent pass",
+              "facts: 1 kept by the author with a reason" in out and "kept: src/util.rs:9 clamps to another range" in out
+              and "FACTS: 1 kept" in out and "facts-kept" in verdict and "facts" not in verdict.replace("facts-kept", ""))
 
         # --- the payload a workflow spawn read: stable, then changed ---
         put(tmp, "payload.md", "TASK: x\n")
@@ -1132,6 +1240,37 @@ def selftest() -> int:
         check("no new commits is flagged", rc == 1 and "NO NEW COMMITS" in out and "no-commits" in out)
         check("the flagged return is logged as flagged", "- P2 (ses_y) RETURNED: NO NEW COMMITS" in open(dossier, encoding="utf-8").read())
         check("an owned directory counts its .rs files for stubs", "STUBS_LEFT: 2" in out or "STUBS_LEFT: 2 (" in out)
+
+        # --- a stub body left in TypeScript and C#; a test double is no stub; the repository's own placeholder ---
+        git(root, "checkout", "-q", "-b", "feat/ts", base)
+        put(root, "src/voice.ts", "export function start(): string {\n  throw new Error(\"not implemented: start\")\n}\n"
+                                  "// throw new Error('not implemented: in a comment')\nexport function end(): number {\n  return 1\n}\n")
+        put(root, "src/voice.spec.ts", "const sender = { send: () => { throw new Error('not implemented') } }\n")
+        put(root, "src/Store.cs", "public int Count() => throw new NotImplementedException();\n")
+        git(root, "add", "-A")
+        git(root, "commit", "-q", "-m", "P3: fill end")
+        ts_args = ["--root", root, "--branch", "feat/ts", "--base", base, "--owned", "src/voice.ts,src/voice.spec.ts,src/Store.cs"]
+        rc, out = call(ts_args)
+        check("a stub body left in a TypeScript and a C# file is counted, and it flags the return",
+              rc == 1 and "FLAGGED stubs" in out and "STUBS_LEFT: 2 (" in out and "src/voice.ts:1" in out and "src/Store.cs:1" in out)
+        left = next((line for line in out.splitlines() if line.startswith("STUBS_LEFT:")), "")
+        check("a test double that throws `not implemented` is no stub, and its file is not counted",
+              "voice.spec.ts" not in left and "in 2 owned source file(s)" in left)
+        put(root, "src/voice.ts", "export function start(): string {\n  throw new Error(\"TODO start\")\n}\n")
+        put(root, ".agentic/stubs.json", json.dumps({"typescript": {"placeholder": "throw new Error(\"TODO {name}\")"}}))
+        rc, out = call(["--root", root, "--branch", "feat/ts", "--base", base, "--owned", "src/voice.ts"])
+        check("the placeholder of the repository's `.agentic/stubs.json` is a stub body", "STUBS_LEFT: 1 (src/voice.ts:1)" in out)
+        os.remove(os.path.join(root, ".agentic", "stubs.json"))
+        os.rmdir(os.path.join(root, ".agentic"))
+        git(root, "checkout", "-q", "--", "src/voice.ts")
+        rc, out = call(["--root", root, "--branch", "feat/ts", "--base", base, "--owned", "src/voice.spec.ts"])
+        check("with no owned source file of a stub language the line says not checked", "STUBS_LEFT: not checked" in out)
+        import materialise_stubs
+        check("every placeholder that materialise_stubs.py writes is a stub body here",
+              set(materialise_stubs.DEFAULT_PLACEHOLDER) == set(STUB_BODY)
+              and all(re.search(STUB_BODY[lang], text.replace("{name}", "x"))
+                      for lang, text in materialise_stubs.DEFAULT_PLACEHOLDER.items()))
+        git(root, "checkout", "-q", "feat/empty")
 
         # --- a report claiming a run its tools cannot make ---
         agents = os.path.join(tmp, "agents")

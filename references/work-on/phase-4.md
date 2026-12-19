@@ -196,6 +196,19 @@ failure back to the same author in the same wave as a CORRECTION; a return does
 not wait for the full gate run after the merge to meet a rule the repository's
 own gates already hold.
 
+**Measure each implementer's return.** Pass `--facts` to `verify_return.py` (the
+wave workflow adds it for an implementer): it runs the producers of `fact_gate.py`
+over the lines the return wrote, and needs no compiler.
+
+- **Flag `facts`:** a measured fact is open and the report does not name it. Send
+  the `facts:` lines back to the same author in the same wave as a CORRECTION.
+- **Flag `facts-kept`:** the report keeps a fact with a `FACT-KEPT:` reason. Read
+  the `path:line` it names. The reason holds: log `FACT-RULED: <kind> <key> —
+  <tag>: <reason>` (`fact_gate.py` prints the tags). It does not: CORRECTION.
+
+A fact that passes this check unanswered holds the pull request at Phase 9, when
+its author's context is gone.
+
 Detail: `ref_section` with `phase-4-conditional` and the heading "A whole-file rewrite is diffed first; a payload-unread return is discarded". (read it when a blind author returns a whole file, or a return is flagged `payload-unread`.)
 
 Detail: `ref_section` with `phase-4-conditional` and the heading "Under Claude Code, send the wave through the workflow, once". (every wave under Claude Code.)

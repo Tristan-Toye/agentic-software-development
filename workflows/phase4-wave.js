@@ -58,7 +58,8 @@ const modelFor = (agentType) => AGENT_MODELS[agentType] || { model: 'sonnet', ef
 //                 the launch. A return whose baseRoot sits on another HEAD or branch is flagged
 //                 `base-moved` (verify_return.py --guard-root). Never move that checkout while
 //                 an agent runs.
-//   kind          the agent kind, for verify_return.py --report
+//   kind          the agent kind, for verify_return.py --report. An implementer's return is also measured
+//                 (verify_return.py --facts): an open fact flags it `facts`.
 //   mode          `fix` for an implementer in MODE: fix (compose_payloads.py --crs sets it): its report must carry SWEEP: lines
 //   contractHash, contractFiles   both together or neither, for the contract-hash check;
 //                 contractHash is the full 64-hex CONTRACT_HASH (a prefix is refused at
@@ -189,6 +190,8 @@ function verifyArgs(item, reportPath, report) {
   if (report) cmd.push('--report', reportPath, '--kind', item.kind || '')
   // A MODE: fix implementer's return must carry valid SWEEP: lines (verify_return.py --mode fix).
   if (report && item.mode === 'fix') cmd.push('--mode', 'fix')
+  // An implementer's return is measured before the merge: a fact it leaves goes back to it in the same wave.
+  if (item.kind === 'implementer' || /:implementer$/.test(item.agentType)) cmd.push('--facts')
   return cmd
 }
 

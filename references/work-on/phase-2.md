@@ -35,8 +35,8 @@ and `code-scout` answers lookup chains with `path:line` rows. Neither takes a
 linted payload: give `scribe` `TARGETS`, `EDITS`, `FACTS` and `STYLE`, and
 `code-scout` `ROOT` and `QUESTIONS`. Three rules govern them all:
 
-1. **Only mechanical work is delegated** — placing stubs, listing the blast
-   radius, drafting documents from decisions you already made. Every
+1. **Only mechanical work is delegated** — placing stubs, listing the direct
+   callers of a review shard, drafting documents from decisions you already made. Every
    judgement — rulings, re-spawn triggers, contract fixes, merges, commits,
    the PR scrub check — stays with you.
 2. **Investigate a flag before you act on it.** A flag is a place to read,
@@ -62,7 +62,7 @@ log`**.
 | Work | Agent | Gate — delegate only past it | Below the gate |
 |---|---|---|---|
 | Place the contract as stubs | `materialise_stubs.py`, else `stub-materialiser` | route by the contract's **shape** first (below); `stub-materialiser` only for what the script reports as `GAP:` or has no profile for | type the stubs yourself only at **four members or fewer**, or for non-code |
-| List the blast radius | `blast-radius-scout` | `ocr delegate preview` returns **more than five reviewable files** | run `preview` and narrow it from `--stat` yourself |
+| List a review shard's direct callers | `blast-radius-scout` | the shard holds **more than five files** (`review_shards.py` lists them) | run `code_callers` on the shard's changed, exported members yourself |
 | Draft ADRs / the PR description | `document-drafter` | ADRs are due, or the PR description is being written | write them yourself |
 | Write the unit tests of one package | `unit-test-author` | **no gate to delegate — but a package past 20 `PROMISE_CHECKLIST` lines is split before the spawn**: the harness file first, then one author per further `TEST_PATHS` file, concurrently once they share no file (`check_payload.py` refuses it) | — |
 | Review the materialised contract | `contract-reviewer` | **no gate — it runs on every build** (below) | — |
@@ -175,16 +175,12 @@ This is the step everything else depends on.
    reads the empty stub and the doc together finds them in conflict and
    returns `GAP:`. `--pre-fanout` warns on such a constant.
 
-   **Every stub body has an owner, and the owner names the member.** Each
-   placeholder body the contract commit writes must sit in a file that some
-   package owns (a shared error type, a code map and a seed are the usual
-   misses), and the text of an owning package must name the member: its table
-   row, or the section or list item under `## Work packages` that starts with
-   the package ID. Write the bare name (`fmt`), the name qualified by its type
-   (`StoreError::fmt`, `StoreError.fmt`), or, for a trait impl block, the
-   phrase `Display for StoreError`. Add the file or the member to a package
-   now; Phase 3 refuses a body whose file nobody owns and a body whose member
-   no owner names.
+   **Every stub body has an owner.** Each placeholder body that the contract
+   writes must sit in a file that some package owns (a shared error type, a
+   code map and a seed are the usual misses). Add the file to a package now;
+   Phase 3 refuses a body whose file nobody owns. The package text does not
+   list its members: `verify_return.py` counts the placeholder bodies that an
+   implementer leaves in its owned files (`STUBS_LEFT`) and flags the return.
 
    **Every changed file's byte-identity pins have an owner (#736).** A file a
    package changes may sit in a checksum manifest (`SHA256SUMS`, `*.sha256`,
@@ -415,14 +411,15 @@ This is the step everything else depends on.
    GATES: none — <why CI builds nothing to gate>
    ```
 
-   The list is fixed for the branch; the mode is not. The PR's CI is the full
-   verification, so no run of `/work-on` runs the whole list locally: no baseline
-   run at the start, none at the push or the final head. The contract commit runs
+   The list is fixed for the branch; the mode is not. No run of `/work-on` runs
+   the whole list at the start or at the push. The contract commit runs
    `--compile-lint-only`. After each wave, fix or review round the orchestrator
    runs the ROUND CHECK, `--round --affected-since <sha of the last round's
    head>` (`--round-tests NAME,...` names the new or affected test gates): the
    compile, lint, format and `check` gates, the gates a changed path touches, and
-   those tests. Every other gate prints `skipped: not part of the round check`;
+   those tests. The final head gets the same check over the whole change,
+   `--affected-since <baseline_commit>` (Phase 9, step 2): the PR gate reads
+   the line that run logs and refuses a pull request without a green one. Every other gate prints `skipped: not part of the round check`;
    a gate already green on the same inputs prints `REUSED`. Mark a cheap checker
    script (a docs, schema or dossier checker) ` [kind: check]` when you write
    the list, so the round check runs it; a self-test or script gate runs in the

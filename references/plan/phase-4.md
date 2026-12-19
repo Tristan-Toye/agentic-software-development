@@ -46,8 +46,10 @@ library or framework provides>; gap: <what is missing, with the evidence>`, or
 (`/work-on` Phase 9).
 
 State the size next to the census: `Size: ~<n> production lines (<per
-package>), budget <plan.max_production_lines>`. Over the budget, the split or
-the decision row of Phase 3 ("Scope") is already made; the line names it.
+package>); expect ~<m>`. `<n>` is your estimate. `<m>` is the number that
+`plan_gates.py size --estimate <n>` prints for it (Phase 3, "Scope"). The line
+is a record for the reader and for later plans. No check reads it against a
+number.
 
 Write `touches_state: true|false` in the front matter. When `true`, copy the
 findings file's `## State sources` into `## Approach` as `### State sources`
@@ -177,7 +179,7 @@ that will never see the tests. The contract is the only thing they share.
 
 **A default flip needs its census named.** When a contract makes an always-on behaviour opt-in (absent = off), mark its `## Decisions` row `DEFAULT-FLIP:` and list in the work packages the owners of every test asserting the codes or messages it emits and every expected-defaults dump; `/work-on` Phase 3 logs the search as `CENSUS-EMITTED:`.
 
-**A call-site list names every registry (`Registries:`).** When the contract adds a member of an enumerated kind (a table, a route or page, a permission, a tool), grep the repository for an existing sibling's identifier (an existing table's schema export, an existing page's path). Each hit that holds the sibling only as one entry of a list or map is a whole-kind registry: a seed policy, a map of shared pages, a permission table. List every one on one `Registries: <path> — <what it lists>` line of `## Contract`, and give each to a work package or make it a contract-commit item: a registry in no package's `OWNED_PATHS` is a call site the build finds only after the merge. Write `Registries: none — <what was grepped>` when there is none. `plan_gates.py` fails a plan that adds a table, route, page or permission with no `Registries:` line.
+**A call-site list names every registry (`Registries:`).** When the contract adds a member of an enumerated kind (a table, a route or page, a permission, a tool), grep the repository for an existing sibling's identifier (an existing table's schema export, an existing page's path). Each hit that holds the sibling only as one entry of a list or map is a whole-kind registry: a seed policy, a map of shared pages, a permission table. List every one on one `Registries: <path> — <what it lists>` line of `## Contract`, and give each to a work package or make it a contract-commit item: a registry in no package's `OWNED_PATHS` is a call site the build finds only after the merge. Write `Registries: none — <what was grepped>` when there is none.
 
 **A contract for a behaviour-preserving move cites the base body.** When `## Approach` promises "no behaviour change", each behaviour the contract keeps is one `KEPT: <behaviour> — base <path:line>` line, and every doc comment that states how a moved member behaves (the order of two side effects, which value a loop sees first, the exact text of an error) carries the same base `path:line`. Copy the base doc comment's words, or check your words against the cited lines before the fan-out. A sentence with no base citation is not a promise: do not send it to a test author. The test authors get the cited base lines beside each `KEPT:` line (`BASE_LINES`, `references/payloads/`). `plan_gates.py` warns on a move with no `KEPT:` line or a `KEPT:` line with no citation, and the contract reviewer asks "cited from the base body, or paraphrased?".
 
@@ -208,8 +210,8 @@ packages `Depends on` nothing: the libraries compile at that commit.
 Numbered, and each one names the observation that would prove it false. Write
 the concrete numbers. Every criterion must be reachable from the contract — a
 criterion the contract cannot express is a gap in the contract, so fix the
-contract. Each criterion takes one of two shapes (`formats/dossier.md` §
-"Criterion shapes"; Phase 5 enforces them):
+contract. Two shapes help (`formats/dossier.md` § "Criterion shapes"); no
+check reads the shape:
 
 - **EARS**, for behaviour — `The <system> shall <response>.` (always),
   `When <trigger>, the <system> shall <response>.` (event), `While <state>, …`

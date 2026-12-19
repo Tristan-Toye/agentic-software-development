@@ -113,7 +113,7 @@ whole documents never land in the dossier, only their outcomes as lines.
 | # | Heading | Content | Writer |
 |---|---|---|---|
 | 1 | `## Problem` | What is wrong or missing, with evidence labels. | `/plan` |
-| 2 | `## Approach` | One sentence, then the reasons. Then an `Existing surfaces:` line (what the change extends and what it adds beside something similar, each with its reason, or `none — <what was searched>`), then a `Size: ~<n> production lines (<per package>), budget <n>` line (over the profile's budget, a DECIDE row in `## Decisions` that names the size), a `Built-in: <capability> — default: <what it provides>; gap: <what is missing>` line (or `Built-in: none — <reason>`), then the rejected options (a line that starts `Rejected` or `Alternatives`; `validate_pipeline.py` refuses a `planned` or `ready` dossier with none: `[approach-rejected]`). Last lines: `Diagrams affected: <file stems of docs/architecture/, comma-separated>` or `Diagrams affected: none — <why>`. Then `Diagrams new: <proposed stem> — <one line: the flow>` (comma-separated for several) or `Diagrams new: none — <why>` (the reason is mandatory; an older dossier's bare `none` is still accepted and the stage-3 author supplies it): a diagram the change must add (a flow across crates, processes or containers that no existing sequence diagram shows, or a new external system). | `/plan` |
+| 2 | `## Approach` | One sentence, then the reasons. Then an `Existing surfaces:` line (what the change extends and what it adds beside something similar, each with its reason, or `none — <what was searched>`), then a `Size: ~<n> production lines (<per package>); expect ~<m>` line (the planner's estimate, and what `plan_gates.py size` says an estimate of that size comes to in this repository; a record, no check reads it against a number), a `Built-in: <capability> — default: <what it provides>; gap: <what is missing>` line (or `Built-in: none — <reason>`), then the rejected options (a line that starts `Rejected` or `Alternatives`). No script asks for the `Existing surfaces:`, `Built-in:` and rejected-options lines: the plan reviewer reads them and opens the code (`reviewer-lenses/plan.md`). Last lines: `Diagrams affected: <file stems of docs/architecture/, comma-separated>` or `Diagrams affected: none — <why>`. Then `Diagrams new: <proposed stem> — <one line: the flow>` (comma-separated for several) or `Diagrams new: none — <why>` (the reason is mandatory; an older dossier's bare `none` is still accepted and the stage-3 author supplies it): a diagram the change must add (a flow across crates, processes or containers that no existing sequence diagram shows, or a new external system). | `/plan` |
 | 3 | `## Decisions` | The decision register: one row per choice the plan makes (`flow: 2` only). | `/plan`; the owner's rulings land in its `Ruling` column |
 | 4 | `## Contract` | Signatures and documentation comments. No bodies. | `/plan`, then `/work-on` until the fan-out |
 | 5 | `## Work packages` | Table: package, owned paths, depends on. | `/plan`, then `/work-on` until the fan-out |
@@ -219,7 +219,7 @@ them needs to see the others.
 #### Lines the plan checks in `## Contract`
 
 Each line below is one plain line of `## Contract`, written beside the signatures.
-`plan_gates.py` checks them (`validate_pipeline.py`, `plan_mechanics.py check`);
+`plan_gates.py` checks them, `Registries:` excepted (`validate_pipeline.py`, `plan_mechanics.py check`);
 they bind a dossier created on or after its `SINCE` date.
 
 - **`Registries:`** — the call-site list's registry line. A new member of an
@@ -228,8 +228,8 @@ they bind a dossier created on or after its `SINCE` date.
   shared pages, a permission table). Find them: grep the repository for an
   existing sibling's identifier; each hit that holds the sibling only as one entry
   of a list or a map is a registry. Write `Registries: <path> — <what it lists>;
-  <path> — <what it lists>`, or `Registries: none — <what was grepped>`. A plan
-  that adds a table, route, page or permission with no such line is a defect.
+  <path> — <what it lists>`, or `Registries: none — <what was grepped>`. No
+  script asks for this line: the plan reviewer greps for the registries.
   No package owns a registry by default: give each one to a work package, or make
   it a contract-commit item.
 - **`Importers:`** — one line per exported member: `Importers: <member> — <non-test
@@ -445,8 +445,8 @@ items, the store receives each item one time` is a criterion.
 
 #### Criterion shapes
 
-In a `flow: 2` dossier every criterion takes one of two shapes, and the
-validator rejects any other:
+Two shapes help a criterion name its observation. No check reads the shape of
+the sentence: the plan reviewer asks what observation proves the criterion false.
 
 - **EARS**, for behaviour: it starts with `When`, `While`, `If`, `Where` or
   `The`, and says `shall`; an `If` criterion (unwanted behaviour) also says

@@ -2,8 +2,8 @@
 
 `/work-on` extracts ADRs after the build, from what the build actually decided:
 the contract choices, the rejected alternatives, the test-versus-implementation
-arbitrations, the `CONTRACT-CHANGE:` rulings, and the trade-offs the
-architecture and performance lenses surfaced.
+arbitrations, the `CONTRACT-CHANGE:` rulings, the answered objections, and
+the trade-offs the review passes surfaced.
 
 **Extract selectively.** One ADR per decision that would change how a future
 agent writes code in this repository. A build may produce zero ADRs, one, or

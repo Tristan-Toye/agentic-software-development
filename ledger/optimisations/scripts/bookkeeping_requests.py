@@ -25,7 +25,8 @@ CLASS_A = {"RETURNED", "WORKFLOW", "SUITE", "SUITE-RUN", "RED-RUN", "STUB-RED-RU
            "WORKTREES", "FAILURE-SIGNALS", "LOG-SIGNALS", "SECURITY-TRIGGERS", "BLAST-RADIUS", "EXCLUDED", "RULES",
            "FLAKE-RISK", "TESTS-LENS", "PAYLOAD-LINT", "ADMISSION", "CHECKLIST-IDS", "REVIEW-LENS-ROUND", "QUESTION",
            "OWNER-RULING", "DEFERRED-FIXED", "DEFERRED-FIX", "DEFERRED-SOURCE", "DEFERRED-ASKED", "DEFERRED-DOSSIER",
-           "COMMIT", "CONTRACT-COMMIT", "SPAWNED", "<stdin>"}
+           "COMMIT", "CONTRACT-COMMIT", "SPAWNED", "REVIEW-SHARDS", "REVIEW-LENS", "REVIEW-COVERAGE", "FACT-GATE",
+           "SIZE", "<stdin>"}
 CLASS_C = {"ENV", "Phase-narrative", "PHASE", "WAVE", "other-prose", "STABILITY"}
 
 
@@ -39,7 +40,7 @@ def kind_of(line: str) -> str:
     s = line.strip().lstrip("-").strip()
     if re.search(r"\bRETURNED\b", s[:60]):
         return "RETURNED"
-    if re.match(r"^r\d+[a-z]?\s+(style|architecture|performance|tests)\b", s):
+    if re.match(r"^r\d+[a-z]?\s+(style|architecture|performance|correctness|security|tests|ux)\b", s):
         return "REVIEW-LENS-ROUND"
     if re.match(r"^D-\d+\b", s):
         return "DEFERRED-LEDGER-ITEM"

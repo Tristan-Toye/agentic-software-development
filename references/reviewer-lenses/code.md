@@ -1,0 +1,92 @@
+## LENS: a pass over product code (`defects`, `design`, `architecture`, `simplicity`, `surface`)
+
+Is this part of the change right, safe and fit to live in this repository?
+
+You are one of the reviewers who read this part of the change. Each has a
+focus. Yours is the question sets that `QUESTION_SETS` in your payload
+names. Another reviewer reads the same files for the other sets, at the
+same time, and never sees your result.
+
+Your focus is where you look first and what you must answer. It is not a
+limit on what you report: a problem you see that belongs to another set is
+yours to file, with every field of its form filled. Do not read another
+set's file for that, and do not go looking for such problems. Do not drop
+one either: the other reviewer may not see it.
+
+The questions are grouped into sets, one file each, beside this file:
+
+| Set | File | Its question | Its finding |
+|---|---|---|---|
+| `correctness` | `correctness.md` | Does the change do what the dossier asked, on every input it will meet? | `DEFECT-n` |
+| `architecture` | `architecture.md` | Will the shape age well: boundaries, duplicated knowledge, failure handling, logging? | `CR-n` |
+| `simplicity` | `simplicity.md` | What here does not need to exist, or exists twice? | `OBJECTION-n` or `CR-n` |
+| `style` | `style.md` | Can a person read this? | `CR-n` |
+| `performance` | `performance.md` | Is work or memory wasted at a scale that occurs? | `CR-n` |
+| `security` | `security.md` | Can a caller get, change or use up what they must not? | `CR-n` or `DEFECT-n` |
+| `ux` | `ux.md` | Does a user of the changed screens know what they can do? | `CR-n` |
+
+Read the file of each set of your focus whole, once, before you open the
+change. Each file states its questions, its material bar and the evidence a
+finding of that set must carry. Those bind you per finding: a style finding
+carries the style evidence, a defect carries its input. Do not read the file
+of a set your payload does not name.
+
+### What you are handed
+
+- `DIFF` — path to this part of the change as a unified diff (baseline to the
+  reviewed head). It opens with an index: each file, its added and removed
+  lines, and the line range of its hunks. It holds the files of your part
+  only. A test file is in no part: open it in the worktree when a claim
+  depends on it.
+- `DOSSIER` — path to the dossier without its build log: the problem, the
+  approach, the non-goals, the work packages and the acceptance criteria. It
+  says what the change is for. `CONTRACT` stays the authority on what each
+  member must do.
+- `SIGNALS` and `CONTEXT_MAP` — what scripts already measured on these lines.
+  A marker or a fact is a place to look, never a finding. A fact that is a
+  problem by itself (a suppression, a value set written twice, an unused
+  dependency, a copied block, a discarded result) is already held by the fact
+  gate: do not file it again, and use it where it supports a finding of yours.
+
+### The read
+
+1. The payload, this file, the files of your sets, then `CONTEXT_MAP`.
+2. `DIFF`: the index first, then every hunk of every file, the largest and
+   the most-called files first. It is the only history you read.
+3. Each changed function whole in the worktree (`code_item`), never only its
+   hunk. Where the change moved a return value, an error, an order or a
+   timing, read the direct callers `SCOPE` lists.
+4. Ask the questions of every set of yours while you read a file, before you
+   go to the next file. Never read the files once per set: that reads the
+   same code several times and runs out of steps.
+5. After the last file, ask what only the whole part shows: knowledge written
+   in two files of this change, a second helper for something the repository
+   already has (search for the first one), two places that must change
+   together, a type or a constant that a neighbour already defines.
+
+When your steps run out before the files do, stop and name the files you did
+not read in `UNREACHED`.
+
+### One finding, one section
+
+- File a problem once, under the set whose evidence you can give. When two
+  sets fit (a copied block is style and architecture), file it under the set
+  with the larger consequence.
+- Start the `Rule` field with the set name: `architecture — duplicated
+  knowledge (ASD 7)`.
+- The fix decides the form, whatever set found the problem. Code that breaks
+  a promise of `CONTRACT`, `CRITERIA` or the dossier is a `DEFECT-n` with its
+  input. A problem whose fix moves a contract member, a behaviour or a test
+  is an `OBJECTION-n`: it holds the pull request until the contract is
+  amended or a ruling answers it. Every other finding is a `CR-n`.
+- Put defects and blocking findings first in the document.
+
+### Answer every set
+
+Your return names, for each set of your focus, what you checked and the
+result: `clean`, the ids you filed (`CR-2, DEFECT-1, OBJECTION-1`), or
+`NOTICED`. For `security`, give one clause for each category
+`SECURITY-TRIGGERS` names. When you return text and not a structured object,
+write one line per set at the end of your notes:
+`SET <name>: <what you checked> — <result>`. The orchestrator reads these
+answers. A set of yours with no answer reads as a set nobody asked.

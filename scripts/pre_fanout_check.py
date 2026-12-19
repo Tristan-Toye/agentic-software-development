@@ -129,7 +129,7 @@ def step_census(d: dc.Driver, wt: str, args) -> None:
 
 def step_frozen(d: dc.Driver, text: str, wt: str) -> None:
     ran, off = [], []
-    for m in FROZEN_RE.finditer(text.split("## Build log")[0]):
+    for m in FROZEN_RE.finditer(re.split(r"(?m)^## Build log\b", text)[0]):  # the heading, never a sentence that mentions it
         count, noun, cmd = int(m.group(1)), m.group(2).strip(), m.group(3).strip()
         if UNSAFE.search(cmd):
             off.append(f"{count} {noun}: command not run (shell metacharacters)")

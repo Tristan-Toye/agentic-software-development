@@ -209,12 +209,14 @@ unhealthy, the disk low) is not a question: end the turn with one line
 owner enabled it and answers `RUNNER ENV <kind>: repaired ..` (carry on) or
 `not repaired ..` (then ask as usual). A disk is never repaired automatically.
 
-**Deferred issues, as you go.** Whenever you notice a product-code issue you
-will not fix in this run — in a file you read, an arbitration's evidence, a
+**Noticed problems, as you go.** Whenever you notice a product-code issue
+the task at hand does not fix — in a file you read, an arbitration's evidence, a
 review reply, or a sub-agent's `NOTICED:` lines — log it at once with
 `dossier_edit.py log <dossier> 'NOTICED: <path:line> — <kind> — <issue>'`.
-Never keep it in memory only: under the runner each stage is a new process,
-and Phase 9 builds the deferred ledger from these lines.
+Never keep it in memory only: under the runner each stage is a new process.
+`fact_gate.py` reads these lines. One that names a file of this change holds
+the pull request until the problem is fixed or ruled (Phase 7); the others are
+listed in the PR description.
 
 **A log line or owner note that is not a checkpoint's goes in the same message
 as the next tool call, never a turn of its own.** Write the
@@ -273,7 +275,7 @@ Read `${PLUGIN_ROOT}/references/work-on/phase-6.md` at the start of this phase.
 
 In the Phase 6 file.
 
-## Phase 7 — The review cycle: the code lenses, concurrently
+## Phase 7 — The review cycle: the passes, concurrently
 
 Read `${PLUGIN_ROOT}/references/work-on/phase-7.md` at the start of this phase.
 It ends with the optional closeout review (`features.closeout_review`).
