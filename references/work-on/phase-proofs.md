@@ -302,13 +302,28 @@ After the PR exists and its CI has run (Phase 9, step 4), before `status: pr`:
      commit with the branch.
 
    Under `tracker.via: mcp` a script cannot reach the tracker, so the session
-   uploads: `proof_run.py uploads --root <X> --dossier <ID> --bundle <after bundle>`
-   prints one `{key, path, title, contentType, size}` per capture. For each:
-   `mcp__linear-server__prepare_attachment_upload` (issue, filename, contentType,
-   size), a `curl -X PUT --data-binary @<path>` to the upload URL with the
-   headers it returned, then `mcp__linear-server__create_attachment_from_upload`
-   (issue, assetUrl, title). Write `{key: url}` to a JSON file and run `attach`
-   with `--ticket-urls <file>`: the PR section links those URLs, and `attach`
+   uploads. Do it in three turns, whatever the number of captures:
+   `proof_run.py uploads --root <X> --dossier <ID> --bundle <after bundle>`
+   prints one `{key, path, title, contentType, size}` per capture.
+   1. Send ONE message that holds every
+      `mcp__linear-server__prepare_attachment_upload` call (issue, filename,
+      contentType, size), as parallel tool calls.
+   2. Write a JSON manifest, a list of `{path, url, headers}` with the
+      `uploadUrl` and the headers each call returned. Run ONE Bash call:
+      `proof_run.py put-uploads --manifest <file>`. It sends every file with
+      PUT, prints `OK <path>` or `FAIL <path>: <status or error>` per file, and
+      exits 1 if any failed. A failed file does not stop the others. Prepare
+      the failed files again and put them again. The signed URLs expire after
+      a few minutes, so do not wait between the steps.
+   3. Send ONE message that holds every
+      `mcp__linear-server__create_attachment_from_upload` call (issue,
+      assetUrl, title), as parallel tool calls.
+
+   One call per turn is wrong. Each turn reads the whole context again, so
+   N files at two turns each cost 2N full context reads instead of three.
+
+   Then write `{key: url}` to a JSON file and run `attach` with
+   `--ticket-urls <file>`: the PR section links those URLs, and `attach`
    writes the ticket comment to `ticket-comment.md` in the bundle, which you
    post with `mcp__linear-server__save_comment`. A capture missing from the
    file fails `attach`.

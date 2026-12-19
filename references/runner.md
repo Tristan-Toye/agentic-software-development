@@ -176,6 +176,21 @@ the recorded checkpoints.
   (its init line, each turn) is checked: any other model stops the stage and
   the owner is asked. The spawn guard refuses any sub-agent or workflow agent
   named for Fable; sub-agents run on their agent files' Sonnet or Haiku.
+  `scripts/model_policy.py` states the pinned model and the forbidden pattern
+  once. A session the runner did not start is checked by
+  `scripts/hooks/model_guard.py` (README, "Runaway guards under Claude Code").
+- **A model for single phases (off by default):** `--phase-models
+  work-on:4=claude-sonnet-5-5,work-on:9=claude-sonnet-5-5` runs the session
+  that starts Phase 4 and the session that starts Phase 9 on Sonnet, and every
+  other phase on the run's model. `ASD_RUNNER_PHASE_MODELS` takes the same
+  list for every run; there each entry names its command. `*` in place of the
+  number is every phase. A resumed session keeps the model it started with.
+  The turn check expects the phase's model, and Fable is refused for a phase
+  too. Only a command that starts one session for each phase takes the list
+  (`/plan`, `/work-on`, `/fix-deferred`). Use it to measure a phase on a
+  smaller model: C-143 in `ledger/token-spend.md` gives the protocol, and
+  `ledger/optimisations/scripts/phase_model_cost.py` prints the cost of each
+  phase by model.
 - **Gates settled once:** every stage is a new session running the command
   again, so the rules tell it the gates are settled: the worktree gate is
   yes, and time logging is **off** (no Tempo, no question, no read of
@@ -926,6 +941,10 @@ The prompt tells the orchestrator these rules:
   new and affected tests plus CI: the full suite belongs to `/stub`).
 - Never end a stage while background work it started is still running;
   wait for its notification first (the runner holds an early end).
+- Each message re-reads the whole context: put tool calls that do not
+  depend on each other in one message, and commands that must run in order
+  in one Bash call. A repository question that needs more than two reads goes
+  to `code-scout`.
 - End each stage with its `phase_checkpoint` call and then the line
   `RUNNER: STAGE-DONE <stage name>`, and stop. The next stage starts in a
   new process with your checkpoints as its hand-off.

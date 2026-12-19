@@ -10,6 +10,7 @@ check the proofs, and attach them to the PR and the ticket.
     proof_run.py vrt     --root R (--local | --pr URL) [--log DOSSIER]
     proof_run.py replay  --root R --dossier ID --out DIR [--no-warmup]  rerun the saved proofs on this checkout
     proof_run.py attach  --root R --dossier ID --bundle DIR [--pr URL] [--log DOSSIER] [--dry-run]
+    proof_run.py put-uploads --manifest F                          PUT each file of a manifest to its signed URL (MCP trackers)
     proof_run.py skip    --root R --dossier ID --log DOSSIER --reason TEXT [--owner-ruling REF]
                                        record `PROOFS: skipped — <reason>`: only when there is nothing to prove
     proof_run.py blocked --log DOSSIER --reason TEXT               record `PROOFS: blocked — <what failed, what was tried>`
@@ -1264,6 +1265,41 @@ def upload_list(root: str, did: str, bundle: str, pdir: str | None = None, membe
     return out
 
 
+def put_uploads(manifest: str) -> tuple[list[str], bool]:
+    """`put-uploads`: PUT every file of a JSON manifest (a list of {path, url, headers}: the file, the signed URL and
+    the request headers `prepare_attachment_upload` returned) with the standard library. One line per file, `OK <path>`
+    or `FAIL <path>: <status or error>`. A failed file never stops the others; the flag is True when all went through."""
+    entries = read_json(manifest)
+    if not isinstance(entries, list):
+        raise BadInput(f"--manifest {manifest} is not a JSON list of {{path, url, headers}}")
+    lines, all_ok = [], True
+    for e in entries:
+        path = e.get("path") if isinstance(e, dict) else None
+        try:
+            if not isinstance(path, str) or not isinstance(e.get("url"), str):
+                raise ValueError("entry needs a string path and url")
+            hdrs = e.get("headers") or {}
+            if isinstance(hdrs, list):  # a list of {name|key, value} pairs, as an MCP result may give it
+                hdrs = {h.get("name") or h.get("key"): h.get("value") for h in hdrs if isinstance(h, dict)}
+            with open(path, "rb") as fh:
+                data = fh.read()
+            req = urllib.request.Request(e["url"], data=data, method="PUT",
+                                         headers={str(k): str(v) for k, v in hdrs.items()})
+            with urllib.request.urlopen(req, timeout=300) as resp:
+                status = resp.status
+            if 200 <= status < 300:
+                lines.append(f"OK {path}")
+            else:
+                raise ValueError(f"status {status}")
+        except urllib.error.HTTPError as ex:
+            all_ok = False
+            lines.append(f"FAIL {path}: status {ex.code}")
+        except (OSError, ValueError, urllib.error.URLError) as ex:
+            all_ok = False
+            lines.append(f"FAIL {path}: {ex}")
+    return lines, all_ok
+
+
 ASSET_URL = re.compile(r"https://github\.com/user-attachments/assets/[0-9A-Za-z-]+")
 PR_INLINE_MAX = 50
 
@@ -2084,6 +2120,42 @@ esac
                     os.environ.pop(k, None)
                 else:
                     os.environ[k] = val
+    # put-uploads: a local server takes PUTs; a failing file does not stop the others.
+    with tempfile.TemporaryDirectory() as ptd:
+        got: dict = {}
+
+        class _Put(http.server.BaseHTTPRequestHandler):
+            def do_PUT(self):
+                got[self.path] = (self.rfile.read(int(self.headers.get("Content-Length", 0))), self.headers.get("x-test"))
+                self.send_response(500 if self.path == "/bad" else 200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *a):
+                pass
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Put)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            base = f"http://127.0.0.1:{srv.server_address[1]}"
+            fa, fb = os.path.join(ptd, "a.png"), os.path.join(ptd, "b.png")
+            for fp, c in ((fa, b"AAA"), (fb, b"BBB")):
+                with open(fp, "wb") as fh:
+                    fh.write(c)
+            man = os.path.join(ptd, "m.json")
+            with open(man, "w") as fh:
+                json.dump([{"path": fa, "url": base + "/bad", "headers": {"x-test": "1"}},
+                           {"path": os.path.join(ptd, "missing.png"), "url": base + "/m", "headers": {}},
+                           {"path": fb, "url": base + "/ok", "headers": [{"name": "x-test", "value": "2"}]}], fh)
+            lines, ok = put_uploads(man)
+            check("put-uploads: a failed file does not stop the others and the result is a failure",
+                  not ok and len(lines) == 3 and lines[0].startswith("FAIL ") and "status 500" in lines[0]
+                  and lines[1].startswith("FAIL ") and lines[2] == f"OK {fb}", json.dumps(lines))
+            check("put-uploads: the body and the headers reach the URL",
+                  got.get("/ok") == (b"BBB", "2") and got.get("/bad") == (b"AAA", "1"), repr(got))
+        finally:
+            srv.shutdown()
+            srv.server_close()
     for b in bad:
         print(f"FAIL  {b}")
     print("selftest: " + ("FAIL" if bad else "ok"))
@@ -2171,6 +2243,10 @@ def main() -> int:
     common(p)
     p.add_argument("--bundle", required=True)
     p.add_argument("--member", action="store_true")
+    p = sub.add_parser("put-uploads")
+    p.add_argument("--manifest", required=True,
+                   help="a JSON list of {path, url, headers}: the file, and the signed URL and request headers "
+                        "`prepare_attachment_upload` returned for it")
     p = sub.add_parser("skip")
     common(p)
     p.add_argument("--log", required=True)
@@ -2231,6 +2307,10 @@ def main() -> int:
         elif a.cmd == "uploads":
             print(json.dumps(upload_list(a.root, a.dossier, a.bundle, a.proofs_dir, a.member), indent=2))
             return 0
+        elif a.cmd == "put-uploads":
+            lines, ok = put_uploads(a.manifest)
+            print("\n".join(lines))
+            return 0 if ok else 1
         elif a.cmd == "skip":
             if not a.reason.strip():
                 raise BadInput("--reason is empty")

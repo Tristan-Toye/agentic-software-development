@@ -20,6 +20,10 @@ else spawns. The owner sees at most three cards: the frame (always), the
 CONFIRM rows (when there are any), and one final card (when there is anything
 left to ask). The dashboard and an interactive run show the same cards.
 
+Each message sends the whole context again. Send calls that do not depend on
+each other (reads, lookups, script calls) in one message, and put commands that
+must run in order in one Bash call, joined with `&&`.
+
 `${PLUGIN_ROOT}` is this plugin's checkout — the directory holding
 `primary-agents/` and `references/`. Under Claude Code it is the absolute path
 already substituted into `${CLAUDE_PLUGIN_ROOT}`; take it from there. Resolve

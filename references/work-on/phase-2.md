@@ -431,6 +431,9 @@ This is the step everything else depends on.
    GATES: none — <why CI builds nothing to gate>
    ```
 
+   Do not print the gates file back to check it. `run_gates.py <file> --list` shows the parsed gates.
+   A failed gate prints its first error lines and the path of its log last; open the log only when those lines do not show the cause.
+
    The list is fixed for the branch; the mode is not. No run of `/work-on` runs
    the whole list at the start or at the push. The contract commit runs
    `--compile-lint-only`. After each wave, fix or review round the orchestrator

@@ -61,6 +61,7 @@ surfaced.
   the scrub list over the bytes on disk. You then read each file,
   run the validator, fix every DEFECT, and commit — drafting is mechanical,
   selecting and validating never are.
+  The script cannot compose a drafter payload. Write it by hand, then run `python3 "${PLUGIN_ROOT}/scripts/compose_payloads.py" --seal <payload>` to add its sentinel.
   **Under Claude Code, send every ADR draft in one `phase4-wave` call** (compose
   and lint each payload first): the `args` are the item array, the same shape as
   `phase-4-conditional.md` (or `{ "pluginRoot": ..., "items": [...] }`, the one

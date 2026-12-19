@@ -103,6 +103,7 @@ import driver_modes  # noqa: E402
 import planning_runs  # noqa: E402
 import resume_pack  # noqa: E402
 import otel_receiver  # noqa: E402
+from model_policy import DEFAULT_MODEL, FORBIDDEN_MODEL  # noqa: E402
 ASK_OWNER = os.path.join(HERE, "ask_owner.py")
 PLUGIN = "agentic-software-development"
 
@@ -128,6 +129,7 @@ You run under the dossier runner and nobody reads the terminal.
 - Gates already settled for this run: the worktree gate is yes, and {time_logging}
 - The owner's Start is standing authority (references/owner-questions.md, "What is worth asking"): pushing the dossier's own branch and opening or updating its draft PR into the base or the accepting stub is yes; so is a graduation issue in the plugin repository, and committing a repository rule from this build on the dossier's branch (the PR ratifies it). Carry out the readings, defaults and rulings the dossier already records; never ask to confirm them. Ask only technical, architectural or product design questions the dossier leaves open, issues you cannot resolve in scope, and actions outside that authority (a merge, except a /stub run's own pull requests into its stub, which it merges with scripts/stub_own_merge.py and never asks about; a push to a protected branch, a force-push, ticket writes (Jira or Linear), deleting what is not the run's own). Do the authorized ones, log them, and name them in your next update.
 - The plugin's references (`references/work-on/phase-*.md`, `formats/*`, `runner.md`) are long and the same in every stage: read only the section your step needs (`ref_section` with the document's short name, `phase-4` or `formats/dossier`, and a heading or `--list`), not whole files; the phase file you start a phase with is the one you read whole, and never the same section twice in one stage.
+- Each message you send re-reads the whole context, so send fewer messages: put tool calls that do not depend on each other (reads, lookups, script calls) in one message, and commands that must run in order in one Bash call joined with `&&`. A question about the repository that needs more than two reads goes to the `code-scout` agent.
 - Phase 2 takes its stub from `python3 scripts/stub_target.py --root R --dossier ID` (the plugin's scripts; a dossier with `batch: X` gets `feature/X` alone, and another batch's integration never makes it wait). Exit 3 (`wait <stub>`) means that stub is being integrated and no new one may be cut until it is in development: end the turn with the line `RUNNER: WAITING stub`; the runner waits without tokens and sends `STUB READY: <branch>` once the new stub is cut. Never cut a stub yourself. With `delivery.flows.branched_work` in the profile, a batch whose stub PR is open is joined (the script prints its branch; your PR goes into it), and a dossier stacked on a done blocker gets that blocker's branch as base and PR base; it never waits for a merge into the base.
 - A broken environment (the Lima VM stopped or unreachable, a shared docker compose service unhealthy, the disk low) is not an owner question: end the turn with the single line `RUNNER: ENV <vm|stack|disk> <short detail>` and nothing after it. The runner repairs vm and stack when the owner enabled that and answers `RUNNER ENV <kind>: repaired ...` (carry on) or `RUNNER ENV vm: not repaired ...` (then ask the owner as usual). For `stack` the runner never answers with an owner question: a bring-up that a foreign or leftover compose project refuses (`foreign_project_state owner=...`, `suite_window_active holder=...`) is reported as `RUNNER: ENV stack <the refusal line>`; the runner tears a leftover project down itself when it can prove it dead and answers `repaired`, otherwise it answers to skip your live stack tests, defer those criteria to the /stub full suite and head the PR note with `STACK-ENV: skipped — ...`. You never tear down, bring up or restart a shared stack project yourself (opmode-stack.sh, up.sh, compose) and never ask the owner about it. In a /stub run the runner never answers `stack` with an owner question either: it copies the stack's untracked settings into the stack checkout, hands a project the main checkout owns over to the stack checkout when that is safe, answers `repaired` only after proving the project owner and the env script's settings file, and otherwise ends the run itself with the status `STACK-ENV: stopped \u2014 <reason>`; a stack ownership or settings failure is never an owner question. A disk is never repaired automatically. A stale shared fake-llm fixture is the runner's: run tests through `run_tests.py --vm` (it rebuilds from the persistent checkout or skips the DB tests under `STACK-ENV: skipped`); never rebuild or restart a shared stack service from your worktree, and never ask the owner about it.
 - End each stage with its phase_checkpoint call and then, as the last line of your reply, `RUNNER: STAGE-DONE <stage name>`, and stop. The next stage starts in a new process from the run's resume block, which that checkpoint writes: its summary is the whole hand-off, so a checkpoint that closes a phase (or step) names the next one in its `NEXT:` line and holds what the next phase must not rediscover.
@@ -885,8 +887,9 @@ HOLD_MAX = 1   # after this many held ends (one: a task that never notifies is s
 # ---- the orchestrator's model: pinned, never an alias, never Fable ----
 # "opus" is an alias each login resolves for itself: on one account it resolved to claude-fable-5-1, at 2.5x the
 # price, and ran every orchestrator on it for a day. The runner passes an exact id and checks the one the session
-# reports; ASD_RUNNER_MODEL overrides it (an Opus or Sonnet id).
-DEFAULT_MODEL = "claude-opus-5-5"
+# reports; ASD_RUNNER_MODEL overrides it (an Opus or Sonnet id). ASD_RUNNER_PHASE_MODELS (or --phase-models) gives single
+# phases their own model (`phase_models`): unset, every phase runs on the one model, as before.
+# DEFAULT_MODEL and FORBIDDEN_MODEL are stated once, in model_policy.py: the runner and both model hooks read them there.
 
 # ---- a smaller fixed prefix for runner sessions (ASD_RUNNER_LEAN, default on; "0" = the argv of 1.52.35 and before) ----
 # Measured on config-harness with one haiku call each: 30.8k tokens before, 25.3k after (see references/runner.md).
@@ -1036,7 +1039,6 @@ def compact_window(model: str) -> int:
     if n <= 0 or SMALL_WINDOW.search(model or ""):
         return 0
     return min(max(n, 100000), 1000000)
-FORBIDDEN_MODEL = re.compile(r"fable", re.I)
 
 
 def runner_model(requested: str | None) -> str:
@@ -1044,6 +1046,25 @@ def runner_model(requested: str | None) -> str:
     if FORBIDDEN_MODEL.search(m):
         raise SystemExit(f"run_dossier.py: model {m} is not allowed; the orchestrator runs on {DEFAULT_MODEL}")
     return m
+
+
+PHASE_MODEL_ENTRY = re.compile(r"^(?:([a-z-]+):)?(\d+|\*)=(\S+)$")
+
+
+def phase_models(text: str | None, command: str, flag: bool = False) -> dict:
+    """The model of single phases (steps) of COMMAND: `--phase-models` (FLAG) or ASD_RUNNER_PHASE_MODELS, entries
+    `<command>:<phase>=<model id>` joined by commas, `*` for every phase (`work-on:4=claude-sonnet-5-5,work-on:9=...`);
+    on the flag the command may be left out. {phase number or "*": model} for COMMAND, {} when nothing is set: every
+    phase then runs on the run's one model. Each model passes `runner_model` (never Fable); a malformed entry stops
+    the runner before anything starts."""
+    out: dict = {}
+    for entry in filter(None, (e.strip() for e in (text or "").split(","))):
+        m = PHASE_MODEL_ENTRY.match(entry)
+        if not m or not (m.group(1) or flag):
+            raise SystemExit(f"run_dossier.py: phase model {entry!r} is not `<command>:<phase>=<model id>`")
+        if (m.group(1) or command) == command:
+            out[m.group(2) if m.group(2) == "*" else int(m.group(2))] = runner_model(m.group(3))
+    return out
 
 
 def model_ok(expected: str, actual: str) -> bool:
@@ -1725,7 +1746,7 @@ ITEM_COMMANDS = ("fix-deferred", "after-merge", "plan", "resolve-merge", "stub")
 
 class Runner:
     def __init__(self, root: str, dossier: str, command: str, model: str | None,
-                 permission_mode: str, max_stages: int, items: str = "", plan_branch: str = ""):
+                 permission_mode: str, max_stages: int, items: str = "", plan_branch: str = "", phase_models_arg: str = ""):
         self.root = os.path.abspath(root)
         self.dossier = dossier
         self.command = command
@@ -1743,6 +1764,15 @@ class Runner:
         if command == "work-on" and not plan_branch and prev.get("command") == "work-on" and prev.get("state") != "done":
             plan_branch = str(prev.get("plan_branch") or "")
         self.plan_branch = plan_branch
+        # The model of single phases: --phase-models, else ASD_RUNNER_PHASE_MODELS, else what this unfinished run started with.
+        pm_text, pm_flag = (phase_models_arg or "").strip(), True
+        if not pm_text:
+            pm_text, pm_flag = (os.environ.get("ASD_RUNNER_PHASE_MODELS") or "").strip(), False
+        if not pm_text and prev.get("command") == command and prev.get("state") != "done":
+            pm_text, pm_flag = str(prev.get("phase_models") or ""), True
+        self.phase_models = phase_models(pm_text, command, flag=pm_flag) if command != "product-summary" else {}
+        self.phase_models_command = command   # a short extra process under another command name never takes them
+        self.cur_model = ""   # the model of the stage's session, set when it starts (`spawn`)
         self.key = run_key(root, dossier, command, items)
         self.repo = repo_of_key(self.key)   # the name accounts.json `repos` is matched against
         try:
@@ -1759,6 +1789,10 @@ class Runner:
                             # the owner's messages already delivered: a resumed run never sends one twice
                             "inbox_seen": int(prev.get("inbox_seen") or 0)}
         self.state["model"] = self.model
+        if self.phase_models:
+            self.state["phase_models"] = ",".join(f"{command}:{k}={v}" for k, v in self.phase_models.items())
+        if prev.get("stage_model") and prev.get("command") == command:
+            self.state["stage_model"] = prev["stage_model"]   # a session resumed after a restart keeps the model it started on
         if self.plan_branch:
             self.state["plan_branch"] = self.plan_branch
         self.driver_exports: dict = {}      # ASD_DRIVER_<NAME> the drivers file adds to the claude child (see start_drivers)
@@ -1930,11 +1964,25 @@ class Runner:
 
     # -- the process ------------------------------------------------------
 
+    def expected_model(self) -> str:
+        """The model the running stage's session must report: the stage's own (`spawn` sets it), else the run's."""
+        return getattr(self, "cur_model", "") or self.model or runner_model(None)
+
+    def stage_model(self) -> str:
+        """The model of the session a fresh stage starts: its phase's own (`phase_models`) when the command gives each
+        phase a session, else the run's model."""
+        base = self.model or runner_model(None)
+        pm = getattr(self, "phase_models", None)
+        if (not pm or self.command != getattr(self, "phase_models_command", self.command)
+                or self.command not in resume_pack.SPECS or not self.unit_sessions()):
+            return base
+        return pm.get(resume_pack.next_unit(self.command, self.checkpoints)) or pm.get("*") or base
+
     def claude_cmd(self) -> list[str]:
         cmd = shlex.split(os.environ.get("ASD_CLAUDE_BIN") or "claude")
         cmd += ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
                 "--permission-mode", self.permission_mode, "--append-system-prompt", runner_rules()]
-        model = self.model or runner_model(None)
+        model = self.expected_model()
         cmd += ["--model", model]
         # The keep-alive resume ping is claude_cmd() + --resume, so everything that shapes the prefix is built here only.
         lean = (os.environ.get("ASD_RUNNER_LEAN") or "1").strip() != "0"
@@ -2079,7 +2127,7 @@ class Runner:
             env["CLAUDE_CONFIG_DIR"] = acct["dir"]
         elif acct:
             env.pop("CLAUDE_CONFIG_DIR", None)
-        if compact_window(self.model or runner_model(None)):
+        if compact_window(self.expected_model()):
             env.pop("CLAUDE_CODE_AUTO_COMPACT_WINDOW", None)   # the variable would outrank the --autocompact claude_cmd passes
         if (os.environ.get("ASD_RUNNER_GIT_HARDEN") or "").strip() != "0":
             self.git_harden(env)
@@ -2145,6 +2193,10 @@ class Runner:
         self.last_api = now_s()
         sid, self.resume_sid = self.resume_sid, ""
         self.resumed = bool(sid) and self.resume_acct == self.account["name"]
+        # A fresh session takes its phase's model; a resumed one keeps the model it started on (its cache is that model's).
+        self.cur_model = (self.state.get("stage_model") if self.resumed else "") or self.stage_model()
+        if self.cur_model != (self.model or runner_model(None)):
+            self.log(f"this stage runs on {self.cur_model} (its phase's model)")
         self.got_init = False
         self.reset_watchdog()
         self.last_ev = "none"
@@ -2155,7 +2207,7 @@ class Runner:
         self.proc = subprocess.Popen(
             self.claude_cmd() + (["--resume", sid] if self.resumed else []), cwd=self.root, env=self.child_env(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=open(self.err_path, "ab"), start_new_session=True)
-        self.save(claude_pid=self.proc.pid)
+        self.save(claude_pid=self.proc.pid, stage_model=self.cur_model)
         q: queue.Queue = queue.Queue()
         self.q = q
 
@@ -2700,10 +2752,10 @@ class Runner:
         # The model the session really runs on: anything but the pinned one (Fable above all) ends the stage at once.
         # A sub-agent's message (parent_tool_use_id set) has its own model, Sonnet by design: only Fable is refused there.
         got = ev.get("model") if ev.get("type") == "system" and ev.get("subtype") == "init" else (ev.get("message") or {}).get("model") if ev.get("type") == "assistant" else None
-        wrong = isinstance(got, str) and (FORBIDDEN_MODEL.search(got) if ev.get("parent_tool_use_id") else not model_ok(self.model or runner_model(None), got))
+        wrong = isinstance(got, str) and (FORBIDDEN_MODEL.search(got) if ev.get("parent_tool_use_id") else not model_ok(self.expected_model(), got))
         if wrong and not getattr(self, "wrong_model", ""):
             self.wrong_model = got
-            self.log(f"the session runs on {got}, not {self.model or runner_model(None)}: stopping the stage")
+            self.log(f"the session runs on {got}, not {self.expected_model()}: stopping the stage")
             kill_group(self.proc)
         if ev.get("type") == "user" and self.split and not ev.get("parent_tool_use_id"):
             c = (ev.get("message") or {}).get("content")
@@ -3485,7 +3537,7 @@ class Runner:
                 self.end_process()
                 tail = self.stderr_tail()
                 if getattr(self, "wrong_model", ""):
-                    return "failed", f"the session ran on {self.wrong_model}, not {self.model or runner_model(None)}; the runner refuses any other model (set the account's model, or ASD_RUNNER_MODEL)"
+                    return "failed", f"the session ran on {self.wrong_model}, not {self.expected_model()}; the runner refuses any other model (set the account's model, or ASD_RUNNER_MODEL)"
                 if self.resumed and not self.got_init and not (self.stopping or os.path.exists(self.stop_marker)):
                     # claude could not resume the session (its transcript is gone): start the stage fresh instead
                     return "fresh", (tail.strip().splitlines()[-1][:200] if tail.strip() else f"exit {val}")
@@ -3506,7 +3558,7 @@ class Runner:
             if getattr(self, "wrong_model", ""):
                 kill_group(self.proc)
                 self.end_process()
-                return "failed", f"the session ran on {self.wrong_model}, not {self.model or runner_model(None)}; the runner refuses any other model (set the account's model, or ASD_RUNNER_MODEL)"
+                return "failed", f"the session ran on {self.wrong_model}, not {self.expected_model()}; the runner refuses any other model (set the account's model, or ASD_RUNNER_MODEL)"
             if err and usage_limit(text):
                 kill_group(self.proc)
                 self.end_process()
@@ -4658,7 +4710,7 @@ def cmd_chat(a: argparse.Namespace) -> int:
     write_json(cp, {**read_json(cp, {}), "state": "thinking", "pid": os.getpid(), "account": acct})
     root = st.get("root") or a.root
     cmd = shlex.split(os.environ.get("ASD_CLAUDE_BIN") or "claude")
-    cmd += ["-p", "--resume", sid, "--output-format", "json", "--model", runner_model(None), "--permission-mode", st.get("permission_mode") or "auto",
+    cmd += ["-p", "--resume", sid, "--output-format", "json", "--model", runner_model(st.get("stage_model") or None), "--permission-mode", st.get("permission_mode") or "auto",
             "--append-system-prompt", CHAT_RULES]
     env = dict(os.environ, ASD_RUN_UPDATES="0")
     env.pop("ASD_RUN_KEY", None)
@@ -6125,7 +6177,9 @@ def selftest() -> int:
         scenario([{"turns": [[{"final": "RUNNER: DONE"}]]}])
         p = start("W-34")
         check("model: the orchestrator gets --model claude-opus-5-5 by default", p.wait(timeout=60) == 0 and "--model claude-opus-5-5" in open(os.path.join(fdir, "env.1")).read())
-        check("runner rules: time logging is settled off; references are read by section", "time logging is off" in open(os.path.join(fdir, "env.1")).read() and "ref_section" in open(os.path.join(fdir, "env.1")).read())
+        check("runner rules: time logging is settled off; references are read by section; independent calls go in one message",
+              "time logging is off" in open(os.path.join(fdir, "env.1")).read() and "ref_section" in open(os.path.join(fdir, "env.1")).read()
+              and "do not depend on each other" in open(os.path.join(fdir, "env.1")).read())
         bad = subprocess.run([sys.executable, me, "--root", root, "--dossier", "W-35", "--model", "claude-fable-5-1", "--foreground"], env=env, capture_output=True, text=True, timeout=30)
         check("model: Fable is refused before anything starts", bad.returncode != 0 and "not allowed" in (bad.stdout + bad.stderr))
         scenario([{"init_model": "claude-fable-5-1", "turns": [[{"final": "RUNNER: DONE"}]]}])
@@ -6146,6 +6200,19 @@ def selftest() -> int:
         owner_line((state_of("W-38").get("questions") or [""])[0], "answer", "Stop", "B")
         p.wait(timeout=30)
         check("model: model_ok", model_ok("claude-opus-5-5", "claude-opus-5-5") and model_ok("sonnet", "claude-sonnet-5-5") and not model_ok("claude-opus-5-5", "claude-fable-5-1") and not model_ok("opus", "claude-fable-5-1"))
+        check("phase models: entries parse per command, `*` is every phase, the flag may leave the command out",
+              phase_models("work-on:4=claude-sonnet-5-5,work-on:9=claude-sonnet-5-5,plan:2=claude-sonnet-5-5", "work-on") == {4: "claude-sonnet-5-5", 9: "claude-sonnet-5-5"}
+              and phase_models("*=claude-sonnet-5-5", "plan", flag=True) == {"*": "claude-sonnet-5-5"} and phase_models("", "work-on") == {} and phase_models(None, "work-on") == {})
+
+        def _pm_refused(text: str, flag: bool = False) -> bool:
+            try:
+                phase_models(text, "work-on", flag=flag)
+            except SystemExit:
+                return True
+            return False
+        check("phase models: Fable, a malformed entry and a bare entry in the variable are refused",
+              _pm_refused("work-on:4=claude-fable-5-2") and _pm_refused("work-on:four=claude-sonnet-5-5") and _pm_refused("4=claude-sonnet-5-5")
+              and not _pm_refused("4=claude-sonnet-5-5", flag=True))
 
         # ---- a network error pauses and retries the stage by itself; only after the retries does it ask ----
         net = "API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)"
@@ -7277,6 +7344,18 @@ def selftest() -> int:
         plain = argv_of(ASD_RUNNER_LEAN="0", ASD_RUNNER_COMPACT_WINDOW="0")
         check("lean off + no compact window: the argv of before (no --settings, --disallowedTools, --autocompact)",
               not {"--settings", "--disallowedTools", "--autocompact"} & set(plain) and plain[-2:] == ["--model", DEFAULT_MODEL])
+        pm_saved = (getattr(rk, "phase_models", {}), rk.checkpoints, rk.command, getattr(rk, "cur_model", ""), getattr(rk, "phase_models_command", rk.command))
+        rk.phase_models, rk.command, rk.phase_models_command = {4: "claude-sonnet-5-5"}, "work-on", "work-on"
+        rk.checkpoints = [{"name": "Phase 3 — Mechanical check", "summary": "done\nNEXT: Phase 4 — fan-out"}]
+        to_four = rk.stage_model()
+        rk.checkpoints = [{"name": "Phase 4 — wave 1", "summary": "done\nNEXT: Phase 5 — merge"}]
+        to_five = rk.stage_model()
+        rk.cur_model = "claude-sonnet-5-5"
+        argv_four = argv_of(ASD_RUNNER_LEAN="0", ASD_RUNNER_COMPACT_WINDOW="0")
+        rk.phase_models, rk.checkpoints, rk.command, rk.cur_model, rk.phase_models_command = pm_saved
+        check("phase models: the phase the next session starts picks the model, every other phase keeps the run's, and the session is started on it",
+              to_four == "claude-sonnet-5-5" and to_five == DEFAULT_MODEL and argv_four[-2:] == ["--model", "claude-sonnet-5-5"]
+              and rk.expected_model() == DEFAULT_MODEL)
         lean = argv_of(ASD_RUNNER_LEAN=None, ASD_RUNNER_COMPACT_WINDOW="0")
         sj = json.loads(lean[lean.index("--settings") + 1])
         check("lean on (the default): --settings turns context-mode off and lists the bundled skills by name only",
@@ -7813,6 +7892,7 @@ def main() -> int:
     ap.add_argument("--dossier", help="same as the positional id")
     ap.add_argument("--command", choices=["work-on", "stub", "fix-deferred", "after-merge", "plan", "resolve-merge"], default="work-on")
     ap.add_argument("--model")
+    ap.add_argument("--phase-models", default="", help="the model of single phases of this run, `4=claude-sonnet-5-5,9=claude-sonnet-5-5` (`*` = every phase); default: ASD_RUNNER_PHASE_MODELS, whose entries name the command (`work-on:4=...`)")
     ap.add_argument("--permission-mode", default="auto")
     ap.add_argument("--max-stages", type=int, default=0, help="stop the run after it started this many stages (exit 4); 0, the default, sets no limit")
     ap.add_argument("--plan-branch", default="", help="work-on: build stacked on this unmerged plan branch (committed mode, after a re-plan): the plan commits are cherry-picked onto the build branch")
@@ -7860,6 +7940,8 @@ def main() -> int:
         print(f"run_dossier.py: {why}", file=sys.stderr)
         return 2
     runner_model(a.model)  # refuses a forbidden model before anything starts
+    phase_models(a.phase_models, a.command, flag=True)   # and a forbidden or malformed phase model
+    phase_models(os.environ.get("ASD_RUNNER_PHASE_MODELS"), a.command)
     if a.command in ("plan", "work-on") and not items and not SEED_RE.fullmatch(a.dossier):
         # A seed or plan-from-deferred run that already claimed this id is still writing the dossier (it reads `planned`): a
         # second /plan would duplicate it. Applies to every start path: the dashboard's button, auto_work, a hand start.
@@ -7879,7 +7961,7 @@ def main() -> int:
         return 2
     if not a.foreground:
         return detach(argv + ([] if "--root" in argv else ["--root", a.root]), a.root, a.dossier, run_key(a.root, a.dossier, a.command, items))
-    return Runner(a.root, a.dossier, a.command, a.model, a.permission_mode, a.max_stages, items, a.plan_branch).run()
+    return Runner(a.root, a.dossier, a.command, a.model, a.permission_mode, a.max_stages, items, a.plan_branch, a.phase_models).run()
 
 
 if __name__ == "__main__":

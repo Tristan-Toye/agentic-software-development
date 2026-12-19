@@ -152,7 +152,7 @@ becomes `PROMISE_CHECKLIST`. Write it as the artefact
 `member — category: promise` line per promise, from stdin; it lands in
 `.discovery/checklists/<ID>.md`) before you spawn; the gate checks that the
 file exists and covers the contract's members, and its failure names the
-missing IDs. Each line quotes the doc comment it
+missing IDs. The write prints the line count per `[IT]`, `[UT]` and untagged: do not count tags with `grep` or `wc`. Each line quotes the doc comment it
 derives from as `doc: "<verbatim phrase>"`: copy the phrase from the stub, do
 not reword it, and name in the line's strong form only values and types that
 the quote or a criterion names. `check_payload.py` refuses a quote that is not

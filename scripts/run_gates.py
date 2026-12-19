@@ -1323,13 +1323,28 @@ def structured_items(output: str) -> list[str]:
     return items
 
 
+def clean_lines(output: str) -> list[str]:
+    """The output as lines for a digest: ANSI colour codes stripped, blank lines dropped,
+    a run of identical lines collapsed into the first one plus `(xN)`."""
+    rows: list[list] = []
+    for raw in ANSI.sub("", output).splitlines():
+        line = raw.rstrip()
+        if not line.strip():
+            continue
+        if rows and rows[-1][0] == line:
+            rows[-1][1] += 1
+        else:
+            rows.append([line, 1])
+    return [l if n == 1 else f"{l} (x{n})" for l, n in rows]
+
+
 def digest_lines(output: str, n: int, chars: int) -> list[str]:
     """The lines printed under a failing gate (before the 4-space indent): parsed items first,
     at most n of them, then a `(+K more ...)` marker that says the log holds more; when the
     output parses to nothing, the regex excerpt of old (matching lines, else the tail)."""
     items = structured_items(output)
     if not items:
-        lines = output.splitlines()
+        lines = clean_lines(output)
         matched = [l for l in lines if FAILURE_RE.search(l)]
         shown = [l[:chars] for l in (matched[:n] if matched else lines[-n:])]
         if matched and len(matched) > n:
@@ -1757,6 +1772,7 @@ def _run_selected(args: argparse.Namespace, gates: list[dict], gates_text: str, 
             print(f"FAIL {g['name']} (timeout after {args.timeout:.1f}s, {res['elapsed']:.1f}s) — log {path}")
             for line in digest_lines(res["output"], args.lines, args.line_chars):
                 print(f"    {line}")
+            print(f"    log: {path}")
         elif res["rc"] == 0:
             passed += 1
             print(f"PASS {g['name']} ({res['elapsed']:.1f}s)")
@@ -1769,6 +1785,7 @@ def _run_selected(args: argparse.Namespace, gates: list[dict], gates_text: str, 
             print(f"FAIL {g['name']} (exit {res['rc']}, {res['elapsed']:.1f}s){tag} — log {path}")
             for line in digest_lines(res["output"], args.lines, args.line_chars):
                 print(f"    {line}")
+            print(f"    log: {path}")
 
     print(f"run_gates: {passed + nreused} passed, {failed} failed, {skipped} skipped"
           + (f" ({nreused} reused from per-gate receipts)" if nreused else ""))
@@ -2069,6 +2086,8 @@ def selftest_cases() -> int:
     check("the regex excerpt says it was truncated", len(shown) == 6 and "truncated" in shown[-1])
     shown = digest_lines("one\nFAIL two\n", 5, 300)
     check("a short regex excerpt has no marker", shown == ["FAIL two"])
+    shown = digest_lines("\x1b[31mFAIL boom\x1b[0m\n\n   \nFAIL boom\nFAIL boom\nother\n", 5, 300)
+    check("the regex excerpt strips colour codes, drops blank lines and collapses repeats", shown == ["FAIL boom (x3)"])
     with tempfile.TemporaryDirectory() as tmp2:
         gpath = os.path.join(tmp2, "g.txt")
         fmt = os.path.join(tmp2, "fmt.txt")

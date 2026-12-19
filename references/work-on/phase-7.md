@@ -166,6 +166,7 @@ Spawn the round's reviewers in **one message** so they run concurrently:
   the shards the plan names for them: a shard that holds a `SECURITY-TRIGGERS`
   place, a shard that holds a GUI path. The script decides; you never type a
   set, and you log no `not due` line for either.
+  The full call: `python3 "${PLUGIN_ROOT}/scripts/compose_payloads.py" --kind reviewer --dossier <live dossier> --root <X> --host claude --out <X>/.agent-staging/payloads/<id>.md --set LENS=<pass> --review-base <baseline> --review-shard <shards.json>:<n>`. A bad call prints its own usage; never run `--help`.
 - **`tests` once, when it is due** (below). It is not sharded.
 - **`proof` once, when the proof phase took captures** (`ref_section` with
   `phase-proofs` and the heading "Phase 7 — the proof lens").
