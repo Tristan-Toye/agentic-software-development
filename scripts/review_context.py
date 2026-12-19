@@ -282,6 +282,7 @@ PRODUCERS = (
     ("rf_suppressions.py", [], "architecture, security", True),
     ("rf_dependencies.py", [], "simplicity, security", True),
     ("rf_ts_semantics.py", [], "correctness, simplicity", True),
+    ("rf_cochange.py", [], "architecture, simplicity", True),
 )
 FACT_ROWS = 12
 
