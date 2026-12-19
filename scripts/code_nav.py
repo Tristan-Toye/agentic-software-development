@@ -8,11 +8,12 @@ crash with a backend error — the recorded signature is
 not the arguments, so retrying the identical call can never help. Do not
 retry; run the same query here, same arguments, same shape:
 
-    code_item ...   ->  code_nav.py item <file> <Type::method> --mode full|contract|doc|signature
+    code_item ...   ->  code_nav.py item <file> <Type::method> --mode full|contract|doc|signature|api
     code_outline    ->  code_nav.py outline <file>
     code_find       ->  code_nav.py find <name> --root <X>
     code_callers    ->  code_nav.py callers <name> --root <X> [--path <file>]
     code_search     ->  code_nav.py search "<keywords>" --root <X> [--kind <kind>]
+    code_grep       ->  code_nav.py grep [--limit N] -- <grep arguments>
     doc_section     ->  code_nav.py section <file> <heading-or-id>
 
 An orchestrator that reads a 100 KB Rust file with `sed -n` windows, whole-file
@@ -57,6 +58,9 @@ exits 3 with a message that says what to read instead.
     code_nav.py search "KEYWORDS" [--root DIR] [--kind K] [--limit 40]
                                                     items whose name or doc comment holds every keyword (never bodies)
     code_nav.py section FILE HEADING_OR_ID [--list] one markdown section (or the heading list)
+    code_nav.py lines FILE RANGE...                 lines by number: RANGE is N-M, N (the item or section that holds line N) or -N (the last N)
+    code_nav.py grep [--limit N] -- GREP ARGUMENTS  the system grep, each row with the item or section that holds the line
+    code_nav.py item FILE '*' --mode api            every exported or public item as a signature (or one type: SYMBOL)
     code_nav.py replace FILE SYMBOL --from-file F [--with-docs]
                                                     replace one item's span with the text in F
     code_nav.py --selftest
@@ -68,6 +72,21 @@ Impl blocks are named `impl Type` / `impl Trait for Type`; their members are
 attributes + signature with function bodies as `{ ... }` (an impl, trait, module or
 class: each member's docs + signature; a struct/enum: the whole declaration);
 doc = the doc comments only; signature = the signature line(s) only.
+api = the exported or public items of the file (SYMBOL `*`) or of one type as signatures, bodies
+elided, the first doc line only when one exists (TypeScript and JavaScript: `export`, and class members that are
+not private, protected or `#name`; Python: names without a leading `_`, `__all__` when present; Rust: `pub`;
+C#: `public` and `internal`), then a line that counts what was left out.
+
+`lines` prints each RANGE under one header line, `path:A-B  in <item or heading path> (S-E)`. `N-M` and `-N` print
+at most 200 lines; `N` prints the whole item or section, or the 200 lines around N when it is longer. `item FILE @N`,
+`item FILE @N-M` and `section FILE @N` are the same, so are lists (`@10-20 | @40-50`); `item FILE @N --mode M`
+reads the innermost item that holds line N in mode M. A failure exits 2 with one line on stderr.
+
+`grep` runs the system grep with the arguments after `--` (`-n` and `-H` added) and groups the rows by file, each with
+the qualified name of the innermost item or the title of the innermost section. Context flags are rendered here,
+clipped to that item or section (at most 200 output lines). `--limit` caps the match rows (default 40). Flags that
+change the output shape (`-l -L -c -q -o -h -z -Z` and their long forms) pass through unchanged. The exit status is
+grep's. `--program egrep|fgrep` is `-E` or `-F`; `--skip-dirs` leaves out the directories `find` leaves out.
 
 `replace` swaps from the first attribute (or the signature) through the item's end,
 keeping the doc comment above it; --with-docs replaces the doc comment too. Content
@@ -125,7 +144,7 @@ import shutil
 import sys
 import tempfile
 import textwrap
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace as dc_replace
 from typing import Any
 
 DEFAULT_MAX = 12000
@@ -1877,7 +1896,8 @@ def parse_markdown(text: str) -> list[Item]:
 # ---------------------------------------------------------------- loading and matching
 
 
-def load(path: str) -> tuple[str, Source, list[Item]]:
+def load(path: str, fast: bool = False) -> tuple[str, Source, list[Item]]:
+    """Parse `path`. `fast`: a TypeScript file never starts the compiler (its cached items when present, else the scanner)."""
     ext = os.path.splitext(path)[1].lower()
     lang = {".rs": "rust", ".py": "python", ".cs": "csharp", ".md": "md", ".markdown": "md",
             **{e: "typescript" for e in TS_EXTS}}.get(ext)
@@ -1897,6 +1917,12 @@ def load(path: str) -> tuple[str, Source, list[Item]]:
         cs = CSharpParser(text)
         return lang, cs.S, cs.parse(0, len(text), "")
     if lang == "typescript":
+        if fast:
+            absf = os.path.abspath(path)
+            if _cached(absf):
+                return lang, Source(text), ts_items_from(_TS_CACHE[absf], text)
+            scan = TsParser(text)
+            return lang, scan.S, scan.parse(0, len(text), "")
         S, items = parse_ts(path, text)
         return lang, S, items
     return lang, Source(text), parse_markdown(text)
@@ -2035,7 +2061,7 @@ def gate_contract(path: str, symbol: str, mode: str) -> None:
     policy = nav_profile(path)["contract"]
     if policy == "off":
         raise ProfileRefusal(f"no contract here: this repository's profile turns contract reads off (nav.contract: off); "
-                             f"read the code: code_item mode full or signature for {symbol}")
+                             f"read the code: code_item mode full, signature or api for {symbol}")
     if policy == "surface":
         import contract_surface  # noqa: E402  (imports this module; loaded only here)
         r = contract_surface.on_surface(path, symbol)
@@ -2043,7 +2069,7 @@ def gate_contract(path: str, symbol: str, mode: str) -> None:
             where = f"the contract surface of {r['dossier']}" if r["dossier"] else "a build's contract surface (no dossier is being built here)"
             raise ProfileRefusal(f"no contract here: this repository keeps no doc comments outside the build's contract "
                                  f"surface, and {symbol} in {path} is not on {where} (nav.contract: surface); read the "
-                                 f"code: code_item mode full or signature")
+                                 f"code: code_item mode full, signature or api")
 
 
 # ---------------------------------------------------------------- commands
@@ -2103,18 +2129,35 @@ def members(it: Item, flat: list[tuple[Item, int]], S: Source) -> str:
     return "\n\n".join(parts)
 
 
+def render_item(a: argparse.Namespace, it: Item, flat: list[tuple[Item, int]], S: Source) -> str:
+    if a.mode == "api":
+        return api_item(it, flat, S)
+    return members(it, flat, S) if a.mode == "members" else render(it, a.mode, S)
+
+
 def cmd_item(a: argparse.Namespace) -> int:
     names = several(a.symbol)
     if len(names) > 1:
         return run_each(names, lambda n: cmd_item(argparse.Namespace(**{**vars(a), "symbol": n})))
+    at = AT_FORM.match(a.symbol.strip())
+    if at and (a.mode == "full" or a.file.lower().endswith((".md", ".markdown"))):
+        return lines_for(a.file, [a.symbol.strip()[1:]])
+    if at:
+        return item_at(a, int(at.group(1)))
     lang, S, items = load(a.file)
     if lang == "md":
+        if a.mode == "api":
+            err("mode api needs a code file")
+            return 2
         return cmd_section(argparse.Namespace(file=a.file, heading=a.symbol, list=False, max_chars=a.max_chars))
     if a.mode in CONTRACT_MODES:
         gate_contract(a.file, a.symbol, a.mode)
     else:
         gate_structural(a.file, f"code_item mode {a.mode}")
     flat = flatten(items)
+    if a.mode == "api" and a.symbol.strip() == "*":
+        emit(api_file(a.file, items, flat, S), a.max_chars)
+        return 0
     cands = candidates(flat, a.symbol)
     if not cands:
         err(f"{a.symbol!r} not found in {a.file}; `outline` lists what is there")
@@ -2125,8 +2168,23 @@ def cmd_item(a: argparse.Namespace) -> int:
             sys.stderr.write(f"  {a.file}:{it.start_line}-{it.end_line}  {label(it)}\n")
         return 1
     it = cands[0]
-    body = members(it, flat, S) if a.mode == "members" else render(it, a.mode, S)
-    emit(f"{a.file}:{it.start_line}-{it.end_line}  {label(it)}\n" + body, a.max_chars)
+    emit(f"{a.file}:{it.start_line}-{it.end_line}  {label(it)}\n" + render_item(a, it, flat, S), a.max_chars)
+    return 0
+
+
+def item_at(a: argparse.Namespace, line: int) -> int:
+    """`item FILE @N --mode M` (M not full): the innermost item that holds line N, in mode M."""
+    lang, S, items = load(a.file)
+    if a.mode not in CONTRACT_MODES:
+        gate_structural(a.file, f"code_item mode {a.mode}")
+    flat = flatten(items)
+    it = holder(items, line)
+    if it is None:
+        err(f"no item of {a.file} holds line {line}; `outline` lists the items")
+        return 1
+    if a.mode in CONTRACT_MODES:
+        gate_contract(a.file, it.qname, a.mode)
+    emit(f"{a.file}:{it.start_line}-{it.end_line}  {label(it)}\n" + render_item(a, it, flat, S), a.max_chars)
     return 0
 
 
@@ -2719,6 +2777,12 @@ def norm(s: str) -> str:
 
 
 def cmd_section(a: argparse.Namespace) -> int:
+    if not a.list:
+        names = several(a.heading)
+        if len(names) > 1:
+            return run_each(names, lambda n: cmd_section(argparse.Namespace(**{**vars(a), "heading": n})))
+        if AT_FORM.match(a.heading.strip()):
+            return lines_for(a.file, [a.heading.strip()[1:]])
     lang, S, items = load(a.file)
     if lang != "md":
         err(f"section works on markdown files, not {a.file}")
@@ -2726,9 +2790,6 @@ def cmd_section(a: argparse.Namespace) -> int:
     if a.list:
         emit(f"{a.file}\n" + "\n".join(f"{it.start_line}-{it.end_line}  {'#' * it.level} {it.name}" for it in items), a.max_chars)
         return 0
-    names = several(a.heading)
-    if len(names) > 1:
-        return run_each(names, lambda n: cmd_section(argparse.Namespace(**{**vars(a), "heading": n})))
     q = norm(a.heading)
     exact = [it for it in items if norm(it.name) == q]
     pat = re.compile(r"(?<![\w§-])" + re.escape(q) + r"(?!\w|\.\d|-\w)")
@@ -2815,6 +2876,478 @@ def cmd_replace(a: argparse.Namespace) -> int:
     write_atomic(a.file, ("\ufeff" if bom else "") + new)
     print(f"replaced {a.file}:{first}-{last} ({last - first + 1} lines -> {len(content.split(chr(10)))} lines)")
     return 0
+
+
+# ---------------------------------------------------------------- addressing by line
+#
+# `lines FILE RANGE...` and the `@N` / `@N-M` forms of `item` and `section`: what `sed -n 'N,Mp'` does, plus the item or
+# section that holds the lines. A TypeScript file is read from the compiler's cached items or the scanner, never by
+# starting the compiler for a header line.
+
+LINE_CAP = 200  # lines one range prints at most
+MODULE_WINDOW = 40  # lines around N when no item or section holds N
+RANGE_FORM = re.compile(r"(?:(\d+)-(\d+)|(\d+)|-(\d+))\Z")
+AT_FORM = re.compile(r"@(\d+)(?:-(\d+))?\Z")
+
+
+def holder(items: list[Item], line: int) -> Item | None:
+    """The innermost item whose line range holds `line`."""
+    best = None
+    for it, _ in flatten(items):
+        if it.start_line <= line <= it.end_line:
+            best = it
+    return best
+
+
+def md_holder(items: list[Item], line: int) -> tuple[Item | None, str]:
+    """The innermost section that holds `line` (the last heading at or before it) and its `Title > Section` path."""
+    idx = -1
+    for i, it in enumerate(items):
+        if it.start_line <= line:
+            idx = i
+    if idx < 0:
+        return None, ""
+    path, level = [items[idx].name], items[idx].level
+    for it in reversed(items[:idx]):
+        if it.level < level:
+            path.append(it.name)
+            level = it.level
+    return items[idx], " > ".join(reversed(path))
+
+
+def line_block(path: str, lang: str, S: Source, items: list[Item], lines: list[str], spec: str) -> str:
+    n = len(lines)
+    m = RANGE_FORM.match(spec)
+    if not m:
+        raise Unusable(f"bad range {spec!r}: use N-M, N or -N")
+    lo_s, hi_s, one_s, tail_s = m.groups()
+    note = ""
+    if tail_s is not None:
+        if int(tail_s) < 1:
+            raise Unusable(f"bad range {spec!r}: -N needs N of at least 1")
+        a, b = max(1, n - int(tail_s) + 1), n
+    elif hi_s is not None:
+        a, b = int(lo_s), min(int(hi_s), n)
+        if a < 1 or int(hi_s) < a:
+            raise Unusable(f"bad range {spec!r}: lines count from 1 and the end is not before the start")
+    else:
+        a = b = int(one_s)
+        if a < 1:
+            raise Unusable(f"bad range {spec!r}: lines count from 1")
+    if a > n:
+        raise Unusable(f"line {a} is past the end of {path} ({n} lines)")
+    sect = None
+    in_module = False
+    if one_s is not None:
+        if lang == "md":
+            sect, _ = md_holder(items, a)
+            span = (sect.start_line, max(sect.end_line, a)) if sect else None
+        else:
+            sect = holder(items, a)
+            span = (sect.start_line, sect.end_line) if sect else None
+        if span is None:
+            in_module = True
+            b = min(n, max(1, a - MODULE_WINDOW // 2) + MODULE_WINDOW - 1)
+            a = max(1, b - MODULE_WINDOW + 1)
+        elif span[1] - span[0] + 1 <= LINE_CAP:
+            a, b = span
+        else:
+            a = max(span[0], min(a - LINE_CAP // 2, span[1] - LINE_CAP + 1))
+            b = a + LINE_CAP - 1
+            note = f"note: {span[0]}-{span[1]} is the whole {'section' if lang == 'md' else 'item'} ({span[1] - span[0] + 1} lines); showing {a}-{b}"
+    elif b - a + 1 > LINE_CAP:
+        note = f"note: range {spec} cut at {LINE_CAP} lines; showing {a}-{a + LINE_CAP - 1}"
+        b = a + LINE_CAP - 1
+    if lang == "md":
+        first, where = md_holder(items, a)
+        desc = f"{where} ({first.start_line}-{first.end_line})" if first else "(before the first heading)"
+    else:
+        flat_top = [t for t in items if t.start_line <= b and t.end_line >= a]
+        first = holder(items, a) or (flat_top[0] if flat_top else None)
+        desc = "<module>" if first is None or in_module else f"{label(first)} ({first.start_line}-{first.end_line})"
+        if len(flat_top) > 1 and not in_module:
+            desc += f" and {len(flat_top) - 1} more top-level items"
+    body = [ln.rstrip("\r") for ln in lines[a - 1:b]]
+    return "\n".join([f"{path}:{a}-{b}  in {desc}"] + body + ([note] if note else []))
+
+
+def lines_for(path: str, specs: list[str]) -> int:
+    try:
+        lang, S, items = load(path, fast=True)
+        lines = S.text.split("\n")
+        if lines and lines[-1] == "":
+            lines.pop()
+        blocks = [line_block(path, lang, S, items, lines, spec) for spec in specs]
+    except Unusable:
+        raise
+    except Exception as exc:  # a caller falls back to sed on exit 2: never a traceback
+        raise Unusable(f"cannot address lines of {path}: {type(exc).__name__}: {exc}") from exc
+    sys.stdout.write("\n\n".join(blocks) + "\n")
+    return 0
+
+
+def cmd_lines(a: argparse.Namespace) -> int:
+    return lines_for(a.file, a.ranges)
+
+
+# ---------------------------------------------------------------- grep with structure
+#
+# `grep [--limit N] -- GREP ARGUMENTS`: the system grep finds the lines; each row then names the item or section that
+# holds it. The context flags are rendered here, clipped to that item or section.
+
+GREP_SHAPE_SHORT = set("lLcqohzZ")
+GREP_SHAPE_LONG = {"count", "files-with-matches", "files-without-match", "null", "only-matching", "quiet", "silent", "no-filename"}
+GREP_LONG_ARG = {"after-context", "before-context", "regexp", "file", "max-count", "include", "exclude", "exclude-from",
+                 "exclude-dir", "include-dir", "binary-files", "devices", "directories", "label", "group-separator"}
+GREP_TEXT_MAX = 180
+GREP_OUT_MAX = 200
+GREP_FILES_LISTED = 15
+
+
+def grep_scan(args: list[str]) -> tuple[list[str], bool, int, int]:
+    """(the arguments without the context and colour flags, whether the output shape is not match rows, lines before, lines after)."""
+    kept: list[str] = []
+    shape, num = False, 0
+    ctx: dict[str, int] = {}
+    i, only_files = 0, False
+    while i < len(args):
+        t = args[i]
+        i += 1
+        if only_files or t == "-" or not t.startswith("-"):
+            kept.append(t)
+            continue
+        if t == "--":
+            only_files = True
+            kept.append(t)
+            continue
+        if t.startswith("--"):
+            name, eq, val = t[2:].partition("=")
+            if name in ("after-context", "before-context", "context"):
+                if not eq and name != "context" and i < len(args):
+                    val = args[i]
+                    i += 1
+                ctx[{"after-context": "A", "before-context": "B"}.get(name, "C")] = int(val) if val.isdigit() else (2 if name == "context" else 0)
+                continue
+            if name in ("color", "colour"):
+                continue
+            shape = shape or name in GREP_SHAPE_LONG
+            kept.append(t)
+            if name in GREP_LONG_ARG and not eq and i < len(args):
+                kept.append(args[i])
+                i += 1
+            continue
+        keep, extra, j = "", [], 1
+        while j < len(t):
+            c = t[j]
+            if c in "ABC":
+                rest = t[j + 1:]
+                if not rest and i < len(args) and args[i].isdigit():
+                    rest = args[i]
+                    i += 1
+                ctx[c] = int(rest) if rest.isdigit() else (2 if c == "C" else 0)
+                break
+            if c in "defm":
+                rest = t[j + 1:]
+                keep += c + rest
+                if not rest and i < len(args):
+                    extra.append(args[i])
+                    i += 1
+                break
+            if c.isdigit():
+                k = j
+                while k < len(t) and t[k].isdigit():
+                    k += 1
+                num = int(t[j:k])
+                j = k
+                continue
+            shape = shape or c in GREP_SHAPE_SHORT
+            keep += c
+            j += 1
+        if keep:
+            kept.append("-" + keep)
+        kept.extend(extra)
+    before = ctx.get("B", ctx.get("C", num))
+    after = ctx.get("A", ctx.get("C", num))
+    return kept, shape, before, after
+
+
+def grep_row(line: str) -> tuple[str, int, str] | None:
+    """`path:line:text` of a grep -n -H row; None for anything else (a `Binary file` notice)."""
+    for m in re.finditer(r":(\d+):", line):
+        if os.path.exists(line[: m.start()]):
+            return line[: m.start()], int(m.group(1)), line[m.end():]
+    return None
+
+
+def grep_locator(path: str, cache: dict):
+    """(name_of_line, range_of_line, lines) of a file the engine parses, else None: name and range are None for a file it does not."""
+    if path in cache:
+        return cache[path]
+    res = None
+    try:
+        if os.path.getsize(path) <= MAX_FILE_BYTES:
+            lang, S, items = load(path, fast=True)
+            lines = S.text.split("\n")
+            flat = flatten(items)
+
+            def where(line: int):
+                if lang == "md":
+                    sect, _ = md_holder(items, line)
+                    if sect is None:
+                        return "<module>", None
+                    nxt = next((x.start_line for x in items if x.start_line > sect.start_line), len(lines) + 1)
+                    return sect.name, (sect.start_line, nxt - 1)
+                best = None
+                for it, _ in flat:
+                    if it.start_line <= line <= it.end_line:
+                        best = it
+                return ("<module>", None) if best is None else (best.qname, (best.start_line, best.end_line))
+
+            res = (where, lines)
+    except Exception:  # an unparsable file keeps its plain rows
+        res = None
+    cache[path] = res
+    return res
+
+
+def grep_plain_lines(path: str) -> list[str] | None:
+    try:
+        with open(path, encoding="utf-8", errors="replace", newline="") as fh:
+            return fh.read().split("\n")
+    except OSError:
+        return None
+
+
+def grep_cut(text: str) -> str:
+    t = text.strip()
+    return t if len(t) <= GREP_TEXT_MAX else t[: GREP_TEXT_MAX - 1] + "…"
+
+
+def grep_render(rows: list, limit: int, before: int, after: int) -> list[str]:
+    """Rows grouped by file with the enclosing item or section; the context lines; the limit line."""
+    groups: list[tuple[str, list[tuple[int, str]]]] = []
+    raw: list[str] = []
+    for r in rows:
+        if isinstance(r, str):
+            raw.append(r)
+            continue
+        if not groups or groups[-1][0] != r[0]:
+            groups.append((r[0], []))
+        groups[-1][1].append((r[1], r[2]))
+    out: list[str] = []
+    cache: dict = {}
+    shown, cut = 0, []
+    for path, matches in groups:
+        take = matches[: max(0, limit - shown)]
+        shown += len(take)
+        if len(matches) > len(take):
+            cut.append((path, len(matches) - len(take)))
+        if not take:
+            continue
+        loc = grep_locator(path, cache)
+        text_lines = loc[1] if loc else (grep_plain_lines(path) if before or after else None)
+        out.append(path)
+        last, prev = 0, None
+        for k, (ln, text) in enumerate(take):
+            name, rng = loc[0](ln) if loc else (None, None)
+            if (before or after) and text_lines:
+                lo, hi = ln - before, ln + after
+                if rng:
+                    lo, hi = max(lo, rng[0]), min(hi, rng[1])
+                lo, hi = max(lo, 1), min(hi, len(text_lines))
+                nxt = take[k + 1][0] if k + 1 < len(take) else None
+                for c in range(max(lo, last + 1), ln):
+                    if text_lines[c - 1].strip() and (rng or not loc or loc[0](c)[1] is None):
+                        out.append(f"  {c}- {grep_cut(text_lines[c - 1])}")
+                after_end = hi if nxt is None else min(hi, nxt - 1)
+            row_name = "" if name is None or name == prev else f"{name}  "
+            out.append(f"  {ln}  {row_name}— {grep_cut(text)}")
+            prev = name if name is not None else prev
+            last = ln
+            if (before or after) and text_lines:
+                for c in range(ln + 1, after_end + 1):
+                    if text_lines[c - 1].strip() and (rng or not loc or loc[0](c)[1] is None):
+                        out.append(f"  {c}- {grep_cut(text_lines[c - 1])}")
+                        last = c
+    out.extend(raw)
+    if cut:
+        if len(cut) > 1:
+            out.extend(f"  {p}  {c} more" for p, c in cut[:GREP_FILES_LISTED])
+        out.append(f"… {sum(c for _, c in cut)} more matches in {len(cut)} files: narrow the pattern or the path")
+    return out
+
+
+def write_raw(data: bytes, stream) -> None:
+    stream.flush()
+    buf = getattr(stream, "buffer", None)
+    if buf is not None:
+        buf.write(data)
+        buf.flush()
+    else:
+        stream.write(data.decode("utf-8", errors="replace"))
+
+
+def cmd_grep(a: argparse.Namespace) -> int:
+    import subprocess
+    if a.gargs is None or a.limit < 1:
+        err("grep: use `grep [--limit N] -- <grep arguments>`")
+        return 2
+    prog = {"egrep": ["-E"], "fgrep": ["-F"]}.get(a.program, [])
+    if not shutil.which("grep"):
+        err("grep: no grep on PATH")
+        return 2
+    kept, shape, before, after = grep_scan(a.gargs)
+    skip = [f"--exclude-dir={d}" for d in sorted(SKIP_DIRS)] if a.skip_dirs else []
+    plain = ["grep", *prog, *skip, *a.gargs]
+
+    def run_grep(cmd: list[str]) -> "subprocess.CompletedProcess[bytes]":
+        return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=None)
+
+    try:
+        p = run_grep(plain if shape else ["grep", *prog, *skip, "-n", "-H", *kept])
+    except OSError as exc:
+        err(f"grep: cannot run grep: {exc}")
+        return 2
+    if shape:
+        write_raw(p.stdout, sys.stdout)
+        write_raw(p.stderr, sys.stderr)
+        return p.returncode
+    write_raw(p.stderr, sys.stderr)
+    try:
+        lines = p.stdout.decode("utf-8", errors="replace").split("\n")
+        rows = [grep_row(x) or x for x in lines if x]
+        text = grep_render(rows, a.limit, before, after) if rows else []
+        if before or after:
+            text = text[:GREP_OUT_MAX]
+        sys.stdout.write("".join(x + "\n" for x in text))
+    except Exception:  # never lose the result: the plain grep rows
+        sys.stdout.write(p.stdout.decode("utf-8", errors="replace"))
+    return p.returncode
+
+
+# ---------------------------------------------------------------- the exposed interface: item --mode api
+#
+# Every exported or public item as its signature, bodies elided, no documentation comments needed (the first doc line
+# is printed when one exists). Public: TypeScript and JavaScript `export`, and class members that are not private,
+# protected or `#name`; Python names without a leading `_` (`__all__` when present); Rust plain `pub`; C# `public`
+# and `internal`.
+
+API_DATA_LINES = 25
+_TS_HIDDEN = re.compile(r"(?:(?:public|static|readonly|abstract|override|declare|async|accessor)\s+)*(?:private|protected)\b")
+_CS_ACCESS = re.compile(r"[({=;:<]|=>")
+_CS_TYPES = ("class", "struct", "interface", "enum", "record", "delegate")
+
+
+def py_all(text: str) -> set[str] | None:
+    """The names of a module-level `__all__` list or tuple of strings, else None."""
+    try:
+        for st in ast.parse(text).body:
+            if isinstance(st, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "__all__" for t in st.targets) \
+                    and isinstance(st.value, (ast.List, ast.Tuple)):
+                return {e.value for e in st.value.elts if isinstance(e, ast.Constant) and isinstance(e.value, str)}
+    except SyntaxError:
+        return None
+    return None
+
+
+def api_public(it: Item, parent: Item | None, S: Source, py_names: set[str] | None) -> bool:
+    sig = S.text[it.sig_start:it.sig_end].lstrip()
+    if it.lang == "typescript":
+        if parent is None or parent.kind == "namespace":
+            return re.match(r"export\b", sig) is not None
+        return parent.kind == "interface" or not (it.name.startswith("#") or _TS_HIDDEN.match(sig))
+    if it.lang == "python":
+        return not it.name.startswith("_") and (parent is not None or py_names is None or it.name in py_names)
+    if it.lang == "rust":
+        if parent is not None and (parent.kind == "trait" or (parent.kind == "impl" and re.search(r"\bfor\b", S.text[parent.sig_start:parent.sig_end]))):
+            return True
+        return re.match(r"pub\s", sig) is not None
+    words = _CS_ACCESS.split(sig, 1)[0].split()
+    if "public" in words or "internal" in words:
+        return True
+    if parent is not None and parent.kind == "interface":
+        return True
+    return it.kind == "namespace" or (it.kind in _CS_TYPES and (parent is None or parent.kind == "namespace"))
+
+
+def api_container(it: Item) -> bool:
+    if it.lang == "python":
+        return it.kind == "class"
+    if it.lang == "typescript":
+        return it.kind in ("class", "namespace", "interface") and it.open is not None
+    if it.lang == "rust":
+        return it.kind in ("impl", "trait", "mod") and it.open is not None
+    return it.kind in ("class", "struct", "interface", "record", "namespace") and it.open is not None
+
+
+def api_text(it: Item, S: Source, py_names: set[str] | None, hidden: list[int]) -> str:
+    """One item: docs removed, the first doc line as a comment, members filtered; `hidden` counts what was left out."""
+    text, ls = S.text, S.head_start
+    indent = S.indent_of(it.attr)
+    mark = "#" if it.lang == "python" else "//"
+    doc = f"{indent}{mark} {it.doc_first}\n" if it.doc_first else ""
+    if api_container(it):
+        kids = [ch for ch in it.children if api_public(ch, it, S, py_names)]
+        hidden[0] += len(it.children) - len(kids)
+        head = text[ls(it.attr):it.sig_end]
+        body = [api_text(ch, S, py_names, hidden) for ch in kids]
+        if it.lang == "python":
+            return doc + "\n".join([head] + (body or [it.body_indent + "…"]))
+        return doc + "\n".join([head + " {"] + body + [indent + "}"])
+    if it.lang == "python":
+        return doc + text[ls(it.attr):it.sig_end] + (" …" if it.sig_end < it.end else "")
+    out = contract(dc_replace(it, head=it.attr, docs=[], children=[]), S)
+    rows = out.split("\n")
+    if len(rows) > API_DATA_LINES:
+        out = "\n".join(rows[:API_DATA_LINES] + [indent + "…"])
+    return doc + out
+
+
+def api_items(items: list[Item], S: Source, flat: list[tuple[Item, int]]) -> tuple[list[str], int]:
+    """The public top-level items (a Rust impl with its public members) and the count of the rest."""
+    py_names = py_all(S.text) if items and items[0].lang == "python" else None
+    hidden = [0]
+    out: list[str] = []
+    pub_types = {it.name for it in items if it.lang == "rust" and it.kind != "impl" and api_public(it, None, S, None)}
+    for it in items:
+        if it.lang == "rust" and it.kind == "impl":
+            trait_impl = re.search(r"\bfor\b", S.text[it.sig_start:it.sig_end]) is not None
+            ok = it.type_name in pub_types if trait_impl else any(api_public(ch, it, S, None) for ch in it.children)
+        else:
+            ok = api_public(it, None, S, py_names)
+        if ok:
+            out.append(api_text(it, S, py_names, hidden))
+        else:
+            hidden[0] += 1
+    return out, hidden[0]
+
+
+def api_tail(hidden: int, lang: str) -> str:
+    word = "exported" if lang == "typescript" else "public"
+    return f"+ {hidden} items not {word}: outline lists them" if hidden else ""
+
+
+def api_file(path: str, items: list[Item], flat: list[tuple[Item, int]], S: Source) -> str:
+    lang = items[0].lang if items else ""
+    blocks, hidden = api_items(items, S, flat)
+    head = f"{path}:1-{S.text.count(chr(10)) + (0 if S.text.endswith(chr(10)) else 1)}  api"
+    return "\n".join([head] + (blocks or ["(no exported items)"]) + ([api_tail(hidden, lang)] if hidden else []))
+
+
+def api_item(it: Item, flat: list[tuple[Item, int]], S: Source) -> str:
+    """One type: its public members; a Rust struct, enum, union or trait with its public impl blocks."""
+    py_names = py_all(S.text) if it.lang == "python" else None
+    hidden = [0]
+    blocks = [api_text(it, S, py_names, hidden)]
+    if it.lang == "rust" and it.kind in ("struct", "enum", "trait", "type", "union"):
+        for im, _ in flat:
+            if im.kind == "impl" and im.type_name == it.name:
+                trait_impl = re.search(r"\bfor\b", S.text[im.sig_start:im.sig_end]) is not None
+                if trait_impl or any(api_public(ch, im, S, None) for ch in im.children):
+                    blocks.append(f"// {im.start_line}-{im.end_line}\n" + api_text(im, S, py_names, hidden))
+                else:
+                    hidden[0] += 1
+    return "\n".join(blocks + ([api_tail(hidden[0], it.lang)] if hidden[0] else []))
 
 
 # ---------------------------------------------------------------- selftest
@@ -3545,6 +4078,7 @@ def selftest() -> int:
         with tempfile.TemporaryDirectory() as tmp:
             os.environ["ASD_PROFILES_DIR"] = os.path.join(tmp, "no-profiles")
             ts_selftest(check, run, L, tmp, saved.get(TS_ENV))
+            nav_selftest(check, run, L, tmp)
     finally:
         for k, v in saved.items():
             os.environ.pop(k, None)
@@ -3555,6 +4089,256 @@ def selftest() -> int:
         return 1
     print("selftest ok")
     return 0
+
+
+LONG_PY = "def big():\n" + "".join(f"    x{i} = {i}\n" for i in range(300)) + "\n\ndef small():\n    return 1\n"
+GREP_PY = '''import os
+
+
+def alpha(x):
+    needle = 1
+    return needle
+
+
+def beta(y):
+    first = y
+    needle = 2
+    needle = 3
+    return first
+
+
+class K:
+    def meth(self):
+        return "needle"
+'''
+GREP_MD = "# Title\n\nintro needle\n\n## Part one\n\nbody needle\n\n## Part two\n\nnothing\n"
+API_PY = '__all__ = ["shown", "Shown"]\n\n\ndef shown(a):\n    """Shown."""\n    return a\n\n\ndef other():\n    return 1\n\n\nclass Shown:\n    def go(self):\n        pass\n\n    def _hid(self):\n        pass\n'
+API_RS = "pub struct S { pub a: u8 }\nstruct Hidden;\npub(crate) fn inner() {}\nimpl S {\n    pub fn new() -> S { S { a: 1 } }\n    fn secret(&self) {}\n}\npub fn top() {}\n"
+API_CS = "namespace N\n{\n    public class A\n    {\n        public void Go() { }\n        private void Hide() { }\n        internal int V;\n        int Plain;\n    }\n    class B { }\n    public interface I { void M(); }\n}\n"
+
+
+def nav_selftest(check, run, L, tmp: str) -> None:
+    """`lines`, the `@N` forms, `grep` and `item --mode api`."""
+    os.environ[TS_ENV] = "off"
+    _TS_CACHE.clear()
+    d = os.path.join(tmp, "addr")
+    os.makedirs(d)
+
+    def put(name: str, text: str) -> str:
+        fp = os.path.join(d, name)
+        with open(fp, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        return fp
+
+    rs, py, cs, md = put("a.rs", RUST_FIXTURE), put("b.py", PY_FIXTURE), put("c.cs", CS_FIXTURE), put("d.md", MD_FIXTURE)
+    big = put("big.py", LONG_PY)
+    ts = os.path.join(tmp, "ts-api")
+    shutil.copytree(TS_FIXTURE, ts)
+    math_ts = os.path.join(ts, "src", "lib", "math.ts")
+    mtext = open(math_ts, encoding="utf-8").read()
+
+    # --- lines: the three range forms, the item header, the exit status
+    lg = L(RUST_FIXTURE, "if a > b")
+    code, out, er = run("lines", rs, f"{lg}")
+    lo, hi = L(RUST_FIXTURE, "/// Largest"), L(RUST_FIXTURE, "if a > b") + 1
+    check(code == 0 and not er and out.startswith(f"{rs}:{lo}-{hi}  in fn largest ({lo}-{hi})\n/// Largest of two.\npub fn largest<T>") and out.endswith("}\n"),
+          "lines: N is the whole innermost item, rust")
+    code, out, _ = run("lines", rs, f"{lg}-{lg + 1}")
+    check(code == 0 and out == f"{rs}:{lg}-{lg + 1}  in fn largest ({lo}-{hi})\n    if a > b {{ a }} else {{ b }}\n}}\n", "lines: N-M is exactly those lines, no number prefix")
+    code, out, _ = run("lines", rs, "-2")
+    n = RUST_FIXTURE.count("\n")
+    check(code == 0 and out.split("\n")[0] == f"{rs}:{n - 1}-{n}  in fn inner ({n}-{n})" and out.endswith("pub fn inner() {}\n"), "lines: -N is the last N lines")
+    code, out, _ = run("lines", rs, f"{L(RUST_FIXTURE, 'fn new')}")
+    check(code == 0 and "in fn Point::new (" in out and "pub fn new(label" in out and out.count("\n") < 12, "lines: N inside an impl method names the method")
+    code, out, _ = run("lines", rs, f"{L(RUST_FIXTURE, 'pub struct Point')}-{L(RUST_FIXTURE, 'pub const BRACE')}")
+    check(code == 0 and "in struct Point<" not in out and out.split("\n")[0].endswith("and 1 more top-level items"), "lines: a range over several top-level items names the first and the count")
+    code, out, _ = run("lines", rs, "1")
+    check(code == 0 and out.split("\n")[0] == f"{rs}:1-40  in <module>", "lines: N outside every item is the module, a window around it")
+    code, out, _ = run("lines", rs, f"{lg}", "-1")
+    check(code == 0 and out.count("\n\n") == 1, "lines: several ranges, one header each")
+    code, out, _ = run("lines", rs, f"{n - 1}-99999")
+    check(code == 0 and out.split("\n")[0].startswith(f"{rs}:{n - 1}-{n}  in "), "lines: N-M is clipped to the end of the file")
+    code, out, _ = run("lines", py, f"{L(PY_FIXTURE, 'return \"hi \"')}")
+    check(code == 0 and "in def Greeter.hello (" in out and "@staticmethod" in out and "return \"hi \" + name" in out, "lines: python, decorators belong to the item")
+    code, out, _ = run("lines", cs, f"{L(CS_FIXTURE, 'return w;')}")
+    check(code == 0 and "in method Shape.Area(int) (" in out and "public double Area(int w)" in out, "lines: csharp")
+    code, out, _ = run("lines", math_ts, f"{L(mtext, 'return this.sum')}")
+    check(code == 0 and "in get Calc.total:get (" in out and "note:" not in out, "lines: typescript, from the scanner, no compiler note")
+    code, out, _ = run("lines", md, f"{L(MD_FIXTURE, 'more')}")
+    check(code == 0 and out.split("\n")[0].startswith(f"{md}:") and "  in Title > ADR-0150 — The decision > `Sub` heading (" in out.split("\n")[0]
+          and out.rstrip().endswith("more"), "lines: markdown, the heading path of the innermost section")
+    code, out, _ = run("lines", md, "2-3")
+    check(code == 0 and out.split("\n")[0] == f"{md}:2-3  in (before the first heading)", "lines: markdown before the first heading")
+    # --- the caps
+    code, out, _ = run("lines", big, "1-300")
+    check(code == 0 and len(out.split("\n")) == 1 + 200 + 1 + 1 and "note: range 1-300 cut at 200 lines" in out and "x198" in out and "x199 = 199" not in out, "lines: N-M prints 200 lines and one note")
+    code, out, _ = run("lines", big, "-250")
+    check(code == 0 and f"{big}:{L(LONG_PY, 'x54 = 54')}-" in out.split("\n")[0] and "cut at 200 lines" in out, "lines: -N is capped too")
+    code, out, _ = run("lines", big, "150")
+    rows = out.split("\n")
+    check(code == 0 and len(rows) == 1 + 200 + 1 + 1 and "is the whole item (301 lines)" in rows[-2] and "x148 = 148" in out and rows[0].startswith(f"{big}:50-249  in def big (1-301)"),
+          "lines: N in an item over 200 lines prints 200 lines around N and the item's range")
+    code, out, _ = run("lines", big, "-3")
+    check(code == 0 and "in def small (" in out.split("\n")[0], "lines: -N header names the item of its first line")
+    # --- failures: one line on stderr, exit 2, never a traceback
+    for args, what in (((os.path.join(d, "none.rs"), "1"), "a missing file"), ((rs, "x"), "a word as range"), ((rs, "0-3"), "line 0"), ((rs, "5-1"), "a reversed range"),
+                       ((rs, "99999"), "a line past the end"), ((rs, "-0"), "-0"), ((put("e.txt", "a\n"), "1"), "an unsupported file"), ((put("bad.py", "def (:\n"), "1"), "a file it cannot parse")):
+        code, out, er = run("lines", *args)
+        check(code == 2 and not out and er.count("\n") == 1 and "Traceback" not in er, f"lines: failure exit 2, one stderr line: {what}")
+    # --- the @ forms of item and section
+    code, out, _ = run("item", rs, f"@{lg}")
+    code2, out2, _ = run("lines", rs, f"{lg}")
+    check(code == 0 and out == out2, "item @N is lines N")
+    code, out, _ = run("item", rs, f"@{lg}-{lg + 1}")
+    check(code == 0 and out == f"{rs}:{lg}-{lg + 1}  in fn largest ({lo}-{hi})\n    if a > b {{ a }} else {{ b }}\n}}\n", "item @N-M is lines N-M")
+    code, out, _ = run("item", rs, f"@{lg}", "--mode", "signature")
+    check(code == 0 and out == f"{rs}:{lo}-{hi}  fn largest\npub fn largest<T>(a: T, b: T) -> T\nwhere\n    T: PartialOrd + Copy,\n", "item @N --mode signature: the innermost item in that mode")
+    code, out, _ = run("item", rs, f"@{L(RUST_FIXTURE, 'fn new')}", "--mode", "contract")
+    check(code == 0 and "fn Point::new" in out.split("\n")[0] and "{ … }" in out, "item @N --mode contract")
+    code, _, er = run("item", rs, "@1", "--mode", "signature")
+    check(code == 1 and "no item" in er, "item @N in a mode: no item holds the line")
+    code, out, _ = run("item", rs, f"@{lg} | @{L(RUST_FIXTURE, 'macro_rules')}-{L(RUST_FIXTURE, 'macro_rules') + 1}")
+    check(code == 0 and "in fn largest" in out and "in macro_rules twice" in out, "item: a list of @ forms")
+    code, out, _ = run("section", md, f"@{L(MD_FIXTURE, 'body rule')}")
+    check(code == 0 and "in Title > LRN-0073 — A rule (" in out and "body rule" in out, "section @N")
+    code, out, _ = run("section", md, f"@1-1 | @{L(MD_FIXTURE, 'four')}")
+    check(code == 0 and out.count("  in ") == 2 and "four" in out, "section: a list of @ forms")
+    code, out, _ = run("item", md, f"@{L(MD_FIXTURE, 'Decided')}")
+    check(code == 0 and "in Title > ADR-0150 — The decision (" in out, "item @N on markdown is lines")
+
+    # --- grep
+    g = os.path.join(tmp, "grep")
+    os.makedirs(os.path.join(g, "node_modules"))
+    for name, text in (("a.py", GREP_PY), ("b.md", GREP_MD), ("c.txt", "needle one\nplain\nneedle two\n"), ("node_modules/x.py", "needle = 1\n")):
+        with open(os.path.join(g, name), "w", encoding="utf-8") as fh:
+            fh.write(text)
+    pa, pb, pc = (os.path.join(g, n) for n in ("a.py", "b.md", "c.txt"))
+    code, out, er = run("grep", "--", "-rn", "needle", g, "--exclude-dir=node_modules")
+    rows = out.split("\n")
+    check(code == 0 and not er and rows.count(pa) == 1 and rows.count(pb) == 1 and rows.count(pc) == 1, "grep: one path line per file")
+    check(f"  {L(GREP_PY, 'needle = 1')}  alpha  — needle = 1" in rows and f"  {L(GREP_PY, 'needle = 2')}  beta  — needle = 2" in rows
+          and f"  {L(GREP_PY, 'needle = 3')}  — needle = 3" in rows and f"  {L(GREP_PY, 'return \"needle\"')}  K.meth  — return \"needle\"" in rows,
+          "grep: the enclosing item once for consecutive matches in it")
+    check(f"  3  Title  — intro needle" in rows and f"  7  Part one  — body needle" in rows, "grep: markdown names the section title")
+    check("  1  — needle one" in rows and "  3  — needle two" in rows, "grep: a file the engine does not parse has rows without the column")
+    code, out, _ = run("grep", "--skip-dirs", "--", "-rn", "needle", g)
+    check(code == 0 and "node_modules" not in out, "grep --skip-dirs leaves the directories walk_sources skips")
+    code, out, _ = run("grep", "--", "needle", pa)
+    check(code == 0 and out.startswith(pa + "\n  5  alpha  — needle = 1\n"), "grep: -n and -H are added")
+    code, out, _ = run("grep", "--", "-ni", "-w", "NEEDLE", pc)
+    check(code == 0 and "  1  — needle one" in out, "grep: flags reach grep")
+    code, out, _ = run("grep", "--program", "egrep", "--", "-n", "one|two", pc)
+    code2, out2, _ = run("grep", "--program", "fgrep", "--", "-n", "one|two", pc)
+    check(code == 0 and out.count("needle") == 2 and code2 == 1 and not out2, "grep: egrep is -E, fgrep is -F")
+    # context: clipped to the item or section
+    code, out, _ = run("grep", "--", "-n", "-C", "3", "needle = 1", pa)
+    check(code == 0 and f"  {L(GREP_PY, 'def alpha')}- def alpha(x):" in out and "import os" not in out and "def beta" not in out and f"  {L(GREP_PY, 'return needle')}- return needle" in out,
+          "grep -C: context stays inside the enclosing item")
+    code, out, _ = run("grep", "--", "-n", "-A1", "needle = [23]", pa)
+    check(code == 0 and out.split("\n")[1:4] == [f"  {L(GREP_PY, 'needle = 2')}  beta  — needle = 2", f"  {L(GREP_PY, 'needle = 3')}  — needle = 3", f"  {L(GREP_PY, 'return first')}- return first"],
+          "grep -A: a match inside the context is a row, not a context line; each line once")
+    code, out, _ = run("grep", "--", "-n", "-1", "body needle", pb)
+    check(code == 0 and "  6- " not in out and "  8- " not in out and f"  7  Part one  — body needle" in out, "grep -NUM: blank context lines are left out")
+    code, out, _ = run("grep", "--", "-n", "-B2", "intro", pb)
+    check(code == 0 and "  1- # Title" in out and out.index("  1- # Title") < out.index("intro needle"), "grep -B: the lines before, in file order")
+    wide = put("wide.txt", "".join(f"line {i} needle\n" for i in range(1, 400)))
+    code, out, _ = run("grep", "--limit", "400", "--", "-n", "-C", "2", "needle", wide)
+    check(code == 0 and len(out.rstrip("\n").split("\n")) <= 200, "grep with context: never more than 200 output lines")
+    # the limit
+    many = put("many.py", "".join(f"def f{i}():\n    return needle\n" for i in range(50)))
+    code, out, _ = run("grep", "--limit", "5", "--", "-n", "needle", many, pa, pc)
+    rows = out.rstrip("\n").split("\n")
+    check(code == 0 and sum(1 for r in rows if "— " in r and not r.startswith("…")) <= 5 + 2 and rows[-1] == "… 52 more matches in 3 files: narrow the pattern or the path",
+          "grep --limit: the last line counts the rest")
+    check(f"  {many}  45 more" in rows and f"  {pa}  5 more" in rows, "grep --limit: the count per file when several are cut")
+    code, out, _ = run("grep", "--limit", "1", "--", "-n", "needle", many)
+    check(code == 0 and out.rstrip("\n").split("\n")[-1] == "… 49 more matches in 1 files: narrow the pattern or the path" and "more\n" not in out, "grep --limit: no per-file line for one file")
+    # shapes that are passed through
+    for flags, want in ((["-l"], pa + "\n"), (["-c"], "5\n"), (["-o"], "")):
+        code, out, _ = run("grep", "--", *flags, "needle", pa)
+        if flags == ["-o"]:
+            want = "needle\n" * 5
+        check(code == 0 and out.endswith(want) and "—" not in out, f"grep {flags[0]}: output unchanged")
+    code, out, _ = run("grep", "--", "-q", "needle", pa)
+    check(code == 0 and not out, "grep -q: status only")
+    code, out, _ = run("grep", "--", "-c", "needle", pa, pb)
+    check(code == 0 and out == f"{pa}:5\n{pb}:2\n", "grep -c with two files: unchanged")
+    code, out, _ = run("grep", "--", "-L", "zzz-none", pa)
+    check(out == pa + "\n", "grep -L: unchanged")
+    # exit statuses
+    code, out, _ = run("grep", "--", "-n", "zzz-none", pa)
+    check(code == 1 and not out, "grep: exit 1 when nothing matched")
+    code, out, er = run("grep", "--", "-n", "-E", "(", pa)
+    check(code == 2 and not out and er.strip(), "grep: exit 2 on a bad pattern, grep's message")
+    code, out, er = run("grep", "--", "-n", "needle", os.path.join(g, "no-such-file"))
+    check(code == 2 and er.strip(), "grep: exit 2 on a missing file")
+    code, _, er = run("grep", "needle", pa)
+    check(code == 2 and "--" in er, "grep: the arguments come after `--`")
+    code, out, er = run("grep", "--", "-n", "needle", pa, os.path.join(g, "no-such-file"))
+    check(code == 2 and "  5  alpha" in out and er.strip(), "grep: rows kept when one file is missing, status 2")
+    # the fallback: a failing annotation prints grep's own rows
+    real = globals()["grep_render"]
+    globals()["grep_render"] = lambda *a, **k: 1 / 0
+    try:
+        code, out, _ = run("grep", "--", "-n", "needle = 1", pa)
+    finally:
+        globals()["grep_render"] = real
+    check(code == 0 and out.endswith(":5:    needle = 1\n") and "alpha" not in out, "grep: the plain rows when the annotation fails")
+
+    # --- api
+    code, out, _ = run("item", math_ts, "*", "--mode", "api")
+    check(code == 0 and "export function add(a: number, b: number): number" in out and "export class Calc {" in out and "plus(n: number): this { … }" in out
+          and "// Adds two numbers, or joins two strings." in out and "export interface RunOptions {" in out and "onItem(item: string): void" in out
+          and "export namespace Tools {" in out and "export default function main(): number { … }" in out and "export const LIMIT = 10" in out,
+          "api ts: exported items as signatures, the first doc line, interface members")
+    check("private sum" not in out and "#hidden" not in out and "return this.sum" not in out and "const t =" not in out
+          and "\n+ 2 items not exported: outline lists them\n" in out, "api ts: private and #members and bodies are left out and counted")
+    code, out, _ = run("item", math_ts, "Calc", "--mode", "api")
+    check(code == 0 and out.split("\n")[0] == f"{math_ts}:{L(mtext, '/** A running total')}-{L(mtext, 'static of') + 3}  class Calc" and "export class Calc {" in out, "api ts: one type")
+    check("static of(n: number): Calc { … }" in out and "private" not in out, "api ts: one type, public members only")
+    code, out, _ = run("item", os.path.join(ts, "src", "legacy.js"), "*", "--mode", "api")
+    check(code == 0 and "function greet" not in out.split("\n")[0], "api js: runs on a .js file")
+    pyf = put("api.py", API_PY)
+    code, out, _ = run("item", pyf, "*", "--mode", "api")
+    check(code == 0 and "def shown(a): …" in out and "# Shown." in out and "class Shown:" in out and "def go(self): …" in out
+          and "other" not in out and "_hid" not in out and "+ 2 items not public: outline lists them" in out, "api python: __all__ is honoured, _names are left out")
+    code, out, _ = run("item", py, "*", "--mode", "api")
+    check(code == 0 and "class Greeter:" in out and "async def fetch(url): …" in out and "+ " not in out.split("\n")[-2], "api python: no __all__, every name without an underscore")
+    rsf = put("api.rs", API_RS)
+    code, out, _ = run("item", rsf, "*", "--mode", "api")
+    check(code == 0 and "pub struct S" in out and "pub fn new() -> S { … }" in out and "pub fn top() { … }" in out and "secret" not in out and "Hidden" not in out and "inner" not in out
+          and "+ 3 items not public: outline lists them" in out, "api rust: pub items and pub members of an impl")
+    code, out, _ = run("item", rs, "Point", "--mode", "api")
+    check(code == 0 and "pub fn new(label" in out and "impl fmt::Display for Point" in out and "pub struct Point" in out, "api rust: a type with its impl blocks")
+    csf = put("api.cs", API_CS)
+    code, out, _ = run("item", csf, "*", "--mode", "api")
+    check(code == 0 and "public void Go() { … }" in out and "internal int V;" in out and "class B" in out and "public interface I" in out and "void M();" in out
+          and "Hide" not in out and "Plain" not in out and "+ 2 items not public: outline lists them" in out, "api csharp: public and internal members, interface members, default-internal types")
+    code, _, er = run("item", md, "*", "--mode", "api")
+    check(code == 2 and "api needs a code file" in er, "api: markdown has none")
+    code, _, er = run("item", rs, "Nope", "--mode", "api")
+    check(code == 1, "api: an unknown type")
+
+    # --- profile gates: api is structural
+    prof = os.path.join(tmp, "profile-api.json")
+    os.environ["ASD_PROFILE"] = prof
+    try:
+        for cfg, want, what in (('{"nav": {"contract": "surface"}}', 0, "contract surface"), ('{"nav": {"contract": "off"}}', 0, "contract off"),
+                                ('{"nav": {"structural": false}}', EXIT_PROFILE, "structural off")):
+            with open(prof, "w") as fh:
+                fh.write(cfg)
+            code, out, er = run("item", math_ts, "*", "--mode", "api")
+            check(code == want and (want or "export class Calc" in out) and (not want or "nav.structural is false" in er), f"profile: api with {what}")
+        with open(prof, "w") as fh:
+            fh.write('{"nav": {"contract": "surface"}}')
+        code, _, er = run("item", math_ts, "Calc", "--mode", "contract")
+        check(code == EXIT_PROFILE, "profile: contract still refuses outside the surface while api answers")
+        code, out, _ = run("item", math_ts, "@40", "--mode", "api")
+        check(code == 0 and "plus(n: number): this { … }" in out, "profile: api by line under surface")
+        code, out, _ = run("lines", math_ts, "40")
+        check(code == 0, "profile: lines answers under surface")
+    finally:
+        os.environ.pop("ASD_PROFILE", None)
 
 
 TS_FIXTURE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "shared", "test", "fixtures", "ts-nav")
@@ -3722,7 +4506,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("item", parents=[common], help="one item")
     p.add_argument("file")
     p.add_argument("symbol")
-    p.add_argument("--mode", choices=["full", "contract", "doc", "signature", "members"], default="full")
+    p.add_argument("--mode", choices=["full", "contract", "doc", "signature", "members", "api"], default="full")
     p = sub.add_parser("find", parents=[common], help="where a symbol is defined")
     p.add_argument("symbol")
     p.add_argument("--root", default=".")
@@ -3744,6 +4528,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("file")
     p.add_argument("heading", nargs="?", default="")
     p.add_argument("--list", action="store_true", help="print the headings only")
+    p = sub.add_parser("lines", help="lines by number, with the item or section that holds them")
+    p.add_argument("file")
+    p.add_argument("ranges", nargs="+", metavar="RANGE", help="N-M, N (the item or section that holds line N) or -N (the last N lines)")
+    p = sub.add_parser("grep", help="grep with the item or section of every match: grep [--limit N] -- GREP ARGUMENTS")
+    p.add_argument("--limit", type=int, default=40, help="match rows shown")
+    p.add_argument("--program", choices=["grep", "egrep", "fgrep"], default="grep")
+    p.add_argument("--skip-dirs", action="store_true", help="skip the directories find, search and callers skip")
     p = sub.add_parser("replace", parents=[common], help="replace one item")
     p.add_argument("file")
     p.add_argument("symbol")
@@ -3754,13 +4545,19 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     ap = build_parser()
+    raw = list(sys.argv[1:] if argv is None else argv)
+    gargs = None
+    if raw[:1] == ["grep"] and "--" in raw:  # everything after `--` is the grep call, as typed
+        raw, gargs = raw[: raw.index("--")], raw[raw.index("--") + 1:]
     try:
-        a = ap.parse_args(argv)
+        a = ap.parse_args(raw)
     except SystemExit as exc:
         return 2 if exc.code else 0
     if a.selftest:
         return selftest()
-    handlers = {"outline": cmd_outline, "item": cmd_item, "find": cmd_find, "callers": cmd_callers, "search": cmd_search, "section": cmd_section, "replace": cmd_replace}
+    handlers = {"outline": cmd_outline, "item": cmd_item, "find": cmd_find, "callers": cmd_callers, "search": cmd_search, "section": cmd_section, "replace": cmd_replace,
+                "lines": cmd_lines, "grep": cmd_grep}
+    a.gargs = gargs
     if a.cmd is None:
         ap.print_usage(sys.stderr)
         return 2

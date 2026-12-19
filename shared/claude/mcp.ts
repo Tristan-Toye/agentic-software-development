@@ -1,6 +1,6 @@
 // A minimal stdio MCP server (JSON-RPC 2.0, newline-delimited) for the Claude Code plugin.
 // It serves the tools of shared/tools.ts: code_outline, code_item, code_find, code_callers,
-// code_search, doc_section, ref_section, arch_find, code_replace, phase_checkpoint (the code_* set as the
+// code_search, code_grep, doc_section, ref_section, arch_find, code_replace, phase_checkpoint (the code_* set as the
 // repository profile's nav.* switches allow: navTools in shared/tools.ts). Registered by the plugin's .mcp.json, so
 // Claude Code names them mcp__plugin_agentic-software-development_nav__<tool>.
 //
