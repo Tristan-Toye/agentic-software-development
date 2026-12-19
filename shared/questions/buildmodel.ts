@@ -1,5 +1,5 @@
 // The build model, per repository: one switch, `referee` (spec: references/runner.md, "The build-model switch").
-// On, the default: a fresh /work-on starts on the refereed model and sends each ruling to the referee, which runs on
+// On, the default: a fresh /work-on, and Phases 5 to 8 of a fresh /plan, start on the refereed model and send each ruling to the referee, which runs on
 // the default model. Off: the run starts on the default model. The runner reads the same file when a run starts
 // (scripts/run_dossier.py `referee_default`). A missing file, repository or key reads as on; the entry `*` is the
 // switch of every repository with no entry of its own. The two model ids come from scripts/model_policy.py.

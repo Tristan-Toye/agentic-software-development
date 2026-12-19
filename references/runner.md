@@ -196,7 +196,11 @@ the recorded checkpoints.
   phase by model.
 - **The build-model switch (on by default):** a fresh `/work-on` starts on
   `claude-sonnet-5-5` and sends each ruling to the `referee`, which runs on
-  the default model (the next rule). Most turns of a build run scripts and
+  the default model (the next rule). A fresh `/plan` runs Phases 0 to 4 on
+  the default model and Phases 5 to 8 on `claude-sonnet-5-5`, as a default
+  phase model; `scripts/model_policy.py` holds the table (`REFEREED_DEFAULTS`).
+  A run saves its phase models in its state, so a restart keeps them. A `/plan`
+  run in flight with no saved phase models keeps its one model. Most turns of a build run scripts and
   read results, and the smaller model costs less for each turn. The rulings
   stay with the default model. The switch is for one repository. The
   dashboard shows it as "Build model" and writes
@@ -204,10 +208,10 @@ the recorded checkpoints.
   reads the file when a run starts. `{"<repo>": {"referee": false}}` turns
   the switch off for that repository, and the entry `*` is the switch of
   every repository with no entry of its own. With the switch off, the run
-  starts on the default model. `--model` and `ASD_RUNNER_MODEL` win over the
-  switch. An unfinished run keeps the model it started on, also after a
+  starts on the default model. `--model`, `--phase-models`, `ASD_RUNNER_MODEL` and
+  `ASD_RUNNER_PHASE_MODELS` win over the switch. An unfinished run keeps the model it started on, also after a
   restart: the switch never changes a run in flight. Every other command
-  starts on the default model. `scripts/model_policy.py` states both model
+  runs on the default model. `scripts/model_policy.py` states both model
   ids.
 - **A referee for a session on another model:** a session that the
   build-model switch, `ASD_RUNNER_MODEL` or `--phase-models` puts on a model
