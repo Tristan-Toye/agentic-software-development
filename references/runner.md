@@ -203,8 +203,8 @@ the recorded checkpoints.
   least one), because the shared cap sums every account. A run that resumes
   a session stays on its account until that stage ends; a changed `repos`
   applies from the next account choice. Set it with
-  `setup_claude_account.sh NAME --repos a,b` or `--reserve NAME [a,b]`; the
-  dashboard shows "only a, b" on the account, and its "next runs use this"
+  `setup_claude_account.sh NAME --repos a,b` or `--reserve NAME [a,b]`, or
+  with **change** on the account's dashboard card; the dashboard shows "only a, b" on the account, and its "next runs use this"
   marks an open account while one exists (the owner's own agent uses that
   one). `run_dossier.py usage` still reads every account.
 - **Run slots:** at most `ASD_RUNNER_MAX_LIVE` runs (default 4; 0 = no limit)

@@ -1,6 +1,7 @@
 // The Claude logins the runner switches between, with their subscription windows. Contract: references/runner.md
-// (Several accounts), references/owner-questions.md (Dashboard). Read-only: the runner writes every file read here.
-import { readFileSync } from "node:fs"
+// (Several accounts), references/owner-questions.md (Dashboard). Read-only but for one write: `setAccountRepos`
+// sets the `repos` of one accounts.json entry, the owner's own choice made on the dashboard.
+import { readFileSync, renameSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { readJsonAsync } from "./asyncio.ts"
@@ -66,6 +67,28 @@ export async function readAccountsAsync(liveRuns: { key: string; account?: strin
   const accs = names.length ? names : [{ name: "default", dir: join(home(), ".claude") }]
   await load(accs.flatMap((a) => [join(usageDir(), `${a.name}.json`), loginFile(a.dir)]))
   return buildAccounts(liveRuns, now, (p) => files.get(p) ?? null)
+}
+
+/** A repository name as accounts.json `repos` holds it: the main checkout's directory name. */
+export const REPO_NAME_RE = /^[A-Za-z0-9._-]+$/
+/** Reserve the account `name` for `repos` (an empty list opens it to every repo) in accounts.json: the same write as
+ *  `setup_claude_account.sh --reserve`. Every other key of the file is kept; the file is replaced by a rename, so a
+ *  reader never sees half of it. Refuses an unknown account, a name that is no repository name, and a file that
+ *  does not parse; nothing is written then. */
+export function setAccountRepos(name: string, repos: unknown, file = accountsFile()): { ok: true; repos: string[] } | { error: string; status: number } {
+  if (!Array.isArray(repos) || repos.some((r) => typeof r !== "string")) return { error: "repos must be a list of names", status: 400 }
+  const names = [...new Set((repos as string[]).map((r) => r.trim()).filter((r) => r !== ""))]
+  const bad = names.filter((r) => !REPO_NAME_RE.test(r))
+  if (bad.length) return { error: `not a repository name: ${bad.join(", ")}`, status: 400 }
+  let reg: any
+  try { reg = JSON.parse(readFileSync(file, "utf8")) } catch { return { error: "no accounts registered (accounts.json is missing or does not parse)", status: 404 } }
+  const acc = Array.isArray(reg?.accounts) ? reg.accounts.find((a: any) => a?.name === name) : undefined
+  if (!acc) return { error: `no account named ${name}`, status: 404 }
+  if (names.length) acc.repos = names; else delete acc.repos
+  const tmp = `${file}.tmp-${process.pid}`
+  writeFileSync(tmp, JSON.stringify(reg, null, 2) + "\n")
+  renameSync(tmp, file)
+  return { ok: true, repos: names }
 }
 
 type Reg = { name: string; dir: string; email?: string; repos?: string[] }
