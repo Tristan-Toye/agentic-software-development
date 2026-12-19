@@ -935,6 +935,121 @@ measurable claim, how to verify, and the result.
   call ended with the status of the verdict stage.
 - **Result**: pending.
 
+### C-148 — The navigation engine addresses by line, searches body text and shows the exposed interface
+
+- **Change**: `scripts/code_nav.py` has `lines FILE RANGE...`, the `@N-M`
+  form of `item` and `section`, `grep` (grep's own arguments; each match
+  carries the item that encloses it) and `item FILE '*' --mode api`. The nav
+  MCP server has the `code_grep` tool and the `api` mode.
+- **Why**: in the ten days of telemetry to 2026-12-18 the read guard refused
+  3,657 Bash reads and 620 `Read` calls of the orchestrator. Only 10.7% of
+  the calls after a refusal went to a navigation tool. The tools could not
+  address a line range, search bodies, or show an interface in a repository
+  with no documentation comments.
+- **Hypothesis**: the session prefix grows by about 150 tokens (one tool
+  definition, one enum value, two sentences). The saving comes with C-152,
+  which sends a refused read to these commands.
+- **Verify**: with C-152.
+- **Result**: pending.
+
+### C-149 — A review fact from the version history: the files that usually change together
+
+- **Change**: `scripts/rf_cochange.py` lists the files that usually changed
+  in the same commit as a file of the change and are not in the change. Its
+  rows join the context map that each Phase 7 pass gets (at most 15 rows, 12
+  in the map). The planner reads the same rows with `--files`.
+- **Why**: a static producer cannot find a forgotten sibling that no import
+  links. The version history can.
+- **Hypothesis**: no model tokens for the producer: one `git log` call and
+  one count (859 commits of this repository in less than a second). A pass
+  reads a few more lines.
+- **Verify**: count the Phase 7 findings that name a file from a co-change
+  row.
+- **Result**: pending.
+
+### C-150 — Phases 5 to 8 of a fresh `/plan` run on the refereed model
+
+- **Change**: under the build-model switch of C-146, a fresh `/plan` runs
+  Phases 5 to 8 on the refereed model. Phases 0 to 4 stay on the default
+  model. One table in `scripts/model_policy.py` (`REFEREED_DEFAULTS`) holds
+  the defaults. A run in flight keeps its models. The log kinds
+  `CONTRACT-RULING` and `CR-RULING` need a referee verdict, as every ruling
+  does. The model guard does not read a compaction summary as a command.
+- **Why**: in the ten days to 2026-12-18 the `/plan` orchestrator cost
+  $2,385 at list prices. Phases 5 to 8 were $1,529 of it (64%): Phase 5
+  $314, Phase 6 $303, Phase 7 $669, Phase 8 $243. Their decisions are
+  rulings on findings, and the referee on the default model makes those.
+- **Hypothesis**: about half the cost of these four phases at the same
+  volume, less the referee calls.
+- **Verify**: `phase_model_cost.py` (C-143) for the same four phases after a
+  few runs, and the count of referee calls for each run.
+- **Result**: pending.
+
+### C-151 — A script composes the reviewer payloads
+
+- **Change**: `scripts/compose_payloads.py` composes the payload of the plan
+  reviewer (`/plan` Phase 7), the payload of the contract reviewer
+  (`/work-on` Phase 3) and two fields of each Phase 7 pass (`RUN_EVIDENCE`,
+  `ARBITRATIONS`). Long blocks are staged as files. The orchestrator pastes
+  short fields only.
+- **Why**: the orchestrator typed these payloads, or pasted them from a file
+  that it had to read first. In the ten days to 2026-12-18 a `/plan` Phase 7
+  response that spawns reviewers had 10,546 output tokens on average (314
+  spawns in 134 sessions). A reviewer spawn costs about 5,000 output tokens
+  of payload.
+- **Hypothesis**: for each spawn about 3,000 output tokens less for a
+  contract reviewer, 1,500 to 3,000 for a plan reviewer and 500 to 2,000 for
+  a Phase 7 pass.
+- **Verify**: the output tokens of the responses that spawn these agents,
+  before and after.
+- **Result**: pending.
+
+### C-152 — The read guard serves a shell lookup through the navigation engine
+
+- **Change**: `shared/read-guard.ts` changes a pure lookup command (`sed -n
+  'A,Bp'`, `head`, `tail`, `cat`, a content `grep`, also after `cd` and
+  before a safe filter) to the engine call of C-148 in the same turn
+  (`updatedInput`, and no permission decision). The original command is the
+  fallback in the same group. A `Read` window and a content `Grep` cannot
+  become another tool: the guard refuses them and names the one exact call
+  (`@N-M`, `code_grep`). It refuses a whole `Read` of a navigated file above
+  `nav_small_bytes` (4,000). `nav.enforce: redirect` works with
+  `nav.contract: surface`, so a repository with no documentation comments is
+  guarded too. `chain_hint` (3) gives one hint at the third response in a
+  row that only looks things up.
+- **Why**: see C-148. After a refusal the next call was another Bash reader
+  in 40% of the cases and a whole `Read` in 23%. Each refusal costs one
+  orchestrator request, about $0.05.
+- **Hypothesis**: a replay of the 3,658 refused Bash calls serves 1,480
+  (40.5%) with no refusal: about $78 less for each ten days at the same
+  volume, and the answer names the enclosing item. A variable in the path,
+  another redirection or another program in the command keeps the refusal.
+- **Verify**: the count of guard refusals for each run, and the share of
+  refusals that a navigation call follows.
+- **Result**: pending.
+
+### C-153 — Lean runner prefix, part 2: account skills, unused MCP servers, unused agent types
+
+- **Change**: the lean session of `scripts/run_dossier.py` sets
+  `syncClaudeAiSkills` to false and disallows the built-in agent types
+  `Explore`, `Plan` and `statusline-setup`. When the repository profile
+  turns `features.architecture_diagrams` off, it disallows the `arch_find`
+  tool. The new profile key `mcp_servers_off` denies the named MCP servers
+  (`deniedMcpServers`). Opt-outs: `ASD_RUNNER_LEAN_SKILLS=0` and
+  `ASD_RUNNER_LEAN_AGENTS=0`.
+- **Why**: in the ten days to 2026-12-18 the first prompt of a runner
+  session had a median of 40,691 tokens (`/plan`) and 42,683 (`/work-on`),
+  and a session made 33 and 51 model calls (medians). Each call reads this
+  fixed block again. No runner session used these four parts.
+- **Hypothesis**: one-turn sessions on the small model (Claude Code 2.1.339,
+  an account with three MCP servers and synced skills): 34,388 prompt tokens
+  before, 26,448 after (-7,940, 23%). By part: skills -3,585, two denied
+  servers -3,464, agent types -375, `arch_find` -516.
+- **Verify**: the median size of the first prompt of the runner sessions,
+  before and after (cache read, cache creation and input of the first
+  response).
+- **Result**: pending.
+
 ## Next measurement
 
 After the next runs, from the time the C-108–C-111 merge is pulled into the
