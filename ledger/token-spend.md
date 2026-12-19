@@ -1124,6 +1124,33 @@ measurable claim, how to verify, and the result.
   `not enough data`.
 - **Result**: pending.
 
+### C-157 — The instruction for a follow-up and for a CI result travels with the message
+
+- **Change**: two parts of the runner rules moved into the messages that the
+  runner sends. An `OWNER FOLLOWUP` message now ends with the instruction on
+  how to answer it, with the real question id. A `CI RESULT` line for `red`,
+  `timeout`, `vacuous` or `never-started` ends with the instruction for its
+  own result, and `green` has none. The rules only say that the message says
+  what to do. The rules are 1,266 characters shorter (12,550 to 11,284),
+  about 320 tokens.
+- **Why**: the rules are in the prefix of every model call of every runner
+  session: about 1,770 sessions in ten days, with a median of 33 to 51 calls
+  each. Most sessions get no follow-up and no red result, but all of them
+  carried the instructions for both.
+- **Hypothesis**: about 320 prompt tokens fewer in every call of a runner
+  session, about 20 million in ten days, nearly all of them cache reads. The
+  runner does the same on each event, because the same words arrive with the
+  event, as the newest text in the context.
+- **Verify**: the selftest of `scripts/run_dossier.py` checks that the rules
+  no longer hold the moved sentences and are at least 1,200 characters
+  shorter, that a follow-up message holds the instruction after the owner's
+  text with the real id, and that each result line holds the instruction of
+  its own result only.
+- **Result**: the length is measured (1,266 characters). The behaviour is
+  pending: after ten days, count the follow-ups that a session answered
+  without a reply in the question's chat, and the pull requests on which a
+  session waited more than twice after a timeout.
+
 ## Next measurement
 
 After the next runs, from the time the C-108–C-111 merge is pulled into the
