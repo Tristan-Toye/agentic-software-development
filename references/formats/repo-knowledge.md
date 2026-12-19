@@ -16,7 +16,10 @@ code that exists here.
 ## The directory
 
 One Markdown file per area, roughly one area per part of the codebase, plus an
-optional `README.md` index that is never loaded.
+optional `README.md` index that is never loaded. A profile `knowledge` key whose directory is
+absent from the build tree (removed on the target, or a stacked base that predates it) means no
+knowledge: `compose_payloads.py` prints one `WARN:` line naming the key and composes with no
+`REPO_KNOWLEDGE`.
 
 ```markdown
 ---
@@ -48,7 +51,10 @@ roles: [implementer, plan, integration-test-author, reviewer:correctness]
   holds for the whole repository, whatever `paths` and `roles` say. `compose_payloads.py` then
   adds `COMMENT_RULE` to the unit-test-author, integration-test-author and fix-mode implementer
   payloads, and a test author's `CITATION` asks for no comment. Leave the key out when comments
-  are allowed.
+  are allowed. The key is required when an area documents such a lint (a bullet on
+  `restrict-comments` that admits only some comment kinds): without it no payload carries
+  `COMMENT_RULE`, and `compose_payloads.py` prints a `WARN:` naming the file and the key when
+  the body names `restrict-comments`, `no prose comments` or `prose code comments`.
 - `roles` — the roles that get the file: `implementer`, `plan`,
   `unit-test-author`, `integration-test-author`, `reviewer` (every lens), or
   `reviewer:<lens>`. The orchestrator reads every file that applies.

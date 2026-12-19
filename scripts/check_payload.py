@@ -291,7 +291,7 @@ FIELDS: dict[str, dict[str, set[str]]] = {
             "VERIFY_EMBEDDED", "BASELINE_COUNTS_FROM", "COMMIT_ENV", "COMMIT_SUBJECT",
             # layers 2 and 3 of the standards, and the profile's glossary
             "PACKS", "REPO_STANDARDS", "REPO_KNOWLEDGE", "VOCABULARY",
-            "TICKET_KEY", "JIRA_KEY", "COMMENT_RULE",
+            "TICKET_KEY", "JIRA_KEY", "COMMENT_RULE", "LINT_COMMAND",
         },
     },
     "reviewer": {
@@ -820,7 +820,7 @@ def relative_path_findings(lines: list[str]) -> list[str]:
     return out
 
 # Fields that carry a command the agent will run verbatim.
-COMMAND_FIELDS = ("TEST_COMMAND", "BUILD_CHECK")
+COMMAND_FIELDS = ("TEST_COMMAND", "BUILD_CHECK", "LINT_COMMAND")
 # Interpreter verb -> family. A verb outside this table (pytest, cargo, make)
 # is a runner, not an interpreter, and the check does not apply.
 VERB_FAMILY = {
@@ -1035,6 +1035,66 @@ def closure_findings(lines: list[str], kind: str | None, worktree: str | None) -
     return ["SUPPORT: %s is reached by a staged signature and declared in %s, but in neither CONTRACT nor "
             "SUPPORT / SUPPORT_PATHS: stage it too (transitively: record parameters, property types, generic "
             "arguments), or the spawn returns GAP: %s" % (n, found[n], n) for n in sorted(found)]
+
+
+def collaborator_findings(lines: list[str], kind: str | None, worktree: str | None) -> list[str]:
+    """#857: a blind unit author's world holds the signature of every existing function or const a
+    contract file imports from another repository file, because the unit's tests mock it. The CONTRACT
+    field's `# path:` sections are read for TS/JS named imports and Python from-imports that resolve to
+    a worktree file other than a contract file; a function or const declared there that no staged text
+    (CONTRACT, SUPPORT, SUPPORT_PATHS files, ...) declares is a DEFECT: the spawn would return
+    `GAP: cannot mock <name>`. compose_payloads.py stages these as `# collaborator` blocks in SUPPORT."""
+    if kind != "unit-test-author" or not worktree or not os.path.isdir(worktree):
+        return []
+    contract = field_body(lines, "CONTRACT")
+    sections: dict[str, str] = {}
+    current = None
+    for line in contract.splitlines():
+        m = re.match(r"^\s*# path: (\S+)\s*$", line)
+        if m:
+            current = m.group(1)
+            sections[current] = ""
+        elif current is not None:
+            sections[current] += line + "\n"
+    if not sections:
+        return []
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import stage_surface as ss
+
+    def read(rel: str) -> str:
+        try:
+            with open(os.path.join(worktree, rel), encoding="utf-8", errors="replace") as handle:
+                return handle.read()
+        except OSError:
+            return ""
+    world: list[str] = [contract]
+    for field in ("SUPPORT_PATHS", "SUPPORT", "STYLE_SAMPLE", "FIXTURES", "SHARED_IDIOM"):
+        body = field_body(lines, field)
+        world.append(body)
+        for token in LIST_SEPARATOR.split(body):
+            path = token.strip(";")
+            cand = path if os.path.isabs(path) else os.path.join(worktree, path)
+            if path and os.path.isfile(cand):
+                world.append(read(os.path.relpath(cand, worktree)))
+    staged = "\n".join(world)
+    out: list[str] = []
+    seen: set[str] = set()
+    for rel, text in sections.items():
+        lang = ss.language_of(rel)
+        if lang is None:
+            continue
+        for spec, names in ss.imported_names(text, lang):
+            hit = ss.resolve_module(spec, lang, rel, read)
+            if hit is None or hit[0] in sections:
+                continue
+            for name in names:
+                if name in seen or not ss.signature_of(hit[1], name, lang) or ss.signature_of(staged, name, lang):
+                    continue
+                seen.add(name)
+                out.append("SUPPORT: %s is imported by %s from %s and mocked by the unit's tests, but its signature is "
+                           "in neither CONTRACT nor SUPPORT / SUPPORT_PATHS: stage it (compose_payloads.py adds a "
+                           "`# collaborator` block), or the spawn returns GAP: cannot mock %s" % (name, rel, hit[0], name))
+    return out
 
 
 def integration_slice_findings(lines: list[str], kind: str | None, worktree: str | None) -> list[str]:
@@ -1311,7 +1371,7 @@ HOOK_READ_SCOPE = {
 
 
 # Co-located test files the hook admits by basename (mirrors BLIND_READ_FILES in shared/blind-read.ts).
-HOOK_READ_FILES = ("*_test.sh", "*_test.py", "*_test.go", "*.test.ts", "*.test.tsx", "*.test.js", "*.spec.ts", "*.spec.js")
+HOOK_READ_FILES = ("*_test.sh", "*_test.py", "*_test.go", "*.test.ts", "*.test.tsx", "*.test.js", "*.test.jsx", "*.spec.ts", "*.spec.tsx", "*.spec.js", "*.spec.jsx")
 
 
 def round_relaxes_signals(kind: str | None, round_value: str | None, prior_crs: bool) -> bool:
@@ -2186,6 +2246,7 @@ def lint(lines: list[str], kind: str | None, worktree: str | None,
     # 7. a checklist surface the author's world does not carry
     defects.extend(surface_findings(lines, kind, worktree))
     defects.extend(closure_findings(lines, kind, worktree))
+    defects.extend(collaborator_findings(lines, kind, worktree))
     defects.extend(integration_slice_findings(lines, kind, worktree))
 
     # 13. a relative path in a path-valued field
@@ -2443,6 +2504,24 @@ def _selftest_cases() -> int:
         if not any("UsedLeaf" in g for g in got) or any("ChainRoot" in g for g in got):
             failures.append("#534 via #825: a type reached only through a staged signature must still fail, "
                             "and only that one: %s" % got)
+    # --- #857: the signature of a collaborator a contract file imports is staged, or the lint flags it ---
+    groups += 1
+    with tempfile.TemporaryDirectory() as tmp:
+        os.makedirs(os.path.join(tmp, "src"))
+        with open(os.path.join(tmp, "src", "repo.ts"), "w") as fh:
+            fh.write("export async function fetchOrder(id: string): Promise<number> {\n  return 1\n}\n")
+        collab = (unit_ok.replace("CONTRACT: {REAL}/tests/unit/test_retry.py\n", "")
+                  + "CONTRACT: |\n  # path: src/orders.ts\n  import { fetchOrder } from \"./repo\"\n"
+                  + "  export function placeOrder(id: string): Promise<number>;\n")
+        got = collaborator_findings(collab.replace("{REAL}", tmp).splitlines(), "unit-test-author", tmp)
+        if not any("fetchOrder" in g and "GAP" in g for g in got):
+            failures.append("#857: an imported repository function with no staged signature is a finding: %s" % got)
+        staged_c = collab + "SUPPORT: |\n  # collaborator fetchOrder\n  export async function fetchOrder(id: string): Promise<number> { ... }\n"
+        got = collaborator_findings(staged_c.replace("{REAL}", tmp).splitlines(), "unit-test-author", tmp)
+        if got:
+            failures.append("#857: a staged collaborator signature clears the finding: %s" % got)
+        if collaborator_findings(collab.replace("{REAL}", tmp).splitlines(), "integration-test-author", tmp):
+            failures.append("#857: only the unit-test-author is held to the collaborator closure")
     # --- #621: a git-ignored directory (a Python .venv) never feeds the closure check ---
     groups += 1
     with tempfile.TemporaryDirectory() as tmp:
@@ -2625,6 +2704,10 @@ def _selftest_cases() -> int:
                 and not readable("/r/deploy/scripts/foo.sh", "unit-test-author")
                 and not readable("/r/deploy/scripts/_test.sh", "unit-test-author")):
             failures.append("a co-located *_test.sh is readable, the script beside it is not (#463)")
+        groups += 1
+        if not all(readable("/r/web/a.%s.%s" % (fam, ext), "unit-test-author")
+                   for fam in ("test", "spec") for ext in ("ts", "tsx", "js", "jsx")):
+            failures.append("every *.spec.* family the *.test.* family admits is readable, *.spec.tsx included (#856)")
         if not readable(os.path.join(tproj, "FooTests.cs"), "unit-test-author"):
             failures.append("a file in a test project named by no family must be readable")
         groups += 1

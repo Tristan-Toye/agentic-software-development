@@ -530,6 +530,8 @@ def staged_copy_findings(root: str, pairs: list[str], allow: int) -> list[str]:
 
 SWEEP_LINE = re.compile(r"^\s*[-*]?\s*SWEEP:\s*(.*?)\s*$")
 SWEEP_OPEN_LINE = re.compile(r"^\s*[-*]?\s*SWEEP-OPEN:\s*(.*?)\s*$")
+LINT_LINE = re.compile(r"^\s*[-*]?\s*LINT:\s*(.*?)\s*$")
+LINT_FAILED = re.compile(r"^(?:fail|failed|failing|red|error|errors|exit\s+[1-9]|\d+\s+(?:error|problem|warning))", re.IGNORECASE)
 SWEEP_COUNTS = re.compile(r"(\d+)\s+sites?:\s*(\d+)\s+fixed,\s*(\d+)\s+not\s+applicable\s*$", re.IGNORECASE)
 SWEEP_NONE = re.compile(r"^none\s*(?:—|--|-|:)\s*(\S.*)$", re.IGNORECASE)
 
@@ -580,6 +582,21 @@ def sweep_check(report: str) -> tuple[list[str], list[str]]:
     if not seen:
         problems.append("no SWEEP: line in a fix-mode return")
     return problems, opened
+
+
+def lint_check(report: str) -> tuple[str, str]:
+    """(state, text) of a fix-mode report's `LINT: <result>` line (#879): `fail` when it reports a failing
+    lint (`LINT: fail — ...`, `exit 1`, `3 errors`), `pass` when it reports any other result, `none` when
+    the report has no LINT line (a payload with no LINT_COMMAND asks for none). The last line wins."""
+    state, text = "none", ""
+    for line in report.splitlines():
+        if line.lstrip().startswith(">"):
+            continue
+        match = LINT_LINE.match(line)
+        if match:
+            text = match.group(1)
+            state = "fail" if LINT_FAILED.match(text) else "pass"
+    return state, text
 
 
 # ---------------------------------------------------------------- optional-input (#868)
@@ -887,16 +904,23 @@ def verify(args: argparse.Namespace) -> tuple[list[str], list[str], list[str]]:
     if args.contract_hash:
         expected = args.contract_hash.lower()
         block = None
+        block_alt = None  # the surface-path recipe (#878): the staged file digested as compose_payloads stamped it
         if args.payload:
             try:
                 with open(args.payload, encoding="utf-8") as fh:
-                    block = ph.resolve_contract_block(fh.read())
+                    payload_text = fh.read()
+                block = ph.resolve_contract_block(payload_text)
+                staged_path = ph.contract_path_of(payload_text)
+                if staged_path is not None:
+                    block_alt = ph.contract_file_text(staged_path, staged_path, root, block or "")
             except OSError as err:
                 out.append(f"contract hash: cannot read the payload ({err})")
             if block is None:
                 out.append("contract hash: the payload carries no CONTRACT block")
         if block is not None:
             now = ph.contract_hash(block)
+            if block_alt is not None and not now.startswith(expected) and ph.contract_hash(block_alt).startswith(expected):
+                now = ph.contract_hash(block_alt)
             if now.startswith(expected):
                 out.append(f"contract hash: stable ({now[:8]})")
                 parts.append("hash stable")
@@ -1023,6 +1047,13 @@ def verify(args: argparse.Namespace) -> tuple[list[str], list[str], list[str]]:
             parts.append(f"SWEEP-OPEN: {len(opened)} site(s) outside this package")
         if not problems:
             parts.append(sweep_summary(report_text))
+        lint_state, lint_text = lint_check(report_text)
+        if lint_state == "fail":
+            out.append(f"LINT: FAILED — the fix return reports a failing lint, not done: {lint_text[:100]}")
+            parts.append("LINT FAILED")
+            flags.append("lint")
+        elif lint_state == "pass":
+            out.append(f"LINT: {lint_text[:100]}")
 
     if beyond:
         parts.append("TOUCHED_BEYOND: " + ", ".join(beyond[:3]) + (f" (+{len(beyond) - 3})" if len(beyond) > 3 else ""))
@@ -1399,6 +1430,23 @@ def selftest() -> int:
         rc, out = with_block("p-block-inside.md")
         check("a one-byte edit inside the CONTRACT block always flags",
               "contract hash: CHANGED" in out and "hash" in out.splitlines()[0])
+        # --- #878: a CONTRACT field naming a staged surface file verifies with the composer's recipe ---
+        surf_rel = "contract-support/surface-x.md"
+        put(os.path.join(tmp, ".agent-staging"), surf_rel, "<!-- stage_surface: contract/c.rs @ abc lines 1-1 of 1 -->\npub fn a() -> u8;\n")
+        surf_abs = os.path.join(tmp, ".agent-staging", surf_rel)
+        surf_hash = contract_digest(root, [surf_abs])
+        put(tmp, "p-surf.md", "TASK: unit\nCONTRACT: %s (staged — read it whole)\nOWNED_PATHS: src/lib.rs\n" % surf_abs)
+        surf_sha = hashlib.sha256(open(os.path.join(tmp, "p-surf.md"), "rb").read()).hexdigest()
+        surf_argv = ["--root", root, "--branch", "feat/shared", "--base", base, "--owned", "src/lib.rs",
+                     "--shared-tree", "src/sibling.rs", "--contract-hash", surf_hash,
+                     "--payload", os.path.join(tmp, "p-surf.md"), "--payload-sha256", surf_sha]
+        rc, out = call(surf_argv)
+        check("a surface-path payload whose file did not change verifies clean (#878)",
+              "contract hash: stable" in out and "HASH CHANGED" not in out)
+        put(os.path.join(tmp, ".agent-staging"), surf_rel, "<!-- stage_surface: contract/c.rs @ abc lines 1-1 of 1 -->\npub fn a() -> u16;\n")
+        rc, out = call(surf_argv)
+        check("a surface-path payload whose file changed still flags HASH CHANGED (#878)",
+              "contract hash: CHANGED" in out and "hash" in out.splitlines()[0])
         rc, out = with_block("p-block.md", contract_files="src/lib.rs")
         check("stub files that moved after the stamp are named",
               "contract files: differ from the stamped contract" in out
@@ -1468,6 +1516,15 @@ def selftest() -> int:
             == "SWEEP: 2 pattern(s), 7 sites, 5 fixed" and sweep_summary("SWEEP: none — one typo\n") == "SWEEP: none")
         rc, out = call(["--root", root, "--branch", "feat/empty", "--base", base,
                         "--report", os.path.join(tmp, "sw-missing.md"), "--kind", "writer"])
+        for name, body, want in (("lint-ok.md", "LINT: pass — oxlint over src/a.ts, 0 errors\n", False),
+                                 ("lint-bad.md", "LINT: fail — no-nested-ternary at src/a.ts:12\n", True),
+                                 ("lint-exit.md", "LINT: exit 1\n", True),
+                                 ("lint-none.md", "Fixed it.\n", False)):
+            put(tmp, name, "SWEEP: none — one site\n" + body)
+            rc, out = call(["--root", root, "--branch", "feat/empty", "--base", base,
+                            "--report", os.path.join(tmp, name), "--kind", "writer", "--mode", "fix"])
+            check(f"#879: {name} {'is flagged' if want else 'is not flagged'} as a failing lint",
+                  (("LINT: FAILED" in out) == want) and (("lint" in out.splitlines()[0]) == want))
         check("build mode never asks for a SWEEP line", "SWEEP" not in out)
 
         # --- --uncommitted: a drafter writes its owned files and never commits ---

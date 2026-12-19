@@ -123,6 +123,10 @@ OWNED_PATHS: src/flush.py, src/reload.py
 TEST_COMMAND: pytest -q            # now the invariant: it is green, keep it green
                                    # a file outside OWNED_PATHS that changes
                                    # while it runs: STOP AND REPORT, never revert
+LINT_COMMAND: python3 ${PLUGIN_ROOT}/scripts/run_gates.py <gates file> --root <worktree> --round --round-kinds lint --affected-since <base>
+                                   # fix mode only, written by `compose_payloads.py --crs` from the
+                                   # gates list's lint entries, scoped to the paths changed since the
+                                   # base; omitted when the run has no gates file (--set LINT_COMMAND=)
 HOOKS: |
   <same as build mode; the tree is whole now, so a hook that passes is
    simply obeyed, and one that refuses is still reported, never bypassed.
@@ -150,6 +154,14 @@ REPO_KNOWLEDGE: |
 VOCABULARY: <only with the profile's `glossary`: its absolute path>
 TICKET_KEY: PROJ-142
 ```
+
+**A fix-mode implementer runs `LINT_COMMAND` before it commits (#879).** The fix
+itself can introduce a lint error (a nested ternary from "one prop instead of the
+repeated label"); the round check then costs a second fix spawn. The report carries
+one `LINT: <result>` line (`LINT: pass`, or `LINT: fail — <rule at path:line>`). A
+commit whose owned files fail the lint is not done: fix it first. `verify_return.py
+--mode fix` flags a `LINT:` line that reports a failure, so the return is not
+verified clean.
 
 In `fix` mode the suite is the invariant, not a collateral-damage check: a red
 test after a fix means the fix was not behaviour-preserving. Never widen
