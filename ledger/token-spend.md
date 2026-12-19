@@ -1050,6 +1050,28 @@ measurable claim, how to verify, and the result.
   response).
 - **Result**: pending.
 
+### C-154 — A run in flight reads the profile through the code on disk
+
+- **Change**: `scripts/repo_profile.py` records at import the stamp
+  (modification time and size) of its own file and of
+  `config/profile-defaults.json`. When a later `load()` finds a different
+  stamp, it asks a new interpreter for the profile and keeps that answer
+  while the files stay unchanged. A process that is not stale adds two
+  `os.stat` calls and starts no interpreter.
+- **Why**: a runner lives for days and imports the loader once. The loader
+  reads the defaults file from disk at each call, but the schema stays in
+  memory. After a plugin update that added a profile key, each `load()` of
+  a run in flight failed with `unknown key`. The runner then used the
+  default of each switch until the run ended: the repository's own skills
+  came back into each later session, the denied MCP servers and the
+  `arch_find` tool of C-153 too, and a wait did not wake on a merge.
+- **Hypothesis**: the savings of the profile switches hold for a run that
+  is in flight when the plugin is updated. Not measured in tokens.
+- **Verify**: `repo_profile.py --selftest`: a copy of the loader that is
+  older than the code on disk returns a key that the update added, and
+  refuses a profile that the code on disk refuses.
+- **Result**: the selftest passes; no measurement of runs is planned.
+
 ## Next measurement
 
 After the next runs, from the time the C-108–C-111 merge is pulled into the

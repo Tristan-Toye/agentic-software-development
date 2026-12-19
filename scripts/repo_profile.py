@@ -352,9 +352,59 @@ def read_file(path: str) -> dict:
     return data
 
 
+def _stamp(path: str):
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
+# The code this process runs: a runner lives for days, and a plugin update in that time can add a profile key. The
+# defaults file is read from disk at each call; the schema is not, so the two would disagree.
+_SELF = os.path.abspath(__file__)
+_BOOT = (_stamp(_SELF), _stamp(DEFAULTS_FILE))
+_fresh_cache: dict = {}
+
+
+def _stale() -> bool:
+    boot_self, boot_defaults = _BOOT
+    now_self, now_defaults = _stamp(_SELF), _stamp(DEFAULTS_FILE)
+    return (now_self is not None and now_self != boot_self) or (now_defaults is not None and now_defaults != boot_defaults)
+
+
+def _load_fresh(root: str, path: str | None) -> dict | None:
+    """The profile as the code on disk reads it, from a new interpreter; None when that cannot answer."""
+    key = (root, path, _stamp(path) if path else None, _stamp(_SELF), _stamp(DEFAULTS_FILE),
+           os.environ.get("ASD_PROFILE"), os.environ.get("ASD_PROFILES_DIR"))
+    if key in _fresh_cache:
+        return copy.deepcopy(_fresh_cache[key])
+    try:
+        p = subprocess.run([sys.executable, _SELF, "show", "--root", root], capture_output=True, encoding="utf-8",
+                           errors="replace", timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if p.returncode == 1 and p.stderr.startswith("profile error: "):
+        raise ProfileError(p.stderr[len("profile error: "):].strip())
+    try:
+        prof = json.loads(p.stdout) if p.returncode == 0 else None
+    except ValueError:
+        return None
+    if not isinstance(prof, dict):
+        return None
+    _fresh_cache.clear()
+    _fresh_cache[key] = prof
+    return copy.deepcopy(prof)
+
+
 def load(root: str = ".") -> dict:
-    """The effective profile of `root`. Raises ProfileError on a file that does not validate."""
+    """The effective profile of `root`. Raises ProfileError on a file that does not validate.
+    A process that started before a plugin update asks a new interpreter, so a key the update added is known."""
     path = where(root)
+    if _stale():
+        fresh = _load_fresh(root, path)
+        if fresh is not None:
+            return fresh
     base = defaults()
     if not path:
         return base
@@ -410,6 +460,103 @@ def summary(root: str) -> str:
                   "report that line, never work around it. The scripts (`wait_ci.py`, `merge_dossier.py`, …) already "
                   "go through it."]
     return "\n".join(lines) + "\n"
+
+
+def _selftest_stale(td: str, check) -> None:
+    """A process older than the code on disk reads the profile through a new interpreter (see `load`)."""
+    import importlib.util
+    import shutil
+    import types
+
+    code = os.path.join(td, "stale", "scripts", "repo_profile.py")
+    dflt = os.path.join(td, "stale", "config", "profile-defaults.json")
+    os.makedirs(os.path.dirname(code))
+    os.makedirs(os.path.dirname(dflt))
+    shutil.copyfile(os.path.abspath(__file__), code)
+    shutil.copyfile(DEFAULTS_FILE, dflt)
+    spec = importlib.util.spec_from_file_location("repo_profile_old", code)
+    old = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(old)  # the in-memory copy: the code and the schema as they are now
+    good_code = open(code, encoding="utf-8").read().replace("SCHEMA = {\n", 'SCHEMA = {\n    "zz_new": str,\n', 1)
+    new_defaults = {**old.defaults(), "zz_new": "d"}
+    root, prof = os.path.join(td, "stale-root"), os.path.join(td, "stale-profile.json")
+    os.makedirs(root)
+    clock = [1_000_000_000]
+    spawned: list = []
+    real = subprocess
+
+    def put(path: str, text: str) -> None:
+        # Distinct stamps without sleeping: the file stamp is the only clock this rule reads.
+        clock[0] += 1
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.utime(path, ns=(clock[0] * 10**9, clock[0] * 10**9))
+
+    def fake_run(cmd, *a, **kw):
+        if cmd[0] == sys.executable:
+            spawned.append(cmd)
+            if fake_run.mode == "oserror":
+                raise OSError("no interpreter")
+        return real.run(cmd, *a, **kw)
+
+    fake_run.mode = "run"
+    old.subprocess = types.SimpleNamespace(run=fake_run, TimeoutExpired=real.TimeoutExpired)
+    saved = {k: os.environ.get(k) for k in ("ASD_PROFILE", "ASD_PROFILES_DIR")}
+    os.environ["ASD_PROFILE"] = prof
+    try:
+        put(prof, json.dumps({"features": {"adr": False}}))
+        got = old.load(root)
+        check("stale: a process whose files did not change starts no interpreter",
+              not spawned and got["features"]["adr"] is False and "zz_new" not in got)
+        put(code, good_code)
+        put(dflt, json.dumps(new_defaults))
+        check("stale: today's code refuses the new default key",
+              any("zz_new: unknown key" in e for e in old.validate(old._merge(old.defaults(), {"features": {"adr": False}}))))
+        got = old.load(root)
+        check("stale: the key the update added is known, the profile's own value kept",
+              len(spawned) == 1 and got["zz_new"] == "d" and got["features"]["adr"] is False)
+        put(prof, json.dumps({"zz_new": "mine"}))
+        check("stale: the profile file sets the new key", old.load(root)["zz_new"] == "mine")
+        check("stale: the profile is a copy the caller may change",
+              old.load(root).setdefault("scratch", 1) == 1 and "scratch" not in old.load(root))
+        n = len(spawned)
+        old.load(root)
+        old.load(root)
+        check("stale: the kept result is used while nothing changed", len(spawned) == n)
+        put(prof, json.dumps({"zz_new": "other"}))
+        check("stale: the kept result is dropped when the profile file changes",
+              old.load(root)["zz_new"] == "other" and len(spawned) == n + 1)
+        put(prof, json.dumps({"zz_new": 5}))
+        try:
+            old.load(root)
+            check("stale: a profile invalid by the code on disk is refused", False)
+        except old.ProfileError as e:
+            check("stale: the refusal is the new interpreter's own", "zz_new" in str(e) and "wrong type" in str(e)
+                  and "unknown key" not in str(e))
+        put(prof, json.dumps({"features": {"adr": False}}))
+        fake_run.mode = "oserror"
+        put(code, good_code + "\n")
+        try:
+            old.load(root)
+            check("stale: no interpreter, the in-process error stands", False)
+        except old.ProfileError as e:
+            check("stale: no interpreter, the in-process error stands", "zz_new: unknown key" in str(e))
+        fake_run.mode = "run"
+        put(code, "def broken(:\n")
+        try:
+            old.load(root)
+            check("stale: an interpreter that fails, the in-process error stands", False)
+        except old.ProfileError as e:
+            check("stale: an interpreter that fails, the in-process error stands", "zz_new: unknown key" in str(e))
+        os.environ.pop("ASD_PROFILE")
+        os.environ["ASD_PROFILES_DIR"] = os.path.join(td, "none")
+        check("stale: an interpreter that fails, no profile file: the defaults", old.load(root) == old.defaults())
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
 
 
 def selftest() -> int:
@@ -566,6 +713,7 @@ def selftest() -> int:
                 json.dump({"auto_work": {"followups": "approve"}}, f)
             check("auto_work.followups: approve loads over the default auto",
                   load(repo)["auto_work"]["followups"] == "approve" and defaults()["auto_work"]["followups"] == "auto")
+            _selftest_stale(td, check)
     finally:
         for k, v in saved.items():
             if v is None:
