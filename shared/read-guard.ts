@@ -13,7 +13,7 @@ export type ReadGuardCall =
   | { kind: "grep"; path: string | undefined; outputMode: string | undefined; glob: string | undefined; type: string | undefined }
 
 const DOSSIER_RE = /\/\.discovery\/dossiers\/[^/]+\.md$/
-const SOURCE_EXT = new Set([
+export const SOURCE_EXT = new Set([
   ".rs", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".py", ".go", ".java", ".kt", ".c", ".h", ".cpp", ".hpp", ".cs", ".rb", ".swift", ".sh",
 ])
 // limactl as the command run: at the start, or after a separator, `then`, `do`, `exec`,
@@ -411,7 +411,7 @@ export function grepShape(args: string[]): { files: string[]; shape: boolean } {
 // Whether a file argument is one the guard enforces under the profile: a parsed kind (never a dossier or a protected
 // phase file) that exists. `bigger` is the size it must exceed to be worth the engine; sed windows pass 0 because
 // the guard refuses every `sed -n` window of such a file, whatever its size.
-function enforced(file: string, at: string, cfg: Config, nav: () => NavPolicy, bigger: number): boolean {
+export function enforced(file: string, at: string, cfg: Config, nav: () => NavPolicy, bigger: number): boolean {
   if (!navExt(file, nav)) return false
   const abs = isAbsolute(file) ? file : resolve(at, file)
   if (DOSSIER_RE.test(abs) || protectRegexes(cfg).some((re) => re.test(file) || re.test(abs))) return false
@@ -551,7 +551,7 @@ function grepReason(call: Extract<ReadGuardCall, { kind: "grep" }>, cwd: string,
 // file (markdown, yaml, json, text, diff) is never refused for size; a large source file still is (code_outline /
 // code_item are its tools).
 export const WHOLE_READ_AGENTS: ReadonlySet<string> = new Set(["reviewer"])
-const STAGING_RE = /(?:^|\/)\.agent-staging\//
+export const STAGING_RE = /(?:^|\/)\.agent-staging\//
 
 function readsWhole(agent: string | undefined, file: string, cwd: string): boolean {
   if (!agent || !WHOLE_READ_AGENTS.has(agent)) return false

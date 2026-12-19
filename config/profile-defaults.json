@@ -36,7 +36,8 @@
   "nav": {
     "structural": true,
     "contract": "everywhere",
-    "enforce": "redirect"
+    "enforce": "redirect",
+    "subagents": "off"
   },
   "delivery": {
     "flows": null,
