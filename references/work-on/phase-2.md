@@ -299,6 +299,26 @@ This is the step everything else depends on.
      member> [--member ...]` once per changed dependency. Record each
      `FACTORY_MOCK:` row as a `CENSUS:` row assigned to a package or to a
      correction author of the same wave (exit 1 means rows exist).
+     correction author of the same wave (exit 1 means rows exist).
+   - **Census the whole-value assertions on a type the contract widens
+     (#858).** When the contract adds a member to an existing returned type
+     (a field on a union variant, a key on a result object), run
+     `python3 ${PLUGIN_ROOT}/scripts/whole_value_census.py --root X --member
+     <producer> [--member ...]` with the producers that return it. Each
+     `CENSUS:` row is a pre-existing test asserting the value whole
+     (`toEqual`, `toStrictEqual`, an inline snapshot, `assert_eq!`); give each
+     to a test author or a correction before the fan-out. A `SAME-TEST` row
+     marks a test with several such assertions: the runner stops at the first
+     failure, so a correction built from the failing line misses the rest.
+   - **Read the repository's input-shape rules before any ruling that makes an
+     input optional (#868).** A contract input is never relaxed to optional
+     (`?`, a parse or argument default) to skip a caller census: the census of
+     callers is done instead. A `PROVISIONAL-RULING:` that makes a required
+     input optional cites the repository rule that allows it (AGENTS.md, the
+     profile's `knowledge`: for example "only library inputs may be optional")
+     on the same line; without that citation it is refused, and the callers
+     and specs are updated. A default that fails open (an absent gate input
+     treated as "nothing to check") is never the safe way out.
 
 4. **Commit it on `X`.** Prefix with the Jira key. Every fan-out branch forks
    from this commit, so the contract is the one thing all of them share. In
@@ -432,6 +452,19 @@ This is the step everything else depends on.
    are in the tree (`CONTRACT-DOCS: present`, `SKIP <gate> — deferred`). Lint
    runs on the stripped tree: the round check after the strip before the
    first push (Phase 6), and CI.
+   **A gate deferred for the strip names when it comes back (#836).** A gate
+   that cannot pass while the contract's doc comments exist, and is not a lint
+   gate the script already recognises (a docs checker, a repository rule suite),
+   carries ` [deferred: strip]` in the gates file. The lines above say what runs
+   when: it is skipped while the tree holds contract docs, and once the strip has
+   run it joins every round check, whatever its kind or paths: the round check
+   before the first push (Phase 6) and after every fix round (Phase 7).
+   **An autofix line for blind test files (#859).** Blind test authors cannot
+   run the repository's linter or formatter. Write the repository's own fixer
+   as one line, `autofix: <command> {files}` (`pnpm exec eslint --fix {files}`
+   then the formatter, as one command), and `run_gates.py --round
+   --affected-since` runs it on the changed test files before the gates, so
+   only the findings it cannot fix reach Phase 6.
    **Repository-wide checks are gates whatever the work packages touch.** Read
    every CI job, not only the touched projects' builds and tests: an
    architecture or convention suite, a repository-wide infra plan or validate

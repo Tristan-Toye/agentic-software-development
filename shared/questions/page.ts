@@ -105,7 +105,7 @@ ol.tl>li.boundary{margin:20px 0 14px}ol.tl>li.boundary::before{display:none}
 .msg{max-width:88%;margin:5px 0;padding:6px 10px;border-radius:10px;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--chip)}
 .msg.owner{margin-left:auto;background:var(--accbg)}.who{font-size:11px;color:var(--mut)}
 .sec{margin:18px 0}.sechd{display:flex;align-items:center;gap:10px;margin:0 0 8px}.sechd h2{margin:0}.sechd .grow{flex:1}
-.agrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:10px}.acard{border:1px solid var(--bd);border-radius:12px;background:var(--card);padding:12px 14px;display:flex;flex-direction:column;gap:8px}.acard.next{border-color:var(--acc)}
+.arepos{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.aredit{display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--bd);padding-top:8px}.achips{display:flex;gap:6px;flex-wrap:wrap}.agrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:10px}.acard{border:1px solid var(--bd);border-radius:12px;background:var(--card);padding:12px 14px;display:flex;flex-direction:column;gap:8px}.acard.next{border-color:var(--acc)}
 .ahd{display:flex;align-items:center;gap:6px;flex-wrap:wrap}.aname{font-weight:700;font-size:1rem;margin-right:4px}.meter .mhd{display:flex;justify-content:space-between;font-size:12.5px}.meter .ml{color:var(--mut)}.meter .mv{font-weight:600}
 .mbar{height:7px;border-radius:4px;background:var(--chip);overflow:hidden;margin:3px 0}.mfill{display:block;height:100%;background:var(--acc)}.mfill.ok{background:var(--ok)}.mfill.warn{background:var(--warn)}.mfill.bad{background:var(--bad)}
 .qchat{display:flex;flex-direction:column;gap:6px;margin:10px 0}.qchat .cm{max-width:88%;padding:7px 10px;border-radius:10px;border:1px solid var(--bd)}.qchat .cm.me{align-self:flex-end;background:var(--accbg)}.qchat .cm.them{align-self:flex-start}.qchat .cm .who{font-size:11px;color:var(--mut);margin-bottom:2px}.qchat .cm .tx{white-space:pre-wrap}.qchat .cm.wait{color:var(--mut);font-size:12px}.scard.clickable{cursor:pointer}.scard.clickable:hover{border-color:var(--acc)}.mergectl{display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap}.dfplan{display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap}.nowline{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0 0;color:var(--fg)}.nowline .nowtext{display:inline-flex;gap:6px;align-items:center;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.srow .nowline{margin:2px 0 0;color:var(--mut)}.nowline .chip{font-size:11px}.rsub{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.srow .sname>span:first-child{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -1164,6 +1164,28 @@ function diskView() {
     ' — below the ' + Math.round(d.floorGiB) + ' GiB floor, so runs queue instead of starting a stage. ',
     d.reclaiming ? 'Reclaiming unused build output now…' : (d.reclaimable ? d.reclaimable + ' idle build folder(s) can go; the next check reclaims them.' : 'Nothing idle is left to reclaim: free space by hand (python3 scripts/disk_guard.py status lists what is kept and why).')])].concat(eng));
 }
+/* The repos an account can be reserved for: every repo the dashboard knows, plus every name some account already holds
+   (a repo not checked out yet keeps its chip). Names accounts.json cannot hold are left out. */
+function acctRepoChoices(as) { const s = new Set(repoNames()); as.forEach(x => (x.repos || []).forEach(r => s.add(r))); return Array.from(s).filter(r => /^[A-Za-z0-9._-]+$/.test(r)).sort(); }
+function acctReposEdit(a, as) {
+  const mine = a.repos || [], busy = S.acctBusy === a.name;
+  const kids = acctRepoChoices(as).map(r => h('button', { class: 'chip' + (mine.indexOf(r) >= 0 ? ' info' : ''), type: 'button', 'data-act': 'acct-repo', 'data-name': a.name, 'data-repo': r, 'aria-pressed': mine.indexOf(r) >= 0 ? 'true' : 'false', disabled: busy ? true : null, title: mine.indexOf(r) >= 0 ? 'Stop reserving this account for ' + r : 'Reserve this account for ' + r }, [r]));
+  const allReserved = as.every(x => x.repos && x.repos.length);
+  return h('div', { class: 'small aredit', 'data-k': 'acct-edit:' + a.name }, [h('div', { class: 'mut' }, ['Only runs of the selected repos use this account. With none selected, every repo may.']), h('div', { class: 'achips' }, kids.length ? kids : [h('span', { class: 'mut' }, ['No repo is known yet.'])]),
+    allReserved ? h('div', { class: 'mut' }, ['Every account is reserved now: a run of any other repo is refused.']) : null,
+    S.acctErr && S.acctErr.name === a.name ? h('div', { class: 'err', role: 'alert' }, [S.acctErr.text]) : null]);
+}
+async function acctRepoToggle(t) {
+  const name = t.dataset.name, repo = t.dataset.repo, a = (S.accounts || []).find(x => x.name === name); if (!a || S.acctBusy) return;
+  const cur = a.repos || [], next = cur.indexOf(repo) >= 0 ? cur.filter(r => r !== repo) : cur.concat([repo]);
+  S.acctBusy = name; S.acctErr = null; render();
+  try {
+    const r = await fetch('/api/accounts/repos', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: name, repos: next }) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) S.acctErr = { name: name, text: d.error || 'The change was not saved.' };
+  } catch (e) { S.acctErr = { name: name, text: 'The change was not saved: the dashboard did not answer.' }; }
+  S.acctBusy = null; await load(['runs']); render();
+}
 function accountsView() {
   const as = S.accounts || []; if (!as.length) return null;
   const cards = as.map(a => h('div', { class: 'acard' + (a.next ? ' next' : ''), 'data-k': 'acct:' + a.name }, [
@@ -1171,7 +1193,9 @@ function accountsView() {
       a.runs.length ? chip(a.runs.length + ' running', 'neutral') : null]),
     h('div', { class: 'small mut' }, [[a.email, a.org].filter(Boolean).join(' · ')]),
     a.expected && a.email && a.expected.toLowerCase() !== a.email.toLowerCase() ? h('div', { class: 'small', title: 'accounts.json binds this account to ' + a.expected + ', but its config dir is logged in as ' + a.email + '. The runner does not use it until it is logged in as ' + a.expected + ' again: CLAUDE_CONFIG_DIR=' + a.dir + ' claude, then /login.' }, [chip('logged in as the wrong account · not used', 'blocked')]) : null,
-    a.repos && a.repos.length ? h('div', { class: 'small', title: 'accounts.json reserves this account (repos): only runs of ' + a.repos.join(', ') + ' use it. Runs of other repos never do, also when it is the only account with room.' }, [chip('only ' + a.repos.join(', '), 'neutral')]) : null,
+    h('div', { class: 'small arepos' }, [a.repos && a.repos.length ? h('span', { title: 'accounts.json reserves this account (repos): only runs of ' + a.repos.join(', ') + ' use it. Runs of other repos never do, also when it is the only account with room.' }, [chip('only ' + a.repos.join(', '), 'neutral')]) : h('span', { class: 'mut' }, ['every repo']),
+      a.name === 'default' && as.length === 1 ? null : h('button', { class: 'chip', type: 'button', 'data-act': 'acct-edit', 'data-name': a.name, 'aria-expanded': S.acctEdit === a.name ? 'true' : 'false', title: 'Choose which repos may use this account' }, [S.acctEdit === a.name ? 'done' : 'change'])]),
+    S.acctEdit === a.name ? acctReposEdit(a, as) : null,
     a.sameLoginAs ? h('div', { class: 'small', title: 'Both config dirs are logged in with the same email, so they share one set of limits: switching between them gains nothing. Log one of them in with your other account.' }, [chip('same login as ' + a.sameLoginAs, 'blocked')]) : null,
     meter('5-hour', a.fiveHour), meter('Weekly', a.week),
     h('div', { class: 'small mut' }, [a.sampledAt ? when(a.sampledAt, 'read ') : 'never read'])]));
@@ -2351,6 +2375,8 @@ document.addEventListener('click', (e) => {
     else if (act === 'fb-verdict') { const st = fbState(t.dataset.item), cur = fbNote(fbSavedOf(), st, t.dataset.anchor); fbSetNote(st, t.dataset.anchor, cur.verdict === t.dataset.verdict ? { verdict: '', comment: '', blocking: false } : { verdict: t.dataset.verdict, comment: cur.comment, blocking: cur.blocking }); if (st.viewed[t.dataset.anchor] === undefined) fbSetViewed(st, t.dataset.anchor, true); fbKeep(t.dataset.item); render(); }
     else if (act === 'fb-send') fbSend(t.dataset.item);
     else if (act === 'fb-discard') { S.fb[t.dataset.item] = fbEmpty(); fbKeep(t.dataset.item); render(); }
+    else if (act === 'acct-edit') { S.acctEdit = S.acctEdit === t.dataset.name ? null : t.dataset.name; S.acctErr = null; render(); }
+    else if (act === 'acct-repo') acctRepoToggle(t);
     else if (act === 'usage-refresh') { S.usageBusy = true; render(); fetch('/api/accounts/refresh', { method: 'POST' }).catch(() => {}).finally(() => load(['runs'])); }
     else if (act === 'open-url') { if (/^https?:\/\//.test(t.dataset.url || '')) window.open(t.dataset.url, '_blank', 'noopener'); }
     else if (act === 'toggle-done') { S.showAll[t.dataset.repo] = !S.showAll[t.dataset.repo]; render(); }

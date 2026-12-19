@@ -35,7 +35,7 @@ import { checkDisk, diskDeps, diskReading, sweepDisk } from "./disk.ts"
 import { checkDirtyMains, dirtyMainReading } from "./mainlock.ts"
 import { api, apiGet, channelNameFor, keychainAsync, pageLink, POINTER_TEXT, questionBlocks, runSocket, type OwnerAction } from "./slack.ts"
 import { agentCounts, openerBlocks, statusBlocks, type StatusRun } from "./runstatus.ts"
-import { readAccounts, readAccountsAsync, usageDir } from "./accounts.ts"
+import { readAccounts, readAccountsAsync, setAccountRepos, usageDir } from "./accounts.ts"
 import { freshMerges, mergeDetectorEnabled, nextMerges, readMergedPrs, readMergeSeen, touchMergeWake, writeMergedPrs, writeMergeSeen, type MergedPr } from "./merges.ts"
 import { forgetPrBlockers, sh } from "./runs.ts"
 import { enableScanWorker } from "./scanpool.ts"
@@ -702,6 +702,18 @@ export async function handle(req: Request): Promise<Response> {
   // The vendored ELK worker, from the dashboard's own origin (nothing is fetched from a CDN).
   if (req.method === "GET" && path === "/vendor/elk/elk-worker.min.js") {
     return new Response(Bun.file(new URL("./vendor/elk/elk-worker.min.js", import.meta.url)), { headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "public, max-age=86400" } })
+  }
+  // The owner reserves an account for repos (or opens it again) from its card: accounts.json `repos`.
+  if (path === "/api/accounts/repos") {
+    if (req.method !== "POST") return json({ error: "method not allowed" }, 405)
+    const origin = req.headers.get("origin")
+    if (origin && origin !== `http://${host}`) return json({ error: "bad origin" }, 403)
+    const b = (await req.json().catch(() => ({}))) as { name?: unknown; repos?: unknown }
+    if (typeof b.name !== "string" || !b.name) return json({ error: "name is required" }, 400)
+    const done = setAccountRepos(b.name, b.repos)
+    if ("error" in done) return json({ error: done.error }, done.status)
+    emitChange("runs")
+    return json(done)
   }
   if (path === "/api/accounts/refresh") {
     if (req.method !== "POST") return json({ error: "method not allowed" }, 405)

@@ -394,12 +394,35 @@ each a fault a real body could plausibly hide, never line noise a formatter
 would catch, and — where a schema binds the surface — one the schema's own
 constraints permit: a mutant the database rejects is killed by the
 constraint, not by the test's assertion, and says nothing about the oracle.
-Run the suite once per mutant, locally, and record the kill table. A
-surface with more lines than one sitting is comfortable is **split across
-sittings, never truncated**: cap how many mutants you apply before you stop
-and record, never how many the surface is entitled to, and write the
-unreached lines into `## Build log` — an unproven line is exactly what this
-check exists to find.
+You write the mutants; `scripts/mutation_run.py` runs them. Write the table
+(JSON, one row per mutant: `id`, `surface`, `checklist`, `file`, an exact `find`
+text that occurs once in the file, its `replace`, the mutated `member`, and
+optionally `specs`; `--help` shows the format) and run:
+
+    python3 ${PLUGIN_ROOT}/scripts/mutation_run.py --root . --table mutants.json \
+      --test-cmd '<the repository test command with {files}>' --log <dossier> [--max N]
+
+Never apply a mutant by hand. The script refuses a dirty tree, runs the baseline once
+on the union of the specs (a red baseline exits 2 with nothing applied), applies one
+mutant at a time, runs its specs, records `KILLED` or `SURVIVED`, reverts byte for
+byte in a `finally` (an interrupt reverts too), proves `git status --porcelain` clean at
+the end, and logs `MUTATION: <k> killed, <id> SURVIVED at <file>:<line> [surface <name>]`
+per surface. A surface with more lines than one sitting is comfortable is **split across
+sittings, never truncated**: `--max N` caps how many mutants this sitting applies, never how
+many the surface is entitled to, and the rows it did not reach print and log as `UNREACHED`,
+so run it again for them — an unproven line is exactly what this check exists to find.
+
+**The spec column of the kill table comes from the importer graph, never from the
+source file's name.** The script does it for each row: it calls the
+`affected_literals.py importers` logic for the mutated file and keeps the specs that
+reference the member. A function is often tested in a spec named after another file
+(repository list functions tested in a screening spec); the recorded run took the spec
+named after the repository file, ten mutants all survived, and the false weak-test signal
+nearly sent test authors back. A row that lists `specs` none of which imports the mutated
+file is refused (`REFUSED: <id> — no listed spec imports <file>`, exit 1, before any mutant
+runs): fix the row. A row no spec imports (or none that names the member) is `NO-IMPORTER`:
+the mutant says nothing about any test, it is never reported as a survivor, and the member
+goes on the CI-only line.
 
 Route each result:
 
@@ -428,10 +451,9 @@ Route each result:
   named, so the property is strengthened or turned back into an example
   test.
 
-**Revert every mutant as you go, and prove the tree clean before you leave
-the branch.** Nothing ever commits there, so a clean status is the whole
-check. A mutant left behind by an interrupted run silently corrupts whatever
-runs next — a red baseline read as a broken harness, or a kill table computed
-against an already-mutated body, with no mechanical trace. One `## Build log`
+**The script reverts every mutant and proves the tree clean before you leave the
+branch.** Nothing ever commits there, so a clean status is the whole check; a mutant left
+behind by an interrupted run silently corrupts whatever runs next, and the script exits 2
+if the tree is not clean at the end (revert it by hand and say so). One `## Build log`
 line either way: mutants killed and survived (per surface: primary,
 usage and floor), or skipped and the reason.

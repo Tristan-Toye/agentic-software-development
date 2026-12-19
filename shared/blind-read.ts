@@ -17,7 +17,7 @@ const ADMITTED = new RegExp(`(?:^|/)(?:${BLIND_READ_DIRS.map((d) => d.replace(/[
 // A co-located test file: its basename says it is a test, wherever it sits (`deploy/scripts/foo_test.sh`
 // beside `foo.sh`). Mirrored by `HOOK_READ_FILES` in scripts/check_payload.py and by the `*_test.sh`
 // style lines of the unit test author's read and edit maps. The implementation beside it stays sealed.
-export const BLIND_READ_FILES = ["*_test.sh", "*_test.py", "*_test.go", "*.test.ts", "*.test.tsx", "*.test.js", "*.spec.ts", "*.spec.js"]
+export const BLIND_READ_FILES = ["*_test.sh", "*_test.py", "*_test.go", "*.test.ts", "*.test.tsx", "*.test.js", "*.test.jsx", "*.spec.ts", "*.spec.tsx", "*.spec.js", "*.spec.jsx"]
 
 const ADMITTED_FILE = new RegExp(
   `(?:^|/)[^/]+(?:${BLIND_READ_FILES.map((g) => g.slice(1).replace(/[.]/g, "\\.")).join("|")})$`,

@@ -73,7 +73,9 @@ Python, Ruby) that the build added to its files, the test authors' citations,
 and keeps the test code); the ROUND CHECK (`run_gates.py ... --round
 --affected-since <sha of the last round's head>`: its lint gates, deferred
 until now, run for the first time and print `CONTRACT-DOCS: none in the tree`;
-fix what they find before the commit); commit the strip
+fix what they find before the commit); commit the stripfix what they find before the commit; a gate marked `[deferred: strip]` runs
+here too, and again on every later round check, after each Phase 7 fix round);
+commit the strip
 through the hooks; log `CONTRACT-DOCS: stripped <N> comment(s) on
 <sha>`. A `MIXED` line is a comment that holds base lines: edit it by hand,
 then run the strip again. The guards refuse a push that still carries the
@@ -89,7 +91,7 @@ the host's equivalent; on a host with no CLI the push alone triggers a
 pipeline whose branch pattern matches — and wait for the run in one call:
 `python3 ${PLUGIN_ROOT}/scripts/wait_ci.py --pr <N> --log <live dossier>` (under the
 runner, end the turn with `RUNNER: WAITING ci:<N>` instead: the runner runs it and answers
-`CI RESULT <N>: green|red|timeout|never-started|no-verdict ...` (`no-verdict`: every check was skipped, so CI verified nothing and this is not a green; take the verdict from the gates and the tests you run yourself and never wait on CI for that head again; `never-started`: CI did not run, it did not fail; never wait on that PR again, end `RUNNER: FAILED CI never started on PR <N>: ...`; a conflicting parent PR never reaches you while the runner can resolve it: it starts the resolve-merge run itself and waits; if you still get a never-started naming the parent, do not resolve it yourself or ask the owner, end with `RUNNER: FAILED CI not started on PR <N>: its parent PR still conflicts`); the rest of this paragraph then reads the same). It polls silently,
+`CI RESULT <N>: green|red|timeout|never-started|vacuous ...` (`vacuous`: every check was skipped, so CI verified nothing and this is not a green; take the verdict from the gates and the tests you run yourself and never wait on CI for that head again; `never-started`: CI did not run, it did not fail; never wait on that PR again, end `RUNNER: FAILED CI never started on PR <N>: ...`; a conflicting parent PR never reaches you while the runner can resolve it: it starts the resolve-merge run itself and waits; if you still get a never-started naming the parent, do not resolve it yourself or ask the owner, end with `RUNNER: FAILED CI not started on PR <N>: its parent PR still conflicts`); the rest of this paragraph then reads the same). It polls silently,
 exits with the checks' verdict, and prints each failed job's log as a
 bounded digest parsed from the whole log. The exit status is the runner's
 and the counts are summed from the whole log by the parser, never a verdict
@@ -99,11 +101,7 @@ a line the digest names. With `--log` it appends `SUITE: ci run <url> on <sha> �
 that did not start, or that failed before the suite ran — a checkout error,
 a missing secret, a cache step — is not a verdict: exit-2 semantics. Fix the
 CI wiring on your branch, or fall back to `local` for this head and log why.
-**A run in which no check passed is not a verdict either** (exit 9; the logged
-line ends `; no check ran: not a verdict`). A workflow that triggers only for
-another base branch reports its jobs as skipped, and nothing failed because
-nothing ran. Never log such a run as green: this head's verdict is the round
-check and the tests you run yourself.
+**`vacuous` is not green.** `wait_ci.py` exits 9 (the runner sends `CI RESULT <N>: vacuous <check names>`) when no check ran a job: every check was skipped, for example a PR stacked on a feature branch whose quality workflow triggers only on pull requests into the main branch. Nothing was verified. Never log `CI: green`; log `CI-COVERAGE: vacuous — <check names> skipped; evidence: <the local round checks that ran>` and do not wait on that head again. Phase 9 states it in the PR description.
 **A repository-declared recovery is not a question.** A repo can declare, in
 `.agentic/ci-recover.json`, a check that only its own command clears (the sealed
 secrets backup lacking a name this change made required: the command reseals it in
@@ -167,6 +165,29 @@ whatever the build log says beside it.
 Detail: `ref_section` with `phase-6-conditional` and the heading "First, check whether the target branch has moved, and sync now". (before you arbitrate anything.)
 
 **After a sync that merged a moved base, census the merged-in files before the next suite run.** Run the Phase 3 `CENSUS:` searches again over `git diff --name-only <pre-sync head>..HEAD` and route each hit like Phase 3: an owner per hit, a test file to the test-author correction, a harness script a row-4 fix. Log `CENSUS-SYNC: <files the merge added or changed> — <literal searched> — <hits and owner | none>` before the next `SUITE:` line; `validate_pipeline.py` warns on a `SYNC: merged` line followed by a `SUITE:` line with no `CENSUS-SYNC:` between them.
+
+**Rule on the whole round, then correct once per package.****Run the repository's autofix before arbitrating a lint or format finding on a
+test file (#859).** Blind test authors cannot run the linter. When the gates
+file has an `autofix:` line, `run_gates.py --round --affected-since` runs it on
+the changed test files before the gates and prints `AUTOFIX: ran on N changed
+test file(s)`; only the findings it leaves go to a correction. Without the line,
+run the repository's lint `--fix` and formatter on the changed test files
+yourself, then re-run the round check. An edit the formatter alone produced
+(whitespace, wrapping, trailing commas, quotes, braces) is a harness edit:
+`check_harness_edit.py` exits 0 on it (`formatter-only`), so a formatting-only
+finding never goes back to a test author as a correction round.
+
+**Probe the whole file before ruling a failure in a test case that holds several
+assertions (#869).** The runner stops a test case at its first failed
+expectation, so each round shows only the next failing one (several page
+budgets in one `it`, a table of cases in one test). Before a row 1h or row 2
+ruling on such a test, list every failing assertion of the file: run each
+assertion alone, or relax the failed expectation temporarily on a scratch copy
+and re-run. Rule once on the whole list, ask the owner at most one question
+covering all of it, and write every failing assertion into the `CORRECTION:`
+(one correction per file, not one per round). When the test is a pre-existing
+one a contract change broke, `whole_value_census.py` (Phase 2) names the
+assertions before the first run.
 
 **Rule on the whole round, then correct once per package.** Collect every
 failing test of the round before you rule on any; rule on each one by the

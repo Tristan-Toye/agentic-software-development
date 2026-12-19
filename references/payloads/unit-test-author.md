@@ -218,6 +218,16 @@ staged contract can never leak into a commit.
 
 ## Field rules that matter
 
+- **Write assertion lines that pass the usual lint rules (#859).** A blind author
+  cannot run the linter; the rules that most often fail on assertion lines are
+  string coercion of a non-string (`no-base-to-string`: format the value
+  yourself or compare the field), `.sort()` with no comparator
+  (`require-array-sort-compare`: pass `(a, b) => a.localeCompare(b)` or a numeric
+  comparator), a one-line `if` or arrow body with no braces (`curly`: write the
+  braces), and a long assertion the formatter wraps (write it wrapped). A
+  repository whose profile lists other rules in `REPO_KNOWLEDGE` outranks this
+  list. The orchestrator runs the repository's autofix on the file after the
+  return, so only a finding the autofix cannot fix comes back as a correction.
 - **A negative test's input passes every other documented guard.** A line
   whose outcome is refused, `None`, `Ok(None)` or no event is tested with its
   `input:` — one that every other guard on that path admits — so the test
@@ -267,6 +277,20 @@ staged contract can never leak into a commit.
   slice, not a whole file: `stage_surface.py stage --root X --ref <sha>
   --name <n> PATH#Type[,Type2]` writes only those declarations and the
   same-file declarations they reach, with their doc comments.
+- **`SUPPORT` stages the signature of every collaborator the unit must mock
+  (#857).** `compose_payloads.py` reads the imports of each contract file at the
+  contract commit (TS/JS named imports, Python from-imports), and for each
+  imported function, const or class that lives in another repository file and
+  is not a contract member it appends a `# collaborator <name> (existing, <file>;
+  signature only, ...)` block to `SUPPORT`: the signature, never the body. A
+  package import is skipped. `check_payload.py` flags an imported function or
+  const whose signature no staged text carries, naming it: the spawn would
+  return `GAP: cannot mock <name>`. Stage the result and error shapes a
+  signature names too (the type closure above).
+- **A `const` contract member is staged with its whole initializer (#871).** A
+  zod schema (`export const X = z.strictObject({...})`) or an `as const` table
+  is its own contract: `stage_surface.py stage ... PATH#X` writes the
+  declaration with its initializer (up to 200 lines), beside the derived type.
 - **A measured pin is never guessed, and is not a `GAP:` (#774).** A size,
   token, byte or query budget that a test pins is set by measuring the merged
   code, by the package that changes the measured artifact. A payload that

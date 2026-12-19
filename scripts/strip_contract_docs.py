@@ -46,6 +46,14 @@ guard of `git push`, used by hooks/bash_guard.py, gate_commit.py --push and fix_
 `docs_present(root)` (read by run_gates.py to defer the lint gates). Both of the last two act only when the
 profile says `contract_docs: strip_before_push`, and fail open on any error.
 
+Contract paths are literal: `app/(group)/[param]/x.ts` is a path, never a glob (#884). A named source file
+that does not resolve counts; when the contract names files and none resolves, every mode fails with
+`resolved 0 of N contract files` and never reports clean. A `### New:`/`### Changed:` subsection with no code
+block is skipped with `skipped: <heading> (no code block)` (#837), unless it names a source file: then it is a
+prose-specified member and every doc comment the build added to that file goes (`prose: <heading>`, #842).
+Doc comments on members of an inline type literal (`f({ a }: { /** doc */ a: string })`) go too (#880). Every
+run prints `left behind: N` contract comment blocks (0 expected).
+
 After the strip the same check that `docs_present()` reads (`leftovers()`: every contract member whose doc block
 is still on disk, whatever the diff says) runs on the working tree. Each member found is printed `LEFT file:line
 name`, and the exit is 1. `docs_present()` and `--check` read the same predicate, so a stripped tree is
@@ -173,7 +181,7 @@ def _fallback_surface(root: str, dossier: str) -> dict:
     with open(path, encoding="utf-8") as fh:
         lines = fh.read().splitlines()
     try:
-        blocks = dossier_edit.contract_blocks(lines)
+        blocks = dossier_edit.contract_blocks(lines, skipped=[])  # a data subsection is skipped (#837)
     except dossier_edit.Refused as err:
         raise Unusable(f"{path}: {err}") from err
     files: list[str] = []
@@ -191,9 +199,70 @@ def _fallback_surface(root: str, dossier: str) -> dict:
     return {"files": files, "symbols": symbols}
 
 
+def _path_token(token: str) -> str:
+    """A heading token as a literal path: a stray unmatched `(`/`)` or trailing `:` is dropped, a balanced
+    `(app)` or `[slug]` segment stays (#852 grammar, `footprint_paths.py`)."""
+    import footprint_paths
+    token = footprint_paths.clean_path(token.strip("`").rstrip(":"))
+    while token.endswith(")") and token.count(")") > token.count("("):
+        token = token[:-1]
+    return token
+
+
+def contract_named(lines: list[str]) -> list[str]:
+    """Every source file path the `###` headings under `## Contract` name, in order, as literal paths:
+    brackets and parentheses are path characters (#884), never a glob."""
+    out: list[str] = []
+    inside = False
+    for line in lines:
+        if line.startswith("## "):
+            inside = line[3:].strip().strip("`").lower() == "contract"
+            continue
+        if not inside or not line.startswith("### "):
+            continue
+        for tok in re.findall(r"[^\s`'\",;]+", line[4:]):
+            tok = _path_token(tok)
+            if tok and lang_of(tok) and tok not in out:
+                out.append(tok)
+    return out
+
+
+def _with_prose(root: str, dossier: str, surface: dict) -> dict:
+    """Add what the code blocks do not show: SURFACE["named"] (every source file the contract's headings name),
+    the `### Changed:`/`### New:` subsections with no code block that name a source file (a prose-specified member:
+    every doc comment the build added to that file is a contract comment, #842) and SURFACE["skipped"] (the
+    other subsections with no code block: a JSON fixture, a table; a note, never an error, #837)."""
+    try:
+        import dossier_edit
+        with open(resolve_dossier(root, dossier), encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+        skipped: list[tuple[str, str]] = []
+        dossier_edit.contract_blocks(lines, skipped=skipped)
+    except Exception:  # noqa: BLE001 - the surface alone is still usable
+        return surface
+    surface["named"] = contract_named(lines)
+    surface["prose"], surface["skipped"] = [], []
+    files = list(surface.get("files", []))
+    for heading, path in skipped:
+        if lang_of(path):
+            surface["prose"].append(heading)
+            if path not in files:
+                files.append(path)
+        else:
+            surface["skipped"].append(heading)
+    surface["files"] = files
+    return surface
+
+
 def contract_surface(root: str, dossier: str) -> dict:
-    """{"files": [...], "symbols": [{"file", "name"}]} of one dossier. The one swap point: the sibling
-    `contract_surface.py` when present, else the fallback reading the dossier's `## Contract` blocks."""
+    """{"files": [...], "symbols": [{"file", "name"}]} of one dossier, plus "named", "prose" and "skipped"
+    (see `_with_prose`). Reads the sibling `contract_surface.py` when present, else the dossier's
+    `## Contract` blocks."""
+    return _with_prose(root, dossier, _surface_of_blocks(root, dossier))
+
+
+def _surface_of_blocks(root: str, dossier: str) -> dict:
+    """The one swap point for the members the code blocks declare."""
     script = os.path.join(HERE, "contract_surface.py")
     if os.path.isfile(script):
         # --declared: the members the dossier declares, whether or not they carry a doc comment in the working
@@ -391,6 +460,7 @@ class Edit:
     insert: list[str]   # lines inserted at `at` (default: the first removed line)
     mixed: bool = False
     at: int | None = None
+    inline: bool = False  # INSERT is the rewritten line of an inline comment, not a kept tag
 
 
 def plan_text(rel: str, text: str, base_text: str | None, names: set[str] | None) -> list[Edit]:
@@ -452,6 +522,68 @@ def plan_text(rel: str, text: str, base_text: str | None, names: set[str] | None
                 edits.append(Edit(rel, removed[0] + 1, label, removed, tags, at=block.start))
         else:
             edits.append(Edit(rel, block.start + 1, label, [], [], mixed=True))
+    return edits + inline_edits(rel, text, base_text, names)
+
+
+def _line_starts(lines: list[str]) -> list[int]:
+    starts = [0]
+    for line in lines[:-1]:
+        starts.append(starts[-1] + len(line) + 1)
+    return starts
+
+
+def inline_docs(rel: str, text: str, names: set[str] | None) -> list[tuple[int, int, int, int, str]]:
+    """The `/** ... */` comments of a TypeScript/JavaScript file that share a line with code, on a surface
+    declaration: the members of an inline type literal, `f({ a }: { /** doc */ a: string; /** doc */ b?: number })`
+    (#880). (first line, last line, start offset, end offset, label); a lint directive and a promise citation
+    are never listed."""
+    if lang_of(rel) != "ts" or "/**" not in text:
+        return []
+    lines = text.split("\n")
+    starts = _line_starts(lines)
+    out = []
+    for a, b, body in scan_comments(text, "ts"):
+        if not text.startswith("/**", a) or text.startswith("/**/", a) or PROMISE.match(body):
+            continue
+        first = max(k for k in range(len(starts)) if starts[k] <= a)
+        last = max(k for k in range(len(starts)) if starts[k] <= b - 1)
+        if not (text[starts[first]:a].strip() or text[b:starts[last] + len(lines[last])].strip()):
+            continue  # a comment on its own lines: doc_blocks owns it
+        if JSDOC_DIRECTIVE.match(body.strip("* \t\n")):
+            continue
+        name = decl_name(lines[first], "ts")
+        block = Block(first, last, "delimited", first, name, _containers(lines, first, "ts"))
+        if block.name is None:
+            block.name = block.containers[0] if block.containers else None
+        if on_surface(block, names):
+            out.append((first, last, a, b, block.name or "?"))
+    return out
+
+
+def inline_edits(rel: str, text: str, base_text: str | None, names: set[str] | None) -> list[Edit]:
+    """One edit per inline doc comment (`inline_docs`) whose lines the build added; the code stays."""
+    found = inline_docs(rel, text, names)
+    if not found:
+        return []
+    lines = text.split("\n")
+    base_lines = base_text.split("\n") if base_text is not None else []
+    added: set[int] = set()
+    for tag, _a1, _a2, b1, b2 in difflib.SequenceMatcher(None, base_lines, lines, autojunk=False).get_opcodes():
+        if tag in ("insert", "replace"):
+            added.update(range(b1, b2))
+    starts = _line_starts(lines)
+    by_line: dict[tuple[int, int], list[tuple[int, int, str]]] = {}
+    for first, last, a, b, label in found:
+        if all(k in added for k in range(first, last + 1)):
+            by_line.setdefault((first, last), []).append((a, b, label))
+    edits: list[Edit] = []
+    for (first, last), spans in sorted(by_line.items()):
+        origin = starts[first]
+        seg = text[origin:starts[last] + len(lines[last])]
+        for a, b, _label in sorted(spans, reverse=True):  # right to left keeps the offsets valid
+            before, tail = seg[:a - origin], seg[b - origin:].lstrip()
+            seg = (before.rstrip() + tail) if tail[:1] in (",", ";", ")", "}", "]") else (before + tail)
+        edits.append(Edit(rel, first + 1, spans[0][2], list(range(first, last + 1)), [seg] if seg.strip() else [], at=first, inline=True))
     return edits
 
 
@@ -495,7 +627,7 @@ def merge_base(root: str, ref: str) -> str:
 
 
 def show(root: str, ref: str, path: str) -> str | None:
-    rc, out = git(root, "show", f"{ref}:{path}")
+    rc, out = git(root, "cat-file", "-p", f"{ref}:{path}")  # not `show`: it exits 0 with no text for a missing file in a `[param]` folder
     return out if rc == 0 else None
 
 
@@ -558,6 +690,11 @@ def leftover_text(rel: str, text: str, base_text: str | None, names: set[str] | 
         if block.kind == "delimited" and JSDOC_DIRECTIVE.match(whole):
             continue
         out.append(Edit(rel, block.start + 1, block.name or "?", list(span), []))
+    seen: set[int] = set()
+    for first, last, _a, _b, label in inline_docs(rel, text, names):
+        if first not in seen and not all(lines[k].strip() in base_set for k in range(first, last + 1)):
+            seen.add(first)
+            out.append(Edit(rel, first + 1, label, list(range(first, last + 1)), []))
     return out
 
 
@@ -762,9 +899,18 @@ def report(edits: list[Edit], verb: str) -> list[str]:
             out.append(f"MIXED {e.file}:{e.line} {e.name} — the comment holds base lines and added delimiters; "
                        f"left as it is, edit it by hand")
         else:
-            kept = f", kept {len(e.insert)} line(s) as {', '.join(sorted({l.split()[1] for l in e.insert if len(l.split()) > 1}))}" if e.insert else ""
+            kept = "" if e.inline else f", kept {len(e.insert)} line(s) as {', '.join(sorted({l.split()[1] for l in e.insert if len(l.split()) > 1}))}" if e.insert else ""
             out.append(f"{verb} {e.file}:{e.line} {e.name} — {len(e.removed)} line(s){kept}")
     return out
+
+
+def unresolved(root: str, surface: dict, ref: str | None) -> tuple[int, list[str]]:
+    """(how many source files the contract names, those that do not resolve): a named file resolves when
+    it is on the surface and exists in the tree (or at REF). A contract that names files and resolves none
+    is never reported clean (#884)."""
+    named = surface.get("named", [])
+    on = set(surface.get("files", []))
+    return len(named), [f for f in named if f not in on or _read(root, ref, f) is None]
 
 
 def surface_for(root: str, dossier: str | None, all_changed: bool, base: str, ref: str | None) -> dict:
@@ -1194,8 +1340,89 @@ def selftest() -> int:
                 os.environ.pop("ASD_PROFILE", None)
             else:
                 os.environ["ASD_PROFILE"] = saved
+    _selftest_shapes(check)
     print("selftest: " + ("FAIL" if bad else "ok"))
     return 1 if bad else 0
+
+
+ROUTE = "apps/web/app/(app)/[orgSlug]/x.tsx"
+ROUTE_BASE = "// base comment\nexport function Page(): number {\n  return 1\n}\n\n// kept base note\nexport function Old(): number {\n  return 2\n}\n"
+ROUTE_HEAD = ("// base comment\n/** The page. */\nexport function Page({ a }: { /** doc */ a: string; /** doc */ b?: number }): number {\n"
+              "  return 1\n}\n\n// kept base note\nexport function Old(): number {\n  return 2\n}\n")
+ROUTE_DOSSIER = ("---\nid: W-10\n---\n## Contract\n\n### New: `" + ROUTE + "`\n\n```ts\nexport function Page(): number;\n```\n\n"
+                 "### Changed: `src/prose.ts`\n\nExtra returns 3.\n\n### New: `fixtures/data.json`\n\nA JSON fixture, no code block.\n\n"
+                 "## Work packages\n")
+INLINE_WANT = "// base comment\nexport function Page({ a }: { a: string; b?: number }): number {\n  return 1\n}\n"
+
+
+def _selftest_shapes(check) -> None:
+    """#880 inline type literals, #837 a subsection with no code block, #842 prose-specified members,
+    #884 bracket and parenthesis paths and `resolved 0 of N`."""
+    names = {"f", "Comp"}
+    one = "export function f({ a }: { /** doc */ a: string; /** doc */ b?: number }) {}\n"
+    got = apply_edits(one, plan_text("a.tsx", one, "", names))
+    check("inline type literal (#880): the one-line members lose their doc", got == "export function f({ a }: { a: string; b?: number }) {}\n", got)
+    check("inline type literal (#880): the leftover check sees them before the strip",
+          len(leftover_text("a.tsx", one, "", names)) == 1 and leftover_text("a.tsx", got, "", names) == [])
+    multi = "export function Comp({ a }: {\n  /** doc a */\n  a: string;\n  // line b\n  b?: number;\n}) {}\n"
+    check("inline type literal (#880): multi-line members lose their doc",
+          apply_edits(multi, plan_text("a.tsx", multi, "", names)) == "export function Comp({ a }: {\n  a: string;\n  b?: number;\n}) {}\n")
+    check("inline type literal (#880): a base comment is never touched", plan_text("a.tsx", one, one, names) == [])
+    check("inline type literal (#880): a function off the surface keeps its doc", plan_text("a.tsx", one, "", {"zzz"}) == [])
+    check("contract_named (#884): brackets and parentheses are path characters",
+          contract_named(["## Contract", "### New: `" + ROUTE + "`", "### Changed: " + ROUTE + " (note)", "## Next"]) == [ROUTE])
+
+    with tempfile.TemporaryDirectory() as td:
+        repo = os.path.join(td, "r")
+        env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+               "GIT_COMMITTER_EMAIL": "t@t", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
+
+        def g(*a: str) -> None:
+            subprocess.run(["git", "-C", repo, *a], capture_output=True, text=True, env=env, check=True)
+
+        def put(rel: str, body: str) -> None:
+            full = os.path.join(repo, rel)
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            with open(full, "w") as fh:
+                fh.write(body)
+
+        def cli(*args: str) -> subprocess.CompletedProcess:
+            return subprocess.run([sys.executable, __file__, "--root", repo, "--dossier", os.path.join(repo, "d.md"), "--base", "main", *args],
+                                  capture_output=True, text=True)
+
+        subprocess.run(["git", "init", "-q", "-b", "main", repo], check=True, env=env)
+        put(ROUTE, ROUTE_BASE)
+        put("src/prose.ts", "// base comment\nexport function Old(): number {\n  return 2\n}\n")
+        g("add", "-A")
+        g("commit", "-q", "--no-gpg-sign", "-m", "base")
+        g("checkout", "-q", "-b", "feat/W-10-x")
+        put(ROUTE, ROUTE_HEAD)
+        put("src/prose.ts", "// base comment\n/**\n * Prose-specified member.\n */\nexport function Extra(): number {\n  return 3\n}\n"
+            "\nexport function Old(): number {\n  return 2\n}\n")
+        put("d.md", ROUTE_DOSSIER)
+        g("add", "-A")
+        g("commit", "-q", "--no-gpg-sign", "-m", "build")
+        r = cli("--worktree-check")
+        check("--worktree-check finds the docs under app/(group)/[param] (#884)",
+              r.returncode == 1 and "x.tsx" in r.stdout and "resolved 0" not in r.stdout, r.stdout + r.stderr)
+        r = cli()
+        out = open(os.path.join(repo, ROUTE)).read()
+        check("--dossier strips a contract file under app/(group)/[param] and its inline type literal (#884, #880)",
+              r.returncode == 0 and out == ROUTE_BASE.replace("export function Page(): number", "export function Page({ a }: { a: string; b?: number }): number"), r.stdout + r.stderr + out)
+        prose = open(os.path.join(repo, "src", "prose.ts")).read()
+        check("a prose `### Changed:` member loses its doc, a base comment stays (#842)",
+              "Prose-specified" not in prose and prose.startswith("// base comment\n"), prose)
+        check("a subsection with no code block is skipped with a note, never an error (#837)",
+              "skipped: New: `fixtures/data.json` (no code block)" in r.stdout and "prose: Changed: `src/prose.ts`" in r.stdout, r.stdout)
+        check("the strip prints the count of contract comment blocks left behind (#842)", "left behind: 0" in r.stdout, r.stdout)
+        r = cli("--worktree-check")
+        check("--worktree-check is clean after the strip", r.returncode == 0 and "left behind: 0" in r.stdout, r.stdout + r.stderr)
+        # A contract that names files, none of which resolves, is never clean (#884).
+        put("d.md", ROUTE_DOSSIER.replace(ROUTE, "apps/web/app/(app)/[orgSlug]/missing.tsx").replace("src/prose.ts", "src/gone.ts"))
+        for mode in (["--worktree-check"], [], ["--check"]):
+            r = cli(*mode)
+            check("resolved 0 of N contract files fails (%s) (#884)" % (mode[0] if mode else "strip"),
+                  r.returncode == 1 and "resolved 0 of 2 contract files" in r.stdout, r.stdout + r.stderr)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1215,6 +1442,15 @@ def main(argv: list[str] | None = None) -> int:
         base = merge_base(root, a.base or default_base(root))
         ref = "HEAD" if a.check else None
         surface = surface_for(root, a.dossier, a.all_changed, base, ref)
+        for heading in surface.get("skipped", []):
+            print(f"skipped: {heading} (no code block)")
+        for heading in surface.get("prose", []):
+            print(f"prose: {heading} (no code block; every doc comment the build added to that file is stripped)")
+        total, missing = unresolved(root, surface, ref)
+        if total and len(missing) == total:
+            print(f"CONTRACT-DOCS: FAIL — resolved 0 of {total} contract files ({', '.join(missing)}); "
+                  f"check the paths in the dossier's `## Contract` and the tree")
+            return 1
         if a.check or a.worktree_check:
             found = outstanding(root, surface, base, ref)
             for line in report(found, "DOC"):
@@ -1224,7 +1460,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"CONTRACT-DOCS: FAIL — {where} adds {len(found)} contract doc comment(s) over "
                       f"{len({e.file for e in found})} file(s); run strip_contract_docs.py and commit")
                 return 1
-            print(f"CONTRACT-DOCS: clean — {where} adds no contract doc comment ({len(surface['files'])} surface file(s))")
+            print(f"CONTRACT-DOCS: clean — {where} adds no contract doc comment ({len(surface['files'])} surface file(s)); "
+                  f"left behind: 0")
             return 0
         edits = strip(root, surface, base)
         for line in report(edits, "STRIP"):
@@ -1239,6 +1476,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(f"CONTRACT-DOCS: stripped {len(done)} comment(s) in {len({e.file for e in done})} file(s)"
                   + (f"; {len(mixed)} MIXED left for a hand edit" if mixed else ""))
+        print(f"CONTRACT-DOCS: left behind: {len(left)} contract comment block(s) (0 expected)")
         if left:
             print(f"CONTRACT-DOCS: FAIL — {len(left)} contract member(s) still carry a doc block on disk "
                   f"({len({e.file for e in left})} file(s)); remove them by hand")

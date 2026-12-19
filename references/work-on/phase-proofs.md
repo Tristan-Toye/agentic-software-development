@@ -110,6 +110,16 @@ stubbed member shows an error instead of the base.
    visited once, a visit allows 90 s and the whole pass 300 s. A failed visit
    is logged (`warmup: failed <url>` on stderr) and ignored. `--no-warmup`
    skips it, for a stack that is already compiled (a production build).
+
+   **Route preflight.** After `proofs.stack.register` and before the warm-up,
+   `capture` requests each `goto` of the phase's flows once, with a session of
+   its own from `proofs.login`, and stops before any screenshot when a route is a
+   404, redirects to a sign-in page, or is a not-found page served with status 200
+   (`PROOF-PREFLIGHT: blocked ...`, one line per route with its status and final
+   URL). Fix the route in `steps.json`. When the route needs a role the proof login
+   lacks, raise that role in the worktree's own database for the capture, restore it
+   afterwards, and log both as a ruling. `--no-preflight` skips it, only for a flow
+   that starts on a page that is meant to be absent at the base.
 3. **Check it.** `proof_run.py verify --root <X> --dossier <ID> --bundle <the before bundle> --log <live dossier>`.
    A failed flow at the base is a proof-script defect: fix the step list and
    capture again. Exit 2 (`proofs.stack.up` or `proofs.stack.url` not set) is
@@ -186,7 +196,9 @@ When the suite is first green (Phase 6), before the review:
    now says so): finish the step list. You may add steps after a flow's
    `before` shot, now that the new elements have names; never change the steps
    up to it, so the before and after show the same path. Then
-   `proof_run.py capture --root <X> --dossier <ID> --phase after`.
+   `proof_run.py capture --root <X> --dossier <ID> --phase after`. The route preflight
+   (Phase 2, step 2) runs here too: a route that answers 404 or sends the proof login to
+   sign-in stops the capture before any screenshot.
 3. **Check.** `proof_run.py verify --root <X> --dossier <ID> --log <live dossier>`
    writes `PROOF-VERIFY:`. Every problem it lists is fixed before the review:
    a step that failed, a page error, a PNG of the wrong width, a video that

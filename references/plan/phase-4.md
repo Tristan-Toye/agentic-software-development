@@ -181,11 +181,65 @@ that will never see the tests. The contract is the only thing they share.
 
 **A call-site list names every registry (`Registries:`).** When the contract adds a member of an enumerated kind (a table, a route or page, a permission, a tool), grep the repository for an existing sibling's identifier (an existing table's schema export, an existing page's path). Each hit that holds the sibling only as one entry of a list or map is a whole-kind registry: a seed policy, a map of shared pages, a permission table. List every one on one `Registries: <path> — <what it lists>` line of `## Contract`, and give each to a work package or make it a contract-commit item: a registry in no package's `OWNED_PATHS` is a call site the build finds only after the merge. Write `Registries: none — <what was grepped>` when there is none.
 
+**Fixtures and coverage specs are registries too (#860).** Run the sibling grep with no file-type filter: a JSON fixture directory, a snapshot, a seed file that holds one entry per member of the kind is a registry, and so is a spec that imports the source registry and iterates it (`for … of`, `Object.keys`, `.each`) to assert that every member has such an entry. Grep the specs that import the registry for those loops as well. Name both on the `Registries:` line and give them to a package. Worked example: the contract adds a chat tool `searchOrders`. `grep -rn "listVendors" .` (an existing sibling tool, no `--include`) hits `src/chat/tools/index.ts` (the source registry) and `tests/fixtures/chat-transcripts/listVendors.json` (a fixture directory with one transcript part per tool), and the grep of specs that import `tools/index.ts` finds `tests/chat/tool-coverage.spec.ts`, which loops over the registry and loads `chat-transcripts/<tool>.json`. The line reads `Registries: src/chat/tools/index.ts — chat tools; tests/fixtures/chat-transcripts/ — one transcript part per tool; tests/chat/tool-coverage.spec.ts — asserts a fixture for each registered tool`, and the fixture directory belongs to the package that adds the tool, so the coverage spec is green at the first test round, not the second. The contract reviewer asks the same question of each new tool or table: are its fixture and coverage registries listed?
+
+**A returned type the contract widens gets a census of whole-value assertions (#858).** When the contract adds a member to an existing returned type (a field on a union variant, a key on a result object), list the pre-existing specs that assert a value of that type whole (`python3 scripts/whole_value_census.py --root . --member <producer>`: one row per `toEqual`, `toStrictEqual`, snapshot or `assert_eq!`) and give each to a work package, so the build does not find them one failing line at a time.
+
+**A store-port member that writes names the schema rules of its tables (#863).** For each writing member, the doc comment carries one `Schema rules:` line that lists each CHECK, foreign key, unique index, generated column or trigger of the written tables that refuses a row or derives a value, with the outcome per adapter. A fact stored in two columns names one source of truth. Say what the store refuses, never only what it does not check: a blind author reads "accepts".
+
+  NO: `/// Inserts the edge. Does not validate the graph id.`
+
+  YES: `/// Inserts the edge. Schema rules: CHECK edge.graph_id = node.graph_id (source of truth: the node's graph id) — Postgres: error naming constraint edge_graph_id_matches; in-memory: the same refusal (error GraphMismatch). UNIQUE (graph_id, from, to) — both adapters: error Duplicate.`
+
+A rule an adapter cannot enforce is a named divergence on that line, never silence. The contract reviewer flags a writing member whose doc names no schema rule while its tables carry constraints.
+
+**A member whose argument switches its path states each boundary case once per value of that argument (#875).** An authority token (`clearance: T | null`), a dry-run flag or a caller kind selects a path: write the boundary cases (empty input, every item already done, nothing chosen) as a table, mode by case, and never once for the member.
+
+  NO: `Returns 0 for an empty award plan.` (what is a plan whose targets were all awarded? what does an empty plan mean with a clearance?)
+
+  YES: a table in the doc comment: `| case | clearance = null (buyer path) | clearance = token (approval path) |` with rows `empty plan`, `all targets already awarded`, `nothing chosen`, each cell the observable outcome.
+
+The contract reviewer reports a member whose boundary cases are stated for one mode only.
+
 **A contract for a behaviour-preserving move cites the base body.** When `## Approach` promises "no behaviour change", each behaviour the contract keeps is one `KEPT: <behaviour> — base <path:line>` line, and every doc comment that states how a moved member behaves (the order of two side effects, which value a loop sees first, the exact text of an error) carries the same base `path:line`. Copy the base doc comment's words, or check your words against the cited lines before the fan-out. A sentence with no base citation is not a promise: do not send it to a test author. The test authors get the cited base lines beside each `KEPT:` line (`BASE_LINES`, `references/payloads/`). `plan_gates.py` warns on a move with no `KEPT:` line or a `KEPT:` line with no citation, and the contract reviewer asks "cited from the base body, or paraphrased?".
 
 **Export a member only when a non-test module imports it.** For each exported member of a stub file, ask: who imports this outside its own file, in production code? Name the importer on an `Importers: <member> — <production path>` line. A member with no such reader is module-local, or `Unused-export ignore: <member> — <why>` names the ignore entry that covers it. A repository's dead-export gate (knip `--production`) fails on an export only its own module or a test reads, and the fix is a contract amendment after the fan-out. `plan_gates.py` warns on an `export` of the contract's code blocks that no such line names (TypeScript and JavaScript; no mechanical check can read another language's visibility or a repository's importers at plan time, so the contract reviewer asks the same question there).
 
 **A promise about a dependency's failure path needs a probe.** When a contract line states which error comes back from a third-party call, its text or class, or when it arrives, a source citation is not enough: a second file (a wrapper type picked by method resolution, an async completion that resolves on enqueue) can override the cited line. Build a probe against the locked version (a test or scratch binary with the workspace lockfile), run it, and write the printed output on a `PROBE: <command> -> <observed output> (<package>@<version>)` line next to the citation. A promise with no probe output is marked `(unproven)`. An `(unproven)` mark is a defect at `ready`, and `check_payload.py` refuses a test-author payload that carries it: probe it or drop the promise.
+
+#### Contract shape rules a mechanical check enforces (#851, #854, #855, #862, #873, #876)
+
+`validate_pipeline.py` refuses each of these before the fan-out (`--pre-fanout`; the first two also at plan time), so write them right the first time.
+
+**Name a repeated object shape once.** An object type literal that two or more members repeat (an args bag, a scope, a query string) is one exported `type` alias in the module that owns it, and every member names it.
+
+```ts
+// NO: the literal repeats
+export function list(args: { orgId: string; limit?: number }): Promise<Row[]>
+export function count(args: { orgId: string; limit?: number }): Promise<number>
+// YES: one alias
+export type ListArgs = { orgId: string; limit?: number }
+export function list(args: ListArgs): Promise<Row[]>
+export function count(args: ListArgs): Promise<number>
+```
+
+**Declare a table or a framework function by its initializer.** `PgTable` and `InngestFunction` erase the column types and type arguments every importer reads, so the stub cannot be written faithfully.
+
+```ts
+// NO
+export const orders: PgTable /* columns: id, organizationId */
+// YES: the inferred type is the contract
+export const orders = pgTable('orders', { id: uuid('id'), organizationId: uuid('organization_id') })
+export const sync = inngest.createFunction({ id: 'sync' }, { event: 'orders/sync' }, handler)
+```
+
+**Keep a no-reader export alive in the dead-export configuration.** An export whose first production reader is a later dossier gets a line in the repository's dead-export configuration (fallow `ignoreExports`, knip `entry` or ignore), naming the export and its first reader, in the work package that owns that file. Never use an `@internal` or `@public` doc tag when the profile has `contract_docs: strip_before_push`: the strip removes the comment before the gate runs, and the dead-export gate (Phase 6) goes red.
+
+**Write kept tags in the allowed shape.** Under `strip_before_push` the strip keeps `@external-contract` and `@invariant` as one whole line, `// @external-contract <topic>: <text>` with a one-token topic (`ariba`, not `SAP Ariba`). Copy the repository's comment-lint shape into `contract_lint.tag_shape` when it differs.
+
+**Place each new module against the layer rules.** For every new module path in the contract, read the repository knowledge area for lint rules (profile `knowledge`) and cite, in the contract line or work package, the layer rule that path satisfies. Put the repository's import and layer rules in the profile's `contract_lint.layer_rules` so Phase 3 checks them mechanically.
+
+**A contract block names its file in one of two forms:** under a `### <path>` heading, or as a fenced block whose first line is `// <path>` (`# <path>` for Python). `contract_surface.py`, `strip_contract_docs.py --dossier` and `dossier_edit.py sync-contract` read both.
 
 ### `## Work packages` — assign disjoint paths
 

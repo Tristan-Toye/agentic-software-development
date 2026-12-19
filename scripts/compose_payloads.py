@@ -208,6 +208,7 @@ def _load(name: str):
 cp = _load("check_payload")   # FIELDS, CONDITIONAL, GROUPS — the field tables
 de = _load("dossier_edit")    # section(), split_front_matter(), KEY_RE, Refused
 cc = _load("check_crs")      # sections(), fields(): the change-request document reader
+ss = _load("stage_surface")  # the import reader and signature extractor shared with check_payload.py (#857)
 dc = _load("driver_common")   # parse_package_rows(): the one work-packages table parser (#589)
 pwh = _load("payload_hash")   # the one CONTRACT_HASH recipe, shared with verify_return.py
 sdg = _load("support_digest")  # SUPPORT_DIGEST: signatures + doc comments of the readable support code
@@ -702,7 +703,7 @@ def hook_outputs_block(specs: list[str]) -> str:
 
 
 def gates_test_command(root: str, dossier_text: str, dossier_id: str, since: str = "",
-                       run_root: str = "") -> str | None:
+                       run_root: str = "", kinds: str = "compile,lint") -> str | None:
     """MODE fix, no --test-command: the run's gates file as one command that runs the
     implementer's share only: compile, lint and the tests of its own paths
     (`run_gates.py FILE --root X --round --round-kinds compile,lint --affected-since REV`).
@@ -722,7 +723,7 @@ def gates_test_command(root: str, dossier_text: str, dossier_id: str, since: str
         os.path.join(os.path.dirname(os.path.abspath(__file__)), "run_gates.py"), path, run_root or root)
     # An implementer runs compile, lint and the gates its own changed paths touch (its package's tests);
     # the round check and the full list are the orchestrator's and CI's (run_gates.py, "The round check").
-    cmd += " --round --round-kinds compile,lint"
+    cmd += " --round --round-kinds " + kinds
     return cmd + " --affected-since %s" % since if since else cmd
 
 
@@ -1136,16 +1137,31 @@ def parse_knowledge(text: str, name: str) -> dict:
     if paths is not None and not paths:
         raise Refusal("%s: `paths:` is empty; leave the key out for a file that applies to every change" % what)
     return {"name": name, "summary": meta.get("summary", ""), "paths": paths, "roles": roles,
-            "prose_comments": comments, "body": body.strip("\n")}
+            "prose_comments": comments, "prose_comments_set": "prose_comments" in meta, "body": body.strip("\n")}
+
+
+_WARNED: set[str] = set()
+
+
+def warn_once(message: str) -> None:
+    """One `WARN:` line on stderr per distinct message, however many payloads a run composes."""
+    if message not in _WARNED:
+        _WARNED.add(message)
+        print("compose_payloads: WARN: %s" % message, file=sys.stderr)
 
 
 def knowledge_dir(root: str, profile: dict) -> str | None:
+    """The profile's knowledge directory, or None for no knowledge. A `knowledge` key whose directory
+    is absent from the build tree (removed on the target, or a stacked base that predates it) means
+    no knowledge to inject: one WARN line, no refusal (#877)."""
     rel = profile.get("knowledge")
     if not rel:
         return None
     path = rel if os.path.isabs(rel) else os.path.join(root, rel)
     if not os.path.isdir(path):
-        raise Refusal("repo profile: knowledge directory %s does not exist under %s" % (rel, root))
+        warn_once("repo profile key `knowledge` names %s, which does not exist under %s; composing with no "
+                  "repository knowledge" % (rel, root))
+        return None
     return path
 
 
@@ -1160,19 +1176,29 @@ CITATION_NO_COMMENTS = (
 )
 
 
+COMMENT_LINT_NAMES = re.compile(r"restrict-comments|no[ -]prose[ -]comments|prose[ -]code[ -]comments", re.I)
+
+
 def prose_comment_rule(root: str, profile: dict) -> str | None:
     """The COMMENT_RULE text when a knowledge area file of the profile's `knowledge` directory
     says `prose_comments: refused` (the repository's lint refuses prose comments), else None.
-    Repo-wide: the file's `paths:` and `roles:` do not gate it (#802)."""
+    Repo-wide: the file's `paths:` and `roles:` do not gate it (#802). An area file whose body
+    names a comment-refusing lint (`restrict-comments`, `no prose comments`, `prose code
+    comments`) but has no `prose_comments` key gets a WARN naming the file and the key (#872)."""
     kdir = knowledge_dir(root, profile)
     if kdir is None:
         return None
+    rule = None
     for f in sorted(os.listdir(kdir)):
         if f.endswith(".md") and f != "README.md":
             area = parse_knowledge(read_text(os.path.join(kdir, f)), f[:-3])
             if area["prose_comments"] == "refused":
-                return COMMENT_RULE_TEXT % area["name"]
-    return None
+                rule = rule or COMMENT_RULE_TEXT % area["name"]
+            elif not area["prose_comments_set"] and COMMENT_LINT_NAMES.search(area["body"]):
+                warn_once("knowledge file %s documents a lint that refuses prose comments but its front matter has no "
+                          "`prose_comments: refused`; no payload carries COMMENT_RULE until it does"
+                          % os.path.relpath(os.path.join(kdir, f), root))
+    return rule
 
 
 def select_knowledge(root: str, role: str, scope: list[str], profile: dict) -> list[dict]:
@@ -1513,6 +1539,13 @@ def compose_implementer(ctx: dict) -> list[Field]:
             "TEST_COMMAND", "the EXISTING suite's invocation, verified in your own shell "
             "first, and its known-red shape if the baseline is not green"),
     )
+    # #879: a fix implementer runs the repository's lint over the files it changed before it commits; the
+    # command is the gates list's lint entries, scoped to the paths changed since the base.
+    lint_cmd = gates_test_command(
+        root, dossier_text, fm.get("id", ""), since=getattr(args, "base", None) or "",
+        run_root=getattr(args, "pkg_root", None) or "", kinds="lint") if mode == "fix" else None
+    if lint_cmd:
+        fields["LINT_COMMAND"] = Field("LINT_COMMAND", lint_cmd)
     # MODE fix names the commit the round starts at: the branch is older than the round, and the
     # agent answers only for the lines it writes now.
     work_root = getattr(args, "pkg_root", None) or sets.get("WORKTREE_DIR") or fields["WORKTREE_DIR"].value
@@ -1548,6 +1581,8 @@ def compose_implementer(ctx: dict) -> list[Field]:
         sets.setdefault("TICKET_KEY", sets.pop("JIRA_KEY"))
 
     apply_overrides(fields, sets, blocks={"CRS", "CR_EXCERPTS", "FAILURES", "SHARED_IDIOM", "VERIFY_EMBEDDED", "HOOKS", "CONTRACT"})
+    if "LINT_COMMAND" in fields and mode != "fix":
+        del fields["LINT_COMMAND"]
     if "FAILURES" in fields and not is_placeholder(fields["FAILURES"].value) \
             and "BASELINE_COUNTS_FROM" not in fields:
         # #149: counts without a named tree inherit an earlier phase's numbers;
@@ -1563,7 +1598,7 @@ def compose_implementer(ctx: dict) -> list[Field]:
     order = (["WORKTREE_DIR", "BRANCH", "MODE", "CONTRACT"]
              + (["PACKAGE", "SHARED_IDIOM", "OWNED_PATHS", "CRITERIA"] if mode == "build"
                 else ["CRS", "CR_EXCERPTS", "FAILURES", "OWNED_PATHS"])
-             + ["TEST_COMMAND", "SELF_CHECK", "HOOKS", "COMMIT_ENV", "VERIFY_EMBEDDED", "STANDARDS", "PACKS", "REPO_STANDARDS", "REPO_KNOWLEDGE", "COMMENT_RULE", "VOCABULARY",
+             + ["TEST_COMMAND", "LINT_COMMAND", "SELF_CHECK", "HOOKS", "COMMIT_ENV", "VERIFY_EMBEDDED", "STANDARDS", "PACKS", "REPO_STANDARDS", "REPO_KNOWLEDGE", "COMMENT_RULE", "VOCABULARY",
                 "TICKET_KEY", "COMMIT_SUBJECT"])
     return ordered(fields, order)
 
@@ -1864,6 +1899,57 @@ def add_referenced_types(ctx: dict, fields: dict[str, Field], contract_text: str
     fields["SUPPORT"] = Field("SUPPORT", value, block=True)
 
 
+COLLABORATORS_MAX = 40
+
+
+def collaborator_signatures(root: str, ref: str | None, contract_paths: list[str]) -> list[tuple[str, str, str]]:
+    """[(name, repo-relative file, signature)] for every existing function, const or class a contract file
+    imports from another repository file (#857): the collaborators a unit under test calls and its test
+    must mock. Read at `ref` (the contract commit), never from a package body in the working tree; TS/JS
+    named imports and Python from-imports are followed, a package import and a name the contract itself
+    declares are not. Signatures only: a function's body is never staged."""
+    rels = []
+    for raw in contract_paths:
+        rel = os.path.relpath(raw if os.path.isabs(raw) else os.path.join(root, raw), root).replace(os.sep, "/")
+        rels.append(rel)
+    bodies = {rel: tree_read(root, ref, rel) for rel in rels}
+    own = "\n".join(bodies.values())
+    read = lambda rel: tree_read(root, ref, rel)
+    out: list[tuple[str, str, str]] = []
+    seen: set[str] = set()
+    for rel in rels:
+        lang = ss.language_of(rel)
+        if lang is None:
+            continue
+        for spec, names in ss.imported_names(bodies[rel], lang):
+            hit = ss.resolve_module(spec, lang, rel, read)
+            if hit is None or hit[0] in rels:
+                continue
+            for name in names:
+                if name in seen or ss.signature_of(own, name, lang) or ss.declares_type(own, name):
+                    continue
+                sig = ss.signature_of(hit[1], name, lang) or type_view(hit[1], name)
+                if sig:
+                    seen.add(name)
+                    out.append((name, hit[0], sig))
+    return out[:COLLABORATORS_MAX]
+
+
+def add_collaborators(ctx: dict, fields: dict[str, Field]) -> None:
+    """Append `# collaborator` signature blocks to SUPPORT for what the contract files import and the
+    unit's tests must mock (#857), after anything --set or the type views already put there."""
+    found = collaborator_signatures(ctx["root"], ctx.get("contract_ref"), ctx["args"].contract_paths)
+    mine = fields.get("SUPPORT")
+    have = mine.value if mine else ""
+    blocks = ["# collaborator %s (existing, %s; signature only, from the contract commit)\n%s" % (n, rel, sig)
+              for n, rel, sig in found
+              if not re.search(r"\b(?:function|def|const|class|interface|type|enum)\s+%s\b" % re.escape(n), have)]
+    if not blocks:
+        return
+    value = (have.rstrip("\n") + "\n\n" if have.strip() else "") + "\n\n".join(blocks)
+    fields["SUPPORT"] = Field("SUPPORT", value, block=True)
+
+
 def compose_unit_test_author(ctx: dict) -> list[Field]:
     """CONTRACT/CONTRACT_HASH: mechanical, pasted bytes + hash — always
     pasted (README: "the pasted fields ... carry what the
@@ -1919,6 +2005,7 @@ def compose_unit_test_author(ctx: dict) -> list[Field]:
         "CENSUS", "TEST_FORM_RULES",
     })
     add_referenced_types(ctx, fields, contract_text)
+    add_collaborators(ctx, fields)
     if "FAILURES" in fields and not is_placeholder(fields["FAILURES"].value) \
             and "BASELINE_COUNTS_FROM" not in fields:
         fields["BASELINE_COUNTS_FROM"] = Field("BASELINE_COUNTS_FROM", placeholder(
@@ -2893,20 +2980,25 @@ def cr_named_paths(body: str, root: str) -> list[str]:
     """#217: every repo path one CR section owns — its Location's path:line
     entries and its `- Tests:` entries. #620 (a regression of #490): never its
     Siblings, which are a search note of where else the pattern was looked for,
-    and never a path named in the remedy prose. Repo-relative, in order."""
+    and never a path named in the remedy prose. A Location token is a full repository path: one
+    with a `/`, or a bare name only when that file exists at the root, so the bare file name in a
+    parenthetical (`(calls helper in read-headers.ts:12)`) never becomes an owned path (#881).
+    Repo-relative, in order."""
     fs = cc.fields(body)
     out: list[str] = []
-    def add(raw: str) -> None:
+    def add(raw: str, located: bool = False) -> None:
         raw = raw.strip().strip("`'\"")
         raw = re.sub(r":\d+(?:-\d+)?$", "", raw)
         if not raw or raw.lower() in ("none", "n/a", "-") or not ("/" in raw or re.search(r"\.\w+$", raw)):
+            return
+        if located and "/" not in raw and not os.path.isfile(os.path.join(root, raw)):
             return
         rel = os.path.relpath(raw, root) if os.path.isabs(raw) else raw
         rel = rel[2:] if rel.startswith("./") else rel
         if rel not in out and not rel.startswith(".."):
             out.append(rel)
     for raw, _a, _b in fpp.footprints(fs.get("Location", "")):
-        add(raw)
+        add(raw, located=True)
     for raw in cr_test_paths(body):
         add(raw)
     return out
@@ -3688,6 +3780,29 @@ def selftest_blind_inputs(failures: list[str]) -> None:
         py_names = referenced_type_names("class Flush:\n    def run(self, rec: DecisionRow, port: StorePort) -> None:\n        \"\"\"Reads the Ledger.\"\"\"\n")
         check("#401: python signatures and doc prose name their types", py_names[:3] == ["DecisionRow", "StorePort", "Ledger"], str(py_names))
 
+        # --- #857: the signatures of the existing collaborators a contract file imports reach SUPPORT ---
+        ts_files = {
+            "src/orders.ts": "import { fetchOrder, type Row } from \"./repo\"\nimport { z } from \"zod\"\n"
+                             "import { notify } from \"./notify\"\n"
+                             "export function placeOrder(id: string): Promise<Row> { throw new Error(\"todo\") }\n",
+            "src/repo.ts": "export async function fetchOrder(id: string, tx?: Tx): Promise<Row | null> {\n  return REPOBODY\n}\n"
+                           "export interface Row { id: string }\n",
+            "src/notify.ts": "export const notify = (to: string, body: string): Promise<void> => {\n  return NOTIFYBODY\n}\n",
+        }
+        for rel, body in ts_files.items():
+            with open(os.path.join(root, rel), "w", encoding="utf-8") as fh:
+                fh.write(body)
+        rc, ctext, _ = compose_to("UT-collab.md", pre, ["--contract-paths", "src/orders.ts"])
+        csupport = parsed_field(ctext, "SUPPORT") or ""
+        check("#857: an imported repository function is staged as a signature in SUPPORT",
+              rc == 0 and "# collaborator fetchOrder (existing, src/repo.ts" in csupport
+              and "export async function fetchOrder(id: string, tx?: Tx): Promise<Row | null> { ... }" in csupport, csupport)
+        check("#857: an imported arrow const is staged with its signature", "export const notify = (to: string, body: string): Promise<void> =>" in csupport, csupport)
+        check("#857: a collaborator's body is never staged", "REPOBODY" not in csupport and "NOTIFYBODY" not in csupport, csupport)
+        check("#857: a package import and the contract's own member are not staged", "zod" not in csupport and "placeOrder" not in csupport, csupport)
+        for rel in ts_files:
+            os.remove(os.path.join(root, rel))
+
         # --- #403 ---
         lines = [l for l in text.split("\n") if l.strip()]
         check("#403: the last non-empty line is PAYLOAD-END: <label> <hash>", re.fullmatch(r"PAYLOAD-END: UT-types [0-9a-f]{8}", lines[-1]) is not None, lines[-1])
@@ -4057,11 +4172,26 @@ def selftest_standards(failures: list[str]) -> None:
                     check("knowledge: a bad file is refused (%s)" % why, False)
                 except Refusal as err:
                     check("knowledge: a bad file is refused (%s)" % why, why in str(err), err)
-            try:
+            _WARNED.clear()
+            err_w = io.StringIO()
+            with contextlib.redirect_stderr(err_w):
+                missing_k = select_knowledge(root, "implementer", [], with_profile({"knowledge": "docs/missing"}))
                 select_knowledge(root, "implementer", [], with_profile({"knowledge": "docs/missing"}))
-                check("knowledge: a missing directory is refused", False)
-            except Refusal as err:
-                check("knowledge: a missing directory is named", "docs/missing" in str(err), err)
+            check("#877: a missing knowledge directory injects nothing", missing_k == [], missing_k)
+            check("#877: it warns once, naming the profile key and the directory",
+                  err_w.getvalue().count("WARN:") == 1 and "`knowledge`" in err_w.getvalue() and "docs/missing" in err_w.getvalue(),
+                  err_w.getvalue())
+            with open(os.path.join(kdir, "lint-rules.md"), "w") as fh:
+                fh.write("---\narea: lint-rules\nsummary: the lint\nroles: [implementer]\n---\n\n"
+                         "# Lint\n\n- **Comments.** The `restrict-comments` rule admits only `@invariant`.\n")
+            _WARNED.clear()
+            err_w = io.StringIO()
+            with contextlib.redirect_stderr(err_w):
+                none_rule = prose_comment_rule(root, kprof)
+            check("#872: a comment-lint area with no prose_comments key warns, naming the file and the key",
+                  none_rule is None and "WARN:" in err_w.getvalue() and "lint-rules.md" in err_w.getvalue()
+                  and "prose_comments: refused" in err_w.getvalue(), err_w.getvalue())
+            os.remove(os.path.join(kdir, "lint-rules.md"))
             os.environ.pop("ASD_PROFILE", None)
             report = standards_report(root, plugin, "plan", [])
             check("--standards-for lists the core and the precedence", "core: " in report and "precedence:" in report,
@@ -4607,12 +4737,18 @@ def selftest() -> int:
         check("a --test-command runs after the gates, never instead of them",
               rc == 0 and re.search(r"gates-W-014\.txt --root %s --round --round-kinds compile,lint && python3 \S+run_tests\.py --log \S+ -- bash -c 'pytest -q'"
                                     % re.escape(root), g2_text) is not None, out)
+        check("#879: a fix payload carries LINT_COMMAND, the gates list's lint entries only",
+              re.search(r"^LINT_COMMAND: python3 \S+run_gates\.py \S+gates-W-014\.txt --root %s --round --round-kinds lint$" % re.escape(root),
+                        g1_text, re.M) is not None and g1_text.index("TEST_COMMAND:") < g1_text.index("LINT_COMMAND:"), g1_text[-900:])
+        rc, g5, out = run_compose("G5.md", fix_args + ["--set", "LINT_COMMAND=oxlint src/a.ts"])
+        check("#879: --set LINT_COMMAND replaces it", rc == 0 and "LINT_COMMAND: oxlint src/a.ts" in read_text(g5), out)
         rc, g4, out = run_compose("G4.md", fix_args + ["--set", "TEST_COMMAND=make check"])
         check("--set TEST_COMMAND replaces it whole",
               rc == 0 and "TEST_COMMAND: make check" in read_text(g4), out)
         rc, g3, out = run_compose("G3.md", base_impl + [])
         check("build mode never derives TEST_COMMAND from the gates file",
               "run_gates.py" not in (read_text(g3) if os.path.exists(g3) else ""))
+        check("#879: build mode carries no LINT_COMMAND", "LINT_COMMAND" not in (read_text(g3) if os.path.exists(g3) else ""))
 
         dup = DOSSIER_FIXTURE.replace("## Build log", "## Acceptance criteria\n\n3. restated\n\n## Build log")
         dup_path = os.path.join(root, "dup.md")
@@ -5268,6 +5404,17 @@ def selftest() -> int:
         check("#822: a Tests: note in parentheses is dropped, a (group) path segment is kept",
               cr_test_paths("- Location: x:1\n- Tests: tests/(app)/a.test.ts (new), `tests/b.test.ts`\n") == ["tests/(app)/a.test.ts", "tests/b.test.ts"],
               str(cr_test_paths("- Location: x:1\n- Tests: tests/(app)/a.test.ts (new), `tests/b.test.ts`\n")))
+
+        pb_body = cr_section(13, "src/a/container.tsx:926 (calls helper in read-headers.ts)")
+        check("#881: a bare file name in a Location parenthetical is not an owned path",
+              cr_named_paths(pb_body, root) == ["src/a/container.tsx"], str(cr_named_paths(pb_body, root)))
+        pb_line = cr_section(14, "src/a/container.tsx:926 (calls read-headers.ts:12)")
+        check("#881: a bare `name:line` in a parenthetical is not an owned path either",
+              cr_named_paths(pb_line, root) == ["src/a/container.tsx"], str(cr_named_paths(pb_line, root)))
+        with open(os.path.join(root, "README.md"), "w", encoding="utf-8") as fh:
+            fh.write("x\n")
+        check("#881: a bare name that is a file at the root is still owned",
+              cr_named_paths(cr_section(15, "README.md:1"), root) == ["README.md"], str(cr_named_paths(cr_section(15, "README.md:1"), root)))
 
         wave_json = os.path.join(root, ".agent-staging", "fixwave", "wave.json")
         route_base = ["--kind", "implementer", "--dossier", dossier_path, "--root", root, "--host", "claude",

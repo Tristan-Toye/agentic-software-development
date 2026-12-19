@@ -20,11 +20,14 @@ the `result` event ends a turn and the turn's RUNNER: line decides:
                                 live process as `OWNER ANSWER|FOLLOWUP <id>: ..`
     RUNNER: WAITING ci:<pr>[,ci:<pr>..]
                                 `wait_ci.py` runs here (no tokens spent, the slot is free meanwhile); the verdict goes into
-                                the same live process as `CI RESULT <pr>: green|red|timeout <failing checks + log tail>`
+                                the same live process as `CI RESULT <pr>: green|red|timeout|vacuous <failing checks + log tail>`
     RUNNER: WAITING merged:<pr>[,merged:<pr>..]
                                 planning is blocked on code only that pull request adds: the runner polls the PR (no tokens,
                                 the slot is free, the dashboard says "waiting for PR n to merge") and sends
-                                `PR RESULT <pr>: merged|closed ..` into the same live process; closed unmerged is the owner's call
+                                `PR RESULT <pr>: merged|closed ..` into the same live process; closed unmerged is the owner's call.
+                                Add `dossier:<ID>` (the dossier being planned) and, under branched_work, every merged PR makes the
+                                runner check whether that dossier's blockers can now be stacked on: once per branch it ends the wait
+                                with `STACK READY <branch>: ..` so the session asks the owner whether to stack or keep waiting
     RUNNER: ENV <vm|stack|disk> <detail>
                                 a broken environment (the Lima VM down, a compose service unhealthy, the disk low),
                                 reported instead of asked about; with ASD_STACK_REPAIR=1 (or a /stub run) the runner repairs vm and
@@ -117,7 +120,7 @@ CLAUDE_MD_POINTER = ("- The target repo's own CLAUDE.md is not loaded in this se
 RUNNER_RULES = """\
 You run under the dossier runner and nobody reads the terminal.
 - Ask the owner only through scripts/ask_owner.py, and never wait in the background: keep working on whatever is not blocked; when nothing can proceed, end the turn with the line `RUNNER: WAITING <id>[,<id>...]` and stop. The ids are question ids from ask_owner.py only; a wait on a background command or workflow is not a WAITING line: just end the turn, and Claude Code re-invokes you when it finishes. The runner waits for you and sends the owner's message into this session as `OWNER ANSWER <id>: ...` or `OWNER FOLLOWUP <id>: ...`. A follow-up is the owner's typed message and the question stays open, as a chat, until the owner presses a button: if it is a question, answer it with `ask_owner.py reply <id> --text "..."`; if it reads as an answer or an instruction, reply with your reading and add it as a button, `ask_owner.py reply <id> --text "<what you take it to mean, and what you will do>" --option "D|Confirm: <your reading in a few words>|<what happens>"` (a key the question does not have yet); if it is unclear, reply with your question. When what you recommend changes (a measurement, the owner's point), say so and move the highlighted button with `--recommend <key>` on that reply. Then end the turn with `RUNNER: WAITING <id>` again. Never close a question yourself: only the owner's button does, and every question ends with one.
-- To wait for CI never run `wait_ci.py` yourself in a loop (every call is a full turn): push, then end the turn with `RUNNER: WAITING ci:<pr number>` (several: `RUNNER: WAITING ci:12,ci:13`, one line per PR comes back together; never mix with question ids). The runner runs `wait_ci.py` for you (up to hours, no tokens) and sends `CI RESULT <pr>: green|red|timeout|never-started|no-verdict <failing check names and the log tail>` into this session. On `red`, fix and push, then wait again the same way; on `timeout`, wait once more, then ask the owner; on `never-started` CI did not run (it did not fail: GitHub created no run for the head, even after one close/reopen), so never wait on that PR again and end with `RUNNER: FAILED CI never started on PR <pr>: ...`; on `no-verdict` every check was skipped, so CI verified nothing (it is not a green): take the verdict from a local run of the full gate list and the tests your suite runner names, and do not wait on CI for that head again. Use `wait_ci.py --job-log` / `--rerun-failed` directly only for a one-off read of a log.
+- To wait for CI never run `wait_ci.py` yourself in a loop (every call is a full turn): push, then end the turn with `RUNNER: WAITING ci:<pr number>` (several: `RUNNER: WAITING ci:12,ci:13`, one line per PR comes back together; never mix with question ids). The runner runs `wait_ci.py` for you (up to hours, no tokens) and sends `CI RESULT <pr>: green|red|timeout|never-started|vacuous <failing check names and the log tail>` into this session. On `vacuous` no check ran a job (all were skipped, for example a PR stacked on a feature branch whose quality workflow runs only on pull requests into main): CI verified nothing and is not green; log `CI-COVERAGE:` naming the local round checks as the evidence, say so in the PR description, and do not wait again. On `red`, fix and push, then wait again the same way; on `timeout`, wait once more, then ask the owner; on `never-started` CI did not run (it did not fail: GitHub created no run for the head, even after one close/reopen), so never wait on that PR again and end with `RUNNER: FAILED CI never started on PR <pr>: ...`. Use `wait_ci.py --job-log` / `--rerun-failed` directly only for a one-off read of a log.
 - Never end a turn to wait for a command: run commands in the foreground (raise the Bash timeout up to 10 minutes) or wait for them inside the same turn. A workflow or background task that notifies you later is fine, but say `waiting for <what>` in plain text in that turn (never as a `RUNNER:` line); the runner keeps the session open for its notification.
 - When the auto-mode safety check blocks a call you need, never work around it: ask the owner with `ask_owner.py ask` (the decision, a `**Recommendation:**` line and the context bullets in the question body, as references/owner-questions.md "The card layout" says), quoting the exact command (or path) and what it is for, with options to allow it once, to allow it as a standing rule, or to go without it; carry on with what is not blocked. The dashboard's Blocked card answers that question; an approval names the exact command, so retry it as written.
 - A failing commit hook (pre-commit, lefthook, clippy, fmt, a lint) is a defect to fix, not a reason to skip it. The one exception is the Phase 2 hook policy of /work-on (references/work-on/phase-2-conditional.md): while the fan-out's packages are still unmerged the tree is mid-migration by construction, so the orchestrator's own commits may skip a workspace-wide hook, with the gate list as cover. Every other commit runs the hooks: a merge of the base or the stub, resolve-merge, /fix-deferred, every commit after the Phase 5 merge, Phase 9 included; a repository rule granting the Phase 2 bypass (such as a learned rule about commits that break another package) never stretches to them. There, never commit with `--no-verify`, `LEFTHOOK=0` or `gate_commit.py --no-verify`, and never ask the owner to allow it: read the hook's output, find the file and line it names, and fix it; an error that looks platform-only (a Linux-only module on macOS) is usually a misplaced `#[cfg]` or import in a file the branch changed (`git diff --name-only <base>...HEAD`). Only when the failing file is not changed by this branch and the failure also fails on the base may you ask, and the question then names the base commit where it fails and offers fixing it on the base as an option.
@@ -478,6 +481,9 @@ QUESTION_ID = re.compile(r"(?:^|\.)Q\d+$")
 CI_ID = re.compile(r"^ci:\d+$")
 # A merge wait: `merged:<pr number>`, planning blocked on code only that PR adds (see merge_wait).
 MERGE_ID = re.compile(r"^merged:\d+$")
+# Beside merge ids: `dossier:<ID>`, the dossier a /plan is planning (a seed run's key names no dossier), for the stack check.
+DOSSIER_TAG = re.compile(r"^dossier:([A-Za-z][A-Za-z0-9]*-\d+)$")
+DOSSIER_ID = re.compile(r"^[A-Za-z][A-Za-z0-9]*-\d+$")
 CI_PARENT_NEXT = ("Next step: the cause is the parent PR of #{n} (see above). The runner already had a resolve-merge run work on it and "
                   "it still conflicts: do NOT resolve it yourself (that PR is not yours to edit) and do NOT ask the owner how. End the turn with "
                   "`RUNNER: FAILED CI not started on PR #{n}: its parent PR still conflicts after the runner's resolve-merge` so it is reported as a blocker.")
@@ -490,7 +496,7 @@ CI_NEVER_STARTED_NEXT = ("Next step: do NOT end the turn with RUNNER: WAITING ci
                          "unknown and a close/reopen did not start a run), then end the turn with `RUNNER: FAILED CI never started on "
                          "PR #{n}: GitHub created no workflow run for the head, the owner must unstick the PR` so it is reported as a blocker.")
 # `wait_ci.py` exit 9: nothing failed and nothing passed, because every check was skipped.
-CI_NO_VERDICT_NEXT = ("Next step: CI ran no check on #{n} (every check was skipped), so it verified nothing: this is not a green. "
+CI_VACUOUS_NEXT = ("Next step: CI ran no check on #{n} (every check was skipped), so it verified nothing: this is not a green. "
                       "Do not wait on CI for this head again. Take the verdict from a local run: the full gate list "
                       "(`run_gates.py <gates file> --root <X> --build-log <dossier>`, without `--round`) and the tests your suite runner names.")
 MARKER = re.compile(r"^RUNNER:\s*(STAGE-DONE|WAITING|DONE|REPLAN|FAILED|ENV)\b[ \t]*(.*)$")
@@ -3104,7 +3110,7 @@ class Runner:
                         continue
                     if n not in out and p.poll() is not None:
                         text = (p.communicate()[0] or "").strip()
-                        verdict = {0: "green", 3: "timeout", 6: "never-started", 7: "never-started", 9: "no-verdict"}.get(p.returncode, "red")
+                        verdict = {0: "green", 3: "timeout", 6: "never-started", 7: "never-started", 9: "vacuous"}.get(p.returncode, "red")
                         lines = [ln.rstrip() for ln in text.splitlines() if ln.strip()]
                         tail = " | ".join(lines[-int(env_num("ASD_CI_TAIL_LINES", 30)):])[-3000:]
                         if p.returncode == 6:
@@ -3148,11 +3154,30 @@ class Runner:
         state = "MERGED" if row.get("mergedAt") else str(row["state"]).upper()
         return state, str(row.get("baseRefName") or "")
 
-    def merge_wait(self, prs: list[int]) -> list[tuple[int, str, str]] | str | None:
+    def stack_tip(self, dossier: str) -> str:
+        """The branch `dossier`'s blockers can be stacked on now (scripts/stub_target.py `stack_target`, the check /work-on
+        Phase 0 runs against the build's base), "" when they cannot or the check fails. ASD_STACK_CHECK_BIN replaces it
+        (called with the root and the dossier; prints the branch, exit 0) for the selftest."""
+        try:
+            alt = os.environ.get("ASD_STACK_CHECK_BIN")
+            if alt:
+                r = subprocess.run(shlex.split(alt) + [self.root, dossier], capture_output=True, text=True, timeout=120)
+                return r.stdout.strip() if r.returncode == 0 else ""
+            import stub_target   # noqa: E402 (scripts/ is on the path, beside branches)
+            base = stub_target.build_base(self.root, stub_target.batch_of(self.root, dossier) or None)
+            return stub_target.stack_target(self.root, dossier, base)[0]
+        except Exception as e:   # the check is an offer to the owner, never a reason to end the wait
+            self.log(f"stack check for {dossier} failed: {e}")
+            return ""
+
+    def merge_wait(self, prs: list[int], dossier: str = "") -> list[tuple[int, str, str]] | tuple[str, str] | str | None:
         """`RUNNER: WAITING merged:<pr>`: planning is blocked on code only these pull requests add. Poll them here with no
         token spent, in state `waiting` (the slot is free, the keepalive runs, the dashboard says "waiting for PR n to
         merge"), until each is merged or closed. Returns [(pr, merged|closed, detail)]; None when stopped; "message" when
-        the owner wrote to the run. A PR that cannot be read is retried; it never ends the wait."""
+        the owner wrote to the run. A PR that cannot be read is retried; it never ends the wait.
+        Under `delivery.flows.branched_work` with `dossier` known, every merged PR (the `<repo>.merged.wake` stamp) re-runs
+        the stack check: when the dossier's blockers now sit on one branch not offered before, it returns ("stack", branch)
+        so the session asks the owner whether to stack instead of waiting. Each branch is offered once per run."""
         poll = env_num("ASD_PR_POLL", 120)
         self.save(state="waiting", questions=[], waiting_for="pr", merge_prs=prs)
         self.event("waiting for " + ", ".join(f"PR {n}" for n in prs) + " to merge", "waiting")
@@ -3162,6 +3187,12 @@ class Runner:
             while len(out) < len(prs):
                 if self.merge_wake() != wake:   # a pull request merged (branched-work, the dashboard's detector): look at once
                     wake, next_at = self.merge_wake(), 0.0
+                    if dossier:
+                        tip = self.stack_tip(dossier)
+                        offered = list(self.state.get("stack_offered") or [])
+                        if tip and tip not in offered:
+                            self.save(stack_offered=offered + [tip])
+                            return ("stack", tip)
                 if time.monotonic() >= next_at:
                     next_at = time.monotonic() + poll
                     for n in prs:
@@ -3640,6 +3671,8 @@ class Runner:
                 self.end_process()
                 return "failed", rest or "no reason given"
             ids = [i for i in re.split(r"[,\s]+", rest) if i]
+            tags = [m.group(1) for m in map(DOSSIER_TAG.match, ids) if m]
+            ids = [i for i in ids if not DOSSIER_TAG.match(i)]
             if ids[:1] == ["stub"]:
                 # The breakpoint for a new stub: the current one is being integrated, and a new stub is cut only once it
                 # is in development. Wait here, spending nothing, then hand the session the branch to build on.
@@ -3658,12 +3691,24 @@ class Runner:
                               "End the turn again with only the ids you need first.")
                     quiet = True
                     continue
-                res = self.merge_wait([int(i[7:]) for i in mps])
+                stack_for = tags[0] if tags else (str(self.dossier) if DOSSIER_ID.match(str(self.dossier)) else "")
+                res = self.merge_wait([int(i[7:]) for i in mps], stack_for)
                 if res is None:
                     return "stopped", ""
                 if res == "message":
                     self.save(state="running")
                     self.deliver_inbox()
+                    continue
+                if isinstance(res, tuple):
+                    if not self.take_slot(first=True):
+                        return "stopped", ""
+                    tip = res[1]
+                    self.event(f"{stack_for} can now stack on {tip}: asking the owner", "running")
+                    self.send(f"STACK READY {tip}: while you waited for " + ", ".join(f"PR {i[7:]}" for i in mps) +
+                              f", the blockers of {stack_for} came to sit on one branch, {tip}. Ask the owner now whether to stack on it "
+                              "or keep waiting (primary-agents/plan.md, \"Under branched work, a dossier that could stack asks before it "
+                              "waits\"). On stack, write `stack_on:` and carry on; on wait, end the turn with the same RUNNER: WAITING "
+                              "line again (this branch is not offered again).")
                     continue
                 if not self.take_slot(first=True):
                     return "stopped", ""
@@ -3708,7 +3753,7 @@ class Runner:
                 self.send("\n".join((f"CI RESULT {n}: never-started CI did not run on #{n} (it did not fail): {t} "
                                           + (CI_NEVER_STARTED_NEXT if n in self.ci_never_started else CI_PARENT_NEXT).format(n=n))
                                          if v == "never-started"
-                                         else f"CI RESULT {n}: no-verdict {t} {CI_NO_VERDICT_NEXT.format(n=n)}" if v == "no-verdict"
+                                         else f"CI RESULT {n}: vacuous {t} {CI_VACUOUS_NEXT.format(n=n)}" if v == "vacuous"
                                          else f"CI RESULT {n}: {v} {t}".rstrip() for n, v, t in res))
                 continue
             qids = [i for i in ids if QUESTION_ID.search(i)]
@@ -6255,6 +6300,7 @@ def selftest() -> int:
             "if n==72: print('FAIL unit-tests'); print('assert 1 == 2'); sys.exit(1)\n"
             "if n==74: print('conflicting'); sys.exit(5)\n"
             "if n==75: print('no run for the head'); sys.exit(6)\n"
+            "if n==78: print('vacuous preview, plan'); sys.exit(9)\n"
             "clean=os.path.exists(os.path.join(os.path.dirname(__file__),'parent.clean'))\n"
             "if n==76 and clean: print('all green'); sys.exit(0)\n"
             "if n==76: print('wait_ci: CI not started: PR #76 is stacked on #620 (branch x), which conflicts with stub/1'); sys.exit(7)\n"
@@ -6280,6 +6326,7 @@ def selftest() -> int:
                                                   "RUNNER: FAILED CI never started on PR #75"]),
                                ("W-50", "ci:76", ["CI RESULT 76: green all green"]),
                                ("W-51", "ci:77", ["CI RESULT 77: never-started CI did not run on #77 (it did not fail): PR #77 is stacked on #621"]),
+                               ("W-52", "ci:78", ["CI RESULT 78: vacuous vacuous preview, plan"]),
                                ("W-46", "ci:71,ci:72,ci:74", ["CI RESULT 71: green", "CI RESULT 72: red", "CI RESULT 74: red (wait_ci exit 5) conflicting"])):
             scenario([{"turns": [[{"final": f"pushed\nRUNNER: WAITING {prs}"}], [{"final": "RUNNER: DONE"}]]}])
             env.update(ASD_WAIT_CI_BIN=ci_fake, ASD_CI_TIMEOUT="123", ASD_PARENT_RESOLVE_BIN=f"{sys.executable} {res_fake}",
@@ -7665,6 +7712,51 @@ def selftest() -> int:
         finally:
             for k, v in sv.items():
                 os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+
+    # Branched-work: a merge wait that knows its dossier re-runs the stack check on every merged PR and offers a branch once
+    with tempfile.TemporaryDirectory() as ts:
+        sv = os.environ.get("ASD_RUNS_DIR")
+        import types
+        try:
+            os.environ["ASD_RUNS_DIR"] = ts
+
+            def stand_for(tips: list[str], merge_after: int):
+                seen = {"wake": 0.0, "pr": 0, "tips": []}
+                st: dict = {}
+
+                def wake() -> float:   # moves on every look: as if a PR merged each time
+                    seen["wake"] += 1
+                    return seen["wake"]
+
+                def pr_state(n: int):
+                    seen["pr"] += 1
+                    return ("MERGED", "main") if seen["pr"] > merge_after else ("OPEN", "main")
+
+                def tip(d: str) -> str:
+                    seen["tips"].append(d)
+                    return tips.pop(0) if tips else ""
+                return seen, st, types.SimpleNamespace(
+                    state=st, stopping=False, key="selftest.stack", ka_since=None, save=lambda **kw: st.update(kw),
+                    event=lambda *a, **k: None, log=lambda *a: None, pr_state=pr_state, merge_wake=wake,
+                    stack_tip=tip, keepalive_tick=lambda: None)
+            os.environ["ASD_PR_POLL"] = "0"
+            seen, st, stand = stand_for(["", "feat/w1"], 1000)
+            r1 = Runner.merge_wait(stand, [636], "W-24")
+            check("stack wait: a merge that lets the dossier stack ends the wait with the branch, recorded as offered",
+                  r1 == ("stack", "feat/w1") and st.get("stack_offered") == ["feat/w1"] and seen["tips"][:1] == ["W-24"])
+            seen["pr"], stand.stack_tip = 0, (lambda d: "feat/w1")
+            stand.pr_state = (lambda n: ("MERGED", "main"))
+            r2 = Runner.merge_wait(stand, [636], "W-24")
+            check("stack wait: a branch already offered is not offered again; the wait ends on the merge as before",
+                  r2 == [(636, "merged", "into main")])
+            seen, st, stand = stand_for(["feat/w1"], 2)
+            r3 = Runner.merge_wait(stand, [636], "")
+            check("stack wait: without a dossier no stack check runs", r3 == [(636, "merged", "into main")] and not seen["tips"])
+        finally:
+            os.environ.pop("ASD_PR_POLL", None)
+            os.environ.pop("ASD_RUNS_DIR", None) if sv is None else os.environ.__setitem__("ASD_RUNS_DIR", sv)
+    check("WAITING parse: dossier:<ID> is a tag beside merged:<pr>, not an id",
+          bool(DOSSIER_TAG.match("dossier:W-024")) and not MERGE_ID.match("dossier:W-024") and not DOSSIER_TAG.match("dossier:seed-x"))
 
     leaked = {d: sorted(n - before_real[d]) for d, n in listing().items() if n - before_real[d]}
     check("no fixture file was created in the real questions or runs dir during the selftest", not leaked)
