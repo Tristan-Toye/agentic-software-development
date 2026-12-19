@@ -820,7 +820,8 @@ measurable claim, how to verify, and the result.
   dossier and per 1,000 production lines; the ARBITRATION, FIX, QUESTION and
   red-run counts; the findings the Phase 7 review kept; the owner's findings
   on the pull request. Arm B or C replaces arm A when its cost is lower and
-  no quality count is worse.
+  no quality count is worse. A fourth arm, with a referee for the rulings, is
+  C-145.
 - **Result**: pending; no arm has run.
 
 ### C-144 — One model policy; a guard for sessions the runner did not start
@@ -842,6 +843,46 @@ measurable claim, how to verify, and the result.
 - **Verify**: `phase_model_cost.py --since <date>` shows no row with the
   forbidden model.
 - **Result**: pending.
+
+### C-145 — A referee on the default model for the rulings of a session on another model
+
+- **Change**: `sub-agents/referee.md` (the default model as an exact id,
+  read-only) takes ruling questions and returns one `VERDICT <n>:` line for
+  each, from the evidence it reads itself. `scripts/hooks/referee_guard.py`
+  (PreToolUse) refuses a build-log write that carries a ruling line, in a
+  pipeline session whose newest reply came from a model other than the
+  default one, until the session's referee spawns returned as many verdicts
+  as the session wrote ruling lines. A session on the default model is never
+  touched. The guard fails open; `ASD_REFEREE=0` turns it off. The guard
+  counts; it does not compare the text of a ruling with its verdict, and it
+  does not see a decision that the driver never writes as a ruling line.
+  `ledger/optimisations/scripts/rulings_by_phase.py` counts the ruling lines
+  by phase with the guard's own reader.
+- **Why**: C-143 gives single phases a smaller model. That saves little,
+  because the rulings are in the phases that cost the most. On the C-143
+  baseline the orchestrator wrote 1,521 ruling lines in 765 writes, in 60 of
+  the 68 dossiers: Phase 6 40%, Phase 4 27%, Phase 7 12%, Phase 3 8%,
+  Phase 5 5%. Phases 3 to 7 hold 92% of the ruling lines and 76% of the
+  orchestrator dollars ($1,863 of $2,436). With the default model in Phases 3
+  to 7 only, the saving is at most $287 (8% of the total). With the default
+  model in Phases 4, 6 and 7 only, it is at most $445 (12%), and 21% of the
+  ruling lines move to the smaller model.
+- **Hypothesis**: a smaller model drives every phase and the referee rules.
+  The orchestrator costs at most $1,218 less (C-143). The referee adds 765
+  spawns when the rulings of one write go in one spawn, and 1,521 when each
+  ruling goes alone. At about $0.20 for each spawn that is $150 to $300, plus
+  one exchange of the driver for each spawn ($40 to $80). The net saving is
+  $830 to $1,020, 22% to 27% of the total, when the smaller model needs no
+  more turns for the mechanical work and the rework counts do not rise. The
+  $0.20 is an estimate, not a measurement.
+- **Verify**: arm D of the C-143 experiment: `ASD_RUNNER_MODEL` set to the
+  smaller model, with the guard on. Arm C is the same run with
+  `ASD_REFEREE=0`. Compare the C-143 counts. For arm D also read: the dollars
+  of the `referee` rows of `phase_model_cost.py`; the number of refusals of
+  the guard (each one is a ruling that the driver made alone first); each
+  verdict beside the ruling line that followed it. The triage lines of the
+  Phase 7 review are not ruling kinds: read them by hand in each arm.
+- **Result**: pending; no arm has run.
 
 ## Next measurement
 

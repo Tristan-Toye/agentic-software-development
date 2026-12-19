@@ -3,11 +3,13 @@
 
 An orchestrator (the session that runs /plan, /work-on, /fix-deferred or /stub) runs on DEFAULT_MODEL. No session of
 the pipeline runs on a model FORBIDDEN_MODEL matches: on one account the alias `opus` resolved to a Fable model, at a
-multiple of the price, and ran every orchestrator on it for a day. Three places enforce this and all read it here:
+multiple of the price, and ran every orchestrator on it for a day. Four places enforce this and all read it here:
 
     run_dossier.py          pins the model of a runner session and stops a stage that reports another one
     hooks/spawn_guard.py    refuses a sub-agent spawn that names a forbidden model
     hooks/model_guard.py    refuses the pipeline's own calls in a session that runs on a forbidden model
+    hooks/referee_guard.py  refuses a ruling with no verdict of the referee in a session on another model than the
+                            default one; its selftest holds the referee's agent file to DEFAULT_MODEL
 
 # Usage
 

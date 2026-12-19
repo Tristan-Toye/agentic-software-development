@@ -175,7 +175,8 @@ the recorded checkpoints.
   Fable is refused before anything starts, and the model the session reports
   (its init line, each turn) is checked: any other model stops the stage and
   the owner is asked. The spawn guard refuses any sub-agent or workflow agent
-  named for Fable; sub-agents run on their agent files' Sonnet or Haiku.
+  named for Fable; a sub-agent runs on the model its agent file names: Sonnet
+  or Haiku, and the default model, as an exact id, for the `referee`.
   `scripts/model_policy.py` states the pinned model and the forbidden pattern
   once. A session the runner did not start is checked by
   `scripts/hooks/model_guard.py` (README, "Runaway guards under Claude Code").
@@ -191,6 +192,13 @@ the recorded checkpoints.
   smaller model: C-143 in `ledger/token-spend.md` gives the protocol, and
   `ledger/optimisations/scripts/phase_model_cost.py` prints the cost of each
   phase by model.
+- **A referee for a session on another model:** a session that
+  `ASD_RUNNER_MODEL` or `--phase-models` puts on a model other than the
+  default one does not rule alone. `scripts/hooks/referee_guard.py` refuses a
+  ruling line in the build log until the `referee` agent (the default model,
+  read-only) returned a verdict for it. `ASD_REFEREE=0` turns the guard off:
+  that is the arm of the experiment where the other model rules alone (C-145
+  in `ledger/token-spend.md`).
 - **Gates settled once:** every stage is a new session running the command
   again, so the rules tell it the gates are settled: the worktree gate is
   yes, and time logging is **off** (no Tempo, no question, no read of

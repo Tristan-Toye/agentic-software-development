@@ -226,6 +226,13 @@ One **independent checker** runs on every build, with no size gate:
 |---|---|---|
 | `contract-reviewer` | Read, Glob | Its **own** promise checklist, derived from the materialised stubs alone. Every disagreement with the orchestrator's is a contract defect caught before the fan-out. |
 
+One **referee** runs only in a session that a model other than the default
+one drives:
+
+| Agent | Tools | Carries |
+|---|---|---|
+| `referee` | Read, Grep, Glob, the code-navigation tools | The rulings of that session: one `VERDICT` line for each question, from the evidence it reads itself. It runs on the orchestrator's default model, named as an exact id. |
+
 Two checks that were once agents are now the orchestrator's own passes: the
 **coverage index** (one line per checklist line, assertions quoted) and the
 **mutation check** (one mutant per checklist line on the primary surface).
@@ -495,6 +502,17 @@ A runaway agent stops two ways:
   commands. `scripts/model_policy.py` states the pinned model and the
   forbidden pattern once, for the runner, the spawn guard and this guard.
   `ASD_MODEL_GUARD=0` turns it off; it fails open.
+- **A referee guard.** `hooks/hooks.json` runs
+  `scripts/hooks/referee_guard.py` before Bash and `phase_checkpoint` calls.
+  The orchestrator writes each decision to the build log as a line of a
+  ruling kind (`ARBITRATION`, `GAP-RULING`, `PROVISIONAL-RULING` and the other
+  kinds the script names). In a `/plan`, `/work-on`, `/fix-deferred` or
+  `/stub` session whose newest reply came from a model other than the default
+  one, such a line needs a verdict of the `referee` agent. The guard counts
+  the `VERDICT` lines that the session's referee spawns returned against the
+  ruling lines the session wrote, and the refusal tells the session how to
+  ask. A session on the default model is never touched. `ASD_REFEREE=0` turns
+  it off; it fails open.
 
 - **A hard block for the owner's agent.** `hooks/hooks.json` runs
   `shared/claude/hard-block.ts` before file tools and Bash. It does nothing

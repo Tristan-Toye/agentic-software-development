@@ -3,8 +3,7 @@ name: contract-reviewer
 description: >-
   Reviews a materialised contract independently, before any fan-out. Sees only
   the stub files and acceptance criteria, never the dossier or plan; reports
-  every member with two possible readings and never picks one. The one sub-
-  agent on the large model.
+  every member with two possible readings and never picks one.
 tools: Read, Glob, mcp__plugin_agentic-software-development_nav__code_outline, mcp__plugin_agentic-software-development_nav__code_item
 model: sonnet
 effort: high
