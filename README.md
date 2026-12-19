@@ -490,7 +490,13 @@ A runaway agent stops two ways:
   over a path with uncommitted work (LRN-0022); a `>` redirect onto an existing
   secret-named file such as `.env` or `*.pem` (LRN-0044); a `git checkout`/`switch`
   without `-C` when the repo has several checkouts (LRN-0165). Each refusal
-  names the form that passes. `ASD_BASH_GUARD=0` turns it off; it fails open.
+  names the form that passes. One shape is not refused: a verdict pipe in the
+  plain form `VERDICT | FILTER`. The hook changes that command (`updatedInput`,
+  with no permission decision, so the permission rules still judge it): the
+  verdict's whole output goes to a temporary file, the filter reads that file,
+  and the call ends with the verdict's own status and one line that names the
+  file. `ASD_VERDICT_REWRITE=0` refuses that shape too. `ASD_BASH_GUARD=0`
+  turns the guard off; it fails open.
 - **A model guard.** `hooks/hooks.json` runs `scripts/hooks/model_guard.py`
   before Bash, Skill and spawn calls. The runner pins the model of the sessions
   it starts; a session started another way (a desktop client's thread, a

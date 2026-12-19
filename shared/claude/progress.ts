@@ -56,14 +56,16 @@ const textOf = (resp: any): string =>
 const lastMatch = (text: string, re: RegExp) => text.split("\n").map((l) => l.trim()).filter((l) => re.test(l)).pop()
 const shortCmd = (s: string) => s.replace(/\s+/g, " ").trim().slice(0, 200)
 
-/** Whether the command starts this script, not merely names it: `ps aux | grep run_tests.py` and `cat run_tests.py.log` do not. */
+/** Whether the command starts this script, not merely names it: `ps aux | grep run_tests.py` and `cat run_tests.py.log` do not.
+ *  A `{` starts a part too: the verdict guard (scripts/hooks/bash_guard.py) runs `SCRIPT | tail` as `{ SCRIPT; } > log`,
+ *  and the hook after the call gets that changed command. */
 export function invokes(cmd: string, script: string): boolean {
   const parts: string[] = []
   let cur = "", quote = ""
   for (const c of cmd) {
     if (quote) { if (c === quote) quote = ""; cur += c }
     else if (c === "'" || c === '"') { quote = c; cur += c }
-    else if (c === ";" || c === "&" || c === "|" || c === "\n" || c === "(") { parts.push(cur); cur = "" }
+    else if (c === ";" || c === "&" || c === "|" || c === "\n" || c === "(" || c === "{") { parts.push(cur); cur = "" }
     else cur += c
   }
   parts.push(cur)
@@ -90,7 +92,8 @@ export function updateFor(tool: string, input: any, resp: any): string | undefin
       return "suite run finished"
     }
     if (invokes(cmd, "run_gates.py")) {
-      const s = out.split("\n").map((l) => l.trim()).filter(Boolean).pop()
+      // The verdict guard's own last line (`[verdict guard] exit=...`) is not the gates' line.
+      const s = out.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("[verdict guard]")).pop()
       return s ? `gates: ${shortCmd(s)}` : undefined
     }
     if (/\bgh\s+pr\s+create\b/.test(cmd)) {
