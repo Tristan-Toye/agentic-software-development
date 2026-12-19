@@ -227,7 +227,8 @@ One **independent checker** runs on every build, with no size gate:
 | `contract-reviewer` | Read, Glob | Its **own** promise checklist, derived from the materialised stubs alone. Every disagreement with the orchestrator's is a contract defect caught before the fan-out. |
 
 One **referee** runs only in a session that a model other than the default
-one drives:
+one drives. A fresh `/work-on` is such a session by default (the build-model
+switch, `references/runner.md`):
 
 | Agent | Tools | Carries |
 |---|---|---|

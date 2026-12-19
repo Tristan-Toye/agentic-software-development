@@ -80,6 +80,16 @@ ASK = (
     "`OWNER <n>` ask the owner."
 )
 OFF = "(The owner turns this guard off with ASD_REFEREE=0.)"
+# The ruling kinds in words (RULING_KIND is the rule; the selftest holds these words to it).
+RULING_KINDS_TEXT = ("`ARBITRATION`, `AMBIGUITY-SETTLED`, `MUTANT-EQUIVALENT`, `FACT-RULED`, `ADR-SELECT`, `CONTRACT-CHANGE`, "
+                     "or a kind that ends in `-RULING` other than `OWNER-RULING`")
+
+
+def rule_text() -> str:
+    """The rule of this guard for a session that starts on a model other than the default one. The runner appends it to
+    the rules of such a session (run_dossier.py `referee_rule`), so the session does not learn it from a refused call."""
+    return (f"this session runs on a model other than {DEFAULT_MODEL}, and such a model does not rule alone. A build-log "
+            f"line of a ruling kind ({RULING_KINDS_TEXT}) needs a verdict of the referee before you write it. {ASK}")
 
 
 def kind_of(line: str) -> str:
@@ -332,6 +342,11 @@ def selftest() -> int:
             check("a forbidden model is the model guard's business", bash(session("fable", start, reply("claude-fable-5-2")), arb) is None)
             check("a sub-agent's call is not judged", bash(bare, arb, agent_id="a1") is None and bash(bare, arb, agent_type="implementer") is None)
             check("an unreadable transcript allows the call", bash(os.path.join(td, "gone.jsonl"), arb) is None)
+            named = [k for k in re.findall(r"`([A-Z-]+)`", RULING_KINDS_TEXT) if not k.startswith("-")]
+            check("the ruling kinds in words are the kinds of RULING_KIND: each named kind is one, OWNER-RULING is not",
+                  len(named) == 7 and all(bool(RULING_KIND.match(k)) == (k != "OWNER-RULING") for k in named)
+                  and RULING_KIND.match("GAP-RULING") and RULING_KIND.pattern.count("|") == 6)
+            check("the rule for the start of a session names the kinds and says how to ask", RULING_KINDS_TEXT in rule_text() and ASK in rule_text() and DEFAULT_MODEL in rule_text())
             os.environ["ASD_REFEREE"] = "0"
             check("ASD_REFEREE=0 turns the guard off", bash(bare, arb) is None)
             os.environ.pop("ASD_REFEREE")

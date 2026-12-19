@@ -884,6 +884,30 @@ measurable claim, how to verify, and the result.
   Phase 7 review are not ruling kinds: read them by hand in each arm.
 - **Result**: pending; no arm has run.
 
+### C-146 — The referee setup is the default for a fresh `/work-on`; one switch for each repository
+
+- **Change**: a fresh `/work-on` starts on `REFEREED_MODEL`
+  (`scripts/model_policy.py`) when the build-model switch of its repository
+  is on, and the switch is on by default (`run_dossier.py` `initial_model`).
+  The dashboard shows the switch as "Build model" and writes
+  `~/.agentic/build-model.json`. `--model` and `ASD_RUNNER_MODEL` win over
+  the switch. An unfinished run keeps the model it started on. The runner
+  tells a session that the guard covers the referee rule at its start, in
+  the words of the guard (`referee_guard.py` `rule_text`).
+- **Why**: C-145 needed an environment variable on the runner, and the
+  dashboard starts its runs with no such variable. The owner chose the
+  referee setup as the default before the C-143 experiment gave a result.
+  Without the rule at the start, each session of a refereed run spends one
+  refused call to learn the rule.
+- **Hypothesis**: as C-145: a `/work-on` costs 22% to 27% less, when the
+  smaller model needs no more turns for the mechanical work and the rework
+  counts do not rise. The number is an estimate, not a measurement.
+- **Verify**: the first runs under the switch are arm D of the C-143
+  experiment: compare them with the baseline as C-145 says. For an arm on
+  the default model in the same week, turn the switch off for one
+  repository.
+- **Result**: pending; no run has started under the switch.
+
 ## Next measurement
 
 After the next runs, from the time the C-108–C-111 merge is pulled into the

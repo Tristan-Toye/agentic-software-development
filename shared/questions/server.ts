@@ -40,6 +40,7 @@ import { freshMerges, mergeDetectorEnabled, nextMerges, readMergedPrs, readMerge
 import { forgetPrBlockers, sh } from "./runs.ts"
 import { enableScanWorker } from "./scanpool.ts"
 import { branchedWork, flowsFile, flowViewsAsync, setFlow } from "./deliveryflows.ts"
+import { buildModelViewsAsync, setReferee } from "./buildmodel.ts"
 import { trustViews } from "./trustreport.ts"
 import { argvFor, buildFacts, factsOnAsync, markMerged, runAutoWork, tickAutoWork, viewsFor, viewsForAsync } from "./autowork.ts"
 import { logBlock } from "../claude/permission-denied.ts"
@@ -828,6 +829,17 @@ export async function handle(req: Request): Promise<Response> {
     const fv = (await viewsForAsync((await getRunsA(true)).runs)).find((x) => x.repo === b.repo)
     if (!fv) return json({ error: "no such repository" }, 404)
     const r = setFlow(String(b.repo), String(b.flow), b.on === true, flowsFile(), fv.root)
+    if (r.ok) emitChange("runs")
+    return json(r, r.ok ? 200 : 409)
+  }
+  if (req.method === "GET" && path === "/api/build-model") return json({ repos: await buildModelViewsAsync((await viewsForAsync((await getRunsA()).runs)).map((v) => v.repo)) })
+  if (req.method === "POST" && path === "/api/build-model") {
+    const origin = req.headers.get("origin")
+    if (origin && origin !== `http://${host}`) return json({ error: "bad origin" }, 403)
+    const b = await req.json().catch(() => ({})) as { repo?: string; on?: boolean }
+    if (typeof b.on !== "boolean") return json({ error: "`on` is true or false" }, 400)
+    if (!(await viewsForAsync((await getRunsA(true)).runs)).some((x) => x.repo === b.repo)) return json({ error: "no such repository" }, 404)
+    const r = setReferee(String(b.repo), b.on)
     if (r.ok) emitChange("runs")
     return json(r, r.ok ? 200 : 409)
   }

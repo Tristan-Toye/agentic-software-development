@@ -10,6 +10,7 @@ const dir = mkdtempSync(join(tmpdir(), "asd-hermetic-"))
 const set = (k: string, v: string): void => { if (!process.env[k]) process.env[k] = join(dir, v) }
 set("ASD_ACTIVE_REPOS_FILE", "active-repos.json")
 set("ASD_DELIVERY_FLOWS", "delivery-flows.json")
+set("ASD_BUILD_MODEL_FILE", "build-model.json")
 set("ASD_DRIVERS_FILE", "drivers.json")
 set("ASD_ACCOUNTS", "accounts.json")
 set("ASD_ACCOUNT_STATE", "accounts-state.json")

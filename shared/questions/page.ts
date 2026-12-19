@@ -864,7 +864,7 @@ function vrBuild(host, key, data) {
 }
 
 // ---- state ----
-const S = { sweep: {}, trust: {}, dm: { list: [], conv: null, enabled: true, busy: false, err: '' }, q: [], runs: [], accounts: [], usageBusy: false, slack: false, scannedAt: '', stubs: { repos: [], openWork: [] }, loaded: false, detail: null, live: false, changedAt: 0, showAll: {}, ctl: {}, pend: {}, qerr: {}, tab: {}, po: {}, fb: {}, fbBusy: null, fbErr: null, rulings: {}, frameH: {}, dsel: {}, chat: {}, docPrs: {}, auto: {}, flows: {} };
+const S = { sweep: {}, trust: {}, dm: { list: [], conv: null, enabled: true, busy: false, err: '' }, q: [], runs: [], accounts: [], usageBusy: false, slack: false, scannedAt: '', stubs: { repos: [], openWork: [] }, loaded: false, detail: null, live: false, changedAt: 0, showAll: {}, ctl: {}, pend: {}, qerr: {}, tab: {}, po: {}, fb: {}, fbBusy: null, fbErr: null, rulings: {}, frameH: {}, dsel: {}, chat: {}, docPrs: {}, auto: {}, flows: {}, bmodel: {} };
 let R = { kind: 'home' };
 let routeSig = '';
 let scrollTarget = '';
@@ -1641,6 +1641,27 @@ async function flowsAct(btn) {
   const d = await fetchJ('/api/delivery-flows'); if (d && d.repos) { S.flows = {}; d.repos.forEach(v => { S.flows[v.repo] = v; }); }
   render();
 }
+/* Build model: per repository one switch, on by default. On: a fresh /work-on runs on the refereed model and sends each ruling to a
+   referee on the default model. Off: the run is on the default model. The dashboard writes ~/.agentic/build-model.json; the runner reads
+   it when a run starts, and a run in flight keeps the model it started on. */
+function buildModelView(repo) {
+  const v = S.bmodel[repo]; if (!v) return null;
+  const nm = id => { const s = String(id || '').replace(/^claude-/, '').replace(/-[0-9].*$/, ''); return s.charAt(0).toUpperCase() + s.slice(1); };
+  const what = v.referee ? nm(v.driver) + ' builds, ' + nm(v.judge) + ' referees each ruling' : nm(v.judge) + ' builds';
+  const busy = S.ctl['bm:' + repo] && S.ctl['bm:' + repo].busy;
+  const title = 'On: a fresh /work-on runs on ' + nm(v.driver) + ' and sends each ruling to a referee on ' + nm(v.judge) + '. Off: the run is on ' + nm(v.judge) + '. A run in flight keeps the model it started on.';
+  const kids = [h('div', { class: 'sechd' }, [h('h2', {}, ['Build model']), h('span', { class: 'small mut' }, [what]), h('span', { class: 'grow' }),
+    h('button', { class: 'btn sm' + (v.referee ? '' : ' primary'), type: 'button', 'data-act': 'bm-act', 'data-on': v.referee ? '0' : '1', 'data-repo': repo, disabled: busy ? true : null, title }, ['Referee: ' + (v.referee ? 'on, turn off' : 'off, turn on')])])];
+  if (S.ctl['bm:' + repo] && S.ctl['bm:' + repo].msg) kids.push(h('div', { class: 'err' }, [S.ctl['bm:' + repo].msg]));
+  return h('section', { class: 'sec', 'data-k': 'sec:bmodel' }, kids);
+}
+async function buildModelAct(btn) {
+  const repo = btn.dataset.repo, key = 'bm:' + repo; S.ctl[key] = { busy: true }; render();
+  const r = await fetch('/api/build-model', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ repo, on: btn.dataset.on === '1' }) }).then(x => x.json()).catch(() => ({ error: 'request failed' }));
+  S.ctl[key] = (r && (r.error || r.ok === false)) ? { msg: r.error || 'failed' } : {};
+  const d = await fetchJ('/api/build-model'); if (d && d.repos) { S.bmodel = {}; d.repos.forEach(v => { S.bmodel[v.repo] = v; }); }
+  render();
+}
 /* Pattern sweep: when /pattern-sweep last ran for this repo (an alarm when never run or older than 30 days). */
 function sweepView(repo) {
   const v = S.sweep[repo]; if (!v) return null;
@@ -1667,6 +1688,7 @@ function repoView(repo) {
   kids.push(sideColumn(repo));
   const aw = autoWorkView(repo); if (aw) kids.push(aw);
   const fv = flowsView(repo); if (fv) kids.push(fv);
+  const bm = buildModelView(repo); if (bm) kids.push(bm);
   const tv = trustView(repo); if (tv) kids.push(tv);
   const dp = docPrsView(repo); if (dp) kids.push(dp);
   const sw = sweepView(repo); if (sw) kids.push(sw);
@@ -2213,6 +2235,7 @@ async function load(what) {
   if (all || w.has('runs') || w.has('scan')) jobs.push(fetchJ('/api/autowork').then(d => { if (d && d.repos) { S.auto = {}; d.repos.forEach(v => { S.auto[v.repo] = v; }); } }));
   if (all || w.has('runs') || w.has('scan')) jobs.push(fetchJ('/api/trust-report').then(d => { if (d && d.repos) { S.trust = {}; d.repos.forEach(v => { S.trust[v.repo] = v; }); } }));
   if (all || w.has('runs') || w.has('scan')) jobs.push(fetchJ('/api/delivery-flows').then(d => { if (d && d.repos) { S.flows = {}; d.repos.forEach(v => { S.flows[v.repo] = v; }); } }));
+  if (all || w.has('runs') || w.has('scan')) jobs.push(fetchJ('/api/build-model').then(d => { if (d && d.repos) { S.bmodel = {}; d.repos.forEach(v => { S.bmodel[v.repo] = v; }); } }));
   // The non-code PR list is fetched once per repo; reload it when the server says it changed (or any run changed) while it is on screen.
   if ((all || w.has('docprs') || w.has('runs')) && R.kind === 'repo') { const st = S.docPrs[R.repo]; if (st && !st.loading) jobs.push(fetch('/api/repo/' + enc(R.repo) + '/doc-prs').then(r => r.json()).then(j => { if (!S.docPrs[R.repo] || !S.docPrs[R.repo].merging || j.merging) S.docPrs[R.repo] = j; }).catch(() => {})); }
   if ((all || w.has('runs')) && R.kind === 'repo') { const sr = R.repo; jobs.push(fetchJ('/api/pattern-sweep/' + enc(sr)).then(d => { if (d && d.repo) S.sweep[sr] = d; })); }
@@ -2367,6 +2390,7 @@ document.addEventListener('click', (e) => {
     else if (act === 'docprs-merge' || act === 'docprs-refresh') docPrsAct(t, act);
     else if (act === 'aw-act') autoWorkAct(t);
     else if (act === 'fl-act') flowsAct(t);
+    else if (act === 'bm-act') buildModelAct(t);
     else if (act === 'merge-plan' || act === 'merge-go' || act === 'merge-cancel' || act === 'merge-unqueue') mergeAct(t, act);
     else if (act === 'summary') writeSummary(t);
     else if (act === 'blk') ruleBlock(t);
