@@ -205,6 +205,40 @@ The contract reviewer reports a member whose boundary cases are stated for one m
 
 **A promise about a dependency's failure path needs a probe.** When a contract line states which error comes back from a third-party call, its text or class, or when it arrives, a source citation is not enough: a second file (a wrapper type picked by method resolution, an async completion that resolves on enqueue) can override the cited line. Build a probe against the locked version (a test or scratch binary with the workspace lockfile), run it, and write the printed output on a `PROBE: <command> -> <observed output> (<package>@<version>)` line next to the citation. A promise with no probe output is marked `(unproven)`. An `(unproven)` mark is a defect at `ready`, and `check_payload.py` refuses a test-author payload that carries it: probe it or drop the promise.
 
+#### Contract shape rules a mechanical check enforces (#851, #854, #855, #862, #873, #876)
+
+`validate_pipeline.py` refuses each of these before the fan-out (`--pre-fanout`; the first two also at plan time), so write them right the first time.
+
+**Name a repeated object shape once.** An object type literal that two or more members repeat (an args bag, a scope, a query string) is one exported `type` alias in the module that owns it, and every member names it.
+
+```ts
+// NO: the literal repeats
+export function list(args: { orgId: string; limit?: number }): Promise<Row[]>
+export function count(args: { orgId: string; limit?: number }): Promise<number>
+// YES: one alias
+export type ListArgs = { orgId: string; limit?: number }
+export function list(args: ListArgs): Promise<Row[]>
+export function count(args: ListArgs): Promise<number>
+```
+
+**Declare a table or a framework function by its initializer.** `PgTable` and `InngestFunction` erase the column types and type arguments every importer reads, so the stub cannot be written faithfully.
+
+```ts
+// NO
+export const orders: PgTable /* columns: id, organizationId */
+// YES: the inferred type is the contract
+export const orders = pgTable('orders', { id: uuid('id'), organizationId: uuid('organization_id') })
+export const sync = inngest.createFunction({ id: 'sync' }, { event: 'orders/sync' }, handler)
+```
+
+**Keep a no-reader export alive in the dead-export configuration.** An export whose first production reader is a later dossier gets a line in the repository's dead-export configuration (fallow `ignoreExports`, knip `entry` or ignore), naming the export and its first reader, in the work package that owns that file. Never use an `@internal` or `@public` doc tag when the profile has `contract_docs: strip_before_push`: the strip removes the comment before the gate runs, and the dead-export gate (Phase 6) goes red.
+
+**Write kept tags in the allowed shape.** Under `strip_before_push` the strip keeps `@external-contract` and `@invariant` as one whole line, `// @external-contract <topic>: <text>` with a one-token topic (`ariba`, not `SAP Ariba`). Copy the repository's comment-lint shape into `contract_lint.tag_shape` when it differs.
+
+**Place each new module against the layer rules.** For every new module path in the contract, read the repository knowledge area for lint rules (profile `knowledge`) and cite, in the contract line or work package, the layer rule that path satisfies. Put the repository's import and layer rules in the profile's `contract_lint.layer_rules` so Phase 3 checks them mechanically.
+
+**A contract block names its file in one of two forms:** under a `### <path>` heading, or as a fenced block whose first line is `// <path>` (`# <path>` for Python). `contract_surface.py`, `strip_contract_docs.py --dossier` and `dossier_edit.py sync-contract` read both.
+
 ### `## Work packages` — assign disjoint paths
 
 One row per implementer package, plus one row for the unit tests and one for the

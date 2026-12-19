@@ -117,6 +117,10 @@
   "closeout_review": {
     "command": null
   },
+  "contract_lint": {
+    "tag_shape": null,
+    "layer_rules": []
+  },
   "plan": {
     "max_production_lines": 800,
     "max_test_ratio": 1.5
