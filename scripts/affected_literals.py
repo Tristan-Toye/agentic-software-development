@@ -156,41 +156,51 @@ def lit_re(token: str) -> re.Pattern:
     return re.compile(r"(?<![\w.])" + re.escape(token) + r"(?![\w])")
 
 
+QUOTES = "\"'"
 QUOTE_RE = re.compile(r"[\"']")
+HEAD = 2  # the first characters of a token, which pick the lengths to try after a quote
 
 
 def sweep_plan(strong: set[str], groups: list[set[str]], literals: list[str]) -> dict:
     """What `sweep_file` needs, built once for all files: the quoted tokens (the strong ones and those of every
-    group), the groups that each token is in, the longest token, and one compiled expression per `--literal`."""
+    group), the groups that each token is in, the lengths of the tokens that start with each head, and one
+    compiled expression per `--literal`."""
     member: dict[str, list[int]] = {}
     for n, group in enumerate(groups):
         for tok in group:
             member.setdefault(tok, []).append(n)
     quoted = set(strong) | set(member)
-    return {"strong": set(strong), "member": member, "quoted": quoted, "longest": max(map(len, quoted), default=0),
+    lengths: dict[str, set[int]] = {}
+    for tok in quoted:
+        lengths.setdefault(tok[:HEAD], set()).add(len(tok))
+    return {"strong": set(strong), "member": member, "quoted": quoted,
+            "lengths": {head: sorted(sizes) for head, sizes in lengths.items()},
+            # a token shorter than HEAD is its own head
+            "head_sizes": sorted({len(head) for head in lengths}, reverse=True),
             "literals": [(tok, lit_re(tok)) for tok in sorted(set(literals))]}
 
 
 def sweep_file(text: str, plan: dict) -> list[tuple[int, str]]:
     """(line, token) hits when the file is affected, else []. A quoted token hits a line that holds it between
-    two quote characters. The scan reads each line once and looks up every text between two of its quotes, so
-    its cost does not grow with the number of tokens (one expression per token per file took minutes)."""
+    two quote characters. The scan reads each line once: the characters after a quote are a head, the head gives
+    the lengths of the tokens that start with it, and a text of such a length counts when a quote closes it and
+    it is a token. The cost does not grow with the number of tokens (one expression per token per file took
+    minutes), and a line that is full of quotes costs one lookup per quote."""
     lines = text.splitlines()
-    quoted, longest, member = plan["quoted"], plan["longest"], plan["member"]
+    quoted, lengths, head_sizes, member = plan["quoted"], plan["lengths"], plan["head_sizes"], plan["member"]
     at: dict[str, set[int]] = {}
     if quoted:
         for i, line in enumerate(lines, 1):
             if '"' not in line and "'" not in line:
                 continue
-            marks = [m.start() for m in QUOTE_RE.finditer(line)]
-            for a in range(len(marks) - 1):
-                start = marks[a]
-                for b in range(a + 1, len(marks)):
-                    if marks[b] - start - 1 > longest:
-                        break
-                    tok = line[start + 1:marks[b]]
-                    if tok in quoted:
-                        at.setdefault(tok, set()).add(i)
+            end = len(line)
+            for m in QUOTE_RE.finditer(line):
+                first = m.end()
+                for size in head_sizes:
+                    for length in lengths.get(line[first:first + size], ()):
+                        stop = first + length
+                        if stop < end and line[stop] in QUOTES and line[first:stop] in quoted:
+                            at.setdefault(line[first:stop], set()).add(i)
     count: dict[int, int] = {}
     for tok in at:
         for n in member.get(tok, ()):
@@ -654,6 +664,11 @@ def selftest() -> int:
         if got_t != oracle_sweep(text_t, strong_t, groups_t, lits_t):
             wrong.append(case)
     check("the one-pass sweep equals the old loop on generated files: %s" % wrong[:5], not wrong)
+    dense = "'" * 9 + '"' * 3 + "x'" + '"'
+    crowd = [{"''"}, {"'", ""}, {"'\"", '"' * 3, "x"}, {"'" * 4, "x'"}, {"'" * 9 + '"' * 3 + "x"}]
+    check("sweep: a line that is full of quotes answers as the old loop did",
+          all(sweep_file(dense, sweep_plan(toks, [], [])) == oracle_sweep(dense, toks, [], []) for toks in crowd)
+          and sweep_file(dense, sweep_plan({"'" * 4}, [], [])) == [(1, "'" * 4)])
     plan_t = sweep_plan({"old_name"}, [{"id", "name", "total"}], ["26"])
     check("sweep: a strong token between mixed quotes hits; one group token alone does not; two do",
           sweep_file("a = \"old_name'\nb = 'id'\n", plan_t) == [(1, "old_name")]
