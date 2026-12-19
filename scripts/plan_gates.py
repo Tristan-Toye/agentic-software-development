@@ -5,25 +5,23 @@ Each check returns a list of problem strings (empty = ok). `validate_pipeline.py
 (`validate_dossier`, and `--pr-gate`); `plan_mechanics.py ready` reaches them through `validate_pipeline.py --ready`.
 
 The plan-time checks run for a dossier created on or after `SINCE` (front matter `created:`), so a dossier planned
-before the rules existed stays valid. They need the lines the rules already require:
+before the rules existed stays valid:
 
-  Size:               `## Approach` line, `Size: ~<n> production lines (...), budget <n>`; over the profile's
-                      `plan.max_production_lines` it needs a DECIDE row in `## Decisions` that names the size.
-                      For a dossier created on or after `REVIEW_SINCE`, while it is still a plan: the estimate is
-                      first multiplied by what the repository's finished changes came to against their own
-                      estimates (the median of the `SIZE: built` lines, from `HISTORY_MIN` changes on), and an
-                      expected size over `OWNER_FACTOR` budgets needs the owner's ruling on that row
-                      (`owner <date>: <answer>`), never the planner's own decision.
-  Existing surfaces:  `## Approach` line, non-empty; `none` needs `— <reason>`.
-  Built-in:           `## Approach` line, `Built-in: <capability> — default: <...>; gap: <...>` or `Built-in: none — <reason>`.
   touches_state:      front matter `true|false`; `true` needs `### State sources` in `## Approach` (see state_problems).
-  Registries:         `## Contract` line, needed when the plan adds a table, route, page or permission:
-                      `Registries: <path> — <what it lists>; ...` or `Registries: none — <what was grepped>`.
   (unproven):         at `ready`, a `## Contract` line marked `(unproven)` (a dependency failure-path promise with
                       no `PROBE:` output) is a defect.
   frame_review:       with `review.frame_reviewers` not empty, `ready` needs front matter `frame_review: required|not-needed`
                       (`not-needed` needs `frame_review_reason:`); `required` needs a `FRAME-REVIEW (<date>): <handle> —
                       approved|waived by owner` build-log line.
+
+No check asks for an `Existing surfaces:`, `Built-in:` or `Registries:` line: a line that is present does not show
+that the search was made. The plan reviewer reads what the plan wrote and opens the code
+(`reviewer-lenses/plan.md`, lenses 11 and 12), and the measured facts below come from the code itself.
+
+Size is a record, never a rule: no check here reads a line count against a number. When `## Approach` states an
+estimate (`Size: ~<n> production lines`, optional), the PR gate writes what the change measured beside it
+(`SIZE: built <n> production lines (estimate <n>)`, `built_line`), and `plan_gates.py size` tells a planner what the
+estimates of this repository came to.
 
 Warnings (`plan_warnings`, never a defect): an `export` member of the contract no `Importers:` line names, and a
 behaviour-preserving move whose `## Contract` has no `KEPT: <behaviour> — base <path:line>` line, or a `KEPT:`
@@ -31,15 +29,8 @@ line with no `path:line`.
 
 The PR-time checks (`pr_problems`) read the dossier, the PR description and `git diff --numstat`:
 
-  Size line           the description's `Size:` line reports production and test lines apart, within 10 percent of the
-                      count made here; over the budget the line says `over budget`. The gate writes the count to
-                      the build log beside the plan's estimate (`SIZE: built <n> production lines (estimate <n>,
-                      budget <n>)`): that line is the record the Size check of later plans reads.
   Why not the built-in  the section is required when the dossier's `Built-in:` line is not `none`.
-  Test ratio          test lines per production line stay within the profile's `plan.max_test_ratio` (default 1.5);
-                      over it, the description of the PR that carries the tests says `over ratio` and why.
   Moved criterion     every `MOVED-CRITERION:` build-log line carries the URL of its PR comment.
-  Knowledge files     a changed file of the profile's `knowledge` directory has at most 80 lines.
   Measured facts      every item `fact_gate.py` holds has an answer (a suppression the change added, a value list
                       that exists twice, an unused dependency, a helper written a second time, a dropped outcome,
                       a function past the length limit, a `NOTICED:` line in a file of this change, and an
@@ -60,7 +51,7 @@ The PR-time checks (`pr_problems`) read the dossier, the PR description and `git
                       after `REVIEW_SINCE`.
 
 Usage: plan_gates.py --selftest
-       plan_gates.py size --root DIR [--dossier ID] [--estimate N]   the size record, and where an estimate lands
+       plan_gates.py size --root DIR [--dossier ID] [--estimate N]   what estimates here came to, and what to expect of one
 """
 from __future__ import annotations
 
@@ -77,18 +68,12 @@ sys.path.insert(0, HERE)
 
 SINCE = "2026-12-13"
 REVIEW_SINCE = "2026-12-18"
-DEFAULT_BUDGET = 800
-OWNER_FACTOR = 2    # an expected size over this many budgets is the owner's to rule, never the planner's own row
-HISTORY_MIN = 5     # finished changes with a measured size before the record corrects an estimate
+HISTORY_MIN = 5     # finished changes with a measured size before the record says what to expect of an estimate
 DEFAULT_TEST_RATIO = 1.5
-KNOWLEDGE_MAX_LINES = 80
-TOLERANCE = 0.10
 WHY_NOT_HEADING = "## Why not the built-in / simplest option"
-REASON_RE = re.compile(r"^none\s*[—–-]+\s*\S")
 ANCHOR_RE = re.compile(r"[\w./-]+\.\w+:\d+")
 URL_RE = re.compile(r"https?://\S+")
 SIZE_BUILT = re.compile(r"^\s*-?\s*SIZE: built ([\d,]+) production lines \(estimate ([\d,]+)\b", re.M)
-OWNER_RULING = re.compile(r"^(?:owner|approved)\s+\d{4}-\d{2}-\d{2}\b", re.I)
 
 
 def applies(fm: dict) -> bool:
@@ -112,15 +97,6 @@ def decision_rows(decisions: str) -> list[tuple[str, str]]:
         if len(cells) >= 3 and cells[1] in ("CONFIRM", "DECIDE", "FIX", "FYI"):
             rows.append((cells[1], ln))
     return rows
-
-
-def ruling_of(row: str) -> str:
-    """The `Ruling` cell (the sixth) of one row of `## Decisions`; empty when the row has fewer cells."""
-    inner = row.strip()
-    inner = inner[1:] if inner.startswith("|") else inner
-    inner = inner[:-1] if inner.endswith("|") else inner
-    cells = [c.strip() for c in inner.split("|")]
-    return cells[5] if len(cells) >= 6 else ""
 
 
 def _has_decide(decisions: str, pattern: str) -> bool:
@@ -150,75 +126,16 @@ def size_record(root: str, exclude: str | None = None) -> list[float]:
 
 
 def size_factor(record: list[float]) -> float:
-    """What an estimate is multiplied by before it meets the budget: the median of RECORD. It is 1 while fewer
-    than HISTORY_MIN changes are on record, and never under 1 (a record of generous estimates loosens nothing)."""
-    return max(1.0, statistics.median(record)) if len(record) >= HISTORY_MIN else 1.0
+    """What to multiply an estimate by to say what the change will measure: the median of RECORD. It is 1 while
+    fewer than HISTORY_MIN changes are on record."""
+    return statistics.median(record) if len(record) >= HISTORY_MIN else 1.0
 
 
-def size_problems(approach: str, decisions: str, budget: int, record: list[float] | None = None, *,
-                  owner_rules: bool = False, ready: bool = False) -> list[str]:
-    """The size rule. RECORD (`size_record`) corrects the estimate by what this repository's changes came to.
-    OWNER_RULES, for a dossier created on or after REVIEW_SINCE: an expected size over OWNER_FACTOR budgets needs
-    the owner's ruling on the row that names the size, and that row says `production lines`. READY: a CONFIRM
-    row still waiting for its ruling no longer passes."""
-    value = line_value(approach, "Size")
-    if value is None:
-        return ["## Approach has no `Size:` line (`Size: ~<n> production lines (<per package>), budget <n>`)"]
-    n = estimate_of(approach)
-    if n is None:
-        return [f"`Size:` line does not start with the estimate in lines: {value[:60]!r}"]
-    factor = size_factor(record or [])
-    expected = round(n * factor)
-    if expected <= budget:
-        return []
-    said = f"`Size:` estimates {n} production lines"
-    if factor > 1:
-        said += (f". The last {len(record or [])} finished changes of this repository came to {factor:.1f} times "
-                 f"their estimate (median), so expect about {expected}")
-    if not owner_rules:
-        if _has_decide(decisions, r"\bsize\b|\bbudget\b|production lines"):
-            return []
-        return [f"{said}, over the budget of {budget}, and no DECIDE row in "
-                "`## Decisions` names the size: split the dossier, or add the row that says why it stays whole"]
-    rows = [(kind, ruling_of(row)) for kind, row in decision_rows(decisions)
-            if kind in ("CONFIRM", "DECIDE") and re.search(r"production lines", row, re.I)]
-    if expected <= OWNER_FACTOR * budget:
-        if rows:
-            return []
-        return [f"{said}, over the budget of {budget}, and no DECIDE row in `## Decisions` names the size in "
-                "production lines: split the dossier, or add the row that says why it stays whole"]
-    if any(OWNER_RULING.match(ruling) for _kind, ruling in rows) or (not ready and any(kind == "CONFIRM" for kind, _ in rows)):
-        return []
-    return [f"{said}, over {OWNER_FACTOR} budgets of {budget}. A change this large stays whole only by the owner's "
-            "ruling: split the dossier, or make the row of `## Decisions` that names the size in production lines a "
-            "CONFIRM row, put it on the plan's card, and write the answer in its `Ruling` (`owner <date>: <answer>`)"]
-
-
-def size_built_line(built: int, approach: str, budget: int) -> str | None:
+def size_built_line(built: int, approach: str) -> str | None:
     """The build-log line that records what a change measured beside what its plan estimated; None with no estimate.
     `size_record` reads it for the plans that come after."""
     estimate = estimate_of(approach)
-    return None if estimate is None else f"SIZE: built {built} production lines (estimate {estimate}, budget {budget})"
-
-
-def census_problems(approach: str) -> list[str]:
-    value = line_value(approach, "Existing surfaces")
-    if value is None or not value:
-        return ["## Approach has no `Existing surfaces:` line (what the change extends and what it adds, or `none — <what was searched>`)"]
-    if value.lower().startswith("none") and not REASON_RE.match(value):
-        return ["`Existing surfaces: none` needs `— <what was searched>`"]
-    return []
-
-
-def builtin_problems(approach: str) -> list[str]:
-    value = line_value(approach, "Built-in")
-    if value is None or not value:
-        return ["## Approach has no `Built-in:` line (`Built-in: <capability> — default: <what it provides>; gap: <what is missing>` or `Built-in: none — <reason>`)"]
-    if value.lower().startswith("none"):
-        return [] if REASON_RE.match(value) else ["`Built-in: none` needs `— <reason>`"]
-    if not (re.search(r"\bdefault:", value, re.I) and re.search(r"\bgap:", value, re.I)):
-        return ["a `Built-in:` line that is not `none` names `default:` and `gap:`"]
-    return []
+    return None if estimate is None else f"SIZE: built {built} production lines (estimate {estimate})"
 
 
 def state_sources(approach: str) -> tuple[bool, list[list[str]]]:
@@ -285,46 +202,21 @@ def frame_problems(fm: dict, log: str, reviewers: list[str]) -> list[str]:
             "(or `waived by owner`) from a handle of `review.frame_reviewers`"]
 
 
-def plan_problems(fm: dict, sec: dict, *, ready: bool, budget: int, reviewers: list[str], root: str | None = None) -> list[str]:
-    """Every plan-time problem of one dossier. `sec` maps `## Heading` to its text. With ROOT, the size record of
-    the repository corrects the estimate of a dossier that is still a plan: a `ready` dossier passed that check,
-    and a record that grew since must not turn it down."""
+def plan_problems(fm: dict, sec: dict, *, ready: bool, reviewers: list[str]) -> list[str]:
+    """Every plan-time problem of one dossier. `sec` maps `## Heading` to its text."""
     if not applies(fm):
         return []
     approach, decisions = sec.get("## Approach", ""), sec.get("## Decisions", "")
-    newer = str(fm.get("created") or "") >= REVIEW_SINCE
-    record = size_record(root, str(fm.get("id") or "") or None) if root and newer and str(fm.get("status")) != "ready" else []
-    out = size_problems(approach, decisions, budget, record, owner_rules=newer, ready=ready)
-    out += census_problems(approach) + builtin_problems(approach)
-    out += state_problems(fm, approach, decisions)
-    out += registry_problems(sec)
+    out = state_problems(fm, approach, decisions)
     if ready:
         out += unproven_problems(sec)
         out += frame_problems(fm, sec.get("## Build log", ""), reviewers)
     return out
 
 
-ENUM_ADD_RE = re.compile(r"\b(?:new|adds?|added|introduces?)\s+(?:[\w-]+\s+){0,2}(?:tables?|routes?|pages?|permissions?)\b"
-                         r"|\bCREATE TABLE\b|\b(?:pgTable|sqliteTable|mysqlTable)\(", re.I)
 MOVE_RE = re.compile(r"behaviou?r[- ]preserving|no behaviou?r change|pure (?:code )?move|without (?:any )?behaviou?r change", re.I)
 EXPORT_RE = re.compile(r"^\s*export\s+(?:declare\s+)?(?:default\s+)?(?:async\s+)?(?:abstract\s+)?"
                        r"(?:const|let|function\*?|class|type|interface|enum)\s+([A-Za-z_$][\w$]*)", re.M)
-
-
-def registry_problems(sec: dict) -> list[str]:
-    """A plan that adds a table, route, page or permission names every whole-kind registry (the files that list
-    all members of that kind) on one `Registries:` line of `## Contract`."""
-    contract = sec.get("## Contract", "")
-    if not ENUM_ADD_RE.search(contract + "\n" + sec.get("## Work packages", "")):
-        return []
-    value = line_value(contract, "Registries")
-    if not value:
-        return ["the plan adds a table, route, page or permission: `## Contract` needs a `Registries: <path> — <what it lists>; ...` "
-                "line (grep a sibling's identifier; every file that holds it as one entry of a list or map is a registry) "
-                "or `Registries: none — <what was grepped>`"]
-    if value.lower().startswith("none") and not REASON_RE.match(value):
-        return ["`Registries: none` needs `— <what was grepped>`"]
-    return []
 
 
 def unproven_problems(sec: dict) -> list[str]:
@@ -373,19 +265,19 @@ def moved_criterion_problems(log: str) -> list[str]:
 # ---------------------------------------------------------------------------------------------- profile
 
 
-def profile_values(root: str) -> tuple[int, list[str], str | None]:
-    """(plan.max_production_lines, review.frame_reviewers, knowledge dir) of the repository profile; the defaults
-    when the profile does not load (validate_pipeline reports a broken profile elsewhere)."""
+def frame_reviewers(root: str) -> list[str]:
+    """`review.frame_reviewers` of the repository profile; empty when the profile does not load
+    (validate_pipeline reports a broken profile elsewhere)."""
     try:
         import repo_profile
-        p = repo_profile.load(root)
-        return int(p["plan"]["max_production_lines"]), list(p["review"]["frame_reviewers"]), p.get("knowledge")
+        return list(repo_profile.load(root)["review"]["frame_reviewers"])
     except Exception:
-        return DEFAULT_BUDGET, [], None
+        return []
 
 
 def test_ratio(root: str) -> float:
-    """plan.max_test_ratio of the repository profile; the default when the profile does not load."""
+    """plan.max_test_ratio of the repository profile; the default when the profile does not load. The test authors
+    write to it and `split_tests_pr.py` prints it: no gate reads it."""
     try:
         import repo_profile
         return float(repo_profile.load(root)["plan"]["max_test_ratio"])
@@ -412,63 +304,6 @@ def count_lines(files: list[tuple[str, int, int]]) -> dict[str, int]:
             out["docs"] += added
         else:
             out["production"] += added
-    return out
-
-
-def size_line(counts: dict[str, int], budget: int) -> str:
-    """The `Size:` line of the PR description as the diff counts it: the line to paste, so nobody types a count."""
-    line = f"Size: +{counts['production']} production, +{counts['test']} test, +{counts['docs']} docs (budget {budget})"
-    return line + (", over budget: <the decision row that kept the dossier whole>" if counts["production"] > budget else "")
-
-
-def size_line_problems(body: str, counts: dict[str, int], budget: int) -> list[str]:
-    line = next((ln for ln in body.splitlines() if re.match(r"\s*(?:\*\*)?Size:", ln)), None)
-    paste = f". Paste this line: `{size_line(counts, budget)}`"
-    if line is None:
-        return ["the PR description has no `Size:` line" + paste]
-    low = line.lower()
-    if "production" not in low or "test" not in low:
-        return ["the `Size:` line reports production and test lines apart" + paste]
-    m = re.search(r"\+?([\d,]+)\s+production", line)
-    out = []
-    if m:
-        said = int(m.group(1).replace(",", ""))
-        if abs(said - counts["production"]) > max(10, TOLERANCE * counts["production"]):
-            out.append(f"the `Size:` line says {said} production lines; the diff has {counts['production']}" + paste)
-    else:
-        out.append("the `Size:` line gives no `+<n> production` count" + paste)
-    if counts["production"] > budget and not re.search(r"over (the )?budget", low):
-        out.append(f"{counts['production']} production lines is over the budget of {budget}: the `Size:` line says `over budget` and names the decision row that kept the dossier whole")
-    return out
-
-
-def ratio_problems(counts: dict[str, int], ratio: float, body: str) -> list[str]:
-    """Test lines per production line against the ratio. COUNTS holds the whole change (functional and tests).
-    Over the ratio the description says `over ratio` and gives the reason; no production lines, no ratio."""
-    prod, test = counts["production"], counts["test"]
-    if prod <= 0 or test <= prod * ratio:
-        return []
-    if re.search(r"over (the )?ratio", body.lower()):
-        return []
-    return [f"{test} test lines for {prod} production lines is {test / prod:.1f} per line, over the ratio of {ratio:g} "
-            f"(`plan.max_test_ratio`): the description says `over ratio` and why the tests need the lines "
-            f"(or cut the tests: table-driven cases, no repeats, no library behaviour)"]
-
-
-def knowledge_problems(root: str, base: str, head: str, knowledge: str | None) -> list[str]:
-    if not knowledge:
-        return []
-    kdir = knowledge.strip("/") + "/"
-    proc = subprocess.run(["git", "-C", root, "diff", "--name-only", "--no-renames", f"{base}..{head}"], capture_output=True, text=True)
-    out = []
-    for rel in proc.stdout.split():
-        if rel.startswith(kdir) and rel.endswith(".md") and os.path.basename(rel) != "README.md":
-            try:
-                n = len(open(os.path.join(root, rel), encoding="utf-8").read().splitlines())
-            except OSError:
-                continue
-            if n > KNOWLEDGE_MAX_LINES:
-                out.append(f"knowledge file {rel} has {n} lines; the limit is {KNOWLEDGE_MAX_LINES} (formats/repo-knowledge.md): trim it or split it by area")
     return out
 
 
@@ -610,15 +445,11 @@ def category_problems(root: str, fm: dict, dossier_text: str) -> list[str]:
 
 def pr_problems(root: str, base: str, head: str, fm: dict, sec: dict, body: str,
                 tests_head: str | None = None, tests_body: str | None = None, dossier_text: str | None = None) -> list[str]:
-    """The PR-time problems. The Size, Built-in and ratio checks apply to a dossier created on or after SINCE.
+    """The PR-time problems. The Built-in check applies to a dossier created on or after SINCE.
     Stacked tests (`delivery.tests_pr`): BODY is the functional PR's, TESTS_HEAD the tests branch (it carries
-    both), TESTS_BODY the tests PR's description, where the ratio reason belongs. DOSSIER_TEXT (the whole
-    dossier) turns on the checks that read the build log: measured facts, the final head, the review coverage
-    and the kinds of finding that recur."""
-    import review_packet
-    budget, _reviewers, knowledge = profile_values(root)
+    both), TESTS_BODY the tests PR's description. DOSSIER_TEXT (the whole dossier) turns on the checks that read
+    the build log: measured facts, the final head, the review coverage and the kinds of finding that recur."""
     out = moved_criterion_problems(sec.get("## Build log", ""))
-    out += knowledge_problems(root, base, head, knowledge)
     if dossier_text is not None:
         out += fact_problems(root, base, head, dossier_text, body)
         out += final_run_problems(root, base, tests_head or head, sec.get("## Build log", ""),
@@ -626,10 +457,6 @@ def pr_problems(root: str, base: str, head: str, fm: dict, sec: dict, body: str,
         out += review_problems(fm, sec.get("## Build log", ""))
         out += category_problems(root, fm, dossier_text)
     if applies(fm):
-        counts = count_lines(review_packet.diff_files(root, base, head))
-        out += size_line_problems(body, counts, budget)
-        whole = count_lines(review_packet.diff_files(root, base, tests_head)) if tests_head else counts
-        out += ratio_problems(whole, test_ratio(root), tests_body if tests_head and tests_body is not None else body)
         builtin = line_value(sec.get("## Approach", ""), "Built-in")
         if builtin and not builtin.lower().startswith("none") and WHY_NOT_HEADING not in body:
             out.append(f"the dossier records a built-in decision (`Built-in:`): the PR description opens with `{WHY_NOT_HEADING}`")
@@ -637,13 +464,13 @@ def pr_problems(root: str, base: str, head: str, fm: dict, sec: dict, body: str,
 
 
 def built_line(root: str, base: str, head: str, fm: dict, sec: dict) -> str | None:
-    """The `SIZE: built ...` line of a change (`size_built_line`), measured from the diff as the Size check
-    measures it; None for a dossier with no estimate to set it beside."""
+    """The `SIZE: built ...` line of a change (`size_built_line`): its production lines, counted from the diff
+    (tests, documents, lock files and snapshots apart); None for a dossier with no estimate to set it beside."""
     import review_packet
     if not applies(fm):
         return None
     built = count_lines(review_packet.diff_files(root, base, head))["production"]
-    return size_built_line(built, sec.get("## Approach", ""), profile_values(root)[0])
+    return size_built_line(built, sec.get("## Approach", ""))
 
 
 # ---------------------------------------------------------------------------------------------- selftest
@@ -658,72 +485,35 @@ def selftest() -> int:
             bad.append(name + (f" — {detail}" if detail else ""))
 
     good_approach = ("Use the default.\n\nExisting surfaces: extends the approval card.\n"
-                     "Built-in: none — the framework has no such thing.\nSize: ~300 production lines (P1 300), budget 800\n")
-    check("a complete approach passes", not size_problems(good_approach, "", 800) + census_problems(good_approach) + builtin_problems(good_approach))
-    check("no Size line", len(size_problems("x", "", 800)) == 1)
-    check("a Size line with no number", len(size_problems("Size: big", "", 800)) == 1)
-    over = "Size: ~1200 production lines (P1 1200), budget 800"
-    check("over budget with no DECIDE row", len(size_problems(over, "", 800)) == 1)
-    row = "| DR-2 | DECIDE | one dossier at ~1200 production lines | a split breaks the schema | — | |"
-    check("over budget with a DECIDE row naming the size", not size_problems(over, row, 800))
-    check("a CONFIRM row is not the way out", len(size_problems(over, row.replace("DECIDE", "CONFIRM"), 800)) == 1)
-    check("under budget passes", not size_problems("Size: ~800 production lines", "", 800))
-
-    # The record of built sizes and the owner's ruling (a dossier created on or after REVIEW_SINCE).
+                     "Built-in: none — the framework has no such thing.\nSize: ~300 production lines (P1 300)\n")
+    # Size is a record, never a rule: no estimate, a large one and a record of low estimates are no problem.
     record = [1.0, 2.0, 2.4, 2.6, 3.0]
-    check("size: the record corrects by its median, from five changes on", size_factor(record) == 2.4 and size_factor(record[:4]) == 1.0)
-    check("size: a record of generous estimates loosens nothing", size_factor([0.5] * 6) == 1.0)
-    small = "Size: ~500 production lines (P1 500), budget 800"
-    got = size_problems(small, "", 800, record, owner_rules=True)
-    check("size: an estimate within the budget is over it by the record",
-          len(got) == 1 and "5 finished changes" in got[0] and "2.4 times" in got[0] and "expect about 1200" in got[0], str(got))
-    check("size: within two budgets the planner's own row keeps the change whole", not size_problems(small, row, 800, record, owner_rules=True))
-    check("size: a row about another size is no size row",
-          len(size_problems(small, "| R-BOUNDS | DECIDE | page size 500, inside the request budget | cap | — | — |", 800, record, owner_rules=True)) == 1)
-    large = "Size: ~900 production lines (P1 900), budget 800"
-    got = size_problems(large, row, 800, record, owner_rules=True)
-    check("size: over two budgets the planner's own row is not enough", len(got) == 1 and "only by the owner's ruling" in got[0], str(got))
-    asked = "| DR-2 | CONFIRM | one dossier at ~900 production lines | a split breaks the schema | once the build starts | — |"
-    check("size: a CONFIRM row waits for the plan's card, until `ready`",
-          not size_problems(large, asked, 800, record, owner_rules=True) and len(size_problems(large, asked, 800, record, owner_rules=True, ready=True)) == 1)
-    ruled = asked.replace("| — |", "| owner 2026-12-18: a, keep it whole |")
-    check("size: the owner's ruling keeps it whole, on a CONFIRM row and on a DECIDE row",
-          not size_problems(large, ruled, 800, record, owner_rules=True, ready=True)
-          and not size_problems(large, ruled.replace("CONFIRM", "DECIDE"), 800, record, owner_rules=True, ready=True))
-    check("size: `owner may overturn` in the trigger cell is no ruling",
-          len(size_problems(large, "| DR-2 | DECIDE | one dossier at ~900 production lines | why | owner may overturn it ||", 800, record, owner_rules=True, ready=True)) == 1
-          and ruling_of("| DR-2 | DECIDE | c | w | owner 2026-12-18: x ||") == "")
-    check("size: with no record, two budgets by the estimate alone need the owner too",
-          len(size_problems("Size: ~1700 production lines, budget 800", row, 800, [], owner_rules=True)) == 1
-          and not size_problems("Size: ~1600 production lines, budget 800", row, 800, [], owner_rules=True))
-    check("size: the build-log line of a built change", size_built_line(2180, "Size: ~815 production lines, budget 800", 800)
-          == "SIZE: built 2180 production lines (estimate 815, budget 800)" and size_built_line(5, "no line", 800) is None)
+    check("size: the record says what to expect by its median, from five changes on", size_factor(record) == 2.4 and size_factor(record[:4]) == 1.0)
+    check("size: a record of generous estimates says so", size_factor([0.5] * 6) == 0.5)
+    check("size: the build-log line of a built change", size_built_line(2180, "Size: ~815 production lines")
+          == "SIZE: built 2180 production lines (estimate 815)" and size_built_line(5, "no line") is None)
     with tempfile.TemporaryDirectory() as td:
         folder = os.path.join(td, ".discovery", "dossiers")
         os.makedirs(folder)
         for i, built in enumerate((500, 1000, 1200, 1300, 1500), 1):
             with open(os.path.join(folder, f"W-00{i}-x.md"), "w", encoding="utf-8") as fh:
                 fh.write(f"---\nid: W-00{i}\n---\n## Build log\n- SIZE: built 9 production lines (estimate 500, budget 800)\n"
-                         f"- SIZE: built {built} production lines (estimate 500, budget 800)\n")
+                         f"- SIZE: built {built} production lines (estimate 500{', budget 800' if i % 2 else ''})\n")
         with open(os.path.join(folder, "W-006-x.md"), "w", encoding="utf-8") as fh:
-            fh.write("---\nid: W-006\n---\n## Build log\n- SIZE: built 9000 production lines (estimate 500, budget 800)\n- GATES: none\n")
-        check("size: the record reads the newest line of every other dossier", sorted(size_record(td, "W-006")) == record, str(sorted(size_record(td, "W-006"))))
-        plan = {"## Approach": "Existing surfaces: none — x\nBuilt-in: none — x\n" + small + "\n", "## Decisions": "", "## Build log": ""}
+            fh.write("---\nid: W-006\n---\n## Build log\n- SIZE: built 9000 production lines (estimate 500)\n- GATES: none\n")
+        check("size: the record reads the newest line of every other dossier, with or without a budget in it",
+              sorted(size_record(td, "W-006")) == record, str(sorted(size_record(td, "W-006"))))
+        got = size_report(td, "W-006", 500)
+        check("size: the report says what the estimates came to and what to expect of one",
+              "5 finished changes came to 2.4 times their estimate" in got and "an estimate of 500 is about 1200 production lines built" in got
+              and "budget" not in got, got)
+        check("size: with too few changes on record the report says so and corrects nothing",
+              "0 finished changes on record" in size_report(os.path.join(td, "none"), None, 500) and "about 500 production lines" in size_report(os.path.join(td, "none"), None, 500))
         new_fm = {"id": "W-006", "created": REVIEW_SINCE, "touches_state": "false", "status": "planned"}
-        got = plan_problems(new_fm, plan, ready=False, budget=800, reviewers=[], root=td)
-        check("size: a plan meets the record of its repository", len(got) == 1 and "expect about 1200" in got[0], str(got))
-        check("size: a `ready` dossier passed that check, and a record that grew does not turn it down",
-              not plan_problems(dict(new_fm, status="ready"), plan, ready=True, budget=800, reviewers=[], root=td))
-        check("size: a dossier planned before the record existed keeps the first rule",
-              not plan_problems(dict(new_fm, created=SINCE), plan, ready=False, budget=800, reviewers=[], root=td))
-    check("census: line missing", len(census_problems("x")) == 1)
-    check("census: empty line", len(census_problems("Existing surfaces:\n")) == 1)
-    check("census: none with a reason", not census_problems("Existing surfaces: none — searched the UI for approval cards"))
-    check("census: bare none", len(census_problems("Existing surfaces: none")) == 1)
-    check("built-in: missing", len(builtin_problems("x")) == 1)
-    check("built-in: default and gap", not builtin_problems("Built-in: lockout — default: auth lib locks after 5; gap: none per ip"))
-    check("built-in: no gap", len(builtin_problems("Built-in: lockout — default: auth lib locks")) == 1)
-    check("built-in: bare none", len(builtin_problems("Built-in: none")) == 1)
+        for size in ("", "Size: ~9000 production lines (P1 9000)\n"):
+            plan = {"## Approach": size, "## Decisions": "", "## Build log": ""}
+            check("size: a plan with " + ("a large estimate" if size else "no estimate") + " is no problem",
+                  not plan_problems(new_fm, plan, ready=False, reviewers=[]), str(plan_problems(new_fm, plan, ready=False, reviewers=[])))
 
     fm = {"touches_state": "true"}
     inv = ("### State sources\n\n| state | kind | where | guards |\n|---|---|---|---|\n"
@@ -756,26 +546,18 @@ def selftest() -> int:
     check("frame: another handle is not the reviewer", len(frame_problems({"frame_review": "required"}, log.replace("rik", "bob"), rv)) == 1)
 
     sec = {"## Approach": "x", "## Decisions": "", "## Build log": ""}
-    check("an older dossier is exempt", not plan_problems({"created": "2026-12-12"}, sec, ready=True, budget=800, reviewers=rv))
-    check("a dossier with no created date is exempt", not plan_problems({}, sec, ready=True, budget=800, reviewers=rv))
-    check("a new dossier is held to every line", len(plan_problems({"created": SINCE, "touches_state": "false"}, sec, ready=False, budget=800, reviewers=[])) == 3)
+    check("an older dossier is exempt", not plan_problems({"created": "2026-12-12"}, sec, ready=True, reviewers=rv))
+    check("a dossier with no created date is exempt", not plan_problems({}, sec, ready=True, reviewers=rv))
+    check("a new dossier with no state change needs no line", not plan_problems({"created": SINCE, "touches_state": "false"}, sec, ready=False, reviewers=[]))
+    check("a new dossier says whether it touches state", len(plan_problems({"created": SINCE}, sec, ready=False, reviewers=[])) == 1)
     check("frame review only at ready", not frame_problems_at(False))
 
-    reg_sec = {"## Contract": "New table `chat_drafts` in db/schema.ts.\n", "## Work packages": ""}
-    check("registries: a new table with no line", len(registry_problems(reg_sec)) == 1)
-    check("registries: a Registries line passes", not registry_problems({"## Contract": reg_sec["## Contract"] + "Registries: db/seed.ts — every table\n"}))
-    check("registries: none needs a reason", len(registry_problems({"## Contract": reg_sec["## Contract"] + "Registries: none\n"})) == 1)
-    check("registries: none with a reason passes", not registry_problems({"## Contract": reg_sec["## Contract"] + "Registries: none — grepped `drafts`, one hit\n"}))
-    check("registries: a plan adding no member needs none", not registry_problems({"## Contract": "Renames `flush`.\n"}))
-    check("registries: a new route in the packages counts", len(registry_problems({"## Contract": "x", "## Work packages": "adds a new settings page"})) == 1)
-    check("registries: reached by plan_problems", any("Registries" in p for p in plan_problems(
-        {"created": SINCE, "touches_state": "false"}, {**sec, **reg_sec}, ready=False, budget=800, reviewers=[])))
     probe = {"## Contract": "Returns the typed error.\nThe broker refusal surfaces from `publish` (unproven)\n"}
     check("unproven: a marked line is named", len(unproven_problems(probe)) == 1)
     check("unproven: a probed line passes", not unproven_problems({"## Contract": "PROBE: publish -> Ok(()) on enqueue (async-nats 0.38)\n"}))
     check("unproven: only a ready check refuses", not any("unproven" in p for p in plan_problems(
-        {"created": SINCE, "touches_state": "false"}, {**sec, **probe}, ready=False, budget=800, reviewers=[]))
-          and any("unproven" in p for p in plan_problems({"created": SINCE, "touches_state": "false"}, {**sec, **probe}, ready=True, budget=800, reviewers=[])))
+        {"created": SINCE, "touches_state": "false"}, {**sec, **probe}, ready=False, reviewers=[]))
+          and any("unproven" in p for p in plan_problems({"created": SINCE, "touches_state": "false"}, {**sec, **probe}, ready=True, reviewers=[])))
     exp = {"## Contract": "```ts\nexport const PAGE_SIZE = 20;\nexport function load(): void;\n```\nImporters: load — src/app/page.ts\n"}
     got = export_warnings(exp)
     check("exports: a member with no importer is named, one with an importer is not", len(got) == 1 and "PAGE_SIZE" in got[0], str(got))
@@ -795,20 +577,6 @@ def selftest() -> int:
     files = [("src/a.ts", 500, 3), ("src/a.test.ts", 200, 0), ("docs/x.md", 30, 0), ("pnpm-lock.yaml", 900, 1), ("web/b.tsx", 400, 10)]
     counts = count_lines(files)
     check("count: production, test, docs apart; lock files out", counts == {"production": 900, "test": 200, "docs": 30}, str(counts))
-    body = "Size: +900 production, +200 test, +30 docs (budget 800) — over budget: DR-2 keeps one dossier\n"
-    check("size line: right and over budget says so", not size_line_problems(body, counts, 800))
-    check("size line: missing", len(size_line_problems("x", counts, 800)) == 1)
-    check("size line: the refusal carries the line to paste, counted from the diff",
-          f"Paste this line: `Size: +{counts['production']} production, +{counts['test']} test, +{counts['docs']} docs (budget 800)"
-          in size_line_problems("x", counts, 800)[0], size_line_problems("x", counts, 800)[0])
-    check("size line: wrong count", any("diff has" in p for p in size_line_problems(body.replace("+900", "+300"), counts, 800)))
-    check("size line: over budget unsaid", any("over the budget" in p for p in size_line_problems(body.split(" —")[0], counts, 800)))
-    check("ratio: within", not ratio_problems({"production": 100, "test": 150, "docs": 0}, 1.5, "x"))
-    check("ratio: over, unsaid", len(ratio_problems({"production": 100, "test": 151, "docs": 0}, 1.5, "x")) == 1)
-    check("ratio: over, said", not ratio_problems({"production": 100, "test": 400, "docs": 0}, 1.5, "Size: ... over ratio: a parser with 40 cases"))
-    check("ratio: no production lines, no ratio", not ratio_problems({"production": 0, "test": 50, "docs": 0}, 1.5, "x"))
-    check("size line: no test split", len(size_line_problems("Size: +900 production", counts, 800)) == 1)
-
     with tempfile.TemporaryDirectory() as td:
         def git(*a: str) -> None:
             subprocess.run(["git", "-C", td, "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True)
@@ -820,33 +588,23 @@ def selftest() -> int:
         open(os.path.join(td, "know", "a.md"), "w").write("fact\n" * 90)
         open(os.path.join(td, "know", "b.md"), "w").write("fact\n" * 10)
         git("add", "-A"); git("commit", "-qm", "head")
-        got = knowledge_problems(td, base, "HEAD", "know")
-        check("knowledge: only the file over 80 lines is named", len(got) == 1 and "know/a.md" in got[0], str(got))
-        check("knowledge: no knowledge dir, no check", not knowledge_problems(td, base, "HEAD", None))
         dossier_sec = {"## Approach": good_approach.replace("none — the framework has no such thing", "lockout — default: locks; gap: per ip"), "## Build log": ""}
         os.makedirs(os.path.join(td, "src"))
         open(os.path.join(td, "src", "x.py"), "w").write("a\n" * 20)
         git("add", "-A"); git("commit", "-qm", "code")
         head_fm = {"created": SINCE}
-        got = pr_problems(td, base, "HEAD", head_fm, dossier_sec, "Size: +20 production, +0 test, +100 docs (budget 800)\n")
+        got = pr_problems(td, base, "HEAD", head_fm, dossier_sec, "A change.\n")
         check("pr: a built-in decision needs the why-not section", any("Why not" in p for p in got), str(got))
-        got = pr_problems(td, base, "HEAD", head_fm, dossier_sec, WHY_NOT_HEADING + "\n\nSize: +20 production, +0 test, +100 docs (budget 800)\n")
-        check("pr: section and size line present", not got, str(got))
+        got = pr_problems(td, base, "HEAD", head_fm, dossier_sec, WHY_NOT_HEADING + "\n\nA change.\n")
+        check("pr: with the section the description passes, and no size line is asked for", not got, str(got))
         os.makedirs(os.path.join(td, "tests"), exist_ok=True)
         open(os.path.join(td, "tests", "x.test.py"), "w").write("t\n" * 60)
         git("add", "-A"); git("commit", "-qm", "tests")
-        ok_body = WHY_NOT_HEADING + "\n\nSize: +20 production, +60 test, +100 docs (budget 800)\n"
-        got = pr_problems(td, base, "HEAD", head_fm, dossier_sec, ok_body)
-        check("pr: tests over the ratio need the reason", any("ratio" in p for p in got), str(got))
-        got = pr_problems(td, base, "HEAD", head_fm, dossier_sec, ok_body + "over ratio: a table of 40 cases\n")
-        check("pr: the reason clears it", not got, str(got))
-        got = pr_problems(td, base, "HEAD", head_fm, dossier_sec, ok_body, tests_head="HEAD", tests_body="Tests for #1: 60 lines\n")
-        check("pr: stacked, the reason belongs in the tests PR", any("ratio" in p for p in got), str(got))
-        got = pr_problems(td, base, "HEAD", head_fm, dossier_sec, ok_body, tests_head="HEAD", tests_body="over ratio: a table of 40 cases\n")
-        check("pr: stacked, the tests PR gives it", not got, str(got))
-        check("pr: an older dossier skips size and built-in", not pr_problems(td, base, "HEAD", {"created": "2026-01-01"}, dossier_sec, "x"), "")
+        got = pr_problems(td, base, "HEAD", head_fm, dossier_sec, WHY_NOT_HEADING + "\n", tests_head="HEAD", tests_body="Tests for #1\n")
+        check("pr: three test lines for each production line are no problem, in one PR or stacked", not got, str(got))
+        check("pr: an older dossier skips the built-in check", not pr_problems(td, base, "HEAD", {"created": "2026-01-01"}, dossier_sec, "x"), "")
         check("pr: the built size is measured from the diff, tests and docs apart, beside the plan's estimate",
-              built_line(td, base, "HEAD", head_fm, dossier_sec) == "SIZE: built 20 production lines (estimate 300, budget 800)"
+              built_line(td, base, "HEAD", head_fm, dossier_sec) == "SIZE: built 20 production lines (estimate 300)"
               and built_line(td, base, "HEAD", {"created": "2026-01-01"}, dossier_sec) is None, str(built_line(td, base, "HEAD", head_fm, dossier_sec)))
         def rev(name: str = "HEAD") -> str:
             return subprocess.run(["git", "-C", td, "rev-parse", "--short=12", name], capture_output=True, text=True).stdout.strip()
@@ -981,25 +739,21 @@ def selftest() -> int:
 
 def frame_problems_at(ready: bool) -> list[str]:
     fm = {"created": SINCE, "touches_state": "false"}
-    sec = {"## Approach": ("Existing surfaces: none — x\nBuilt-in: none — x\nSize: ~1 production lines\n"), "## Decisions": "", "## Build log": ""}
-    return plan_problems(fm, sec, ready=ready, budget=800, reviewers=["rik"])
+    sec = {"## Approach": "Size: ~1 production lines\n", "## Decisions": "", "## Build log": ""}
+    return plan_problems(fm, sec, ready=ready, reviewers=["rik"])
 
 
 def size_report(root: str, exclude: str | None, estimate: int | None) -> str:
-    """What `plan_gates.py size` prints: the record of the repository, and where ESTIMATE lands against the budget."""
-    record, budget = size_record(root, exclude), profile_values(root)[0]
+    """What `plan_gates.py size` prints: what the estimates of the repository came to, and what to expect of ESTIMATE."""
+    record = size_record(root, exclude)
     factor = size_factor(record)
     if len(record) < HISTORY_MIN:
-        out = [f"SIZE-RECORD: {len(record)} finished changes on record (it corrects an estimate from {HISTORY_MIN} on); budget {budget}"]
+        out = [f"SIZE-RECORD: {len(record)} finished changes on record (it says what to expect of an estimate from {HISTORY_MIN} on)"]
     else:
         out = [f"SIZE-RECORD: {len(record)} finished changes came to {statistics.median(record):.1f} times their estimate "
-               f"(median; {min(record):.1f} to {max(record):.1f}); budget {budget}"]
+               f"(median; {min(record):.1f} to {max(record):.1f})"]
     if estimate is not None:
-        expected = round(estimate * factor)
-        verdict = ("within the budget" if expected <= budget else
-                   "over the budget: split, or a DECIDE row that names the size in production lines" if expected <= OWNER_FACTOR * budget else
-                   f"over {OWNER_FACTOR} budgets: split, or the owner rules on a CONFIRM row that names the size in production lines")
-        out.append(f"SIZE-EXPECTED: an estimate of {estimate} is about {expected} production lines built — {verdict}")
+        out.append(f"SIZE-EXPECTED: an estimate of {estimate} is about {round(estimate * factor)} production lines built")
     return "\n".join(out)
 
 

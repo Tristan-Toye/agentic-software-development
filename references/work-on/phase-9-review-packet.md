@@ -41,12 +41,7 @@ the added and removed lines:
 
 Report production and test lines apart: **production** is every added and
 changed line outside tests (docs counted on their own), **test** is the test
-files. The PR description's `## What changed` opens with `Size: +<p> production,
-+<t> test, +<d> docs (budget <plan.max_production_lines>)`, so a reviewer sees
-the real size at once; a production count over the budget names the dossier's
-decision row that kept it whole. When the test lines exceed `plan.max_test_ratio`
-times the production lines, the description of the PR that carries the tests says
-`over ratio` and why (`validate_pipeline.py --pr-gate` refuses it otherwise).
+files.
 
 Write one `COMPLEXITY: runtime +a/-r; config, schema, types, tests, docs +/- each;
 concepts +n/-m (net k): <names>` line in `## Build log` and in the PR description's

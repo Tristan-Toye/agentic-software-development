@@ -416,3 +416,13 @@ The refusal names file and member: no implementer would fill a body nobody owns 
 Add the file or the member to a package, or remove the stub, before the fan-out.
 # Deferred admission (above): the command example now lists the seven kinds in place of `<kind>`
 python3 scripts/build_records.py deferred add <ID> --kind <kind> --title '<title>'
+
+# The size rule is gone (owner ruling 2026-12-18): no check reads a line count against a number, in the plan or
+# in the PR description; the measured size stays a record in the build log, and the test ratio a target for the writers
+The PR description's `## What changed` opens with `Size: +<p> production,
+When the test lines exceed `plan.max_test_ratio` times the production lines, the description of the PR
+`## What changed` — opens with the `Size:` line (production and test lines apart
+It refuses a description with no `Size:` line (production and test lines apart
+The gate also writes the size it measured to the build log (`SIZE: built <n> production lines (estimate <n>, budget <n>)`)
+Open the functional PR as step 4 says (its description's `## What changed` opens with the `Size:` line
+Push `<branch>-tests` and open the tests PR **ready, never draft** (`pr_draft_state.py` does not own it), with base = the functional branch

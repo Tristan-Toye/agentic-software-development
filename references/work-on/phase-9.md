@@ -212,8 +212,7 @@
     leaked dossier id is a leaked local path. Two sections:
    `## Summary` — the problem and what this change does, from `## Problem` and
    `## Approach`, for a reviewer who has never seen the dossier.    `## What
-   changed` — opens with the `Size:` line (production and test lines apart,
-   `phase-9-review-packet`), then grouped by theme, with the non-obvious choices explained and the
+   changed` — grouped by theme, with the non-obvious choices explained and the
    verification stated. When Phase 8b drafted a rule, add a `## Pending
    ratification` section carrying the rule text, why, and its trail. Reference
    the **ticket** (its key, and its URL under `tracker.kind: linear`).
@@ -237,10 +236,9 @@
    Check the written description before it is
    posted: `python3 ${PLUGIN_ROOT}/scripts/validate_pipeline.py --root <X>
    --pr-gate --dossier <ID> --base origin/<target> --pr-body <draft>`. It
-   refuses a description with no `Size:` line (production and test lines
-   apart, within 10 percent of the diff, saying `over budget` when it is), with
+   refuses a description with
    no `## Why not the built-in / simplest option` section when the dossier's
-   `Built-in:` line is not `none`, or a knowledge file over 80 lines (under `delivery.tests_pr: stacked` add `--tests-head`/`--tests-body`, see the stacked block below), test lines over `plan.max_test_ratio` times the production lines with no `over ratio` reason, and a
+   `Built-in:` line is not `none` (under `delivery.tests_pr: stacked` add `--tests-head`/`--tests-body`, see the stacked block below), and a
    `MOVED-CRITERION:` build-log line with no comment URL. **It also refuses
    what no profile switch turns off**: an open `fact_gate.py` item, a kept
    exception or known issue the description does not list, no green gate run
@@ -248,8 +246,8 @@
    shard plan with no complete return, and a kind of finding that an earlier
    review already had with no route (`phase-8.md`, 8c). Each refusal names the command that
    answers it. A build-log line you type answers none of them. The gate also writes the size it measured
-   to the build log (`SIZE: built <n> production lines (estimate <n>, budget <n>)`): the size check of every later
-   plan corrects its estimate by those lines. The PR title is `<TICKET-KEY>: <title>`; under the profile's `commits.subject:
+   to the build log (`SIZE: built <n> production lines (estimate <n>)`): a record that tells a later
+   plan what its estimate comes to. No check reads it against a number. The PR title is `<TICKET-KEY>: <title>`; under the profile's `commits.subject:
    conventional` it is `type(scope): summary`, and the key goes in the body
    only. **In local mode scrub the dossier ID and every
    `.discovery/` path** — they are local and gitignored. In committed mode
@@ -375,15 +373,14 @@
    and those tests stay in the functional PR. Exit 1 is a failure of the whole
    tree: fix it. Then:
 
-   1. Open the functional PR as step 4 says (its description's `## What
-      changed` opens with the `Size:` line; the test lines are the tests PR's).
+   1. Open the functional PR as step 4 says.
    2. Push `<branch>-tests` and open the tests PR **ready, never draft**
       (`pr_draft_state.py` does not own it), with base = the functional branch,
       title `test(<scope>): tests for #N` (N the functional PR), the **same
       scrutiny label** as the functional PR (`gh pr view N --json labels`,
       then `gh pr edit M --add-label`), and a description with the test lines,
-      the production lines and the ratio to `plan.max_test_ratio`; over the
-      ratio it says `over ratio` and why.
+      the production lines and their ratio, as `split_tests_pr.py` printed
+      them.
    3. Edit the functional PR's description to add `Tests: #M (stacked on
       this PR)`.
    4. Run the PR gate with the tests branch: `--pr-gate ... --tests-head

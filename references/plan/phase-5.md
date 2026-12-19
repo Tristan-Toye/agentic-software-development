@@ -17,10 +17,10 @@ python3 ${PLUGIN_ROOT}/scripts/plan_mechanics.py check --root ${RUN_ROOT} --doss
 One call runs `validate_pipeline.py` and `plan_flow.py register` and prints
 only the `DEFECT` and `WARNING` lines (`check: ok` when there are none). Read
 those lines, fix the dossier, call it again. The validator checks the front matter, the section set (with `## Decisions`
-for `flow: 2`), path disjointness, the criterion shapes (EARS, quality
-scenario, a non-empty `Check:` command), anchor existence and the ASD-STE100
+for `flow: 2`), path disjointness, a non-empty `Check:` command, anchor
+existence and the ASD-STE100
 rules. For a dossier that is not yet `done` it also runs the review-cluster rules, each
-named in its message: `[approach-rejected]` (`## Approach` names a rejected option; a DEFECT),
+named in its message:
 `[package-guard]` (a changed file's existing sibling test belongs to no work package; a DEFECT), `[contract-covers-paths]` (a file the contract or a criterion's `(owner: ...)` names is under no
 work package; a DEFECT), `[contract-failure-doc]` (a member that can fail or takes a key/id/path
 documents its failure or absent case; a WARNING) and `[anchor-symbol]` (the backticked symbol of

@@ -301,46 +301,6 @@ FUNCTION_WORDS = {
 # so R7 stays a WARNING and never fails a run.
 VERBISH_RE = re.compile(r"(ed|ing|s)$")
 
-VAGUE_CRITERION_WORDS = {
-    "efficient",
-    "efficiently",
-    "fast",
-    "quick",
-    "quickly",
-    "correct",
-    "correctly",
-    "properly",
-    "robust",
-    "clean",
-    "good",
-    "better",
-    "reasonable",
-    "appropriate",
-    "acceptable",
-    "sane",
-    "sensible",
-    "performant",
-    "scalable",
-    "maintainable",
-    "readable",
-    "nice",
-}
-
-# Phrases review findings called unfalsifiable ("passes", "by construction"): a criterion that uses one and
-# names no value, identifier or case is not testable. Applied to a dossier that is not yet `done` (see
-# REVIEW_RULE_STATUSES); the base set above applies to every dossier.
-VAGUE_CRITERION_WORDS_REVIEW = {
-    "by construction",
-    "as expected",
-    "gracefully",
-    "seamlessly",
-    "passes",
-    "works",
-    "handles",
-    "behaves",
-    "consistently",
-}
-
 # heuristic for a body inside the ## Contract section
 BODY_RE = re.compile(r"^\s+(return|yield)\s+\S")
 ASSIGN_RE = re.compile(r"^\s{2,}[A-Za-z_][\w.\[\]]*\s*(?<![=!<>+\-*/])=(?!=)\s*\S")
@@ -781,13 +741,9 @@ REVIEW_RULE_SEVERITY = {
     "contract-failure-doc": "warn",
     "contract-covers-paths": "error",
     "anchor-symbol": "warn",
-    "approach-rejected": "error",
     "package-guard": "error",
 }
 REVIEW_RULE_STATUSES = ("planned", "ready")
-# `approach-rejected` is an error only for a dossier created on or after this date (the day the rule landed); an
-# older planned/ready dossier gets it as a warning, so the rule never blocks a dossier planned before it existed.
-APPROACH_REJECTED_SINCE = "2026-11-27"
 
 PATH_TOKEN_RE = re.compile(
     r"(?<![\w/.:-])((?:[\w.-]+/)+[\w.-]+\.(?:rs|py|cs|ts|tsx|js|go|java|kt|toml|ya?ml|json|md|sql|sh|tf|proto|csproj|sln))\b"
@@ -988,65 +944,18 @@ def check_contract_failure_doc(where: str, contract: str, rep: Report) -> None:
         _review_emit(rep, "contract-failure-doc", where, msg)
 
 
-REJECTED_RE = re.compile(
-    r"^[\s>*_#|-]*(?:the\s+)?(?:rejected(?:\s+(?:options?|alternatives?|shapes?))?|alternatives?(?:\s+(?:rejected|considered))?|"
-    r"options?\s+(?:not\s+taken|that\s+lost|rejected|considered)|not\s+taken|considered\s+and\s+rejected|"
-    r"rejected\s+before)\b",
-    re.I | re.M,
-)
-
-
-def approach_has_rejected(approach: str) -> bool:
-    return bool(REJECTED_RE.search(approach)) or bool(re.search(r"\brejects?\s+(?:three|two|four|\d+)\b|\bwas\s+rejected\b|\brejected\b", approach, re.I))
-
-
-def check_approach(where: str, approach: str, rep: Report, created: str = "") -> None:
-    """`## Approach` names at least one rejected alternative (the dossier.md template's row 2). A dossier created
-    before APPROACH_REJECTED_SINCE (or with no `created:` date) gets the finding as a warning, not a defect."""
-    if not approach_has_rejected(approach):
-        msg = ("## Approach names no rejected alternative; add a 'Rejected options' line with each option "
-               "not taken and why")
-        if str(created) >= APPROACH_REJECTED_SINCE:
-            _review_emit(rep, "approach-rejected", where, msg)
-        else:
-            rep.warn(where, f"[approach-rejected] {msg} (a warning: the dossier predates the rule)")
-
-
-
 CRITERION_OWNER_RE = dc.CRITERION_OWNER_RE  # the shared owner/env grammar (driver_common, issue #852)
 
 
-EARS_START_RE = re.compile(r"^(?:\*\*[^*]+\*\*:?\s*)?(When|While|If|Where|The)\s")
-FLOW2_FORMS = (
-    "EARS behaviour ('When/While/If..then/Where/The ... shall ...') or "
-    "'Quality scenario:' naming stimulus, response and measure"
-)
 CHECK_LINE_RE = re.compile(r"\bCheck:(?P<rest>.*?)(?:\(owner:|$)")
 
 
 def flow2_criterion_defect(item: str) -> str | None:
-    """The DEFECT text for one flow-2 criterion, or None. EARS or quality scenario;
-    an optional `Check: `<command>`` fitness function must name a command."""
-    m = re.match(r"^\d+[.)]\s+(.*)$", item)
-    body = m.group(1) if m else item
+    """The DEFECT text for one flow-2 criterion, or None: an optional `Check: `<command>`` fitness function must
+    name a command. No check reads the shape of the sentence."""
     num = re.match(r"^(\d+)", item)
     label = f"criterion {num.group(1)}" if num else "criterion"
-    low = body.lower()
-    ears = EARS_START_RE.match(body)
-    if ears:
-        keyword = ears.group(1)
-        ok = " shall " in f" {low} " and (keyword != "If" or " then " in low)
-    else:
-        stripped = re.sub(r"^\*\*[^*]+\*\*:?\s*", "", body)
-        ok = stripped.startswith("Quality scenario:") and all(
-            re.search(rf"\b{w}\b", low) for w in ("stimulus", "response", "measure")
-        )
-    if not ok:
-        return (
-            f"{label} is neither shape a flow-2 criterion takes: {FLOW2_FORMS}: "
-            f"{item[:70]}"
-        )
-    chk = CHECK_LINE_RE.search(body)
+    chk = CHECK_LINE_RE.search(item)
     if chk and not re.search(r"`[^`\s][^`]*`", chk.group("rest")):
         return f"{label} has 'Check:' with no command; write Check: `<command>`: {item[:70]}"
     return None
@@ -1063,20 +972,12 @@ def check_criteria(where: str, text: str, rep: Report, flow2: bool = False, revi
             problem = flow2_criterion_defect(item)
             if problem:
                 rep.defect(where, problem)
-        words = VAGUE_CRITERION_WORDS | VAGUE_CRITERION_WORDS_REVIEW if review else VAGUE_CRITERION_WORDS
-        vague = sorted(w for w in words if re.search(rf"\b{w}\b", low))
         concrete = bool(re.search(r"\d", item) or "`" in item)
         if review:
             # the list number and the owner annotation carry digits of their own; judge the claim alone
             claim = CRITERION_OWNER_RE.sub("", re.sub(r"^\s*\d+[.)]\s+", "", item))
             concrete = bool(re.search(r"\d", claim) or "`" in claim)
-        if vague and not concrete:
-            rep.defect(
-                where,
-                f"criterion is not falsifiable ({', '.join(vague)}"
-                f" with no observable value): {item[:70]}",
-            )
-        elif not concrete:
+        if not concrete:
             rep.warn(
                 where, f"criterion names no concrete value or identifier: {item[:70]}"
             )
@@ -1778,14 +1679,11 @@ def validate_dossier(path: Path, repo_root: Path, anchor_root: Path | None = Non
                 "a load-bearing ASSUMPTION blocks 'ready'; check it and "
                 "promote it to FACT, or move it to a stated risk",
             )
-        if review_rules:
-            check_approach(f"{where} ## Approach", sec["## Approach"], rep, str(fm.get("created") or ""))
     if review_rules or ready:
-        # plan_gates.py: the lines the plan rules require, for a dossier created on or after plan_gates.SINCE;
+        # plan_gates.py: the plan rules, for a dossier created on or after plan_gates.SINCE;
         # `ready` (plan_mechanics.py ready, --ready) adds the checks that need the owner's and the reviewer's answers.
-        budget, reviewers, _knowledge = plan_gates.profile_values(str(repo_root))
-        for msg in plan_gates.plan_problems(fm, sec, ready=ready or status == "ready", budget=budget, reviewers=reviewers,
-                                            root=str(repo_root)):
+        reviewers = plan_gates.frame_reviewers(str(repo_root))
+        for msg in plan_gates.plan_problems(fm, sec, ready=ready or status == "ready", reviewers=reviewers):
             rep.defect(f"{where} ## Approach", f"[plan-gate] {msg}")
         for msg in plan_gates.plan_warnings(fm, sec):
             rep.warn(f"{where} ## Contract", msg)
@@ -3198,27 +3096,9 @@ def selftest_flow2() -> bool:
     base = base.replace(
         "## Contract\n", "## Decisions\n\nD1: one lock guards the drain.\n\n## Contract\n", 1
     )
-    qs = (
-        "Quality scenario: stimulus 3 parallel flush calls; response one drain; "
-        "measure 0 duplicate writes."
-    )
     cases = [
         ("flow-2 with Decisions passes", base, f"1. The queue shall drain once per batch of 10.{own}", True),
-        ("EARS When", base, f"1. When `flush` is called, the queue shall drain.{own}", True),
-        ("EARS While", base, f"1. While a drain runs, the queue shall hold new items.{own}", True),
-        ("EARS If..then", base, f"1. If `batch_size` is 0, then `flush` shall raise ValueError.{own}", True),
-        ("EARS If without then fails", base, f"1. If `batch_size` is 0, `flush` shall raise ValueError.{own}", False),
-        ("EARS Where", base, f"1. Where the store is remote, `flush` shall retry 3 times.{own}", True),
-        ("EARS bold label", base, f"1. **Drain:** The queue shall drain 10 items.{own}", True),
-        ("EARS without shall fails", base, f"1. When `flush` runs, the queue drains.{own}", False),
-        ("EARS bad opener fails", base, f"1. With 3 calls, the queue shall drain 1 time.{own}", False),
-        ("quality scenario passes", base, f"1. {qs}{own}", True),
-        (
-            "quality scenario without measure fails",
-            base,
-            f"1. Quality scenario: stimulus 3 calls; response one drain `x`.{own}",
-            False,
-        ),
+        ("a criterion of any sentence shape passes", base, f"1. With 3 calls, the queue drains 1 time.{own}", True),
         ("contract_commit sha accepted", base.replace("contract_commit: null", "contract_commit: 3f2611f"),
          f"1. The queue shall drain 10 items.{own}", True),
         ("contract_commit junk fails", base.replace("contract_commit: null", "contract_commit: zzz"),
@@ -3702,16 +3582,6 @@ def selftest_review_rules() -> bool:
         fn("w", *a, r)
         return r
 
-    def _appr(text: str, created: str) -> Report:
-        r = Report()
-        check_approach("w", text, r, created)
-        return r
-
-    def vague_run(item: str, review: bool) -> Report:
-        r = Report()
-        check_criteria("w", item, r, False, review)
-        return r
-
     sloppy = "```python\nclass Store:\n    def get(self, key: str) -> int | None:\n        \"\"\"Read one item.\"\"\"\n        ...\n```\n"
     sound = sloppy.replace("Read one item.", "Read one item. Returns None when the key is absent.")
     plain = "```python\nclass Store:\n    def size(self) -> int:\n        \"\"\"Count the items.\"\"\"\n        ...\n```\n"
@@ -3767,41 +3637,18 @@ def selftest_review_rules() -> bool:
          not rep_of(check_package_guards, [("P1 new", ["src/fresh.py"])], guard_root).defects),
         ("a test file owned alone is not its own subject",
          not rep_of(check_package_guards, [("UT", ["src/test_store.py"])], guard_root).defects),
-        ("an approach with a rejected option passes", not rep_of(check_approach, "Use a lock.\n\nRejected: a queue.").defects),
-        ("an approach with no rejected option is refused", len(_appr("Use a lock. It is simple.", APPROACH_REJECTED_SINCE).defects) == 1),
-        ("an older dossier with no rejected option only warns", not _appr("Use a lock. It is simple.", "2026-11-20").defects),
         ("every rule applies only to a not-yet-done dossier", "done" not in REVIEW_RULE_STATUSES),
-        ("'by construction' with no value is vague for a ready dossier",
-         len(vague_run("1. The cache is right by construction. (owner: tests/a.py; env: CI)", True).defects) == 1),
-        ("the same words are not re-judged for a done dossier",
-         not vague_run("1. The cache is right by construction. (owner: tests/a.py; env: CI)", False).defects),
-        ("a vague phrase with a value is concrete",
-         not vague_run("1. The cache holds for key `a`. (owner: tests/a.py; env: CI)", True).defects),
     ]
-    # end to end: a ready dossier with no rejected option fails, the same text as `done` is not re-linted
-    no_alt = GOOD_DOSSIER.replace(
-        "Rejected options: one lock per caller, which still writes one item two times. "
-        "A queue per thread, which loses the oldest-first order.\n\n", "").replace(
-        "created: 2026-08-10", "created: " + APPROACH_REJECTED_SINCE, 1)
+    # end to end: the reference dossier stays clean of the review rules
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         (root / "src").mkdir()
         (root / "src" / "flush.py").write_text("a\nb\nc\nd\n")
         dd = root / ".discovery" / "dossiers"
         dd.mkdir(parents=True)
-        (dd / "W-014-flush.md").write_text(no_alt)
-        ready = validate_dossier(dd / "W-014-flush.md", root)
-        (dd / "W-014-flush.md").write_text(no_alt.replace("status: ready", "status: done"))
-        done = validate_dossier(dd / "W-014-flush.md", root)
-        (dd / "W-014-flush.md").write_text(re.sub(r"^created: .*$", "created: 2026-11-20", no_alt, count=1, flags=re.M))
-        old_ready = validate_dossier(dd / "W-014-flush.md", root)
         (dd / "W-014-flush.md").write_text(GOOD_DOSSIER)
         good = validate_dossier(dd / "W-014-flush.md", root)
     cases += [
-        ("a ready dossier with no rejected option fails validation", any("approach-rejected" in x for x in ready.defects)),
-        ("a dossier created before the rule only warns", not any("approach-rejected" in x for x in old_ready.defects)
-         and any("approach-rejected" in x for x in old_ready.warnings)),
-        ("the same dossier as done is not re-linted", not any("approach-rejected" in x for x in done.defects)),
         ("the reference dossier stays clean of the review rules", not [x for x in good.defects + good.warnings
                                                                         if any(r in x for r in REVIEW_RULE_SEVERITY)]),
     ]
@@ -5678,21 +5525,20 @@ def selftest_plan_gate_wiring() -> bool:
                 path.write_text(text)
                 return [d for d in validate_dossier(path, root, ready=ready).defects if "[plan-gate]" in d or "[moved-criterion]" in d]
 
-            case("an older dossier is not held to the new lines", not defects(GOOD_DOSSIER))
+            case("an older dossier is not held to the plan rules", not defects(GOOD_DOSSIER))
             got = defects(new)
-            case("a new dossier with none of the lines is refused", any("Size:" in d for d in got) and any("Existing surfaces" in d for d in got)
-                 and any("Built-in" in d for d in got) and any("touches_state" in d for d in got))
-            lines = ("Existing surfaces: none — searched the queue code\nBuilt-in: none — the language has no queue\n"
-                     "Size: ~40 production lines (P1 40), budget 800\n\n")
+            case("a new dossier says whether it touches state; no other line is asked for", len(got) == 1 and "touches_state" in got[0])
+            lines = "Size: ~40 production lines (P1 40)\n\n"
             full = new.replace("Rejected options:", lines + "Rejected options:", 1).replace("adrs: []\n---", "adrs: []\ntouches_state: false\n---", 1)
-            case("a new dossier with the lines passes", not defects(full))
+            case("a new dossier with the state answer passes", not defects(full))
             prof.write_text(json.dumps({"review": {"frame_reviewers": ["rik"]}}))
             case("frame reviewers listed: planned is not held to the answer", not defects(full))
             case("frame reviewers listed: --ready needs frame_review", any("frame_review" in d for d in defects(full, ready=True)))
             ready_ok = full.replace("touches_state: false\n", "touches_state: false\nframe_review: not-needed\nframe_review_reason: a bug fix\n", 1)
             case("frame_review: not-needed with a reason passes --ready", not defects(ready_ok, ready=True))
-            prof.write_text(json.dumps({"plan": {"max_production_lines": 30}}))
-            case("over the profile's budget with no DECIDE row is refused", any("budget" in d for d in defects(full)))
+            case("an estimate of any size is no defect: size is a record, never a rule",
+                 not defects(full.replace("Size: ~40 production lines (P1 40)", "Size: ~9000 production lines (P1 9000)", 1)))
+            case("a plan with no estimate is no defect", not defects(full.replace("Size: ~40 production lines (P1 40)\n", "", 1)))
             prof.write_text(json.dumps({}))
             moved = full.replace("status: planned", "status: review", 1).replace("## Build log\n", "## Build log\n\n- MOVED-CRITERION: 3 → W-020\n", 1)
             case("a MOVED-CRITERION line with no URL is refused at review", any("moved-criterion" in d for d in defects(moved)))
@@ -6767,7 +6613,8 @@ def selftest_diagram_gate() -> bool:
 def run_pr_gate(root: Path, base: str, dossier_id: str, pr_body: str,
                 tests_head: str | None = None, tests_body: str | None = None) -> int:
     """Phase 9, before the PR is marked ready: the PR-time checks of plan_gates.py on the dossier and the description.
-    It also records the size it measured in the build log (`SIZE: built ...`): the plans that come after read it."""
+    It also records the size it measured in the build log (`SIZE: built ...`), a record and never a rule:
+    `plan_gates.py size` reads it to tell a later plan what the estimates of this repository came to."""
     rep = Report()
     found = sorted((root / ".discovery" / "dossiers").glob(f"{dossier_id}-*.md"))
     if not found:
@@ -6872,19 +6719,19 @@ def main(argv: list[str] | None = None) -> int:
         "--pr-gate",
         action="store_true",
         help="the Phase 9 gate before the PR is marked ready: --dossier W-NNN, --base REF and --pr-body FILE; the "
-        "description's Size line, the why-not-built-in section when the dossier records one, a PR comment for every "
-        "MOVED-CRITERION line, the knowledge files' length, and the test-to-production ratio against plan.max_test_ratio (plan_gates.py)",
+        "why-not-built-in section when the dossier records one and a PR comment for every "
+        "MOVED-CRITERION line (plan_gates.py)",
     )
     ap.add_argument(
         "--tests-head",
         metavar="REF",
         help="with --pr-gate under `delivery.tests_pr: stacked`: the tests branch (it carries the functional "
-        "change and the tests); the test-to-production ratio is counted on base..REF",
+        "change and the tests); the final gate run is checked on base..REF",
     )
     ap.add_argument(
         "--tests-body",
         metavar="FILE",
-        help="with --pr-gate and --tests-head: the tests PR's description, where an `over ratio` reason belongs",
+        help="with --pr-gate and --tests-head: the tests PR's description, read with the functional PR's",
     )
     ap.add_argument(
         "--mode",
