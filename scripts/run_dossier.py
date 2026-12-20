@@ -4601,9 +4601,9 @@ def replan_followup(root: str, dossier: str, since: float = 0.0) -> tuple[str, s
 
 def unknown_dossier(root: str, dossier: str, command: str) -> str:
     """Why a run must not start: the id names no dossier file (`.discovery/dossiers/<ID>.md` or `<ID>-<slug>.md` in
-    the main checkout). A typo, or the literal `selftest` typed without its dashes, otherwise starts a real run
-    that starts a run. /plan (a Jira key or a seed has no file yet) and /stub (a release name) are
-    exempt, except for the literal `selftest`. "" when it may start."""
+    the main checkout). A typo, or the literal `selftest` typed without its dashes, otherwise starts a real run.
+    /plan (a Jira key or a seed has no file yet) and /stub (a release name) are exempt, except for the literal
+    `selftest`. "" when it may start."""
     if dossier == "selftest":
         return "`selftest` is not a dossier id: did you mean --selftest?"
     if command not in ("work-on", "fix-deferred") or os.environ.get("ASD_ALLOW_UNKNOWN_DOSSIER") == "1":   # the env is the selftest fixtures' (fake ids, no files)

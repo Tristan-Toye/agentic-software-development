@@ -1242,7 +1242,21 @@ measurable claim, how to verify, and the result.
   names it) and `--skip-banner REGEX`. The digest gives the counts first,
   points to the evidence file for a long list, and joins the setup failures
   of one file that have the same failure line in one `RED-RUN-SETUP` line.
-  A missing checklist file is a finding, and the red-run still runs.
+  A missing checklist file is a finding, and the red-run still runs. The
+  reviews of the live script gave these rules. On a Vitest run the class
+  `assert` comes from the name of the error and the start of its message,
+  never from its stack, so a schema error that lists `"expected": "string"` is
+  a setup failure. For the other runners `expected` and `actual` count with a
+  capital, before a colon or, for `expected`, at the start of a line: inside a
+  line they are the words of a parser. No recorded run of another runner
+  exists, so only the selftest checks that rule. The failed tests with no
+  failure text share one finding, and a run that holds one is not clean. A
+  JavaScript or TypeScript file that a `--test-path` names itself is reported
+  when it has no result. Under a named folder only a file with the name of a
+  test file or a test call in it is, so helpers and snapshots are not. A
+  `--test-path` that does not exist is a finding. The red-run findings come
+  first, because the digest shows ten. The log path has its own step line,
+  because a step line is cut at 200 characters.
 - **Why**: a mode that does not end is a cost with no decision. In `shadow`
   the session did the step by hand and then ran the script once more, and
   the phase text carried a paragraph for three modes. The evidence for the
@@ -1263,14 +1277,17 @@ measurable claim, how to verify, and the result.
   step). For Phase 5 of `/work-on` the claim is a few orchestrator responses
   less for each dossier: one call replaces the hand red-run and the reading
   of its log. The number to compare is the Phase 5 line of the checkpoint
-  (C-161): a median of 60 orchestrator responses and $3.25 for each phase
-  run.
+  (C-161): for each phase run a median of 60 orchestrator responses and
+  $2.97 for the orchestrator alone ($3.25 with its sub-agents).
 - **Verify**: every selftest and the four repository checks pass. On 63
   recorded red-runs of a TypeScript repository (the JSON results that
   `run_tests.py` saved) the new judgement gives the same counts as a direct
   count of the JSON in all 63: 6,779 test results, of which 3,136 passed,
-  2,870 failed at the stub, 395 failed at an assertion, 215 failed for a
+  2,870 failed at the stub, 392 failed at an assertion, 218 failed for a
   setup reason and 163 were skipped, and 15 files that failed to load. The
+  rule for the class `assert` was chosen on these 3,480 failures: against
+  the first rule it moves three schema errors to the class `setup` and
+  changes no other test. The
   largest recording (459 results in 18 files) was replayed through the whole
   script with a stand-in for the test runner. One real run with the test
   command of the repository on two unit test files read the JSON results and
@@ -1295,7 +1312,16 @@ measurable claim, how to verify, and the result.
   `--compare FILE` prints the change against such a file and marks a line
   with fewer than 5 runs. A `/plan` session that the runner starts from a
   brief file takes the name of that file as its run, and the deferred items
-  after a dossier id are part of the run key. The checkpoint is
+  after a dossier id are part of the run key. The command must open the
+  first message of a session. A summary holds only names that say nothing
+  about a repository: a phase is a number with at most one letter, `open`
+  or `other`, and a model id that is not of the form `claude-...` is written
+  `other`. Each command has a fixed last phase (9 for `/work-on`, 8 for
+  `/plan`, 9 for `/stub`, 7 for `/fix-deferred`), which defines a complete
+  run. The window in the summary also holds the exact times of its bounds.
+  `--compare` prints each line for all roles and for the orchestrator alone,
+  and says first when the two sides do not have the same prices or the same
+  last phase, or hold responses of a model with no price. The checkpoint is
   `ledger/metrics/2026-12-20_checkpoint-before-c139.json`.
 - **Why**: C-139 to C-159 went live in nine pulls of the checkout that the
   sessions load, from 2026-12-19T17:50:43+01:00 to 23:46:57. A window before
@@ -1306,19 +1332,23 @@ measurable claim, how to verify, and the result.
   sentence as their key and counted as one run of $1,211.
 - **Hypothesis**: none. This is the measure.
 - **Verify**: the selftest holds the window rule, the cut, the lookback, the
-  run key, the summary and the comparison. On the baseline window the
-  orchestrator total of the tool (86,872 responses, $4,822.74 at list
-  prices) agrees with a census of the same days that another script made
-  (86,801 responses, $4,823).
+  run key, the last phase of each command, the names that a summary may hold,
+  the summary and the comparison. On the baseline window the orchestrator
+  total of the tool (86,704 responses, $4,814.13 at list prices, the cut phase
+  runs left out) is within 0.2% of a census of the same days that another
+  script made (86,801 responses, $4,823).
 - **Result**: the baseline, from 2026-12-08 to 2026-12-19T17:50:43+01:00, at
-  list prices. `/work-on`: 66 dossiers, 560 phase runs (7 cut, with $36.27
-  inside), 90,063 responses, $3,690.87 (orchestrator $2,406.19, sub-agents
-  $1,284.68). Its 55 complete runs have a median of $56.60 (quartiles $44.31
-  and $80.44) and 1,343 responses. `/plan`: 103 runs, 887 phase runs (1
-  cut), 51,915 responses, $2,707.05. Its 85 complete runs have a median of
-  $29.09 (quartiles $23.40 and $36.31) and 563 responses. For each phase run
-  (median dollars; median responses, with the orchestrator's share of them
-  in brackets):
+  list prices, measured on 2026-12-20 at 12:01. `/work-on`: 66 dossiers, 559
+  phase runs (7 cut, with $46.48 inside), 89,788 responses, $3,680.66
+  (orchestrator $2,397.57, sub-agents $1,283.08). Its 55 complete runs have a
+  median of $56.60 (quartiles $44.31 and $80.44) and 1,343 responses. `/plan`:
+  103 runs, 887 phase runs (1 cut), 51,915 responses, $2,707.05. Its 85
+  complete runs have a median of $29.09 (quartiles $23.40 and $36.31) and 563
+  responses. A later measurement of the same window can give less: a phase run
+  that was open at the end of the window and goes on later becomes a cut one.
+  Between two measurements on 2026-12-20, one Phase 6 run of $10.21 did. The
+  saved file is the baseline. For each phase run (median dollars; median
+  responses, with the responses of the orchestrator alone in brackets):
 
   | Phase | `/work-on` runs | dollars | responses | `/plan` runs | dollars | responses |
   |---|---|---|---|---|---|---|
@@ -1328,7 +1358,7 @@ measurable claim, how to verify, and the result.
   | 3 | 58 | 2.67 | 44 (34.5) | 97 | 1.35 | 24 (24) |
   | 4 | 58 | 19.11 | 485 (141) | 95 | 3.89 | 53 (53) |
   | 5 | 58 | 3.25 | 70 (60) | 91 | 3.16 | 72 (66) |
-  | 6 | 58 | 12.47 | 288.5 (211.5) | 86 | 4.17 | 62 (48.5) |
+  | 6 | 57 | 12.95 | 291 (212) | 86 | 4.17 | 62 (48.5) |
   | 7 | 57 | 9.75 | 274 (107) | 84 | 10.25 | 196.5 (118) |
   | 8 | 57 | 2.00 | 47 (36) | 85 | 2.13 | 47 (46) |
   | 9 | 57 | 3.17 | 67 (64) | | | |
@@ -1355,8 +1385,21 @@ Run it when the after window holds 20 complete runs of a command or more:
 about a week at the rate of the baseline. The tool marks a line with fewer
 than 5 runs. Read these rules with the output:
 
+- The saved file is the baseline. Do not measure the before window again in
+  its place: a phase run that was open at the end of the window and goes on
+  later becomes a cut one, so a later measurement of the same window gives
+  less.
 - Compare the medians of a phase run and of a complete run, not the totals.
   The two windows do not hold the same dossiers.
+- A window shorter than a run is long holds mostly the runs that end
+  quickly. Compare the phases first. Compare the complete runs only when the
+  after window is about as long as the before window (11.7 days), or say
+  that its median is too low.
+- Read the lines of the orchestrator alone first: most changes of C-139 to
+  C-160 act on the responses of the orchestrator.
+- The comparison says first when the two sides do not have the same prices
+  or the same last phase, or hold responses of a model with no price.
+  Explain such a line before a number is credited to a change.
 - The model of a phase changed in this period (C-144, C-146, C-150). Read
   `by_model` of both summaries before a dollar number is credited to another
   change. The responses for each phase run do not depend on the price.

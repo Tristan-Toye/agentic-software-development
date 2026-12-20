@@ -9,7 +9,9 @@ It scans Claude Code transcripts (`<config dir>/projects/<project>/<session>.jso
 (`/<plugin>:work-on W-012`, or the `<command-name>` tag the command becomes in the transcript). The run it belongs to
 (the "dossier" of every table) is the argument of the command: a dossier or ticket id, with the `D-<n>` items after
 it. A `/plan the description in <brief file>` session, which the runner starts from a brief, takes the name of the
-brief file: every session of one run gets the same first message, so the sessions of one run share one key.
+brief file: every session of one run gets the same first message, so the sessions of one run share one key. The key
+is all that tells two runs apart: a dossier built a second time under the same id, or two sessions with no argument
+(key `?`), are one run here, and their phase runs are added up.
 
 The phase of a response is the one the NEXT `phase_checkpoint` call of its session names (a checkpoint closes the
 work before it), the last checkpoint's after it, and `open` in a session with no checkpoint. A sub-agent's
@@ -42,15 +44,22 @@ of two commands on one dossier id are shown in the same block. --no-dossiers lea
 (they name dossier ids). --json still names them.
 
 --summary FILE writes one JSON object with only numbers, command names, phase names, roles and model ids (no dossier id,
-no path, no session id), so it can be stored as a checkpoint. Per command it holds the totals, the tokens, the split by
-role and by model, one entry per phase (the distribution over its phase runs: median, quartiles, mean), and the
-complete runs. A complete run is a dossier of which no phase run of the command is cut and which has a counted phase
-run of the last phase of the command (9 for work-on, else the highest numbered phase seen for it). Its numbers are the
-totals of the dossier. A short table of the same numbers is also printed.
+no path, no session id), so it can be stored as a checkpoint. A phase name is a number with at most one letter (`6P`),
+`open`, or `other` for a checkpoint that names no such phase. A model id that is not of the form `claude-...` is
+written `other`. Per command it holds the totals, the tokens, the split by role and by model, one entry per phase (the
+distribution over its phase runs: median, quartiles, mean), the complete runs, and the responses of a model with no
+price here (they count as 0 dollars). A complete run is a dossier of which no phase run of the command is cut and which
+has a counted phase run of the last phase of the command (LAST_PHASE: 9 for work-on, 8 for plan, 9 for stub, 7 for
+fix-deferred). Its numbers are the totals of the dossier. A short table of the same numbers is also printed.
 
 --compare FILE reads a summary written earlier (the checkpoint) and prints, for each command in both, the complete runs
 and each phase in both: runs, median dollars per run and median responses per run, before -> now, with the change in
-percent. A line with fewer than 5 runs on either side is marked (few runs). It does not change the exit code.
+percent, for all roles and for the orchestrator alone. A line with fewer than 5 runs on either side is marked (few
+runs). It says so first when the two sides are not measured the same way: other prices, another last phase, or
+responses of a model with no price. It does not change the exit code.
+
+Reading a comparison: a window shorter than a run is long holds mostly the runs that end quickly, so their median is
+too low. Compare the phases first (a phase run is short), and the complete runs only over windows of a similar length.
 
 Usage: phase_model_cost.py [--config DIR ...] [--since WHEN] [--until WHEN] [--lookback DAYS] [--command work-on]
                            [--dossier ID ...] [--root REPO] [--json FILE] [--no-dossiers] [--summary FILE] [--compare FILE]
@@ -75,17 +84,26 @@ from datetime import datetime, timedelta
 PRICES = {"opus": (4, 20, 0.2, 5, 8), "sonnet": (2, 10, 0.1, 2.5, 4), "haiku": (0.1, 0.5, 0.01, 0.125, 0.2), "fable": (8, 40, 0.2, 10, 16)}
 COMMANDS = "work-on|plan|fix-deferred|stub"
 ITEMS = r"(?:[ \t]+D-\d+)*"   # the deferred items after a dossier id: `W-012 D-3 D-5` is another run than `W-012`
-FIRST = re.compile(rf"^\s*/(?:[\w.-]+:)?({COMMANDS})\b[ \t]*(\S*{ITEMS})", re.M)
+LAST_PHASE = {"work-on": "9", "plan": "8", "stub": "9", "fix-deferred": "7"}   # the last phase or step of each command's own document
+# the command opens the message: a command quoted on a later line, or `/plan-b`, starts no pipeline session
+FIRST = re.compile(rf"\A\s*/(?:[\w.-]+:)?({COMMANDS})(?=\s|\Z)[ \t]*(\S*{ITEMS})")
 TYPED = re.compile(rf"<command-name>/?(?:[\w.-]+:)?({COMMANDS})</command-name>")
 ARGS = re.compile(rf"<command-args>\s*([^\s<]*{ITEMS})")
 BRIEF = re.compile(r"\bthe description in (\S+)")   # the runner's `/plan the description in <brief file>` (run_dossier.py)
 CHECKPOINT = "phase_checkpoint"
-PHASE = re.compile(r"(?:Phase|Step)\s*(\w+)", re.I)
+PHASE = re.compile(r"(?:Phase|Step)\s*([0-9]{1,2}[A-Za-z]?)\b", re.I)   # `Phase 4`, `Step 6P`; any other word is no phase name
+MODEL_ID = re.compile(r"claude-[a-z0-9.-]+")
 REWORK = ("ARBITRATION", "FIX", "QUESTION", "NOTICED", "WORKFLOW")
 
 
 def family(model: str) -> str:
     return next((k for k in PRICES if k in (model or "")), "other")
+
+
+def public_model(model: str) -> str:
+    """A model id as the summary may hold it: an id of the form `claude-...`, else `other` (the name of a custom
+    deployment can say whose it is)."""
+    return model if MODEL_ID.fullmatch(model or "") else "other"
 
 
 TOKENS = ("input", "output", "cache_read", "cache_write_5m", "cache_write_1h")   # the order of PRICES
@@ -305,26 +323,30 @@ def roles() -> dict:
 
 
 def summarise(runs: dict, since: str | None, until: str | None, lookback: float | None = None) -> dict:
-    """The aggregate summary of RUNS (see the module docstring); it holds no dossier id. SINCE and UNTIL are as given;
-    LOOKBACK is the days before --since from which files were read."""
-    out: dict = {"tool": "phase_model_cost.py", "window": {"since": since, "until": until, "lookback_days": lookback,
-                 "rule": "a phase run counts when every dated response of it is inside the window"},
+    """The aggregate summary of RUNS (see the module docstring); it holds no dossier id. SINCE and UNTIL are as given,
+    and the window also holds the exact times they stand for; LOOKBACK is the days before --since from which files
+    were read."""
+    out: dict = {"tool": "phase_model_cost.py", "window": {"since": since, "until": until,
+                 "since_time": moment(since).isoformat() if since else None, "until_time": moment(until).isoformat() if until else None,
+                 "lookback_days": lookback, "rule": "a phase run counts when every dated response of it is inside the window"},
                  "prices_per_million": {k: list(v) for k, v in PRICES.items()}, "commands": {}}
     for command in sorted({k[0] for k in runs}):
         mine = {k: r for k, r in runs.items() if k[0] == command}
         counted = {k: r for k, r in mine.items() if not r["outside"]}
         cut = [r for r in mine.values() if r["outside"] and r["within"]]   # partly inside; a phase run wholly outside is not one
-        numbered = [int(k[2]) for k in mine if k[2].isdigit()]
-        last = "9" if command == "work-on" else (str(max(numbered)) if numbered else None)
+        last = LAST_PHASE.get(command)
         total, by_role, by_model = bucket(), roles(), collections.defaultdict(bucket)
+        unpriced = 0
         phases: dict = {}
         totals: dict = {}   # dossier -> [dollars, responses, orchestrator dollars, sub-agent dollars]
         for (_c, dossier, phase), run in sorted(counted.items(), key=lambda kv: (kv[0][1], phase_order(kv[0][2]))):
             mine_phase = phases.setdefault(phase, {"bucket": bucket(), "roles": roles(), "runs": []})
             one = {"dollars": 0.0, "responses": 0, "orchestrator_dollars": 0.0, "orchestrator_responses": 0, "sub_agent_dollars": 0.0}
             for (role, model), cell in run["cells"].items():
-                for target in (total, by_role[role], by_model[model], mine_phase["bucket"], mine_phase["roles"][role]):
+                for target in (total, by_role[role], by_model[public_model(model)], mine_phase["bucket"], mine_phase["roles"][role]):
                     add(target, cell)
+                if family(model) == "other":
+                    unpriced += cell[0]
                 one["dollars"] += cell[1]
                 one["responses"] += cell[0]
                 if role == "orchestrator":
@@ -344,6 +366,7 @@ def summarise(runs: dict, since: str | None, until: str | None, lookback: float 
         out["commands"][command] = {
             "last_phase": last, "dossiers": len(totals), "phase_runs": len(counted), "cut_phase_runs": len(cut),
             "cut_dollars": round(sum(r["inside"] for r in cut), 4), "undated_responses": sum(r["undated"] for r in mine.values()),
+            "unpriced_responses": unpriced,
             **rounded(total), "by_role": {k: rounded(v) for k, v in by_role.items()},
             "by_model": {k: rounded(v) for k, v in by_model.items()},
             "complete_runs": {"n": len(done), "dollars": dist([c[0] for c in cols]), "responses": dist([c[1] for c in cols]),
@@ -367,7 +390,8 @@ def table(summary: dict) -> str:
     rows: list[str] = []
     for command, c in sorted(summary["commands"].items()):
         rows.append(f"{command}: {c['dossiers']} dossiers, {c['phase_runs']} phase runs ({c['cut_phase_runs']} cut by the window, "
-                    f"${c['cut_dollars']:.2f} of them inside), {c['responses']} responses, ${c['dollars']:.2f}, {c['undated_responses']} undated")
+                    f"${c['cut_dollars']:.2f} of them inside), {c['responses']} responses, ${c['dollars']:.2f}, {c['undated_responses']} undated"
+                    + (f", {c['unpriced_responses']} of a model with no price here (counted as $0)" if c.get("unpriced_responses") else ""))
         done = c["complete_runs"]
         rows.append(f"  complete runs (last phase {c['last_phase']}): n {done['n']}; dollars median {num(done['dollars']['median'])} "
                     f"(p25 {num(done['dollars']['p25'])}, p75 {num(done['dollars']['p75'])}); responses median {num(done['responses']['median'], 1)}")
@@ -379,20 +403,40 @@ def table(summary: dict) -> str:
     return "\n".join(rows)
 
 
+def median_of(entry: dict, key: str):
+    """The median a summary holds under KEY, or None (a summary written by an older version lacks some keys)."""
+    return (entry.get(key) or {}).get("median")
+
+
+def change(before, now, digits: int = 2) -> str:
+    return f"{num(before, digits)} -> {num(now, digits)} ({pct(before, now)})"
+
+
 def compare(before: dict, now: dict) -> str:
     """For each command in both summaries, the complete runs and each phase in both: before -> now, with the change in
-    percent. A line with fewer than FEW runs on either side is marked. A command or phase on one side only says so."""
+    percent, for all roles and for the orchestrator alone. A line with fewer than FEW runs on either side is marked. A
+    command or phase on one side only says so. The first lines say when the two sides are not measured the same way:
+    other prices, another last phase, responses of a model with no price."""
     rows: list[str] = []
     old, new = before["commands"], now["commands"]
+    if before.get("prices_per_million") != now.get("prices_per_million"):
+        rows.append("NOT THE SAME PRICES: the two summaries hold different price tables, so their dollars do not compare")
     for command in sorted(set(old) | set(new)):
         if command not in new or command not in old:
             rows.append(f"{command}: only in the {'checkpoint' if command in old else 'new measurement'}")
             continue
         rows.append(command)
+        if old[command].get("last_phase") != new[command].get("last_phase"):
+            rows.append(f"  NOT THE SAME LAST PHASE: {old[command].get('last_phase')} -> {new[command].get('last_phase')}, "
+                        "so the complete runs of the two sides are not the same thing")
+        free = [side.get("unpriced_responses") or 0 for side in (old[command], new[command])]
+        if any(free):
+            rows.append(f"  RESPONSES WITH NO PRICE: {free[0]} -> {free[1]} (a model with no price here counts as 0 dollars)")
         x, y = old[command]["complete_runs"], new[command]["complete_runs"]
         few = " (few runs)" if min(x["n"], y["n"]) < FEW else ""
         rows.append(f"  complete runs: n {x['n']} -> {y['n']}; median dollars {num(x['dollars']['median'])} -> {num(y['dollars']['median'])} "
-                    f"({pct(x['dollars']['median'], y['dollars']['median'])}){few}")
+                    f"({pct(x['dollars']['median'], y['dollars']['median'])}); "
+                    f"orchestrator {change(median_of(x, 'orchestrator_dollars'), median_of(y, 'orchestrator_dollars'))}{few}")
         px, py = old[command]["phases"], new[command]["phases"]
         for phase in sorted(set(px) | set(py), key=phase_order):
             if phase not in py or phase not in px:
@@ -403,7 +447,9 @@ def compare(before: dict, now: dict) -> str:
             da, db = a["per_run"]["dollars"]["median"], b["per_run"]["dollars"]["median"]
             ra, rb = a["per_run"]["responses"]["median"], b["per_run"]["responses"]["median"]
             rows.append(f"  phase {phase}: runs {a['runs']} -> {b['runs']}; median dollars per run {num(da)} -> {num(db)} ({pct(da, db)}); "
-                        f"median responses per run {num(ra, 1)} -> {num(rb, 1)} ({pct(ra, rb)}){few}")
+                        f"median responses per run {num(ra, 1)} -> {num(rb, 1)} ({pct(ra, rb)}); orchestrator alone: dollars "
+                        f"{change(median_of(a['per_run'], 'orchestrator_dollars'), median_of(b['per_run'], 'orchestrator_dollars'))}, responses "
+                        f"{change(median_of(a['per_run'], 'orchestrator_responses'), median_of(b['per_run'], 'orchestrator_responses'), 1)}{few}")
     return "\n".join(rows) if rows else "nothing to compare"
 
 
@@ -574,7 +620,13 @@ def selftest() -> int:
         check("summary: one value gives it for all three; no value gives nulls", dist([4.0]) == {"median": 4.0, "p25": 4.0, "p75": 4.0, "mean": 4.0}
               and dist([]) == {"median": None, "p25": None, "p75": None, "mean": None})
         pl = summary["commands"]["plan"]
-        check("summary: another command uses its highest numbered phase as the last one", pl["last_phase"] == "2" and pl["complete_runs"]["n"] == 1 and pl["dollars"] == 20.0, str(pl))
+        check("summary: each command has its own last phase, so a plan run that stopped at phase 2 is not a complete run",
+              pl["last_phase"] == "8" and pl["complete_runs"]["n"] == 0 and pl["dollars"] == 20.0 and set(LAST_PHASE) == set(COMMANDS.split("|")), str(pl))
+        check("summary: the window holds the exact times its bounds stand for",
+              summary["window"]["since_time"] == "2026-12-10T00:00:00+00:00" and summary["window"]["until_time"] == "2026-12-12T00:00:00+00:00"
+              and summarise({}, "2026-12-18", None)["window"] | {"lookback_days": None, "rule": ""}
+              == {"since": "2026-12-18", "until": None, "since_time": datetime(2026, 12, 18).astimezone().isoformat(), "until_time": None,
+                  "lookback_days": None, "rule": ""}, str(summary["window"]))
         dumped = json.dumps(summary, sort_keys=True)
         check("summary: the dumped JSON holds no dossier id, path or session name",
               not any(x in dumped for x in ("D-A", "D-B", "D-C", "W-1", "ABC-1", td, "asd", ".jsonl")) and dumped == json.dumps(summarise(runs, day + "0T00:00:00+00:00", day + "2T00:00:00+00:00"), sort_keys=True))
@@ -597,6 +649,44 @@ def selftest() -> int:
         check("compare: fewer than 5 runs on one side is marked", any(l.startswith("  phase 4") and l.endswith("(few runs)") and "(+50.0%)" in l for l in text.splitlines()), text)
         check("compare: a phase or command on one side only says so", "phase 5: only in the checkpoint" in text and "phase 6: only in the new measurement" in text
               and "plan: only in the checkpoint" in text and "stub: only in the new measurement" in text, text)
+
+        full = {"prices_per_million": {"opus": [4, 20, 0.2, 5, 8]}, "commands": {"work-on": {
+            "last_phase": "9", "unpriced_responses": 0, "complete_runs": {"n": 12, "dollars": {"median": 40.0}, "orchestrator_dollars": {"median": 30.0}},
+            "phases": {"5": {"runs": 10, "per_run": {"dollars": {"median": 3.0}, "responses": {"median": 70.0},
+                                                 "orchestrator_dollars": {"median": 2.0}, "orchestrator_responses": {"median": 60.0}}}}}}}
+        later = json.loads(json.dumps(full))
+        later["prices_per_million"]["opus"][0] = 5
+        w2 = later["commands"]["work-on"]
+        w2["last_phase"], w2["unpriced_responses"] = "8", 3
+        w2["complete_runs"]["orchestrator_dollars"]["median"] = 15.0
+        w2["phases"]["5"]["per_run"]["orchestrator_dollars"]["median"] = 1.0
+        w2["phases"]["5"]["per_run"]["orchestrator_responses"]["median"] = 45.0
+        text = compare(full, later)
+        check("compare: the orchestrator alone, for the complete runs and per phase",
+              "orchestrator 30.00 -> 15.00 (-50.0%)" in text and "orchestrator alone: dollars 2.00 -> 1.00 (-50.0%), responses 60.0 -> 45.0 (-25.0%)" in text, text)
+        check("compare: other prices, another last phase and responses with no price are said; two equal summaries say none of it",
+              text.splitlines()[0].startswith("NOT THE SAME PRICES") and "NOT THE SAME LAST PHASE: 9 -> 8" in text and "RESPONSES WITH NO PRICE: 0 -> 3" in text
+              and "NOT THE SAME" not in compare(full, full) and "NO PRICE" not in compare(full, full), text)
+
+        # The names a summary may hold: a phase is a number with at most one letter; a model id has the claude form.
+        proj5 = os.path.join(td, "cfg5", "projects", "p")
+        os.makedirs(proj5)
+        with open(os.path.join(proj5, "n1.jsonl"), "w") as fh:
+            fh.write("\n".join([user("/asd:stub S-1"), reply("n1", "claude-opus-5-5", 1_000_000, day + "1T10:00:00Z", "Step 6P — the proof run"),
+                                reply("n2", "acme-gateway/model-x", 1_000_000, day + "1T10:01:00Z", "Phase Mechanical check"),
+                                reply("n3", "acme-opus-large", 1_000_000, day + "1T10:02:00Z", "Step \u00b2 of nine"),
+                                reply("n4", "claude-opus-5-5", 1_000_000, day + "1T10:03:00Z", "Step 9 — Report")]) + "\n")
+        named = summarise(collect([os.path.join(td, "cfg5")], None, None, set()), None, None)["commands"]["stub"]
+        check("summary: a phase name is a number with at most one letter, else `other`; a model id not of the claude form is `other`",
+              sorted(named["phases"]) == ["6P", "9", "other"] and sorted(named["by_model"]) == ["claude-opus-5-5", "other"]
+              and named["by_model"]["other"]["responses"] == 2 and named["complete_runs"]["n"] == 1, str(sorted(named["phases"])) + str(sorted(named["by_model"])))
+        check("summary: the responses of a model with no price are counted, and the table says so",
+              named["unpriced_responses"] == 1 and "1 of a model with no price here (counted as $0)" in table({"commands": {"stub": named}}), str(named["unpriced_responses"]))
+        for name, first in {"f1": "notes first\n/asd:work-on W-9", "f2": "/asd:plan-b W-3", "f3": "\n  /asd:work-on W-2\nmore"}.items():
+            with open(os.path.join(proj5, name + ".jsonl"), "w") as fh:
+                fh.write("\n".join([user(first), reply("h-" + name, "claude-opus-5-5", 1000, day + "1T10:00:00Z")]) + "\n")
+        check("head: the command opens the message; a command on a later line, or `/plan-b`, starts no pipeline session",
+              [session_head(os.path.join(proj5, n + ".jsonl")) for n in ("f1", "f2", "f3")] == [None, None, ("work-on", "W-2")])
 
         # The run key: the argument with its deferred items, or the name of the runner's brief file.
         brief = "the description in /x/runs/repo.seed-one.seed.md (read that file first: it is the whole brief)"

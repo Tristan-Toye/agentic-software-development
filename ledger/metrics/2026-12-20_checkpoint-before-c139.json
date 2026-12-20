@@ -203,7 +203,8 @@
     "input": 48,
     "output": 10573
    },
-   "undated_responses": 0
+   "undated_responses": 0,
+   "unpriced_responses": 0
   },
   "plan": {
    "by_model": {
@@ -979,7 +980,8 @@
     "input": 508181,
     "output": 50886600
    },
-   "undated_responses": 0
+   "undated_responses": 0,
+   "unpriced_responses": 0
   },
   "stub": {
    "by_model": {
@@ -1561,65 +1563,66 @@
     "input": 1492,
     "output": 375731
    },
-   "undated_responses": 0
+   "undated_responses": 0,
+   "unpriced_responses": 0
   },
   "work-on": {
    "by_model": {
     "claude-haiku-5-5": {
-     "dollars": 6.7359,
-     "responses": 2149,
+     "dollars": 6.7227,
+     "responses": 2147,
      "tokens": {
-      "cache_read": 39935469,
+      "cache_read": 39902585,
       "cache_write_1h": 0,
-      "cache_write_5m": 28776534,
-      "input": 4304,
-      "output": 5478179
+      "cache_write_5m": 28727292,
+      "input": 4300,
+      "output": 5464570
      }
     },
     "claude-opus-5-5": {
-     "dollars": 2412.1043,
-     "responses": 44896,
+     "dollars": 2403.4936,
+     "responses": 44728,
      "tokens": {
-      "cache_read": 5271872193,
-      "cache_write_1h": 102818211,
+      "cache_read": 5250600320,
+      "cache_write_1h": 102514331,
       "cache_write_5m": 239619,
-      "input": 560483,
-      "output": 26587205
+      "input": 560141,
+      "output": 26491013
      }
     },
     "claude-sonnet-5-5": {
-     "dollars": 1272.0281,
-     "responses": 43018,
+     "dollars": 1270.4412,
+     "responses": 42913,
      "tokens": {
-      "cache_read": 3243073575,
+      "cache_read": 3239152349,
       "cache_write_1h": 0,
-      "cache_write_5m": 219745841,
-      "input": 86092,
-      "output": 39818400
+      "cache_write_5m": 219433092,
+      "input": 85882,
+      "output": 39777147
      }
     }
    },
    "by_role": {
     "orchestrator": {
-     "dollars": 2406.1852,
-     "responses": 44785,
+     "dollars": 2397.5746,
+     "responses": 44617,
      "tokens": {
-      "cache_read": 5256583316,
-      "cache_write_1h": 102818211,
+      "cache_read": 5235311443,
+      "cache_write_1h": 102514331,
       "cache_write_5m": 0,
-      "input": 560259,
-      "output": 26504091
+      "input": 559917,
+      "output": 26407899
      }
     },
     "sub-agents": {
-     "dollars": 1284.6831,
-     "responses": 45278,
+     "dollars": 1283.0829,
+     "responses": 45171,
      "tokens": {
-      "cache_read": 3298297921,
+      "cache_read": 3294343811,
       "cache_write_1h": 0,
-      "cache_write_5m": 248761994,
-      "input": 90620,
-      "output": 45379693
+      "cache_write_5m": 248400003,
+      "input": 90406,
+      "output": 45324831
      }
     }
    },
@@ -1650,12 +1653,12 @@
      "p75": 29.5411
     }
    },
-   "cut_dollars": 36.2656,
+   "cut_dollars": 46.4764,
    "cut_phase_runs": 7,
-   "dollars": 3690.8683,
+   "dollars": 3680.6575,
    "dossiers": 66,
    "last_phase": "9",
-   "phase_runs": 560,
+   "phase_runs": 559,
    "phases": {
     "0": {
      "by_role": {
@@ -2026,63 +2029,63 @@
     "6": {
      "by_role": {
       "orchestrator": {
-       "dollars": 651.1492,
-       "responses": 12291,
+       "dollars": 642.5386,
+       "responses": 12123,
        "tokens": {
-        "cache_read": 1526973174,
-        "cache_write_1h": 25434912,
+        "cache_read": 1505701301,
+        "cache_write_1h": 25131032,
         "cache_write_5m": 0,
-        "input": 394352,
-        "output": 7034895
+        "input": 394010,
+        "output": 6938703
        }
       },
       "sub-agents": {
-       "dollars": 83.7968,
-       "responses": 4591,
+       "dollars": 82.1966,
+       "responses": 4484,
        "tokens": {
-        "cache_read": 150827832,
+        "cache_read": 146873722,
         "cache_write_1h": 0,
-        "cache_write_5m": 24637516,
-        "input": 9198,
-        "output": 3076747
+        "cache_write_5m": 24275525,
+        "input": 8984,
+        "output": 3021885
        }
       }
      },
-     "dollars": 734.946,
+     "dollars": 724.7352,
      "per_run": {
       "dollars": {
-       "mean": 12.6715,
-       "median": 12.4713,
-       "p25": 7.9438,
-       "p75": 16.4161
+       "mean": 12.7147,
+       "median": 12.9533,
+       "p25": 7.8363,
+       "p75": 16.5062
       },
       "orchestrator_dollars": {
-       "mean": 11.2267,
-       "median": 11.0015,
-       "p25": 7.1607,
-       "p75": 14.1641
+       "mean": 11.2726,
+       "median": 11.3404,
+       "p25": 7.0319,
+       "p75": 14.2423
       },
       "orchestrator_responses": {
-       "mean": 211.9138,
-       "median": 211.5,
-       "p25": 138.0,
-       "p75": 271.5
+       "mean": 212.6842,
+       "median": 212,
+       "p25": 134.0,
+       "p75": 272.0
       },
       "responses": {
-       "mean": 291.069,
-       "median": 288.5,
-       "p25": 185.5,
-       "p75": 386.25
+       "mean": 291.3509,
+       "median": 291,
+       "p25": 185.0,
+       "p75": 388.0
       },
       "sub_agent_dollars": {
-       "mean": 1.4448,
-       "median": 1.2239,
-       "p25": 0.5098,
-       "p75": 1.9033
+       "mean": 1.442,
+       "median": 1.2111,
+       "p25": 0.4898,
+       "p75": 1.9035
       }
      },
-     "responses": 16882,
-     "runs": 58
+     "responses": 16607,
+     "runs": 57
     },
     "7": {
      "by_role": {
@@ -2329,15 +2332,16 @@
      "runs": 31
     }
    },
-   "responses": 90063,
+   "responses": 89788,
    "tokens": {
-    "cache_read": 8554881237,
-    "cache_write_1h": 102818211,
-    "cache_write_5m": 248761994,
-    "input": 650879,
-    "output": 71883784
+    "cache_read": 8529655254,
+    "cache_write_1h": 102514331,
+    "cache_write_5m": 248400003,
+    "input": 650323,
+    "output": 71732730
    },
-   "undated_responses": 0
+   "undated_responses": 0,
+   "unpriced_responses": 0
   }
  },
  "prices_per_million": {
@@ -2375,6 +2379,8 @@
   "lookback_days": 14.0,
   "rule": "a phase run counts when every dated response of it is inside the window",
   "since": "2026-12-08",
-  "until": "2026-12-19T17:50:43+01:00"
+  "since_time": "2026-12-08T00:00:00+01:00",
+  "until": "2026-12-19T17:50:43+01:00",
+  "until_time": "2026-12-19T17:50:43+01:00"
  }
 }
