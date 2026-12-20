@@ -195,7 +195,7 @@ SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
 if SCRIPTS_DIR not in sys.path:
-    sys.path.insert(0, SCRIPTS_DIR)  # driver_common imports its sibling driver_modes
+    sys.path.insert(0, SCRIPTS_DIR)  # driver_common is a sibling script
 
 
 def _load(name: str):

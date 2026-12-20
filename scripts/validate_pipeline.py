@@ -2998,7 +2998,7 @@ def selftest_owner_grammar() -> bool:
     for mod, attr in (("validate_pipeline", "CRITERION_OWNER_RE"), ("proof_run", "CRITERION_ENV"),
                       ("review_packet", "CRITERION_OWNER_RE"), ("review_packet", "OWNER_PARTS"),
                       ("classify_delivery", "OWNER_RE"), ("plan_mechanics", "CRIT_OWNER_RE"),
-                      ("pre_fanout_check", "OWNER_RE"), ("driver_common", "OWNER_PATH")):
+                      ("driver_common", "OWNER_PATH")):
         try:
             got = getattr(importlib.import_module(mod), attr)
         except Exception as e:  # noqa: BLE001

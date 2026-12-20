@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Shared helpers for the mechanical-phase drivers (merge_packages,
-pre_fanout_check, strength_gate_prep, and test_round, graduated 2026-12-01).
+strength_gate_prep, test_round, finalize_pr and flow_coverage_gate).
 
 A driver chains scripts that already exist, in the order the phase doc lists
 them, and prints EVIDENCE: a bounded digest and the path of the full evidence
@@ -9,20 +9,10 @@ arbitration row, an owner question, a `TOUCHED_BEYOND` decision, a contract
 signature — and a driver that meets anything it cannot classify stops and says
 so.
 
-# Mode
+# Evidence
 
-`ASD_DRIVER_<NAME>` (for example `ASD_DRIVER_MERGE_PACKAGES`) is `off`, `shadow`
-or `on`; unset or anything else means `off`.
-
-    off     the phase doc's manual steps apply. The driver refuses to run: exit 3.
-    shadow  the orchestrator does the manual steps AND runs the driver. The driver
-            mutates nothing the run depends on: it works in a throwaway worktree
-            (or only reads), writes no build-log line, and saves its evidence to
-            <git common dir>/asd-drivers/driver-shadow/<dossier>/<driver>-<timestamp>.json so a
-            person can compare it with what the orchestrator did by hand.
-    on      the driver does the steps; the orchestrator acts on its output.
-            Evidence goes to <git common dir>/asd-drivers/driver-evidence/<dossier>/
-            (inside .git: never tracked, never dirties a tree, survives worktree removal).
+The full evidence goes to <git common dir>/asd-drivers/driver-evidence/<dossier>/
+(inside .git: never tracked, never dirties a tree, survives worktree removal).
 
 # Exit codes (every driver)
 
@@ -31,7 +21,6 @@ or `on`; unset or anything else means `off`.
     2  surprise: unexpected git state, a conflict, a missing receipt, an output
        format the driver does not know. It stops at that step, says which, and
        leaves the tree inspectable (a merge it started is aborted first)
-    3  off: the mode forbids the call
 
 No third-party imports.
 """
@@ -44,19 +33,15 @@ import io
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
 import traceback
-from typing import Callable, Iterator
-
-import driver_modes
+from typing import Callable
 
 GIT = "/usr/bin/git"
 SCRIPTS = os.path.dirname(os.path.abspath(__file__))
-EXIT_CLEAN, EXIT_FINDINGS, EXIT_SURPRISE, EXIT_OFF = 0, 1, 2, 3
-MODES = ("off", "shadow", "on")
+EXIT_CLEAN, EXIT_FINDINGS, EXIT_SURPRISE = 0, 1, 2
 DIGEST_STEP_CAP = 18
 DIGEST_FINDING_CAP = 10
 LINE_CAP = 200
@@ -340,15 +325,6 @@ def derive_dossier(root: str, wt: str | None) -> str | None:
     return None
 
 
-def env_name(name: str) -> str:
-    return "ASD_DRIVER_" + name.upper()
-
-
-def read_mode(name: str, override: str | None = None) -> str:
-    value = (override or os.environ.get(env_name(name), "off")).strip().lower()
-    return value if value in MODES else "off"
-
-
 def sh(cmd: list[str] | str, cwd: str | None = None, timeout: int = 900, shell: bool = False) -> tuple[int, str]:
     """Run one command; (exit code, stdout+stderr). A command that cannot start
     or times out is a surprise, never a silent empty result."""
@@ -418,24 +394,6 @@ def require_clean(wt: str, allow_untracked: bool = True) -> dict:
     return st
 
 
-@contextlib.contextmanager
-def throwaway_worktree(repo: str, ref: str = "HEAD") -> Iterator[str]:
-    """A detached scratch worktree of `ref`, removed on exit. Shadow mode's
-    place to mutate."""
-    tmp = tempfile.mkdtemp(prefix="asd-driver-")
-    path = os.path.join(tmp, "wt")
-    rc, out = git(repo, "worktree", "add", "--detach", path, ref)
-    if rc != 0:
-        shutil.rmtree(tmp, ignore_errors=True)
-        raise Surprise(f"could not create the shadow worktree: {out.strip()[:160]}")
-    try:
-        yield path
-    finally:
-        git(repo, "worktree", "remove", "--force", path)
-        shutil.rmtree(tmp, ignore_errors=True)
-        git(repo, "worktree", "prune")
-
-
 def evidence_root(root: str) -> str:
     """Where driver evidence lives: `asd-drivers/` in the git common dir, so it is never
     tracked and never makes a checkout dirty."""
@@ -447,9 +405,8 @@ def evidence_root(root: str) -> str:
 class Driver:
     """One driver run: its steps, facts and findings, and how they are shown."""
 
-    def __init__(self, name: str, mode: str, dossier: str | None, discovery: str | None, log_path: str | None):
+    def __init__(self, name: str, dossier: str | None, discovery: str | None, log_path: str | None):
         self.name = name
-        self.mode = mode
         self.dossier = dossier or "none"
         self.discovery = discovery
         self.log_path = log_path
@@ -459,10 +416,6 @@ class Driver:
         self.summary = ""
         self.stopped_at: str | None = None
         self.evidence_path: str | None = None
-
-    @property
-    def shadow(self) -> bool:
-        return self.mode == "shadow"
 
     def step(self, name: str, status: str, detail: str = "") -> None:
         """status: ok | finding | skipped (a step this run did not do, said so)."""
@@ -474,19 +427,18 @@ class Driver:
     def evidence_file(self) -> str | None:
         if not self.discovery:
             return None
-        sub = "driver-shadow" if self.shadow else "driver-evidence"
         stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-        return os.path.join(self.discovery, sub, self.dossier, f"{self.name}-{stamp}.json")
+        return os.path.join(self.discovery, "driver-evidence", self.dossier, f"{self.name}-{stamp}.json")
 
     def verdict(self, rc: int) -> str:
-        return {0: "clean", 1: "findings", 2: "needs-opus"}.get(rc, "off")
+        return {0: "clean", 1: "findings", 2: "needs-opus"}.get(rc, "unknown")
 
     def finish(self, rc: int) -> int:
-        """Write the full evidence file, print the bounded digest, and (mode on
-        only) log the one-line summary. Returns rc."""
+        """Write the full evidence file, print the bounded digest, and log the
+        one-line summary. Returns rc."""
         path = self.evidence_file()
         full = {
-            "driver": self.name, "mode": self.mode, "dossier": self.dossier, "verdict": self.verdict(rc), "exit": rc,
+            "driver": self.name, "dossier": self.dossier, "verdict": self.verdict(rc), "exit": rc,
             "summary": self.summary, "stopped_at": self.stopped_at, "steps": self.steps, "findings": self.findings,
             "facts": self.facts, "time": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         }
@@ -498,7 +450,7 @@ class Driver:
                 self.evidence_path = path
             except OSError as err:
                 print(f"note: evidence file not written — {err}")
-        out = [f"DRIVER {self.name} mode={self.mode} dossier={self.dossier} verdict={self.verdict(rc)} exit={rc}"]
+        out = [f"DRIVER {self.name} dossier={self.dossier} verdict={self.verdict(rc)} exit={rc}"]
         if self.summary:
             out.append(f"summary: {self.summary}")
         if self.stopped_at:
@@ -517,7 +469,7 @@ class Driver:
         if rc == EXIT_SURPRISE:
             out.append("Opus: do this step by hand; the driver rules nothing.")
         print("\n".join(out))
-        if self.log_path and not self.shadow and self.summary:
+        if self.log_path and self.summary:
             try:
                 sys.path.insert(0, SCRIPTS)
                 import dossier_edit
@@ -530,7 +482,7 @@ class Driver:
 
 def drive(name: str, argv: list[str] | None, build_parser: Callable, run: Callable, selftest: Callable[[], int],
           derive: tuple = ()) -> int:
-    """Common entry: parse, --selftest, mode gate, run with surprise handling.
+    """Common entry: parse, --selftest, run with surprise handling.
 
     `build_parser(ap)` adds the driver's own flags; `run(d, args)` does the
     steps on a Driver and returns 0 or 1 (raise Surprise for anything else).
@@ -541,18 +493,13 @@ def drive(name: str, argv: list[str] | None, build_parser: Callable, run: Callab
 
     ap = argparse.ArgumentParser(description=f"{name}: a one-call mechanical-phase driver; prints evidence, rules nothing.")
     ap.add_argument("--selftest", action="store_true", help="check the checker")
-    ap.add_argument("--mode", choices=MODES, help=f"override {env_name(name)} (tests only)")
     ap.add_argument("--dossier", help="dossier id, e.g. W-014 (names the evidence directory)")
     ap.add_argument("--root", help="the main checkout (default: found from the working directory)")
-    ap.add_argument("--log", "--build-log", dest="log", metavar="DOSSIER_FILE", help="append the one-line summary to this dossier's Build log (mode on only)")
+    ap.add_argument("--log", "--build-log", dest="log", metavar="DOSSIER_FILE", help="append the one-line summary to this dossier's Build log")
     build_parser(ap)
     args = ap.parse_args(argv)
     if args.selftest:
         return selftest()
-    mode = "on" if name in driver_modes.GRADUATED else read_mode(name, args.mode)   # a graduated driver is the procedure
-    if mode == "off":
-        print(f"{env_name(name)} is off (the default): do the phase doc's manual steps. Set it to shadow or on to run this driver.")
-        return EXIT_OFF
     derived: list[str] = []
     if "worktree" in derive and not getattr(args, "worktree", None):
         args.worktree = toplevel(os.getcwd())
@@ -563,7 +510,7 @@ def drive(name: str, argv: list[str] | None, build_parser: Callable, run: Callab
         args.dossier = derive_dossier(root, getattr(args, "worktree", None) or toplevel(os.getcwd()))
         if args.dossier:
             derived.append(f"--dossier {args.dossier} (from the staged payloads or the branch name)")
-    d = Driver(name, mode, args.dossier, evidence_root(root), args.log)
+    d = Driver(name, args.dossier, evidence_root(root), args.log)
     if derived:
         d.facts["derived_args"] = derived
     args.root = root
@@ -643,12 +590,6 @@ def run_self(name: str, *args: str, env: dict | None = None, cwd: str | None = N
 
 def selftest() -> int:
     c = Checker("driver_common")
-    c("mode defaults to off", read_mode("x_y") == "off")
-    os.environ["ASD_DRIVER_X_Y"] = "SHADOW"
-    c("mode reads the env var, case-insensitive", read_mode("x_y") == "shadow")
-    os.environ["ASD_DRIVER_X_Y"] = "bogus"
-    c("an unknown mode is off", read_mode("x_y") == "off")
-    del os.environ["ASD_DRIVER_X_Y"]
     with tempfile.TemporaryDirectory() as tmp:
         folder = os.path.join(tmp, ".discovery", "dossiers")
         for n in ("W-1.md", "W-2-slug.md", "W-3-a.md", "W-3-b.md", "W-22-other.md"):
@@ -693,11 +634,7 @@ def selftest() -> int:
         except Surprise:
             c("a dirty tree is a surprise", True)
         fixture_git(repo, "checkout", "-q", "--", "a.txt")
-        with throwaway_worktree(repo) as wt:
-            c("throwaway worktree exists inside", os.path.isfile(os.path.join(wt, "a.txt")))
-            gone = wt
-        c("throwaway worktree is removed", not os.path.exists(gone))
-        d = Driver("demo", "on", "W-1", os.path.join(repo, ".discovery"), None)
+        d = Driver("demo", "W-1", os.path.join(repo, ".discovery"), None)
         d.step("one", "ok", "fine")
         d.finding("a thing")
         d.summary = "demo done"
@@ -705,10 +642,6 @@ def selftest() -> int:
             rc = d.finish(1)
         c("finish writes the evidence file", rc == 1 and d.evidence_path and os.path.isfile(d.evidence_path)
           and "driver-evidence" in d.evidence_path)
-        d2 = Driver("demo", "shadow", "W-1", os.path.join(repo, ".discovery"), None)
-        with contextlib.redirect_stdout(io.StringIO()):
-            d2.finish(0)
-        c("shadow evidence goes to driver-shadow/<dossier>/", d2.evidence_path and "driver-shadow/W-1/demo-" in d2.evidence_path)
     return c.report()
 
 

@@ -33,7 +33,7 @@ Usage:
         paths its change requests name and its proving test). Replaces the --branch list.
 
 Exit codes and the evidence file: see driver_common.py. The driver is part of the
-procedure (graduated: see driver_modes.GRADUATED), so it always runs `on`.
+procedure, so it always runs.
 """
 
 from __future__ import annotations
@@ -255,7 +255,7 @@ def selftest() -> int:
             dc.fixture_commit(w, rel, "x = 1\n", br)
             if extra:
                 dc.fixture_commit(w, extra, "s = 1\n", br + " stray")
-        env = {}   # graduated: no ASD_DRIVER_MERGE_PACKAGES, the driver always runs on
+        env = {}
         base = ["--worktree", x, "--dossier", "W-1", "--root", main, "--branch", "P1=pkg-p1", "--branch", "P2=pkg-p2"]
 
         rc, out = dc.run_self("merge_packages.py", *base, env=env)

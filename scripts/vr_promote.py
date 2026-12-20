@@ -1203,7 +1203,7 @@ def _selftest() -> int:
     check("shadow-flow:no-new_stem-with-routing-builds", "new_stem" not in ns_flow and rec_r["built_ok"] is True and rec_r["routing_inferred"] == 0
           and draft_r["nodes"][0]["seq"]["to"] == l1s["nodes"][0]["to"], rec_r)
     check("shadow-flow:unknown-step-fails", shadow_flow(l1s, dict(ns_flow, after=["sx1", "nope"]), set())[0]["built_ok"] is False)
-    # the shape of the config-harness shadow evidence (W-118/W-119/...): a flow without new_stem, every step added or changed, none with
+    # the shape of the config-harness trial evidence (W-118/W-119/...): a flow without new_stem, every step added or changed, none with
     # to/call_kind. It used to fail 27 of 28 times ("step X has no to"); now it builds: a step goes to the lane of the next step (the last
     # one to its own lane, a self-message), a `call`, and the draft says it is an auto draft with the count of steps inferred.
     ev_l1 = copy.deepcopy(l1s)
