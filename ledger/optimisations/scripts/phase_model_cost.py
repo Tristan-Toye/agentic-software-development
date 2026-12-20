@@ -18,8 +18,35 @@ Per API response (an assistant message id, counted once, with its last usage rec
 With --root it adds, per dossier, the build-log lines that show rework: ARBITRATION, FIX, QUESTION, NOTICED,
 WORKFLOW, red SUITE and GATES lines, and the size the PR gate recorded.
 
-Usage: phase_model_cost.py [--config DIR ...] [--since YYYY-MM-DD] [--command work-on] [--dossier ID ...]
-                           [--root REPO] [--json FILE]
+Window: --since and --until each take YYYY-MM-DD (local midnight) or an ISO 8601 time with an offset, for example
+2026-12-19T17:50:43+01:00. --until is exclusive. The window applies to the time of each response (the `timestamp` of
+its record), not to the date of the file. The change time of a file is only a fast first filter: a file that changed
+before --since is skipped.
+
+A phase run is all responses of one (command, dossier, phase), over every session file and sub-agent file. Two commands
+on one dossier id are two different phase runs. A phase run counts when ALL its dated responses are inside
+[since, until). A phase run with a dated response outside is "cut by the window": it is left out of every number, and
+the summary says how many were cut and the dollars of their dated responses inside the window. A response with no
+usable timestamp cannot be placed. It belongs to its phase run, it does not decide the test, and it is counted as
+undated. Without --since and --until every phase run counts.
+
+The per-dossier report and --json hold only the phase runs that count. They keep one block per dossier: the phase runs
+of two commands on one dossier id are shown in the same block. --no-dossiers leaves the dossier blocks out of stdout
+(they name dossier ids). --json still names them.
+
+--summary FILE writes one JSON object with only numbers, command names, phase names, roles and model ids (no dossier id,
+no path, no session id), so it can be stored as a checkpoint. Per command it holds the totals, the tokens, the split by
+role and by model, one entry per phase (the distribution over its phase runs: median, quartiles, mean), and the
+complete runs. A complete run is a dossier of which no phase run of the command is cut and which has a counted phase
+run of the last phase of the command (9 for work-on, else the highest numbered phase seen for it). Its numbers are the
+totals of the dossier. A short table of the same numbers is also printed.
+
+--compare FILE reads a summary written earlier (the checkpoint) and prints, for each command in both, the complete runs
+and each phase in both: runs, median dollars per run and median responses per run, before -> now, with the change in
+percent. A line with fewer than 5 runs on either side is marked (few runs). It does not change the exit code.
+
+Usage: phase_model_cost.py [--config DIR ...] [--since WHEN] [--until WHEN] [--command work-on] [--dossier ID ...]
+                           [--root REPO] [--json FILE] [--no-dossiers] [--summary FILE] [--compare FILE]
        phase_model_cost.py --selftest
 """
 from __future__ import annotations
@@ -30,9 +57,11 @@ import glob
 import json
 import os
 import re
+import statistics
 import sys
 import tempfile
 import time
+from datetime import datetime, timedelta
 
 # Dollars per million tokens: (input, output, cache read, 5-minute cache write, 1-hour cache write).
 PRICES = {"opus": (4, 20, 0.2, 5, 8), "sonnet": (2, 10, 0.1, 2.5, 4), "haiku": (0.1, 0.5, 0.01, 0.125, 0.2), "fable": (8, 40, 0.2, 10, 16)}
@@ -49,16 +78,27 @@ def family(model: str) -> str:
     return next((k for k in PRICES if k in (model or "")), "other")
 
 
-def cost(model: str, usage: dict) -> float:
-    """Dollars of one response at list prices; 0 for a model with no price here."""
-    p = PRICES.get(family(model))
-    if not p:
-        return 0.0
+TOKENS = ("input", "output", "cache_read", "cache_write_5m", "cache_write_1h")   # the order of PRICES
+FEW = 5   # a comparison line with fewer runs than this on either side is marked
+
+
+def tokens_of(usage: dict) -> tuple:
+    """Of one usage record: (input, output, cache read, 5-minute cache write, 1-hour cache write) tokens."""
     made = usage.get("cache_creation") or {}
     w1h = made.get("ephemeral_1h_input_tokens", 0)
     w5m = made.get("ephemeral_5m_input_tokens", usage.get("cache_creation_input_tokens", 0) - w1h)
-    return (usage.get("input_tokens", 0) * p[0] + usage.get("output_tokens", 0) * p[1]
-            + usage.get("cache_read_input_tokens", 0) * p[2] + max(w5m, 0) * p[3] + w1h * p[4]) / 1e6
+    return (usage.get("input_tokens", 0), usage.get("output_tokens", 0), usage.get("cache_read_input_tokens", 0), max(w5m, 0), w1h)
+
+
+def price(model: str, tokens: tuple) -> float:
+    """Dollars of TOKENS at list prices; 0 for a model with no price here."""
+    p = PRICES.get(family(model))
+    return sum(n * rate for n, rate in zip(tokens, p)) / 1e6 if p else 0.0
+
+
+def cost(model: str, usage: dict) -> float:
+    """Dollars of one response at list prices; 0 for a model with no price here."""
+    return price(model, tokens_of(usage))
 
 
 def text_of(content) -> str:
@@ -135,9 +175,32 @@ def session_head(path: str) -> tuple[str, str] | None:
     return None
 
 
-def scan(configs: list[str], since: float | None, command: str | None, dossiers: set[str]) -> dict:
-    """{dossier: {(phase, role, model): [responses, dollars]}} over the pipeline sessions of CONFIGS."""
-    out: dict = collections.defaultdict(lambda: collections.defaultdict(lambda: [0, 0.0]))
+def moment(text: str) -> datetime:
+    """A --since or --until value: YYYY-MM-DD is local midnight; an ISO 8601 time needs an offset. Raises ValueError."""
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+        return datetime.strptime(text, "%Y-%m-%d").astimezone()
+    got = datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith("Z") else text)
+    if got.tzinfo is None:
+        raise ValueError(f"{text!r} has no offset; write YYYY-MM-DD or a time like 2026-12-19T17:50:43+01:00")
+    return got
+
+
+def when_of(text: str) -> datetime | None:
+    """The time of a response record, or None when it has none that can be read."""
+    try:
+        got = datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith("Z") else text)
+    except ValueError:
+        return None
+    return got if got.tzinfo else None
+
+
+def collect(configs: list[str], since: float | None, command: str | None, dossiers: set[str], window: tuple = (None, None)) -> dict:
+    """{(command, dossier, phase): phase run} over the pipeline sessions of CONFIGS. SINCE is a file change time (a fast
+    filter). WINDOW is (since, until) as aware times or None. A phase run is {"cells": {(role, model): [responses,
+    dollars, then the five token counts]}, "undated": responses with no usable time, "outside": a dated response is
+    outside the window, "inside": dollars of its dated responses inside the window}."""
+    lo, hi = window
+    runs: dict = {}
     seen: set = set()
     for cfg in configs:
         for path in sorted(glob.glob(os.path.join(os.path.expanduser(cfg), "projects", "*", "*.jsonl"))):
@@ -150,15 +213,177 @@ def scan(configs: list[str], since: float | None, command: str | None, dossiers:
             files = [(rows, False)] + [(timeline(p)[0], True) for p in sorted(glob.glob(os.path.join(path[:-6], "subagents", "**", "*.jsonl"), recursive=True))]
             for found, agent in files:
                 started = min((r[3] for r in found.values() if r[3]), default="")
-                for mid, (model, usage, place, _when, side) in found.items():
+                for mid, (model, usage, place, when, side) in found.items():
                     if mid in seen:
                         continue
                     seen.add(mid)
                     phase = phase_at(cps, when=started) if agent else phase_at(cps, place=place)
-                    cell = out[head[1]][(phase, "sub-agents" if agent or side else "orchestrator", model)]
+                    run = runs.setdefault((head[0], head[1], phase), {"cells": {}, "undated": 0, "outside": False, "inside": 0.0})
+                    tokens = tokens_of(usage)
+                    dollars = price(model, tokens)
+                    cell = run["cells"].setdefault(("sub-agents" if agent or side else "orchestrator", model), [0, 0.0, 0, 0, 0, 0, 0])
                     cell[0] += 1
-                    cell[1] += cost(model, usage)
+                    cell[1] += dollars
+                    for i, n in enumerate(tokens):
+                        cell[2 + i] += n
+                    at = when_of(when)
+                    if at is None:
+                        run["undated"] += 1
+                    elif (lo and at < lo) or (hi and at >= hi):
+                        run["outside"] = True
+                    else:
+                        run["inside"] += dollars
+    return runs
+
+
+def by_dossier(runs: dict) -> dict:
+    """{dossier: {(phase, role, model): [responses, dollars]}} over the phase runs that count."""
+    out: dict = collections.defaultdict(lambda: collections.defaultdict(lambda: [0, 0.0]))
+    for (_command, dossier, phase), run in runs.items():
+        if run["outside"]:
+            continue
+        for (role, model), cell in run["cells"].items():
+            out[dossier][(phase, role, model)][0] += cell[0]
+            out[dossier][(phase, role, model)][1] += cell[1]
     return out
+
+
+def scan(configs: list[str], since: float | None, command: str | None, dossiers: set[str], window: tuple = (None, None)) -> dict:
+    """{dossier: {(phase, role, model): [responses, dollars]}} over the pipeline sessions of CONFIGS."""
+    return by_dossier(collect(configs, since, command, dossiers, window))
+
+
+def phase_order(phase: str) -> tuple:
+    return (0, int(phase), phase) if phase.isdigit() else (1, 0, phase)
+
+
+def dist(values: list) -> dict:
+    """Median, quartiles (inclusive method) and mean of VALUES, rounded; nulls for no value."""
+    if not values:
+        return {"median": None, "p25": None, "p75": None, "mean": None}
+    q1, _, q3 = statistics.quantiles(values, n=4, method="inclusive") if len(values) > 1 else (values[0],) * 3
+    return {"median": round(statistics.median(values), 4), "p25": round(q1, 4), "p75": round(q3, 4), "mean": round(statistics.fmean(values), 4)}
+
+
+def bucket() -> dict:
+    return {"responses": 0, "dollars": 0.0, "tokens": dict.fromkeys(TOKENS, 0)}
+
+
+def add(into: dict, cell: list) -> None:
+    into["responses"] += cell[0]
+    into["dollars"] += cell[1]
+    for name, n in zip(TOKENS, cell[2:]):
+        into["tokens"][name] += n
+
+
+def rounded(b: dict) -> dict:
+    return {"responses": b["responses"], "dollars": round(b["dollars"], 4), "tokens": dict(b["tokens"])}
+
+
+def roles() -> dict:
+    return {"orchestrator": bucket(), "sub-agents": bucket()}
+
+
+def summarise(runs: dict, since: str | None, until: str | None) -> dict:
+    """The aggregate summary of RUNS (see the module docstring); it holds no dossier id. SINCE and UNTIL are as given."""
+    out: dict = {"tool": "phase_model_cost.py", "window": {"since": since, "until": until,
+                 "rule": "a phase run counts when every dated response of it is inside the window"},
+                 "prices_per_million": {k: list(v) for k, v in PRICES.items()}, "commands": {}}
+    for command in sorted({k[0] for k in runs}):
+        mine = {k: r for k, r in runs.items() if k[0] == command}
+        counted = {k: r for k, r in mine.items() if not r["outside"]}
+        cut = [r for r in mine.values() if r["outside"]]
+        numbered = [int(k[2]) for k in mine if k[2].isdigit()]
+        last = "9" if command == "work-on" else (str(max(numbered)) if numbered else None)
+        total, by_role, by_model = bucket(), roles(), collections.defaultdict(bucket)
+        phases: dict = {}
+        totals: dict = {}   # dossier -> [dollars, responses, orchestrator dollars, sub-agent dollars]
+        for (_c, dossier, phase), run in sorted(counted.items(), key=lambda kv: (kv[0][1], phase_order(kv[0][2]))):
+            mine_phase = phases.setdefault(phase, {"bucket": bucket(), "roles": roles(), "runs": []})
+            one = {"dollars": 0.0, "responses": 0, "orchestrator_dollars": 0.0, "orchestrator_responses": 0, "sub_agent_dollars": 0.0}
+            for (role, model), cell in run["cells"].items():
+                for target in (total, by_role[role], by_model[model], mine_phase["bucket"], mine_phase["roles"][role]):
+                    add(target, cell)
+                one["dollars"] += cell[1]
+                one["responses"] += cell[0]
+                if role == "orchestrator":
+                    one["orchestrator_dollars"] += cell[1]
+                    one["orchestrator_responses"] += cell[0]
+                else:
+                    one["sub_agent_dollars"] += cell[1]
+            mine_phase["runs"].append(one)
+            tot = totals.setdefault(dossier, [0.0, 0, 0.0, 0.0])
+            tot[0] += one["dollars"]
+            tot[1] += one["responses"]
+            tot[2] += one["orchestrator_dollars"]
+            tot[3] += one["sub_agent_dollars"]
+        cut_dossiers = {k[1] for k, r in mine.items() if r["outside"]}
+        done = [d for d in totals if d not in cut_dossiers and last and (command, d, last) in counted]
+        cols = [totals[d] for d in done]
+        out["commands"][command] = {
+            "last_phase": last, "dossiers": len(totals), "phase_runs": len(counted), "cut_phase_runs": len(cut),
+            "cut_dollars": round(sum(r["inside"] for r in cut), 4), "undated_responses": sum(r["undated"] for r in mine.values()),
+            **rounded(total), "by_role": {k: rounded(v) for k, v in by_role.items()},
+            "by_model": {k: rounded(v) for k, v in by_model.items()},
+            "complete_runs": {"n": len(done), "dollars": dist([c[0] for c in cols]), "responses": dist([c[1] for c in cols]),
+                              "orchestrator_dollars": dist([c[2] for c in cols]), "sub_agent_dollars": dist([c[3] for c in cols])},
+            "phases": {phase: {**{k: v for k, v in rounded(m["bucket"]).items() if k != "tokens"}, "runs": len(m["runs"]),
+                               "per_run": {k: dist([r[k] for r in m["runs"]]) for k in ("dollars", "responses", "orchestrator_dollars", "orchestrator_responses", "sub_agent_dollars")},
+                               "by_role": {k: rounded(v) for k, v in m["roles"].items()}} for phase, m in phases.items()}}
+    return out
+
+
+def num(value, digits: int = 2) -> str:
+    return "n/a" if value is None else f"{value:.{digits}f}"
+
+
+def pct(before, now) -> str:
+    return "n/a" if before is None or now is None or before == 0 else f"{(now - before) / before * 100:+.1f}%"
+
+
+def table(summary: dict) -> str:
+    """A short table of a summary: per command a totals line, the complete-run line and one line per phase."""
+    rows: list[str] = []
+    for command, c in sorted(summary["commands"].items()):
+        rows.append(f"{command}: {c['dossiers']} dossiers, {c['phase_runs']} phase runs ({c['cut_phase_runs']} cut by the window, "
+                    f"${c['cut_dollars']:.2f} of them inside), {c['responses']} responses, ${c['dollars']:.2f}, {c['undated_responses']} undated")
+        done = c["complete_runs"]
+        rows.append(f"  complete runs (last phase {c['last_phase']}): n {done['n']}; dollars median {num(done['dollars']['median'])} "
+                    f"(p25 {num(done['dollars']['p25'])}, p75 {num(done['dollars']['p75'])}); responses median {num(done['responses']['median'], 1)}")
+        rows.append(f"  {'phase':6} {'runs':>5} {'median $/run':>13} {'median resp/run':>16} {'orchestrator $':>15}")
+        for phase in sorted(c["phases"], key=phase_order):
+            m = c["phases"][phase]
+            share = f"{m['by_role']['orchestrator']['dollars'] / m['dollars'] * 100:.0f}%" if m["dollars"] else "n/a"
+            rows.append(f"  {phase:6} {m['runs']:5d} {num(m['per_run']['dollars']['median']):>13} {num(m['per_run']['responses']['median'], 1):>16} {share:>15}")
+    return "\n".join(rows)
+
+
+def compare(before: dict, now: dict) -> str:
+    """For each command in both summaries, the complete runs and each phase in both: before -> now, with the change in
+    percent. A line with fewer than FEW runs on either side is marked. A command or phase on one side only says so."""
+    rows: list[str] = []
+    old, new = before["commands"], now["commands"]
+    for command in sorted(set(old) | set(new)):
+        if command not in new or command not in old:
+            rows.append(f"{command}: only in the {'checkpoint' if command in old else 'new measurement'}")
+            continue
+        rows.append(command)
+        x, y = old[command]["complete_runs"], new[command]["complete_runs"]
+        few = " (few runs)" if min(x["n"], y["n"]) < FEW else ""
+        rows.append(f"  complete runs: n {x['n']} -> {y['n']}; median dollars {num(x['dollars']['median'])} -> {num(y['dollars']['median'])} "
+                    f"({pct(x['dollars']['median'], y['dollars']['median'])}){few}")
+        px, py = old[command]["phases"], new[command]["phases"]
+        for phase in sorted(set(px) | set(py), key=phase_order):
+            if phase not in py or phase not in px:
+                rows.append(f"  phase {phase}: only in the {'checkpoint' if phase in px else 'new measurement'}")
+                continue
+            a, b = px[phase], py[phase]
+            few = " (few runs)" if min(a["runs"], b["runs"]) < FEW else ""
+            da, db = a["per_run"]["dollars"]["median"], b["per_run"]["dollars"]["median"]
+            ra, rb = a["per_run"]["responses"]["median"], b["per_run"]["responses"]["median"]
+            rows.append(f"  phase {phase}: runs {a['runs']} -> {b['runs']}; median dollars per run {num(da)} -> {num(db)} ({pct(da, db)}); "
+                        f"median responses per run {num(ra, 1)} -> {num(rb, 1)} ({pct(ra, rb)}){few}")
+    return "\n".join(rows) if rows else "nothing to compare"
 
 
 def rework(root: str, dossier: str) -> dict:
@@ -184,8 +409,9 @@ def block(title: str, cells: dict) -> list[str]:
     return rows
 
 
-def report(data: dict, root: str | None) -> str:
-    """One block per dossier (its total, its rework lines with ROOT, a row per phase, role and model), then all of them."""
+def report(data: dict, root: str | None, dossiers: bool = True) -> str:
+    """One block per dossier (its total, its rework lines with ROOT, a row per phase, role and model), then all of them.
+    With DOSSIERS false only the block of all of them, which names no dossier."""
     rows: list[str] = []
     whole: dict = collections.defaultdict(lambda: [0, 0.0])
     for dossier in sorted(data):
@@ -193,9 +419,10 @@ def report(data: dict, root: str | None) -> str:
         for key, (n, dollars) in cells.items():
             whole[key][0] += n
             whole[key][1] += dollars
-        rows += block(f"{dossier}: ${sum(v[1] for v in cells.values()):.2f} at list prices"
-                      + "".join(f"; {k} {v}" for k, v in (rework(root, dossier) if root else {}).items()), cells)
-    if len(data) > 1:
+        if dossiers:
+            rows += block(f"{dossier}: ${sum(v[1] for v in cells.values()):.2f} at list prices"
+                          + "".join(f"; {k} {v}" for k, v in (rework(root, dossier) if root else {}).items()), cells)
+    if len(data) > 1 or (data and not dossiers):
         rows += block(f"ALL {len(data)} dossiers: ${sum(v[1] for v in whole.values()):.2f} at list prices", whole)
     return "\n".join(rows) if rows else "no pipeline session found"
 
@@ -262,6 +489,90 @@ def selftest() -> int:
         check("report: one block per dossier, phases in order, then all dossiers",
               "W-1: $53.00 at list prices; ARBITRATION 2" in text and text.index("  3      orchestrator") < text.index("  4      orchestrator") < text.index("  open   orchestrator  claude-opus-5-5                  1      2.00")
               and "ALL 2 dossiers: $73.00 at list prices" in text, text)
+        check("report: --no-dossiers names no dossier", "W-1" not in report(got, None, False) and "ALL 2 dossiers" in report(got, None, False))
+        check("collect: a file changed before --since is skipped", collect([os.path.join(td, "cfg")], time.time() + 1e6, None, set()) == {})
+
+        # Exact windows. Times are synthetic; the window is [10 Dec 00:00, 12 Dec 00:00) UTC.
+        check("moment: a date is local midnight", moment("2026-12-18") == datetime(2026, 12, 18).astimezone())
+        iso = moment("2026-12-19T17:50:43+01:00")
+        check("moment: an ISO time keeps its offset", iso.utcoffset() == timedelta(hours=1) and iso == moment("2026-12-19T16:50:43Z"), str(iso))
+        try:
+            moment("2026-12-19T17:50:43")
+            check("moment: a time with no offset is refused", False)
+        except ValueError:
+            pass
+        check("when_of: a record time with and without fractions; text that is no time is None",
+              when_of("2026-12-10T10:05:00.5Z") == datetime(2026, 12, 10, 10, 5, 0, 500000, tzinfo=moment("2026-12-10T00:00:00Z").tzinfo)
+              and when_of("2026-12-10T10:05:00Z") is not None and when_of("t1") is None and when_of("") is None)
+        proj2 = os.path.join(td, "cfg2", "projects", "p")
+        os.makedirs(proj2)
+        day = "2026-12-1"
+        for name, lines in {
+            "wa": [user("/asd:work-on D-A"), reply("x1", "claude-opus-5-5", 1_000_000, day + "0T10:00:00Z"),
+                   reply("x2", "claude-opus-5-5", 0, day + "0T10:05:00.5Z", "Phase 3"), reply("x3", "claude-opus-5-5", 500_000, day + "1T09:00:00Z", "Phase 9")],
+            "wb": [user("/asd:work-on D-B"), reply("x4", "claude-sonnet-5-5", 1_000_000, day + "0T12:00:00Z", "Phase 3"),
+                   reply("x5", "claude-opus-5-5", 100_000, day + "1T23:00:00Z"), reply("x6", "claude-opus-5-5", 1_000_000, day + "3T01:00:00Z", "Phase 9")],
+            "wc": [user("/asd:work-on D-C"), reply("x7", "claude-sonnet-5-5", 1_000_000, ""), reply("x8", "claude-sonnet-5-5", 500_000, day + "0T14:00:00Z", "Phase 3"),
+                   reply("x9", "claude-opus-5-5", 250_000, day + "1T01:00:00Z", "Phase 9")],
+            "pa": [user("/asd:plan D-A"), reply("y1", "claude-opus-5-5", 1_000_000, day + "0T08:00:00Z", "Phase 2")],
+        }.items():
+            with open(os.path.join(proj2, name + ".jsonl"), "w") as fh:
+                fh.write("\n".join(lines) + "\n")
+        cfg2 = [os.path.join(td, "cfg2")]
+        win = (moment(day + "0T00:00:00+00:00"), moment(day + "2T00:00:00+00:00"))
+        every = collect(cfg2, None, None, set())
+        check("window: with no window every phase run counts; one command's phase runs stay apart from another's on the same dossier id",
+              sorted(every) == [("plan", "D-A", "2"), ("work-on", "D-A", "3"), ("work-on", "D-A", "9"), ("work-on", "D-B", "3"), ("work-on", "D-B", "9"),
+                                ("work-on", "D-C", "3"), ("work-on", "D-C", "9")] and not any(r["outside"] for r in every.values()), str(sorted(every)))
+        runs = collect(cfg2, None, None, set(), win)
+        check("window: a phase run with all dated responses inside counts", not runs[("work-on", "D-A", "3")]["outside"] and not runs[("work-on", "D-A", "9")]["outside"])
+        check("window: a phase run with a dated response past --until is cut, and its inside dollars are kept apart",
+              runs[("work-on", "D-B", "9")]["outside"] and abs(runs[("work-on", "D-B", "9")]["inside"] - 2.0) < 1e-9, str(runs[("work-on", "D-B", "9")]))
+        check("window: a response with no time belongs to its phase run and does not decide", runs[("work-on", "D-C", "3")]["undated"] == 1 and not runs[("work-on", "D-C", "3")]["outside"])
+        check("window: the per-dossier data leaves the cut phase run out", ("9", "orchestrator", "claude-opus-5-5") not in by_dossier(runs)["D-B"]
+              and ("3", "orchestrator", "claude-sonnet-5-5") in by_dossier(runs)["D-B"])
+        check("window: --since alone cuts a phase run with an earlier response", len([r for r in collect(cfg2, None, None, set(), (moment(day + "0T10:03:00Z"), None)).values() if r["outside"]]) == 2)
+        summary = summarise(runs, day + "0T00:00:00+00:00", day + "2T00:00:00+00:00")
+        w = summary["commands"]["work-on"]
+        check("summary: counts of phase runs, cut phase runs, cut dollars, undated responses and dossiers",
+              (w["phase_runs"], w["cut_phase_runs"], w["cut_dollars"], w["undated_responses"], w["dossiers"], w["responses"], w["dollars"]) == (5, 1, 2.0, 1, 3, 7, 60.0),
+              str({k: w[k] for k in ("phase_runs", "cut_phase_runs", "cut_dollars", "undated_responses", "dossiers", "responses", "dollars")}))
+        check("summary: tokens, roles and models", w["tokens"]["output"] == 4_250_000 and w["by_role"]["orchestrator"]["responses"] == 7
+              and w["by_role"]["sub-agents"] == {"responses": 0, "dollars": 0.0, "tokens": dict.fromkeys(TOKENS, 0)}
+              and w["by_model"]["claude-opus-5-5"]["responses"] == 4 and w["by_model"]["claude-sonnet-5-5"]["responses"] == 3, str(w["by_model"]))
+        check("summary: last phase and the complete runs (D-B has a cut phase run, so it is not one)",
+              w["last_phase"] == "9" and w["complete_runs"]["n"] == 2 and w["complete_runs"]["dollars"] == {"median": 25.0, "p25": 22.5, "p75": 27.5, "mean": 25.0}
+              and w["complete_runs"]["responses"]["median"] == 3.0, str(w["complete_runs"]))
+        three = w["phases"]["3"]
+        check("summary: a phase gives its runs and the median and quartiles over them",
+              three["runs"] == 3 and three["dollars"] == 45.0 and three["per_run"]["dollars"] == {"median": 15.0, "p25": 12.5, "p75": 17.5, "mean": 15.0}
+              and three["per_run"]["responses"]["median"] == 2.0 and w["phases"]["9"]["per_run"]["dollars"]["median"] == 7.5, str(three))
+        check("summary: one value gives it for all three; no value gives nulls", dist([4.0]) == {"median": 4.0, "p25": 4.0, "p75": 4.0, "mean": 4.0}
+              and dist([]) == {"median": None, "p25": None, "p75": None, "mean": None})
+        pl = summary["commands"]["plan"]
+        check("summary: another command uses its highest numbered phase as the last one", pl["last_phase"] == "2" and pl["complete_runs"]["n"] == 1 and pl["dollars"] == 20.0, str(pl))
+        dumped = json.dumps(summary, sort_keys=True)
+        check("summary: the dumped JSON holds no dossier id, path or session name",
+              not any(x in dumped for x in ("D-A", "D-B", "D-C", "W-1", "ABC-1", td, "asd", ".jsonl")) and dumped == json.dumps(summarise(runs, day + "0T00:00:00+00:00", day + "2T00:00:00+00:00"), sort_keys=True))
+        check("summary: the table prints the totals, the complete runs and a line per phase",
+              "work-on: 3 dossiers, 5 phase runs (1 cut by the window, $2.00 of them inside)" in table(summary) and "complete runs (last phase 9): n 2" in table(summary)
+              and re.search(r"^  3 +3 +15\.00 +2\.0 +100%$", table(summary), re.M), table(summary))
+
+        def mini(n: int, dollars: float, phases: dict) -> dict:
+            def d(m): return {"median": m}
+            return {"commands": {"work-on": {"complete_runs": {"n": n, "dollars": d(dollars)},
+                                             "phases": {k: {"runs": r, "per_run": {"dollars": d(x), "responses": d(y)}} for k, (r, x, y) in phases.items()}}}}
+        before = mini(12, 40.0, {"3": (10, 2.0, 40.0), "4": (3, 1.0, 10.0), "5": (9, 1.0, 1.0)})
+        after = mini(14, 35.0, {"3": (8, 1.0, 30.0), "4": (6, 1.5, 10.0), "6": (9, 1.0, 1.0)})
+        after["commands"]["stub"] = after["commands"]["work-on"]
+        before["commands"]["plan"] = before["commands"]["work-on"]
+        text = compare(before, after)
+        check("compare: complete runs, a phase in both with the change in percent, and no mark with enough runs",
+              "complete runs: n 12 -> 14; median dollars 40.00 -> 35.00 (-12.5%)" in text and "phase 3: runs 10 -> 8; median dollars per run 2.00 -> 1.00 (-50.0%); "
+              "median responses per run 40.0 -> 30.0 (-25.0%)" in text and not any(l.startswith("  phase 3") and "(few runs)" in l for l in text.splitlines()), text)
+        check("compare: fewer than 5 runs on one side is marked", any(l.startswith("  phase 4") and l.endswith("(few runs)") and "(+50.0%)" in l for l in text.splitlines()), text)
+        check("compare: a phase or command on one side only says so", "phase 5: only in the checkpoint" in text and "phase 6: only in the new measurement" in text
+              and "plan: only in the checkpoint" in text and "stub: only in the new measurement" in text, text)
     print(f"selftest: {len(bad)} failure(s)")
     return 1 if bad else 0
 
@@ -270,21 +581,47 @@ def main() -> int:
     if sys.argv[1:] == ["--selftest"]:
         return selftest()
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+
+    def when(text: str) -> str:
+        try:
+            moment(text)
+            return text
+        except ValueError as err:
+            raise argparse.ArgumentTypeError(str(err))
+
     ap.add_argument("--config", action="append", help="a Claude Code config dir (default: every ~/.claude* that holds projects/)")
-    ap.add_argument("--since", help="only transcripts changed on or after this date (YYYY-MM-DD)")
+    ap.add_argument("--since", type=when, help="only phase runs from this time on: YYYY-MM-DD (local midnight) or an ISO 8601 time with an offset")
+    ap.add_argument("--until", type=when, help="only phase runs before this time (exclusive), in the same forms")
     ap.add_argument("--command", help="only this command: work-on, plan, fix-deferred, stub")
     ap.add_argument("--dossier", action="append", default=[], help="only this dossier (repeat for several)")
     ap.add_argument("--root", help="the repository, to add the rework lines of each dossier's build log")
     ap.add_argument("--json", help="also write the numbers to this file")
+    ap.add_argument("--no-dossiers", action="store_true", help="leave the per-dossier blocks out of stdout")
+    ap.add_argument("--summary", help="write the aggregate summary (no dossier id in it) to this file")
+    ap.add_argument("--compare", help="compare with a summary that --summary wrote earlier")
     a = ap.parse_args()
     configs = a.config or [d for d in glob.glob(os.path.expanduser("~/.claude*")) if os.path.isdir(os.path.join(d, "projects"))]
-    since = time.mktime(time.strptime(a.since, "%Y-%m-%d")) if a.since else None
-    data = scan(configs, since, a.command, set(a.dossier))
-    print(report(data, a.root))
+    since, until = (moment(t) if t else None for t in (a.since, a.until))
+    runs = collect(configs, since.timestamp() if since else None, a.command, set(a.dossier), (since, until))
+    data = by_dossier(runs)
+    print(report(data, a.root, not a.no_dossiers))
+    summary = summarise(runs, a.since, a.until)
+    print()
+    print(table(summary))
     if a.json:
         with open(a.json, "w", encoding="utf-8") as fh:
             json.dump({d: [{"phase": p, "role": r, "model": m, "responses": n, "dollars": round(c, 4)} for (p, r, m), (n, c) in cells.items()]
                        for d, cells in data.items()}, fh, indent=1)
+    if a.summary:
+        with open(a.summary, "w", encoding="utf-8") as fh:
+            json.dump(summary, fh, indent=1, sort_keys=True)
+    if a.compare:
+        print()
+        try:
+            with open(a.compare, encoding="utf-8") as fh:
+                print(compare(json.load(fh), summary))
+        except (OSError, ValueError, KeyError, TypeError) as err:
+            print(f"compare: cannot use {a.compare}: {err}")
     return 0
 
 
