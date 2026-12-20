@@ -222,7 +222,7 @@ def selftest() -> int:
                "test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out\\n'; exit 101")
         green = "printf 'test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\\n'"
         crash = "printf 'Segmentation noise\\n'; exit 139"
-        env: dict = {}   # graduated: the procedure, no ASD_DRIVER_ variable needed
+        env: dict = {}
         base = ["--dossier", "W-1", "--root", main, "--worktree", wt]
         rc, out = dc.run_self("test_round.py", *base, "--round", "1", "--", "sh", "-c", red, env=env)
         c("red suite exits 1 with the failure classified", rc == 1 and "UT [assertion]" in out and "tests/t.rs" in out)
@@ -234,8 +234,6 @@ def selftest() -> int:
         c("green suite exits 0", rc == 0 and "verdict=clean" in out)
         rc, out = dc.run_self("test_round.py", *base, "--round", "4", "--", "sh", "-c", crash, env=env)
         c("an unknown crash output is a surprise, not green", rc == 2 and "no failure parsed" in out)
-        rc, out = dc.run_self("test_round.py", *base, "--round", "5", "--", "sh", "-c", red, env={"ASD_DRIVER_TEST_ROUND": "off"})
-        c("graduated: a stale off variable does not switch it off", rc == 1 and "REPEAT SITE" in out)
         # derived from the run context: no --worktree, and --dossier from the branch name
         dc.fixture_git(wt, "checkout", "-q", "-b", "feat/w-1-flush")
         dc.fixture_git(wt, "checkout", "-q", "-b", "feat/zzz")

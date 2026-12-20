@@ -100,7 +100,6 @@ import branches  # noqa: E402
 import stack_repair  # noqa: E402
 import stack_checkout  # noqa: E402
 import stack_env  # noqa: E402
-import driver_modes  # noqa: E402
 import planning_runs  # noqa: E402
 import resume_pack  # noqa: E402
 import otel_receiver  # noqa: E402
@@ -1916,7 +1915,6 @@ class Runner:
             self.state["stage_model"] = prev["stage_model"]   # a session resumed after a restart keeps the model it started on
         if self.plan_branch:
             self.state["plan_branch"] = self.plan_branch
-        self.driver_exports: dict = {}      # ASD_DRIVER_<NAME> the drivers file adds to the claude child (see start_drivers)
         self.stop_marker = os.path.join(d, self.key + ".stop-requested")
         self.checkpoints: list[dict] = read_json(self.cp_path, [])
         self.seen_tool_ids: set[str] = set()
@@ -2196,61 +2194,12 @@ class Runner:
         rows.append("Continue from there; do not redo finished stages.")
         return "\n".join(rows)
 
-    def start_drivers(self, prev: dict | None = None) -> None:
-        """Read the drivers file (~/.agentic/drivers.json, $ASD_DRIVERS_FILE) when the run first starts: the modes this
-        run's claude children get as ASD_DRIVER_<NAME>, a warning per bad entry, and the effective modes in the runner
-        metadata (`drivers`), so a later report knows which arm the dossier ran in. With a run quota in the file (`driver_modes.py
-        limit N`) only a fresh /work-on run that claims a place carries the modes; the others get every driver off. A restarted runner of the same,
-        unfinished run keeps the modes it recorded, so editing the file mid-run never moves a dossier to the other arm;
-        only a switch to `off` reaches it (rollback), never a quota that ran out."""
-        prev = prev or {}
-        pinned = prev.get("drivers")
-        if isinstance(pinned, dict) and prev.get("state") != "done" and prev.get("command") == self.command:
-            # Pinned, except that `off` always wins: a driver the file no longer runs (driver_modes.py off, or set
-            # NAME=off) is off for this run too, so a rollback reaches runs already going.
-            now_modes, warnings = driver_modes.load()
-            for w in warnings:
-                self.event("warning: " + w)
-            effective = {n: (str(pinned.get(n) or "off") if now_modes.get(n, "off") != "off" else "off")
-                         for n in driver_modes.NAMES}
-            self.driver_exports = {
-                driver_modes.env_name(n): m for n, m in effective.items()
-                if m != "off" and driver_modes.env_name(n) not in os.environ
-            }
-        else:
-            effective, self.driver_exports, warnings = driver_modes.resolve(os.environ)
-            for w in warnings:
-                self.event("warning: " + w)
-            quota = driver_modes.load_quota()
-            counted = {v for v in self.driver_exports if driver_modes.name_of(v) not in driver_modes.FREE}
-            if quota is not None and counted:
-                # A run quota: only a fresh /work-on run that gets a place carries the file's modes. Any other run
-                # (a full quota, /plan, ...) gets every file-driven driver off; an explicit ASD_DRIVER_* still wins.
-                # The script-only drivers (driver_modes.FREE) cost no tokens: they keep their file mode either way,
-                # and a run that carries only those never claims a place.
-                placed = False
-                if self.command == driver_modes.QUOTA_COMMAND:
-                    try:
-                        placed = driver_modes.claim(self.key)
-                    except OSError as err:
-                        self.event(f"warning: drivers quota not claimed, drivers off: {err}")
-                if not placed:
-                    effective = {n: ("off" if (driver_modes.env_name(n) in self.driver_exports and n not in driver_modes.FREE) else m)
-                                 for n, m in effective.items()}
-                    self.driver_exports = {v: m for v, m in self.driver_exports.items() if driver_modes.name_of(v) in driver_modes.FREE}
-                    if self.command == driver_modes.QUOTA_COMMAND:
-                        self.event(f"drivers: off (quota of {quota['limit']} used up)")
-        self.save(drivers=effective)
-        if any(m != "off" for m in effective.values()):
-            self.event("drivers: " + ", ".join(f"{n}={m}" for n, m in effective.items() if m != "off"))
-
     def child_env(self) -> dict:
         """The environment of a claude child of this run (the stage's and a keep-alive resume's): run key and account."""
         env = dict(os.environ, ASD_RUN_KEY=self.key)
         env.pop("ASD_STUB_BRANCH", None)
         if self.command == "stub" and self.items:   # the one stub stub_own_merge.py may merge into
             env["ASD_STUB_BRANCH"] = self.items.strip()
-        env.update(self.driver_exports)   # an ASD_DRIVER_* already in the runner's environment is never in here: it wins
         acct = getattr(self, "account", None)
         if acct and os.path.abspath(acct["dir"]) != os.path.abspath(os.path.expanduser("~/.claude")):
             env["CLAUDE_CONFIG_DIR"] = acct["dir"]
@@ -4027,7 +3976,6 @@ class Runner:
                 return self.finish("parked", "parked: waits for " + ", ".join(waits) + "; /work-on starts by itself once they are done", 0)
         self.save()
         self.event(f"start /{self.command} {self.dossier} in {self.root}", "running")
-        self.start_drivers(prev)
         started = 0
         if prev.get("state") in ("running", "testing", "waiting", "queued", "paused") and prev.get("session") and prev.get("account") == self.account["name"]:
             # The last runner process died (a logout, a reboot) with its session recorded: pick that session up again.
@@ -4654,7 +4602,7 @@ def replan_followup(root: str, dossier: str, since: float = 0.0) -> tuple[str, s
 def unknown_dossier(root: str, dossier: str, command: str) -> str:
     """Why a run must not start: the id names no dossier file (`.discovery/dossiers/<ID>.md` or `<ID>-<slug>.md` in
     the main checkout). A typo, or the literal `selftest` typed without its dashes, otherwise starts a real run
-    that claims a driver quota place. /plan (a Jira key or a seed has no file yet) and /stub (a release name) are
+    that starts a run. /plan (a Jira key or a seed has no file yet) and /stub (a release name) are
     exempt, except for the literal `selftest`. "" when it may start."""
     if dossier == "selftest":
         return "`selftest` is not a dossier id: did you mean --selftest?"
@@ -4923,7 +4871,6 @@ script = json.load(open(os.path.join(d, "script.json")))[n - 1]
 inlog = open(os.path.join(d, f"in.{n}.jsonl"), "a")
 open(os.path.join(d, f"pid.{n}"), "w").write(str(os.getpid()))
 open(os.path.join(d, f"env.{n}"), "w").write(os.environ.get("ASD_RUN_KEY", "") + "\n" + " ".join(sys.argv[1:]))
-json.dump({k: v for k, v in os.environ.items() if k.startswith("ASD_DRIVER_")}, open(os.path.join(d, f"drv.{n}"), "w"))
 json.dump({k: v for k, v in os.environ.items() if k.startswith(("OTEL_", "CLAUDE_CODE_ENABLE_TELEMETRY"))}, open(os.path.join(d, f"otel.{n}"), "w"))
 ask = os.path.join(os.environ["ASD_ASK_OWNER"])
 def out(o):
@@ -5298,20 +5245,17 @@ def selftest() -> int:
                    # the runners of this test see no accounts file (the one default account), and the paced cap is off: the
                    # tests of pacing and of the pings set what they need
                    ASD_RUNNER_ADAPTIVE="0", ASD_ACCOUNTS=os.path.join(tmp, "no-accounts.json"), ASD_ACCOUNT_STATE=os.path.join(tmp, "e2e-state.json"),
-                   ASD_USAGE_DIR=os.path.join(tmp, "usage-e2e"),
-                   ASD_DRIVERS_FILE=os.path.join(tmp, "no-drivers.json"))   # never the owner's real ~/.agentic/drivers.json
+                   ASD_USAGE_DIR=os.path.join(tmp, "usage-e2e"))
         # the transcripts the fake sessions "left": a run only resumes a session whose transcript its account holds
         tproj0 = os.path.join(tmp, "tproj0")
         os.makedirs(os.path.join(tproj0, "p"))
         for i in range(1, 6):
             open(os.path.join(tproj0, "p", f"sess-{i}.jsonl"), "w").write("{}\n")
         env["ASD_TRANSCRIPTS_DIR"] = tproj0
-        for k in [k for k in env if k.startswith("ASD_DRIVER_")]:
-            del env[k]
 
         def scenario(procs: list[dict]) -> None:
             for f in os.listdir(fdir):
-                if f == "count" or f.startswith(("in.", "pid.", "env.", "drv.")):
+                if f == "count" or f.startswith(("in.", "pid.", "env.")):
                     os.remove(os.path.join(fdir, f))
             json.dump(procs, open(os.path.join(fdir, "script.json"), "w"))
 
@@ -6280,7 +6224,7 @@ def selftest() -> int:
         check("unknown dossier: the literal `selftest` suggests --selftest, for every command",
               all("did you mean --selftest?" in unknown_dossier(udir, "selftest", c) for c in ("work-on", "plan", "stub")))
         rs = subprocess.run([sys.executable, me, "selftest", "--root", udir, "--foreground"], capture_output=True, text=True,
-                            env=dict(os.environ, ASD_DRIVERS_FILE=os.path.join(tmp, "no-drivers.json")))
+                            env=dict(os.environ))
         check("`run_dossier.py selftest` (no dashes) exits 2 and starts nothing",
               rs.returncode == 2 and "did you mean --selftest?" in rs.stderr and not glob.glob(os.path.join(rdir, "*selftest*")))
         # ---- an id a live seed run already claimed starts no second /plan (or /work-on); a finished seed run frees it ----
@@ -6289,7 +6233,7 @@ def selftest() -> int:
         write_json(os.path.join(rdir, seed_key + ".runner.json"), {"command": "plan", "state": "running"})
         append_line(os.path.join(rdir, seed_key + ".jsonl"), {"kind": "stage", "stage": "phase 1", "text": "W-218 (claimed, final), key x"})
         open(os.path.join(udir, ".discovery", "dossiers", "W-218-hook.md"), "w").write("---\nid: W-218\nstatus: planned\n---\n")
-        pe = dict(os.environ, ASD_DRIVERS_FILE=os.path.join(tmp, "no-drivers.json"))
+        pe = dict(os.environ)
         for cmd in ("plan", "work-on"):
             rc = subprocess.run([sys.executable, me, "W-218", "--root", udir, "--command", cmd, "--foreground"], capture_output=True, text=True, env=pe)
             check(f"claimed id: /{cmd} of an id a live seed run claimed is refused and starts nothing",
@@ -6298,77 +6242,11 @@ def selftest() -> int:
         write_json(os.path.join(rdir, seed_key + ".runner.json"), {"command": "plan", "state": "done"})
         check("claimed id: a finished seed run frees the id", planning_runs.claimed_why(pr_name, rdir, "W-218") == "")
         os.remove(os.path.join(rdir, seed_key + ".runner.json")); os.remove(os.path.join(rdir, seed_key + ".jsonl"))
-        # ---- driver modes: ~/.agentic/drivers.json (ASD_DRIVERS_FILE) exported into the claude child ----
-        scenario([{"turns": [[{"final": "RUNNER: DONE"}]]}])
-        p = start("W-95")
-        drv = lambda n: read_json(os.path.join(fdir, f"drv.{n}"), None)
-        done95 = p.wait(timeout=60) == 0
-        check("drivers: no file means no ASD_DRIVER_* in the child and every mode off in the metadata",
-              done95 and drv(1) == {} and state_of("W-95").get("drivers") == {n: "off" for n in driver_modes.NAMES})
-        dfile = os.path.join(tmp, "drivers.json")
-        write_json(dfile, {"pre_fanout_check": "shadow", "test_round": "SHADOW", "bogus": "on", "strength_gate_prep": "maybe"})   # test_round: graduated, ignored
-        env["ASD_DRIVERS_FILE"] = dfile
-        env["ASD_DRIVER_STRENGTH_GATE_PREP"] = "on"   # an explicit variable in the runner's environment outranks the file
-        scenario([{"turns": [[{"final": "RUNNER: DONE"}]]}])
-        p = start("W-96")
-        done96 = p.wait(timeout=60) == 0
-        check("drivers: the file's modes are exported; an explicit ASD_DRIVER_* wins",
-              done96 and drv(1) == {"ASD_DRIVER_PRE_FANOUT_CHECK": "shadow", "ASD_DRIVER_STRENGTH_GATE_PREP": "on"})
-        check("drivers: the modes used are recorded in the runner metadata",
-              state_of("W-96").get("drivers") == {"pre_fanout_check": "shadow", "strength_gate_prep": "on"})
-        t96 = texts("W-96")
-        check("drivers: an unknown name and an unknown mode are warned about in the runner log",
-              any("unknown driver 'bogus'" in t for t in t96) and any("strength_gate_prep: unknown mode 'maybe'" in t for t in t96))
-        del env["ASD_DRIVER_STRENGTH_GATE_PREP"]
-        pinned97 = {n: "off" for n in driver_modes.NAMES}
-        pinned97["strength_gate_prep"] = "shadow"
-        write_json(dfile, {"pre_fanout_check": "shadow", "strength_gate_prep": "on"})   # neither is off: the pin decides
-        write_json(os.path.join(rdir, "repo.W-97.runner.json"), {"state": "running", "command": "work-on", "drivers": pinned97})
+        # ---- an old runner file keeps a `drivers` key from the removed rollout switch: it is ignored ----
+        write_json(os.path.join(rdir, "repo.W-97.runner.json"), {"state": "running", "command": "work-on", "drivers": {"strength_gate_prep": "on"}})
         scenario([{"turns": [[{"final": "RUNNER: DONE"}]]}])
         p = start("W-97")
-        done97 = p.wait(timeout=60) == 0
-        check("drivers: a restarted, unfinished run keeps the modes it recorded, not the file's current ones",
-              done97 and drv(1) == {"ASD_DRIVER_STRENGTH_GATE_PREP": "shadow"} and state_of("W-97").get("drivers") == pinned97)
-        pinned98 = dict(pinned97, pre_fanout_check="on")
-        write_json(dfile, {"strength_gate_prep": "on"})   # pre_fanout_check is now off in the file: the rollback wins over the pin
-        write_json(os.path.join(rdir, "repo.W-98.runner.json"), {"state": "running", "command": "work-on", "drivers": pinned98})
-        scenario([{"turns": [[{"final": "RUNNER: DONE"}]]}])
-        p = start("W-98")
-        done98 = p.wait(timeout=60) == 0
-        check("drivers: a driver switched off in the file is off for a restarted run too; the others stay pinned",
-              done98 and drv(1) == {"ASD_DRIVER_STRENGTH_GATE_PREP": "shadow"} and state_of("W-98").get("drivers") == pinned97)
-
-        # ---- the run quota: only the next N fresh /work-on runs carry the file's modes ----
-        qfile_ = os.path.join(tmp, "quota-drivers.json")
-        env["ASD_DRIVERS_FILE"] = qfile_
-        write_json(qfile_, {"strength_gate_prep": "shadow", "pre_fanout_check": "on"})
-        check("quota: no quota in the file means every run carries the modes (old behaviour)", driver_modes.load_quota(qfile_) is None)
-        subprocess.run([sys.executable, os.path.join(os.path.dirname(me), "driver_modes.py"), "--file", qfile_, "limit", "2"], check=True, capture_output=True)
-        qmodes = lambda d: state_of(d).get("drivers")
-        qshadow = {n: "off" for n in driver_modes.NAMES}
-        qshadow.update(strength_gate_prep="shadow", pre_fanout_check="on")
-        qoff = {n: "off" for n in driver_modes.NAMES}
-        q3env: dict | None = None
-        for did in ("W-q1", "W-q2", "W-q3"):
-            scenario([{"turns": [[{"final": "RUNNER: DONE"}]]}])
-            start(did).wait(timeout=60)
-            if did == "W-q3":
-                q3env = drv(1)
-        check("quota 2: the first two /work-on runs carry the modes", qmodes("W-q1") == qshadow and qmodes("W-q2") == qshadow)
-        check("quota 2: the third /work-on run gets every driver off, and says why",
-              qmodes("W-q3") == qoff and any("drivers: off (quota of 2 used up)" in t for t in texts("W-q3")))
-        check("quota 2: the third run's child gets no ASD_DRIVER_*", q3env == {})
-        scenario([{"turns": [[{"final": "RUNNER: DONE"}]]}])
-        start("W-q4", "--command", "plan").wait(timeout=60)
-        check("quota: a plan run gets every driver off and does not claim", qmodes("W-q4") == qoff and len((driver_modes.load_quota(qfile_) or {})["claimed"]) == 2)
-        write_json(os.path.join(rdir, "repo.W-q1.runner.json"), {"state": "running", "command": "work-on", "drivers": qshadow})
-        scenario([{"turns": [[{"final": "RUNNER: DONE"}]]}])
-        start("W-q1").wait(timeout=60)
-        check("quota: a restarted, claimed run keeps its modes after the quota is full, and does not claim again",
-              qmodes("W-q1") == qshadow and len((driver_modes.load_quota(qfile_) or {})["claimed"]) == 2)
-        # (the script-only drivers, driver_modes.FREE, are exempt from the quota; none exists today, so no run test)
-        # (several processes claiming at once is proved in driver_modes.py --selftest)
-        env["ASD_DRIVERS_FILE"] = os.path.join(tmp, "no-drivers.json")
+        check("old runner file: a `drivers` key in the metadata of an unfinished run does not fail the restart", p.wait(timeout=60) == 0)
 
         # ---- the orchestrator's model: pinned to an exact id, never Fable ----
         scenario([{"turns": [[{"final": "RUNNER: DONE"}]]}])

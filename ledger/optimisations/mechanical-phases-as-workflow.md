@@ -178,15 +178,15 @@ script result (fold in) or model-authored (leave). Without this tag, step 1 may 
 - Works on opencode and Claude Code: both just run the script.
 
 ### Step 2 - phase drivers for the pure chains (about 40-50M more)
-In this order (each is shipped alone, in shadow mode first):
+In this order (each was shipped alone and first ran next to the manual steps, as a trial):
 1. `finalize_pr.py` (P9): fetch + merge target, `--finalize-ids`, validate, compile per gated configuration, print
    the `updated dossier` diff stats, stop on conflict (exit 2 = code conflict, Opus takes over).
 2. `merge_packages.py` (P5): merge in `Depends on` order with the `OWNED_PATHS` check; stop at the first conflict or
    `TOUCHED_BEYOND` path; remove worktrees that merged.
 3. `pre_fanout_check.py` (P3): validate, disjointness, census grep, frozen-count commands, repo text gates, slice
-   arithmetic, criterion-owner completeness. Prints findings; Opus fixes and decides.
+   arithmetic, criterion-owner completeness. Prints findings; Opus fixes and decides. Removed on 2026-12-20: see Outcome.
 4. `strength_gate_prep.py` (P5): promise coverage diff, stub red-run, weak-pattern flags; prints failing tests with
-   the assertion line. Opus rules on vacuous tests.
+   the assertion line. Opus rules on vacuous tests. Live since 2026-12-20: see Outcome.
 5. `test_round.py` (P6): suite + gates + failure table. Arbitration stays Opus.
 Rules for every driver: it calls the existing scripts (no copy of their logic), prints JSON of at most 40 lines,
 exit 0 clean / 1 findings / 2 needs Opus, and refuses to continue past a failed step.
@@ -208,8 +208,8 @@ for those steps. The light J step (PR description) can use `claude -p --model so
 2. **Existing verifiers stay.** `verify_return.py`, `validate_pipeline.py --pre-fanout` and the `PAYLOAD-LINT:`,
    `ADMISSION:`, `CONTRACT-REVIEW:` lines still refuse to pass when missing. Drivers write those lines through the
    same code path.
-3. **Shadow first.** For the first 3 dossiers the driver runs and Opus still does the old steps; the driver's
-   result is logged next to Opus's and any difference is read.
+3. **Trial first.** For the first 3 dossiers the driver ran and Opus still did the old steps; the driver's
+   result was logged next to Opus's and any difference was read.
 4. **Read-only on judgement.** Drivers print evidence; the ruling text is Opus's.
 5. **Both hosts.** Each driver has a test in `scripts/` style and a line in the opencode phase docs.
 
@@ -226,9 +226,8 @@ for those steps. The light J step (PR description) can use `claude -p --model so
   per lens at P7; red CI on first push; owner questions (`ask_owner`); stage stalls and re-runs.
 - Success: cache-read in P3/P5/P6/P8/P9 down at least 20%, every quality counter equal or better, zero escalations
   lost (a "needs Opus" case handled silently).
-- Stop rule: one quality counter worse in 2 consecutive dossiers -> driver goes back to shadow mode.
-- Execution: the exact steps for the next stub (modes file, shadow dossiers, `driver_shadow_report.py`, the A/B command,
-  rollback, decision log) are in `driver-rollout-runbook.md`.
+- Stop rule: one quality counter worse in 2 consecutive dossiers -> the driver goes back to a trial.
+- Execution: the rollout is finished. The decision table is in the Outcome section at the end of this file.
 - Note: the measuring script's "judgement" class is a text-length proxy. Add a second measure: share of Opus
   turns that are bookkeeping-first (current 14-36%); target under 8% after step 1.
 
@@ -274,3 +273,23 @@ External (fetched 2026-11-12 with curl):
 - Workflow tool: the `workflow-authoring` skill reference in Claude Code (script API: `agent()`, `parallel()`,
   `pipeline()`, `schema`, `model` per call; scripts have no filesystem or shell access). Not on a public docs page I
   could fetch; verify against the tool description before building anything.
+
+## Outcome (2026-12-20)
+
+The rollout is finished. The switch, its file, the run quota and the two rollout reports are removed. A driver
+script now always runs. The table below holds the decisions of the rollout, moved here from the removed runbook.
+The verdict words are: `keep in trial` (the script stays a trial) and `live` (the script is the plain procedure).
+
+| Date | Driver | State | Dossiers | Verdict |
+|------|--------|-------|----------|---------|
+| 2026-11-20 | flow_coverage_gate | live | 9 trial dossiers | Made live by the owner after a human read: no false blocks, CI enforces the same rule. |
+| 2026-11-20 | flow_coverage_gate | graduated | made live today | Graduated: the phase-9 paragraph is now the plain procedure, and the switch code for it is gone. |
+| 2026-11-23 | finalize_pr | live | 3 trial dossiers | Ready to go live on one repository: all exit 0, no disagreement; the other repository has no finalize_pr evidence yet. Made live by the owner. |
+| 2026-11-23 | finalize_pr | graduated | made live today | Graduated: the phase-9 paragraph is now the plain procedure, and the switch code for it is gone. |
+| 2026-11-23 | merge_packages | live | trial evidence: only `missing arguments` exits (before the argument fix), no script bug | Owner yes, merge_packages graduated: the script stops before any out-of-scope path or conflict and hands the ruling back, so it fails safe. The phase-5 paragraph is the plain procedure with the full command, the switch code for it is gone, and `/fix-deferred` calls it without a variable. |
+| 2026-11-20 | vr_promote_preview | trial | 25 trial runs | keep in trial: 25/25 builds failed because the steps lacked `to`/`call_kind`; the trial now collects real data. |
+| 2026-11-30 | vr_promote_preview | graduated | owner ruling 2026-11-30 | Graduated: the Sequence preview tabs are plain Phase 3 procedure (`vr_promote.py --write-previews`, the author always writes `to` / `call_kind` on every added or changed step); the all-dossier trial mode, the `STEP_ROUTING` payload field and the switch entries are gone. |
+| 2026-12-01 | test_round | graduated | 4 trial dossiers on one repository, ready to go live: every failed count matched the `SUITE:` lines, no surprise exit | Owner yes, graduated straight from the trial: each local or VM round of Phase 6 is one `test_round.py` call (plain procedure in phase-6.md), and the switch code and the trial path are gone. The pre_fanout_check gate timeouts and the strength_gate_prep missing `--test-path` seen in the same trial window were fixed by #664 (merged 2026-11-30), with no runs since. |
+| 2026-12-09 | pre_fanout_check, strength_gate_prep | trial | runs since #664: 6 dossiers on two repositories | keep in trial, fixed: both drivers read the main checkout's stale dossier and checklist instead of the live copies in the build worktree (every receipt reported missing; strength_gate_prep exit 2 `checklist file not found` on one repository), and strength_gate_prep counted the orchestrator's `.discovery/` edits as out-of-scope test paths. The resolver now takes the copy with the longer build log; the checklist is looked up in the live tree first. Open: the text gates (clippy, about 30 untagged contract scripts) of one repository still outlive the 600 s cap. |
+| 2026-12-20 | pre_fanout_check | removed | no pipeline run called it in 14 days | REMOVED. A replay on two live build worktrees ran cleanly, but its findings were the validator's own DEFECT lines, which the plain procedure already gets from `validate_pipeline.py --dossier` and `--pre-fanout`. Its frozen-count step matched 0 of 88 dossiers. Its criterion-owner step flagged 11 of 88 dossiers, each one a false positive or a case the validator already reports. Its census, gates and slices steps ran only with extra flags and repeat other steps. |
+| 2026-12-20 | strength_gate_prep | live | checked on 63 recorded red-runs with 6,794 test results | LIVE. The plain Phase 5 text already started from its lines. Its reading of Vitest runs was wrong (per-test results unread, one report accepted); it now reads the test runner's JSON results. |

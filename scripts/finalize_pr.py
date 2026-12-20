@@ -30,7 +30,7 @@ Usage:
         --dossier W-014 [--gates FILE] [--wait-ci N] [--log DOSSIER_FILE]
 
 Exit codes and the evidence file: see driver_common.py. The driver is part of
-the procedure (graduated: see driver_modes.GRADUATED), so it always runs `on`.
+the procedure, so it always runs.
 """
 
 from __future__ import annotations
@@ -232,7 +232,7 @@ def selftest() -> int:
         # the target moves: a file outside the feature's paths
         dc.fixture_commit(main, "src/other.py", "o = 1\n", "target advance")
         dc.fixture_git(main, "push", "-q", "origin", "main")
-        env = {}   # graduated: no ASD_DRIVER_FINALIZE_PR, the driver always runs on
+        env = {}
 
         rc, out = dc.run_self("finalize_pr.py", "--worktree", xwt, "--target", "main", "--dossier", "W-1", "--root", main, env=env)
         c("it merges the target and exits 0", rc == 0 and "verdict=clean" in out)

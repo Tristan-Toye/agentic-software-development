@@ -441,3 +441,14 @@ The read guard refuses a Bash reading window on a `.rs`
 A plain `grep -n` for usages stays yours
 So: a file you need in several places is one `code_outline`
 A usage search is `code_find`, or `grep -n <pat> <path> | head -40`
+
+# Phase 3 driver paragraph removed: the script it describes (pre_fanout_check.py) is removed, and the validator calls of the plain procedure cover it
+**Driver (`ASD_DRIVER_PRE_FANOUT_CHECK` is `on` or `shadow`).**
+`W-014`; the driver finds `.discovery/dossiers/<ID>-*.md`
+`python3 "${PLUGIN_ROOT}/scripts/pre_fanout_check.py" --dossier <ID>
+It runs the pre-fan-out mechanics (validation, receipts
+`--gates` runs only the lint, format, check and kindless (policy) gates
+Exit 2 means a surprise: do the step by hand.
+In `shadow`, do the manual steps exactly as today, then run the driver once afterwards
+A call with missing flags only records a surprise and tells the rollout nothing
+Unset or `off` means ignore this paragraph.
