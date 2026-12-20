@@ -6,7 +6,10 @@ orchestrator on different models, and this prints one table per dossier to compa
 
 It scans Claude Code transcripts (`<config dir>/projects/<project>/<session>.jsonl` and the sub-agent files under
 `<session>/subagents/`). A pipeline session is one whose first user message is a pipeline command
-(`/<plugin>:work-on W-012`, or the `<command-name>` tag the command becomes in the transcript).
+(`/<plugin>:work-on W-012`, or the `<command-name>` tag the command becomes in the transcript). The run it belongs to
+(the "dossier" of every table) is the argument of the command: a dossier or ticket id, with the `D-<n>` items after
+it. A `/plan the description in <brief file>` session, which the runner starts from a brief, takes the name of the
+brief file: every session of one run gets the same first message, so the sessions of one run share one key.
 
 The phase of a response is the one the NEXT `phase_checkpoint` call of its session names (a checkpoint closes the
 work before it), the last checkpoint's after it, and `open` in a session with no checkpoint. A sub-agent's
@@ -20,13 +23,17 @@ WORKFLOW, red SUITE and GATES lines, and the size the PR gate recorded.
 
 Window: --since and --until each take YYYY-MM-DD (local midnight) or an ISO 8601 time with an offset, for example
 2026-12-19T17:50:43+01:00. --until is exclusive. The window applies to the time of each response (the `timestamp` of
-its record), not to the date of the file. The change time of a file is only a fast first filter: a file that changed
-before --since is skipped.
+its record), not to the date of the file. The change time of a file is only a fast first filter: a file that last
+changed more than --lookback days (default 14) before --since is skipped. The files of the lookback hold the earlier
+responses of a phase run that --since cuts; without them such a phase run would look whole. A phase run that began
+earlier than the lookback and went on after --since in another file is not seen as cut: raise --lookback when a run
+can be that long.
 
 A phase run is all responses of one (command, dossier, phase), over every session file and sub-agent file. Two commands
 on one dossier id are two different phase runs. A phase run counts when ALL its dated responses are inside
-[since, until). A phase run with a dated response outside is "cut by the window": it is left out of every number, and
-the summary says how many were cut and the dollars of their dated responses inside the window. A response with no
+[since, until). A phase run with dated responses inside and outside is "cut by the window": it is left out of every
+number, and the summary says how many were cut and the dollars of their dated responses inside the window. A phase run
+with no dated response inside is outside the window: it is left out and not counted as cut. A response with no
 usable timestamp cannot be placed. It belongs to its phase run, it does not decide the test, and it is counted as
 undated. Without --since and --until every phase run counts.
 
@@ -45,8 +52,8 @@ totals of the dossier. A short table of the same numbers is also printed.
 and each phase in both: runs, median dollars per run and median responses per run, before -> now, with the change in
 percent. A line with fewer than 5 runs on either side is marked (few runs). It does not change the exit code.
 
-Usage: phase_model_cost.py [--config DIR ...] [--since WHEN] [--until WHEN] [--command work-on] [--dossier ID ...]
-                           [--root REPO] [--json FILE] [--no-dossiers] [--summary FILE] [--compare FILE]
+Usage: phase_model_cost.py [--config DIR ...] [--since WHEN] [--until WHEN] [--lookback DAYS] [--command work-on]
+                           [--dossier ID ...] [--root REPO] [--json FILE] [--no-dossiers] [--summary FILE] [--compare FILE]
        phase_model_cost.py --selftest
 """
 from __future__ import annotations
@@ -58,6 +65,7 @@ import json
 import os
 import re
 import statistics
+import subprocess
 import sys
 import tempfile
 import time
@@ -66,9 +74,11 @@ from datetime import datetime, timedelta
 # Dollars per million tokens: (input, output, cache read, 5-minute cache write, 1-hour cache write).
 PRICES = {"opus": (4, 20, 0.2, 5, 8), "sonnet": (2, 10, 0.1, 2.5, 4), "haiku": (0.1, 0.5, 0.01, 0.125, 0.2), "fable": (8, 40, 0.2, 10, 16)}
 COMMANDS = "work-on|plan|fix-deferred|stub"
-FIRST = re.compile(rf"^\s*/(?:[\w.-]+:)?({COMMANDS})\b[ \t]*(\S*)", re.M)
+ITEMS = r"(?:[ \t]+D-\d+)*"   # the deferred items after a dossier id: `W-012 D-3 D-5` is another run than `W-012`
+FIRST = re.compile(rf"^\s*/(?:[\w.-]+:)?({COMMANDS})\b[ \t]*(\S*{ITEMS})", re.M)
 TYPED = re.compile(rf"<command-name>/?(?:[\w.-]+:)?({COMMANDS})</command-name>")
-ARGS = re.compile(r"<command-args>\s*([^\s<]*)")
+ARGS = re.compile(rf"<command-args>\s*([^\s<]*{ITEMS})")
+BRIEF = re.compile(r"\bthe description in (\S+)")   # the runner's `/plan the description in <brief file>` (run_dossier.py)
 CHECKPOINT = "phase_checkpoint"
 PHASE = re.compile(r"(?:Phase|Step)\s*(\w+)", re.I)
 REWORK = ("ARBITRATION", "FIX", "QUESTION", "NOTICED", "WORKFLOW")
@@ -80,6 +90,7 @@ def family(model: str) -> str:
 
 TOKENS = ("input", "output", "cache_read", "cache_write_5m", "cache_write_1h")   # the order of PRICES
 FEW = 5   # a comparison line with fewer runs than this on either side is marked
+LOOKBACK = 14.0   # days before --since from which files are still read, to see the start of a phase run that --since cuts
 
 
 def tokens_of(usage: dict) -> tuple:
@@ -150,8 +161,16 @@ def phase_at(cps: list, place: int | None = None, when: str | None = None) -> st
     return cps[-1][2] if cps else "open"
 
 
+def run_key(arg: str, text: str) -> str:
+    """The key of the run a session belongs to (the "dossier" of every table): the argument of the command (a dossier
+    or ticket id, with the `D-<n>` items after it), the name of the brief file when the runner started `/plan the
+    description in <brief file>`, and `?` for no argument."""
+    brief = BRIEF.search(text) if arg == "the" else None
+    return os.path.basename(brief.group(1)) if brief else arg or "?"
+
+
 def session_head(path: str) -> tuple[str, str] | None:
-    """(command, dossier id) of a pipeline session, from its first user message; None for any other transcript."""
+    """(command, run key) of a pipeline session, from its first user message; None for any other transcript."""
     try:
         with open(path, encoding="utf-8", errors="replace") as fh:
             for line in fh:
@@ -168,8 +187,8 @@ def session_head(path: str) -> tuple[str, str] | None:
                     continue
                 typed, bare = TYPED.search(text), FIRST.search(text)
                 if typed:
-                    return typed.group(1), (ARGS.search(text) or [None, ""])[1] or "?"
-                return (bare.group(1), bare.group(2) or "?") if bare else None
+                    return typed.group(1), run_key((ARGS.search(text) or [None, ""])[1], text)
+                return (bare.group(1), run_key(bare.group(2), text)) if bare else None
     except OSError:
         pass
     return None
@@ -196,9 +215,9 @@ def when_of(text: str) -> datetime | None:
 
 def collect(configs: list[str], since: float | None, command: str | None, dossiers: set[str], window: tuple = (None, None)) -> dict:
     """{(command, dossier, phase): phase run} over the pipeline sessions of CONFIGS. SINCE is a file change time (a fast
-    filter). WINDOW is (since, until) as aware times or None. A phase run is {"cells": {(role, model): [responses,
+    filter: main passes --since less the lookback). WINDOW is (since, until) as aware times or None. A phase run is {"cells": {(role, model): [responses,
     dollars, then the five token counts]}, "undated": responses with no usable time, "outside": a dated response is
-    outside the window, "inside": dollars of its dated responses inside the window}."""
+    outside the window, "inside": dollars of its dated responses inside the window, "within": how many those are}."""
     lo, hi = window
     runs: dict = {}
     seen: set = set()
@@ -218,7 +237,7 @@ def collect(configs: list[str], since: float | None, command: str | None, dossie
                         continue
                     seen.add(mid)
                     phase = phase_at(cps, when=started) if agent else phase_at(cps, place=place)
-                    run = runs.setdefault((head[0], head[1], phase), {"cells": {}, "undated": 0, "outside": False, "inside": 0.0})
+                    run = runs.setdefault((head[0], head[1], phase), {"cells": {}, "undated": 0, "outside": False, "inside": 0.0, "within": 0})
                     tokens = tokens_of(usage)
                     dollars = price(model, tokens)
                     cell = run["cells"].setdefault(("sub-agents" if agent or side else "orchestrator", model), [0, 0.0, 0, 0, 0, 0, 0])
@@ -233,6 +252,7 @@ def collect(configs: list[str], since: float | None, command: str | None, dossie
                         run["outside"] = True
                     else:
                         run["inside"] += dollars
+                        run["within"] += 1
     return runs
 
 
@@ -284,15 +304,16 @@ def roles() -> dict:
     return {"orchestrator": bucket(), "sub-agents": bucket()}
 
 
-def summarise(runs: dict, since: str | None, until: str | None) -> dict:
-    """The aggregate summary of RUNS (see the module docstring); it holds no dossier id. SINCE and UNTIL are as given."""
-    out: dict = {"tool": "phase_model_cost.py", "window": {"since": since, "until": until,
+def summarise(runs: dict, since: str | None, until: str | None, lookback: float | None = None) -> dict:
+    """The aggregate summary of RUNS (see the module docstring); it holds no dossier id. SINCE and UNTIL are as given;
+    LOOKBACK is the days before --since from which files were read."""
+    out: dict = {"tool": "phase_model_cost.py", "window": {"since": since, "until": until, "lookback_days": lookback,
                  "rule": "a phase run counts when every dated response of it is inside the window"},
                  "prices_per_million": {k: list(v) for k, v in PRICES.items()}, "commands": {}}
     for command in sorted({k[0] for k in runs}):
         mine = {k: r for k, r in runs.items() if k[0] == command}
         counted = {k: r for k, r in mine.items() if not r["outside"]}
-        cut = [r for r in mine.values() if r["outside"]]
+        cut = [r for r in mine.values() if r["outside"] and r["within"]]   # partly inside; a phase run wholly outside is not one
         numbered = [int(k[2]) for k in mine if k[2].isdigit()]
         last = "9" if command == "work-on" else (str(max(numbered)) if numbered else None)
         total, by_role, by_model = bucket(), roles(), collections.defaultdict(bucket)
@@ -490,7 +511,7 @@ def selftest() -> int:
               "W-1: $53.00 at list prices; ARBITRATION 2" in text and text.index("  3      orchestrator") < text.index("  4      orchestrator") < text.index("  open   orchestrator  claude-opus-5-5                  1      2.00")
               and "ALL 2 dossiers: $73.00 at list prices" in text, text)
         check("report: --no-dossiers names no dossier", "W-1" not in report(got, None, False) and "ALL 2 dossiers" in report(got, None, False))
-        check("collect: a file changed before --since is skipped", collect([os.path.join(td, "cfg")], time.time() + 1e6, None, set()) == {})
+        check("collect: a file that changed before the floor is skipped", collect([os.path.join(td, "cfg")], time.time() + 1e6, None, set()) == {})
 
         # Exact windows. Times are synthetic; the window is [10 Dec 00:00, 12 Dec 00:00) UTC.
         check("moment: a date is local midnight", moment("2026-12-18") == datetime(2026, 12, 18).astimezone())
@@ -532,6 +553,9 @@ def selftest() -> int:
         check("window: the per-dossier data leaves the cut phase run out", ("9", "orchestrator", "claude-opus-5-5") not in by_dossier(runs)["D-B"]
               and ("3", "orchestrator", "claude-sonnet-5-5") in by_dossier(runs)["D-B"])
         check("window: --since alone cuts a phase run with an earlier response", len([r for r in collect(cfg2, None, None, set(), (moment(day + "0T10:03:00Z"), None)).values() if r["outside"]]) == 2)
+        late = summarise(collect(cfg2, None, None, set(), (moment(day + "2T00:00:00+00:00"), None)), day + "2T00:00:00+00:00", None)["commands"]["work-on"]
+        check("summary: a phase run wholly before the window is left out and is not counted as cut; one partly inside is",
+              (late["phase_runs"], late["cut_phase_runs"], late["cut_dollars"], late["complete_runs"]["n"]) == (0, 1, 20.0, 0), str(late))
         summary = summarise(runs, day + "0T00:00:00+00:00", day + "2T00:00:00+00:00")
         w = summary["commands"]["work-on"]
         check("summary: counts of phase runs, cut phase runs, cut dollars, undated responses and dossiers",
@@ -573,6 +597,50 @@ def selftest() -> int:
         check("compare: fewer than 5 runs on one side is marked", any(l.startswith("  phase 4") and l.endswith("(few runs)") and "(+50.0%)" in l for l in text.splitlines()), text)
         check("compare: a phase or command on one side only says so", "phase 5: only in the checkpoint" in text and "phase 6: only in the new measurement" in text
               and "plan: only in the checkpoint" in text and "stub: only in the new measurement" in text, text)
+
+        # The run key: the argument with its deferred items, or the name of the runner's brief file.
+        brief = "the description in /x/runs/repo.seed-one.seed.md (read that file first: it is the whole brief)"
+        proj3 = os.path.join(td, "cfg3", "projects", "p")
+        os.makedirs(proj3)
+        for name, first in {"b1": "/asd:plan " + brief, "b2": f"<command-name>/asd:plan</command-name><command-args>{brief}</command-args>",
+                            "b3": "/asd:plan " + brief.replace("seed-one", "seed-two"), "b4": "/asd:plan W-1 D-3 D-5", "b5": "/asd:plan W-1",
+                            "b6": "/asd:plan the new export", "b7": "<command-name>/asd:fix-deferred</command-name><command-args>W-1 D-3</command-args>"}.items():
+            with open(os.path.join(proj3, name + ".jsonl"), "w") as fh:
+                fh.write("\n".join([user(first), reply("k-" + name, "claude-opus-5-5", 1_000_000, day + "1T10:00:00Z")]) + "\n")
+        heads = {n: session_head(os.path.join(proj3, n + ".jsonl")) for n in ("b1", "b2", "b3", "b4", "b5", "b6", "b7")}
+        check("run key: the sessions of one brief share the brief file's name, typed or as a tag; another brief is another run",
+              heads["b1"] == heads["b2"] == ("plan", "repo.seed-one.seed.md") and heads["b3"] == ("plan", "repo.seed-two.seed.md"), str(heads))
+        check("run key: the deferred items after an id make another run than the id alone; free text keeps its first word",
+              heads["b4"] == ("plan", "W-1 D-3 D-5") and heads["b5"] == ("plan", "W-1") and heads["b6"] == ("plan", "the")
+              and heads["b7"] == ("fix-deferred", "W-1 D-3"), str(heads))
+        keys = collect([os.path.join(td, "cfg3")], None, "plan", set())
+        check("run key: two sessions of one brief are one phase run", keys[("plan", "repo.seed-one.seed.md", "open")]["cells"][("orchestrator", "claude-opus-5-5")][0] == 2
+              and len(keys) == 5, str(sorted(keys)))
+
+        # The lookback: an older file holds the start of a phase run that --since cuts.
+        proj4 = os.path.join(td, "cfg4", "projects", "p")
+        os.makedirs(proj4)
+        start = moment(day + "1T00:00:00+00:00")
+        for name, when_, changed in (("old", day + "0T10:00:00Z", start.timestamp() - 3 * 86400), ("new", day + "1T10:00:00Z", start.timestamp() + 86400)):
+            path = os.path.join(proj4, name + ".jsonl")
+            with open(path, "w") as fh:
+                fh.write("\n".join([user("/asd:work-on D-L"), reply("l-" + name, "claude-opus-5-5", 1_000_000, when_, "Phase 4")]) + "\n")
+            os.utime(path, (changed, changed))
+        cfg4 = [os.path.join(td, "cfg4")]
+        near = collect(cfg4, start.timestamp(), None, set(), (start, None))
+        far = collect(cfg4, start.timestamp() - LOOKBACK * 86400, None, set(), (start, None))
+        check("lookback: without the older file the cut phase run looks whole; with it the phase run is cut",
+              not near[("work-on", "D-L", "4")]["outside"] and far[("work-on", "D-L", "4")]["outside"] and abs(far[("work-on", "D-L", "4")]["inside"] - 20.0) < 1e-9, str(far))
+        out = os.path.join(td, "sum.json")
+        cuts = []
+        for extra in ([], ["--lookback", "0"]):
+            got_ = subprocess.run([sys.executable, os.path.abspath(__file__), "--config", cfg4[0], "--since", day + "1T00:00:00+00:00", "--no-dossiers",
+                                   "--summary", out, *extra], capture_output=True, text=True)
+            with open(out, encoding="utf-8") as fh:
+                made = json.load(fh)
+            cuts.append((got_.returncode, made["window"]["lookback_days"], made["commands"]["work-on"]["cut_phase_runs"], made["commands"]["work-on"]["phase_runs"]))
+        check("lookback: the command reads the files of the 14 days before --since by default; --lookback 0 reads none of them; the summary records it",
+              cuts == [(0, 14.0, 1, 0), (0, 0.0, 0, 1)], str(cuts))
     print(f"selftest: {len(bad)} failure(s)")
     return 1 if bad else 0
 
@@ -592,6 +660,9 @@ def main() -> int:
     ap.add_argument("--config", action="append", help="a Claude Code config dir (default: every ~/.claude* that holds projects/)")
     ap.add_argument("--since", type=when, help="only phase runs from this time on: YYYY-MM-DD (local midnight) or an ISO 8601 time with an offset")
     ap.add_argument("--until", type=when, help="only phase runs before this time (exclusive), in the same forms")
+    ap.add_argument("--lookback", type=float, default=LOOKBACK, metavar="DAYS",
+                    help=f"also read the files that last changed up to DAYS days before --since (default {LOOKBACK:g}): they hold the earlier "
+                         "responses of a phase run that --since cuts")
     ap.add_argument("--command", help="only this command: work-on, plan, fix-deferred, stub")
     ap.add_argument("--dossier", action="append", default=[], help="only this dossier (repeat for several)")
     ap.add_argument("--root", help="the repository, to add the rework lines of each dossier's build log")
@@ -602,10 +673,10 @@ def main() -> int:
     a = ap.parse_args()
     configs = a.config or [d for d in glob.glob(os.path.expanduser("~/.claude*")) if os.path.isdir(os.path.join(d, "projects"))]
     since, until = (moment(t) if t else None for t in (a.since, a.until))
-    runs = collect(configs, since.timestamp() if since else None, a.command, set(a.dossier), (since, until))
+    runs = collect(configs, since.timestamp() - a.lookback * 86400 if since else None, a.command, set(a.dossier), (since, until))
     data = by_dossier(runs)
     print(report(data, a.root, not a.no_dossiers))
-    summary = summarise(runs, a.since, a.until)
+    summary = summarise(runs, a.since, a.until, a.lookback if since else None)
     print()
     print(table(summary))
     if a.json:

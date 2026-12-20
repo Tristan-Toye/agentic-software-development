@@ -30,6 +30,7 @@ Saved snapshots:
 | `metrics/2026-10-14_budget-per-dossier.json` | 2026-09-14 → 2026-10-14 09:30 UTC | `budget_report.py`: every dossier on both hosts as a share of each plan's week |
 | `metrics/2026-10-14_budget-per-dossier-with-quality.json` | the same window | the same, plus build-log quality per dossier and the seat's week calibrated from the usage log ($1,067): superseded: its quality numbers stopped at the first `## ` inside the build log (a pasted change request), so most read 0 |
 | `metrics/2026-10-17_baseline-quality-corrected.json` | the same window | the same runs with the build log read to the end of the file, and the seat's week recalibrated ($1,163): **the baseline for the next eval**; compare with `budget_report.py --since <start> --whole --compare` this file |
+| `metrics/2026-12-20_checkpoint-before-c139.json` | 2026-12-08 → 2026-12-19 17:50:43 +01:00 | `phase_model_cost.py --summary` (C-161): the phase runs of every pipeline command before C-139, with no dossier id. **The baseline for the next comparison**: see *Next measurement* |
 
 ## Results so far (baseline → after #86–#92)
 
@@ -1215,7 +1216,161 @@ measurable claim, how to verify, and the result.
   modes from the session records; no call passes the limit when the change
   holds.
 
+### C-160 — The rollout switch is gone: one driver removed, one driver live
+
+- **Change**: the driver rollout switch is removed, with every part of it:
+  the `ASD_DRIVER_<NAME>` variables, the mode file `~/.agentic/drivers.json`
+  and its quota of `shadow` runs, `scripts/driver_modes.py`, the two rollout
+  reports (`driver_shadow_report.py`, `driver_ab_report.py`), the runbook,
+  the `shadow` path of `scripts/driver_common.py` (the throwaway worktree,
+  the mode in the digest line and in the evidence file) and the quota code
+  of the runner. A driver script now always runs. Each of the two drivers
+  that were still in `shadow` got a decision.
+  `scripts/pre_fanout_check.py` is removed, with its paragraph in Phase 3.
+  `scripts/strength_gate_prep.py` is the plain procedure of Phase 5
+  (**Strength gate in one call**): its call is the red-run, and the hand run
+  of the new tests is gone. Its reading of a Vitest run was repaired first.
+  It runs the tests through `run_tests.py --vitest-json on` and judges each
+  test from the JSON results of the test runner: failed at the stub, at an
+  assertion, for a setup reason or for an unknown reason; passed; skipped.
+  It names the files that failed to load and the named files with no
+  result. New flags: `--base REF` (a passed or skipped test that did not
+  change since the commit before the test commits is a fact, not a
+  candidate; on a Vitest run the change is read from the lines of the test
+  itself), `--report` several times or as a folder (default
+  `<worktree>/.agent-staging/reports`; a member is covered when any report
+  names it) and `--skip-banner REGEX`. The digest gives the counts first,
+  points to the evidence file for a long list, and joins the setup failures
+  of one file that have the same failure line in one `RED-RUN-SETUP` line.
+  A missing checklist file is a finding, and the red-run still runs.
+- **Why**: a mode that does not end is a cost with no decision. In `shadow`
+  the session did the step by hand and then ran the script once more, and
+  the phase text carried a paragraph for three modes. The evidence for the
+  two decisions follows. No pipeline run called `pre_fanout_check.py` in 14
+  days. A replay on two live build worktrees ran cleanly, but its findings
+  were the `DEFECT` lines of the validator, which the plain procedure
+  already gets from `validate_pipeline.py --dossier` and `--pre-fanout`. Its
+  frozen-count step matched 0 of 88 dossiers. Its criterion-owner step
+  flagged 11 of 88, each one a false positive or a case the validator
+  already reports. The plain text of Phase 5 already started from the lines
+  of `strength_gate_prep.py`, so that script was in use, but on a Vitest run
+  it read the log text and was wrong. One recorded run said `57 red` (all
+  `unknown`), `0 passed` and `55 unjudged` when 103 tests failed and 55
+  passed. Another said `199 unjudged`. With one report read, it called 24 of
+  27 checklist members absent.
+- **Hypothesis**: no token number is claimed for the removal itself (one
+  paragraph less in Phase 3 and in Phase 5, and no second run after a hand
+  step). For Phase 5 of `/work-on` the claim is a few orchestrator responses
+  less for each dossier: one call replaces the hand red-run and the reading
+  of its log. The number to compare is the Phase 5 line of the checkpoint
+  (C-161): a median of 60 orchestrator responses and $3.25 for each phase
+  run.
+- **Verify**: every selftest and the four repository checks pass. On 63
+  recorded red-runs of a TypeScript repository (the JSON results that
+  `run_tests.py` saved) the new judgement gives the same counts as a direct
+  count of the JSON in all 63: 6,779 test results, of which 3,136 passed,
+  2,870 failed at the stub, 395 failed at an assertion, 215 failed for a
+  setup reason and 163 were skipped, and 15 files that failed to load. The
+  largest recording (459 results in 18 files) was replayed through the whole
+  script with a stand-in for the test runner. One real run with the test
+  command of the repository on two unit test files read the JSON results and
+  counted 7 passed tests as unchanged since the base.
+- **Result**: measured as above. The Phase 5 number comes from the
+  comparison of C-161.
+
+### C-161 — A checkpoint with exact windows for the next comparison
+
+- **Change**: `ledger/optimisations/scripts/phase_model_cost.py` measures a
+  window that starts and ends at a time. `--since` and `--until` take a date
+  or an ISO 8601 time with an offset, and the window applies to the time of
+  each response. The unit is the phase run: all responses of one command,
+  one run and one phase, over every session file and sub-agent file. A phase
+  run counts only when all its dated responses are inside the window. A
+  phase run that the window cuts is left out and counted apart, with its
+  dollars inside the window. `--lookback DAYS` (default 14) also reads the
+  files that last changed before `--since`: they hold the start of a phase
+  run that `--since` cuts. `--summary FILE` writes the numbers with no
+  dossier id, path or session id: totals, tokens, roles and models, and for
+  each phase and for the complete runs the median and the quartiles.
+  `--compare FILE` prints the change against such a file and marks a line
+  with fewer than 5 runs. A `/plan` session that the runner starts from a
+  brief file takes the name of that file as its run, and the deferred items
+  after a dossier id are part of the run key. The checkpoint is
+  `ledger/metrics/2026-12-20_checkpoint-before-c139.json`.
+- **Why**: C-139 to C-159 went live in nine pulls of the checkout that the
+  sessions load, from 2026-12-19T17:50:43+01:00 to 23:46:57. A window before
+  them must end at that minute, and a window by file date cannot. A phase
+  that runs across the boundary would also count in part on each side. The
+  run key was wrong for the `/plan` sessions that the runner starts from a
+  brief: 480 sessions of the baseline days had the first word of one
+  sentence as their key and counted as one run of $1,211.
+- **Hypothesis**: none. This is the measure.
+- **Verify**: the selftest holds the window rule, the cut, the lookback, the
+  run key, the summary and the comparison. On the baseline window the
+  orchestrator total of the tool (86,872 responses, $4,822.74 at list
+  prices) agrees with a census of the same days that another script made
+  (86,801 responses, $4,823).
+- **Result**: the baseline, from 2026-12-08 to 2026-12-19T17:50:43+01:00, at
+  list prices. `/work-on`: 66 dossiers, 560 phase runs (7 cut, with $36.27
+  inside), 90,063 responses, $3,690.87 (orchestrator $2,406.19, sub-agents
+  $1,284.68). Its 55 complete runs have a median of $56.60 (quartiles $44.31
+  and $80.44) and 1,343 responses. `/plan`: 103 runs, 887 phase runs (1
+  cut), 51,915 responses, $2,707.05. Its 85 complete runs have a median of
+  $29.09 (quartiles $23.40 and $36.31) and 563 responses. For each phase run
+  (median dollars; median responses, with the orchestrator's share of them
+  in brackets):
+
+  | Phase | `/work-on` runs | dollars | responses | `/plan` runs | dollars | responses |
+  |---|---|---|---|---|---|---|
+  | 0 | 6 | 0.61 | 15.5 (15.5) | 103 | 0.32 | 6 (6) |
+  | 1 | 61 | 0.65 | 16 (16) | 101 | 0.69 | 15 (15) |
+  | 2 | 59 | 2.77 | 61 (61) | 99 | 2.03 | 63 (39) |
+  | 3 | 58 | 2.67 | 44 (34.5) | 97 | 1.35 | 24 (24) |
+  | 4 | 58 | 19.11 | 485 (141) | 95 | 3.89 | 53 (53) |
+  | 5 | 58 | 3.25 | 70 (60) | 91 | 3.16 | 72 (66) |
+  | 6 | 58 | 12.47 | 288.5 (211.5) | 86 | 4.17 | 62 (48.5) |
+  | 7 | 57 | 9.75 | 274 (107) | 84 | 10.25 | 196.5 (118) |
+  | 8 | 57 | 2.00 | 47 (36) | 85 | 2.13 | 47 (46) |
+  | 9 | 57 | 3.17 | 67 (64) | | | |
+
 ## Next measurement
+
+The comparison is between two windows of
+`ledger/optimisations/scripts/phase_model_cost.py` (C-161). A date is local
+midnight.
+
+| Window | From | To | What it holds |
+|---|---|---|---|
+| Before | 2026-12-08 | 2026-12-19T17:50:43+01:00 | The pipeline before C-139. Saved: `ledger/metrics/2026-12-20_checkpoint-before-c139.json` |
+| Transition | 2026-12-19T17:50:43+01:00 | 2026-12-21 | Ten pulls of the checkout that the sessions load: nine on 2026-12-19 (C-139 to C-159) and one on 2026-12-20 (C-160, C-161). In neither window |
+| After | 2026-12-21 | open | C-139 to C-161 live |
+
+```bash
+python3 ledger/optimisations/scripts/phase_model_cost.py --since 2026-12-21 --no-dossiers \
+  --summary ledger/metrics/<date>_after-c161.json \
+  --compare ledger/metrics/2026-12-20_checkpoint-before-c139.json
+```
+
+Run it when the after window holds 20 complete runs of a command or more:
+about a week at the rate of the baseline. The tool marks a line with fewer
+than 5 runs. Read these rules with the output:
+
+- Compare the medians of a phase run and of a complete run, not the totals.
+  The two windows do not hold the same dossiers.
+- The model of a phase changed in this period (C-144, C-146, C-150). Read
+  `by_model` of both summaries before a dollar number is credited to another
+  change. The responses for each phase run do not depend on the price.
+- A phase run that a window cuts is in neither number. A dossier that began
+  before 2026-12-21 is not a complete run of the after window.
+- A runner process that started before the last pull keeps the runner code
+  that it loaded until it exits. Twelve were alive at that pull. The
+  sessions that such a process starts load the files on disk.
+- Quality is not in these numbers. Add `--root <repository>` and leave out
+  `--no-dossiers` for the rework lines of each build log.
+
+Fill the **Result** of C-139 to C-160 from that output.
+
+### Earlier note (opencode host, October 2026)
 
 After the next runs, from the time the C-108–C-111 merge is pulled into the
 checkout opencode loads (restart opencode first):

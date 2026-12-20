@@ -1020,7 +1020,7 @@ def _selftest() -> int:
         check("new_stem:complete-passes", validate(g) == [], validate(g))
         g["nodes"][0]["call_kind"] = "shout"
         check("call_kind:enum", validate(g) != [])
-        # STEP_ROUTING all: a flow without new_stem (the shape of the shadow evidence flows) needs to + call_kind too.
+        # STEP_ROUTING all: a flow without new_stem (the shape of the trial evidence flows) needs to + call_kind too.
         g = copy.deepcopy(l1)
         check("routing:off-flow-without-new_stem-passes", validate(g) == [], validate(g))
         got = codes(validate(g, step_routing=True))
