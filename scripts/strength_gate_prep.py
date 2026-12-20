@@ -8,27 +8,42 @@ Steps (independent; one failing does not stop the next):
                pending `.agent-staging/`, reported); uncommitted test paths are
                listed, because the commit goes through gate_commit.py by hand
     coverage   every `PROMISE_CHECKLIST` member (`.discovery/checklists/<ID>.md`,
-               the file build_records.py wrote at Phase 3) appears in the unit
-               author's `--report`; the ones that do not are listed. A repository's
-               own coverage script runs as given with `--coverage-cmd` and its exit
-               code and tail are the evidence (read its --help first)
+               the file build_records.py wrote at Phase 3) appears in the text of
+               at least one `--report`; the ones that do not are listed.
+               `--report` is repeatable and names a file or a folder (every
+               regular file directly in it). With no `--report`, the folder
+               `<X>/.agent-staging/reports` is read when it holds files. A
+               repository's own coverage script runs as given with
+               `--coverage-cmd` and its exit code and tail are the evidence
+               (read its --help first)
     weak       the weak-pattern flags over the named test files — `is_some(`,
                `is_ok(`, `len() > 0`, a bare `assert!`/`assert`, `toBeTruthy()`
                — as file:line hits. A sampling guide, never a gate
     red-run    the new tests run on the stubs through run_tests.py (`--test-cmd`),
-               and every test found in the named files is judged one at a time
-               from the run's log (run_tests.outcomes): `failed` is the wanted
-               red; `ok` is a vacuous candidate; no result line is unjudged
-               (a collection or compile error leaves every test there). A failure
-               count is never the judgement. Each failed test's failure text is
-               classed `stub` (it reached the placeholder: "not implemented",
-               NotImplementedException/Error, or a `--stub-marker TEXT`), `assert`
-               (it reached a real comparison), `setup` (a panic or exception that
-               is neither: a fixture the database rejects, a literal the parser
-               refuses, a missing env) or `unknown` (no text found). `stub` and
-               `assert` are the wanted red; every `setup` test is a finding,
-               printed `RED-RUN-SETUP: <test> — <line>`: its red proves nothing
-               about the stub, so it goes back to its author
+               and every test is judged one at a time. On a Vitest run the
+               judgement reads the JSON results file that run_tests.py writes
+               (`<log>.vitest.json`): only the named test files are judged; the
+               other files are counted as a fact. Else it reads the test names
+               found in the named files and the run's log (run_tests.outcomes).
+               `failed` is the wanted red; `passed` is a vacuous candidate; a
+               skipped test is NOT VERIFIED; a file that failed to load (an import
+               or collection error) judges no test in it; a named file with no
+               result is reported. A failure count is never the judgement. Each
+               failed test's failure text is classed `stub` (it reached the
+               placeholder: "not implemented", NotImplementedException/Error, or
+               a `--stub-marker TEXT`), `assert` (it reached a real comparison,
+               or a Testing Library query on the rendered output), `setup` (a
+               panic or exception that is neither: a fixture the database
+               rejects, a literal the parser refuses, a missing env) or
+               `unknown` (no text found). `stub` and `assert` are the wanted
+               red; every `setup` test is a finding, printed
+               `RED-RUN-SETUP: <test> — <line>`: its red proves nothing about the
+               stub, so it goes back to its author. With `--base REF`, a passed
+               test whose title existed in the file at REF is listed as a fact
+               and is not a candidate; a changed body under an old title is not
+               detected. `--skip-banner REGEX` (repeatable) is passed to
+               run_tests.py; each log line it matches is a test that returned
+               early, which is NOT VERIFIED
 
 It never routes a vacuous test, never audits the checklist index and never
 re-spawns an author: it lists what the audit should read. The failing tests
@@ -36,12 +51,13 @@ print with their first assertion line so Opus can ask "fails for the right
 reason?".
 
 Usage:
-    ASD_DRIVER_STRENGTH_GATE_PREP=on python3 strength_gate_prep.py --dossier W-014 \\
+    python3 strength_gate_prep.py --dossier W-014 \\
         --worktree X --test-path tests/unit/test_flush.py ... --report unit-report.md \\
-        --test-cmd 'cargo test -p flush' [--coverage-cmd 'python3 tools/check_promise_coverage.py ...'] [--stub-marker TEXT ...] [--log DOSSIER_FILE]
+        --test-cmd 'cargo test -p flush' [--base REF] [--coverage-cmd 'python3 tools/check_promise_coverage.py ...'] \\
+        [--stub-marker TEXT ...] [--skip-banner REGEX ...] [--log DOSSIER_FILE]
 
 Exit 0 clean (every test red, nothing uncovered, no weak flag), 1 findings, 2 surprise.
-Modes and the evidence file: see driver_common.py.
+The evidence file: see driver_common.py.
 """
 
 from __future__ import annotations
@@ -117,7 +133,9 @@ def weak_hits(wt: str, files: list[str]) -> list[str]:
 STUB_RE = re.compile(r"not (?:yet )?implemented|NotImplementedException|NotImplementedError", re.I)
 ASSERT_RE = re.compile(
     r"assertion|\bleft:|\bright:|\bExpected\b|\bActual\b|AssertionError|\bAssert\.\w+|^\s*E?\s*assert\b|"
-    r"DID NOT RAISE|did not panic|did not throw|but was\b|Should(?:ly)?\b.*\b(?:be|have)\b|\.Should\(\)",
+    r"DID NOT RAISE|did not panic|did not throw|but was\b|Should(?:ly)?\b.*\b(?:be|have)\b|\.Should\(\)|"
+    r"TestingLibraryElementError|Unable to find (?:an? )?(?:accessible )?(?:element|label)|Unable to find role=|"
+    r"Found multiple elements",
     re.I | re.M)
 RESULT_HEAD = re.compile(r"^\s*(?:\S+ \[(?:FAIL|PASS|SKIP)\]|(?:Failed|failed|Passed|passed|Skipped|skipped) \S+ [(\[][^)\]]*[)\]])\s*$")
 
@@ -221,35 +239,123 @@ def step_scope(d: dc.Driver, wt: str, test_paths: list[str]) -> None:
         d.finding("scope: " + pr)
 
 
+def report_files(args, wt: str) -> list[str]:
+    """The report files to read: each `--report` (a file, or every regular file directly in a folder),
+    else the files of `<wt>/.agent-staging/reports` when that folder holds some."""
+    given = list(args.report or [])
+    default = os.path.join(wt, ".agent-staging", "reports")
+    if not given and os.path.isdir(default):
+        given = [default]
+    out: list[str] = []
+    for path in given:
+        if os.path.isdir(path):
+            out += [os.path.join(path, n) for n in sorted(os.listdir(path)) if os.path.isfile(os.path.join(path, n))]
+        elif os.path.isfile(path):
+            out.append(path)
+        else:
+            raise dc.Surprise(f"--report path not found: {path}")
+    return list(dict.fromkeys(os.path.realpath(p) for p in out))
+
+
 def step_coverage(d: dc.Driver, args, wt: str) -> None:
     sys.path.insert(0, dc.SCRIPTS)
     import build_records
 
     live = dc.resolve_dossier(args.root, args.dossier, required=False, also=(wt,))
     cl = dc.find_checklist(args.dossier, live and dc.dossier_tree(live), wt, args.root)
-    if args.report:
+    reports = report_files(args, wt)
+    if reports:
         if not os.path.isfile(cl):
             raise dc.Surprise(f"checklist file not found: {cl}")
-        if not os.path.isfile(args.report):
-            raise dc.Surprise(f"--report file not found: {args.report}")
         members = build_records.checklist_members(open(cl, encoding="utf-8").read())
-        report = open(args.report, encoding="utf-8", errors="replace").read()
-        missing = [m for m in members if m not in report]
+        text = "\n".join(open(r, encoding="utf-8", errors="replace").read() for r in reports)
+        missing = [m for m in members if m not in text]
         d.facts["checklist_members"] = len(members)
+        d.facts["reports"] = [os.path.basename(r) for r in reports]
         d.facts["uncovered_in_report"] = missing
         if missing:
-            d.step("coverage", "finding", f"{len(missing)} of {len(members)} checklist member(s) absent from the report")
+            d.step("coverage", "finding", f"{len(missing)} of {len(members)} checklist member(s) absent from the {len(reports)} report(s) read")
             d.finding("uncovered checklist members: " + ", ".join(missing[:8]))
         else:
-            d.step("coverage", "ok", f"all {len(members)} members named in the report (the report's own claim; the audit reads the tests)")
+            d.step("coverage", "ok", f"all {len(members)} members named in the {len(reports)} report(s) read (the reports' own claim; the audit reads the tests)")
     else:
-        d.step("coverage", "skipped", "no --report given")
+        d.step("coverage", "skipped", "no --report given and no report file in .agent-staging/reports")
     if args.coverage_cmd:
         rc, out = dc.sh(shlex.split(args.coverage_cmd), cwd=wt, timeout=600)
         d.facts["coverage_cmd"] = {"exit": rc, "tail": dc.cap(out, 6)}
         d.step("coverage-cmd", "ok" if rc == 0 else "finding", f"exit {rc}: " + (dc.cap(out, 1) or [""])[-1])
         if rc != 0:
             d.finding(f"the repository's coverage script exited {rc} (read its output, not just the exit)")
+
+
+LIST_CAP = 400
+
+
+def _first_line(text: str) -> str:
+    text = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", text)
+    return next((ln.strip() for ln in text.splitlines() if ln.strip()), "")[:160]
+
+
+def judge_vitest(data: dict, wt: str, files: list[str], markers: list[str],
+                 old_titles: dict[str, set[str]] | None) -> dict:
+    """Judge the named test files from the Vitest JSON results, one test at a time. `old_titles` maps a
+    named file to the test titles it held at the base commit (an empty set: the file is new); None: no
+    split. Returns `red` ([(full name, class, first line)]), `passed_new`, `passed_existing`, `skipped`
+    (full names), `failed_to_load` ([(file, first line)]), `no_result` (named files the JSON lacks) and
+    `other_files` (the files that were not named: counted, never judged)."""
+    wanted = {os.path.realpath(os.path.join(wt, f)): f for f in files}
+    seen: set[str] = set()
+    out: dict = {"red": [], "passed_new": [], "passed_existing": [], "skipped": [], "failed_to_load": [], "no_result": [],
+                 "other_files": {"files": 0, "tests": {"passed": 0, "failed": 0, "other": 0}}}
+    for suite in data.get("testResults") or []:
+        asserts = suite.get("assertionResults") or []
+        f = wanted.get(os.path.realpath(os.path.join(wt, str(suite.get("name") or "?"))))
+        if f is None:
+            other = out["other_files"]
+            other["files"] += 1
+            for a in asserts:
+                other["tests"][a.get("status") if a.get("status") in ("passed", "failed") else "other"] += 1
+            continue
+        seen.add(f)
+        if suite.get("status") == "failed" and not asserts:
+            out["failed_to_load"].append((f, _first_line(str(suite.get("message") or ""))))
+            continue
+        for a in asserts:
+            title = str(a.get("title") or "")
+            name = " > ".join([f, *[str(t) for t in a.get("ancestorTitles") or []], title])
+            status = a.get("status")
+            if status == "failed":
+                text = "\n".join(str(m) for m in a.get("failureMessages") or [])
+                out["red"].append((name, classify_failure(re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", text), markers), _first_line(text)))
+            elif status == "passed":
+                existed = old_titles is not None and title in old_titles.get(f, set())
+                out["passed_existing" if existed else "passed_new"].append(name)
+            else:
+                out["skipped"].append(name)
+    out["no_result"] = [f for f in files if f not in seen]
+    return out
+
+
+def base_titles(wt: str, ref: str, files: list[str]) -> dict[str, set[str]]:
+    """file -> the test names it held at `ref` (an empty set when the file is absent there)."""
+    rc, out = dc.git(wt, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
+    if rc != 0:
+        raise dc.Surprise(f"--base {ref} is not a commit of {wt}")
+    old: dict[str, set[str]] = {}
+    for f in files:
+        rc, text = dc.git(wt, "show", f"{ref}:./{f}")
+        old[f] = set(test_names(text)) if rc == 0 else set()
+    return old
+
+
+def banner_lines(text: str, banners: list[str]) -> list[str]:
+    """The log lines that match a skip-banner regex (run_tests.banner_skips counts the same lines)."""
+    if not banners:
+        return []
+    import run_tests
+
+    res = [re.compile(b) for b in banners]
+    return [ln.strip() for ln in run_tests.ANSI_RE.sub("", text).splitlines() if any(r.search(ln) for r in res)]
 
 
 def step_red_run(d: dc.Driver, args, wt: str, files: list[str]) -> None:
@@ -259,46 +365,105 @@ def step_red_run(d: dc.Driver, args, wt: str, files: list[str]) -> None:
     sys.path.insert(0, dc.SCRIPTS)
     import run_tests
 
+    old = base_titles(wt, args.base, files) if args.base else None
     names: dict[str, list[str]] = {}
     for f in files:
         for n in test_names(open(os.path.join(wt, f), encoding="utf-8", errors="replace").read()):
             names.setdefault(n, []).append(f)
     logp = os.path.join(tempfile.mkdtemp(prefix="asd-redrun-"), "red-run.log")
-    rc, digest = dc.script("run_tests.py", "--cwd", wt, "--log", logp, "--", *shlex.split(args.test_cmd), cwd=wt, timeout=3600)
+    banner_args = [a for b in args.skip_banner for a in ("--skip-banner", b)]
+    rc, digest = dc.script("run_tests.py", "--cwd", wt, "--log", logp, "--vitest-json", "on", *banner_args,
+                           "--", *shlex.split(args.test_cmd), cwd=wt, timeout=3600)
     if not os.path.isfile(logp):
         raise dc.Surprise(f"run_tests.py left no log at {logp} (exit {rc}): {' | '.join(dc.cap(digest, 3))}")
     text = open(logp, encoding="utf-8", errors="replace").read()
-    parser, totals, fails = run_tests.parse_log(text)
-    got = run_tests.outcomes(text, list(names)) if names else {}
-    red = [n for n, o in got.items() if o == "failed"]
-    vacuous = [n for n, o in got.items() if o == "ok"]
-    unjudged = [n for n, o in got.items() if o is None]
-    first = {f.name: (f.detail[0] if f.detail else "") for f in fails}
-    classes = classify_red(text, red, args.stub_marker or [])
-    counts = {k: sum(1 for c, _ in classes.values() if c == k) for k in ("stub", "assert", "setup", "unknown")}
-    bad = [(n, c, ln) for n, (c, ln) in classes.items() if c in ("setup", "unknown")]
-    d.facts["red_run"] = {
-        "log": logp, "exit": rc, "parser": parser or "none", "tests_found": len(names),
-        "red": red[:40], "passed_on_stub": vacuous[:40], "no_result_line": unjudged[:40],
-        "failing_first_line": {k: v[:140] for k, v in list(first.items())[:25]},
-        "failure_classes": counts, "setup_or_unknown": {n: f"{c}: {ln}" for n, c, ln in bad[:40]},
-    }
-    clean = not vacuous and not unjudged and not any(c == "setup" for c, _ in classes.values()) and names
-    d.step("red-run", "ok" if clean else "finding",
-           f"{len(names)} test(s) found; {len(red)} red ({counts['stub']} stub, {counts['assert']} assert, "
-           f"{counts['setup']} setup, {counts['unknown']} unknown), {len(vacuous)} passed on the stub, {len(unjudged)} unjudged; full log {logp}")
+    banners = banner_lines(text, args.skip_banner)
+    data = run_tests.read_vitest_json(logp + ".vitest.json")
+    if data is not None:
+        j = judge_vitest(data, wt, files, args.stub_marker or [], old)
+        red = j["red"]
+        counts = {k: sum(1 for _, c, _ in red if c == k) for k in ("stub", "assert", "setup", "unknown")}
+        bad = [(n, c, ln) for n, c, ln in red if c in ("setup", "unknown")]
+        pn, pe, sk, fl, nr, other = j["passed_new"], j["passed_existing"], j["skipped"], j["failed_to_load"], j["no_result"], j["other_files"]
+        judged = len(red) + len(pn) + len(pe) + len(sk)
+        d.facts["red_run"] = {
+            "log": logp, "exit": rc, "parser": "vitest-json", "source": "vitest-json", "tests_found": judged,
+            "red": [n for n, _, _ in red][:40], "passed_on_stub": (pn + pe)[:40], "no_result_line": [],
+            "failing_first_line": {n: ln[:140] for n, _, ln in red[:25]},
+            "failure_classes": counts, "setup_or_unknown": {n: f"{c}: {ln}" for n, c, ln in bad[:40]},
+            "passed_new": pn[:LIST_CAP], "passed_existing": pe[:LIST_CAP], "skipped": sk[:LIST_CAP],
+            "failed_to_load": [{"file": f, "first_line": ln} for f, ln in fl[:LIST_CAP]], "no_result": nr[:LIST_CAP],
+            "other_files": other, "skip_banner_lines": banners[:LIST_CAP],
+        }
+        ref = args.base[:12] if re.fullmatch(r"[0-9a-f]{40}", args.base or "") else args.base
+        split = (f"{len(pn)} new, {len(pe)} with a title that existed at {ref}" if args.base
+                 else "all counted new: no --base, no split")
+        extra = ""
+        if fl:
+            extra += f", {len(fl)} file(s) failed to load"
+        if nr:
+            extra += f", {len(nr)} named file(s) with no result"
+        if banners:
+            extra += f", {len(banners)} skip-banner line(s)"
+        if pe:
+            extra += "; a changed body under an old title is not detected"
+        clean = judged > 0 and not pn and not sk and not fl and not nr and not banners and not counts["setup"]
+        d.step("red-run", "ok" if clean else "finding",
+               f"judged from the Vitest JSON results: {len(red)} red ({counts['stub']} stub, {counts['assert']} assert, "
+               f"{counts['setup']} setup, {counts['unknown']} unknown), {len(pn) + len(pe)} passed ({split}), "
+               f"{len(sk)} skipped{extra}; full log {logp}")
+        tail = [("passed against the stubs (vacuous candidates): " + ", ".join(pn[:8])) if pn else "",
+                (f"{len(sk)} test(s) skipped (NOT VERIFIED, neither red nor green): " + ", ".join(sk[:8])) if sk else "",
+                (f"{len(fl)} file(s) failed to load (no test in them was judged): "
+                 + "; ".join(f"{f} \u2014 {ln}" for f, ln in fl[:3])) if fl else "",
+                (f"{len(nr)} named file(s) have no result in the run: " + ", ".join(nr[:8])) if nr else ""]
+        if not judged and not fl and not nr:
+            tail.append("no test of the named files was judged \u2014 judge the run by hand")
+    else:
+        parser, totals, fails = run_tests.parse_log(text)
+        got = run_tests.outcomes(text, list(names)) if names else {}
+        red = [n for n, o in got.items() if o == "failed"]
+        vacuous_all = [n for n, o in got.items() if o == "ok"]
+        existing = [n for n in vacuous_all if old is not None and any(n in old.get(f, set()) for f in names[n])]
+        vacuous = [n for n in vacuous_all if n not in existing]
+        unjudged = [n for n, o in got.items() if o is None]
+        first = {f.name: (f.detail[0] if f.detail else "") for f in fails}
+        classes = classify_red(text, red, args.stub_marker or [])
+        counts = {k: sum(1 for c, _ in classes.values() if c == k) for k in ("stub", "assert", "setup", "unknown")}
+        bad = [(n, c, ln) for n, (c, ln) in classes.items() if c in ("setup", "unknown")]
+        d.facts["red_run"] = {
+            "log": logp, "exit": rc, "parser": parser or "none", "source": "log", "tests_found": len(names),
+            "red": red[:40], "passed_on_stub": vacuous_all[:40], "no_result_line": unjudged[:40],
+            "failing_first_line": {k: v[:140] for k, v in list(first.items())[:25]},
+            "failure_classes": counts, "setup_or_unknown": {n: f"{c}: {ln}" for n, c, ln in bad[:40]},
+            "passed_new": vacuous[:LIST_CAP], "passed_existing": existing[:LIST_CAP], "skipped": [], "failed_to_load": [],
+            "no_result": [], "other_files": {"files": 0, "tests": {}}, "skip_banner_lines": banners[:LIST_CAP],
+        }
+        clean = not vacuous and not unjudged and not banners and not counts["setup"] and names
+        d.step("red-run", "ok" if clean else "finding",
+               f"{len(names)} test(s) found; {len(red)} red ({counts['stub']} stub, {counts['assert']} assert, "
+               f"{counts['setup']} setup, {counts['unknown']} unknown), {len(vacuous)} passed on the stub, {len(unjudged)} unjudged"
+               + (f", {len(existing)} passed with a name that existed at {args.base} (a changed body under an old name is not detected)" if args.base else "")
+               + f"; full log {logp}")
+        tail = []
+        if not names:
+            tail.append("no test names found in the named files \u2014 judge the run by hand")
+        if vacuous:
+            tail.append("passed against the stubs (vacuous candidates): " + ", ".join(vacuous[:8]))
+        if unjudged:
+            why = " (the run printed no per-test lines: a compile or collection error?)" if rc != 0 and not totals.passed and not totals.failed else ""
+            tail.append(f"{len(unjudged)} test(s) have no result line{why}: " + ", ".join(unjudged[:6]))
     for n, c, ln in bad:
         if c == "setup":
             d.finding(f"RED-RUN-SETUP: {n} \u2014 {ln}")
         else:
             d.step("red-run-unknown", "ok", f"RED-RUN-SETUP: {n} \u2014 {ln or 'no failure text found'}")
-    if not names:
-        d.finding("no test names found in the named files — judge the run by hand")
-    if vacuous:
-        d.finding("passed against the stubs (vacuous candidates): " + ", ".join(vacuous[:8]))
-    if unjudged:
-        why = " (the run printed no per-test lines: a compile or collection error?)" if rc != 0 and not totals.passed and not totals.failed else ""
-        d.finding(f"{len(unjudged)} test(s) have no result line{why}: " + ", ".join(unjudged[:6]))
+    for t in tail:
+        if t:
+            d.finding(t)
+    if banners:
+        d.finding(f"{len(banners)} test(s) returned early through the skip banner (NOT VERIFIED, neither red nor green): "
+                  + " | ".join(b[:80] for b in banners[:3]))
 
 
 def run(d: dc.Driver, args) -> int:
@@ -341,11 +506,152 @@ def run(d: dc.Driver, args) -> int:
 def build_parser(ap) -> None:
     ap.add_argument("--worktree", help="X, the build worktree holding the committed tests on stubs")
     ap.add_argument("--test-path", action="append", default=[], help="a TEST_PATHS entry (file or directory; repeatable)")
-    ap.add_argument("--report", help="the unit author's report (names the checklist members it covers)")
+    ap.add_argument("--report", action="append", default=[], metavar="PATH",
+                    help="a test author's report: a file, or a folder (every regular file directly in it); repeatable. "
+                         "Default: the folder <worktree>/.agent-staging/reports when it holds files")
     ap.add_argument("--test-cmd", help="the command that runs the new tests only, on the stubs")
     ap.add_argument("--stub-marker", action="append", default=[], metavar="TEXT",
                     help="a placeholder text of the repository's own stubs (repeatable); a failure containing it is class `stub`")
+    ap.add_argument("--base", metavar="REF",
+                    help="the commit before the test commits: a passed test whose title existed in its file at REF is not a candidate")
+    ap.add_argument("--skip-banner", action="append", default=[], metavar="REGEX",
+                    help="a line a test prints when it returned early (repeatable; passed to run_tests.py)")
     ap.add_argument("--coverage-cmd", help="the repository's own promise-coverage command, run as given")
+
+
+def selftest_vitest(c, tf, tmp: str, main: str, env: dict) -> None:
+    """The Vitest JSON judgement: the pure function, then --base and a fake `vitest` through run_tests.py."""
+    import json
+    import stat
+
+    wt = os.path.join(tmp, "v")
+    dc.fixture_repo(wt)
+    dc.fixture_commit(wt, "web/gone.spec.ts", "it('never ran', () => {})\n", "more tests")
+    dc.fixture_commit(wt, "web/broken.spec.ts", "import './x'\n", "broken test")
+    old_spec = "describe('menu', () => {\n  it('renders', () => {})\n  it('keeps old', () => {})\n})\n"
+    new_spec = old_spec + "it('adds new', () => {})\n"
+    base = dc.fixture_commit(wt, "web/menu.spec.ts", old_spec, "old tests")
+    dc.fixture_commit(wt, "web/menu.spec.ts", new_spec, "new tests")
+    files = ["web/menu.spec.ts", "web/gone.spec.ts", "web/broken.spec.ts"]
+    real = os.path.realpath(wt)
+
+    def res(title, status, msgs=(), anc=("menu",)):
+        return {"ancestorTitles": list(anc), "title": title, "status": status, "failureMessages": list(msgs)}
+
+    spec = [
+        res("stubbed", "failed", ["Error: not implemented\n    at f (a.ts:1:1)"]),
+        res("compares", "failed", ["AssertionError: expected 1 to be 2"]),
+        res("queries", "failed", ["\x1b[31mTestingLibraryElementError\x1b[0m: Unable to find an element with the text: Save"]),
+        res("db", "failed", ["Error: Failed query: insert into t params: 1"]),
+        res("typed", "failed", ["TypeError: Cannot read properties of undefined (reading 'id')"]),
+        res("slow", "failed", ["Error: Test timed out in 5000ms."]),
+        res("empty", "failed", []),
+        res("keeps old", "passed"),
+        res("adds new", "passed", anc=()),
+        res("later", "skipped"),
+        res("planned", "todo"),
+    ]
+    data = {"testResults": [
+        {"name": os.path.join(real, "web/menu.spec.ts"), "status": "failed", "message": "", "assertionResults": spec},
+        {"name": os.path.join(real, "web/broken.spec.ts"), "status": "failed", "message": "\nError: Cannot find module './x'\n  at y", "assertionResults": []},
+        {"name": os.path.join(real, "web/other.spec.ts"), "status": "passed", "message": "",
+         "assertionResults": [res("o1", "passed"), res("o2", "failed", ["boom"])]},
+    ]}
+    j = judge_vitest(data, wt, files, [], {"web/menu.spec.ts": {"keeps old"}})
+    cls = {n.split(" > ")[-1]: (c_, ln) for n, c_, ln in j["red"]}
+    c("vitest: the stub placeholder is class stub", cls["stubbed"] == ("stub", "Error: not implemented"))
+    c("vitest: an assertion is class assert", cls["compares"][0] == "assert")
+    c("vitest: a Testing Library query failure is class assert", cls["queries"][0] == "assert" and cls["queries"][1].endswith("with the text: Save"))
+    c("vitest: a database error, a TypeError and a timeout are class setup", [cls[k][0] for k in ("db", "typed", "slow")] == ["setup"] * 3)
+    c("vitest: no failure text is class unknown", cls["empty"] == ("unknown", ""))
+    c("vitest: full names carry the relative file and the titles", j["red"][0][0] == "web/menu.spec.ts > menu > stubbed")
+    c("vitest: a passed test is new unless its title existed", j["passed_new"] == ["web/menu.spec.ts > adds new"]
+      and j["passed_existing"] == ["web/menu.spec.ts > menu > keeps old"])
+    c("vitest: skipped and todo are NOT VERIFIED", [n.split(" > ")[-1] for n in j["skipped"]] == ["later", "planned"])
+    c("vitest: a file that failed to load judges no test and names its first line",
+      j["failed_to_load"] == [("web/broken.spec.ts", "Error: Cannot find module './x'")])
+    c("vitest: a named file with no entry has no result", j["no_result"] == ["web/gone.spec.ts"])
+    c("vitest: a file that was not named is counted, never judged",
+      j["other_files"] == {"files": 1, "tests": {"passed": 1, "failed": 1, "other": 0}} and len(j["red"]) == 7)
+    c("vitest: a stub marker makes class stub", judge_vitest({"testResults": [{"name": "a.ts", "status": "failed", "assertionResults":
+          [res("t", "failed", ["boom STUBBED here"])]}]}, wt, ["a.ts"], ["stubbed"], None)["red"][0][1] == "stub")
+    c("vitest: no split means every passed test is new",
+      len(judge_vitest(data, wt, files, [], None)["passed_new"]) == 2)
+    # end to end: a fake vitest copies the JSON file where run_tests.py asks for it
+    jpath = os.path.join(tmp, "fake-results.json")
+    json.dump(data, open(jpath, "w"))
+    fake = os.path.join(tmp, "vitest")
+    with open(fake, "w") as fh:
+        fh.write("#!/bin/sh\nfor a in \"$@\"; do case $a in --outputFile.json=*) cp %s \"${a#--outputFile.json=}\";; esac; done\n"
+                 "echo ' RUN  v3.2.4'; exit 1\n" % shlex.quote(jpath))
+    os.chmod(fake, os.stat(fake).st_mode | stat.S_IXUSR)
+    args = ["--dossier", "W-9", "--root", main, "--worktree", wt, "--test-path", "web/menu.spec.ts", "--test-path", "web/gone.spec.ts",
+            "--test-path", "web/broken.spec.ts"]
+    rc, out = dc.run_self("strength_gate_prep.py", *args, "--test-cmd", f"{fake} run", "--base", base, env=env)
+    c("vitest end to end: judged from the JSON results", rc == 1 and "judged from the Vitest JSON results: 7 red (1 stub, 2 assert, 3 setup, 1 unknown)" in out)
+    c("vitest end to end: counts, split and every finding line",
+      "1 new, 1 with a title that existed at " + base[:12] in out and "RED-RUN-SETUP: web/menu.spec.ts > menu > db" in out
+      and "passed against the stubs (vacuous candidates): web/menu.spec.ts > adds new" in out
+      and "2 test(s) skipped (NOT VERIFIED" in out and "1 file(s) failed to load" in out
+      and "1 named file(s) have no result in the run: web/gone.spec.ts" in out)
+    ev = os.path.join(main, ".git", "asd-drivers", "driver-evidence", "W-9")
+    rr = json.load(open(os.path.join(ev, sorted(os.listdir(ev))[-1])))["facts"]["red_run"]
+    c("vitest end to end: the evidence carries source, lists and the old keys",
+      rr["source"] == "vitest-json" and rr["passed_existing"] == ["web/menu.spec.ts > menu > keeps old"] and len(rr["skipped"]) == 2
+      and rr["failure_classes"]["setup"] == 3 and rr["other_files"]["files"] == 1 and rr["no_result"] == ["web/gone.spec.ts"]
+      and rr["failed_to_load"][0]["file"] == "web/broken.spec.ts" and "red" in rr and "failing_first_line" in rr)
+    rc, out = dc.run_self("strength_gate_prep.py", *args, "--test-cmd", f"{fake} run", env=env)
+    c("vitest end to end: without --base the split is not done", "no --base, no split" in out)
+    rc, out = dc.run_self("strength_gate_prep.py", *args, "--test-cmd", f"{fake} run", "--base", "no-such-ref", env=env)
+    c("an unknown --base is a surprise", rc == 2 and "is not a commit" in out)
+
+
+def selftest_inputs(c, tf, tmp: str, main: str, env: dict, src: str, log_cmd: str) -> None:
+    """--base on a text log, several reports, the default report folder and --skip-banner."""
+    wt = os.path.join(tmp, "y")
+    dc.fixture_repo(wt)
+    base = dc.fixture_commit(wt, "tests/t.rs", "#[test]\nfn vacuous_one() {\n    assert!(f().is_some());\n}\n", "old tests")
+    dc.fixture_commit(wt, "tests/t.rs", src.split("def test_py")[0], "new tests")
+    args = ["--dossier", "W-1", "--root", main, "--worktree", wt, "--test-path", "tests/t.rs", "--test-cmd", f"sh -c \"{log_cmd}\""]
+    rc, out = dc.run_self("strength_gate_prep.py", *args, "--base", base, env=env)
+    c("--base on a text log: a passed test whose name existed is not a candidate",
+      "passed against the stubs" not in out and "1 passed with a name that existed at " + base in out)
+    rc, out = dc.run_self("strength_gate_prep.py", *args, "--base", dc.fixture_git(wt, "rev-parse", "HEAD~1").strip() + "~0", env=env)
+    c("--base: the same commit by another spelling gives the same split", "passed against the stubs" not in out)
+    rc, out = dc.run_self("strength_gate_prep.py", *args, env=env)
+    c("no --base: the passed test is a candidate, as before", "passed against the stubs (vacuous candidates): vacuous_one" in out)
+    # reports: the checklist holds two members, each report names one
+    dc.fixture_write(main, ".discovery/checklists/W-1.md", "- Flush.add — return: gives 3\n- Flush.drop — error: refuses\n")
+    r1, r2 = os.path.join(tmp, "r1.md"), os.path.join(tmp, "r2.md")
+    open(r1, "w").write("covered Flush.add\n")
+    open(r2, "w").write("covered Flush.drop\n")
+    rc, out = dc.run_self("strength_gate_prep.py", *args, "--report", r1, env=env)
+    c("one report leaves a member uncovered", "Flush.drop" in out and "absent from the 1 report(s) read" in out)
+    rc, out = dc.run_self("strength_gate_prep.py", *args, "--report", r1, "--report", r2, env=env)
+    c("two --report: a member is covered by the union", "uncovered checklist members" not in out and "all 2 members named in the 2 report(s)" in out)
+    folder = os.path.join(tmp, "reports")
+    os.makedirs(os.path.join(folder, "sub"))
+    for n, r in (("a.md", r1), ("b.md", r2)):
+        open(os.path.join(folder, n), "w").write(open(r).read())
+    open(os.path.join(folder, "sub", "c.md"), "w").write("Flush.nothing\n")
+    rc, out = dc.run_self("strength_gate_prep.py", *args, "--report", folder, env=env)
+    c("a --report folder: every regular file directly in it", "all 2 members named in the 2 report(s)" in out)
+    rc, out = dc.run_self("strength_gate_prep.py", *args, "--report", os.path.join(tmp, "nope.md"), env=env)
+    c("a --report path that does not exist is a surprise", rc == 2 and "--report path not found" in out)
+    rc, out = dc.run_self("strength_gate_prep.py", *args, env=env)
+    c("no report and no default folder: the step is skipped", "uncovered checklist members" not in out)
+    for n, r in (("a.md", r1), ("b.md", r2)):
+        dc.fixture_write(wt, f".agent-staging/reports/{n}", open(r).read())
+    rc, out = dc.run_self("strength_gate_prep.py", *args, env=env)
+    c("no --report: the default folder .agent-staging/reports is read", "all 2 members named in the 2 report(s)" in out)
+    # skip banner
+    banner_cmd = log_cmd.replace("printf 'running 2 tests", "printf 'SKIP-NO-DB stack is down\\nrunning 2 tests")
+    args2 = args[:-1] + [f"sh -c \"{banner_cmd}\""]
+    rc, out = dc.run_self("strength_gate_prep.py", *args2, "--skip-banner", "^SKIP-NO-DB", env=env)
+    c("--skip-banner: a banner line is a NOT VERIFIED finding",
+      "1 test(s) returned early through the skip banner (NOT VERIFIED, neither red nor green): SKIP-NO-DB stack is down" in out)
+    rc, out = dc.run_self("strength_gate_prep.py", *args2, env=env)
+    c("no --skip-banner: no banner finding", "returned early" not in out)
 
 
 def selftest() -> int:
@@ -446,6 +752,8 @@ def selftest() -> int:
         dc.fixture_write(main, ".discovery/dossiers/W-1-slug.md", "---\nid: W-1\n---\nno owners here\n")
         rc, out = dc.run_self("strength_gate_prep.py", "--root", main, "--dossier", "W-1", env=env, cwd=wt)
         c("no payload and no owner stays a clear surprise", rc == 2 and "at least one --test-path is required" in out)
+        selftest_vitest(c, tf, tmp, main, env)
+        selftest_inputs(c, tf, tmp, main, env, src, log_cmd)
     return c.report()
 
 

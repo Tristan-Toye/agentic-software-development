@@ -50,7 +50,8 @@ are cheap, and both run while the bodies in `X` are still stubs:
      them in the hook's config by the narrowest pattern, and commit again
      (#262). Then run the new tests there — the new files only,
      locally, under either suite runner (Phase 2): this run is not a verdict
-     on the suite, and CI cannot run a subset against stubs. The bodies are
+     on the suite, and CI cannot run a subset against stubs. Make that run
+     through the one call in **Strength gate in one call** below. The bodies are
      still stubs that fail loudly, so **every new test must fail, judged one test at
      a time — never by a failure count, which a collection error also
      satisfies**. For a Terraform target, judge each run block alone:
@@ -69,11 +70,16 @@ are cheap, and both run while the bodies in `X` are still stubs:
      (imports, fixtures, collection errors) yourself now, so Phase 6
      arbitrates real disagreements only.
 
+   **Strength gate in one call.** After the tests are committed, run `strength_gate_prep.py` once, from the build worktree X (`<ID>` is the bare dossier ID, e.g. `W-014`): `python3 "${PLUGIN_ROOT}/scripts/strength_gate_prep.py" --dossier <ID> --worktree <X> --test-cmd '<the command that runs the new test files only>' --base <the commit before the test commits> [--test-path <file> ...] [--report <file or folder> ...] [--stub-marker '<the repository's own stub text>' ...] [--skip-banner REGEX ...]`. `--base` is the contract commit: the commit that holds the contract and the stubs, which is the commit before the test commits. Each omitted flag has a fallback. `--test-path` (one per file in the test authors' payloads' `TEST_PATHS:`, relative to X) falls back to the `TEST_PATHS:` of the staged payloads in `<X>/.agent-staging/payloads/*.md`, else to the `(owner: PATH; env: E)` paths of the dossier's criteria that exist in X. `--report` (repeatable; a file, or a folder of every report) falls back to the folder `<X>/.agent-staging/reports`. It gives the scope check, the promise coverage against the test authors' reports (a member counts as covered when any report names it), the weak-pattern flags, and the red-run judged one test at a time (from the test runner's JSON results on a Vitest run). This call is the red-run: do not run the tests a second time by hand. The ruling stays with you. A call with missing flags only gives a surprise and no evidence, so copy the command whole. A passed test whose title existed at the base commit is not listed as a candidate (it is listed as a fact); when its author changed its body, judge it by hand.
+
    **Judge each red by its panic site (#523).** Start from the script's lines:
    `strength_gate_prep.py` (`red-run`) classes every failed test's failure text as
    `stub`, `assert`, `setup` or `unknown`, and prints each `setup` test as
    `RED-RUN-SETUP: <test> — <line>`; read those lines first, the ruling stays
-   with you. A failure counts as red for the
+   with you. Then read the lines for passed new tests (vacuous candidates),
+   skipped tests, files that failed to load and named files with no result. A
+   file that failed to load judges no test in it: fix the import or collection
+   error (harness noise) and call again. A failure counts as red for the
    stub only when its first frame inside the test file is the call into the
    code under test (or an assertion after it). A panic or error raised before
    that call, in a fixture, a builder or a parse of a literal the type's parser
@@ -90,7 +96,8 @@ are cheap, and both run while the bodies in `X` are still stubs:
    green. Run with `run_tests.py --skip-banner REGEX` (the line the test prints
    when it returns early; a stack config's `skip_banner` joins it): the digest
    then reports `skipped N (NOT VERIFIED, not passed)` apart from `passed N`,
-   and `--expect green` refuses. A test that is "green before the
+   and `--expect green` refuses. In the one call above, pass the same regex as
+   `--skip-banner REGEX`; it goes on to `run_tests.py`. A test that is "green before the
    implementation" because it was skipped is not "real contract code": rule it
    NOT VERIFIED in the strength-gate record and the red-run record, and defer
    its criterion to the run that has the environment.
@@ -166,5 +173,3 @@ therefore a signal, not a chore**: it proves the package table was wrong. Log
 it, resolve it, and fix `## Work packages` so the next run does not repeat it.
 
 Remove each implementer worktree once its branch has merged.
-
-**Driver (`ASD_DRIVER_STRENGTH_GATE_PREP` is `on` or `shadow`).** When `on`, run `python3 "${PLUGIN_ROOT}/scripts/strength_gate_prep.py" --dossier <ID> --worktree <X> --test-path <TEST_PATHS file> [--test-path <next file> ...] [--report <unit author report>] [--test-cmd '<command that runs the new tests only>'] [--stub-marker '<the repo's own stub text>' ...]` (one `--test-path` per file in the test authors' payloads' `TEST_PATHS:`, relative to X; omitted, the driver collects them from `<X>/.agent-staging/payloads/*.md`, else from the `(owner: PATH; env: E)` paths of the dossier's criteria that exist in X) as evidence for the strength gate (coverage, weak-pattern flags, per-test stub red-run); the ruling stays yours. In `shadow`, do the strength gate by hand exactly as today, then run that driver once afterwards with the same command (no `--log`) and ignore its output for every decision; it works in a throwaway worktree and saves evidence for the rollout report. A call with missing flags only records a surprise and tells the rollout nothing, so copy the command whole. `off` or unset: ignore this paragraph.
