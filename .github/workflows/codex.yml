@@ -23,6 +23,8 @@ jobs:
       - name: Exercise packaged MCP servers
         run: |
           cd "$RUNNER_TEMP/dist/plugins/agentic-software-development/source"
+          # runs checks the Git common directory against its repository allowlist.
+          git init -q ..
           bun --no-install shared/test/mcp.test.ts
           bun --no-install shared/test/runs-mcp.test.ts
 
