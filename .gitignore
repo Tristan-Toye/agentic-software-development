@@ -19,3 +19,5 @@ inspiration-repos/*
 visual-review/sources/*.pdf
 
 node_modules/
+
+/.asd-codex/

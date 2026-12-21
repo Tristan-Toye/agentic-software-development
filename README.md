@@ -809,3 +809,29 @@ sub-agent:
 Nothing external happens without an explicit yes: no Jira create, no Jira
 transition, no PR, no push to a protected branch. No force-push, no history
 rewrite, and the pipeline never merges a PR — merging is the user's.
+
+## Codex installation
+
+The Codex distribution workflow builds the plugin from the tracked Claude manifest,
+skill and command cards, and MCP definitions. Pull requests test it in a clean
+Codex home. Successful production builds publish a standalone marketplace on
+`codex-dist`. The plugin includes the source cards for reference. It does not
+run Claude hooks, enforce Claude model choices, or replace the Claude workflow runner.
+
+With Python 3.11+, Git, Bun and the Codex CLI on PATH, run the following from this checkout.
+
+```sh
+python3 scripts/setup_codex.py --sync
+# Optional on macOS, checks for a new distribution every five minutes at login and thereafter
+python3 scripts/setup_codex.py --install-agent
+# Opt a trusted checkout into either or both servers
+python3 scripts/setup_codex.py --project /path/to/checkout --servers nav runs
+```
+
+The installer manages `$CODEX_HOME/asd-marketplace` (default `~/.codex/asd-marketplace`).
+It leaves both servers off globally. Project settings go in a marked section
+of the checkout's `.codex/config.toml` and contain local absolute paths.
+Keep these settings local. The runs server can control the local dashboard,
+including merges. Only enable it in trusted projects. Restart Codex to reload changes.
+The LaunchAgent logs to `~/Library/Logs/dev.tristan.asd-codex-sync.log`.
+Run the installer again after changing the installer script itself.
