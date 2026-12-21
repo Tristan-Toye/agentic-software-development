@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - run: npm install --global @openai/codex@0.179.0 bun@1.4.2
@@ -36,7 +36,7 @@ jobs:
     concurrency: codex-distribution
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Publish the validated revision
         run: |
           set -euo pipefail
@@ -48,8 +48,7 @@ jobs:
             git checkout -B codex-dist FETCH_HEAD
             git rm -rq .
           else
-            git checkout --orphan codex-dist
-            git rm -rq .
+            git switch --orphan codex-dist
           fi
           cp -a "$RUNNER_TEMP/dist/." .
           git add -f .
