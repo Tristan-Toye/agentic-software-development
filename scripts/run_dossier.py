@@ -256,6 +256,7 @@ def limit_reset(text: str, now_s: float | None = None) -> float:
 
 # ---- accounts: several Claude logins, one config dir each (CLAUDE_CONFIG_DIR) ----
 ACCOUNTS_FILE = lambda: os.environ.get("ASD_ACCOUNTS") or os.path.expanduser("~/.agentic/accounts.json")
+LIMIT_RECHECK_S = 60   # a run paused on a usage limit looks for a usable account this often (seconds)
 ACCOUNT_STATE = lambda: os.environ.get("ASD_ACCOUNT_STATE") or os.path.expanduser("~/.agentic/accounts-state.json")
 
 
@@ -351,6 +352,18 @@ def pick_account(now_s: float | None = None, prefer: str = "", repo: str | None 
             return a, now_s
     a = min(accs, key=free_at)
     return a, free_at(a)
+
+
+def freed_account(cur: str, repo: str | None = None, now_s: float | None = None) -> dict | None:
+    """The account a run paused on `cur`'s usage limit can move to right now: another account of `repo` that is not
+    limited (one added to accounts.json while the run slept, or one whose limit ended first), else None. The pause
+    loop asks it about once a minute, so a run does not sleep until `cur` resets while a free account exists."""
+    now_s = time.time() if now_s is None else now_s
+    try:
+        nxt, usable = pick_account(now_s, prefer=cur, repo=repo)
+    except NoAccount:
+        return None
+    return nxt if nxt["name"] != cur and usable <= now_s else None
 
 
 # ---- a signed-out account: `claude auth status` (its `loggedIn` only), cached ~60 s per account in runs_dir() ----
@@ -4128,11 +4141,19 @@ class Runner:
                 at = fmt(until)
                 self.save(state="paused", resumes_at=at, account=nxt["name"])
                 self.event(f"paused: usage limit reached on every account; resumes at {at} on account {nxt['name']}", "paused")
+                checked = time.time()
                 while time.time() < until and not self.stopping:
                     time.sleep(min(30.0, max(0.5, until - time.time())))
+                    if time.time() - checked >= LIMIT_RECHECK_S:
+                        checked = time.time()
+                        free = freed_account(self.account["name"], self.repo)
+                        if free:   # another account is usable now: do not sleep until this one resets
+                            self.event(f"account {free['name']} is usable: leaving the pause of account {self.account['name']}", "running")
+                            self.account, self.resume_sid = free, ""   # its session belongs to the old account's config dir
+                            break
                 if self.stopping:
                     return self.finish("stopped", "stopped", 3)
-                self.save(resumes_at=None)
+                self.save(resumes_at=None, account=self.account["name"])
                 self.event(f"resumed after the usage limit; stage {started} again", "running")
                 resume_first = "resumes after the usage limit"
                 started -= 1
@@ -5423,6 +5444,13 @@ def selftest() -> int:
         mark_limited("b", t0 + 900); mark_limited("d", t0 + 600)
         check("account repos: with its own accounts limited a run waits for one of them, never takes a free reserved account",
               pick_account(t0, repo="other") == (la["d"], t0 + 600) and pick_account(t0, repo="alpha") == (la["a"], t0))
+        write_json(os.environ["ASD_ACCOUNT_STATE"], {})
+        write_json(os.environ["ASD_ACCOUNTS"], {"accounts": [{"name": "a", "dir": os.path.join(tmp, "ca")}, {"name": "b", "dir": os.path.join(tmp, "cb")}]})
+        mark_limited("a", t0 + 900); mark_limited("b", t0 + 900)
+        check("limit pause: with every account limited a paused run stays", freed_account("a", None, t0) is None)
+        write_json(os.environ["ASD_ACCOUNTS"], {"accounts": [{"name": "a", "dir": os.path.join(tmp, "ca")}, {"name": "b", "dir": os.path.join(tmp, "cb")}, {"name": "c", "dir": os.path.join(tmp, "cc")}]})
+        check("limit pause: an account added while it sleeps frees the run, and the limited one it left never does",
+              (freed_account("a", None, t0) or {}).get("name") == "c" and freed_account("c", None, t0) is None)
         write_json(os.environ["ASD_ACCOUNT_STATE"], {})
         write_json(os.environ["ASD_ACCOUNTS"], {"accounts": [{"name": "a", "dir": os.path.join(tmp, "ca"), "repos": ["alpha"]}]})
         try:
