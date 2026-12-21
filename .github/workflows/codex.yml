@@ -1,0 +1,59 @@
+name: Codex distribution
+on:
+  pull_request:
+    branches: [production]
+  push:
+    branches: [production]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: npm install --global @openai/codex@0.179.0 bun@1.4.2
+      - run: python3 scripts/build_codex.py "$RUNNER_TEMP/dist"
+      - run: python3 scripts/check_codex.py "$RUNNER_TEMP/dist"
+      - name: Exercise packaged MCP servers
+        run: |
+          cd "$RUNNER_TEMP/dist/plugins/agentic-software-development/source"
+          # runs checks the Git common directory against its repository allowlist.
+          git init -q ..
+          bun --no-install shared/test/mcp.test.ts
+          bun --no-install shared/test/runs-mcp.test.ts
+
+  publish:
+    needs: validate
+    if: github.ref == 'refs/heads/production' && github.event_name != 'pull_request'
+    permissions:
+      contents: write
+    concurrency: codex-distribution
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Publish the validated revision
+        run: |
+          set -euo pipefail
+          python3 scripts/build_codex.py "$RUNNER_TEMP/dist"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git ls-remote --exit-code origin refs/heads/codex-dist; then
+            git fetch --depth=1 origin refs/heads/codex-dist
+            git checkout -B codex-dist FETCH_HEAD
+            git rm -rq .
+          else
+            git checkout --orphan codex-dist
+            git rm -rq .
+          fi
+          cp -a "$RUNNER_TEMP/dist/." .
+          git add -f .
+          git commit -m "Codex distribution for $GITHUB_SHA"
+          if [ "$(git ls-remote origin refs/heads/production | cut -f1)" = "$GITHUB_SHA" ]; then
+            git push origin HEAD:refs/heads/codex-dist
+          fi
