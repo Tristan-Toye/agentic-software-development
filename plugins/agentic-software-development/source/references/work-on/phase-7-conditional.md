@@ -1,0 +1,435 @@
+<!-- /work-on, Phase 7, triggered parts. phase-7.md names each trigger; read the
+     one section with ref_section, never the whole file. -->
+
+# /work-on Phase 7 — triggered parts
+
+Parts of the Phase 7 review cycle that apply only when their case arises. `phase-7.md` names each trigger.
+
+### Rule on every exclusion before you spawn
+
+**Rule on every exclusion before you spawn.** A file outside every shard is a
+file no pass reads. `review_shards.py` leaves out tests (Phase 6 referees
+them), lockfiles (the dependency audit reads them), documents, binary files
+and generated files: defaults for a repository whose product is code. It
+prints each left-out file that no other step reads under `not sharded`, and
+the `--out` file lists all of them under `left_out_files`.
+
+- **Read every printed line.** A file that is part of what this change
+  delivers belongs in a shard: a prompt or a rule in a `.md` file, an `.svg`
+  drawn by hand, a generated file edited by hand.
+- **Pull such a file in with the script.** Run `review_shards.py` again with
+  one `--add '<glob>'` per path and the same `--out` and `--log`. The newest
+  `REVIEW-SHARDS:` line is the plan.
+- **Never put a left-out file into `SCOPE` with `--scope-add`.** The coverage
+  count reads the plan, so a path outside the plan has no pass on the
+  record.
+
+### A lens that died mid-pass has reviewed nothing
+
+**A lens that died mid-pass has reviewed nothing.** Its partial text reads
+like a verdict — "this looks solid so far" — and is not one: a lens that
+stopped before three of its five locations has reviewed neither. **A lens that
+ran out of steps says so**: every reply ends with an `UNREACHED:` line
+(`sub-agents/reviewer.md`, Output). Each return writes its own `REVIEW-LENS:`
+line by script, and `review_shards.py --coverage` counts those lines: you
+write none, and a partial return is never a `PASS`. What each line asks of
+you:
+
+- **`died`, `unread`, `base-moved`, or no line: spawn that lens again on the
+  whole shard**, with the same payload.
+- **`incomplete`, or `CHANGES-REQUIRED` with unreached locations: keep its CRs
+  and compose one rest pass.** Add `--scope-rest --set 'SCOPE=<the return's
+  unreached locations, one per line>'` to the shard's compose command. Label
+  it `r1 <lens> s<n> rest`.
+- **A return that names no unreached location gets the whole shard again.**
+- **A rest pass that again leaves locations gets one more rest pass**, on its
+  own unreached list.
+
+### Prove each DEFECT before anyone fixes it
+
+- **Prove each `DEFECT` before anyone fixes it.** A defect claims the code
+  breaks a `CONTRACT` promise no test pins, so the proof is that test. Per
+  defect (`defects`, or `check_crs.py`'s `prove` lines), re-spawn
+  `unit-test-author` with the contract member, the defect's `Contract`, `Input`
+  and `Expected` lines, and nothing about the implementation; then run
+  `run_tests.py --test <name> --expect red` on the current head. `PROOF: red`
+  → log `- r<n> <lens>: DEFECT-<lens>-<k> proven — <test> red on <sha>`, commit
+  the test, and the fix implementer's `FAILURES` names it; the fix round is
+  done when `--expect green` holds on the fixed head. `PROOF FAILED` (the test
+  passes) → the defect is not real: log `not proven`, drop the section from
+  the fix document, keep the test (it pins a promise). `PROOF REFUSED` (it never
+  ran) is no verdict: fix the test, never the defect. A defect is never fixed
+  unproven, and a reviewer's word is not proof.
+- **A defect whose promise is in the dossier, not the contract**
+  (its `Contract` line cites `DOSSIER` and a heading): the contract was silent.
+  When an acceptance criterion states the promise, the proof is an integration
+  test (`integration-test-author`, same red-first run). When only the problem,
+  approach or non-goals state it, rule first whether the contract is
+  incomplete: a low-impact gap you rule and log as `PROVISIONAL-RULING:`, a
+  behaviour or contract change goes to the owner (`--kind design`). No fix
+  before the ruling and the red test.
+
+### Check who may apply each CR before you route it
+
+- **Check who may apply each CR before you route it.** A test CR that
+  re-spawns an author after the merge composes its `CONTRACT` from the
+  dossier's `## Contract` (`--dossier` on compose or `--refresh-contract`),
+  never from the contract files, which hold implementation bodies now. The fix
+  implementer owns source and never a test. **You never apply a test CR yourself either**
+  — you referee tests, so you must never author them; a test diff is always
+  a test agent's work. A CR against a test path routes by what it touches:
+
+  - **Every CR on a unit-test file goes back to `unit-test-author`** — the
+    cosmetic ones and the assertion-touching ones alike. Re-spawn it with the
+    CR folded into its payload, by the Phase 4 mechanic: it reads the file (its `Read` reaches the
+    test families) and rewrites it whole, with the CR's tests named. Pass the finding and
+    the constraints, and nothing about the implementation. A one-line CR
+    costs a one-line edit; verify it regardless with
+    `check_harness_edit.py --diff ORIGINAL MODIFIED` over what came back —
+    exit 0 proves a non-assertion CR stayed non-assertion.
+  - **CRs on an integration-test file** go back to `integration-test-author`,
+    which can already read the file; no maintainer needed.
+  - **A `tests` CR is proven against the risk it identified.** After the
+    author returns, repeat the affected test or reproducing group under the
+    relevant conditions (Phase 6), recording command and outcomes. For a
+    static finding, verify the mechanism and run the affected tests. Resolve
+    observed flips only after the reproduction passes every run; obtain the
+    integrated verdict when the fix changes its relevant inputs. A
+    `PRODUCT-RACE:` note from the `tests` lens is not a CR: it is a Phase 6 row-6 arbitration, ruled
+    on its mechanism before any CR is routed. A `FLAKE-EXEMPT:` note is neither
+    of these. Add it as a row of the repo's `.flake-risk-exempt.md` (create the
+    file with the table header `flake_risk.py` documents) in the commit that
+    carries the round's fixes. Copy the mechanism verbatim: the row is the
+    ruling, and the script refuses a row that has no reason.
+
+  Record the routing on the CR's ledger line. A conforming CR that no
+  available agent may apply is a routing question: take the recommended routing and log it (the owner only if every routing changes a contract), never a
+  demotion — demotion is for missing evidence only, never the merits.
+
+### A fix or check round goes to the agent that holds the context
+
+- **Under Claude Code, a fix or check round goes to the agent that holds the
+  context** — the original reviewer for its own check round, the original
+  author for a test CR, a fix implementer you spawned yourself (one the workflow
+  spawned is re-routed, below) —
+  by `SendMessage` to its agent ID with only the new CRs or the `PRIOR_CRS`
+  answers, per `phase-4.md` ("Under Claude Code, resume instead of
+  re-spawn"). Reviewers a workflow spawned have no ID in its result, and an
+  id scavenged from the workflow's transcript directory is refused all the
+  same: a check round re-spawns them with the full payload, by the workflow
+  again. A fix round after a contract change is a full re-spawn.
+
+### One fix spawn per package per round, with the place to start
+
+**A round's change requests are one fix spawn per work package, never one
+per change request or per pass.** Collect every kept CR of the round from all
+the returns first, rule the conflicts, then compose once: `compose_payloads.py
+--crs` routes each CR to the package owning its `Location` and writes one
+payload per package carrying all of them. A package with no open CR gets no
+spawn. When a Phase 6 correction for the same package is still open, it goes
+in the same spawn (its `FAILURES`, the review's `CRS`), never a spawn of
+its own beside it. Each payload also carries `CR_EXCERPTS`, written by the
+composer from the tree: the lines now at each CR's `Location`, so the
+implementer opens the spot instead of searching for it. The excerpt is
+mechanical and never replaces `CRS`, which stays the reviewer's bytes.
+
+### Check the fix footprint against the CR footprints
+
+- **Check the fix footprint against the CR footprints.** After the fix
+  implementer returns, diff what it touched against the union of the CRs it
+  was given: a path inside `SCOPE` that no CR named is surplus work, and
+  surplus work has had no review. Do not forbid it outright and do not merge
+  it blind — spawn **one scoped review**: a single `reviewer`, `LENS:
+  defects`, over just the surplus locations, named as locations (`--set
+  'SCOPE=…'`, no `--review-shard`), one read, same evidence bar.
+  Log the surplus paths and the scoped review on the ledger.
+- **The paths that a contract amendment's fix touched are surplus in the
+  same way.** No CR named them, and the amended code is new. They get the
+  same scoped review.
+
+### On a check round, honour one asymmetry
+
+**On a check round, honour one asymmetry:**
+
+- A check round asks one thing of a pass: is each of its own requests
+  resolved or not resolved. `tests` is always such a check: a change to how a
+  test observes cannot create new structure.
+- **The exception is a structural request.** Its fix added a type, a
+  function, a module or an interface, changed an algorithm, moved a boundary
+  or added a cache. That fix is code no reviewer has seen. Mark the request
+  structural in `PRIOR_CRS` and say what the fix added
+  (`references/payloads/reviewer.md`). The pass that filed it may then review
+  the new structure, inside that request's footprint only, **one level
+  deep**. A rename is never structural. Without this, a fix that trades one
+  problem for another ships unreviewed. Code written in a fix round is the
+  least reviewed code in a build, and code you write yourself in one has
+  been reviewed by nobody.
+- No pass may open a subject outside its own requests. That budget went on
+  the one read.
+
+### Under Claude Code, send the round through the workflow, once
+
+**Under Claude Code, send the round through the workflow, once.** Compose and
+lint the round's payloads as above, then call the `Workflow` tool with
+`name: "agentic-software-development:phase7-review"` and `args`, an array with
+one object per pass. The sweep is one call per shard, all in the same
+message; a check round is one call.
+
+```
+{ "lens": "defects | design | architecture | simplicity | surface | tests",
+  "label": "r1 design s2",
+  "payloadPath": "<the linted reviewer final, absolute, under <X>/.agent-staging/>",
+  "payloadSha256": "<its hash>", "round": 1, "shard": 2,
+  "reportDir": "<X>/.agent-staging/reviews", "pluginRoot": "<${PLUGIN_ROOT}, absolute>",
+  "dossier": "<the live dossier, absolute>",
+  "baseRoot": "<X>", "baseHead": "<git -C X rev-parse HEAD at the launch>", "baseBranch": "<X's branch>" }
+```
+
+A call takes at most seven items: the passes of one shard, and `tests` in the
+call of shard 1. Never put the `proof` lens
+in it: spawn that one beside the call (`phase-proofs`, "Phase 7 — the proof
+lens"). `baseRoot`, `baseHead` and `baseBranch` (with `pluginRoot`) record the
+base worktree at the launch; the round's script call checks it at the return,
+and a lens whose base worktree moved comes back `incomplete` with
+`base_moved: true`. Never move that checkout while the round runs.
+
+- **`shard` is the shard the payload was composed for.** It sets the ledger
+  ids: shard 1 keeps `CR-<lens>-<n>`, and from shard 2 on they are
+  `CR-<lens>-<shard*100+n>`. The `tests` item has no `shard`. An objection's
+  id also names the round from round 2 on (`OBJECTION-design-r2-1`), so a
+  later round never repeats an id that the gate already holds.
+- **`"rest": true` goes on a rest pass** (a payload composed with
+  `--scope-rest`): its ledger ids start 50 higher, so they never repeat the
+  first pass's.
+- **`dossier` makes the round's script write the build-log lines of every
+  return**: its `REVIEW-LENS:` line, each `NOTICED:` line and each
+  `OBJECTION:` line. Always pass it.
+- **A check round's item carries the `shard` and `rest` of the pass whose CRs
+  it answers**, so `answers[].ledger_id` is the id on the ledger. Its payload
+  is composed without `--review-shard`: its `SCOPE` is the footprint of those
+  CRs, so its return counts for no shard.
+
+Pass `args` as a JSON value, never as quoted text. A JSON-encoded string of the
+array is parsed; a string that does not parse, or parses to something other
+than an array, is refused with "args is a string; pass the object".
+
+`pluginRoot` is what lets the round's documents be written by one script call
+(`scripts/verify_wave.py`) in one cheap spawn for the whole round; without it
+each document costs its own spawn.
+
+Each reviewer reads its final itself, as in Phase 4's workflow wave: never put
+a payload into `args` or a script, and never write or copy a workflow script.
+
+The reviewers run concurrently, each returns its findings as a
+structured object, and a cheap agent keeps each verbatim document in
+`reportDir`. The call returns a run ID at once (log `WORKFLOW: phase7-review
+r<n> run <runId>`); the result arrives as the run's completion, one object per
+pass:
+
+```
+{ "label": "r1 design s2", "lens": "design", "round": 1,
+  "verdict": "PASS | CHANGES-REQUIRED | incomplete | unread | died",
+  "crs": [ { "id": "CR-1", "ledger_id": "CR-design-201",
+             "severity": "blocking | should-fix", "location": "path:line",
+             "claim": "<the heading's one-line requirement>", "missing": [] } ],
+  "defects": [ { "id": "DEFECT-1", "ledger_id": "DEFECT-design-201",
+                 "location": "path:line", "input": "…", "missing": [] } ],
+  "objections": [ { "id": "OBJECTION-1", "ledger_id": "OBJECTION-design-201",
+                    "location": "path:line", "severity": "blocking | should-fix",
+                    "claim": "…", "proposed": "…", "moves": "…", "missing": [],
+                    "line": "<the build-log line>" } ],
+  "objections_logged": true,
+  "sets": [ { "name": "architecture", "checked": "…", "result": "clean | <ids> | NOTICED" } ],
+  "answers": [ { "id": "CR-1", "ledger_id": "CR-design-201",
+                 "status": "resolved | not-resolved", "detail": "…" } ],
+  "unreached": [ "<a SCOPE location the reviewer did not read in full>" ],
+  "notes": "…", "document_path": "<the verbatim document, empty on PASS>",
+  "noticed": [ { "location": "path:line", "kind": "…", "issue": "…", "line": "<the build-log line>" } ],
+  "noticed_logged": true, "lens_logged": true, "lens_command": "" }
+```
+
+**The script writes the build-log lines of a return, never you.** When
+`lens_logged` is false, run `lens_command` as it stands: it writes that
+return's `REVIEW-LENS:` line. When `noticed_logged` is false and `noticed` has
+entries, put each `noticed[].line` in the round checkpoint's `log`. When
+`objections_logged` is false and `objections` has entries, put each
+`objections[].line` there too. A
+`NOTICED:` line in a file of the change holds the pull request until it is
+answered (`phase-7`, "Answer the measured facts"), and so does every
+`OBJECTION:` line. The `REVIEW-LENS:` line names the objections of its
+return, and `fact_gate.py` holds each id it names: an objection whose line
+you did not log is still open.
+
+**`sets` is what each pass checked, per question set.** Read it before you
+rule a pass done. A set of the pass's `QUESTION_SETS` that `sets` does not
+name was not answered: spawn that pass again on its shard with the same
+payload, once.
+
+Write the `## Build log` ledger from `crs` — one line per change request,
+`ledger_id` and `claim` and `location` as the line below says — and, on a check
+round, from `answers`. **Demotion is the script's**: a CR whose `missing` is
+non-empty is `demoted (<missing>)`, one with an empty `missing` is `accepted`, and
+you never read the document to decide either.
+Read a CR's section of `document_path` only to check a CR whose evidence you
+cannot judge from its claim. The document is read once more,
+when you compose the fix implementer's payload: `check_crs.py --out` writes
+the kept sections as the reviewer wrote them
+(compose from that file: never retype or edit it). A `died` or `unread` lens
+has reviewed nothing: call the workflow again with that lens alone and the
+same payload; it is never `PASS`. An `incomplete` lens replied `PASS` with
+locations in `unreached`: the workflow never reports that as a pass, and
+neither do you. Call the workflow again with that lens alone on a rest pass
+over the `unreached` locations ("A lens that died mid-pass has reviewed
+nothing"). A `CHANGES-REQUIRED` with a non-empty `unreached` keeps
+its CRs and gets the same rest pass. **A note that says a location was "not read" / "not opened" beside an empty `unreached` flags the lens `incomplete` too (a malformed return), and `UNREACHED: none (<note>)` reads as none: only path-like tokens count as locations.** **The workflow fills `unreached`
+from the reviewer's own text, not only from the structured field** (#399): every
+`UNREACHED:` line of the document and of the notes (inline or as bullets) joins the
+list, and the return's `notes` then starts with `[unreached filled from the
+reviewer's text...]`. So a lens whose document names unreached locations never comes
+back `PASS` with `unreached: []`; it gets the rest pass over those locations. A check round calls the
+workflow with only the lens passes that have an open CR, each payload carrying its
+`PRIOR_CRS`.
+
+1. `reviewer` `LENS: defects` — the sets `correctness` (does the change do
+   what the dossier asked, on every input) and, on the shards the plan names,
+   `security`: input at the trust boundary, authentication, authorisation and
+   tenancy, secrets, abuse limits, injection, data exposure, and whether a
+   failed check refuses. It answers every trigger category of its shard on
+   the record.
+2. `reviewer` `LENS: design` — the sets `architecture` (cohesion, coupling,
+   boundaries, dependency direction, duplicated knowledge, failure handling),
+   `simplicity` (what does not need to exist, or exists twice), `style`
+   (readability, naming, documentation that matches the contract),
+   `performance` (complexity, work amplification, allocation, blocking) and,
+   on the shards the plan names, `ux`. In the deep layout three reviewers
+   share these sets: `architecture`, `simplicity`, and `surface` (`style`,
+   `performance`, `ux`).
+3. `reviewer` `LENS: tests` — **only when it is due**: Phase 6 logged a
+   `FLAKY` test, or `FLAKE-RISK:` found a marker in a test file this build
+   added or changed. Its `SCOPE` is not the blast radius: it is those test
+   files, each with its marked lines and the names of any test that flipped,
+   and its `RUN_EVIDENCE` carries the `STABILITY:` line. It reviews whether
+   each test observes its promise reliably under load — never coverage, never
+   what is asserted. When it is not due, log `TESTS-LENS: not due —
+   FLAKE-RISK none, no observed flake`.
+
+**The `ux` set is due on a shard that holds a path of the profile's
+`proofs.gui.paths`.** In a repository whose profile names none, a criterion
+tagged `env: gui` makes it due on the shards that hold a screen's file
+(`.tsx`, `.jsx`, `.vue`, `.svelte`, `.html`, `.css`, `.scss`). When the proof
+phase took captures, pass the after bundle as `--set CAPTURES=<after
+bundle>/manifest.json` on the pass that holds the set, so it opens the
+screenshots. The set asks whether a user can tell what they can do and why a
+result appears, whether the screen overwhelms, and whether it adds a second
+surface where one exists.
+
+### Resolve RULES once, narrow it by question set, and the evidence bars
+
+**Resolve `RULES` once, then narrow it by question set.** Run
+`ocr delegate rule --format json <the files of the shard plan>` — it returns per-path
+review checklists, grouped so files sharing a rule appear once. A shard's
+payloads carry the groups that name one of its files. This is
+deterministic rule resolution, not a review: it calls no model, and the rules
+are keyed on file type alone, so they carry nothing about what changed and
+cost the reviewers no blindness.
+
+**The narrowing is yours and it is not optional.** `ocr` returns one combined
+checklist per path — correctness, security, performance, maintainability,
+tests in a single block. Split the resolved text by question set before it
+becomes a payload field, and give each pass the items of its sets
+(`shards[].passes` of the plan names them): correctness, error-handling,
+contract, concurrency-safety and security items go with `correctness` and
+`security`; coupling and boundary items with `architecture`; readability,
+naming and documentation items with `style`; complexity and allocation items
+with `performance`. Drop what belongs to no
+set — test-coverage rules in particular, because you referee tests and no
+reviewer authors them. Rules on test determinism and isolation go to `tests` when
+it is due, and are dropped when it is not. Pass `RULES: none` when nothing resolved or `ocr` is
+absent; never leave the field out, and never paste the ungrouped block.
+
+`RULES` ranks below `STANDARDS`, `CONTEXT_DOCS` and `ARBITRATIONS`: it knows
+the file's language and nothing about this repo. A reviewer that sets a rule
+aside for one of those says so in its notes.
+
+**Each question set carries its own evidence bar** (`references/reviewer-lenses/`): performance
+states the input scale that makes the cost matter, correctness states the
+broken promise and a concrete input, style states the observable
+reading cost, ux states the user question left unanswered, architecture states the concrete future change or misuse, security states the caller, the input and what that caller gets, simplicity states who pays for what need not exist. A CR
+without the evidence of its set is a note, not a change request — **a matched
+`RULES` item is not evidence and never substitutes for it.**
+
+**The green suite is the invariant.** Every change request must be
+behaviour-preserving under it. A change request that needs a test changed to
+pass is out of bounds as a CR. A reviewer that thinks the *behaviour*, a
+contract member or the approach is wrong files an `OBJECTION-n` — the
+contract owns behaviour, the contract is yours, and the fact gate holds the
+objection until you answer it (`phase-7`, "Answer every objection before the
+fix round"). The `tests` lens is the one lens whose CRs change test
+files, and its bound is the same in kind: each CR keeps what the test asserts
+and changes only how reliably it observes it.
+
+### Spawn the implementer in MODE: fix with the merged change requests
+
+Spawn the `implementer` in `MODE: fix` with the merged change requests.
+The fix round is mechanical, never composed by
+hand: `check_crs.py <document> --drop <ids> --out <fix doc>` per return, then
+`compose_payloads.py --kind implementer --dossier <live> --root <X> --host claude
+--crs <fix doc>[,<fix doc>...] --out <X>/.agent-staging/payloads/fix-wave.json
+--test-command <cmd> --hooks <text>` routes each CR to the work package owning
+its `Location`, writes and lints one `MODE: fix` payload per package carrying
+exactly its CRs, and writes the `phase4-wave` args. A CR no package owns, or
+two own, prints `UNROUTED: <id> <path> — <why>` and nothing is written: rule
+on those lines only, then re-run with `--assign <id>=<package>`. **A fix
+package owns every path its CRs name**, across projects: its row's
+`OWNED_PATHS` plus each `Location` path the row does not cover, so an
+implementer never has to return half a CR as unowned. A `Siblings` entry is a
+search note, never ownership (#490, #620), and neither is a path named in the
+remedy prose; `check_payload.py` refuses a glob in `OWNED_PATHS`. The
+fix packages stay disjoint, as Phase 4's are: a path two fix packages
+would both own prints `CONFLICT: <path> is named by CRs routed to <A> and
+<B>` and nothing is written — merge the two packages' CRs into one with
+`--assign`, or re-route the CR. Then call
+`phase4-wave` **once** with that JSON file's array as `args`. The spawn guard
+checks every file before the launch and `verify_return.py` checks every return,
+so a fix payload never passes through the prompt. A fix return flagged `facts`
+or `facts-kept` wrote a new measured fact: answer it as Phase 4 does, with a
+CORRECTION or a `FACT-RULED:` line, before the check round. Fix implementers that share
+`X` run one after another inside the workflow. A workflow-spawned fix
+implementer has no ID to resume, so a second fix round routes its CRs the
+same way and calls `phase4-wave` again. Every fix implementer works in `X` directly — the tests exist now, so blindness has done its job and
+keeping them green is the point — **and alone**: never while a test author
+is editing uncommitted files in `X` (a CR routed to an author runs before
+or after the fix implementer, never beside it), and never over an
+uncommitted harness fix of your own — commit that first (Phase 6), so the
+payload needs no carve-out. `VERIFY_EMBEDDED` applies in fix mode
+exactly as at the fan-out: a CR that touches an embedded program still gets
+the extract-and-parse line in the payload — `bash -n` stayed green through
+the recorded escape. Its `TOUCHED_BEYOND` section applies in fix
+mode exactly as at the merge (Phase 5): rule on every listed path, and two
+hard limits hold — never another package's owned paths, never the contract
+files.
+
+### A contract amendment after the merge is made member by member (#535)
+
+`dossier_edit.py sync-contract` refuses once the build log has a `- MERGE` line:
+the merged files hold private members and implementation detail that must never
+enter `## Contract`. From that line on `fact_gate.py` holds the two together
+(kind `contract-drift`): a member whose signature the code does not carry, or
+that the code does not have, is an open item.
+
+- **A member whose signature changed in the code.** Run `python3
+  ${PLUGIN_ROOT}/scripts/rf_contract_drift.py --root X --dossier <live dossier>
+  --amend --log <live dossier>`. It writes the code's signature for each
+  member the contract already names, keeps the contract's documentation, puts
+  `{ … }` for the body of a function, and logs `CONTRACT-AMEND: <member
+  list>`. It prints `LEFT` for a member it cannot write, with the reason.
+- **A member to add or remove, a `LEFT` member, or documentation that states
+  a promise the change moved.** Edit the `## Contract` block with
+  `replace-section '## Contract'`: public members (signatures and
+  documentation comments) only. Log `CONTRACT-AMEND: <member list>`.
+
+Re-run the contract review on each member the amendment added or changed. A
+removed member needs none.
+When the amendment answers an objection, the tests of the amended members are
+written before the fix (`phase-7`, "Answer every objection before the fix
+round").

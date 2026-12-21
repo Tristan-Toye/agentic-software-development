@@ -1,0 +1,110 @@
+# Context guard settings. Re-read whenever this file changes; a missing key uses its default.
+
+# --- A. batched observation masking ---------------------------------------------------
+
+# Estimated request size (latest assistant's input + cache-read tokens, plus ~chars/4 of
+# what came after) at which the mask watermark moves forward. Between two moves the same
+# watermark applies to every request, so the provider's prompt cache keeps hitting.
+trigger_tokens: 70000
+
+# When the watermark moves, the newest N assistant steps keep their tool output ...
+keep_tool_steps: 10
+# ... and the newest N keep their reasoning. 0 = never mask reasoning.
+keep_reasoning_steps: 20
+
+# A move must free at least this many tokens, or it is not worth the cache break it costs.
+min_gain_tokens: 4000
+# After a move (or a check that found too little to free), the next move waits until the
+# request has regrown this much past the size it left. Batches moves: the recorded runs
+# without it moved on every step once the unmaskable part sat above the trigger.
+regrow_tokens: 10000
+
+# Past the watermark, long string inputs of these tools are cut to their first
+# keep_input_chars (a heredoc, a task prompt, a write's content); their outputs follow
+# protect_tools as before.
+mask_input_tools: [bash, task, write, edit]
+keep_input_chars: 300
+
+# Tools whose output is never masked.
+protect_tools: [phase_checkpoint, task, question, todowrite, skill, edit, write]
+# A read or bash whose path / command matches one of these regexes is never masked, and a
+# read of one is never refused by the read guard below (the orchestrator reads them whole).
+protect_paths:
+  - 'references/work-on/phase-\d+\.md'
+  - 'primary-agents/work-on\.md'
+  - 'primary-agents/stub\.md'
+
+# Agents whose context is masked (the agent of the session's first user message).
+mask_agents: [work-on, stub, dossier, implementer, integration-test-author, reviewer]
+# Of those, the agents whose reasoning is masked too.
+mask_reasoning_agents: [work-on, stub, dossier]
+
+# --- B. read guard --------------------------------------------------------------------
+
+# Agents whose wasteful reads are refused (whole dossier reads, large whole-file reads
+# and cats, cargo test through limactl without run_tests.py). The reviewer is guarded for
+# large SOURCE files only: its staged inputs (anything under .agent-staging/) and non-source
+# files are read whole (WHOLE_READ_AGENTS in shared/read-guard.ts).
+guard_agents: [work-on, stub, reviewer]
+# A read or cat without offset/limit of a file larger than this many bytes is refused.
+max_read_bytes: 20000
+
+# Bash reading windows on source and markdown (sed -n, awk NR ranges, cat/head/tail, grep
+# with a context window) are refused for the guarded agents and pointed at the nav tools:
+# code_item (modes contract, members, doc; several symbols as `A | B`), code_outline,
+# doc_section (several headings as `a | b`) and dossier_edit.py section. Each such read was
+# a turn of its own: the recorded Claude runs spent ~500 of ~1,180 orchestrator Bash calls
+# on them. Read with offset and limit stays allowed as the fallback. For SOURCE files the
+# repository profile's nav.enforce narrows this further (redirect: as here; surface: only files
+# on the contract surface of the build; off: never); markdown and dossiers are unaffected.
+nav_redirect: true
+# A whole-file cat/head/tail of a file this small is allowed.
+nav_small_bytes: 4000
+# A grep with -A/-B/-C of at least this many lines on source is a read, not a search.
+nav_grep_context: 5
+# A Bash lookup that names its lines (sed -n 'A,Bp', head, tail, cat, a content grep) on such a
+# file is not refused: the hook runs it through the navigation engine (scripts/code_nav.py lines,
+# outline, grep) in the same turn, also when it feeds head, tail, cut -c or a grep filter through
+# a pipe, and when a variable in the path is set once, earlier, to a plain value by the same command.
+# A command that is not a pure lookup (an unsafe pipe stage, a redirect, any other variable, a
+# loop, a program such as pnpm or python3) is refused as before. ASD_NAV_REWRITE=0 turns the rewrite off.
+nav_rewrite: true
+# Read calls with offset or limit of one such file that pass before the next is refused with the
+# exact code_item / doc_section call (symbol or heading "@N-M"). The same refused call sent again
+# passes. 0: every windowed Read of a file above nav_small_bytes is refused once.
+nav_read_windows: 0
+# Read-only sub-agents (plugin prefix optional) in the navigation trial. The profile key
+# `nav.subagents` (`off`, `trial`, `on`) decides whether they get the refusals above for a whole
+# or windowed Read of source code and a content Grep; the Bash rewrite is not part of it. The same
+# refused call sent again passes, once. scripts/nav_trial_report.py judges the trial.
+nav_subagents: [reviewer, code-scout]
+
+# --- B2. lookup chains ----------------------------------------------------------------
+
+# When this many responses in a row make only lookup calls (Bash readers, grep, ls, find; Read, Grep,
+# Glob; the navigation tools), the orchestrator gets one hint, once per chain: send the lookups you
+# still need together in one response, and hand a longer question to code-scout. A response with any
+# other call, or with none, ends the chain. 0 turns the hint off.
+chain_hint: 3
+
+# --- C. no-polling guard --------------------------------------------------------------
+
+# Sub-agents (plugin prefix optional) whose Bash calls may not poll: run_in_background, a
+# sleep in a while/until/for loop, a bare sleep above the bound below, watch, tail -f, a
+# trailing &, a while/until loop that re-checks a process, file or log. A build, lint or
+# own-package test run is one foreground call; a long run is waited on with the blocking
+# `run_tests.py --wait` / `run_gates.py --wait`. The orchestrator and the other agents are
+# never checked; ASD_NO_POLL=0 turns the hook off. (The two test authors have no Bash.)
+no_poll_agents: [implementer, stub-materialiser]
+# A bare `sleep N` of up to this many seconds is allowed.
+no_poll_sleep_max: 5
+
+# --- D. bash rules of the agent cards ---------------------------------------------------
+
+# Sub-agents (plugin prefix optional) whose Bash calls are checked against the `bash:` map in
+# their own card (sub-agents/<agent>.md): Claude Code cannot scope Bash in an agent file, so
+# shared/claude/bash-rules.ts applies the map at call time. The card is the only copy of the
+# rules; this list only says whose card is enforced. The orchestrator and the other agents are
+# never checked; ASD_BASH_RULES=0 turns the hook off. scripts/check_permission_maps.py fails a
+# card with a bash deny that is neither listed here nor records its Bash as wider on purpose.
+bash_rules_agents: [implementer, stub-materialiser]

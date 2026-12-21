@@ -1,0 +1,152 @@
+{
+  "version": 1,
+  "languages": "auto",
+  "branches": {
+    "base": "development",
+    "release": "production"
+  },
+  "contract_docs": "persistent",
+  "features": {
+    "adr": true,
+    "visual_review": true,
+    "architecture_diagrams": true,
+    "learned_rules": true,
+    "product_model": true,
+    "time_logging": true,
+    "deferred": true,
+    "product_summary": true,
+    "proofs": false,
+    "stress_test": false,
+    "closeout_review": false
+  },
+  "adr": {
+    "format": "asd",
+    "dir": "docs/adr"
+  },
+  "product_model": {
+    "path": "docs/product/model.md"
+  },
+  "tracker": {
+    "kind": "jira",
+    "via": "api",
+    "require_issue": false,
+    "team": null,
+    "token_file": null
+  },
+  "nav": {
+    "structural": true,
+    "contract": "everywhere",
+    "enforce": "redirect",
+    "subagents": "off"
+  },
+  "delivery": {
+    "flows": null,
+    "stub": {
+      "branch": "stub/<date>",
+      "target": "development",
+      "verify": "stack-suite",
+      "unbatched": "shared"
+    },
+    "kanban": {
+      "target": "development",
+      "verify": "ci"
+    },
+    "merge_method": "merge",
+    "tests_pr": "inline",
+    "evidence": "log",
+    "host": "github",
+    "token_file": null,
+    "token_var": null
+  },
+  "worktree": {
+    "create": null,
+    "create_package": null,
+    "remove": null
+  },
+  "commits": {
+    "subject": "key-prefix"
+  },
+  "guardrails": {
+    "blocked_commands": []
+  },
+  "proofs": {
+    "stack": {
+      "up": null,
+      "url": null,
+      "down": null,
+      "ready_timeout": 600,
+      "register": null,
+      "seed_source": null,
+      "allowed_dumps": []
+    },
+    "login": null,
+    "integration_tests": null,
+    "gui": {
+      "paths": [],
+      "viewports": [
+        {
+          "name": "desktop",
+          "width": 1440,
+          "height": 900
+        },
+        {
+          "name": "mobile",
+          "width": 390,
+          "height": 844
+        }
+      ],
+      "playwright_from": "."
+    },
+    "data_check": "block",
+    "waived_page_errors": [],
+    "attach": "pr-inline",
+    "vrt": {
+      "local_check": null,
+      "ci_check": null,
+      "comment_marker": null
+    }
+  },
+  "standards": {},
+  "packs": {
+    "enable": [],
+    "disable": [],
+    "override": {}
+  },
+  "glossary": null,
+  "repo_skills": "load",
+  "mcp_servers_off": [],
+  "command_runs": "session",
+  "knowledge": null,
+  "closeout_review": {
+    "command": null
+  },
+  "contract_lint": {
+    "tag_shape": null,
+    "layer_rules": []
+  },
+  "plan": {
+    "max_test_ratio": 1.5
+  },
+  "review": {
+    "frame_reviewers": [],
+    "depth": "standard",
+    "shard_lines": 1500,
+    "shard_files": 25,
+    "function_lines": 100,
+    "judged": [
+      {
+        "family": "race-condition",
+        "reason": "no script can tell a race from an interleaving that is safe. The plan question `Writes that can meet` and the correctness questions of the reviewer ask about each shared write"
+      },
+      {
+        "family": "work-amplification",
+        "reason": "the findings are a second read or scan of data that another call already has; a script cannot see that two calls read the same data. The plan question `One reader` and the performance questions of the reviewer ask about it"
+      }
+    ]
+  },
+  "auto_work": {
+    "mode": "full",
+    "plan_blocked": true,
+    "followups": "auto"
+  }
+}

@@ -1,0 +1,463 @@
+# Text deliberately dropped or reworded; one substring per line.
+# the invariants intro, reworded because the lists now sit at the top of each phase file
+The rule is here; the phase that names it carries the why
+A disagreement between this list and a phase is a defect in this list
+
+# The MCP proof upload is three batched steps (one message of prepare calls, one `proof_run.py put-uploads`, one
+# message of create calls) in place of three turns for each file; the rule is the same, the wording is new
+Under `tracker.via: mcp` a script cannot reach the tracker, so the session uploads:
+`mcp__linear-server__prepare_attachment_upload` (issue, filename, contentType, size), a `curl -X PUT --data-binary @<path>`
+Write `{key: url}` to a JSON file and run `attach` with `--ticket-urls <file>`
+
+# Part A: sentences rewritten by the ask policy (owner questions only for design, product or uncertainty)
+State your pick and continue on confirmation or silent assent.
+This is a revision; it goes to the user (below).
+A revision the plan reviewer would have judged differently — a new typ
+**Its `AMBIGUITY:` lines the dossier settles, you settle by citation;
+Only a reading no dossier sentence picks is the row-3 arbitration you
+Put those to the user as one question, let them pick, and write the wi
+Never ask the user to approve readings the dossier already settles.
+A second empty return goes to the user as an infrastructure problem.
+When a round ends with no mechanism found, take the case file to the u
+**Budget: 3 arbitration rounds.** After the third, stop and show the u
+Most budget exhaustion is one repeated ambiguity or a criterion this m
+When the same member or the same test file is arbitrated a **second**
+**Demote non-conforming CRs — by the fields, never the merits.** The f
+A conforming CR that no available agent may apply is a routing questio
+Deciding it is the **user's**, because it is a judgement call: present
+**Budget: 2 fix rounds.** After the second, stop and show the user the
+If the repo has none, **ask the user where it should live, suggesting
+**Write the PR description** and show it to the user.
+Acceptance of the description doubles as the yes for the PR.
+**Push the branch and open the PR — or, under `ci`, finish the draft.*
+**On Bitbucket it does not**: push the branch, then hand the user the
+**You detect review conflicts; the user decides them.** You are the on
+**A question only the owner can settle goes through `ask_owner.py`.**
+Never pick an option yourself.
+
+# Build log written by tools and checkpoints (stage A): the line is passed to --log / checkpoint log / note instead of typed in a turn of its own
+| `building` | Resume: read `## Build log`, find which packages have merged
+Under `local`: run the full `SUITE-COMMAND` recorded in Phase 2 in `X`, through
+Keep the complete output and record the candidate commit, target baseline, exact command
+**Investigate flake risk before mutation checks and review.** Run
+`python3 ${PLUGIN_ROOT}/scripts/wait_ci.py --pr <N>`.
+Log `SUITE: ci run <url> on <sha> — <N> failed / <N> passed`.
+Write every arbitration into `## Build log`: the failure, the ruling
+**Checkpoint after each arbitration round.** A round ends when its rulings are logged
+Then call `phase_checkpoint` with `Phase 6 — round <n>` and the hand-off: the head SHA
+**Mark the signals, once per sweep.** Run
+Record each reply in `## Build log` as a **one-line-per-CR ledger**
+**Checkpoint after each round.** When a round's CRs are ruled
+**A question only the owner can settle goes through `ask_owner.py`.** Where this file says
+When nothing else can proceed, run `ask_owner.py wait <id>` as a background command
+Log `QUESTION:` and then `OWNER-RULING (<date>):` in `## Build log`.
+The dashboard's timeline shows only what a person wants to read, so post
+
+# Structured build records: the receipts, lesson, checklist and deferred ledger moved out of build-log lines.
+Log `HOOKS: none`
+Write exactly one of these into `## Build log` before the fan-out
+CONTRACT-REVIEW: spawned <session ref>
+refuses to pass while neither line is present
+Write it into `## Build log` before you spawn
+as for `CONTRACT-REVIEW:`, `HOOKS:` and `ADMISSION:`
+**Row 3 is a lesson, not just a count.** When the contract was ambiguous
+ARBITRATION 3 — row 3 (contract ambiguous).
+Fix: docstring now reads "Returns the count of items written."
+*what product-code issues are you aware of that this run did not tackle?*
+DEFERRED: <N> — sources: <own reads, NOTICED harvest, review replies>
+D-1 <kind> <title> — <path:line> — <risk>
+Every line ends with `contract:` and `effort:`
+`contract` is the boundary a fix crosses
+`DEFERRED: none — sources: …` is a real answer
+
+# Driver paragraphs of phases 3, 5, 6, 9: the header now covers `on` or `shadow`, and the shadow sentence says what to do
+**Driver (only when `ASD_DRIVER_
+`shadow` writes evidence to `.git/asd-drivers/driver-shadow/` and changes nothing
+`shadow` records evidence only;
+`shadow` runs in a throwaway worktree and changes nothing;
+
+# Property tests and the usage surface: phase 3 grows an eighth diff, and the mutation check names the usage surface next to the primary one (reworded, not dropped)
+**Seven diffs over the checklist, before anything spawns:**
+Default on the **primary surface** (the surface with the most `PROMISE_CHECKLIST`
+**one mutant per checklist line on the primary surface**
+One `## Build log` line either way: mutants killed and survived, or skipped and the reason.
+# An equivalent mutant is recorded as a fixed MUTANT-EQUIVALENT line (reworded, not dropped)
+Record it in `## Build log` with the proof — the constraint or invariant that makes the two behaviours identical;
+
+# opencode removal: reworded for one host, substance kept
+`python3 ${PLUGIN_ROOT}/scripts/check_payload.py <file> --kind diagram-author --host <clau
+Parts of the Phase 4 fan-out read by section: the cases that apply only to some builds (a 
+`read` and `edit` deny every path outside the staging area and the test families; under Cl
+Then write each payload to a file under `.agent-staging/payloads/` in `X` — the bytes you 
+**Validate `TEST_PATHS` against the host's boundary before every `unit-test-author` spawn.
+It reads the frontmatter tool list first: under Claude Code a `--read-paths` entry outside
+Two failures this prevents, both silent: a path the read map admits but the edit map refus
+Unconditional means the re-spawn happens by the host's mechanic (below) — in place under o
+The recorded opencode hash re-spawn deleted both test files and paid two regenerations for
+`unit-test-author` × **one per contract surface** — the contract staged as files under `.a
+`STYLE_SAMPLE`, pasted, under Claude Code), the naming convention, the citation shape and 
+**Re-spawning `unit-test-author` onto a path it already wrote — the mechanic is the host's
+**Under Claude Code every re-spawn onto an existing path is read-then-edit** — corrective 
+Two limits on either host.
+Second, under opencode delete first only for a clean slate — the wholesale cases in the va
+Under Claude Code every payload field is still pasted, whatever the confined `Read` could 
+**Blindness is structural, and informational where a tool set cannot reach.** The unit aut
+Spawning under opencode (never under Claude Code):
+```bash python3 "${PLUGIN_ROOT}/scripts/prepare_wave.py" <manifest> --host <opencode|claud
+```bash python3 "${PLUGIN_ROOT}/scripts/compose_payloads.py" --kind <agent> \ --dossier <l
+An uncovered line means Phase 3's checklist should have caught it and did not: fix the che
+Under opencode it reads its own earlier output and edits in place — no delete, nothing pas
+Under Claude Code it reads its earlier output (its `Read` reaches the test families) and r
+| The test asserts something the contract does not promise | **the test** | Re-spawn the t
+Under opencode read it yourself — a `PASS` whose line is not `UNREACHED: none`, or a reply
+Re-spawn it with the CR folded into its payload, by the host's mechanic (Phase 4): under o
+Under Claude Code the fix round is mechanical, never composed by hand:
+Under Claude Code each spawn prompt is the payload itself, pasted (`compose_payloads.py --
+Under opencode it is the plugin's tool of that name; under Claude Code it is the plugin's 
+Under Claude Code the call records and does not cut — the host compacts on its own and no 
+So on both hosts write the summary as the hand-off to the rest of the run — the live dossi
+Under Claude Code the call also writes for you: pass `dossier` (the live dossier's path) a
+Under Claude Code a hook also tells you when the context nears compaction: finish the step
+On both hosts a guard also refuses a whole read of a dossier or of a file over 20 KB (neve
+| `unit-test-author` | the implementation, the dossier, every pipeline document, anything 
+Spawn the admitted payloads now; the rest follow as returns free slots (the workflow runs 
+
+# opencode removal: opencode-only
+Under opencode, spawn by the file, never by retyping it
+**Under opencode, spawn by the file, never by retyping it.** Every agent that can read its
+That is every opencode agent here:
+Under opencode this paragraph does not apply: spawn and verify as the phase files say.
+The next paragraph is the opencode form.
+Under opencode there is no workflow: spawn by the file and verify each return with `verify
+Exit 1 names the offending path and, under opencode, the families the map admits; fix the 
+"Under opencode, spawn by the file, never by retyping it".
+Under opencode there is no workflow: spawn the lenses in one message as written.
+Under opencode that is **one** implementer, its payload composed and linted as above.
+Under opencode, from the next request on, every earlier step of the run is out of your con
+Under opencode those fields do not exist: use `dossier_edit.py log` and `ask_owner.py note
+A tool result over opencode's `tool_output` limit arrives as a preview plus the path of th
+**Demotion is the script's**: a CR whose `missing` is non-empty is `demoted (<missing>)`, 
+
+# budget_report.py removed: the row-3 join is now written as a manual match
+`budget_report.py` joins them: a row 3 whose site was settled earlier
+
+# spawn admission removed (owner ruling 2026-12-01)
+`prepare_wave.py` admits the payload, and `verify_return.py --census-paths <TEST
+It also refuses without the `hooks:` field (Phase 2), the `PAYLOAD-LINT:` line a
+You still compose and lint every payload and admit every wave exactly as before;
+Admission before the spawn message
+**Admission before the spawn message — mandatory.** The wave table carries a slo
+Acquire them from the machine-wide ledger, which every session, checkout and plu
+```bash python3 "${PLUGIN_ROOT}/scripts/spawn_admission.py" acquire \ --provider
+Exit 0 grants the slots and prints the cap in force and the ceiling the ledger h
+`prepare_wave.py` calls it with `--partial`: when fewer than N slots are free it
+Exit 1 is a refusal or a deferral, and the ladder below governs what it degrades
+Never send the whole wave past a refusal.
+Each agent's slot is freed when its return is verified:
+`verify_return.py --release <ID>-wave<k> --slot <n>` runs `release --holder <ID>
+Only that slot of the holder is freed, a slot the holder does not hold refuses,
+A final `release --holder <ID>-wave<k> --if-held` is the idempotent safety net (
+When a provider limit kills an agent, `record-error "<the error, verbatim>"` bef
+The two recorded failures: an 8-spawn wave with 4 corpses at their first API cal
+`ADMISSION: skipped — <reason>` is allowed for a wave of one;
+`validate_pipeline.py --pre-fanout` refuses without either line, and refuses a `
+A local cap cannot see other machines on the account — the provider's error stay
+Agents never learn any of this: an agent told about admission control waits on t
+`prepare_wave.py` does the waiting: with the provider, model and holder it block
+The host build slots a gate or test command takes (`build_slots.py`) are the sam
+`validate_pipeline.py --pre-fanout` refuses without it, as for the `contract_rev
+**Under Claude Code, send the wave through the workflow, once.** Everything abov
+"<its hash, from .agent-staging/wave-<holder>.hashes>", "root":
+Verification is mechanical: an item with no `slot` waits for the whole wave, the
+An item that carries a `slot` is verified alone, the moment it returns, with `--
+Admission comes in `args` as the object form `{ pluginRoot, admission: { provide
+`holder` is the wave's, `root` the orchestrator's tree X, `slot` each admitted i
+The workflow spawns the admitted ones, and each time a return frees a slot it ru
+A queued implementer never shares its tree with another implementer (those chain
+Send at most nine spawns per call (the runtime's size guideline; its hard limit
+The workflow frees each agent's own slot through that verification (`--release <
+Safety net, nothing more:
+`spawn_admission.py release --holder <ID>-wave<k> --if-held` (every verified age
+Under rate pressure the workflow runs a wave smaller, not the same wave again: t
+`spawn_admission.py record-error "<the error, verbatim>"` puts the deadline in t
+When the user says the limit has reset before the deadline, clear it with `spawn
+A shortage of free slots alone needs no halving:
+`prepare_wave.py` admits what is free and queues the rest (Phase 4's partial adm
+**No wave spawns without admission.** Its slots come from the machine-wide ledge
+Agents never learn the mechanism.
+An admission refusal, a 429 or an empty return that looks like rate pressure:
+**One call admits the wave.** The lint, the boundary gates and the admission bel
+It runs `check_payload.py` over every payload and `check_permission_maps.py` for
+The slot wait lives in the script: a refusal for lack of slots (or a deferral th
+Fewer free slots than spawns is no wait: the call admits as many as are free (`A
+Payloads of one wave may start at different times; waves stay in order.
+**Admit before you hand-write.** Right after composing, run the same command wit
+Do this for any wave with a judgement field to write.
+`ref_section` with `phase-4-conditional` and the heading "Admission before the s
+(`prepare_wave.py` runs it; read it on a refusal or a deferral.)
+**Check every return with one call.** When an agent returns, run `python3 ${PLUG
+`agentType` (`agentic-software-development:document-drafter`), `label`, `payload
+**Report**: the ticket, the branch, the PR URL, the suite runner and its final r
+| Lint, gate and admit a wave | `python3 ${PLUGIN_ROOT}/scripts/prepare_wave.py
+
+# claude/ build step collapsed (owner ruling 2026-12-01): the generated-file banner lines, gone with the generator
+Generated by scripts/build_claude_plugin.py
+Source: primary-agents/work-on.md description
+
+# --- feat/review-findings-into-gates (2026-12-17) ---
+# Review redesign: the review scope is the shard plan of `review_shards.py` (every changed file is in a shard or on a
+# left-out line with its reason), so the `ocr delegate preview` file list, the `EXCLUDED:` ruling and the blast-radius
+# listing by hand are gone; the scout lists the direct callers of one shard
+**Only mechanical work is delegated** — placing stubs, listing the blast radius, drafting documents from decis
+| List the blast radius | `blast-radius-scout` | `ocr delegate preview` returns **more than five reviewable fi
+**Rule on every exclusion before you spawn.** An excluded file is a file no lens will ever see, and `ocr`'s de
+`exclude_reason: unsupported_ext` is the one that bites:
+`ocr` carries a fixed language list, so a repository whose product is `.md`, `.sql`, `.tf` or `.proto` watches
+Read every reason, and for each one either accept it or pull the path back into `SCOPE` by hand — the exclusio
+Record the verdict in `## Build log`:
+EXCLUDED: <n> files — <path: reason>; ... — accepted | <path> pulled back into SCOPE ```
+`none` is a valid value and so is `unknown — ocr unavailable`; what is not valid is an exclusion that reached
+When `ocr` is missing, fall back to `git diff --name-only`, log `unknown`, and know that nothing was filtered
+Compute the **blast radius**.
+The file list comes from `ocr delegate preview --format json --repo X --from <baseline> --to HEAD`, not from a
+Narrow `reviewable_files` to the functions and regions the change touched, plus their direct callers.
+When it holds more than five files, delegate the listing to `blast-radius-scout` — it runs the same `preview`,
+Pass `SCOPE` as a **location list, never the diff**, so the reviewers stay blind to the history.
+Compose the architecture payload with `--review-base <baseline>`:
+`SIGNALS` is then filled by the same script, as current-state locations, and you never retype it.
+`ocr delegate preview` returns excluded files:
+``` python3 ${PLUGIN_ROOT}/scripts/review_packet.py all --dossier <ID> --base <BASE> \ [--test-log <cargo/next
+# Review redesign: every code lens runs once per shard. The lens list, the workflow call and its example, the round
+# table, the spawn counts, the early style run, the rest pass of an incomplete lens (`--scope-rest`, a `REVIEW-LENS:`
+# line from `review_shards.py --lens-line` in place of the hand-written `UNREACHED ... — resumed` line), the exit
+# condition and the re-review after a Phase 9 conflict were rewritten for shards, substance kept
+Resume it from its transcript; never record a partial return as `PASS`.
+A `PASS` whose line is not `UNREACHED: none`, or a reply with no such line, is `incomplete`, and the unreached
+UNREACHED none | <locations> — resumed`.
+Compose its payload as in the sweep (`SCOPE` from the merged head, `SIGNALS` omitted).
+The architecture, performance and `tests` lenses stay in the round-1 sweep: they review the green state.
+If Phase 6 changes code (a row-2 or row-3 correction), a style CR whose `Location` is in a file that change to
+When Phase 6 needs no correction, the early style result is round 1's style result; log it as `r1 style` and d
+**Under Claude Code, send the round through the workflow, once.** Compose and lint the round's payloads as abo
+"agentic-software-development:phase7-review"` and `args`, an array with one object per lens in this round:
+"style | architecture | performance | correctness | tests", "label":
+"r1 style", "payloadPath":
+"<its hash>", "round": 1, "reportDir":
+"<${PLUGIN_ROOT}, absolute>", "baseRoot":
+The call takes at most six items, the code lenses.
+"r1 architecture", "lens":
+"PASS | CHANGES-REQUIRED | incomplete | died", "crs":
+"CR-architecture-1", "severity":
+"<the heading's one-line requirement>" } ], "answers":
+"<the verbatim document, empty on PASS>" } ```
+A `died` lens has reviewed nothing: resume it (`phase-4.md`, "Under Claude Code, resume instead of re-spawn")
+An `incomplete` lens replied `PASS` with locations in `unreached`: the workflow never reports that as a pass,
+A `CHANGES-REQUIRED` with a non-empty `unreached` keeps its CRs and gets the same follow-up for the rest.
+[]`; re-run that lens narrowed to those locations (`SCOPE` = the `unreached` list), and log the line as above.
+A check round calls the workflow with only the lenses that have an open CR, each payload carrying its `PRIOR_C
+When it is not due, log `TESTS-LENS: not due — FLAKE-RISK none, no observed flake` and spawn three, or four wi
+`reviewer` `LENS: ux` — **only when the change touches GUI paths**: a changed or added path matches `proofs.gu
+Its `SCOPE` is the changed UI files and their direct callers; when the proof phase took captures, pass the aft
+When it is not due, log `UX-LENS: not due — no GUI path changed`.
+Resolve RULES once, narrow it four ways, and the evidence bars
+**Resolve `RULES` once, then narrow it four ways.** Run `ocr delegate rule --format json <the SCOPE paths>` —
+Split the resolved text by lens before it becomes a payload field: readability, naming and documentation items
+**Each lens carries its own evidence bar** (`references/reviewer-lenses/`): performance states the input scale
+Spawn the round's lenses — the four code lenses (`style`, `architecture`, `performance`, `correctness`), plus
+Under Claude Code the `phase7-review` workflow call takes the code lenses only, at most six; the `proof` lens
+`ref_section` with `phase-7-conditional` and the heading "Resolve RULES once, narrow it four ways, and the evi
+A reviewer lens that died or returned a partial text:
+Under the workflow, pass `baseRoot`, `baseHead` and `baseBranch` on each lens: a return whose base worktree mo
+| **1 — sweep** | **4–6** code lenses, **+1** `proof` when proofs took captures (a separate spawn, up to 7), c
+| fix | 1 | `implementer MODE: fix` | the merged open CRs, proven defects, any arbitration |
+| **2 — check** | **0–6**, concurrent | **only lenses with an open CR** | own CRs: resolved / not resolved |
+| fix | 1 | `implementer MODE: fix` | what is still open |
+| **3 — check** | **0–6**, concurrent | only lenses still open | same |
+**A lens with every CR resolved and no structural follow-up is done, and you never re-spawn it.** A clean run
+**Exit condition:** every lens at zero open CRs.
+`/resolve-merge` Step 2 says how to read it), and if the resolution touched the blast radius, **get the runner
+It is a separate spawn, never an item of the `phase7-review` workflow call: that call takes the code lenses on
+# Review redesign: the `security` lens holds the security question (it runs on a shard with a security trigger); the
+# architecture lens files a concrete security miss only where that lens does not run; the delegated-context check is
+# in `references/reviewer-lenses/correctness.md`
+`reviewer` `LENS: architecture` — cohesion, coupling, boundaries, dependency direction, duplicated knowledge,
+`correctness` files a proven defect where a delegated context reaches more than its parent.
+# Gates on the final head: `run_gates.py --build-log` logs a run over the whole change and the PR gate needs it green.
+# A CI run in which no check ran is no verdict (`wait_ci.py` exit 9), so the PR's CI is no longer called the full
+# verification without that condition
+The PR's CI is the full verification, so no run of `/work-on` runs the whole list locally: no baseline run at
+Under `SUITE-RUNNER: stub` this build owes no full-suite verdict: the integrated verdict is the `/stub` run of
+WAITING ci:<N>` instead: the runner runs it and answers `CI RESULT <N>: green|red|timeout|never-started ...` (
+**The PR's CI is the full verification; no full local gate run.** After each wave and each arbitration fix rou
+The push and the final head run nothing extra.
+No full gates run on the final head: the PR's CI is the full verification, and a red CI job is compared with t
+# Noticed problems and follow-ups: `fact_gate.py` reads the `NOTICED:` lines; one in a file of the change holds the
+# pull request until it is fixed or ruled, a follow-up names a tracker, and the recall of known problems moved before
+# the PR gate (Phase 9 step 2). Phase 9 step 8 records what the PR description lists
+**follow-up**: real, but it belongs to another owner, bug class or hardening track.
+No fix now: log `NOTICED: <path:line> — <kind> — <CR id> <issue>`, and Phase 9 makes it a deferred item.
+**Capture the deferred issues.** Your awareness of the code is at its highest now, and chat dies with the sess
+Start from the `NOTICED:` lines in `## Build log` (`dossier_edit.py section <dossier> 'Build log' --all`; ever
+*what product-code issues are you aware of that this run did not tackle?* Sweep everything the run laid eyes o
+The D-IDs are minted here, once; the `/deferred` run that follows — normally the very next command — reuses th
+**Report**: the ticket, the branch, the PR URL (and the tests PR's, when stacked), the suite runner and its fi
+**Deferred issues, as you go.** Whenever you notice a product-code issue you will not fix in this run — in a f
+Never keep it in memory only: under the runner each stage is a new process, and Phase 9 builds the deferred le
+# Phase 8: a recurring kind of finding is counted by family over every dossier (`review_categories.py report`), a
+# `DUE` family needs a route the PR gate checks (`added <path>` or `tracked <key>`), and an agent writes no
+# `judgement` route. The old 8c section, the slug sentence of Phase 7 and the 8b `[kind: check]` step were rewritten
+`<slug>` is a short lower-case kebab-case name for the kind of finding (the CR's `Rule`, reduced:
+`bare-except`, `unchecked-index`); reuse a slug already in this repo's ledgers (`grep -rhoE '\[cat:
+[^]]+' .discovery/dossiers`).
+register it in the repo's gates list as `[kind: check]` (`run_gates.py` learns that kind in a separate change;
+**Checkable only in the plugin?** A plugin-side check (`check_payload.py`, `check_docs.py`, `validate_pipeline
+Never a rule text: record it as a deferred item for the plugin (`/deferred`), and write nothing in this repo's
+`ROUTE: <rule one-line> -> check <path> | plugin-deferred <D-id> | rule`.
+8c — a finding that keeps coming back becomes a checker gate
+A review lens that raises the same category of finding in run after run is a check nobody wrote yet.
+**List the categories.** Take this run's Phase 7 ledger lines in `## Build log` that were accepted.
+Each carries a `[cat: <slug>]` tag (`phase-7.md`); a line without one is not counted.
+**Count earlier runs.** Per category, run `python3 ${PLUGIN_ROOT}/scripts/review_categories.py count --root X
+It counts the dossiers under `X/.discovery/dossiers/` whose ledger carries that category, this one excluded.
+The ledger is the record: the verbatim reviewer documents under `.agent-staging/reviews` go with the worktree.
+**Threshold.** The category recurs when the count is **2 or more** — with this run, **3 or more runs** in tota
+**Size it.** A recurring category gets a lint or checker rule:
+**Small** — one grep or lint rule, or a checker script of about 50 lines or fewer, in one repo file set: add i
+**Larger** — anything more, or one that needs a new tool or a dependency: a deferred item (`/deferred`) with t
+Log `CHECKER-GATE: <slug> runs=<n> -> added <path> | deferred <D-id>` in `## Build log`.
+If the rule is judgement-only (no machine can tell a violation), log `CHECKER-GATE: <slug> runs=<n> -> judgeme
+# Stub ownership before the fan-out: the file check reads every commit of the contract, the member check the
+# contract commit (reworded, substance kept)
+**Every stub body has an owner, and the owner names the member.** `--pre-fanout` lists each placeholder body (
+It refuses one in a file no package's owned paths contain, and it refuses one in an owned file when the text o
+# Review redesign, passes: a shard is read by the passes of the profile's `review.depth` (`defects` and `design`; four
+# passes with `deep`), each with the shard's diff and its question sets, in place of one lens per question. Every
+# pass sees the change, so the sentence that only `correctness` does is gone. The lens list, the workflow call and its
+# example, the ledger rule, the conflict rule, the narrowing of `RULES`, the context map step, the fix-round and
+# surplus-review rules, the budget sentences and the closeout sentence were rewritten for passes, substance kept
+(a Phase 7 round: the code lenses and their c
+never one per change request or per lens.**
+spawn **one scoped lens review**
+The reviewers run concurrently, each returns its change requests as a structured object
+the result arrives as the run's completion, one object per lens:
+"architecture", "round": 1, "verdict":
+"<a SCOPE location the lens did not read in full>"
+The document is read whole once more, when you compose the fix implementer's payload
+`reviewer` `LENS: style` — readability, extraction, naming
+`reviewer` `LENS: performance` — complexity, work amplification
+It asks whether a user can tell what they can do and why a result appears
+and the lenses exist precisely so that one question goes to one lens.
+Drop what belongs to no lens
+A CR without its lens's evidence is a note, not a change request
+`check_crs.py <document> --drop <ids> --out <fix doc>` per lens, then
+Phase 7 — The review cycle: the code lenses, concurrently
+the full document travels only in the fix implementer's payload, byte-for-byte.
+You are the only party who sees every lens.
+`correctness` is the one lens that sees the change
+runs `review_context.py` for the first lens and reuses its file
+There is no chain, no short-circuit, and no restart: they review the same green state and return their change requests together.
+A field built from several documents (`ARBITRATIONS`, `PRIOR_CRS`) is either one
+(before the first lens spawns.)
+Collect every lens's reply.
+Record each reply as a **one-line-per-CR ledger**
+The full document is the **fix implementer's payload**: pass it there byte-for-byte
+so a performance request that undoes a style request is yours to catch.
+(every fix round: one spawn per package, the CR excerpts.) Detail:
+Re-spawning a satisfied lens buys nothing
+**The reviewers know there is one pass**
+Every lens comes from one model family, so the lenses share its blind spots.
+the trade-offs the architecture and performance lenses surfaced.
+spawn the `proof` lens beside the code lenses
+# Review redesign, check rounds: a check round asks a pass whether each of its own requests is resolved; the pass that
+# filed a structural request may review what its fix added, one level deep; a rename is never structural (one rule
+# for every pass in place of the per-lens list, substance kept)
+`style` and `tests` are pure resolved / not-resolved checks.
+A rename cannot create new structure, so there is nothing new for it to see.
+The exception is an accepted `style` request that extracts
+`architecture` and `performance` may **also** review the structure their own accepted request created
+Their requests are structural by nature
+Mark which prior CRs were structural in `PRIOR_CRS`, and say what the fix added
+Neither may open a subject outside its own requests.
+That budget went on the one pass.
+# Removed: the early style lens (it ran beside the Phase 6 suite run). No dossier of the 88 measured ones used it, and
+# a pass now needs the green suite and the merged diff. Its staleness rules go with it
+the `style` lens may run early
+The style lens may start early, beside the Phase 6 suite run
+The `style` lens reads the merged code for readability and does not need the suite's verdict
+The CRs for untouched files stand.
+A flaky-test investigation or any harness fix before review (Phase 6) changes the head the same way and applies the staleness rule.
+(the cheap lens runs with Phase 6.)
+# Objections: a finding whose fix must move a contract member, a behaviour or a test is an `OBJECTION-n` section, held
+# by `fact_gate.py` until it is amended or ruled, in place of a note the reviewer wrote. An `escalate` request and
+# a request set aside as `follow-up` need a `NOTICED:` line, which the gate holds (kind `set-aside`)
+files a contract objection in its notes
+**A `correctness` defect whose promise is in the dossier, not the contract**
+**escalate**: the CR shows that the plan or the contract is wrong
+Stop the loop for that CR.
+A follow-up closes with its `NOTICED:` line, an escalation with its ruling.
+# Contract amendment after the merge: `fact_gate.py` holds a member whose signature the code does not carry (kind
+# `contract-drift`), and `rf_contract_drift.py --amend` writes the code's signature; a member is added or removed by
+# hand as before (section retitled, substance kept)
+A contract amendment after the merge is made by hand (#535)
+To amend the contract during the review cycle, edit the `## Contract` block with `replace-section '## Contract'` adding the new public members
+# Stacked tests PR: the check's verdict is taken on the tree that lands (the tests branch). The rule "knip must stay
+# green on the functional branch" produced dead-code-checker ignores on two measured changes; `split_tests_pr.py` now reports
+# `VERIFY: split-only` (exit 3) or undoes the split (`--strict-functional`, exit 4, `--keep`)
+runs `--verify` on the functional branch (`pnpm check` and knip must stay green there: an export only a test used is fixed on the functional branch, never by keeping a test on it)
+# Deferred admission: the records of one repository hold 354 items in 42 records, 353 still open, and 119 (34%) are of kinds that
+# `/deferred` itself excludes (tooling 29, plugin defects 7, style, naming, tests). `build_records.py deferred add` now
+# refuses a kind outside the seven product kinds and says where the item goes
+Every item carries `boundary` and `effort`, test tooling and other non-product items included: you judge them best now, and the dashboard and `/fix-deferred` triage on them.
+# Stub ownership, the member half removed (owner's ruling, 2026-12-18): `--pre-fanout` no longer refuses a placeholder
+# body in an owned file because the package text does not name the member. On one measured change it would have refused all
+# 34 members, and all 34 were filled. The guards that stay: the file must have an owning package (`--pre-fanout`), and
+# `verify_return.py` counts the bodies an owner leaves (`STUBS_LEFT`)
+**Every stub body has an owner, and the owner names the member.** Each placeholder body the contract commit writes
+Write the bare name (`fmt`), the name qualified by its type (`StoreError::fmt`, `StoreError.fmt`), or, for a trait impl block
+Add the file or the member to a package now;
+Phase 3 refuses a body whose file nobody owns and a body whose member no owner names.
+The text of a package is its table row plus the section, list item or paragraph under `## Work packages` that starts with its ID.
+A member counts as named by its bare name (`fmt`), by the name qualified by its type
+The refusal names file and member: no implementer would fill a body nobody owns or names
+Add the file or the member to a package, or remove the stub, before the fan-out.
+# Deferred admission (above): the command example now lists the seven kinds in place of `<kind>`
+python3 scripts/build_records.py deferred add <ID> --kind <kind> --title '<title>'
+
+# The size rule is gone (owner ruling 2026-12-18): no check reads a line count against a number, in the plan or
+# in the PR description; the measured size stays a record in the build log, and the test ratio a target for the writers
+The PR description's `## What changed` opens with `Size: +<p> production,
+When the test lines exceed `plan.max_test_ratio` times the production lines, the description of the PR
+`## What changed` — opens with the `Size:` line (production and test lines apart
+It refuses a description with no `Size:` line (production and test lines apart
+The gate also writes the size it measured to the build log (`SIZE: built <n> production lines (estimate <n>, budget <n>)`)
+Open the functional PR as step 4 says (its description's `## What changed` opens with the `Size:` line
+Push `<branch>-tests` and open the tests PR **ready, never draft** (`pr_draft_state.py` does not own it), with base = the functional branch
+
+# The read guard serves a Bash lookup through the navigation engine and refuses a Read window: the paragraphs that
+# described the old refusals are reworded
+Read source and documents through these tools.
+Read a file whole only when it is small, and a range only when no item boundary fits
+The read guard refuses a Bash reading window on a `.rs`
+A plain `grep -n` for usages stays yours
+So: a file you need in several places is one `code_outline`
+A usage search is `code_find`, or `grep -n <pat> <path> | head -40`
+
+# Phase 3 driver paragraph removed: the script it describes (pre_fanout_check.py) is removed, and the validator calls of the plain procedure cover it
+**Driver (`ASD_DRIVER_PRE_FANOUT_CHECK` is `on` or `shadow`).**
+`W-014`; the driver finds `.discovery/dossiers/<ID>-*.md`
+`python3 "${PLUGIN_ROOT}/scripts/pre_fanout_check.py" --dossier <ID>
+It runs the pre-fan-out mechanics (validation, receipts
+`--gates` runs only the lint, format, check and kindless (policy) gates
+Exit 2 means a surprise: do the step by hand.
+In `shadow`, do the manual steps exactly as today, then run the driver once afterwards
+A call with missing flags only records a surprise and tells the rollout nothing
+Unset or `off` means ignore this paragraph.
+
+# Phase 5 driver paragraph replaced by **Strength gate in one call.**: the script is the procedure now, and the
+# switch with its `shadow` value is removed
+**Driver (`ASD_DRIVER_STRENGTH_GATE_PREP` is `on` or `shadow`).**
+E)` paths of the dossier's criteria that exist in X) as evidence for the strength gate
+In `shadow`, do the strength gate by hand exactly as today
+`off` or unset: ignore this paragraph.
+# the `RED-RUN-SETUP` sentence of Phase 5 gained the grouped line of a Vitest run; the rule is the same
+prints each `setup` test as `RED-RUN-SETUP: <test> — <line>`; read those lines first

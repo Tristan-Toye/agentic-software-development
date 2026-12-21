@@ -1,0 +1,35 @@
+{
+  "repos": {
+    "config-harness": {
+      "migrations": [
+        {
+          "dir": "crates/protocol/migrations",
+          "pattern": "^(\\d{4})_[A-Za-z0-9_]+\\.sql$",
+          "gapless": true
+        }
+      ],
+      "derived": [
+        {
+          "name": "e2e inventory",
+          "check": "python3 scripts/e2e_inventory.py check --root . --against .discovery/analysis/W-049-review/e2e-review.md",
+          "fix": "python3 scripts/e2e_inventory.py splice --root . --into .discovery/analysis/W-049-review/e2e-review.md"
+        },
+        {
+          "name": "diagram anchors",
+          "check": "python3 scripts/check_diagram_anchors.py",
+          "fix": "python3 scripts/check_diagram_anchors.py --fix"
+        },
+        {
+          "name": "test groups",
+          "check": "python3 scripts/check_test_groups.py --root ."
+        }
+      ],
+      "build": []
+    },
+    "podcast-generation-engine": {
+      "migrations": [],
+      "derived": [],
+      "build": []
+    }
+  }
+}

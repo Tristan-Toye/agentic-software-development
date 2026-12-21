@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/visual-review/review.schema.json",
+  "title": "Visual review verdicts (version 1.0.0)",
+  "description": "The owner's verdict per diagram element, kept in .discovery/visual-review/<ID>/review.json of the run's repo root (VR-04). One line per (diagram, element): a new verdict on the same element replaces the old line. A line whose anchor.graph_hash differs from the hash of the diagram file as it is now is outdated (made on an older graph) and is not counted as checked; a line whose element is no longer a node of the diagram is gone (kept, shown as 'element gone'). graph_hash is the approval key: the sha256 (hex) of the canonical JSON of the diagram file without its pure metadata (meta.commit, base_sha, branch, generated_at; path, line, end_line and note of every source evidence entry, and any path:LINE anchor inside a detail or text), keys sorted at every depth, every $-prefixed key dropped (shared/questions/vrlayout.ts approvalHash, scripts/vr_promote.py approval_hash). A verdict recorded on the old full-file hash (graphHash) still holds while the file is byte-identical to what it saw. A change of metadata only keeps the line current; a change of a step, lane, arrow, label or element makes it outdated. An element is a node of l0, l1 or l2.json, or (diagram arch:<stem>) of a new architecture diagram drafted in arch/<stem>.json of the same folder (Architecture impact: one review tab per new diagram of the dossier's `Diagrams new:` line; the stem must be a file in arch/, letters, digits, - and _ only). The approval of a new diagram is tied to the exact draft: every element ok on the draft's current hash.",
+  "type": "object",
+  "required": ["schema_version", "dossier", "updated", "lines"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": "1.0.0" },
+    "dossier": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+$" },
+    "updated": { "type": "string", "format": "date-time" },
+    "lines": {
+      "type": "array",
+      "maxItems": 600,
+      "items": {
+        "type": "object",
+        "required": ["anchor", "verdict", "comment", "ts"],
+        "additionalProperties": false,
+        "properties": {
+          "anchor": {
+            "type": "object",
+            "required": ["diagram", "element", "graph_hash"],
+            "additionalProperties": false,
+            "properties": {
+              "diagram": { "anyOf": [{ "enum": ["L0", "L1", "L2"] }, { "type": "string", "pattern": "^arch:[A-Za-z0-9][A-Za-z0-9_-]{0,79}$" }] },
+              "element": { "type": "string", "minLength": 1, "maxLength": 200, "description": "The node id, the stable id of graph.schema.json." },
+              "graph_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+            }
+          },
+          "verdict": { "enum": ["ok", "question", "change", "remove"], "description": "remove = remove from scope. An element with no line is 'not yet looked at'." },
+          "comment": { "type": "string", "maxLength": 1000, "description": "Optional; empty string when none." },
+          "ts": { "type": "string", "format": "date-time" },
+          "blocking": { "const": true, "description": "Optional. Present only when the owner flagged a Question or Change as blocking; an informing line has no such field." }
+        }
+      }
+    },
+    "notes": {
+      "type": "array",
+      "maxItems": 300,
+      "description": "Optional (unified feedback control). Feedback on an asset other than a diagram element, one note per anchor, written by the one Send review of the dossier page. Absent in files written before it; readers must ignore it. A blocking Question or Change note keeps the review from being Approved until cleared.",
+      "items": {
+        "type": "object",
+        "required": ["anchor", "verdict", "comment", "blocking", "ts"],
+        "additionalProperties": false,
+        "properties": {
+          "anchor": { "type": "string", "maxLength": 200, "pattern": "^(summary|(doc|adr|deferred|pane|el):[A-Za-z0-9][A-Za-z0-9_.:-]*)$", "description": "summary, doc:<section-slug>, adr:<id>, deferred:<D-id> or pane:<key>." },
+          "verdict": { "enum": ["ok", "question", "change", "comment"] },
+          "comment": { "type": "string", "maxLength": 1000 },
+          "blocking": { "type": "boolean" },
+          "ts": { "type": "string", "format": "date-time" }
+        }
+      }
+    },
+    "viewed": {
+      "type": "array",
+      "maxItems": 800,
+      "uniqueItems": true,
+      "description": "Optional. Anchors the owner marked as looked at: the anchors of notes, plus el:<diagram>:<element> for a diagram element. Information only; no verdict and no approval depends on it.",
+      "items": { "type": "string", "maxLength": 200, "pattern": "^(summary|(doc|adr|deferred|pane|el):[A-Za-z0-9][A-Za-z0-9_.:-]*)$" }
+    }
+  }
+}

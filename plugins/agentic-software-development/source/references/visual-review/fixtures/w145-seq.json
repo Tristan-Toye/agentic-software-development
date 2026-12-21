@@ -1,0 +1,487 @@
+{
+ "schema_version": "1.0.0",
+ "view": "seq",
+ "title": "One response, before and after",
+ "meta": {
+  "change": "W-145",
+  "repo": "config-harness",
+  "commit": "56034559",
+  "branch": "development",
+  "generated_by": "hand",
+  "tools": [],
+  "note": "Hand-built D0 fixture. Source anchors resolve at the commit above (after-state, W-145 merged).",
+  "mermaid": {
+   "type": "sequenceDiagram"
+  },
+  "promoted_from": "visual-review L1 flow flow-one-response",
+  "auto_draft": "built mechanically from the L1 flow for the review; the arrows follow the order of the steps",
+  "routing_inferred": 10
+ },
+ "lanes": [
+  {
+   "id": "lane-step",
+   "label": "Step (harness)"
+  },
+  {
+   "id": "lane-git",
+   "label": "Git tools (harness)"
+  },
+  {
+   "id": "lane-set",
+   "label": "Settings (protocol)"
+  }
+ ],
+ "nodes": [
+  {
+   "id": "s1",
+   "label": "Loop over the calls of one response",
+   "kind": "message",
+   "status": "context",
+   "lane": "lane-step",
+   "order": 1,
+   "seq": {
+    "to": "lane-step",
+    "arrow": "->>"
+   },
+   "evidence": [
+    {
+     "tier": "source",
+     "path": "crates/harness/src/tools/step.rs",
+     "line": 1732,
+     "note": "run_calls"
+    }
+   ]
+  },
+  {
+   "id": "s2",
+   "label": "Mark groupable calls from the registry",
+   "kind": "message",
+   "status": "added",
+   "lane": "lane-step",
+   "order": 2,
+   "seq": {
+    "to": "lane-step",
+    "arrow": "->>"
+   },
+   "evidence": [
+    {
+     "tier": "source",
+     "path": "crates/harness/src/tools/step.rs",
+     "line": 1803,
+     "note": "is_groupable"
+    },
+    {
+     "tier": "source",
+     "path": "crates/harness/src/tools/pipeline.rs",
+     "line": 638,
+     "note": "Pipeline::reads_only"
+    }
+   ]
+  },
+  {
+   "id": "s3",
+   "label": "Call outside a group: run_one_call",
+   "kind": "message",
+   "status": "context",
+   "lane": "lane-step",
+   "order": 3,
+   "seq": {
+    "to": "lane-step",
+    "arrow": "->>"
+   },
+   "evidence": [
+    {
+     "tier": "source",
+     "path": "crates/harness/src/tools/step.rs",
+     "line": 2067,
+     "note": "run_one_call, same code path as before"
+    }
+   ]
+  },
+  {
+   "id": "s4",
+   "label": "run_group: decide each call, in call order",
+   "kind": "message",
+   "status": "added",
+   "lane": "lane-step",
+   "order": 4,
+   "seq": {
+    "to": "lane-step",
+    "arrow": "->>"
+   },
+   "evidence": [
+    {
+     "tier": "source",
+     "path": "crates/harness/src/tools/step.rs",
+     "line": 1816,
+     "note": "run_group"
+    },
+    {
+     "tier": "source",
+     "path": "crates/harness/src/tools/step.rs",
+     "line": 2112,
+     "note": "decide_call"
+    }
+   ]
+  },
+  {
+   "id": "s5",
+   "label": "Run phases: Tool::run",
+   "kind": "message",
+   "status": "changed",
+   "lane": "lane-step",
+   "order": 5,
+   "seq": {
+    "to": "lane-step",
+    "arrow": "->>"
+   },
+   "evidence": [
+    {
+     "tier": "source",
+     "path": "crates/harness/src/tools/step.rs",
+     "line": 1864,
+     "note": "run_slots_concurrently"
+    }
+   ]
+  },
+  {
+   "id": "s6",
+   "label": "Settle phase, in call order",
+   "kind": "message",
+   "status": "changed",
+   "lane": "lane-step",
+   "order": 6,
+   "seq": {
+    "to": "lane-step",
+    "arrow": "->>"
+   },
+   "evidence": [
+    {
+     "tier": "source",
+     "path": "crates/harness/src/tools/step.rs",
+     "line": 1899,
+     "note": "settle_slots"
+    },
+    {
+     "tier": "source",
+     "path": "crates/harness/src/tools/step.rs",
+     "line": 2352,
+     "note": "settle_call"
+    }
+   ]
+  },
+  {
+   "id": "s7",
+   "label": "Boundary reminder from the kept tally value",
+   "kind": "message",
+   "status": "changed",
+   "lane": "lane-step",
+   "order": 7,
+   "seq": {
+    "to": "lane-git",
+    "arrow": "->>"
+   },
+   "evidence": [
+    {
+     "tier": "source",
+     "path": "crates/harness/src/tools/step.rs",
+     "line": 2918,
+     "note": "count_call"
+    },
+    {
+     "tier": "source",
+     "path": "crates/harness/src/tools/step.rs",
+     "line": 2941,
+     "note": "append_boundary_reminder"
+    }
+   ]
+  },
+  {
+   "id": "s8",
+   "label": "Git read tools set GIT_OPTIONAL_LOCKS=0",
+   "kind": "message",
+   "status": "added",
+   "lane": "lane-git",
+   "order": 8,
+   "seq": {
+    "to": "lane-set",
+    "arrow": "->>"
+   },
+   "evidence": [
+    {
+     "tier": "source",
+     "path": "crates/harness/src/tools/git_tools.rs",
+     "line": 273,
+     "note": "OPTIONAL_LOCKS_KEY"
+    },
+    {
+     "tier": "source",
+     "path": "crates/harness/src/tools/git_tools.rs",
+     "line": 983,
+     "note": "added to env"
+    }
+   ]
+  },
+  {
+   "id": "s9",
+   "label": "Setting tool_read_concurrency (1 to 64, default 4)",
+   "kind": "message",
+   "status": "added",
+   "lane": "lane-set",
+   "order": 9,
+   "seq": {
+    "to": "lane-set",
+    "arrow": "->>"
+   },
+   "evidence": [
+    {
+     "tier": "source",
+     "path": "crates/protocol/src/schema/settings.rs",
+     "line": 222,
+     "note": "field"
+    },
+    {
+     "tier": "source",
+     "path": "crates/protocol/migrations/0063_tool_read_concurrency.sql",
+     "line": 5,
+     "end_line": 6,
+     "note": "column and CHECK"
+    }
+   ]
+  },
+  {
+   "id": "s10",
+   "label": "StepPolicy.read_concurrency from the setting",
+   "kind": "message",
+   "status": "added",
+   "lane": "lane-set",
+   "order": 10,
+   "seq": {
+    "to": "lane-set",
+    "arrow": "->>"
+   },
+   "evidence": [
+    {
+     "tier": "source",
+     "path": "crates/harness/src/tools/step.rs",
+     "line": 72,
+     "note": "field"
+    },
+    {
+     "tier": "source",
+     "path": "crates/harness/src/tools/step.rs",
+     "line": 93,
+     "note": "from_settings, floor 1"
+    }
+   ]
+  }
+ ],
+ "edges": [
+  {
+   "id": "f1",
+   "source": "s1",
+   "target": "s2",
+   "kind": "flow",
+   "status": "added",
+   "evidence": [
+    {
+     "tier": "source",
+     "path": "crates/harness/src/tools/step.rs",
+     "line": 1803,
+     "note": "is_groupable"
+    },
+    {
+     "tier": "source",
+     "path": "crates/harness/src/tools/pipeline.rs",
+     "line": 638,
+     "note": "Pipeline::reads_only"
+    }
+   ]
+  },
+  {
+   "id": "f2",
+   "source": "s2",
+   "target": "s3",
+   "kind": "flow",
+   "status": "context",
+   "evidence": [
+    {
+     "tier": "source",
+     "path": "crates/harness/src/tools/step.rs",
+     "line": 2067,
+     "note": "run_one_call, same code path as before"
+    }
+   ]
+  },
+  {
+   "id": "f3",
+   "source": "s3",
+   "target": "s4",
+   "kind": "flow",
+   "status": "added",
+   "evidence": [
+    {
+     "tier": "source",
+     "path": "crates/harness/src/tools/step.rs",
+     "line": 1816,
+     "note": "run_group"
+    },
+    {
+     "tier": "source",
+     "path": "crates/harness/src/tools/step.rs",
+     "line": 2112,
+     "note": "decide_call"
+    }
+   ]
+  },
+  {
+   "id": "f4",
+   "source": "s4",
+   "target": "s5",
+   "kind": "flow",
+   "status": "changed",
+   "evidence": [
+    {
+     "tier": "source",
+     "path": "crates/harness/src/tools/step.rs",
+     "line": 1864,
+     "note": "run_slots_concurrently"
+    }
+   ]
+  },
+  {
+   "id": "f5",
+   "source": "s5",
+   "target": "s6",
+   "kind": "flow",
+   "status": "changed",
+   "evidence": [
+    {
+     "tier": "source",
+     "path": "crates/harness/src/tools/step.rs",
+     "line": 1899,
+     "note": "settle_slots"
+    },
+    {
+     "tier": "source",
+     "path": "crates/harness/src/tools/step.rs",
+     "line": 2352,
+     "note": "settle_call"
+    }
+   ]
+  },
+  {
+   "id": "f6",
+   "source": "s6",
+   "target": "s7",
+   "kind": "flow",
+   "status": "changed",
+   "evidence": [
+    {
+     "tier": "source",
+     "path": "crates/harness/src/tools/step.rs",
+     "line": 2918,
+     "note": "count_call"
+    },
+    {
+     "tier": "source",
+     "path": "crates/harness/src/tools/step.rs",
+     "line": 2941,
+     "note": "append_boundary_reminder"
+    }
+   ]
+  },
+  {
+   "id": "f7",
+   "source": "s7",
+   "target": "s8",
+   "kind": "flow",
+   "status": "added",
+   "evidence": [
+    {
+     "tier": "source",
+     "path": "crates/harness/src/tools/git_tools.rs",
+     "line": 273,
+     "note": "OPTIONAL_LOCKS_KEY"
+    },
+    {
+     "tier": "source",
+     "path": "crates/harness/src/tools/git_tools.rs",
+     "line": 983,
+     "note": "added to env"
+    }
+   ]
+  },
+  {
+   "id": "f8",
+   "source": "s8",
+   "target": "s9",
+   "kind": "flow",
+   "status": "added",
+   "evidence": [
+    {
+     "tier": "source",
+     "path": "crates/protocol/src/schema/settings.rs",
+     "line": 222,
+     "note": "field"
+    },
+    {
+     "tier": "source",
+     "path": "crates/protocol/migrations/0063_tool_read_concurrency.sql",
+     "line": 5,
+     "end_line": 6,
+     "note": "column and CHECK"
+    }
+   ]
+  },
+  {
+   "id": "f9",
+   "source": "s9",
+   "target": "s10",
+   "kind": "flow",
+   "status": "added",
+   "evidence": [
+    {
+     "tier": "source",
+     "path": "crates/harness/src/tools/step.rs",
+     "line": 72,
+     "note": "field"
+    },
+    {
+     "tier": "source",
+     "path": "crates/harness/src/tools/step.rs",
+     "line": 93,
+     "note": "from_settings, floor 1"
+    }
+   ]
+  }
+ ],
+ "groups": [],
+ "flows": [
+  {
+   "id": "seq-auto-flow-one-response",
+   "label": "seq-auto-flow-one-response",
+   "status": "added",
+   "after": [
+    "s1",
+    "s2",
+    "s3",
+    "s4",
+    "s5",
+    "s6",
+    "s7",
+    "s8",
+    "s9",
+    "s10"
+   ],
+   "evidence": [
+    {
+     "tier": "source",
+     "path": "crates/harness/src/tools/step.rs",
+     "line": 1732,
+     "note": "run_calls"
+    }
+   ]
+  }
+ ]
+}

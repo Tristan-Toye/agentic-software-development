@@ -1,0 +1,732 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/visual-review/graph.schema.json",
+  "title": "Change graph (version 1.2.0)",
+  "description": "One graph for one view. Language-neutral: no field names a Rust concept (OQ-10); the language lives in the values of kind, in the evidence path and in meta.tools. STABLE ID RULE: an id is derived from the kind plus the qualified name of the thing it names (crate:harness, module:harness::tools::step, fn:harness::tools::step::run_group); an edge id is derived from its kind and its two end ids (edge:depends:crate:a:crate:b). An id is never derived from a counter or an array position, so the same element has the same id in the before graph and the after graph and VR-02 can join on it. Hand-made ids (fixtures) may be short, but must stay unique. A view is L0 (features), L1 (steps), L2 (components), or full (an unbudgeted extractor graph from which VR-05 picks the views a reviewer sees). Mermaid ids (vr_mermaid.py): message ids are msg:<from>:<to>:<slug>-<h6> and note ids note:<position>:<anchors>:<slug>-<h6> (slug = the text's words, at most 32 characters, cut at a word boundary; h6 = 6 decimal digits from sha1 over the content, digits so that no suffix spells a word a spell checker flags); the same content sent twice gets the suffix .2, .3 by order of occurrence.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "view",
+    "title",
+    "meta",
+    "nodes",
+    "edges"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+$",
+      "description": "Semantic version of this schema. A reader rejects a different major version."
+    },
+    "view": {
+      "enum": [
+        "L0",
+        "L1",
+        "L2",
+        "map",
+        "full",
+        "c1",
+        "c2",
+        "c3",
+        "c4",
+        "seq",
+        "decision",
+        "data",
+        "process",
+        "state"
+      ],
+      "description": "L0, L1, L2 are budgeted (15 features, 12 steps, 12 nodes; groups not counted). map is the whole-repo product map: at most 7 top-level groups (the folded first view) and at most 15 nodes in any group. full is not budgeted. c1, c2, c3, c4 (context, containers, components, classes) and seq (a sequence diagram) are the architecture-doc views, imported from and rendered to Mermaid by vr_mermaid.py (JSON is the source, the Mermaid block is generated); they are not budgeted. c1, c2, c3 and c4 lay out like map (groups for subgraphs and namespaces); seq lays out like L1 (participants are lanes, each message or note is a step node on its sender's lane, the order is flows[0].after). decision (1.1.0) is a decision flow of one change: terminal start and end nodes, process and io steps, decision diamonds with 2 or 3 labelled exits; at most 14 nodes and 5 decisions (own checks in vr_graph.py). It is review-only: never promoted into docs/architecture."
+    },
+    "title": {
+      "type": "string data, process and state (1.2.0) are derived views, unbudgeted like full: data is the data model (nodes of kind table with members = one `name type[ PK][ FK][ NOT NULL]` string per column, nodes of kind module, edges fk table to table, writes and reads module to table with count), rendered as erDiagram (tables and fk edges only); process is the process view (nodes of kind bin, crate, service; edges links and connects), a flowchart; state is the state machines (one group per machine, nodes of kind state, edges of kind transition; node.stereotype initial or terminal marks the start and end states), rendered as stateDiagram-v2 with one composite state per group.",
+      "minLength": 1,
+      "maxLength": 100
+    },
+    "meta": {
+      "type": "object",
+      "required": [
+        "repo",
+        "generated_by"
+      ],
+      "additionalProperties": true,
+      "properties": {
+        "change": {
+          "type": "string",
+          "description": "Change id, for example a dossier id."
+        },
+        "repo": {
+          "type": "string"
+        },
+        "commit": {
+          "type": "string",
+          "description": "Commit the evidence paths resolve at. Optional: derived views (vr_data, vr_state, vr_process) carry none."
+        },
+        "branch": {
+          "type": "string"
+        },
+        "updates_existing": {
+          "type": "boolean",
+          "description": "Stage 3 arch draft: true when this draft is the updated version of a diagram already in docs/architecture (an affected diagram), not a new one."
+        },
+        "base_docs_hash": {
+          "type": "string",
+          "description": "sha256 of the committed docs/architecture file an updates_existing draft started from; promotion refuses with DIVERGED when it changed."
+        },
+        "generated_by": {
+          "enum": [
+            "hand",
+            "extractor",
+            "agent"
+          ]
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "version"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            }
+          },
+          "description": "Every tool used, pinned (VC-09)."
+        },
+        "layers": {
+          "type": "object",
+          "description": "Per extractor layer: whether it ran. Keys are layer names (crates, modules, calls).",
+          "additionalProperties": {
+            "type": "object",
+            "required": [
+              "status"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "status": {
+                "enum": [
+                  "ran",
+                  "skipped"
+                ]
+              },
+              "reason": {
+                "type": "string"
+              },
+              "limited_to": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "skipped_crates": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "mermaid": {
+          "type": "object",
+          "description": "Mermaid round-trip data (vr_mermaid.py). type: flowchart, classDiagram, sequenceDiagram, erDiagram or stateDiagram (1.2.0; header `stateDiagram-v2` for stateDiagram). header: the exact first diagram line, for example `flowchart LR`. preamble: `%%` lines before it. order: tokens (node, edge and group ids, `end:<group id>`) in source order, present only when it differs from the canonical order (nodes of a container, then its subgroups, then all edges). blanks: element ids (also `end:<frame or group id>`, `else:<frame id>:<n>`) that a blank line precedes.",
+          "properties": {
+            "type": {
+              "enum": [
+                "flowchart",
+                "classDiagram",
+                "sequenceDiagram",
+                "erDiagram",
+                "stateDiagram"
+              ]
+            },
+            "header": {
+              "type": "string"
+            },
+            "preamble": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "order": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "blanks": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "base_sha": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{7,40}$",
+          "description": "The commit the evidence anchors were drawn on (the contract commit of Phase 3). vr_promote.py maps anchors from it to HEAD."
+        }
+      }
+    },
+    "lanes": {
+      "type": "array",
+      "description": "L1 only. Swim lanes in display order.",
+      "items": {
+        "$ref": "#/$defs/lane"
+      }
+    },
+    "groups": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/group"
+      },
+      "default": []
+    },
+    "nodes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/node"
+      }
+    },
+    "edges": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/edge"
+      }
+    },
+    "flows": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/flow"
+      },
+      "description": "Flows: ordered steps before and after the change. Steps are nodes (kind step)."
+    },
+    "frames": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/frame"
+      },
+      "description": "seq: the alt, opt, loop, par, critical, break and rect blocks, outer before inner (pre-order). Nesting is the inclusion of the first..last ranges."
+    }
+  },
+  "$defs": {
+    "status": {
+      "enum": [
+        "added",
+        "changed",
+        "removed",
+        "context"
+      ]
+    },
+    "resolution": {
+      "enum": [
+        "static",
+        "dispatch",
+        "inferred"
+      ],
+      "description": "How the link was resolved. dispatch = trait object or dynamic call. inferred = no tool proved it."
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "tier"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "tier": {
+                "const": "source"
+              },
+              "path": {
+                "type": "string",
+                "description": "Repository-relative, forward slashes."
+              },
+              "line": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "end_line": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "note": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "tier",
+              "note"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "tier": {
+                "const": "inferred"
+              },
+              "note": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Why the element is believed. An inferred element has no anchor."
+              }
+            }
+          }
+        ]
+      },
+      "description": "Where the element is proved: tier source (path, optional line and end_line; read as path:line) or tier inferred (note says why). Paths are repository-relative. The validator (not this schema) requires every element to carry at least one evidence entry and every source entry a path: codes missing_evidence_path, missing_repository_path, line_range_outside_file."
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.:-]+$",
+      "description": "Stable id: kind plus qualified name, never a counter (see the schema description)."
+    },
+    "lane": {
+      "type": "object",
+      "required": [
+        "id",
+        "label"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "text": {
+          "type": "string",
+          "description": "Exact Mermaid text when it differs from label (label is the display form: a literal \\n becomes a space and it is cut to the length limit). Render uses text when present."
+        },
+        "declare": {
+          "enum": [
+            "participant",
+            "actor"
+          ],
+          "description": "Mermaid keyword of the declaration (default participant)."
+        },
+        "bare": {
+          "type": "boolean",
+          "description": "The participant has no `as` alias: label is its Mermaid id."
+        },
+        "implicit": {
+          "type": "boolean",
+          "description": "Used by a message but never declared: render writes no participant line."
+        }
+      }
+    },
+    "group": {
+      "type": "object",
+      "required": [
+        "id",
+        "label",
+        "status"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "parent": {
+          "$ref": "#/$defs/id"
+        },
+        "status": {
+          "$ref": "#/$defs/status"
+        },
+        "evidence": {
+          "$ref": "#/$defs/evidence"
+        },
+        "label_source": {
+          "$ref": "#/$defs/label_source"
+        },
+        "text": {
+          "type": "string",
+          "description": "Exact Mermaid text when it differs from label (label is the display form: a literal \\n becomes a space and it is cut to the length limit). Render uses text when present."
+        },
+        "direction": {
+          "enum": [
+            "TB",
+            "TD",
+            "LR",
+            "RL",
+            "BT"
+          ],
+          "description": "Mermaid `direction` line inside the subgraph."
+        },
+        "kind": {
+          "enum": [
+            "subgraph",
+            "namespace"
+          ],
+          "description": "Mermaid construct (default subgraph; namespace in a class diagram)."
+        }
+      }
+    },
+    "node": {
+      "type": "object",
+      "required": [
+        "id",
+        "label",
+        "kind",
+        "status"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Display name. Extractor: last segment of the qualified name. VR-05 may replace it (label_source llm)."
+        },
+        "kind": {
+          "type": "string",
+          "description": "Open vocabulary. Used so far: feature, step, crate, module, bin, fn, component."
+        },
+        "status": {
+          "$ref": "#/$defs/status"
+        },
+        "group": {
+          "$ref": "#/$defs/id",
+          "description": "Id of a group. Left empty by the extractor; VR-05 fills it."
+        },
+        "lane": {
+          "$ref": "#/$defs/id",
+          "description": "L1: id of a lane."
+        },
+        "order": {
+          "type": "integer",
+          "description": "L1: step number, also the ELK model order."
+        },
+        "detail": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "before": {
+              "type": "string"
+            },
+            "after": {
+              "type": "string"
+            }
+          },
+          "description": "Before and after text of a changed element."
+        },
+        "resolution": {
+          "$ref": "#/$defs/resolution"
+        },
+        "evidence": {
+          "$ref": "#/$defs/evidence"
+        },
+        "label_source": {
+          "$ref": "#/$defs/label_source"
+        },
+        "text": {
+          "type": "string",
+          "description": "Exact Mermaid text when it differs from label (label is the display form: a literal \\n becomes a space and it is cut to the length limit). Render uses text when present."
+        },
+        "shape": {
+          "type": "string",
+          "description": "Flowchart node shape: rect (default), round, stadium, cylinder, circle, diamond, subroutine, asymmetric, bare (an id alone) or implicit (only used in an edge: nothing is written for it). View decision: terminal (alias stadium), process (alias rect), decision (alias diamond), io (parallelogram), junction (alias circle); any other value is bad_shape there."
+        },
+        "stereotype": {
+          "type": "string",
+          "description": "Class diagram: the text of the <<stereotype>> line, without the angle brackets. View state (1.2.0): `initial` or `terminal` marks the start or end state of its machine (rendered as [*] --> it or it --> [*])."
+        },
+        "members": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Class diagram: the body lines of the class, exactly as written (+method(args), -field: Type, enum variants), in order. View data (1.2.0), node kind table: one string per column, `name type` plus ` PK`, ` FK`, ` NOT NULL` markers, in declaration order."
+        },
+        "seq": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Sequence diagram step: a message (kind message; sender is node.lane) has to, arrow and optionally activate; a note (kind note; first anchor is node.lane) has position and, for two anchors, over.",
+          "properties": {
+            "to": {
+              "$ref": "#/$defs/id",
+              "description": "Lane id of the receiver."
+            },
+            "arrow": {
+              "enum": [
+                "->>",
+                "-->>",
+                "->",
+                "-->",
+                "-x",
+                "--x",
+                "-)",
+                "--)"
+              ]
+            },
+            "activate": {
+              "enum": [
+                "+",
+                "-"
+              ]
+            },
+            "position": {
+              "enum": [
+                "right of",
+                "left of",
+                "over"
+              ]
+            },
+            "over": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/id"
+              },
+              "description": "Lane ids of all anchors of a note, in written order."
+            }
+          }
+        },
+        "to": {
+          "$ref": "#/$defs/id",
+          "description": "L1 step: id of the lane the step talks to (the message target). Required on every step of a flow with new_stem."
+        },
+        "call_kind": {
+          "enum": [
+            "call",
+            "reply",
+            "async",
+            "publish"
+          ],
+          "description": "L1 step: how the step reaches `to`: call, reply, async or publish. Required on every step of a flow with new_stem."
+        },
+        "terminal": {
+          "enum": [
+            "start",
+            "end"
+          ],
+          "description": "View decision, shape terminal only: the one start (exactly 1) or an end (at least 1) of the flow."
+        },
+        "outcome": {
+          "enum": [
+            "ok",
+            "error"
+          ],
+          "description": "View decision, terminal end only: how the flow ends (shown as a tag, not only as a colour)."
+        },
+        "io": {
+          "enum": [
+            "in",
+            "out"
+          ],
+          "description": "View decision, shape io only: the step reads input (in) or writes output (out); only for real I/O (file, queue, HTTP, DB)."
+        },
+        "step": {
+          "$ref": "#/$defs/id",
+          "description": "View decision: id of the L1 step this node restates (cross highlighting). Checked against l1.json by `vr_graph.py validate --l1`."
+        }
+      }
+    },
+    "edge": {
+      "type": "object",
+      "required": [
+        "id",
+        "source",
+        "target",
+        "kind",
+        "status"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "source": {
+          "$ref": "#/$defs/id",
+          "description": "Id of a node or a group."
+        },
+        "target": {
+          "$ref": "#/$defs/id"
+        },
+        "kind": {
+          "type": "string",
+          "description": "Open vocabulary: depends, contains, uses, calls, flow, documents."
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "How many links this edge stands for (e.g. call sites); the label stays words (\"calls ×3\"), never a bare number."
+        },
+        "status": {
+          "$ref": "#/$defs/status"
+        },
+        "resolution": {
+          "$ref": "#/$defs/resolution"
+        },
+        "evidence": {
+          "$ref": "#/$defs/evidence"
+        },
+        "text": {
+          "type": "string",
+          "description": "Exact Mermaid text when it differs from label (label is the display form: a literal \\n becomes a space and it is cut to the length limit). Render uses text when present."
+        },
+        "arrow": {
+          "type": "string",
+          "description": "The Mermaid operator exactly as written (-->, -.->, ==>, ..|>, ..>, <|--, ...), so render restores it; kind is the readable name of it."
+        },
+        "branch": {
+          "enum": [
+            "yes",
+            "no",
+            "case",
+            "default",
+            "error",
+            "loop"
+          ],
+          "description": "View decision: kind of branch an exit of a decision is (layout and visual hint); `label` stays the text."
+        }
+      }
+    },
+    "flow": {
+      "type": "object",
+      "required": [
+        "id",
+        "label",
+        "status"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "label_source": {
+          "$ref": "#/$defs/label_source"
+        },
+        "lanes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/id"
+          },
+          "description": "Ids of lanes, in display order."
+        },
+        "before": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/id"
+          },
+          "description": "Node ids of the steps before the change, in order."
+        },
+        "after": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/id"
+          },
+          "description": "Node ids of the steps after the change, in order."
+        },
+        "status": {
+          "$ref": "#/$defs/status"
+        },
+        "evidence": {
+          "$ref": "#/$defs/evidence"
+        },
+        "new_stem": {
+          "type": "string",
+          "description": "File stem of the docs/architecture sequence diagram this flow is promoted to (the dossier's `Diagrams new:` line)."
+        }
+      }
+    },
+    "label_source": {
+      "enum": [
+        "extractor",
+        "llm",
+        "hand"
+      ],
+      "description": "Who wrote label (and group): VR-05's LLM fills label and group, so a reader can tell."
+    },
+    "frame": {
+      "type": "object",
+      "required": [
+        "id",
+        "kind",
+        "first",
+        "last"
+      ],
+      "additionalProperties": false,
+      "description": "A sequence-diagram block. first and last are step node ids (the steps in flows[0].after it spans); branches are its else / and / option parts, each starting at a step.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "kind": {
+          "enum": [
+            "alt",
+            "opt",
+            "loop",
+            "par",
+            "critical",
+            "break",
+            "rect"
+          ]
+        },
+        "label": {
+          "type": "string"
+        },
+        "first": {
+          "$ref": "#/$defs/id"
+        },
+        "last": {
+          "$ref": "#/$defs/id"
+        },
+        "branches": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "kind",
+              "first"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "enum": [
+                  "else",
+                  "and",
+                  "option"
+                ]
+              },
+              "label": {
+                "type": "string"
+              },
+              "first": {
+                "$ref": "#/$defs/id"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

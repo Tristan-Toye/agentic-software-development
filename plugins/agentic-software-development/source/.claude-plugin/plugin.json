@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
+  "name": "agentic-software-development",
+  "description": "A contract-first build pipeline: plan, fan out blind concurrent agents, arbitrate, review, extract ADRs",
+  "author": {
+    "name": "Twipe Mobile Solutions"
+  },
+  "commands": [
+    "./commands/",
+    "./primary-agents/"
+  ],
+  "agents": [
+    "./sub-agents/blast-radius-scout.md",
+    "./sub-agents/code-scout.md",
+    "./sub-agents/contract-reviewer.md",
+    "./sub-agents/diagram-author.md",
+    "./sub-agents/document-drafter.md",
+    "./sub-agents/implementer.md",
+    "./sub-agents/integration-test-author.md",
+    "./sub-agents/referee.md",
+    "./sub-agents/reviewer.md",
+    "./sub-agents/scribe.md",
+    "./sub-agents/source-reader.md",
+    "./sub-agents/stub-materialiser.md",
+    "./sub-agents/unit-test-author.md"
+  ],
+  "skills": [
+    "./skills/"
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "nav": {
+    "command": "bun",
+    "args": [
+      "${PLUGIN_ROOT}/source/shared/claude/mcp.ts"
+    ]
+  },
+  "runs": {
+    "command": "bun",
+    "args": [
+      "${PLUGIN_ROOT}/source/shared/claude/runs-mcp.ts"
+    ]
+  }
+}
