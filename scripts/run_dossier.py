@@ -4078,6 +4078,7 @@ class Runner:
                 self.product_summary()
                 self.ready_fix_pr()
                 self.sync_draft_states()
+                self.sync_review_labels()
                 rc = self.finish("done", "done", 0)
                 self.requeue_build()
                 return rc
@@ -4222,6 +4223,19 @@ class Runner:
                     self.log("draft rule: " + ln)
         except (OSError, subprocess.TimeoutExpired) as e:
             self.log(f"could not apply the draft rule: {e}")
+
+    def sync_review_labels(self) -> None:
+        """After any finished command, a finished dossier's PR gets `fast review` or `owner review` (scripts/pr_review_label.py)
+        when it has no review label yet. Never `full review`: only the owner sets that. Best effort: a git host or a label that
+        is missing changes nothing."""
+        try:
+            p = subprocess.run([sys.executable, os.path.join(HERE, "pr_review_label.py"), "--root", self.root, "--apply"], cwd=self.root,
+                               capture_output=True, text=True, timeout=600, stdin=subprocess.DEVNULL)
+            for ln in (p.stdout or "").splitlines():
+                if ln.startswith("#"):
+                    self.log("review label: " + ln)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            self.log(f"could not apply the review label: {e}")
 
     def replan(self, why: str) -> int:
         """`RUNNER: REPLAN`: the dossier goes back to /plan. Not a failure and not a question: the run ends done, the

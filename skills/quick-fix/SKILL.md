@@ -188,7 +188,7 @@ cannot settle goes in the PR body as an open point.
 3. Open the pull request into BASE (`--base` branch or the profile base), not a
    draft: `gh pr create --base BASE --head fix/<slug>` (through
    `python3 <S>/git_host.py pr create ...` when `delivery.host` is not
-   `github`). The body: **Cause** (one sentence, `file:line`), **Reproduction**
+   `github`), then `python3 <S>/pr_review_label.py --root WT --pr <N> --apply` (`fast review` or `owner review`, never `full review`: only the owner sets that). The body: **Cause** (one sentence, `file:line`), **Reproduction**
    (the failing test or command, and its output before), **Fix**, **Evidence**
    (the passing output, the gates, the proof links), **Tests**, **Review** (what
    the reviewers found, what you did), **Also seen**, and the ticket line. Add no
