@@ -69,7 +69,7 @@ SECTION_MARK = "<!-- asd-proofs -->"
 URL_RE = re.compile(r"https?://[^\s'\"<>]+")
 FLOW_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
 ACTIONS = {"goto", "click", "fill", "press", "hover", "select", "check", "wait_for", "wait_for_url", "wait",
-           "expect_text", "screenshot", "scroll_to"}
+           "expect_text", "screenshot", "scroll_to", "upload"}
 # #811: a wait or scroll selector sits inside the page's main region, never page-wide.
 MAIN_REGION = re.compile(r"^(?:css=)?(?:main|\[role=[\"']?main[\"']?\]|role=main|#main(?:-content)?)(?=$|[\s>\[.:#]|\s*>>)")
 from driver_common import CRITERION_OWNER_RE as CRITERION_ENV  # noqa: E402  the shared grammar (issue #852)
@@ -617,8 +617,24 @@ def steps_problems(spec) -> list[str]:
         for j, step in enumerate(steps, 1):
             if not isinstance(step, dict) or len(step) != 1 or next(iter(step)) not in ACTIONS:
                 out.append(f"flow {name} step {j}: one of {', '.join(sorted(ACTIONS))}")
+            elif "upload" in step:
+                problem = upload_problem(step["upload"])
+                if problem:
+                    out.append(f"flow {name} step {j}: {problem}")
         out += steps_lint(name, steps)
     return out
+
+
+def upload_problem(value) -> str | None:
+    """An `upload` step is `[selector, file]`: the file input's selector and a fixture path relative to the proofs
+    folder (the folder of steps.json), never absolute and never outside it, so a proof only ever sends a file the
+    proofs folder holds."""
+    if not (isinstance(value, list) and len(value) == 2 and all(isinstance(v, str) and v.strip() for v in value)):
+        return "`upload` is [selector, file] with the file relative to the proofs folder"
+    rel = value[1]
+    if os.path.isabs(rel) or os.path.normpath(rel).startswith(".."):
+        return f"`upload` file {rel!r} is not inside the proofs folder"
+    return None
 
 
 def steps_lint(name, steps: list) -> list[str]:
@@ -645,7 +661,7 @@ def steps_lint(name, steps: list) -> list[str]:
                            "since the previous shot (a `wait` timeout alone is refused)")
             waited = False
             pending = False
-        elif action in ("goto", "click", "fill", "press", "select", "check", "hover"):
+        elif action in ("goto", "click", "fill", "press", "select", "check", "hover", "upload"):
             pending = True
             waited = False if action != "hover" else waited
     if pending and not waited and not any(isinstance(s, dict) and "screenshot" in s for s in steps[-1:]):
@@ -844,6 +860,7 @@ def capture(root: str, did: str, phase: str, steps: str | None = None, out: str 
         run_spec = {"base_url": url, "out": out, "viewports": conf["gui"]["viewports"],
                     "playwright_from": os.path.join(os.path.abspath(root), conf["gui"]["playwright_from"]),
                     "login": spec.get("login", True), "flows": spec["flows"], "phase": phase,
+                    "files_dir": os.path.dirname(os.path.abspath(steps)),
                     "warmup": warmup_urls(spec["flows"], phase) if warmup else [],
                     "warmup_budget_ms": WARMUP_BUDGET_MS, "warmup_url_timeout_ms": WARMUP_URL_TIMEOUT_MS}
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
@@ -1703,7 +1720,8 @@ def selftest() -> int:
             os.makedirs(site)
             with open(os.path.join(site, "index.html"), "w") as f:
                 f.write("<html><body><main><h1>Settings</h1><button id='save' onclick=\"document.getElementById('msg')"
-                        ".textContent='Saved'\">Save</button><p id='msg'></p></main></body></html>")
+                        ".textContent='Saved'\">Save</button><p id='msg'></p><input type='file' id='file' onchange=\"document."
+                        "getElementById('picked').textContent=this.files[0].name\"><p id='picked'></p></main></body></html>")
             port_probe = http.server.ThreadingHTTPServer(("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler)
             port = port_probe.server_address[1]
             port_probe.server_close()
@@ -2002,6 +2020,17 @@ esac
                   "/x" not in warmup_urls(wf, "after", warmed) and "/late" in warmed)
             check("steps: an unknown action is refused", any("step 1" in p for p in steps_problems(
                 {"flows": [{"name": "a", "criterion": 1, "steps": [{"drag": "x"}]}]})))
+            up = [{"goto": "/x"}, {"upload": ["input[type=file]", "fixtures/bom.xlsx"]},
+                  {"wait_for": "main >> table"}, {"screenshot": "a"}]
+            check("steps: an upload of a proofs-folder fixture is accepted",
+                  not steps_problems({"flows": [{"name": "a", "criterion": 1, "steps": up}]}))
+            for wrong in (["input", "/etc/passwd"], ["input", "../x.xlsx"], "input", ["input", ""]):
+                check(f"steps: upload {wrong!r} is refused", any("upload" in p for p in steps_problems(
+                    {"flows": [{"name": "a", "criterion": 1, "steps": [{"goto": "/x"}, {"upload": wrong},
+                                                                         {"wait_for": "main >> t"}, {"screenshot": "a"}]}]})))
+            check("steps: a shot after an upload needs a wait_for", any("wait_for" in p for p in steps_problems(
+                {"flows": [{"name": "a", "criterion": 1, "steps": [{"goto": "/x"}, {"wait_for": "main >> t"},
+                                                                     {"upload": ["i", "f.csv"]}, {"screenshot": "a"}]}]})))
             # #811: the steps.json lint
             def lint(steps):
                 return steps_problems({"flows": [{"name": "a", "criterion": 1, "steps": steps}]})
@@ -2090,6 +2119,18 @@ esac
                 check("replay: the saved steps and tests run into a new bundle",
                       read_json(os.path.join(td, "replay", "manifest.json"))["phase"] == "replay"
                       and rep["itest"]["exit"] == 0 and rep["capture"]["files"] == 4, json.dumps(rep)[:300])
+                os.makedirs(os.path.join(home, "fixtures"), exist_ok=True)
+                with open(os.path.join(home, "fixtures", "bom.csv"), "w") as f:
+                    f.write("sku,qty\n0687794,2\n")
+                write_json(os.path.join(home, "steps.json"), {"login": False, "flows": [{
+                    "name": "upload", "criterion": 1, "viewports": ["desktop"], "steps": [
+                        {"goto": "/index.html"}, {"upload": ["#file", "fixtures/bom.csv"]},
+                        {"wait_for": "main >> #picked:has-text('bom.csv')"}, {"screenshot": "picked"}]}]})
+                res = capture(repo, "W-901", "after")
+                m = read_json(os.path.join(res["bundle"], "manifest.json"))
+                check("playwright smoke: an upload step sets the proofs-folder fixture on the file input",
+                      not m["errors"] and [f["file"] for f in m["files"]] == ["upload-picked-desktop.png"],
+                      json.dumps(m["errors"]))
                 write_json(os.path.join(home, "steps.json"), {"login": False, "flows": [{
                     "name": "timing", "criterion": 1, "video": True, "viewports": ["desktop"], "steps": [
                         {"goto": "/index.html"}, {"click": "#save"}, {"wait": 300}, {"wait_for": "main >> #msg"}]}]})
