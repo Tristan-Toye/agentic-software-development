@@ -7,7 +7,7 @@ description: >-
   source bodies and commits, nothing else.
 tools: Read, Grep, Glob, Bash, Edit, Write, mcp__plugin_agentic-software-development_nav__code_outline, mcp__plugin_agentic-software-development_nav__code_item, mcp__plugin_agentic-software-development_nav__code_find, mcp__plugin_agentic-software-development_nav__code_callers, mcp__plugin_agentic-software-development_nav__doc_section
 model: sonnet
-effort: high
+effort: xhigh
 maxTurns: 250
 # The blindness map: read by scripts/check_permission_maps.py and the shared tests, ignored by Claude Code.
 permission:
