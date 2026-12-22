@@ -174,18 +174,20 @@ the recorded checkpoints.
   time the CLI printed (an epoch after `|` or an ISO time; else it retries
   every 30 minutes, `ASD_RUNNER_LIMIT_WAIT`), then runs the same stage again
   from its checkpoints. `stop` ends a paused run.
-- **The model:** the orchestrator runs on `claude-opus-5-5` (a fresh
+- **The model:** the orchestrator runs on `opus` (a fresh
   `/work-on` under the build-model switch runs on another model: see below),
-  passed as an exact
-  id (`ASD_RUNNER_MODEL` overrides it), never on an alias: `opus` resolves per
-  login, and on one it resolved to `claude-fable-5-1` for a day. `--model` with
-  Fable is refused before anything starts, and the model the session reports
-  (its init line, each turn) is checked: any other model stops the stage and
-  the owner is asked. The spawn guard refuses any sub-agent or workflow agent
-  named for Fable; a sub-agent runs on the model its agent file names: Sonnet
-  or Haiku, and the default model, as an exact id, for the `referee`.
-  `scripts/model_policy.py` states the pinned model and the forbidden pattern
-  once. A session the runner did not start is checked by
+  passed as a family alias, like the sub-agents' `model: sonnet`, so the next
+  Opus or Sonnet is picked up without an edit (`ASD_RUNNER_MODEL` overrides
+  it; an exact id is still accepted). The alias resolves per login, and on one
+  it resolved to `claude-fable-5-1` for a day: that is why the model the
+  session reports (its init line, each turn) is checked against the family
+  (`model_policy.in_family`): any other model, Fable first, stops the stage and
+  the owner is asked. `--model` with Fable is refused before anything starts.
+  The spawn guard refuses any sub-agent or workflow agent named for Fable; a
+  sub-agent runs on the model its agent file names: `sonnet` or `haiku`, and
+  `opus` for the `referee`. A run saves what it started on: an old record holds an id and
+  keeps it, a new one holds the alias and follows it when the run restarts. `scripts/model_policy.py` states the pinned models and the
+  forbidden pattern once. A session the runner did not start is checked by
   `scripts/hooks/model_guard.py` (README, "Runaway guards under Claude Code").
 - **A model for single phases (off by default):** `--phase-models
   work-on:4=claude-sonnet-5-5,work-on:9=claude-sonnet-5-5` runs the session
@@ -200,9 +202,9 @@ the recorded checkpoints.
   `ledger/optimisations/scripts/phase_model_cost.py` prints the cost of each
   phase by model.
 - **The build-model switch (on by default):** a fresh `/work-on` starts on
-  `claude-sonnet-5-5` and sends each ruling to the `referee`, which runs on
+  `sonnet` and sends each ruling to the `referee`, which runs on
   the default model (the next rule). A fresh `/plan` runs Phases 0 to 4 on
-  the default model and Phases 5 to 8 on `claude-sonnet-5-5`, as a default
+  the default model and Phases 5 to 8 on `sonnet`, as a default
   phase model; `scripts/model_policy.py` holds the table (`REFEREED_DEFAULTS`).
   A run saves its phase models in its state, so a restart keeps them. A `/plan`
   run in flight with no saved phase models keeps its one model. Most turns of a build run scripts and

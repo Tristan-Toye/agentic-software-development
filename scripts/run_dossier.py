@@ -103,7 +103,7 @@ import stack_env  # noqa: E402
 import planning_runs  # noqa: E402
 import resume_pack  # noqa: E402
 import otel_receiver  # noqa: E402
-from model_policy import DEFAULT_MODEL, FORBIDDEN_MODEL, REFEREED_DEFAULTS, REFEREED_MODEL  # noqa: E402
+from model_policy import DEFAULT_MODEL, FORBIDDEN_MODEL, REFEREED_DEFAULTS, REFEREED_MODEL, in_family  # noqa: E402
 ASK_OWNER = os.path.join(HERE, "ask_owner.py")
 PLUGIN = "agentic-software-development"
 
@@ -1163,7 +1163,7 @@ def referee_rule(command: str, model: str) -> str:
     other than the default one, the guard not turned off), in the words of the guard; "" for every other session. A
     session that has the rule from its start does not spend a refused call in each stage to learn it."""
     global _REFEREE_GUARD
-    if (os.environ.get("ASD_REFEREE") or "1").strip() == "0" or not model or model.startswith(DEFAULT_MODEL):
+    if (os.environ.get("ASD_REFEREE") or "1").strip() == "0" or not model or in_family(model, DEFAULT_MODEL):
         return ""
     if _REFEREE_GUARD is None:
         spec = importlib.util.spec_from_file_location(
@@ -1200,7 +1200,7 @@ def model_ok(expected: str, actual: str) -> bool:
     if FORBIDDEN_MODEL.search(actual):
         return False
     if expected in ("opus", "sonnet", "haiku"):
-        return expected in actual
+        return in_family(actual, expected)
     return actual.split("[")[0] == expected.split("[")[0]
 
 
@@ -6290,10 +6290,10 @@ def selftest() -> int:
         p = start("W-97")
         check("old runner file: a `drivers` key in the metadata of an unfinished run does not fail the restart", p.wait(timeout=60) == 0)
 
-        # ---- the orchestrator's model: pinned to an exact id, never Fable ----
+        # ---- the orchestrator's model: pinned to a family alias, never Fable ----
         scenario([{"turns": [[{"final": "RUNNER: DONE"}]]}])
         p = start("W-34")
-        check("model: the orchestrator gets --model claude-opus-5-5 by default", p.wait(timeout=60) == 0 and "--model claude-opus-5-5" in open(os.path.join(fdir, "env.1")).read())
+        check("model: the orchestrator gets the family alias --model opus by default", p.wait(timeout=60) == 0 and "--model opus" in open(os.path.join(fdir, "env.1")).read())
         check("runner rules: time logging is settled off; references are read by section; independent calls go in one message",
               "time logging is off" in open(os.path.join(fdir, "env.1")).read() and "ref_section" in open(os.path.join(fdir, "env.1")).read()
               and "do not depend on each other" in open(os.path.join(fdir, "env.1")).read())

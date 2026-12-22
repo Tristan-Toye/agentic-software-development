@@ -56,7 +56,7 @@ SCRIPTS = os.path.dirname(HERE)
 sys.path.insert(0, SCRIPTS)
 sys.path.insert(0, HERE)
 import model_guard  # noqa: E402  (the session's model and its guarded command: one reader of the transcript's shapes)
-from model_policy import DEFAULT_MODEL, forbidden  # noqa: E402
+from model_policy import DEFAULT_MODEL, forbidden, in_family  # noqa: E402
 
 PLUGIN = "agentic-software-development"
 REFEREE = "referee"
@@ -229,7 +229,7 @@ def decide(event: dict) -> dict | None:
         return None
     transcript = str(event.get("transcript_path", ""))
     model = model_guard.session_model(transcript) if transcript else ""
-    if not model or model.startswith(DEFAULT_MODEL) or forbidden(model):
+    if not model or in_family(model, DEFAULT_MODEL) or forbidden(model):
         return None
     try:
         guarded, verdicts, written = session_counts(transcript)
