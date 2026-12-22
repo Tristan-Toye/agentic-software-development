@@ -6,7 +6,7 @@ description: >-
   line for each question, with the proof as `path:line`. No write tools. The
   one sub-agent on the orchestrator's default model.
 tools: Read, Grep, Glob, mcp__plugin_agentic-software-development_nav__code_outline, mcp__plugin_agentic-software-development_nav__code_item, mcp__plugin_agentic-software-development_nav__code_find, mcp__plugin_agentic-software-development_nav__code_callers, mcp__plugin_agentic-software-development_nav__code_search, mcp__plugin_agentic-software-development_nav__code_grep, mcp__plugin_agentic-software-development_nav__doc_section, mcp__plugin_agentic-software-development_nav__arch_find
-model: claude-opus-5-5
+model: opus
 effort: high
 maxTurns: 30
 # The blindness map: read by scripts/check_permission_maps.py and the shared tests, ignored by Claude Code.
