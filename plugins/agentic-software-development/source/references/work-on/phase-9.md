@@ -380,8 +380,9 @@
    2. Push `<branch>-tests` and open the tests PR **ready, never draft**
       (`pr_draft_state.py` does not own it), with base = the functional branch,
       title `test(<scope>): tests for #N` (N the functional PR), the **same
-      scrutiny label** as the functional PR (`gh pr view N --json labels`,
-      then `gh pr edit M --add-label`), and a description with the test lines,
+      review label** as the functional PR when it is `owner review` or `fast
+      review` (`pr_review_label.py --pr M --same-as N --apply`; it never copies
+      `full review`: the size rule decides then), and a description with the test lines,
       the production lines and their ratio, as `split_tests_pr.py` printed
       them.
    3. Edit the functional PR's description to add `Tests: #M (stacked on
@@ -403,7 +404,11 @@
    commit up, and the record would otherwise die with the worktree. In an
    interactive session (no runner) then run
    `python3 ${PLUGIN_ROOT}/scripts/pr_draft_state.py --root <repo> --apply`
-   once, so the PR leaves draft; under the runner, leave it to the runner. The
+   once, so the PR leaves draft; under the runner, leave it to the runner. Do the
+   same with `python3 ${PLUGIN_ROOT}/scripts/pr_review_label.py --root <repo> --apply`:
+   it puts `fast review` (a small change, no risky path) or `owner review` on the
+   dossier's PR when it has no review label. **Never put `full review` on a PR, by
+   hand or by script: only the owner sets it, after the owner's own review.** The
    terminal write (`status`, `pr`, `adrs`, the closing build-log line) goes on
    the branch that ships, as the last commit before the PR, never only into
    the main checkout, where a later copy of the branch's file over it reverts
