@@ -20,7 +20,9 @@ or an object literal that the change wrote and that the repository holds twice o
     rf_duplicates.py --selftest
 
 Prints one line per block, longest first, then the repeated expressions and object literals
-under their own heading, most places first and then longest in tokens. Each of the two groups
+under their own heading. A repeat ranks first by the number of its places that the change
+wrote, then by its places (counted up to PLACES_CAP: past that a shape is an idiom of the code
+base, not a copy this change made), then by length in tokens. Each of the two groups
 has at most `--max` lines (the rest are counted on a `... <n> more` line, never dropped
 silently), so long copied blocks do not push the small repeats out of a capped report:
 
@@ -114,6 +116,7 @@ MAX_TWINS = 50
 MIN_EXPR_TOKENS = 11  # `a < b ? a + b : b + a`
 MIN_OBJECT_TOKENS = 9  # `{ num: 1n, den: 3n }`
 MIN_OBJECT_ENTRIES = 3  # fewer count only when two values are computed, or one file holds a table of them
+PLACES_CAP = 5  # past this many places a shape is a code-base idiom: more places add no rank
 MANY_PLACES = 3  # places in one file: a table whose entries spell the same numeric construction
 TOKEN = re.compile(r""""[^"\n]*"|'[^'\n]*'|`[^`]*`|\d[\w.]*|[A-Za-z_$#][\w$]*|===|!==|\.\.\.|=>|==|!=|<=|>=|&&=|\|\|=|\?\?="""
                    r"""|&&|\|\||\?\?|\?\.|\?:|</|/>|\+\+|--|\*\*=|\+=|-=|\*=|/=|%=|\*\*|\S""")
@@ -431,7 +434,7 @@ def shapes_of(path: str, text: str) -> list[tuple[tuple[str, ...], int, int, int
 
 def repeats(root: str, files: list[str], changed: set[str], added: dict[str, set[int]]) -> list[dict]:
     """Blocks for the expressions and object literals the change wrote that exist twice or more,
-    most places first, then longest in tokens."""
+    ranked by the places the change wrote, then by places up to PLACES_CAP, then by tokens."""
     def read(path: str) -> str:
         try:
             with open(os.path.join(root, path), encoding="utf-8", errors="replace") as fh:
@@ -471,9 +474,11 @@ def repeats(root: str, files: list[str], changed: set[str], added: dict[str, set
         at = new[0]
         claimed += [(p, a, b) for p, a, b, _, _ in found]
         out.append({"path": at[0], "start": at[3], "end": at[4], "lines": at[4] - at[3] + 1, "tokens": len(k) - 1,
+                    "new": sum(1 for x in found if is_new(x)),
                     "twins": [{"path": p, "start": first, "end": last, "lines": last - first + 1}
                               for p, a, b, first, last in found if (p, a) != (at[0], at[1])]})
-    return sorted(out, key=lambda b: (-len(b["twins"]), -b["tokens"], b["path"], b["start"]))
+    return sorted(out, key=lambda b: (-b["new"], -min(len(b["twins"]) + 1, PLACES_CAP), -b["tokens"],
+                                      b["path"], b["start"]))
 
 
 def find_blocks(root: str, base: str, head: str, include_tests: bool) -> tuple[list[dict], int]:
@@ -590,7 +595,7 @@ def report(root: str, base: str, head: str, cap: int, include_tests: bool = Fals
     copied = [b for b in blocks if "tokens" not in b]
     small = [b for b in blocks if "tokens" in b]
     lines: list[str] = []
-    for head_line, group in (("", copied), ("Repeated expressions and object literals (most places first):", small)):
+    for head_line, group in (("", copied), ("Repeated expressions and object literals (most places this change wrote first):", small)):
         if group and head_line:
             lines.append(head_line)
         lines += [render(b) for b in group[:cap]]
@@ -706,6 +711,13 @@ export async function saveMany(rows: Entry[]) {
                                "export const q2 = (m: M) => push(m.aa > 0 && m.bb > 0 ? m.aa + m.bb : m.bb - m.aa)\n"
                                + "".join(f"export const n{i} = (m: M) => pull(m.cc > 0 && m.dd > 0 ? m.cc : m.dd)\n" for i in range(3))})
     check("the repeats rank by number of places before length", [l.split()[0] for l in lines] == ["rank.ts:3-3", "rank.ts:1-1"], lines)
+    idiom = "export const g{i} = (m: M) => keep(m.ee > 0 && m.ff > 0 ? m.ee * m.ff : m.ff - m.ee)\n"
+    change({f"idiom{i}.ts": idiom.format(i=i) for i in range(8)})
+    lines = change({"uses.ts": idiom.format(i=9),
+                    "copy-a.ts": "export const c1 = (m: M) => mark(m.gg > 0 && m.hh > 0 ? m.gg + m.hh : m.hh + m.gg)\n",
+                    "copy-b.ts": "export const c2 = (m: M) => mark(m.gg > 0 && m.hh > 0 ? m.gg + m.hh : m.hh + m.gg)\n"})
+    check("a copy the change wrote twice ranks above an old idiom it used once",
+          [l.split()[0] for l in lines][:2] == ["copy-a.ts:1-1", "uses.ts:1-1"], lines)
 
     lines = change({"alpha-a.ts": "export function hasPair(a: string, b: string) {\n  const found = a < b ? a + b : b + a\n  return found\n}\n",
                     "alpha-b.ts": "export function lookup(x: string, y: string) {\n  return cache.get(x < y ? x + y : y + x)\n}\n"})
