@@ -2246,7 +2246,8 @@ def compose_integration_test_author(ctx: dict) -> list[Field]:
             "suite")),
         "HARNESS": Field("HARNESS", placeholder(
             "HARNESS", "the fixture that stands up the real app/system and how to "
-            "seed it"), block=True),
+            "seed it; then `PARSED-FORMS:` lines, one accepted literal for each composed "
+            "value (id, slug, cron, decimal text) that this change defines or changes"), block=True),
         "STYLE_SAMPLE": Field("STYLE_SAMPLE", placeholder(
             "STYLE_SAMPLE", "one existing integration test, pasted verbatim"), block=True),
         "CITATION": Field("CITATION", CITATION_DEFAULT + "\n" + (

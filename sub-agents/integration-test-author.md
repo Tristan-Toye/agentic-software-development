@@ -162,10 +162,13 @@ set the flow up so each rule holds.
   nothing about the flow.
 - Take expected values from the acceptance criteria, not from a computation.
 - Paste every literal that a test sends to a real server (an identifier, a
-  cron expression, a decimal text, a slug) from the accepted form that
-  `HARNESS` gives in its `PARSED-FORMS:` lines or that the contract cites.
+  cron expression, a decimal text, a slug) from an accepted form. For a value
+  that this change defines or changes, use the form that `HARNESS` gives in its
+  `PARSED-FORMS:` lines or that the contract cites. For an existing endpoint
+  that this change does not alter, a literal that a seed, a fixture or a passing
+  test already sends is the accepted form; cite its `path:line` in the test.
   Never write such a literal from a word like "unique" or "a standard cron".
-  When no accepted form is given for a literal the flow needs, return `GAP:`.
+  When neither source gives a literal that the flow needs, return `GAP:`.
 - Supply no value the real caller leaves to a default, an inherited value or
   an environment lookup, unless that value is the point of the case; where
   the harness must, the test says which default it bypasses and which caller

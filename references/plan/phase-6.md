@@ -6,7 +6,17 @@
 
 Build the payload with one call, then spawn `contract-reviewer` on it, the
 same review `/work-on` Phase 3 runs before its fan-out
-(`references/payloads/contract-reviewer.md`):
+(`references/payloads/contract-reviewer.md`).
+
+First lint the documentation comments of the stubs. Fix each finding, or
+accept it knowingly, before the spawn. Log `DOC-LINT: <N> finding(s), <M>
+fixed`. The lint misses some cases; the reviewer stays the check of record.
+
+```bash
+python3 ${PLUGIN_ROOT}/scripts/lint_stub_docs.py --root ../<repo>-<ID>-contract --paths <stub files, comma list>
+```
+
+Then build the payload:
 
 ```bash
 python3 ${PLUGIN_ROOT}/scripts/plan_mechanics.py review-payload --root ${RUN_ROOT} \

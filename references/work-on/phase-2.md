@@ -286,7 +286,10 @@ This is the step everything else depends on.
      accept the finding knowingly, before `contract-reviewer` is spawned**
      (Phase 3): the reviewer then spends its budget on readings a script
      cannot find. Log `DOC-LINT: <N> finding(s), <M> fixed`. The script also
-     lists a composed value with no parser `path:line`.
+     lists a member that returns a string or an id, names a composed value and
+     cites no parser. It reads words and one signature. It misses a value in a
+     record or a list, and a member with no return type. The contract reviewer
+     stays the check of record.
    - `python3 ${PLUGIN_ROOT}/scripts/affected_literals.py --root X --dossier
      <dossier> [--literal <count or constant the diff cannot show> ...]` lists
      every pre-existing test that spells a literal the contract changes
