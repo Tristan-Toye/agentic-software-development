@@ -60,6 +60,11 @@ you:
   the fix document, keep the test (it pins a promise). `PROOF REFUSED` (it never
   ran) is no verdict: fix the test, never the defect. A defect is never fixed
   unproven, and a reviewer's word is not proof.
+- **A defect proof after the strip.** Under the profile's `contract_docs:
+  strip_before_push` the stubs hold no contract doc lines. The proof payload
+  quotes the dossier's `## Contract`, and `check_payload.py --worktree <X>`
+  accepts that quote. A quote that is in neither the stubs nor that section is
+  refused. Never skip the proof because the stubs lost their doc comments.
 - **A defect whose promise is in the dossier, not the contract**
   (its `Contract` line cites `DOSSIER` and a heading): the contract was silent.
   When an acceptance criterion states the promise, the proof is an integration
