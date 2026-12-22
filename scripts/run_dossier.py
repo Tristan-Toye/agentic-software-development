@@ -49,6 +49,7 @@ the `result` event ends a turn and the turn's RUNNER: line decides:
                    [--model M] [--permission-mode auto] [--max-stages N]
     run_dossier.py status [--root R --dossier ID]
     run_dossier.py stop --root R --dossier ID
+    run_dossier.py priority --root R --dossier ID [--on [--reason TEXT] | --off]
     run_dossier.py --selftest
 
 Exit codes of a run: 0 done, 1 failed (the owner chose to stop), 2 another
@@ -1635,6 +1636,30 @@ def headroom_pick(rows: list, running: dict, current: str) -> tuple[str, str]:
     return best, ", ".join(f"{k} {v:.1f}" for k, v in sorted(score.items()))
 
 
+# ---- priority dossiers: no queue, no cap ----
+# `<repo>.<ID>.priority.json` in the runs dir ({"since", "reason"}) marks a dossier as priority: every run of it (its own
+# key, and its `.resolve-<pr>` runs) takes no slot from the queue: take_slot admits it at once whatever the cap and the
+# queue say. It still counts as working for the other runs (it spends the same budget), but like a run back from
+# testing over the cap (slot_overflow) it never takes the slot a reserved repo is owed. The disk floor still applies.
+# Set by `run_dossier.py priority ID [--off] [--reason TEXT]` (an agent, the dashboard, the runs MCP); kept until cleared.
+
+
+def priority_key(key: str) -> str:
+    """The dossier key `<repo>.<ID>` whose priority mark applies to run `key`: a `.resolve-<pr>` run is the dossier's own
+    work; a `.plan-<D-n>` run plans another dossier, so it keeps its own key (and is never priority through its source)."""
+    return re.sub(r"\.resolve-[^.]+$", "", key)
+
+
+def priority_path(key: str) -> str:
+    return os.path.join(runs_dir(), priority_key(key) + ".priority.json")
+
+
+def priority_of(key: str) -> dict | None:
+    """The priority mark of run `key` ({"since", "reason"}), or None when the dossier is not priority."""
+    d = read_json(priority_path(key), None)
+    return d if isinstance(d, dict) else None
+
+
 QUEUE_RUN_COMMANDS = ("resolve-merge", "after-merge")   # the runs the merge queue starts (merge_dossier.QUEUE_RUNS): each unblocks merges
 
 
@@ -1709,8 +1734,9 @@ def slot_census_by_repo(me: str) -> tuple[dict[str, int], list[tuple[tuple[int, 
 
 
 def slot_overflow(me: str) -> int:
-    """Live runs other than `me` that went back to work over the cap (`over_cap`, set by refresh_testing): they took a
-    slot a reserved repo was owed, so that repo's first run does not wait on them (slot_admission's `over`)."""
+    """Live runs other than `me` that went back to work over the cap (`over_cap`, set by refresh_testing) or work as
+    priority runs (`priority`, set by take_slot): they took a slot a reserved repo was owed, so that repo's first run does
+    not wait on them (slot_admission's `over`)."""
     try:
         names = [n for n in os.listdir(runs_dir()) if n.endswith(".runner.json")]
     except OSError:
@@ -1720,7 +1746,7 @@ def slot_overflow(me: str) -> int:
         if n[: -len(".runner.json")] == me:
             continue
         st = read_json(os.path.join(runs_dir(), n), {}) or {}
-        if st.get("state") == "running" and st.get("over_cap") and alive(st.get("pid")):
+        if st.get("state") == "running" and (st.get("over_cap") or st.get("priority")) and alive(st.get("pid")):
             n_over += 1
     return n_over
 
@@ -2388,7 +2414,8 @@ class Runner:
             self.event("restarted on new code; keeps the slot it held", "running")
             if rehome:
                 self.rehome_account()
-            self.save(state="running", queued_since=None, queued_first=None, over_cap=None)
+            self.save(state="running", queued_since=None, queued_first=None, over_cap=None,
+                      priority=True if priority_of(self.key) is not None else None)
             self.ka_since = None
             return True
         mine: tuple[int, str] | None = None
@@ -2419,9 +2446,21 @@ class Runner:
                 self.keepalive_tick()
                 time.sleep(float(os.environ.get("ASD_RUNNER_SLOT_POLL") or 10))
                 continue
+            pri = priority_of(self.key)
+            if pri is not None:
+                # a priority dossier skips the queue and the cap (the disk floor above still holds it)
+                cap, _ = slot_cap()
+                held = slot_census(self.key)[0]
+                self.event(f"priority: skips the queue and the slot cap; {held + 1} runs working ({f'cap {cap}' if cap else 'no cap'})"
+                           + (f" — {pri['reason']}" if pri.get("reason") else ""), "running")
+                if rehome:
+                    self.rehome_account()
+                self.save(state="running", queued_since=None, queued_first=None, over_cap=None, priority=True)
+                self.ka_since = None
+                return True
             cap, why = slot_cap()   # paced and cached for ~60 s, or fixed; a lower cap only stops admissions
             if cap == 0:
-                self.save(state="running", queued_since=None, queued_first=None)
+                self.save(state="running", queued_since=None, queued_first=None, priority=None)
                 self.ka_since = None
                 return True
             if mine and not first and owner_replied_since(self.key, str(self.state.get("queued_since") or "")):
@@ -2445,7 +2484,7 @@ class Runner:
                                + (f"; using the reserved slot of {repo}" if how == "reserved" else ""), "running")
                 if rehome:
                     self.rehome_account()
-                self.save(state="running", queued_since=None, queued_first=None, over_cap=None)
+                self.save(state="running", queued_since=None, queued_first=None, over_cap=None, priority=None)
                 self.ka_since = None
                 return True
             if not mine:
@@ -5941,7 +5980,36 @@ def selftest() -> int:
         else: os.environ["ASD_RUNNER_SLOT_POLL"] = saved_poll
         check("slots: a run the merge queue started (resolve-merge, after-merge) queues first, an ordinary run does not",
               queued_first == {"resolve-merge": [True], "after-merge": [True], "work-on": [None]})
+        # a priority dossier skips the queue and the cap, but not the disk floor
+        write_json(priority_path("repo.W-99"), {"since": now(), "reason": "hotfix"})
+        os.environ["ASD_RUNNER_SLOT_POLL"] = "0.01"
+        rp_ = _Q(); rp_.command = "work-on"
+        check("priority: a disk below the floor still queues a priority run",
+              Runner.take_slot(rp_) is False and any(c[0] == "save" and c[1].get("state") == "queued" for c in rp_.calls))  # pyright: ignore[reportArgumentType]
+        if saved_poll is None: os.environ.pop("ASD_RUNNER_SLOT_POLL")
+        else: os.environ["ASD_RUNNER_SLOT_POLL"] = saved_poll
         os.environ.pop("ASD_DISK_FLOOR_GIB")
+        saved_cap = os.environ.get("ASD_RUNNER_MAX_LIVE")
+        os.environ["ASD_RUNNER_MAX_LIVE"] = str(slot_census("repo.W-99")[0])   # every slot held by the 3 busy runs
+        rp_ = _R()
+        check("priority: with every slot held a priority run starts at once, never queued, and is marked priority",
+              Runner.take_slot(rp_) is True  # pyright: ignore[reportArgumentType]
+              and any(c[0] == "event" and c[1].startswith("priority: skips the queue") and "hotfix" in c[1] for c in rp_.calls)
+              and any(c[0] == "save" and c[1].get("state") == "running" and c[1].get("priority") is True for c in rp_.calls)
+              and not any(c[0] == "save" and c[1].get("state") == "queued" for c in rp_.calls))
+        os.remove(priority_path("repo.W-99"))
+        rp_ = _Q(); rp_.command = "work-on"
+        check("priority: cleared, the same run queues behind the busy runs again",
+              Runner.take_slot(rp_) is False and any(c[0] == "save" and c[1].get("state") == "queued" for c in rp_.calls))  # pyright: ignore[reportArgumentType]
+        if saved_cap is None: os.environ.pop("ASD_RUNNER_MAX_LIVE")
+        else: os.environ["ASD_RUNNER_MAX_LIVE"] = saved_cap
+        check("priority: a resolve-merge run shares its dossier's mark, a plan-item run does not",
+              priority_key("repo.W-99.resolve-12-13") == "repo.W-99" and priority_key("repo.W-99.plan-D-2") == "repo.W-99.plan-D-2")
+        n_over = slot_overflow("x")
+        write_json(busy_files[1], {"pid": os.getpid(), "state": "running", "priority": True})
+        check("priority: a working priority run counts as over the cap, so a reserved repo still gets its slot",
+              slot_overflow("x") == n_over + 1)
+        write_json(busy_files[1], {"pid": os.getpid(), "state": "running"})
         # a Docker engine below the VM floor queues the run, with stub colima/docker binaries in a temp dir (never the real ones)
         vmbin = os.path.join(tmp, "vmbin"); os.makedirs(vmbin, exist_ok=True)
         open(os.path.join(vmbin, "colima"), "w").write('#!/bin/sh\necho "Filesystem 1024-blocks Used Available Capacity Mounted"\n'
@@ -8106,10 +8174,52 @@ def cmd_active(argv: list[str]) -> int:
     return 0
 
 
+def cmd_priority(a: argparse.Namespace) -> int:
+    """`priority ID`: show the mark; `--on [--reason TEXT]` sets it, `--off` clears it (see "priority dossiers")."""
+    key = key_of(a.root, a.dossier)
+    path, cur = priority_path(key), priority_of(key)
+    if not a.on and not a.off:
+        print(f"{key}: " + (f"priority since {cur.get('since')}" + (f" ({cur['reason']})" if cur.get("reason") else "")
+                            if cur else "not priority"))
+        return 0
+    upd = os.path.join(runs_dir(), key + ".jsonl")
+    if a.off:
+        if cur is None:
+            print(f"{key}: not priority; nothing to clear")
+            return 0
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+        append_line(upd, {"ts": now(), "kind": "update", "text": "priority cleared: the next slot is taken through the queue again"})
+        print(f"{key}: priority cleared")
+        return 0
+    reason = " ".join((a.reason or "").split())[:300]
+    write_json(path, {"since": (cur or {}).get("since") or now(), "reason": reason})
+    append_line(upd, {"ts": now(), "kind": "update", "text": "priority set: its runs skip the queue and the slot cap"
+                      + (f" — {reason}" if reason else "")})
+    print(f"{key}: priority set; its runs skip the queue and the slot cap" + (f" ({reason})" if reason else ""))
+    return 0
+
+
 def main() -> int:
     argv = sys.argv[1:]
     if argv and argv[0] == "active":
         return cmd_active(argv[1:])
+    if argv and argv[0] == "priority":
+        ap = argparse.ArgumentParser(prog="run_dossier.py priority", description="Mark a dossier as priority: its runs skip the slot queue and the cap.")
+        ap.add_argument("id", nargs="?", help="dossier id, e.g. W-123")
+        ap.add_argument("--root", help="repository root (default: the repository of the current directory)")
+        ap.add_argument("--dossier")
+        g = ap.add_mutually_exclusive_group()
+        g.add_argument("--on", action="store_true", help="set the mark")
+        g.add_argument("--off", action="store_true", help="clear the mark")
+        ap.add_argument("--reason", default="", help="with --on: why, shown in the run's updates")
+        a = ap.parse_args(argv[1:])
+        if not resolve(a, ap) or not (a.root and a.dossier):
+            ap.print_usage(sys.stderr)
+            return 2
+        return cmd_priority(a)
     if argv and argv[0] == "chat":
         ap = argparse.ArgumentParser(prog="run_dossier.py chat")
         ap.add_argument("id", nargs="?", help="dossier id, e.g. W-123")

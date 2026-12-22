@@ -49,7 +49,7 @@ try {
   check("initialize: tools capability", init.result?.capabilities?.tools !== undefined)
   const list = await m.rpc("tools/list")
   const names = (list.result?.tools ?? []).map((t: any) => t.name)
-  for (const n of ["runs_overview", "run_detail", "deferred", "stubs", "questions", "question", "runner_log", "answer_question", "reply_question", "message_run", "run_control", "plan_item", "merge_preview", "merge", "block_ruling", "write_summary", "refresh_usage"])
+  for (const n of ["runs_overview", "run_detail", "deferred", "stubs", "questions", "question", "runner_log", "answer_question", "reply_question", "message_run", "run_control", "set_priority", "plan_item", "merge_preview", "merge", "block_ruling", "write_summary", "refresh_usage"])
     check(`tools/list: ${n}`, names.includes(n))
   check("tools/list: every tool has an object schema", (list.result?.tools ?? []).every((t: any) => t.inputSchema?.type === "object"))
 
@@ -70,6 +70,10 @@ try {
   check("arguments are checked", bad.isError === true && /must be one of/.test(bad.content[0].text))
   const nod = await m.call("run_detail", { repo: "demo", id: "W-404" })
   check("an unknown dossier is refused, not an exception", nod.isError === true && /refused \(HTTP 404\)/.test(nod.content[0].text), JSON.stringify(nod))
+  const npr = await m.call("set_priority", { repo: "demo", id: "W-404", on: "yes" })
+  check("set_priority: an unknown dossier is refused", npr.isError === true && /refused \(HTTP 404\)/.test(npr.content[0].text), JSON.stringify(npr))
+  const bpr = await m.call("set_priority", { repo: "demo", id: "W-9", on: "maybe" })
+  check("set_priority: on is yes or no", bpr.isError === true && /must be one of/.test(bpr.content[0].text))
   m.proc.kill()
 
   const other = mcp(port, mkdtempSync(join(tmpdir(), "runs-mcp-elsewhere-")))

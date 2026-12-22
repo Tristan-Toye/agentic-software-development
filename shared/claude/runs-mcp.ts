@@ -47,7 +47,7 @@ const LIVE = ["running", "testing", "waiting", "paused", "queued"]
 function line(r: any): string {
   const b = brief(r)
   const quiet = r.runner?.state === "queued"
-  return [`${b.repo} ${b.id}`, b.run || b.status, b.phase && `phase ${b.phase}`, b.pr && `PR ${b.pr}`, b.openQuestions && `${b.openQuestions} open question(s)`,
+  return [`${b.repo} ${b.id}`, b.run || b.status, b.priority && "priority", b.phase && `phase ${b.phase}`, b.pr && `PR ${b.pr}`, b.openQuestions && `${b.openQuestions} open question(s)`,
     b.merge && `merge ${b.merge}`].filter(Boolean).join(" · ") + ` — ${clip(r.title, 70)}` + (!quiet && b.lastNote ? ` — ${clip(b.lastNote, 180)}` : "")
 }
 function brief(r: any): any {
@@ -58,6 +58,7 @@ function brief(r: any): any {
     run: rn.state ? `${rn.state}${rn.command ? " · " + rn.command : ""}${rn.account ? " · account " + rn.account : ""}` : undefined,
     phase: r.phase && r.phase !== "plan" ? `${r.phase}${r.phaseName ? " · " + r.phaseName : ""}` : undefined,
     pr: r.pr ? `#${r.pr.number} ${r.pr.state}` : undefined,
+    priority: r.priority ? `priority${r.priority.reason ? ": " + clip(r.priority.reason, 120) : ""}` : undefined,
     openQuestions: (r.questions || []).length || undefined,
     deferredOpen: r.deferredOpen || undefined,
     merge: r.merge ? `${r.merge.state}${r.merge.error ? ": " + clip(r.merge.error, 160) : ""}` : undefined,
@@ -224,6 +225,13 @@ const TOOLS: Tool[] = [
     params: [P.repo, P.id, { name: "action", type: "string", description: "start, resume, stop or fix-deferred", enum: ["start", "resume", "stop", "fix-deferred"] },
       { name: "items", type: "array", description: "fix-deferred only: D-ids, e.g. [\"D-1\",\"D-3\"]", optional: true }],
     run: (a) => act(`/api/runs/${enc(a.repo)}/${enc(a.id)}/${a.action}`, a.action === "fix-deferred" && Array.isArray(a.items) ? { items: a.items } : {}),
+  },
+  {
+    name: "set_priority",
+    description: "Marks a dossier as priority, or clears the mark. Every run of a priority dossier skips the slot queue and the maximal number of concurrent runs: it starts at once however many runs work (the disk floor still applies), so it spends budget beyond the cap. The mark stays until cleared.",
+    params: [P.repo, P.id, { name: "on", type: "string", description: "\"yes\" to set the mark, \"no\" to clear it", enum: ["yes", "no"] },
+      { name: "reason", type: "string", description: "on=yes only: why it is urgent, shown in the run's updates", optional: true }],
+    run: (a) => act(`/api/runs/${enc(a.repo)}/${enc(a.id)}/priority`, { on: a.on === "yes", ...(a.on === "yes" && a.reason ? { reason: a.reason } : {}) }),
   },
   {
     name: "plan_item",

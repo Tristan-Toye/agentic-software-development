@@ -53,6 +53,17 @@ export type Run = {
   runKey?: string
   /** Actions pressed whose run has not shown up yet (their buttons are hidden), and the note of one that failed or timed out. */
   pending?: string[]; pendingNotes?: Record<string, string>
+  /** The priority mark (`<repo>.<ID>.priority.json`, scripts/run_dossier.py `priority`): its runs skip the slot queue and the cap. Null when not priority. */
+  priority?: Priority | null
+}
+export type Priority = { since: string; reason: string }
+/** The priority mark's file text as read: null when absent or malformed. */
+export function parsePriority(text: string | null): Priority | null {
+  if (!text) return null
+  try {
+    const j = JSON.parse(text)
+    return j && typeof j === "object" && !Array.isArray(j) ? { since: String(j.since ?? ""), reason: String(j.reason ?? "") } : null
+  } catch { return null }
 }
 
 /**
@@ -1061,12 +1072,13 @@ export function undecidedDeferred(items: DeferredItem[], fixLive: boolean, openQ
   return items.filter((i) => i.state === "open" && (!fixLive || (!!i.question && openQuestions.has(i.question)))).length
 }
 /** Updates, runner state and the owner's rulings are fresh on every request; read async so a slow disk never stalls the server. */
-async function liveStore(r: Run): Promise<Pick<Run, "updates" | "runner" | "running" | "deferred" | "deferredOpen">> {
+async function liveStore(r: Run): Promise<Pick<Run, "updates" | "runner" | "running" | "deferred" | "deferredOpen" | "priority">> {
   const key = r.runKey || `${r.repo}.${r.id}`
-  const [runner, rulings, updates] = await Promise.all([readRunnerAsync(key), readText(ownerRulingsFile(`${r.repo}.${r.id}`)), readUpdatesAsync(key)])
+  const [runner, rulings, updates, pri] = await Promise.all([readRunnerAsync(key), readText(ownerRulingsFile(`${r.repo}.${r.id}`)), readUpdatesAsync(key),
+    readText(join(runsDir(), `${r.repo}.${r.id}.priority.json`))])
   const deferred = applyOwnerRulings(r.deferred, rulings)
   return { updates, runner, running: isRunning(r.status) || runnerActive(runner), deferred,
-    deferredOpen: deferred.items.filter((i) => i.state === "open").length }
+    deferredOpen: deferred.items.filter((i) => i.state === "open").length, priority: parsePriority(pri) }
 }
 /**
  * The owner's own rulings on deferred items, made on the dashboard: `<key>.deferred-owner.json`

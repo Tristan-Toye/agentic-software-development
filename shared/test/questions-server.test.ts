@@ -1153,6 +1153,21 @@ try {
   const argv = readFileSync(argvLog, "utf8").trim().split("\n")
   check("server: the runner got the right argv for start, resume (recorded root) and stop", argv.length === 3 && argv[0] === "W-11 --root " + realpathSync(repoC) + " --command work-on" && argv[1] === "W-13 --root " + recordedRoot + " --command work-on" && argv[2] === "stop W-10 --root " + realpathSync(repoC), JSON.stringify(argv))
   {
+    const prio = (p: string, body: unknown, headers: Record<string, string> = {}) => fetch(`${base}/api/runs/${p}/priority`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) })
+    const on = await prio("repoC/W-11", { on: true, reason: "customer outage" }), off = await prio("repoC/W-11", { on: false })
+    const last = readFileSync(argvLog, "utf8").trim().split("\n").slice(-2)
+    check("server: priority hands --on (with the reason) and --off to the runner with the main checkout",
+      on.status === 200 && off.status === 200 && last[0] === "priority W-11 --root " + realpathSync(repoC) + " --on --reason customer outage" && last[1] === "priority W-11 --root " + realpathSync(repoC) + " --off", JSON.stringify(last))
+    check("server: priority needs a boolean on, a known dossier, the page's origin and POST",
+      (await prio("repoC/W-11", { on: "yes" })).status === 400 && (await prio("repoC/NOPE", { on: true })).status === 404
+      && (await prio("repoC/W-11", { on: true }, { origin: "http://evil.example" })).status === 403 && (await fetch(`${base}/api/runs/repoC/W-11/priority`)).status === 405)
+    writeFileSync(join(runsDir, "repoC.W-11.priority.json"), JSON.stringify({ since: "2026-12-22T10:00:00Z", reason: "customer outage" }))
+    const rv: any = await (await fetch(`${base}/api/runs`)).json()
+    const w11 = (rv.runs ?? []).find((r: any) => r.repo === "repoC" && r.id === "W-11")
+    check("server: the run record carries the priority mark, read fresh", w11?.priority?.reason === "customer outage" && w11.priority.since === "2026-12-22T10:00:00Z", JSON.stringify(w11?.priority))
+    rmSync(join(runsDir, "repoC.W-11.priority.json"))
+  }
+  {
     writeFileSync(join(runsDir, "repoC.W-9.runner.json"), JSON.stringify({ pid: 1, state: "done", stage: 9, root: recordedRoot, started: "2026-11-04T07:00:00Z" }))
     writeFileSync(join(runsDir, "repoC.W-9.jsonl"), JSON.stringify({ ts: "2026-11-04T08:00:00Z", kind: "result", text: "**All done.**", command: "work-on" }) + "\n")
     const tj: any = await (await fetch(`${base}/api/timeline/repoC/W-9`)).json()
