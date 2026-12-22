@@ -466,3 +466,22 @@ prints each `setup` test as `RED-RUN-SETUP: <test> — <line>`; read those lines
 the **same scrutiny label** as the functional PR (`gh pr view N --json labels`, then `gh pr edit M --add-label`)
 # The terminal-write sentence now follows the sentence that runs `pr_review_label.py`
 The terminal write (`status`, `pr`, `adrs`, the closing build-log line) goes on the branch that ships
+
+# #919: fact_gate.py marks a NOTICED line number outside every hunk PRIOR; the reading and ruling sentences now say so
+`NOTICED:` line that names a file of the change, every `OBJECTION:` line a review pass filed
+it is in older code and a tracked follow-up owns it
+In a file the change touched, `fact_gate.py` holds it open until a `FACT-RULED: noticed
+# #917: the round check runs every `[kind: check]` gate on every changed tree; the sentence says "whatever the changed paths are"
+(compile, lint, format, `[kind: check]` gates, the gates the changed paths touch
+# #925: a rule-misfit producer can also be the agent that wrote a NOTICED line
+It says that a producer of `fact_gate.py` flags code that is right
+# #897: `--no-warmup` became `--warm` / `--no-warm` (the old flag stays an alias)
+`--no-warmup` skips it, for a stack that is already compiled
+It warms up like `capture`;
+`--no-warmup` skips that.
+# #917: the Phase 2 gates-list sentence now names derived-document and choke-point checkers as `[kind: check]` gates
+Mark a cheap checker script (a docs, schema or dossier checker) ` [kind: check]` when you write the list
+# #917: the Phase 6 round-check sentence says each `[kind: check]` gate runs on every changed tree
+**A round check after every round, and one over the whole change on the final head.**
+# #893: the reviewer return gained an `out_of_round` field next to `unreached`
+[ "<a SCOPE location the reviewer did not read in full>" ], "notes":
