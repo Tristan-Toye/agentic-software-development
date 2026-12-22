@@ -1890,20 +1890,49 @@ def referenced_types_block(found: list[tuple[str, str, str]], unresolved: list[s
     return "\n\n".join(parts)
 
 
-def add_referenced_types(ctx: dict, fields: dict[str, Field], contract_text: str) -> None:
+def add_referenced_types(ctx: dict, fields: dict[str, Field], contract_text: str) -> list[tuple[str, str]]:
     """Append the elided views of the existing types the contract reads to
     SUPPORT (after anything --set gave), and warn on stdout for each name that
     could not be resolved. CONTRACT stays the contract files' bytes, so
-    CONTRACT_HASH is unchanged."""
+    CONTRACT_HASH is unchanged. Returns the (file, name) of each view."""
     args = ctx["args"]
     found, unresolved = resolve_referenced_types(contract_text, ctx["root"], ctx.get("contract_ref"), args.contract_paths)
     block = referenced_types_block(found, unresolved)
     if not block:
-        return
+        return []
     if unresolved:
         print("compose_payloads: WARNING — type(s) the contract reads not found in the tree: %s" % ", ".join(unresolved))
     mine = fields.get("SUPPORT")
     value = (mine.value.rstrip("\n") + "\n\n" if mine and mine.value.strip() else "") + block
+    fields["SUPPORT"] = Field("SUPPORT", value, block=True)
+    return [(rel, name) for name, rel, _view in found]
+
+
+PRIVATE_SOURCES_MAX = 40
+
+
+def add_private_sources(ctx: dict, fields: dict[str, Field], roots: list[tuple[str, str]]) -> None:
+    """Append the source text of each module-private declaration that a staged type reaches to SUPPORT
+    (#929), e.g. the `const` behind `export type X = z.infer<typeof privateShape>`, with what it names
+    in turn. No import can name it, so the block says it is a read-only reference. A type whose whole
+    closure is exported adds nothing."""
+    root, ref = ctx["root"], ctx.get("contract_ref")
+    contract = {os.path.relpath(p if os.path.isabs(p) else os.path.join(root, p), root).replace(os.sep, "/")
+                for p in ctx["args"].contract_paths}
+    read = lambda rel: tree_read(root, ref, rel)
+    view = lambda rel, name: type_view(read(rel), name)
+    found = [n for n in ss.private_closure(roots, read, view) if n[0] not in contract]
+    blocks = ["# type-source %s (%s; existing, %s)\n%s"
+              % (name, ss.PRIVATE_MARK if private else "exported; a module-private shape leads to or from it",
+                 rel, text)
+              for rel, name, private, _kind, text in found[:PRIVATE_SOURCES_MAX]]
+    if not blocks:
+        return
+    if len(found) > PRIVATE_SOURCES_MAX:
+        blocks.append("# type-source: %d more declaration(s) not staged: %s"
+                      % (len(found) - PRIVATE_SOURCES_MAX, ", ".join(n[1] for n in found[PRIVATE_SOURCES_MAX:])))
+    mine = fields.get("SUPPORT")
+    value = (mine.value.rstrip("\n") + "\n\n" if mine and mine.value.strip() else "") + "\n\n".join(blocks)
     fields["SUPPORT"] = Field("SUPPORT", value, block=True)
 
 
@@ -1943,19 +1972,22 @@ def collaborator_signatures(root: str, ref: str | None, contract_paths: list[str
     return out[:COLLABORATORS_MAX]
 
 
-def add_collaborators(ctx: dict, fields: dict[str, Field]) -> None:
+def add_collaborators(ctx: dict, fields: dict[str, Field]) -> list[tuple[str, str]]:
     """Append `# collaborator` signature blocks to SUPPORT for what the contract files import and the
-    unit's tests must mock (#857), after anything --set or the type views already put there."""
+    unit's tests must mock (#857), after anything --set or the type views already put there. Returns the
+    (file, name) of each collaborator."""
     found = collaborator_signatures(ctx["root"], ctx.get("contract_ref"), ctx["args"].contract_paths)
     mine = fields.get("SUPPORT")
     have = mine.value if mine else ""
     blocks = ["# collaborator %s (existing, %s; signature only, from the contract commit)\n%s" % (n, rel, sig)
               for n, rel, sig in found
               if not re.search(r"\b(?:function|def|const|class|interface|type|enum)\s+%s\b" % re.escape(n), have)]
+    roots = [(rel, n) for n, rel, _sig in found]
     if not blocks:
-        return
+        return roots
     value = (have.rstrip("\n") + "\n\n" if have.strip() else "") + "\n\n".join(blocks)
     fields["SUPPORT"] = Field("SUPPORT", value, block=True)
+    return roots
 
 
 def compose_unit_test_author(ctx: dict) -> list[Field]:
@@ -2012,8 +2044,8 @@ def compose_unit_test_author(ctx: dict) -> list[Field]:
         "SUPPORT", "SHARED_IDIOM", "SEAM_FACTS", "DELIVERY_CHANGE", "CITATION", "FAILURES", "CORRECTION",
         "CENSUS", "TEST_FORM_RULES",
     })
-    add_referenced_types(ctx, fields, contract_text)
-    add_collaborators(ctx, fields)
+    staged_types = add_referenced_types(ctx, fields, contract_text)
+    add_private_sources(ctx, fields, staged_types + add_collaborators(ctx, fields))
     if "FAILURES" in fields and not is_placeholder(fields["FAILURES"].value) \
             and "BASELINE_COUNTS_FROM" not in fields:
         fields["BASELINE_COUNTS_FROM"] = Field("BASELINE_COUNTS_FROM", placeholder(
@@ -2229,7 +2261,7 @@ def compose_integration_test_author(ctx: dict) -> list[Field]:
         "DELIVERY_CHANGE", "SUPPORT", "FAILURES", "CORRECTION", "CENSUS", "CITATION",
         "CI_ENVIRONMENT", "TEST_FORM_RULES",
     })
-    add_referenced_types(ctx, fields, contract_text)
+    add_private_sources(ctx, fields, add_referenced_types(ctx, fields, contract_text))
     if "FAILURES" in fields and not is_placeholder(fields["FAILURES"].value) \
             and "BASELINE_COUNTS_FROM" not in fields:
         fields["BASELINE_COUNTS_FROM"] = Field("BASELINE_COUNTS_FROM", placeholder(
@@ -3931,6 +3963,52 @@ def selftest_blind_inputs(failures: list[str]) -> None:
         check("#857: a collaborator's body is never staged", "REPOBODY" not in csupport and "NOTIFYBODY" not in csupport, csupport)
         check("#857: a package import and the contract's own member are not staged", "zod" not in csupport and "placeOrder" not in csupport, csupport)
         for rel in ts_files:
+            os.remove(os.path.join(root, rel))
+
+        # --- #929: the module-private schemas behind an exported type reach SUPPORT ---
+        zod_files = {
+            "src/price.ts": "import { CostModel, Plain } from \"./model\";\n"
+                            "export function price(model: CostModel, plain: Plain): number { throw new Error(\"todo\"); }\n",
+            "src/model.ts": "import { type CostModelDefinition } from \"./definition\";\n"
+                            "export interface CostModel { definition: CostModelDefinition }\n"
+                            "export interface Plain { id: PlainId }\nexport type PlainId = string;\n",
+            "src/definition.ts": "import { z } from \"zod\";\nimport { moneySchema as money } from \"./money\";\n\n"
+                                 "const rowSchema = z.object({ amount: money, label: z.string() });\n\n"
+                                 "/** The stored shape. */\n"
+                                 "const definitionShape = z.strictObject({\n  rows: z.array(rowSchema),\n"
+                                 "  total: z.number(),\n});\n\n"
+                                 "export type CostModelDefinition = z.infer<typeof definitionShape>;\n",
+            "src/money.ts": "import { z } from \"zod\";\n\n"
+                            "const currency = z.enum([\"EUR\"]);\n"
+                            "export const moneySchema = z.object({ cents: z.number(), currency });\n",
+        }
+        for rel, body in zod_files.items():
+            with open(os.path.join(root, rel), "w", encoding="utf-8") as fh:
+                fh.write(body)
+        for kind, name in (("unit-test-author", "UT-zod.md"), ("integration-test-author", "IT-zod.md")):
+            rc, ztext, out = compose_to(name, pre, ["--contract-paths", "src/price.ts"], kind=kind)
+            zsupport = parsed_field(ztext, "SUPPORT") or ""
+            marked = ["# type-source %s (%s; existing, src/%s)" % (n, ss.PRIVATE_MARK, f)
+                      for n, f in (("definitionShape", "definition.ts"), ("rowSchema", "definition.ts"),
+                                   ("currency", "money.ts"))]
+            check("#929: %s gets the private shape and the schemas it composes, each marked module-private" % kind,
+                  rc == 0 and all(m in zsupport for m in marked) and "const definitionShape = z.strictObject({" in zsupport
+                  and "/** The stored shape. */" in zsupport and "const rowSchema = z.object(" in zsupport,
+                  zsupport or out)
+            check("#929: %s gets the exported declarations on the way, not marked" % kind,
+                  "# type-source CostModelDefinition (exported;" in zsupport
+                  and "# type-source moneySchema (exported;" in zsupport, zsupport)
+        for rel, body in {"src/price.ts": "import { Plain } from \"./model\";\n"
+                                          "export function price(plain: Plain): number { throw new Error(\"todo\"); }\n"}.items():
+            with open(os.path.join(root, rel), "w", encoding="utf-8") as fh:
+                fh.write(body)
+        _TREE_CACHE.clear()
+        rc, ztext, _ = compose_to("UT-plain.md", pre, ["--contract-paths", "src/price.ts"])
+        zsupport = parsed_field(ztext, "SUPPORT") or ""
+        check("#929: a type whose whole closure is exported stages no source excerpt",
+              rc == 0 and "interface Plain" in zsupport and "type-source" not in zsupport
+              and ss.PRIVATE_MARK not in zsupport, zsupport)
+        for rel in zod_files:
             os.remove(os.path.join(root, rel))
 
         # --- #403 ---

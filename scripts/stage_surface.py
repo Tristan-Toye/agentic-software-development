@@ -13,12 +13,15 @@ items; an author then returns GAP: for a shape past the cut). This script writes
       (a type-alias chain included), as line ranges with their doc comments, not the whole file (#825)
       a `const` member (`export const X = z.strictObject({...})`, an `as const` table) is staged with its
       whole initializer, up to 200 lines (#871)
+      in a TS/JS file, a declaration the module does not export (`type X = z.infer<typeof privateShape>`)
+      is staged too, with what it names in the same file, and its header says `module-private` (#929)
   stage_surface.py check --root X FILE...
       exit 1 when a staged surface differs from its source slice, or ends mid-item
       (unbalanced braces/brackets in the slice)
   stage_surface.py --selftest
 
-Each staged part is `<!-- stage_surface: PATH @ REF lines A-B of N -->` then the lines verbatim.
+Each staged part is `<!-- stage_surface: PATH @ REF lines A-B of N -->` then the lines verbatim; a
+module-private part adds `(module-private: ...)` before the `-->`.
 """
 from __future__ import annotations
 
@@ -33,7 +36,9 @@ PASCAL = re.compile(r"\b[A-Z][a-z0-9]+(?:[A-Z][A-Za-z0-9]*)+\b")
 MAX_DECL = 20000
 MAX_CONST_LINES = 200  # a `const` member's initializer is staged whole, up to this many lines (#871)
 CONST_DECL = re.compile(r"^(?:export\s+)?(?:declare\s+)?const\s+(?!enum\b)([A-Za-z_$][A-Za-z0-9_$]*)", re.M)
-HEADER = re.compile(r"^<!-- stage_surface: (?P<path>.+) @ (?P<ref>\S+) lines (?P<a>\d+)-(?P<b>\d+) of (?P<n>\d+) -->$")
+HEADER = re.compile(r"^<!-- stage_surface: (?P<path>.+) @ (?P<ref>\S+) lines (?P<a>\d+)-(?P<b>\d+) of (?P<n>\d+)"
+                    r"(?: \([^)]*\))? -->$")
+PRIVATE_MARK = "module-private: read-only reference, cannot be imported"
 
 
 def show(root: str, ref: str, path: str) -> list[str]:
@@ -130,37 +135,170 @@ def reach(seeds: list[str], pool: list[str]) -> tuple[set[str], set[str]]:
     return reached, {n for n in reached if n in index}
 
 
-def symbol_ranges(src: list[str], symbols: list[str]) -> list[tuple[int, int]]:
+def symbol_ranges(src: list[str], symbols: list[str], path: str = "") -> list[tuple[int, int, bool]]:
     """1-based line ranges of the declarations of `symbols` and the same-file declarations they reach,
-    each widened upward over its doc comment and attribute lines, merged and sorted."""
+    each widened upward over its doc comment and attribute lines, merged and sorted. The third item is
+    True for a declaration a TS/JS module does not export (#929)."""
     text = "".join(src)
     starts = [0]
     for line in src:
         starts.append(starts[-1] + len(line))
     decls = declarations(text)
+    top: dict[str, dict] = {}
+    hidden: list[str] = []
+    if language_of(path) == "ts":
+        top = top_declarations(text)
+        # #929: `reach` follows PascalCase names only; a private `const fooShape` is found here
+        hidden = [n for _rel, n, _private, kind, _text in
+                  private_closure([(path, s) for s in symbols], lambda rel: text if rel == path else "",
+                                  keep_roots=True)
+                  if kind not in ("function", "arrow")]
     want: set[str] = set()
-    todo = list(symbols)
-    spans: list[tuple[int, int]] = []
+    todo = list(symbols) + hidden
+    spans: list[tuple[int, int, bool]] = []
     while todo:
         name = todo.pop()
         if name in want or name not in decls:
             continue
         want.add(name)
+        private = name in top and not top[name]["exported"]
         for a, b in decls[name]:
             todo.extend(code_names(text[a:b]))
             first = max(i for i in range(len(src)) if starts[i] <= a)
             last = max(i for i in range(len(src)) if starts[i] < max(b, a + 1))
             while first > 0 and src[first - 1].lstrip().startswith(("///", "//", "/**", "*", "#", "@", "[")):
                 first -= 1
-            spans.append((first + 1, last + 1))
+            spans.append((first + 1, last + 1, private))
     spans.sort()
-    merged: list[tuple[int, int]] = []
-    for a, b in spans:
-        if merged and a <= merged[-1][1] + 1:
-            merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+    merged: list[tuple[int, int, bool]] = []
+    for a, b, private in spans:
+        if merged and a <= merged[-1][1] + 1 and private == merged[-1][2]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], b), private)
         else:
-            merged.append((a, b))
+            merged.append((a, b, private))
     return merged
+
+
+# --- declarations a module does not export, and what they name (#929) ----------------------------------
+TOP_DECL = re.compile(r"^(?P<export>export\s+(?:default\s+)?)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?"
+                      r"(?P<kw>const\s+enum|const|let|var|function\b\s*\*?|class|interface|type|enum)\s+"
+                      r"(?P<name>[A-Za-z_$][A-Za-z0-9_$]*)", re.M)
+TOP_STOP = re.compile(r"^(?:export|import)\b", re.M)
+EXPORT_LIST = re.compile(r"^export\s+(?:type\s+)?\{([^}]*)\}(?!\s*from)", re.M)
+EXPORT_DEFAULT = re.compile(r"^export\s+default\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*;?[ \t]*$", re.M)
+ARROW_INIT = re.compile(r"=\s*(?:async\s+)?(?:function\b|(?:<[^=]*>\s*)?\([^()]*(?:\([^()]*\)[^()]*)*\)\s*"
+                        r"(?::[^=;]*)?=>|[A-Za-z_$][A-Za-z0-9_$]*\s*=>)")
+NOT_CODE = re.compile(r'''"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`|//[^\n]*|/\*.*?\*/''', re.S)
+# a name that is neither a property (`a.name`, but `...name` counts) nor an object key (`name:`)
+VALUE_NAME = re.compile(r"(?<![A-Za-z0-9_$])(?:(?<=\.\.\.)|(?<!\.))([A-Za-z_$][A-Za-z0-9_$]*)(?![A-Za-z0-9_$])(?!\s*\??:)")
+PRIVATE_MAX_NODES = 200
+
+
+def top_declarations(text: str) -> dict[str, dict]:
+    """{name: {kind, exported, text}} for every top-level declaration of a TS/JS module. The text is the
+    source with its leading comment lines; a function (`function`, `arrow`) gives its signature only, never
+    its body."""
+    listed: set[str] = set(EXPORT_DEFAULT.findall(text))
+    for block in EXPORT_LIST.findall(text):
+        listed.update(re.sub(r"^type\s+", "", part.strip()).split(" as ")[0].strip() for part in block.split(","))
+    found = list(TOP_DECL.finditer(text))
+    stops = sorted({m.start() for m in found} | {m.start() for m in TOP_STOP.finditer(text)})
+    out: dict[str, dict] = {}
+    for m in found:
+        name, kw = m.group("name"), m.group("kw")
+        stop = next((s for s in stops if s > m.start()), len(text))
+        kind = "function" if kw.startswith("function") else kw
+        if kw == "const" and ARROW_INIT.search(text[m.start():stop].split(";")[0]):
+            kind = "arrow"
+        if kind in ("function", "arrow"):
+            body = signature_of(text, name, "ts")
+        else:
+            end = decl_end(text, m.start() if kw == "const" else m.start("kw"))
+            lines = text[m.start():min(end, stop)].rstrip().split("\n")
+            while lines and lines[-1].lstrip().startswith(("//", "/*", "*")):
+                lines.pop()
+            body = "\n".join(lines).rstrip()
+        head = text[:m.start()].split("\n")[:-1]
+        docs: list[str] = []
+        while head and head[-1].lstrip().startswith(("//", "/*", "*")):
+            docs.insert(0, head.pop())
+        item = out.setdefault(name, {"kind": kind, "exported": False, "text": ""})
+        item["exported"] = item["exported"] or bool(m.group("export")) or name in listed
+        item["text"] = "\n".join(filter(None, [item["text"], "\n".join(docs + [body])]))
+    return out
+
+
+def local_imports(text: str) -> dict[str, tuple[str, str]]:
+    """{local name: (module specifier, exported name)} for the named imports of a TS/JS file."""
+    out: dict[str, tuple[str, str]] = {}
+    for m in TS_IMPORT.finditer(text):
+        brace = re.search(r"\{([^}]*)\}", m.group(1))
+        for part in (brace.group(1).split(",") if brace else []):
+            words = re.sub(r"^\s*type\s+", "", part).split()
+            if words:
+                out[words[-1]] = (m.group(2), words[0])
+    return out
+
+
+def private_closure(roots: list[tuple[str, str]], read, class_view=None,
+                    keep_roots: bool = False) -> list[tuple[str, str, bool, str, str]]:
+    """[(file, name, private, kind, text)]: what a reader of the `roots` types (each (file, name)) needs
+    because a declaration on the way is module-private (#929). The walk follows every name a declaration
+    uses that its module declares or imports by a relative path. It returns each private declaration, what
+    a private one names in turn, and the exported declarations that lead to one. A closure that is all
+    exported returns nothing. `class_view(file, name)` gives a class without its method bodies."""
+    modules: dict[str, tuple[dict, dict]] = {}
+
+    def module(rel: str) -> tuple[dict, dict]:
+        if rel not in modules:
+            body = read(rel) if language_of(rel) == "ts" else ""
+            modules[rel] = (top_declarations(body), local_imports(body))
+        return modules[rel]
+
+    nodes: dict[tuple[str, str], dict] = {}
+    edges: dict[tuple[str, str], list[tuple[str, str]]] = {}
+    todo = [r for r in roots if r[1] in module(r[0])[0]]
+    while todo and len(nodes) < PRIVATE_MAX_NODES:
+        key = todo.pop(0)
+        if key in nodes:
+            continue
+        rel, name = key
+        decls, imports = module(rel)
+        item = dict(decls[name])
+        if item["kind"] == "class" and class_view:
+            item["text"] = class_view(rel, name) or item["text"]
+        nodes[key] = item
+        edges[key] = []
+        for used in VALUE_NAME.findall(NOT_CODE.sub(" ", item["text"])):
+            if used == name:
+                continue
+            if used in decls:
+                edges[key].append((rel, used))
+            elif used in imports:
+                spec, exported = imports[used]
+                hit = resolve_module(spec, "ts", rel, read)
+                if hit and exported in module(hit[0])[0]:
+                    edges[key].append((hit[0], exported))
+        todo.extend(edges[key])
+
+    back: dict[tuple[str, str], list[tuple[str, str]]] = {}
+    for key, targets in edges.items():
+        for target in targets:
+            back.setdefault(target, []).append(key)
+
+    def spread(start: list, graph: dict) -> set:
+        seen, queue = set(start), list(start)
+        while queue:
+            for nxt in graph.get(queue.pop(), []):
+                if nxt not in seen:
+                    seen.add(nxt)
+                    queue.append(nxt)
+        return seen
+
+    private = [k for k, item in nodes.items() if not item["exported"]]
+    keep = spread(private, edges) | spread(private, back)
+    return [(k[0], k[1], not item["exported"], item["kind"], item["text"])
+            for k, item in nodes.items() if k in keep and (keep_roots or k not in roots)]
 
 
 # --- the imports of a contract file and the signatures they bring in (#857) ----------------------------
@@ -343,11 +481,12 @@ def stage(root: str, ref: str, name: str, specs: list[str]) -> str:
         if "#" in spec:
             path, _, names = spec.partition("#")
             src = show(root, ref, path)
-            ranges = symbol_ranges(src, [n for n in names.split(",") if n])
+            ranges = symbol_ranges(src, [n for n in names.split(",") if n], path)
             if not ranges:
                 raise SystemExit("stage_surface: no declaration of %s in %s" % (names, path))
-            for a, b in ranges:
-                out.append("<!-- stage_surface: %s @ %s lines %d-%d of %d -->\n" % (path, ref, a, b, len(src)))
+            for a, b, private in ranges:
+                mark = " (%s)" % PRIVATE_MARK if private else ""
+                out.append("<!-- stage_surface: %s @ %s lines %d-%d of %d%s -->\n" % (path, ref, a, b, len(src), mark))
                 out.extend(src[a - 1:b])
                 if not out[-1].endswith("\n"):
                     out.append("\n")
@@ -446,6 +585,27 @@ def selftest() -> int:
         ok("a semicolon-terminated const is staged", "z.object({ a: z.string() });" in zs, zs)
         ok("an unnamed const stays out", "zzz" not in zs, zs)
         ok("a const surface checks clean", check(tmp, stage(tmp, "HEAD", "zod", ["s.ts#CreateUser,ROLES"])) == [])
+        # --- #929: a module-private schema behind an exported type ---
+        private = ("import { z } from \"zod\"\n\n"
+                   "const rowSchema = z.object({ cents: z.number() })\n\n"
+                   "const definitionShape = z.strictObject({\n  rows: z.array(rowSchema),\n})\n\n"
+                   "export type Definition = z.infer<typeof definitionShape>\n\n"
+                   "export const Unrelated = z.object({ zzz: z.string() })\n")
+        with open(os.path.join(tmp, "p.ts"), "w") as fh:
+            fh.write(private)
+        git("add", "p.ts")
+        git("commit", "-qm", "p")
+        target = stage(tmp, "HEAD", "priv", ["p.ts#Definition"])
+        ps = open(target).read()
+        parts = {"".join(body).strip(): PRIVATE_MARK in line
+                 for line, (_meta, body) in zip([l for l in ps.splitlines() if l.startswith("<!--")], parts_of(ps))}
+        ok("#929: the private shape and the schema it composes are staged and marked",
+           any("const definitionShape" in b and marked for b, marked in parts.items())
+           and any("const rowSchema" in b and marked for b, marked in parts.items()), ps)
+        ok("#929: the exported type is not marked", any("type Definition" in b and not marked for b, marked in parts.items()), ps)
+        ok("#929: an unreached declaration stays out", "zzz" not in ps, ps)
+        ok("#929: a marked surface checks clean", check(tmp, target) == [], check(tmp, target))
+        ok("#929: an all-exported closure has no mark", PRIVATE_MARK not in zs, zs)
         # --- #857: the imports of a contract file and the signatures they bring in ---
         ts_src = ("import { fetchOrder, type Row, save as persist } from \"./repo\"\n"
                   "import { z } from \"zod\"\n"

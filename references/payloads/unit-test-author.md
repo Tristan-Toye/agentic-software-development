@@ -277,6 +277,15 @@ staged contract can never leak into a commit.
   slice, not a whole file: `stage_surface.py stage --root X --ref <sha>
   --name <n> PATH#Type[,Type2]` writes only those declarations and the
   same-file declarations they reach, with their doc comments.
+- **`SUPPORT` stages a module-private declaration that a staged type reaches
+  (#929).** In TypeScript and JavaScript, `export type X = z.infer<typeof
+  privateShape>` gives no shape, and no import can name `privateShape`.
+  `compose_payloads.py` adds a `# type-source <name>` block for that
+  declaration and for each name it uses in turn, through relative imports
+  too. The block of a private one says `module-private: read-only reference,
+  cannot be imported`. A function gives its signature only. `stage_surface.py
+  stage ... PATH#X` stages the private declarations of that one file and marks
+  their headers the same way.
 - **`SUPPORT` stages the signature of every collaborator the unit must mock
   (#857).** `compose_payloads.py` reads the imports of each contract file at the
   contract commit (TS/JS named imports, Python from-imports), and for each
