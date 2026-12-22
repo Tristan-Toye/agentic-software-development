@@ -205,8 +205,8 @@ const textOf = (content: unknown): string =>
 
 // The orchestrator commands as the transcript records them: `<command-name>/<plugin>:work-on</command-name>` when typed
 // in a terminal, or the bare `/<plugin>:work-on W-1` line a runner stage starts with (no tag). Every pipeline command
-// whose session orchestrates agents counts: work-on, stub, plan, fix-deferred, resolve-merge, after-merge.
-const PIPELINE_CMDS = "work-on|stub|plan|fix-deferred|resolve-merge|after-merge"
+// whose session orchestrates agents counts: work-on, stub, plan, fix-deferred, resolve-merge, after-merge, quick-fix.
+const PIPELINE_CMDS = "work-on|stub|plan|fix-deferred|resolve-merge|after-merge|quick-fix"
 const WORK_ON_RE = new RegExp(`<command-name>\\/?(?:[\\w.-]+:)?(?:${PIPELINE_CMDS})<\\/command-name>|^\\s*\\/(?:[\\w.-]+:)?(?:${PIPELINE_CMDS})\\b`, "m")
 
 // Reads the head of the transcript (first 1 MB, whole lines) as parsed lines.

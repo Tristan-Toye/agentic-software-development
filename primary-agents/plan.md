@@ -2,11 +2,11 @@
 description: >-
   Turn any description (ticket key, bug report, stack trace, feature idea) into
   a buildable dossier: problem with anchored evidence, approach, CONTRACT,
-  disjoint work packages, falsifiable acceptance criteria. You investigate and
-  write it yourself; the owner approves the frame and the one-way doors, and
-  a contract reviewer and a coherence reviewer check it before /work-on. The
-  only command that writes `status: ready`.
-argument-hint: <ticket key (Jira or Linear) | file path | free-form description>
+  disjoint work packages, falsifiable acceptance criteria. Small bugs go to
+  /quick-fix. You investigate and write it yourself; the owner approves the
+  frame and the one-way doors, and a contract reviewer and a coherence reviewer
+  check it before /work-on. The only command that writes `status: ready`.
+argument-hint: <ticket key (Jira or Linear) | file path | free-form description> [--full-plan]
 ---
 
 # /plan — a description in, a buildable dossier out
@@ -148,9 +148,14 @@ review verdict. Write each note for a person reading on a phone: plain
 sentences, markdown bullets or a small table where they help, and never
 commands, paths, SHAs or log output.
 
-## Phase 0 — Mode: is `.discovery/` committed?
+## Phase 0 — Mode: is `.discovery/` committed? Then the quick-fix gate
 
 Read `${PLUGIN_ROOT}/references/plan/phase-0.md` at the start of this phase.
+After the mode check comes the **quick-fix gate**. When it passes, the input is
+a small, well-understood bug, and the run stops planning. Under the runner the
+session ends with `RUNNER: QUICK-FIX <brief>` and a `/quick-fix` run makes the
+fix. Interactively this session runs `skills/quick-fix/SKILL.md` itself. No
+dossier is written either way. `--full-plan` in the arguments skips the gate.
 
 ## Phase 1 — Frame: what is asked, and is it worth building
 
