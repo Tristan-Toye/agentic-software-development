@@ -10,6 +10,9 @@ also occurs at another place as a CURRENT-STATE block (`path:a-b == other:c-d`),
 text. A block is a reason to look, never a verdict: the lens judges whether it is a missed reuse
 or a deliberate copy.
 
+In TypeScript and JavaScript it also reports a copy that is smaller than a window: an expression
+or an object literal that the change wrote and that the repository holds twice or more.
+
 # Usage
 
     rf_duplicates.py --root DIR --base SHA [--head HEAD] [--max N=30] [--include-tests]
@@ -46,6 +49,25 @@ the same wherever they occur, and none of them is copied logic (`rf_value_sets.p
 repeated list of values). The twin is another file, or the same file with no overlap. A block
 length counts normalised lines, not file lines.
 
+# Repeated expressions and object literals
+
+TypeScript and JavaScript only. The script compares tokens, so spacing, comments, line breaks,
+quote style and trailing commas do not count. String contents do count, unlike in a window: in a
+span this small they carry the meaning. Two kinds are compared:
+
+- An expression of 11 tokens or more that computes something: it has a ternary, a logical, a
+  comparison (`<` and `>` alone do not count: they also write generics and JSX) or an arithmetic
+  operator. Identifiers and numbers count.
+- An object literal of 9 tokens or more with two `key: value` entries or more. Numbers and the
+  object a field is read from do not count, so `{ day: row.day, n: 1 }` is
+  `{ day: input.day, n: 2 }`: those are the parameters of the helper that is missing.
+
+A repeat is reported when the change added a line of one of its places. It prints in the same form
+as a window block, with a length in file lines. A repeat inside a larger reported one is dropped.
+
+The check cannot see a rule that the change states inline although a predicate already answers it
+(`isAllowedPair`): the two texts differ. That stays the reviewer's judgement.
+
 Exit codes: 0 the report printed (blocks or none); 2 unusable input (not a git repository, an
 unknown base).
 
@@ -55,6 +77,7 @@ No third-party imports: this runs wherever python3 does.
 from __future__ import annotations
 
 import argparse
+import bisect
 import contextlib
 import io
 import json
@@ -77,6 +100,15 @@ TRIVIAL = re.compile(r"^[\W_]*$")
 IMPORT = re.compile(r"^(use|import|using|from\s+\S+\s+import)\b|^export\s*\*")
 TS_LIST_OPEN = re.compile(r"^(import\b|export\s+(type\s+)?\{)[^;]*\{[^}]*$|^export\s+(type\s+)?\{[^}]*$")
 MAX_TWINS = 50
+MIN_EXPR_TOKENS = 11  # `a < b ? a + b : b + a`
+MIN_OBJECT_TOKENS = 9  # `{ num: 1n, den: 3n }`
+TOKEN = re.compile(r""""[^"\n]*"|'[^'\n]*'|`[^`]*`|\d[\w.]*|[A-Za-z_$#][\w$]*|===|!==|\.\.\.|=>|==|!=|<=|>=|&&=|\|\|=|\?\?="""
+                   r"""|&&|\|\||\?\?|\?\.|\?:|</|/>|\+\+|--|\*\*=|\+=|-=|\*=|/=|%=|\*\*|\S""")
+OPERATORS = {"?", "&&", "||", "??", "===", "!==", "==", "!=", "<=", ">=", "+", "-", "*", "/", "%", "**"}
+ASSIGN = {"=", "+=", "-=", "*=", "/=", "%=", "**=", "&&=", "||=", "??="}
+ENDS = ASSIGN | {";", ",", "=>", "</", "/>", "return", "throw", "const", "let", "var", "export", "default", "case", "else", "yield"}
+OBJECT_AFTER = {"=", "(", "[", ",", ":", "?", "&&", "||", "??", "return", "..."}
+CONTINUES = OPERATORS | ASSIGN | {".", "?.", ":", "=>"}  # a line break beside one of these ends nothing
 
 
 def comment_only(line: str, ext: str) -> bool:
@@ -138,6 +170,152 @@ def load(root: str, path: str) -> tuple[list[int], list[int]]:
     return nums, hs
 
 
+def spans(toks: list[str], lines: list[int]) -> list[tuple[str, int, int]]:
+    """(kind, first token, last token) of each object literal and each computing expression."""
+    out: list[tuple[str, int, int]] = []
+    opened: list[tuple[int, bool]] = []  # per open bracket: its token, whether it opens an object literal
+    seg: list[int | None] = [None]  # per bracket level: the first token of the expression being read
+
+    def close(end: int) -> None:
+        a, seg[-1] = seg[-1], None
+        if a is None:
+            return
+        if end - a > 2 and toks[a + 1] == ":":  # `key: <expression>`
+            a += 2
+        depth, computes = 0, False
+        for t in toks[a:end + 1]:
+            if t in ("(", "[", "{"):
+                depth += 1
+            elif t in (")", "]", "}"):
+                depth -= 1
+            elif depth == 0 and t in OPERATORS:
+                computes = True
+        if computes and end - a + 1 >= MIN_EXPR_TOKENS:
+            out.append(("expression", a, end))
+
+    for i, t in enumerate(toks):
+        prev = toks[i - 1] if i else ""
+        if i and lines[i] > lines[i - 1] and prev not in CONTINUES | {"(", "[", "{", ","} \
+                and t not in CONTINUES | {"?", ")", "]", "}"}:
+            close(i - 1)
+        if t in ("(", "[", "{"):
+            literal = t == "{" and (prev in OBJECT_AFTER or (prev == "{" and i > 1 and toks[i - 2] == "="))
+            if t == "{" and not literal:
+                close(i - 1)
+            elif seg[-1] is None:
+                seg[-1] = i
+            opened.append((i, literal))
+            seg.append(None)
+        elif t in (")", "]", "}"):
+            if not opened:
+                close(i - 1)
+                continue
+            close(i - 1)
+            seg.pop()
+            a, literal = opened.pop()
+            # `{ a, b } = x` and `({ a, b }: Props)` take an object apart; they build none
+            if literal and i - a + 1 >= MIN_OBJECT_TOKENS and toks[i + 1:i + 2] not in (["="], [":"]) and keyed(toks[a + 1:i]) >= 2:
+                out.append(("object", a, i))
+        elif t in ENDS:
+            close(i - 1)
+        elif seg[-1] is None:
+            seg[-1] = i
+    close(len(toks) - 1)
+    return out
+
+
+def keyed(body: list[str]) -> int:
+    """The `key: value` entries of a brace body; 0 when a `;` shows that it is a block or a type."""
+    depth, start, n = 0, 0, 0
+    for i, t in enumerate(body):
+        if t in ("(", "[", "{"):
+            depth += 1
+        elif t in (")", "]", "}"):
+            depth -= 1
+        elif depth == 0 and t == ";":
+            return 0
+        elif depth == 0 and t == ",":
+            start = i + 1
+        elif depth == 0 and t == ":" and i == start + 1:
+            n += 1
+    return n
+
+
+def shape(kind: str, toks: list[str]) -> tuple[str, ...]:
+    """The comparable form of one span."""
+    out: list[str] = []
+    for i, t in enumerate(toks):
+        nxt = toks[i + 1] if i + 1 < len(toks) else ""
+        if t == "," and nxt in (")", "]", "}"):
+            continue
+        if t[0] == "'":
+            t = '"%s"' % t[1:-1]
+        elif kind == "object" and t[0].isdigit():
+            t = "0"
+        elif kind == "object" and nxt in (".", "?.") and (t[0].isalpha() or t[0] in "_$") and (not i or toks[i - 1] not in (".", "?.")):
+            t = "$"
+        out.append(t)
+    return (kind, *out)
+
+
+def shapes_of(path: str, text: str) -> list[tuple[tuple[str, ...], int, int, int, int]]:
+    """(shape, first token, last token, first line, last line) of each span of one file."""
+    try:
+        masked = code_nav.ts_mask(text)[0]
+    except (code_nav.ParseError, RecursionError):
+        return []
+    starts = [0] + [m.end() for m in re.finditer("\n", masked)]
+    found = list(TOKEN.finditer(masked))
+    toks = [text[m.start():m.end()] for m in found]  # the mask keeps offsets; strings keep their text
+    lines = [bisect.bisect_right(starts, m.start()) for m in found]
+    return [(shape(kind, toks[a:b + 1]), a, b, lines[a], lines[b]) for kind, a, b in spans(toks, lines)]
+
+
+def repeats(root: str, files: list[str], changed: set[str], added: dict[str, set[int]]) -> list[dict]:
+    """Blocks for the expressions and object literals the change wrote that exist twice or more."""
+    def read(path: str) -> str:
+        try:
+            with open(os.path.join(root, path), encoding="utf-8", errors="replace") as fh:
+                return fh.read(code_nav.MAX_FILE_BYTES)
+        except OSError:
+            return ""
+
+    ts = [p for p in files if os.path.splitext(p)[1] in code_nav.TS_EXTS]
+    mine = {p: shapes_of(p, read(p)) for p in ts if p in changed}
+    wanted = {s[0] for p, found in mine.items() for s in found if added[p].intersection(range(s[3], s[4] + 1))}
+    if not wanted:
+        return []
+    # a file that lacks a word of every wanted shape holds none of them: do not tokenise it
+    words = [sorted({t for t in k[1:] if t != "$" and (t[0].isalpha() or t[0] in "_$")}, key=len, reverse=True) for k in wanted]
+    places: dict[tuple, list[tuple[str, int, int, int, int]]] = defaultdict(list)
+    for p in ts:
+        found = mine.get(p)
+        if found is None:
+            text = read(p)
+            if not any(all(w in text for w in need) for need in words):
+                continue
+            found = shapes_of(p, text)
+        for k, a, b, first, last in found:
+            if k in wanted and not any(q == p and a <= pb and pa <= b for q, pa, pb, _, _ in places[k]):
+                places[k].append((p, a, b, first, last))
+
+    def is_new(at: tuple[str, int, int, int, int]) -> bool:
+        return at[0] in changed and bool(added[at[0]].intersection(range(at[3], at[4] + 1)))
+
+    claimed: list[tuple[str, int, int]] = []
+    out = []
+    for k, found in sorted(places.items(), key=lambda kv: (-len(kv[0]), kv[1][0])):
+        new = [at for at in found if is_new(at) and not any(p == at[0] and a <= at[1] and at[2] <= b for p, a, b in claimed)]
+        if len(found) < 2 or not new:
+            continue
+        at = new[0]
+        claimed += [(p, a, b) for p, a, b, _, _ in found]
+        out.append({"path": at[0], "start": at[3], "end": at[4], "lines": at[4] - at[3] + 1,
+                    "twins": [{"path": p, "start": first, "end": last, "lines": last - first + 1}
+                              for p, a, b, first, last in found if (p, a) != (at[0], at[1])]})
+    return out
+
+
 def find_blocks(root: str, base: str, head: str, include_tests: bool) -> tuple[list[dict], int]:
     """(blocks, number of changed source files scanned)."""
     paths, added = rs.added_lines(root, base, head)
@@ -190,7 +368,10 @@ def find_blocks(root: str, base: str, head: str, include_tests: bool) -> tuple[l
             runs.append(run)
         for r in runs:
             blocks.append(make_block(files, nums, p, r, fi))
-    return dedupe(blocks), len(changed)
+    windows = dedupe(blocks)
+    small = [b for b in repeats(root, files, changed, added)
+             if not any(w["path"] == b["path"] and w["start"] <= b["start"] and b["end"] <= w["end"] for w in windows)]
+    return sorted(windows + small, key=lambda b: (-b["lines"], b["path"], b["start"])), len(changed)
 
 
 def make_block(files: list[str], nums: list[list[int]], path: str,
@@ -283,6 +464,67 @@ BODY = [
 ]
 
 
+def repeat_cases(repo: str, check) -> None:
+    """The copies smaller than a window: an expression or an object literal."""
+    os.makedirs(repo)
+
+    def run(*args: str) -> None:
+        subprocess.run(["git", "-C", repo, "-c", "user.email=t@t", "-c", "user.name=t", *args], capture_output=True, check=True)
+
+    def change(files: dict[str, str]) -> list[str]:
+        for rel, text in files.items():
+            with open(os.path.join(repo, rel), "w", encoding="utf-8") as fh:
+                fh.write(text)
+        run("add", "-A")
+        run("commit", "-q", "-m", "c")
+        return report(repo, "HEAD~1", "HEAD", 30)[0]
+
+    run("init", "-q")
+    old = "export const left = (a: string, b: string) => (a.length > 0 && b.length > 0 ? a + b : b)\n"
+    run("commit", "-q", "--allow-empty", "-m", "root")
+    change({"old.ts": old + old.replace("left", "right")})
+
+    lines = change({"rates.ts": "export const RATES = {\n  third: { num: 1n, den: 3n },\n  half: { num: 1n, den: 2n },\n"
+                                "  fifth: { num: 1n, den: 5n },\n}\n"})
+    check("shape 1: table entries that spell the same construction", lines == ["rates.ts:2-2  ==  rates.ts:3-3  (1 lines) (+1 more places)"], lines)
+    lines = change({"pair-a.ts": "export function a1(a: string, b: string) {\n  const key = a < b ? a + b : b + a\n  return seen.has(key)\n}\n",
+                    "pair-b.ts": "export function b1(a: string, b: string) {\n  return cache.get(a < b ? a + b : b + a);\n}\n"})
+    check("shape 2: the same pair key in two places", lines == ["pair-a.ts:2-2  ==  pair-b.ts:2-2  (1 lines)"], lines)
+    lines = change({"write.ts": """export async function saveOne(input: Entry) {
+  await db.from("entries").upsert(
+    { user_id: input.userId, day: input.day, amount: input.amount },
+    { onConflict: "user_id,day" },
+  )
+}
+
+export async function saveMany(rows: Entry[]) {
+  await db.from("entries").upsert(
+    rows.map((row) => ({
+      user_id: row.userId,
+      day: row.day,
+      amount: row.amount,
+    })),
+    { onConflict: "user_id,day" },
+  )
+}
+"""})
+    check("shape 3: a write and its batch form repeat the field mapping", lines == ["write.ts:3-3  ==  write.ts:10-14  (1 lines)"], lines)
+    lines = change({"short.ts": "const s = a + b\nconst t = a + b\nconst u = x?.y\nconst v = x?.y\nsend({ id })\nsend({ id })\n"
+                                "const [p, setP] = useState<string>(\"\")\nconst [q, setQ] = useState<string>(\"\")\n"})
+    check("a short common expression twice is not flagged", lines == [], lines)
+    lines = change({"old.ts": old + old.replace("left", "right") + "export const added = 1\n"})
+    check("a repeat only in unchanged lines is not flagged", lines == [], lines)
+    lines = change({"third.ts": old.replace("left", "third")})
+    check("a new copy of an old expression is flagged, with every place",
+          lines == ["third.ts:1-1  ==  old.ts:1-1  (1 lines) (+1 more places)"], lines)
+    lines = change({"fail.ts": 'fail({ ok: false, error: "no token" })\nfail({ ok: false, error: "bad body" })\n'})
+    check("object literals that differ in a string are not flagged", lines == [], lines)
+    lines = change({"take.ts": "const { id: a, name: b, size: c } = one\nconst { id: a, name: b, size: c } = two\n",
+                    "view.tsx": "export const V = () => <div className=\"a b\"><span>{one}</span></div>\n"
+                                "export const W = () => <div className=\"a b\"><span>{one}</span></div>\n"})
+    check("destructuring and JSX markup are not flagged", lines == [], lines)
+
+
 def selftest() -> int:
     failures = []
 
@@ -300,6 +542,7 @@ def selftest() -> int:
           normalise('  let  a = "hello world";', ".rs") == 'leta="";', normalise('  let  a = "hello world";', ".rs"))
 
     with tempfile.TemporaryDirectory() as tmp:
+        repeat_cases(os.path.join(tmp, "shapes"), check)
         repo = os.path.join(tmp, "repo")
         os.makedirs(os.path.join(repo, "src"))
         os.makedirs(os.path.join(repo, "tests"))

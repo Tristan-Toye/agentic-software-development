@@ -109,6 +109,10 @@ ${PLUGIN_ROOT}/scripts/review_context.py --root X --dossier <live dossier>
 reason; that never blocks the round.
 Its measured facts include `rf_cochange.py`: the files that usually change with a
 changed file and did not, a reason to look and never a verdict.
+They include `rf_duplicates.py`: copied blocks, and in TypeScript and JavaScript
+repeated expressions and object literals on the lines this change wrote. The
+check does not find a rule that code states inline although a predicate already
+answers it (`isAllowedPair`): that stays the reviewer's judgement.
 
 **Answer the measured facts, once per sweep and again at the exit.** Run
 `python3 ${PLUGIN_ROOT}/scripts/fact_gate.py --root X --base <baseline>
