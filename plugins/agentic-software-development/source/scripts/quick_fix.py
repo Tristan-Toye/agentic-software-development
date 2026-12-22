@@ -1,10 +1,17 @@
 #!/usr/bin/env python3
 """The record of a /quick-fix run: one JSON line per fix, for the dashboard's timeline.
 
-    quick_fix.py record --root R --branch B --pr URL --cause "<one line>" [--ticket KEY] [--base BR] [--files N] [--summary TEXT]
+    quick_fix.py record --root R --branch B --pr URL --cause "<one line>" [--ticket KEY] [--base BR] [--files N] [--summary TEXT] [--commit SHA]
     quick_fix.py list   --root R [--limit N]
     quick_fix.py gui-check --root R --changed a,b [--browser]
     quick_fix.py pr-gate   --root R --changed a,b [--browser] --proofs DIR [--bug-viewport NAME] [--proof-lens-ok]
+    quick_fix.py owner-pr  --root R --file PATH --line N
+
+`owner-pr` finds the open pull request that owns the root cause: one whose own change (its diff against its base,
+`git diff -U0 origin/<base>...origin/<head>`) adds or changes line N of PATH as the PR's head has it. A fix of a bug that
+an unmerged PR brought in goes onto that PR's branch as one commit instead of a pull request of its own. Prints
+`OWNER-PR: #<n> <head> -> <base> (<title>)` with `live run: <key>` when a live run of a dossier the title names holds
+that branch (then the fix may not be pushed there), and a JSON line. Exit 0 one owner, 4 none, 3 several, 2 error.
 
 A UI fix (a changed file matches `proofs.gui.paths`, or `--browser`: the bug was seen in a browser) may not open its
 pull request without Playwright proofs: `pr-gate` exits 1 (`PR-GATE: blocked`) unless DIR (`.discovery/proofs/<ID>`)
@@ -14,7 +21,8 @@ UI fix whose proofs were not attached (`--proofs-attached`).
     quick_fix.py --selftest
 
 `record` appends to `$ASD_AGENTIC_DIR` (else `~/.agentic`), `quick-fix/<repo>.jsonl`: {at, branch, pr, base, ticket,
-cause, files, summary}. No dossier exists for a quick fix; this line and the pull request are its whole trace.
+cause, files, summary, commit}. `--commit` is the fix's commit when it went onto the branch of the pull request that owns
+the cause (`owner-pr`); BRANCH and PR are then that pull request's. No dossier exists for a quick fix; this line and the pull request are its whole trace.
 The dashboard reads it through `GET /api/quick-fix/<repo>` (shared/questions/quickfix.ts).
 Python 3 standard library only.
 """
@@ -24,6 +32,7 @@ import argparse
 import datetime
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -110,11 +119,11 @@ def pr_gate(info: dict, proofs: str, bug_viewport: str = "", lens_ok: bool = Fal
 
 
 def record(root: str, branch: str, pr: str, cause: str, ticket: str = "", base: str = "", files: int = 0, summary: str = "",
-           gui: bool = False, proofs_attached: bool = False) -> dict:
+           gui: bool = False, proofs_attached: bool = False, commit: str = "") -> dict:
     if gui and not proofs_attached:
         raise ValueError("a UI fix is recorded only with its proofs attached to the PR (--proofs-attached)")
     body = {"gui": bool(gui), "proofs": bool(proofs_attached), "at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "branch": branch, "pr": pr, "base": base,
-            "ticket": ticket, "cause": cause, "files": int(files), "summary": summary}
+            "ticket": ticket, "cause": cause, "files": int(files), "summary": summary, "commit": commit}
     path = record_path(root)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "a", encoding="utf-8") as f:
@@ -136,6 +145,72 @@ def read_all(root: str, limit: int = 20) -> list:
     return out[-limit:][::-1]
 
 
+HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", re.M)
+TITLE_ID = re.compile(r"\b([A-Z][A-Z0-9]*-\d+)\b")
+LIVE = ("running", "testing", "waiting", "queued", "paused", "parked")
+
+
+def covers(diff_text: str, line: int) -> bool:
+    """Whether a `git diff -U0` adds or changes LINE of the new file (a hunk `+start,count` with count 0 only deletes)."""
+    for m in HUNK.finditer(diff_text or ""):
+        start, count = int(m.group(1)), int(m.group(2) if m.group(2) is not None else 1)
+        if count and start <= line < start + count:
+            return True
+    return False
+
+
+def _git(root: str, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", root, *args], capture_output=True, text=True, timeout=120)
+
+
+def open_prs(root: str) -> list:
+    """The repository's open pull requests (number, url, title, head, base), through the git host's one door."""
+    import git_host
+    p = subprocess.run(git_host.command(root) + ["pr", "list", "--state", "open", "--limit", "200", "--json",
+                                                 "number,url,title,headRefName,baseRefName"],
+                       cwd=root, capture_output=True, text=True, timeout=120)
+    if p.returncode != 0:
+        raise RuntimeError((p.stderr or p.stdout or "pr list failed").strip()[:300])
+    return json.loads(p.stdout or "[]")
+
+
+def live_runs(root: str, title: str) -> list:
+    """The live runs of the dossiers a pull request's title names (`<repo>.<ID>.runner.json` in a live state)."""
+    d = os.environ.get("ASD_RUNS_DIR") or os.path.join(os.path.expanduser("~"), ".agentic", "runs")
+    out = []
+    for ident in dict.fromkeys(TITLE_ID.findall(title or "")):
+        key = f"{repo_name(root)}.{ident}"
+        try:
+            with open(os.path.join(d, key + ".runner.json"), encoding="utf-8") as f:
+                state = (json.load(f) or {}).get("state")
+        except (OSError, ValueError):
+            continue
+        if state in LIVE:
+            out.append(key)
+    return out
+
+
+def owner_pr(root: str, path: str, line: int, prs: list | None = None) -> dict:
+    """{owner, several, touching}: the open PR whose own change covers PATH:LINE (as its head has the file), every such
+    PR when more than one does, and the other open PRs that change PATH elsewhere (context for the brief)."""
+    prs = open_prs(root) if prs is None else prs
+    _git(root, "fetch", "-q", "origin")
+    hits, touching = [], []
+    for pr in prs:
+        head, base = str(pr.get("headRefName") or ""), str(pr.get("baseRefName") or "")
+        if not head or not base:
+            continue
+        d = _git(root, "diff", "-U0", f"origin/{base}...origin/{head}", "--", path)
+        if d.returncode != 0 or not d.stdout.strip():
+            continue
+        row = {"number": pr.get("number"), "url": pr.get("url", ""), "title": pr.get("title", ""), "head": head, "base": base}
+        if covers(d.stdout, line):
+            hits.append(dict(row, live=live_runs(root, row["title"])))
+        else:
+            touching.append(row["number"])
+    return {"owner": hits[0] if len(hits) == 1 else None, "several": hits if len(hits) > 1 else [], "touching": touching}
+
+
 def selftest() -> int:
     fails = []
 
@@ -153,12 +228,13 @@ def selftest() -> int:
         record(repo, "fix/other", "https://x/pr/2", "off by one")
         rows = read_all(repo)
         check("newest first, two rows", [r["branch"] for r in rows] == ["fix/other", "fix/hydration"])
-        check("fields kept", rows[1]["ticket"] == "ENG-1" and rows[1]["files"] == 2 and rows[1]["base"] == "main")
+        check("fields kept", rows[1]["ticket"] == "ENG-1" and rows[1]["files"] == 2 and rows[1]["base"] == "main" and rows[1]["commit"] == "")
         check("file is <dir>/quick-fix/demo.jsonl", record_path(repo) == os.path.join(t, "agentic", "quick-fix", "demo.jsonl"))
         with open(record_path(repo), "a") as f:
             f.write("{broken\n")
         check("a broken line is skipped", len(read_all(repo)) == 2)
         check("limit", len(read_all(repo, 1)) == 1)
+        check("a fix on the owning PR keeps its commit", record(repo, "feat/w-7", "https://x/pr/7", "c", commit="abc1234")["commit"] == "abc1234")
         try:
             record(repo, "fix/ui", "u", "c", gui=True)
             refused = False
@@ -179,13 +255,45 @@ def selftest() -> int:
         check("complete proofs pass", pr_gate(info, pd, "mobile", True) == [])
         json.dump({"phase": "after", "files": [shot("desktop")]}, open(os.path.join(pd, "after", "manifest.json"), "w"))
         check("the bug's viewport missing from the after bundle blocks", any("mobile" in w for w in pr_gate(info, pd, "mobile", True)))
+        diff = "@@ -10,0 +11,2 @@\n+a\n+b\n@@ -20 +22 @@\n-x\n+y\n@@ -30,3 +33,0 @@\n-c\n"
+        check("a hunk covers the lines it adds or changes, a deletion covers none",
+              covers(diff, 11) and covers(diff, 12) and covers(diff, 22) and not covers(diff, 13) and not covers(diff, 33) and not covers("", 1))
+        g = lambda cwd, *a: subprocess.run(["git", "-C", cwd, "-c", "user.name=t", "-c", "user.email=t@t", *a], capture_output=True, text=True, check=True)
+        bare, work = os.path.join(t, "origin.git"), os.path.join(t, "work")
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", bare], check=True)
+        subprocess.run(["git", "clone", "-q", bare, work], check=True, capture_output=True)
+        open(os.path.join(work, "app.py"), "w").write("".join(f"line {i}\n" for i in range(1, 11)))
+        g(work, "checkout", "-q", "-b", "main")
+        g(work, "add", "app.py"); g(work, "commit", "-qm", "base"); g(work, "push", "-q", "origin", "main")
+        g(work, "checkout", "-q", "-b", "feat/w-7")
+        open(os.path.join(work, "app.py"), "w").write("".join(f"line {i}\n" if i != 4 else "broken 4\n" for i in range(1, 11)))
+        g(work, "commit", "-qam", "w-7"); g(work, "push", "-q", "origin", "feat/w-7")
+        g(work, "checkout", "-q", "main"); g(work, "checkout", "-q", "-b", "feat/w-8")
+        open(os.path.join(work, "app.py"), "w").write("".join(f"line {i}\n" if i != 9 else "other 9\n" for i in range(1, 11)))
+        g(work, "commit", "-qam", "w-8"); g(work, "push", "-q", "origin", "feat/w-8")
+        prs = [{"number": 7, "url": "u7", "title": "W-7: the change", "headRefName": "feat/w-7", "baseRefName": "main"},
+               {"number": 8, "url": "u8", "title": "W-8: another", "headRefName": "feat/w-8", "baseRefName": "main"}]
+        os.environ["ASD_RUNS_DIR"] = os.path.join(t, "runs")
+        os.makedirs(os.environ["ASD_RUNS_DIR"])
+        found = owner_pr(work, "app.py", 4, prs)
+        check("the PR whose own change holds the cause line owns it; one that changes the file elsewhere only touches it",
+              (found["owner"] or {}).get("number") == 7 and found["owner"]["live"] == [] and found["touching"] == [8] and not found["several"])
+        check("a cause line no open PR changed has no owner", owner_pr(work, "app.py", 2, prs)["owner"] is None)
+        with open(os.path.join(os.environ["ASD_RUNS_DIR"], f"{repo_name(work)}.W-7.runner.json"), "w") as f:
+            json.dump({"state": "waiting"}, f)
+        check("a live run of the dossier the title names is reported", owner_pr(work, "app.py", 4, prs)["owner"]["live"] == [f"{repo_name(work)}.W-7"])
+        twice = prs + [{"number": 9, "url": "u9", "title": "fix", "headRefName": "feat/w-7", "baseRefName": "main"}]
+        check("two PRs that both change the line are several, no owner", owner_pr(work, "app.py", 4, twice)["owner"] is None
+              and [h["number"] for h in owner_pr(work, "app.py", 4, twice)["several"]] == [7, 9])
     print(f"{len(fails)} failed" if fails else "all passed")
     return 1 if fails else 0
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="the /quick-fix record")
-    ap.add_argument("action", nargs="?", choices=("record", "list", "gui-check", "pr-gate"))
+    ap.add_argument("action", nargs="?", choices=("record", "list", "gui-check", "pr-gate", "owner-pr"))
+    ap.add_argument("--file", default="")
+    ap.add_argument("--line", type=int, default=0)
     ap.add_argument("--changed", default="")
     ap.add_argument("--browser", action="store_true")
     ap.add_argument("--proofs", default="")
@@ -200,6 +308,7 @@ def main() -> int:
     ap.add_argument("--base", default="")
     ap.add_argument("--files", type=int, default=0)
     ap.add_argument("--summary", default="")
+    ap.add_argument("--commit", default="")
     ap.add_argument("--limit", type=int, default=20)
     ap.add_argument("--selftest", action="store_true")
     a = ap.parse_args()
@@ -211,7 +320,7 @@ def main() -> int:
             return 2
         gui = is_gui(a.root, split(a.changed), a.browser)["gui"]
         try:
-            print(json.dumps(record(a.root, a.branch, a.pr, a.cause, a.ticket, a.base, a.files, a.summary, gui, a.proofs_attached)))
+            print(json.dumps(record(a.root, a.branch, a.pr, a.cause, a.ticket, a.base, a.files, a.summary, gui, a.proofs_attached, a.commit)))
         except ValueError as e:
             print(f"RECORD-REFUSED: {e}", file=sys.stderr)
             return 1
@@ -230,6 +339,24 @@ def main() -> int:
     if a.action == "list":
         print(json.dumps(read_all(a.root, a.limit), indent=1))
         return 0
+    if a.action == "owner-pr":
+        if not (a.file and a.line > 0):
+            print("owner-pr needs --file PATH and --line N (the root cause)", file=sys.stderr)
+            return 2
+        try:
+            found = owner_pr(a.root, a.file, a.line)
+        except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as e:
+            print(f"OWNER-PR: error — {e}")
+            return 2
+        o = found["owner"]
+        if o:
+            print(f"OWNER-PR: #{o['number']} {o['head']} -> {o['base']} ({o['title']})" + (f"; live run: {', '.join(o['live'])}" if o["live"] else ""))
+        elif found["several"]:
+            print("OWNER-PR: several — " + ", ".join(f"#{h['number']} {h['head']}" for h in found["several"]))
+        else:
+            print("OWNER-PR: none")
+        print(json.dumps(found))
+        return 0 if o else (3 if found["several"] else 4)
     ap.print_usage(sys.stderr)
     return 2
 

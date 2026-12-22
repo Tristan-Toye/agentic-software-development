@@ -38,7 +38,13 @@ the `result` event ends a turn and the turn's RUNNER: line decides:
                                 dossier back to /plan: the run ends done, the
                                 dossier is set to planned, and a /plan run of
                                 the dossier starts (queued for a slot) with no
-                                question to the owner
+                                question to the owner; a /quick-fix run that ends
+                                REPLAN (the fix is not small after all) starts a full
+                                /plan of its input instead, which skips the quick-fix gate
+    RUNNER: QUICK-FIX <brief>   /plan only: the quick-fix gate of Phase 0 passed.
+                                The /plan run ends done, and a /quick-fix run of the same
+                                input starts (queued for a slot) from the brief file,
+                                instead of the next /plan stage
     RUNNER: FAILED <why>, or no RUNNER: line, or a crashed process
                                 state failed; a question to the owner: retry
                                 the stage, or stop
@@ -487,7 +493,7 @@ def human_reset(text: str, now_s: float) -> float | None:
 KEEPALIVE_MSG = "RUNNER KEEPALIVE: reply with exactly OK and do nothing else."
 NUDGE = ("RUNNER: your last turn ended without a RUNNER: line and nothing has happened since. "
          "If you were waiting on a background command or workflow, check its result now and continue. "
-         "Every turn must end with a RUNNER: line (STAGE-DONE, WAITING, DONE, REPLAN or FAILED).")
+         "Every turn must end with a RUNNER: line (STAGE-DONE, WAITING, DONE, REPLAN, QUICK-FIX or FAILED).")
 
 # A question id from ask_owner.py: `<repo>.<ID>.Qn` (or a bare `Qn`).
 QUESTION_ID = re.compile(r"(?:^|\.)Q\d+$")
@@ -527,7 +533,7 @@ FOLLOWUP_NEXT = ("\n\nRUNNER INSTRUCTION for this follow-up (the runner's text, 
 CI_RED_NEXT = "Next step: fix and push, then wait again the same way."
 # The line repeats on every timeout, so it names both cases: read alone, "wait once more" would ask for one more wait each time.
 CI_TIMEOUT_NEXT = "Next step: after the first timeout of a head, wait once more the same way; after the second, ask the owner."
-MARKER = re.compile(r"^RUNNER:\s*(STAGE-DONE|WAITING|DONE|REPLAN|FAILED|ENV)\b[ \t]*(.*)$")
+MARKER = re.compile(r"^RUNNER:\s*(STAGE-DONE|WAITING|DONE|REPLAN|QUICK-FIX|FAILED|ENV)\b[ \t]*(.*)$")
 # A FAILED whose reason says the owner sent the dossier back to /plan is a REPLAN under an older wording.
 REPLAN_WORDS = re.compile(r"\b(sent|send|sending|go(?:es|ing)?)\s+back\s+to\s+/?plan\b|\bre-?plan(?:ned|ning)?\b.*\b(ruling|ruled|owner)\b", re.I)
 
@@ -601,9 +607,18 @@ def run_key(root: str, dossier: str, command: str = "work-on", items: str = "") 
     """The run's key: `<repo>.<ID>`, and for a `plan` run of a routed deferred item `<repo>.<ID>.plan-<D-n>`, so the
     planners of several items run at once, beside the source dossier's own run. A `resolve-merge` run of given PRs is
     `<repo>.<ID>.resolve-<pr>`: the runner starts one for a conflicting parent PR while the dossier's own session waits on
-    its child's CI, and a second run under the dossier's own key would be refused as live."""
+    its child's CI, and a second run under the dossier's own key would be refused as live. A `quick-fix` run, which a /plan
+    run's quick-fix gate starts in its place, is `<repo>.<ID>.quick-fix` (`.quick-fix-<D-n>` for a routed item's plan)."""
+    if command == "quick-fix":
+        return key_of(root, dossier) + ".quick-fix" + (f"-{items}" if items else "")
     return key_of(root, dossier) + (f".plan-{items}" if command == "plan" and items else "") + (
         f".resolve-{items.replace(',', '-')}" if command == "resolve-merge" and items else "")
+
+
+def brief_path(key: str) -> str:
+    """The gate brief of a quick-fix run KEY: /plan's quick-fix gate writes it, the runner copies it here (beside the run's
+    records, where a restart finds it again) and the run's first message names it."""
+    return os.path.join(runs_dir(), key + ".brief.md")
 
 
 def check_ident(value: str, what: str) -> None:
@@ -1707,7 +1722,7 @@ def owner_replied_since(key: str, since: str) -> bool:
 
 def repo_of_key(key: str) -> str:
     """The repo name of a run key `<repo>.<ID>` (or `<repo>.<ID>.plan-<D-n>`): what key_of/run_key put in front of the ID."""
-    return re.sub(r"\.(?:plan|resolve)-[^.]+$", "", key).rpartition(".")[0] or key
+    return re.sub(r"\.(?:plan-[^.]+|resolve-[^.]+|quick-fix(?:-[^.]+)?)$", "", key).rpartition(".")[0] or key
 
 
 def slot_census_by_repo(me: str) -> tuple[dict[str, int], list[tuple[tuple[int, str], str]]]:
@@ -2178,6 +2193,9 @@ class Runner:
             return f"/{PLUGIN}:work-on {self.dossier} plan-branch={self.plan_branch}"
         if self.seed:
             return f"/{PLUGIN}:plan the description in {self.seed} (read that file first: it is the whole brief, a free-form description, not a dossier)"
+        if self.command == "quick-fix":
+            return (f"/{PLUGIN}:quick-fix the gate brief in {brief_path(self.key)} (read that file first: /plan's quick-fix gate "
+                    "passed and wrote it; it holds the input, the gate's reading and its evidence)")
         return f"/{PLUGIN}:{self.command} {self.dossier}" + (f" {self.items}" if self.items and self.command in ITEM_COMMANDS else "")
 
     def unit_sessions(self) -> bool:
@@ -2344,7 +2362,7 @@ class Runner:
         self.send(self.command_line())
         extra = False
         hand = self.handoff()
-        note = replan_note(self.key) if self.command == "plan" and not self.items and not self.seed else ""
+        note = replan_note(self.key) if self.command == "plan" else ""
         if note:
             # Without the reason the re-plan reads a dossier that says `planned`, finds every section present and ends
             # "already complete"; the build then refuses the same plan again (W-238, 2026-12-10).
@@ -3761,7 +3779,16 @@ class Runner:
                 if not self.take_slot(first=True):
                     return "stopped", ""
             self.reply_only = None
-            if verb in ("STAGE-DONE", "DONE", "REPLAN"):
+            if verb == "QUICK-FIX":
+                brief = self.gate_brief(rest)
+                if not brief:
+                    self.send("RUNNER: QUICK-FIX takes the path of the gate brief that exists, and only a /plan run may end with it "
+                              "(references/plan/phase-0.md, \"The quick-fix gate\"). Write the brief, or go on with Phase 1 when the "
+                              "gate did not pass, and end the turn again.")
+                    quiet = True
+                    continue
+                rest = brief
+            if verb in ("STAGE-DONE", "DONE", "REPLAN", "QUICK-FIX"):
                 # #239: ending the process kills the background work it started, silently. Hold the end until it is done.
                 bg = self.background()
                 if bg and holds < HOLD_MAX:
@@ -3796,6 +3823,9 @@ class Runner:
             if verb == "REPLAN":
                 self.end_process()
                 return "replan", rest or "sent back to /plan"
+            if verb == "QUICK-FIX":
+                self.end_process()
+                return "quickfix", rest
             if verb == "FAILED":
                 kill_group(self.proc)
                 self.end_process()
@@ -4123,6 +4153,8 @@ class Runner:
                 return rc
             if outcome == "replan":
                 return self.replan(detail)
+            if outcome == "quickfix":
+                return self.hand_to_quick_fix(detail)
             if outcome == "stopped":
                 self.end_process()
                 return self.finish("stopped", "stopped", 3)
@@ -4276,10 +4308,57 @@ class Runner:
         except (OSError, subprocess.TimeoutExpired) as e:
             self.log(f"could not apply the review label: {e}")
 
+    def gate_brief(self, rest: str) -> str:
+        """The absolute path of the gate brief a `RUNNER: QUICK-FIX <brief>` line names: a file that exists, of a /plan run;
+        "" otherwise (the session is told and ends the turn again)."""
+        path = (rest or "").strip().strip("`'\"").split()[0] if (rest or "").strip() else ""
+        if self.command != "plan" or not path:
+            return ""
+        path = path if os.path.isabs(path) else os.path.join(self.root, path)
+        return os.path.abspath(path) if os.path.isfile(path) else ""
+
+    def hand_to_quick_fix(self, brief: str) -> int:
+        """`RUNNER: QUICK-FIX <brief>`: /plan's quick-fix gate passed. The /plan run ends done, and a /quick-fix run of the
+        same input (the key `<key>.quick-fix`) starts detached in place of the next /plan stage, from a copy of the brief
+        beside the run's records; it queues for a slot like any run. A brief that cannot be copied ends the run failed."""
+        qkey = run_key(self.root, self.dossier, "quick-fix", self.items)
+        try:
+            text = open(brief, encoding="utf-8").read()
+            os.makedirs(runs_dir(), exist_ok=True)
+            tmp = brief_path(qkey) + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                fh.write(text)
+            os.replace(tmp, brief_path(qkey))
+        except (OSError, UnicodeDecodeError) as e:
+            return self.finish("failed", f"the quick-fix gate passed, but its brief {brief} could not be copied: {e}", 1)
+        rc = self.finish("done", "a quick fix: the gate passed, so /quick-fix makes the fix instead of a full plan", 0)
+        try:
+            detach([self.dossier, "--root", self.root, "--command", "quick-fix"] + (["--items", self.items] if self.items else []),
+                   self.root, self.dossier, qkey)
+            self.event("quick fix started: /quick-fix " + self.dossier + " (it starts when a slot frees)", "done")
+        except OSError as e:
+            self.event(f"could not start the quick fix: {e}; start /plan again from the dashboard", "done")
+        return rc
+
     def replan(self, why: str) -> int:
         """`RUNNER: REPLAN`: the dossier goes back to /plan. Not a failure and not a question: the run ends done, the
         dossier is set to planned, and a /plan run of the same dossier is started detached; it queues for a slot like any
-        run. Its checkpoints start empty: the /work-on ones belong to another command (run() clears them)."""
+        run. Its checkpoints start empty: the /work-on ones belong to another command (run() clears them).
+        A /quick-fix run that ends REPLAN found the fix is not small (or could not reproduce the bug): no dossier exists,
+        and a /plan run of the same input starts with the reason as its note, which tells it to skip the quick-fix gate."""
+        if self.command == "quick-fix":
+            pkey = run_key(self.root, self.dossier, "plan", self.items)
+            write_json(replan_note_path(pkey), {"ts": now(), "why": QUICK_FIX_REFUSED + why, "from": "quick-fix"})
+            rc = self.finish("done", f"not a quick fix after all, sent to /plan: {why}", 0)
+            if os.environ.get("ASD_RUNNER_REPLAN", "1") == "0":
+                return rc
+            try:
+                detach([self.dossier, "--root", self.root, "--command", "plan"] + (["--items", self.items] if self.items else []),
+                       self.root, self.dossier, pkey)
+                self.event("full plan started: /plan " + self.dossier + " (it starts when a slot frees)", "done")
+            except OSError as e:
+                self.event(f"could not start the plan: {e}; start /plan from the dashboard", "done")
+            return rc
         set_dossier_status(self.root, self.dossier, "planned", self.log)
         write_json(replan_note_path(self.key), {"ts": now(), "why": why})
         rc = self.finish("done", f"sent back to /plan: {why}", 0)
@@ -4299,7 +4378,7 @@ class Runner:
         /work-on. Committed mode with the plan PR still open: /work-on stacked on the plan branch (`plan-branch=`), which
         forks from the stub as always and cherry-picks the plan commits (work-on Phase 2). A plan that did not reach
         ready, or a ready copy found nowhere, is logged and left to the owner. `ASD_RUNNER_REQUEUE=0` turns it off."""
-        if self.command == "plan" and not self.items and not self.seed:
+        if self.command == "plan":
             try:
                 os.remove(replan_note_path(self.key))   # the reason was for this /plan run, which ended done
             except OSError:
@@ -4458,12 +4537,23 @@ def replan_note_path(key: str) -> str:
     return os.path.join(runs_dir(), key + ".replan.json")
 
 
+# The start of the reason a /quick-fix run hands back to /plan: the plan's Phase 0 skips its quick-fix gate on it.
+QUICK_FIX_REFUSED = "QUICK-FIX: refused. "
+
+
 def replan_note(key: str) -> str:
-    """What a /plan run is told when a build sent its dossier back (`RUNNER: REPLAN <why>`), or "". The record stays
-    until that /plan run ends done (`requeue_build` removes it), so a restarted stage is told again."""
-    why = str((read_json(replan_note_path(key), {}) or {}).get("why") or "").strip()
+    """What a /plan run is told when a build sent its dossier back (`RUNNER: REPLAN <why>`), or a /quick-fix run found
+    the fix is not small, or "". The record stays until that /plan run ends done (`requeue_build` removes it), so a
+    restarted stage is told again."""
+    note = read_json(replan_note_path(key), {}) or {}
+    why = str(note.get("why") or "").strip()
     if not why:
         return ""
+    if note.get("from") == "quick-fix" or why.startswith(QUICK_FIX_REFUSED):
+        return ("The quick-fix gate of this /plan run passed, but the /quick-fix run it started found that the fix is not a "
+                "quick fix, and sent it back with this reason:\n" + why[:4000] + "\n"
+                "Skip the quick-fix gate in Phase 0 (it has run) and plan in full from Phase 1. What the quick fix found (the "
+                "cause with file:line, the reproduction) seeds Phase 2; cite it and open those lines yourself before a FACT.")
     return ("This is a re-plan. The build of this dossier stopped and sent it back to /plan with this reason:\n"
             + why[:4000] + "\n"
             "The plan as it stands was refused for that reason, so a plan that changes nothing is not a result. Resolve the "
@@ -5624,6 +5714,44 @@ def selftest() -> int:
             check(f"replan {did}: the send-back is in the run's updates", any("sent back to /plan" in t for t in texts(did)))
             check(f"replan {did}: a re-plan that did not reach ready does not requeue /work-on",
                   bool(until(lambda: any("/work-on not requeued" in t for t in texts(did)), 30)) and state_of(did).get("command") == "plan")
+
+        # ---- 2a-qf. /plan's quick-fix gate: QUICK-FIX hands the run to /quick-fix, whose REPLAN starts a full /plan ----
+        qseed = os.path.join(tmp, "qf-seed.md")
+        open(qseed, "w").write("The login button overlaps the logo at 390 px.\n")
+        qbrief = os.path.join(root, ".agent-staging", "plan-qf-login", "quick-fix-brief.md")
+        os.makedirs(os.path.dirname(qbrief), exist_ok=True)
+        open(qbrief, "w").write("# Quick-fix gate brief\nINPUT: the login button overlaps the logo\n")
+        qkey = "repo.seed-qf-login.quick-fix"
+        scenario([{"turns": [[{"checkpoint": ["Phase 0 \u2014 plan: quick-fix gate", "gate passed\nNEXT: the quick fix"]},
+                              {"final": "RUNNER: QUICK-FIX .agent-staging/plan-qf-login/quick-fix-brief.md"}]]},
+                  {"turns": [[{"final": "the fix grew\nRUNNER: REPLAN quick fix refused: the real fix touches 9 production files"}]]},
+                  {"turns": [[{"final": "RUNNER: DONE"}]]}])
+        p = start("seed-qf-login", "--command", "plan", "--seed", qseed)
+        check("quick-fix gate: the /plan run ends done (exit 0), with no owner question",
+              p.wait(timeout=60) == 0 and state_of("seed-qf-login").get("state") == "done" and not os.path.exists(qfile("repo.seed-qf-login.Q1")))
+        check("quick-fix gate: a /quick-fix run starts in place of the next /plan stage, from a copy of the brief",
+              bool(until(lambda: state_of("seed-qf-login.quick-fix").get("command") == "quick-fix" and state_of("seed-qf-login.quick-fix").get("state") == "done", 60))
+              and msgs(2)[0].startswith(f"/{PLUGIN}:quick-fix the gate brief in {os.path.join(rdir, qkey + '.brief.md')}")
+              and open(os.path.join(rdir, qkey + ".brief.md")).read() == open(qbrief).read())
+        check("quick-fix gate: the hand-off is in the /plan run's updates", any("/quick-fix makes the fix" in t for t in texts("seed-qf-login")))
+        check("quick-fix refused: a full /plan of the same seed starts, told to skip the gate and why",
+              bool(until(lambda: os.path.exists(os.path.join(fdir, "in.3.jsonl")) and state_of("seed-qf-login").get("state") == "done"
+                         and any("full plan started" in t for t in texts("seed-qf-login.quick-fix")), 60))
+              and msgs(3)[0].startswith(f"/{PLUGIN}:plan the description in") and len(msgs(3)) == 2
+              and "Skip the quick-fix gate" in msgs(3)[1] and "9 production files" in msgs(3)[1])
+        check("quick-fix refused: the reason's record is removed once that /plan ended done",
+              bool(until(lambda: not os.path.exists(os.path.join(rdir, "repo.seed-qf-login.replan.json")), 30)))
+        scenario([{"turns": [[{"final": "RUNNER: QUICK-FIX no/such/brief.md"}], [{"final": "RUNNER: DONE"}]]}])
+        p = start("W-95")
+        check("quick-fix gate: a QUICK-FIX line outside /plan (or with no brief) is refused in the session, and the run goes on",
+              p.wait(timeout=60) == 0 and "RUNNER: QUICK-FIX takes the path" in " ".join(msgs(1))
+              and not os.path.exists(os.path.join(rdir, "repo.W-95.quick-fix.runner.json")))
+        bad = subprocess.run([sys.executable, me, "--root", root, "--dossier", "seed-qf-other", "--command", "quick-fix", "--foreground"],
+                             env=env, capture_output=True, text=True, timeout=30)
+        check("quick-fix: a run with no gate brief does not start", bad.returncode == 2 and "no gate brief" in bad.stderr)
+        check("quick-fix: the run key and its repo", run_key(root, "seed-x", "quick-fix") == "repo.seed-x.quick-fix"
+              and run_key(root, "W-3", "quick-fix", "D-2") == "repo.W-3.quick-fix-D-2"
+              and repo_of_key("repo.W-3.quick-fix-D-2") == "repo" and repo_of_key("repo.seed-x.quick-fix") == "repo")
 
         # ---- 2a'. a finished re-plan that reached ready requeues /work-on --------
         dpath = os.path.join(root, ".discovery", "dossiers", "W-92-x.md")
@@ -8266,7 +8394,7 @@ def main() -> int:
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("--root", help="repository root (default: the repository of the current directory)")
     ap.add_argument("--dossier", help="same as the positional id")
-    ap.add_argument("--command", choices=["work-on", "stub", "fix-deferred", "after-merge", "plan", "resolve-merge"], default="work-on")
+    ap.add_argument("--command", choices=["work-on", "stub", "fix-deferred", "after-merge", "plan", "resolve-merge", "quick-fix"], default="work-on")
     ap.add_argument("--model")
     ap.add_argument("--phase-models", default="", help="the model of single phases of this run, `4=claude-sonnet-5-5,9=claude-sonnet-5-5` (`*` = every phase); default: ASD_RUNNER_PHASE_MODELS, whose entries name the command (`work-on:4=...`)")
     ap.add_argument("--permission-mode", default="auto")
@@ -8286,14 +8414,19 @@ def main() -> int:
     items = ",".join(i for i in re.split(r"[,\s]+", a.items or "") if i)
     if items and not ((a.command == "fix-deferred" and re.fullmatch(r"D-\d+(?:,D-\d+)*", items))
                       or (a.command in ("after-merge", "resolve-merge") and re.fullmatch(r"\d+(?:,\d+)*", items))
-                      or (a.command == "plan" and re.fullmatch(r"D-\d+", items))
+                      or (a.command in ("plan", "quick-fix") and re.fullmatch(r"D-\d+", items))
                       or (a.command == "stub" and branches.stub_branch_ok(a.root, items))):
         print("run_dossier.py: --items takes D-ids (D-1,D-3) with --command fix-deferred, PR numbers (429,430) with --command after-merge, "
-              "one D-id with --command plan, or the stub branch (stub/<name>, release/<name> or the profile's batch prefix) with --command stub",
+              "one D-id with --command plan or quick-fix, or the stub branch (stub/<name>, release/<name> or the profile's batch prefix) with --command stub",
               file=sys.stderr)
         return 2
-    if SEED_RE.fullmatch(a.dossier) and (a.command != "plan" or items):
-        print("run_dossier.py: a seed-<slug> id is only a free-form /plan (--command plan --seed FILE, no --items)", file=sys.stderr)
+    if SEED_RE.fullmatch(a.dossier) and (a.command not in ("plan", "quick-fix") or items):
+        print("run_dossier.py: a seed-<slug> id is only a free-form /plan (--command plan --seed FILE, no --items), or the quick fix "
+              "its gate started", file=sys.stderr)
+        return 2
+    if a.command == "quick-fix" and not os.path.isfile(brief_path(run_key(a.root, a.dossier, "quick-fix", items))):
+        print(f"run_dossier.py: no gate brief for a quick fix of {a.dossier}; a /quick-fix run starts only from /plan's quick-fix "
+              "gate (RUNNER: QUICK-FIX)", file=sys.stderr)
         return 2
     if a.seed:
         if a.command != "plan" or items or not SEED_RE.fullmatch(a.dossier):

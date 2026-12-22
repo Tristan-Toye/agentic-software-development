@@ -903,7 +903,7 @@ const allOpen = () => S.q.filter(q => q.state === 'open').sort((a, b) => (a.repo
 const RUNNER_LIVE = ['running', 'testing', 'waiting', 'paused', 'queued'];
 const runnerActive = (rn) => !!rn && RUNNER_LIVE.includes(rn.state);
 /* What each runner command is doing, in the words of the blue chip: one map for every view. Mirrors COMMAND_LABEL in timeline.ts. */
-const CMD_DOING = { plan: 'planning', 'fix-deferred': 'fixing deferred items', 'resolve-merge': 'the agent is fixing the merge', 'after-merge': 'cleaning up after the merge', stub: 'integrating', 'product-summary': 'writing the product summary', 'merge-queue': 'merging the finished dossiers' };
+const CMD_DOING = { plan: 'planning', 'fix-deferred': 'fixing deferred items', 'resolve-merge': 'the agent is fixing the merge', 'after-merge': 'cleaning up after the merge', stub: 'integrating', 'product-summary': 'writing the product summary', 'merge-queue': 'merging the finished dossiers', 'quick-fix': 'making a quick fix' };
 function stageText(r) {
   const live = runnerActive(r.runner);
   if (live && r.runner.command && r.runner.command !== 'work-on' && CMD_DOING[r.runner.command]) return CMD_DOING[r.runner.command].replace(/^./, c => c.toUpperCase());

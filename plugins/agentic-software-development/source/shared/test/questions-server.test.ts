@@ -509,6 +509,9 @@ check("controls: a dossier a plan run minted resumes and stops under its source"
   && runTarget("r", "W-1", "r.W-1").dossier === "W-1" && runTarget("r", "W-1", "r.W-1").stop === "W-1" && runTarget("r", "W-1").dossier === "W-1")
 check("controls: Start on a minted dossier builds that dossier, never its source", runTarget("r", "W-147", "r.W-130.plan-D-1", "start").dossier === "W-147"
   && runTarget("r", "W-147", "r.W-130.plan-D-1", "resume").dossier === "W-130" && runTarget("r", "W-147", "r.W-130.plan-D-1", "stop").stop === "W-130.plan-D-1")
+check("controls: a quick-fix run of /plan's gate resumes as its input and stops under its whole key",
+  runTarget("r", "seed-x.quick-fix", "r.seed-x.quick-fix").dossier === "seed-x" && runTarget("r", "seed-x.quick-fix", "r.seed-x.quick-fix").stop === "seed-x.quick-fix"
+  && runTarget("r", "W-3", "r.W-3.quick-fix-D-2", "resume").dossier === "W-3")
 {
   const it = (id: string, extra: object = {}) => ({ id, state: "open", ...extra }) as any
   const items = [it("D-1"), it("D-2", { question: "q.Q1" }), it("D-3", { question: "q.Q2" }), it("D-4", { state: "deprecated" }), it("D-5", { state: "fixing" })]

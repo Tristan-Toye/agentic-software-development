@@ -136,6 +136,20 @@ the recorded checkpoints.
       cherry-picks the plan commits (`work-on/phase-2-conditional.md`). A plan that did
       not reach `ready` is logged ("/work-on not requeued") and left to the
       owner. `ASD_RUNNER_REQUEUE=0` turns this off.
+    - `RUNNER: QUICK-FIX <brief>` — `/plan` only: the quick-fix gate of Phase 0
+      passed (`references/plan/phase-0.md`). The runner copies the brief to
+      `<key>.quick-fix.brief.md` beside the run's records, ends the `/plan` run
+      `done` ("a quick fix"), and starts a `quick-fix` run (key
+      `<repo>.<ID>.quick-fix`, or `.quick-fix-<D-n>` for a routed item), detached and
+      queued for a slot like any run, in place of the next `/plan` stage. Its first message
+      is `/quick-fix the gate brief in <path>`. The session asks through
+      `ask_owner.py`, and ends `RUNNER: DONE` after it commits or opens its PR.
+      When it finds that the fix is not small, or cannot reproduce the bug, it
+      ends `RUNNER: REPLAN <why>`. The runner writes the reason as the `/plan` key's
+      re-plan note (headed `QUICK-FIX: refused.`) and starts `/plan` of the same input. The
+      note tells it to skip the gate and plan in full. A `QUICK-FIX` line outside `/plan`, or
+      one that names no brief file, is answered in the session, and the turn ends again.
+      A `quick-fix` run never starts without its brief.
       **Parking.** A `/work-on` started fresh (requeued, pressed, or started
       by automatic work) whose `blocked_by` names a dossier that is not
       `done` (the same rule as the dossier graph, and a blocker whose copy
