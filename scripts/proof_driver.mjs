@@ -14,11 +14,11 @@
 // No dependency of its own: Playwright comes from the target repository's node_modules.
 import { createRequire } from "node:module"
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs"
-import { join, resolve } from "node:path"
+import { join, resolve, sep } from "node:path"
 
 const STEP_TIMEOUT = 30000
 const ACTIONS = new Set(["goto", "click", "fill", "press", "hover", "select", "check", "wait_for", "wait_for_url",
-  "wait", "expect_text", "screenshot", "scroll_to"])
+  "wait", "expect_text", "screenshot", "scroll_to", "upload"])
 
 function fail(message) {
   process.stdout.write(JSON.stringify({ fatal: message }) + "\n")
@@ -92,6 +92,13 @@ async function runStep(page, step, ctx) {
     case "expect_text":
       await page.getByText(String(arg)).first().waitFor({ state: "visible", timeout: STEP_TIMEOUT })
       return
+    case "upload": {
+      const base = resolve(ctx.filesDir)
+      const file = resolve(base, String(pair[1] ?? ""))
+      if (!file.startsWith(base + sep) || !existsSync(file)) throw new Error(`upload file ${pair[1]} is not in the proofs folder`)
+      await page.locator(String(pair[0])).first().setInputFiles(file, { timeout: STEP_TIMEOUT })
+      return
+    }
     case "scroll_to":
       await page.locator(String(arg)).first().scrollIntoViewIfNeeded({ timeout: STEP_TIMEOUT })
       return
@@ -201,7 +208,7 @@ async function main() {
       page.on("console", (m) => {
         if (m.type() === "error") consoleErrors.push({ flow: flow.name, viewport: vp.name, message: m.text().slice(0, 300) })
       })
-      const ctx = { base: spec.base_url, out: spec.out, flow, vp, files, shots: 0 }
+      const ctx = { base: spec.base_url, out: spec.out, filesDir: spec.files_dir || ".", flow, vp, files, shots: 0 }
       let index = 0
       try {
         for (const step of steps) {
