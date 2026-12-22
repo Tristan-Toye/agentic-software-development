@@ -7,8 +7,9 @@ an implementer read them without the dossier. Recorded rulings came from the
 same few phrasings: "rounds" with no mode, "equal" on a record that holds a
 list, "blank" (empty or whitespace), "sorted" with no key or direction,
 "exactly"/"only" with no set-or-element, "coalesces", "discarded", an error
-variant no comment names, a rule cited by name with no quoted clause, an
-`(inferred)` marker left as the contract. This script finds those places
+variant no comment names, a rule cited by name with no quoted clause, a
+composed value with no parser citation, an `(inferred)` marker left as the
+contract. This script finds those places
 mechanically so the orchestrator fixes the comment (or accepts it, knowingly)
 and the reviewer then spends its budget on readings a script cannot find.
 
@@ -30,6 +31,9 @@ Rules (a finding is `LINT <path>:<line> [<rule>] <message>`):
     rule-by-name    a comment that cites a rule or ADR by name and quotes no
                     clause (a quoted phrase of three or more words)
     inferred        a comment that carries an `(inferred)` marker
+    parser-cite     a comment that says a member produces a composed value (a cron
+                    expression, a slug, a decimal text, an identifier of the form)
+                    and cites no `path:line`
 
 Usage:
     lint_stub_docs.py FILE [FILE ...]
@@ -75,6 +79,11 @@ VAGUE = [
 RULE_CITE = re.compile(r"\bADR[- ]?\d+\b|\b(?:the\s+)?[\w-]+(?:\s+[\w-]+){0,2}\s+rule\b|\brule of\b|\bper (?:the )?rule\b",
                        re.I)
 QUOTED_CLAUSE = re.compile(r"[\"“`][^\"”`]*\b\w+\s+\w+\s+\w+[^\"”`]*[\"”`]")
+# Narrow on purpose: a producing verb before the format word, so that "looks up by slug" is quiet.
+COMPOSED = re.compile(r"\b(?:returns|mints|makes|builds|formats|renders|emits|writes)\s+(?:(?:a|an|the)\s+)?"
+                      r"(?:[\w-]+\s+){0,2}?(?:cron (?:expression|string|schedule)|standard cron\b|slugs?\b|decimal (?:text|string)\b)"
+                      r"|\b(?:identifier|id) of the form\b", re.I)
+PATH_LINE = re.compile(r"[\w-]\.[A-Za-z]\w*(?:@[\w.-]+)?:\d+")
 ERROR_ENUM = re.compile(r"\b(?:enum|class)\s+(\w*(?:Err|Error|Failure|Refusal|Exception)\w*)\b[^{:\n]*[{:(]")
 LINE_COMMENT = re.compile(r"^\s*(?:///?!?|//!|#|--)\s?(.*)$")
 TS_LINE_COMMENT = re.compile(r"^\s*//\s?(.*)$")
@@ -185,6 +194,10 @@ def lint_text(path: str, text: str) -> list[str]:
             m = re.search(trigger, flat, re.I)
             if m and not re.search(qualifier, flat, re.I):
                 found.append("LINT %s:%d [vague-word] %r: %s" % (path, line_no, m.group(0), advice))
+        m = COMPOSED.search(flat)
+        if m and not PATH_LINE.search(flat):
+            found.append("LINT %s:%d [parser-cite] %r: cite the parser of this value by path:line, with one "
+                         "literal it accepts and one it refuses" % (path, line_no, m.group(0)))
         if RULE_CITE.search(flat) and not QUOTED_CLAUSE.search(flat):
             found.append("LINT %s:%d [rule-by-name] cites a rule by name with no quoted clause: restate its "
                          "observable clauses in the comment" % (path, line_no))
@@ -275,6 +288,16 @@ pub enum SaveError {
         check("ts: a union literal no comment names is found", "SaveError.duplicate" in joined
               and "SaveError.empty" not in joined)
         check("ts: a #private field is no comment", not any(":12 " in f for f in findings))
+        forms = os.path.join(tmp, "forms.rs")
+        with open(forms, "w") as fh:
+            fh.write('/// Returns a cron expression for the nightly run.\nfn a();\n\n'
+                     '/// Mints a short slug. Parser: src/slug.rs:12, accepts "a-1", refuses "A 1".\nfn b();\n\n'
+                     '/// Looks up a project by slug.\nfn c();\n')
+        findings, _ = lint_files([forms])
+        check("a composed value with no parser citation is found: %s" % findings,
+              any("forms.rs:1 [parser-cite]" in f for f in findings))
+        check("a composed value with a path:line citation is quiet", not any("forms.rs:4 " in f for f in findings))
+        check("an ordinary doc comment that names a slug is quiet", not any("forms.rs:7 " in f for f in findings))
         findings, bad = lint_files([os.path.join(tmp, "missing.rs")])
         check("an unreadable file is reported", bool(bad) and not findings)
     print("selftest: %d failure(s)" % len(failures))

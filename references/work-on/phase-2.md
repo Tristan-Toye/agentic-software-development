@@ -156,6 +156,15 @@ This is the step everything else depends on.
    reference gets the call left out. The contract reviewer reports a member
    documented by reference only as an `AMBIGUITY`.
 
+   **A composed value cites its parser.** A composed value is a value that one
+   member produces and another component parses (a minted identifier, a cron
+   expression, a decimal text, a slug). The documentation comment of the member
+   cites that parser by `path:line`. It carries one literal that the parser
+   accepts and one literal that the parser refuses. For a dependency, cite the
+   parser at the locked version. For a parser that this change writes, cite its
+   stub. "Unique", "short" or "a standard cron" are not a form. A test from the
+   same contract agrees with a wrong form, so only a real server refuses it.
+
    **Never cite an `(inferred)` comment as the contract.** A comment that
    starts with `(inferred)` is a guess about the code. A member the contract
    relies on needs an authored comment: write it here, and it replaces the
@@ -276,7 +285,8 @@ This is the step everything else depends on.
      no quoted clause, and an `(inferred)` marker. **Fix the comment, or
      accept the finding knowingly, before `contract-reviewer` is spawned**
      (Phase 3): the reviewer then spends its budget on readings a script
-     cannot find. Log `DOC-LINT: <N> finding(s), <M> fixed`.
+     cannot find. Log `DOC-LINT: <N> finding(s), <M> fixed`. The script also
+     lists a composed value with no parser `path:line`.
    - `python3 ${PLUGIN_ROOT}/scripts/affected_literals.py --root X --dossier
      <dossier> [--literal <count or constant the diff cannot show> ...]` lists
      every pre-existing test that spells a literal the contract changes

@@ -56,6 +56,9 @@ HARNESS: |
   The `app_client` fixture in tests/integration/conftest.py stands up the real
   app against a throwaway Postgres from testcontainers. Seed with
   `seed_publication(client, items=N)`.
+  PARSED-FORMS: the server parses a schedule with six fields (accepts "0 0 3 * * *",
+    refuses "0 3 * * *", src/schedule.rs:41). Paste every literal that a test sends
+    to a real server from the accepted form that CONTRACT cites.
 CI_ENVIRONMENT: |
   services: none (the CI runner has no postgres, no broker)
   skip: SKIP_STACK_TESTS=1
@@ -124,6 +127,14 @@ the same text every other author builds against, and the same text
 tests were written against. The excerpt goes with the rest of
 `.agent-staging/` before the commit. The orchestrator commits its output; it
 has no `Bash`.
+
+**FIXTURES: every literal sent to a real server is pasted from the parser's
+accepted form (#902).** The contract cites the parser of each composed value by
+`path:line`, with one accepted and one refused literal
+(`references/work-on/phase-2.md`). Paste those forms into the `PARSED-FORMS:`
+lines of `HARNESS`. Never type a literal from a word such as "unique" or "a
+standard cron". If the contract cites no parser for a value that a test must
+send, fix the contract before the spawn.
 
 **The sealed files.** `compose_payloads.py` also writes
 `.agent-staging/sealed-paths.txt` beside the payload: the implementation paths
