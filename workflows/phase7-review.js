@@ -52,7 +52,9 @@ const modelFor = (agentType) => AGENT_MODELS[agentType] || { model: 'sonnet', ef
 //   footprint   optional, on a check round (round above 1, a payload with PRIOR_CRS) only (#893): the locations the
 //               prior change requests of this pass name (Location, Siblings, the files a structural fix added). An
 //               unreached row in a file outside them goes to `out_of_round` and does not make the lens incomplete.
-//               Files are compared, not lines: a fix moves lines. A row that names no file stays in `unreached`.
+//               Files are compared, not lines: a fix moves lines. Only a row that names a slash-separated file with an
+//               extension can be outside; any other row stays in `unreached`. Paste the `footprint:` line
+//               compose_payloads.py printed for the payload. A check round without it says so in `notes`.
 //   dossier     optional, absolute: the live dossier. With pluginRoot, every NOTICED line of the return and its
 //               REVIEW-LENS line are appended to its Build log by script (verify_wave.py): `noticed_logged` and
 //               `lens_logged` are then true and nobody copies a line.
@@ -181,26 +183,66 @@ function unreachedFromText(text) {
   return found
 }
 
-// #893: a check round answers its own change requests, so it is complete when it read their footprint. The files
+// #893: a check round answers its own change requests, so it is complete when it read their footprint. The paths
 // a location string names; a symbol (`Store::write`) or a placeholder names none.
+const PAIRS = { '(': ')', '[': ']', '{': '}' }
+// Drops the punctuation and the brackets around a token. A balanced bracket inside a path stays (#822:
+// `app/(app)/[orgSlug]/page.tsx` is one path).
+function unwrap(token) {
+  let t = token
+  const count = (c) => t.split(c).length - 1
+  for (let before = ''; before !== t;) {
+    before = t
+    t = t.replace(/[.:!?]+$/, '')
+    for (const [open, close] of Object.entries(PAIRS)) {
+      if (t[0] === open && count(open) > count(close)) t = t.slice(1)
+      if (t.endsWith(close) && count(close) > count(open)) t = t.slice(0, -1)
+      if (t[0] !== open || !t.endsWith(close)) continue
+      // The first bracket closes at the last character: the pair wraps the whole token.
+      let depth = 0
+      let at = 0
+      for (; at < t.length; at++) {
+        depth += t[at] === open ? 1 : t[at] === close ? -1 : 0
+        if (depth === 0) break
+      }
+      if (at === t.length - 1) t = t.slice(1, -1)
+    }
+  }
+  return t
+}
 function filesOf(text) {
-  return String(text || '').split(/[\s,;`*]+/).map((t) => t.replace(/:.*$/, '').replace(/^\.\/|[.\/]+$/g, ''))
+  // A markdown link gives its text and its target.
+  return String(text || '').replace(/\[((?:[^\[\]]|\[[^\[\]]*\])*)\]\(((?:[^()\s]|\([^()\s]*\))+)\)/g, ' $1 $2 ')
+    .split(/[\s,;|`*"'<>]+/).map((t) => unwrap(t).replace(/[:#].*$/, '').replace(/^\.\/|[.\/]+$/g, ''))
     .filter((t) => /\/|\w\.[A-Za-z]\w*$/.test(t))
 }
-// { inside, outside } of the unreached rows. A row is outside only when it names a file and no footprint file is
-// that file (a shorter or longer form of the path counts) or lies under it.
+// A shorter or longer form of a footprint path counts, and so does a directory that holds one.
+const sameFile = (a, b) => a === b || a.endsWith('/' + b) || b.endsWith('/' + a) || b.startsWith(a + '/')
+const namesAny = (paths, files) => paths.some((p) => files.some((f) => sameFile(p, f)))
+// Only a slash-separated path with a file extension is surely a file: `e.g`, `and/or`, `Store.write` and `Node.js`
+// are not.
+const isClearPath = (p) => /\/[^/]*\.[A-Za-z0-9]+$/.test(p)
+// { inside, outside } of the unreached rows. A row is outside only when it names a clear file path and none of its
+// paths is in the footprint. Any doubt keeps it inside: an `incomplete` lens costs a re-run, a false PASS ships.
 function splitByFootprint(unreached, footprint) {
   const files = footprint.flatMap(filesOf)
-  const same = (a, b) => a === b || a.endsWith('/' + b) || b.endsWith('/' + a) || b.startsWith(a + '/')
   const inside = []
   const outside = []
   for (const row of unreached) {
-    // The first file of a row is its location; a later one is the reviewer's note.
-    const file = filesOf(row)[0]
-    if (files.length && file && !files.some((f) => same(file, f))) outside.push(row)
+    const paths = filesOf(row)
+    if (files.length && paths.some(isClearPath) && !namesAny(paths, files)) outside.push(row)
     else inside.push(row)
   }
   return { inside, outside }
+}
+// #491: does the text say that a location of this round was not read? On a check round a clause about the files
+// outside the footprint does not say so.
+const NOT_READ = /\b(?:not|never|n't)\s+(?:been\s+)?(?:read|opened)\b/i
+const OUT_OF_FOOTPRINT = /\boutside\b[^.;]{0,40}\bfootprint\b|\bout[- ]of[- ](?:footprint|round)\b/i
+function saysUnread(text, footprint) {
+  const files = footprint.flatMap(filesOf)
+  return String(text || '').replace(/\bUNREACHED\s*:\s*none\b/ig, '').split(/(?<=[.;,!?])\s+|\s+but\s+|\n/)
+    .some((clause) => NOT_READ.test(clause) && !(files.length && OUT_OF_FOOTPRINT.test(clause) && !namesAny(filesOf(clause), files)))
 }
 
 // A reviewer's NOTICED lines. Like `unreached` (#399), the structured `noticed` is the model's own fill and can be short
@@ -507,11 +549,12 @@ function assess(reviewed) {
   // #491: notes that say a SCOPE location was not read, beside an empty UNREACHED, are a malformed return: the lens is
   // incomplete (a placeholder keeps the list non-empty so the narrowed follow-up runs).
   const notesText = out && typeof out.notes === 'string' ? out.notes : ''
-  if (unreached.length === 0 && /\b(?:not|never|n't)\s+(?:been\s+)?(?:read|opened)\b/i.test(notesText.replace(/\bUNREACHED\s*:\s*none\b/ig, ''))) {
+  const footprint = reviewed.item.footprint || []
+  if (unreached.length === 0 && saysUnread(notesText, footprint)) {
     unreached.push('(unnamed: the notes say a SCOPE location was not read, but UNREACHED names none)')
     disagreed = true
   }
-  const split = splitByFootprint(unreached, reviewed.item.footprint || [])
+  const split = splitByFootprint(unreached, footprint)
   let verdict = out ? out.verdict : 'died'
   if (verdict === 'PASS' && split.inside.length > 0) verdict = 'incomplete'
   // #257: a reviewer that could not read its payload whole reviewed nothing; the orchestrator checks payload_last
@@ -583,7 +626,7 @@ function keep(reviewed, kept) {
     lens_logged: logged.has(item.label),
     lens_command: logged.has(item.label) ? '' : lensCommand(item, reviewed.assessed.verdict, requests, left, baseMoved, objections),
     base_moved: baseMoved,
-    notes: (baseMoved ? '[the base worktree HEAD or branch changed during the run] ' : '') + (disagreed ? '[unreached filled from the reviewer\'s text: its structured list was short] ' : '') + (outOfRound.length ? '[' + outOfRound.length + ' unreached outside the prior-CR footprint: out of round] ' : '') + (out && typeof out.notes === 'string' ? out.notes.slice(0, 400) : ''),
+    notes: (baseMoved ? '[the base worktree HEAD or branch changed during the run] ' : '') + (item.round > 1 && !item.footprint ? '[no `footprint` on this check-round item: every unreached row counts] ' : '') + (disagreed ? '[unreached filled from the reviewer\'s text: its structured list was short] ' : '') + (outOfRound.length ? '[' + outOfRound.length + ' unreached outside the prior-CR footprint: out of round] ' : '') + (out && typeof out.notes === 'string' ? out.notes.slice(0, 400) : ''),
     document_path: written ? path : '',
   }
 }

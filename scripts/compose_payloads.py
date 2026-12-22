@@ -2708,6 +2708,52 @@ def compose_reviewer(ctx: dict) -> list[Field]:
     return ordered(fields, order)
 
 
+def check_round_footprint(fields: list[Field], root: str) -> list[str] | None:
+    """#893: the files of a check round (ROUND above 1 with PRIOR_CRS), None for any other payload. They are the
+    files PRIOR_CRS and SCOPE name (the SCOPE of a check round is the footprint of its change requests): a
+    slash-separated path with an extension, or a file under ROOT. The orchestrator pastes the printed list into the
+    `footprint` of the phase7-review item, so it never rebuilds it. An excerpt's `# FILE:A-B` header names no file."""
+    got = {f.name: f.value for f in fields}
+    round_value = got.get("ROUND", "").strip()
+    if "PRIOR_CRS" not in got or not (round_value.isdigit() and int(round_value) > 1):
+        return None
+    out: list[str] = []
+    for name in ("PRIOR_CRS", "SCOPE"):
+        value = got.get(name, "")
+        if is_placeholder(value):
+            continue
+        for line in value.splitlines():
+            if re.match(r"\s*# \S+:\d+(?:-\d+)?\s*$", line):
+                continue
+            for token in re.split(r"""[\s,;|`'"*<>]+""", line.replace("](", " ")):
+                path = re.sub(r"[:#].*$", "", _unbracket(token))
+                path = os.path.relpath(path, root) if os.path.isabs(path) else path
+                path = (path[2:] if path.startswith("./") else path).rstrip("./")
+                if not path or path.startswith("..") or path in out:
+                    continue
+                if re.search(r"/[^/]*\.[A-Za-z0-9]+$", path) or os.path.isfile(os.path.join(root, path)):
+                    out.append(path)
+    return out
+
+
+def _unbracket(token: str) -> str:
+    """TOKEN without the punctuation and unmatched or wrapping brackets around it; a `(app)` or `[id]` segment stays."""
+    before = None
+    while before != token:
+        before = token
+        token = token.rstrip(".:!?")
+        for opening, closing in ("()", "[]", "{}"):
+            if token.startswith(opening) and token.count(opening) > token.count(closing):
+                token = token[1:]
+            if token.endswith(closing) and token.count(closing) > token.count(opening):
+                token = token[:-1]
+            inner = token[1:-1]
+            if (token.startswith(opening) and token.endswith(closing)
+                    and inner.find(closing) >= inner.find(opening)):
+                token = inner
+    return token
+
+
 def compose_contract_reviewer(ctx: dict) -> list[Field]:
     """The independent check of the stub files, from the dossier's acceptance criteria and the dossier
     format's observability checklist, the same split `plan_mechanics.py review-payload` makes for /plan.
@@ -3754,6 +3800,7 @@ def main(argv: list[str]) -> int:
         for field in fields:
             if field.name in ABS_LIST_FIELDS:
                 absolutise_list_field(field, args.root)
+        footprint = check_round_footprint(fields, os.path.abspath(args.root))  # before a large field is staged
         stage_oversized(fields, args.out, args.root, args.stage_blocks)
         write_payload(args.out, fields, args.force,
                       VERBATIM_FIELDS + ((args.excerpt_field,) if args.excerpt else ()))
@@ -3771,6 +3818,10 @@ def main(argv: list[str]) -> int:
         print("wrote %s" % os.path.abspath(args.out))
         print("filled: %s" % (", ".join(filled) or "none"))
     print("wrote %s kind=%s fill: %s" % (os.path.abspath(args.out), args.kind, ",".join(left) or "none"))
+    if footprint:
+        print("footprint: %s" % json.dumps(footprint))
+    elif footprint is not None:
+        print("footprint: none — PRIOR_CRS and SCOPE name no file: write each request's path in them and compose again")
     if args.manifest:
         line = manifest_line(args, args.out, fields)
         append_manifest(args.manifest, line)
@@ -5628,6 +5679,19 @@ def selftest() -> int:
         rc2, out2 = _run([sys.executable, os.path.join(SCRIPTS_DIR, "check_payload.py"),
                           r2_path, "--kind", "reviewer", "--host", "claude", "--worktree", root])
         check("the check-round payload lints clean with no SIGNALS", rc2 == 0, out2)
+        # #893: a check round prints the footprint the orchestrator pastes into the phase7-review item.
+        ck = ["reviewer", "--host", "claude", "--set", "LENS=design", "--review-base", "HEAD", "--set", "ROUND=2"]
+        rc, _p, out = run_with(dossier2_path, "FP1.md", ck + [
+            "--set", "PRIOR_CRS=# W-014.md:3-4\n- r1 design: CR-design-1 split the cache, e.g. per key — src/flush.py:2 [cat: duplication] — accepted blocker",
+            "--set", "SCOPE=src/flush.py :: flush (changed)\n(src/other.py:4-9)\napp/(app)/[id]/page.tsx:7\nStore.write and/or the caller"])
+        check("a check round prints its footprint: the files of PRIOR_CRS and SCOPE (#893)",
+              rc == 0 and 'footprint: ["src/flush.py", "src/other.py", "app/(app)/[id]/page.tsx"]\n' in out + "\n", out)
+        rc, _p, out = run_with(dossier2_path, "FP2.md", ck + ["--set", "PRIOR_CRS=CR-1: split the cache"])
+        check("a check round that names no file prints no footprint and says so (#893)",
+              rc == 0 and "footprint: [" not in out and "footprint: none" in out, out)
+        rc, _p, out = run_with(dossier2_path, "FP3.md", ["reviewer", "--host", "claude", "--set", "LENS=design",
+                                                         "--review-base", "HEAD", "--set", "SCOPE=src/flush.py"])
+        check("round 1 prints no footprint", rc == 0 and "footprint:" not in out, out)
         rc, fxc_path, out = run_with(dossier2_path, "FXC.md", ["implementer", "--host", "claude", "--hooks", "none", "--test-command", "pytest -q",
                                                                 "--set", "MODE=fix", "--set", "CRS=CR-1: x"])
         check("an implementer in MODE fix takes CONTRACT from the dossier too",

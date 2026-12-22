@@ -187,6 +187,7 @@ message; a check round is one call.
   "payloadSha256": "<its hash>", "round": 1, "shard": 2,
   "reportDir": "<X>/.agent-staging/reviews", "pluginRoot": "<${PLUGIN_ROOT}, absolute>",
   "dossier": "<the live dossier, absolute>",
+  "footprint": [ "<a check round only: the list of the `footprint:` line>" ],
   "baseRoot": "<X>", "baseHead": "<git -C X rev-parse HEAD at the launch>", "baseBranch": "<X's branch>" }
 ```
 
@@ -214,9 +215,13 @@ and a lens whose base worktree moved comes back `incomplete` with
   is composed without `--review-shard`: its `SCOPE` is the footprint of those
   CRs, so its return counts for no shard.
 - **A check round's item carries `footprint`**: the locations those CRs name
-  (`Location`, `Siblings`, the files a structural fix added). The workflow puts
-  an unreached row in a file outside them in `out_of_round`. Such a row does
-  not make the lens `incomplete` and gets no rest pass.
+  (`Location`, `Siblings`, the files a structural fix added). Write them all in
+  `SCOPE` or `PRIOR_CRS`. `compose_payloads.py` then prints a `footprint:` line.
+  Paste its list into the item, and never build the list yourself. The workflow
+  puts an unreached row in a file outside them in `out_of_round`. Such a row does
+  not make the lens `incomplete` and gets no rest pass. A row stays in
+  `unreached` when it names no slash-separated file with an extension. Without
+  `footprint`, every unreached row counts, and `notes` says so.
 
 Pass `args` as a JSON value, never as quoted text. A JSON-encoded string of the
 array is parsed; a string that does not parse, or parses to something other

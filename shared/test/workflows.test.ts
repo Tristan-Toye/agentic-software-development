@@ -346,6 +346,34 @@ const fakeReview = (prompt: string, opts: Opts) => {
       o.verdict === "PASS" && o.unreached.length === 0 && o.out_of_round.join("|") === "src/other.rs|lib/c.py :: lines 4-9" && o.notes.includes("out of round"))
     check("review: an unreached file inside the footprint keeps a check round incomplete (#893)",
       i.verdict === "incomplete" && i.unreached.join("|") === "src/a.rs:40-88" && i.out_of_round.join("|") === "src/other.rs")
+    {
+      // The reviewer writes a location in many shapes; a doubtful row stays in the round (no false PASS).
+      const rows = (unreached: string[], notes = "", footprint = ["src/a.rs:10"]) => run(review, [{ ...lens("rows"), round: 2, footprint }],
+        (_p: string, o: Opts) => (o.agentType ? { verdict: "PASS", crs: [], document: "", notes, unreached, payload_last: "END" } : { written: true }))
+        .then((r: any) => r.result[0])
+      for (const row of ["(src/a.rs:40-88)", '"src/a.rs"', "'src/a.rs'", "<src/a.rs>", "[src/a.rs](src/a.rs)", "[the loader](src/a.rs#L40)", "(see src/a.rs)",
+        "the retry path, e.g. the second branch", "I/O half of src/a.rs", "the and/or branch in src/a.rs", "Store.write in the store module",
+        "the Node.js worker", "src/other.rs and the loader in src/a.rs", "Makefile", "the request/response pair"]) {
+        const got = await rows([row])
+        check(`review: unreached row ${row} stays in the check round (#893)`, got.verdict === "incomplete" && got.unreached.length === 1)
+      }
+      for (const row of ["(src/other.rs:40-88)", "[src/other.rs](src/other.rs)", "<lib/c.py>", "app/(app)/[orgSlug]/page.tsx:7"]) {
+        const got = await rows([row])
+        check(`review: unreached row ${row} is out of round (#893)`, got.verdict === "PASS" && got.out_of_round.length === 1)
+      }
+      const nx = await rows(["app/(app)/[orgSlug]/page.tsx:7"], "", ["app/(app)/[orgSlug]/page.tsx:177"])
+      check("review: a bracketed route path matches its own footprint (#893, #822)", nx.verdict === "incomplete" && nx.out_of_round.length === 0)
+      const outside = await rows([], "Files outside the footprint were not read.")
+      check("review: notes about unread out-of-footprint files do not flag a check round (#893)", outside.verdict === "PASS" && outside.unreached.length === 0)
+      const mixed = await rows([], "Files outside the footprint were not read. The second half of the loader was not read.")
+      check("review: any other unread note still flags a check round (#491)", mixed.verdict === "incomplete" && mixed.unreached.length === 1)
+      const own = await rows([], "src/a.rs was not read, the rest is outside the footprint.")
+      check("review: a note that names an unread footprint file flags the check round (#893)", own.verdict === "incomplete")
+      const bare = await run(review, [{ ...lens("style"), round: 2 }], fakeReview)
+      check("review: a check round with no footprint says so (#893)", bare.result[0].notes.includes("no `footprint`"))
+      const one = await run(review, [lens("style")], fakeReview)
+      check("review: round 1 says nothing about a footprint", !one.result[0].notes.includes("footprint"))
+    }
     const none = await run(review, [{ ...lens("checkout"), round: 2 }], fakeReview)
     check("review: with no footprint every unreached row counts", none.result[0].verdict === "incomplete" && none.result[0].unreached.length === 2)
     const first = await run(review, [{ ...lens("checkout"), footprint: ["src/a.rs:10"] }], () => null)

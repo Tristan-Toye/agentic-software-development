@@ -483,3 +483,5 @@ Mark a cheap checker script (a docs, schema or dossier checker) ` [kind: check]`
 [ "<a SCOPE location the reviewer did not read in full>" ], "notes":
 # #918: only a `NOTICED:` line on a written place, or on a file the gate cannot find, holds the pull request
 `NOTICED:` line in a file of the change holds the pull request until it is answered
+# #893: the footprint field was added between these two lines of the example item
+"<the live dossier, absolute>", "baseRoot":
