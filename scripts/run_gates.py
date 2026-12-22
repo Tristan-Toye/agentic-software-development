@@ -105,7 +105,8 @@ paths and kind. REV is the last head the full list passed on (the first push's h
 In this mode a gate that already passed on the same inputs is not rerun: it prints
 `REUSED name — green receipt ...`. Per-gate receipts sit beside the whole-list ones in
 the worktree's git dir (`run_gates-receipts/gates/`), keyed by gate name, command and a
-hash of the tree entries its paths claim (the whole tree for a gate with no paths); a
+hash of the tree entries its paths claim (the whole tree for a gate with no paths and for a
+`[kind: check]` gate, so any changed file reruns a check); a
 pass writes one only when the tree is unchanged after the run. `--fresh` ignores them.
 A gate's declared paths also claim the directory of every file its command names, so a
 changed check script, or a baseline beside it, reruns the gate.
@@ -123,7 +124,8 @@ whose kind is still unknown runs. Neither flag writes the whole-list receipt.
 After each wave, fix or review round the orchestrator runs `--round` (with `--affected-since REV`
 and, for the new or touched tests, `--round-tests NAME[,NAME]`, the names of test gates). An implementer passes
 `--round-kinds compile,lint` and `--affected-since`: compile, lint and the tests of its own paths. It runs:
-the gates of kind compile, lint, format and check (`[kind: check]` marks a cheap checker script);
+the gates of kind compile, lint, format and check (`[kind: check]` marks a cheap checker script: a
+derived-document checker or a choke-point checker);
 the gates `--affected-since` finds a changed path claims (self-tests and script gates run only
 when their own files changed); and the named test gates. Every other gate is reported
 `skipped: not part of the round check`, a gate of unknown kind included. It never reads or writes
@@ -638,8 +640,9 @@ def select_round(gates: list[dict], changed: list[str] | None, tests: set[str],
 
 
 def gate_inputs_hash(gate: dict, fingerprint: tuple[str, str], entries: list[tuple[str, str]]) -> str:
-    """What a gate's pass depends on: the tree entries its paths claim, else the whole tree."""
-    if not gate.get("paths"):
+    """What a gate's pass depends on: the tree entries its paths claim, else the whole tree.
+    A check gate always keys on the whole tree: it can read lines of files its paths do not name."""
+    if not gate.get("paths") or gate.get("kind") == "check":
         return "tree:" + fingerprint[0]
     h = hashlib.sha256()
     for path, ident in entries:
@@ -2597,6 +2600,21 @@ def selftest_cases() -> int:
                   and os.path.isfile(late_log))
             rc, out = arun("--round", "--receipt")
             check("round never claims the whole-list receipt", rc == EXIT_NO_RECEIPT)
+            # A check gate reads source lines its paths do not name: a doc-only change must still run it.
+            cg = os.path.join(tmp, "chk-gates.txt")
+            cnt["view"] = os.path.join(tmp, "cnt-view")
+            cnt["slow"] = os.path.join(tmp, "cnt-slow")
+            with open(cg, "w", encoding="utf-8") as fh:
+                fh.write(f"view: echo v >> {cnt['view']} [kind: check] [paths: *.nothing]\n"
+                         f"slow: echo s >> {cnt['slow']} [kind: test] [paths: *.nothing]\n")
+            agit("add", "-A")
+            agit("commit", "-qm", "before the doc-only change")
+            arun("--round", "--affected-since", "HEAD", gates_file=cg)
+            edit("README.md")
+            rc, out = arun("--round", "--affected-since", "HEAD", gates_file=cg)
+            check("round: a doc-only change set runs a check gate its paths do not claim, never from a receipt, "
+                  "and skips the expensive gate", rc == 0 and n("view") == 2 and "PASS view" in out
+                  and n("slow") == 0 and "SKIP slow — skipped: not part of the round check" in out)
             with open(ag, "w", encoding="utf-8") as fh:
                 fh.write(f"bad: exit 3 [paths: *.py]\n")
             rc, out = arun("--affected-since", "HEAD", "--fresh")

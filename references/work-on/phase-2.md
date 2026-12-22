@@ -444,9 +444,14 @@ This is the step everything else depends on.
    `--affected-since <baseline_commit>` (Phase 9, step 2): the PR gate reads
    the line that run logs and refuses a pull request without a green one. Every other gate prints `skipped: not part of the round check`;
    a gate already green on the same inputs prints `REUSED`. Mark a cheap checker
-   script (a docs, schema or dossier checker) ` [kind: check]` when you write
-   the list, so the round check runs it; a self-test or script gate runs in the
-   round only when its own files changed, so give it ` [paths: glob,glob]`.
+   script ` [kind: check]` when you write the list, so the round check runs it:
+   a docs, schema or dossier checker; a checker of a document derived from
+   source lines (an architecture process view, an inventory table keyed to
+   `file:line`); and a checker of a path-keyed choke point. A `check` gate
+   reuses a result only on an identical tree, whatever its `[paths:]` say,
+   because a line shift in any file can make its document stale. A self-test
+   or script gate runs in the round only when its own files changed, so give it
+   ` [paths: glob,glob]`.
    Under the profile's `contract_docs: strip_before_push`, every gate run
    before the strip skips the lint gates, because the contract's doc comments
    are in the tree (`CONTRACT-DOCS: present`, `SKIP <gate> — deferred`). Lint
