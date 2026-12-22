@@ -66,10 +66,15 @@ whole change measures it.
 | `discarded` | `rf_ts_semantics.py`: a call that drops the outcome its callee returns | `<path> <callee>` |
 | `swallowed-error` | `rf_error_paths.py`: a `catch` that drops the error it caught, in TypeScript and JavaScript (the `failure/swallow` markers of `review_signals.py`; a handler that only checks input is left out) | `<path> <function>` |
 | `long-function` | `rf_observables.py`: a function this change wrote, or made longer, past the profile's `review.function_lines` | `<path> <name>` |
-| `noticed` | a build-log line `NOTICED: <path[:line]> — <kind> — <issue>` whose path the change touched, or whose path names no file of the repository (a wrong path must not hide the item) | `<path[:line]>` |
+| `noticed` | a build-log line `NOTICED: <path[:line]> — <kind> — <issue>` whose path is a tracked file that the change touched | `<path[:line]>` |
 | `objection` | a build-log line `OBJECTION: <id> — <path:line> — <severity> — <claim>`, which the review round's script writes for each `OBJECTION-n` section a reviewer filed | `<id>`, as `OBJECTION-design-1` (`OBJECTION-design-r2-1` from round 2) |
 | `set-aside` | a ledger line whose newest triage is `follow-up` or `escalate`, for a change request that no `NOTICED:` line names | the request's ledger id, as `CR-design-3` |
 | `contract-drift` | `rf_contract_drift.py`, once the build log has a `MERGE` line: a member of `## Contract` whose signature the code does not carry, or that the code does not have | `<path> <member>` |
+
+A `NOTICED:` line whose path (without `:line` or `:a-b`) is not a tracked file under the root is a
+pipeline note: a sibling worktree, a staging directory, a remark. So is a path under `.discovery/`
+or `.agent-staging/`. The gate prints it as `INFO`. It is never an open item, and the PR
+description does not list it.
 
 # The answers
 
@@ -360,10 +365,12 @@ def wrote(span: tuple[int, int] | None, added: set[int] | None, is_new: bool) ->
     return any(span[0] - NEAR <= n <= span[1] + NEAR for n in added)
 
 
-def noticed_items(log: str, changed: set[str], added: dict[str, set[int]] | None = None, new_files: set[str] | None = None) -> tuple[list[dict], list[dict]]:
+def noticed_items(log: str, changed: set[str], added: dict[str, set[int]] | None = None, new_files: set[str] | None = None,
+                  root: str = "") -> tuple[list[dict], list[dict]]:
     """(the NOTICED items in files of this change, those in other files). A line without
     `<location> — <kind> — <issue>` is no item: it has no place to check. ADDED (the added line numbers
-    per path) and NEW_FILES tell whether the change wrote the place (`written_here`); without them it did."""
+    per path) and NEW_FILES tell whether the change wrote the place (`written_here`); without them it did.
+    ROOT, when given, brings each path to the form git names (`repo_path`)."""
     own: list[dict] = []
     outside: list[dict] = []
     seen: set[str] = set()
@@ -379,7 +386,7 @@ def noticed_items(log: str, changed: set[str], added: dict[str, set[int]] | None
         if key in seen:
             continue
         seen.add(key)
-        path = loc.group(1)
+        path = repo_path(root, loc.group(1)) if root else loc.group(1)
         span = (int(loc.group(2)), int(loc.group(3) or loc.group(2))) if loc.group(2) else None
         item = {"kind": "noticed", "key": key, "where": key, "path": path, "issue_kind": squeeze(parts[1]).lower(), "text": "%s — %s" % (squeeze(parts[1]), squeeze(parts[2])),
                 "written_here": wrote(span, None if added is None else added.get(path, set()), new_files is None or path in new_files)}
@@ -387,26 +394,25 @@ def noticed_items(log: str, changed: set[str], added: dict[str, set[int]] | None
     return own, outside
 
 
-PIPELINE_PATH = re.compile(r"^(\./)*(\.discovery|\.agent-staging)/")
-NO_FILE = ("the path names no file of this repository, so nobody can tell whether this change wrote the place. Log the problem "
-           "again with the right `path:line`, then rule this line `not-a-defect: <the right path:line>` — ")
+PIPELINE_PATH = re.compile(r"^(\.discovery|\.agent-staging)(/|$)")
 
 
-def unplaced(root: str, head: str, outside: list[dict]) -> tuple[list[dict], list[dict]]:
-    """(the NOTICED items whose path names nothing in the tree of HEAD, the other items of OUTSIDE). A wrong path made
-    an item of a file this change wrote look like one in another file, and those are only listed. A pipeline file and
-    a path outside the repository are no such item: the tree never holds them."""
-    lost: list[dict] = []
-    rest: list[dict] = []
-    for item in outside:
-        path = item["path"].rstrip("/")
-        there = (PIPELINE_PATH.match(path) or os.path.isabs(path) or path.startswith("~")
-                 or subprocess.run(["git", "-C", root, "cat-file", "-e", "%s:%s" % (head, path)], capture_output=True).returncode == 0)
-        if there:
-            rest.append(item)
-        else:
-            lost.append(dict(item, text=NO_FILE + item["text"], written_here=True))
-    return lost, rest
+def repo_path(root: str, path: str) -> str:
+    """PATH as git names it under ROOT: `./` and the ROOT prefix of an absolute path are removed."""
+    if os.path.isabs(path):
+        path = os.path.relpath(os.path.realpath(path), os.path.realpath(root))
+    return os.path.normpath(path)
+
+
+def pipeline_notes(root: str, head: str, items: list[dict]) -> tuple[list[dict], list[dict]]:
+    """(the NOTICED items whose path is a tracked product file of HEAD, the pipeline notes: every other item)."""
+    product: list[dict] = []
+    remarks: list[dict] = []
+    for item in items:
+        path = item["path"]
+        kind = subprocess.run(["git", "-C", root, "cat-file", "-t", "%s:%s" % (head, path)], capture_output=True, text=True).stdout.strip()
+        (product if kind == "blob" and not PIPELINE_PATH.match(path) else remarks).append(item)
+    return product, remarks
 
 
 def objection_items(log: str) -> list[dict]:
@@ -544,7 +550,7 @@ def ruling_problem(item: dict, tag: str, reason: str, dossier: str, log: str, tr
 
 
 def judge(root: str, base: str, head: str, dossier_text: str, producers: tuple = PRODUCERS, tracks: dict | None = None) -> dict:
-    """{items, outside, bad, notes}: every item with its `state` (`open`, `ruled`, `fixed`) and `answer`.
+    """{items, outside, remarks, bad, notes}: every item with its `state` (`open`, `ruled`, `fixed`) and `answer`.
     TRACKS replaces what `tracking` reads from the repository (the selftest passes it)."""
     fm, body = dossier_edit.split_front_matter(dossier_text)
     log = dossier_edit.build_log_text(body)
@@ -558,10 +564,11 @@ def judge(root: str, base: str, head: str, dossier_text: str, producers: tuple =
     items, notes = measured(root, base, head, producers)
     if base != given:
         notes.append("base: measured from %s, the sync commit or merge base, not from %s" % (base[:12], given[:24]))
-    own, outside = noticed_items(log, set(paths), added, new_files)
-    lost, outside = unplaced(root, head, outside)
+    own, outside = noticed_items(log, set(paths), added, new_files, root)
+    product, remarks = pipeline_notes(root, head, own + outside)
+    own, outside = [i for i in product if i["path"] in paths], [i for i in product if i["path"] not in paths]
     drifted, drift_notes = contract_items(root, dossier_text, log)
-    items += own + lost + objection_items(log) + set_aside_items(log) + drifted
+    items += own + objection_items(log) + set_aside_items(log) + drifted
     notes += drift_notes
     rulings: dict[tuple[str, str], tuple[str, str, str]] = {}
     # A change that answers an item, per kind: `NOTICED-FIXED` for a noticed item, `OBJECTION-AMENDED` for an objection.
@@ -608,7 +615,7 @@ def judge(root: str, base: str, head: str, dossier_text: str, producers: tuple =
     for key, (_tag, _reason, line) in rulings.items():
         if key not in used and key[0] not in KINDS:
             bad.append("%s  (`%s` is not a kind: %s)" % (line, key[0], ", ".join(KINDS)))
-    return {"items": items, "outside": outside, "bad": bad, "notes": notes}
+    return {"items": items, "outside": outside, "remarks": remarks, "bad": bad, "notes": notes}
 
 
 def render(res: dict) -> tuple[list[str], str]:
@@ -622,6 +629,7 @@ def render(res: dict) -> tuple[list[str], str]:
         else:
             tail = "%s  %s" % (i["where"], i["text"])
         lines.append("%-6s %-12s %s  — %s" % (i["state"].upper(), i["kind"], i["key"], tail))
+    lines += ["INFO   %-12s %s  — pipeline note, not a tracked product file: %s" % (i["kind"], i["key"], i["text"]) for i in res["remarks"]]
     lines += ["BAD    " + b for b in res["bad"]]
     lines += ["NOTE   " + n for n in res["notes"]]
     n_open = sum(1 for i in res["items"] if i["state"] == "open")
@@ -785,23 +793,20 @@ def selftest() -> int:
               [i["key"] for i in res["outside"]] == ["ui/form.tsx:37"] and not any("ui/form.tsx" in l for l in lines), res["outside"])
         check("a producer that cannot measure is a note, never silence", "NOTE   semantics: not measured — no typescript with a JavaScript API" in lines, lines)
 
-        res = judged("NOTICED: api/nowhere.ts:210 — bug — the index is missing",
+        res = judged("NOTICED: ../repo-W-1 — leftover — a sibling worktree is still there",
+                     "NOTICED: .agent-staging contract staging — tooling — the staging area holds old payloads",
                      "NOTICED: .agent-staging/notes.md:3 — tooling — a pipeline file",
-                     "NOTICED: /tmp/outside.ts:1 — tooling — a file outside the repository")
-        held = [i for i in res["items"] if i["kind"] == "noticed"]
-        check("a NOTICED line whose path names no file is held; a pipeline file and a path outside the repository are only listed",
-              [i["key"] for i in held] == ["api/nowhere.ts:210"] and held[0]["state"] == "open" and "names no file" in held[0]["text"]
-              and sorted(i["key"] for i in res["outside"]) == [".agent-staging/notes.md:3", "/tmp/outside.ts:1"], (held, res["outside"]))
-        res = judged("NOTICED: api/nowhere.ts:210 — bug — the index is missing",
-                     "NOTICED: api/auth.ts:12 — bug — the index is missing",
-                     "FACT-RULED: noticed api/nowhere.ts:210 — follow-up: ENG-9 adds the index")
-        check("a defect at a path that names no file is not moved to a later change",
-              [i["state"] for i in res["items"] if i["key"] == "api/nowhere.ts:210"] == ["open"] and any("`follow-up` does not close it" in b for b in res["bad"]), (res["items"], res["bad"]))
-        res = judged("NOTICED: api/nowhere.ts:210 — bug — the index is missing",
-                     "NOTICED: api/auth.ts:12 — bug — the index is missing",
-                     "FACT-RULED: noticed api/nowhere.ts:210 — not-a-defect: api/auth.ts:12 is the place, logged again")
-        check("the wrong path is closed by `not-a-defect` with the right place, and the right place is held",
-              {i["key"]: i["state"] for i in res["items"] if i["kind"] == "noticed"} == {"api/nowhere.ts:210": "ruled", "api/auth.ts:12": "open"}, res["items"])
+                     "NOTICED: /tmp/outside.ts:1 — tooling — a file outside the repository",
+                     "NOTICED: api/nowhere.ts:210 — bug — no such file")
+        lines, _summary = render(res)
+        check("a NOTICED line whose key is not a tracked file is an INFO pipeline note, never an open item",
+              not [i for i in res["items"] if i["kind"] == "noticed"] and not res["outside"] and len(res["remarks"]) == 5
+              and sum(l.startswith("INFO   noticed") for l in lines) == 5 and "api/nowhere.ts" not in pr_section(res), (res["items"], lines))
+        res = judged("NOTICED: ./api/auth.ts:1-3 — bug — the index is missing",
+                     "NOTICED: %s/api/store.ts:2 — bug — the index is missing" % repo)
+        check("a tracked product file of the change is held, also as `./path` or as an absolute path under the root",
+              [(i["path"], i["state"]) for i in res["items"] if i["kind"] == "noticed"] == [("api/auth.ts", "open"), ("api/store.ts", "open")]
+              and not res["remarks"], (res["items"], res["remarks"]))
 
         res = judged("NOTICED: api/auth.ts:153 — latent-bug — the call is not refused",
                      "NOTICED: api/store.ts:2-9 — duplication — two compares do the same",
