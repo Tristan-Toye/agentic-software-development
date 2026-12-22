@@ -144,7 +144,7 @@ when there is one). It prints the path: that is WT. Every later command runs in
 WT; never touch the main checkout.
 
 With an owner candidate (Step 0.4), BASE is its head branch, and the fix starts
-on `fix/<slug>` from `origin/<head>` like any other. Step 4.4 decides where it
+on `fix/<slug>` from `origin/<head>` like any other. Steps 4.4 and 4.5 decide where it
 lands.
 
 ## Step 4 — root cause, then the fix
@@ -175,7 +175,40 @@ lands.
    - `OWNER-PR: several` (exit 3): ask the owner which PR owns the fix, or
      whether it gets a pull request of its own.
    Without an owner candidate, the fix lands as a **pull request of its own**
-   into BASE.
+   into BASE, once the next check allows it.
+5. **Work in flight on the same code.** A pull request of its own (no owner
+   PR, or `OWNER-PR: none`) first checks the open PRs and the planned dossiers,
+   because a bug on the integration branch is often also inside a tree of
+   stacked PRs or a dossier that is rewriting the same files. A fix sent to the
+   integration branch then conflicts with all of them. Run `python3
+   <S>/quick_fix.py in-flight --root WT --base BASE`. It reads the fix as WT
+   holds it, uncommitted changes included, without staging or committing
+   anything. It replays the fix's own change on each
+   open PR that changes the same files. The PR is judged with BASE merged in,
+   so BASE's own later changes never count. It also reads every dossier with
+   status `planned`, `ready`, `building` or `review` that names those files.
+   - `IN-FLIGHT: none` or `IN-FLIGHT: independent — ...` (exit 0): the fix is
+     its own silo. It lands as a pull request of its own into BASE. With
+     `independent`, list the touching PRs in the body's **In flight** section:
+     they take the fix cleanly at their next sync.
+   - `IN-FLIGHT: entangled — ...` (exit 5): a PR's own change collides with the
+     fix, or a dossier plans on the same files. Do not open the PR. **Ask the
+     owner** (`AskUserQuestion` interactively, `ask_owner.py ask --kind design`
+     under the runner) where the fix goes. Name each stack's lowest
+     conflicting PR, its conflicting files and each planned dossier. Give these
+     options:
+     **A** *into the tree*: the fix lands on that PR as on an owning PR
+     (Step 7, "On the owning PR"), or as a stacked PR when a run is live. For
+     a planned dossier, the dossier takes the fix: message its run
+     (`run_dossier.py chat`) or log it in its `## Build log`, and open no PR.
+     **B** *its own silo*: a pull request of its own into BASE. The tree and
+     the dossier take it at their next sync of BASE.
+     Recommend **A** when the conflicting PR rewrote the cause's code: the
+     fix is part of that work and would otherwise be resolved twice. Recommend
+     **B** when every conflict is marked `judged without a sync` and the cause's
+     lines are untouched by the PR's own diff, or when a dossier only names the
+     file. In those cases the fix stands on its own, and the conflict comes
+     from the tree lagging behind BASE.
 
 ## Step 5 — prove it
 
@@ -238,7 +271,7 @@ cannot settle goes in the PR body as an open point.
 
 ## Step 7 — commit, push, and the pull request or the owning PR
 
-**On the owning PR** (Step 4.4), steps 1, 2 and 4 below apply, with these
+**On the owning PR** (Step 4.4, or the owner's **A** in Step 4.5), steps 1, 2 and 4 below apply, with these
 changes. There is no new pull request (step 3), and the owning PR's base, title
 and labels stay as they are.
 - Check out its head in a worktree of its own: `worktree_cmd.py add --root R
@@ -275,7 +308,8 @@ and labels stay as they are.
    `github`), then `python3 <S>/pr_review_label.py --root WT --pr <N> --apply` (`fast review` or `owner review`, never `full review`: only the owner sets that). The body: **Cause** (one sentence, `file:line`), **Reproduction**
    (the failing test or command, and its output before), **Fix**, **Evidence**
    (the passing output, the gates, the proof links), **Tests**, **Review** (what
-   the reviewers found, what you did), **Also seen**, and the ticket line. Add no
+   the reviewers found, what you did), **In flight** (the open PRs and dossiers
+   on the same files from Step 4.5, and what the owner ruled), **Also seen**, and the ticket line. Add no
    attribution line your instructions do not give.
 4. **UI fix: attach.** `python3 <S>/proof_run.py attach --root WT --dossier
    QF-<slug> --bundle <the after bundle> --pr <URL>` puts before and after on the

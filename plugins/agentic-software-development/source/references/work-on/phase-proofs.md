@@ -153,7 +153,10 @@ Checkpoint as `Phase 2 — proofs before` when it took more than a few calls.
 
 Each step has one action: `goto` (a path on the stack's URL), `click`,
 `fill` (`[selector, text]`), `press` (`[selector, key]`), `hover`, `select`
-(`[selector, value]`), `check`, `scroll_to`, `wait_for` (a selector becomes
+(`[selector, value]`), `check`, `upload` (`[selector, file]`: sets a file
+input to a fixture whose path is relative to the proofs folder, the folder of
+`steps.json`; never absolute or outside it, and never customer data),
+`scroll_to`, `wait_for` (a selector becomes
 visible), `wait_for_url`, `expect_text`, `wait` (milliseconds, at most 10 000)
 and `screenshot` (a name, or `{"name": ..., "full_page": false}`). Selectors
 are Playwright selectors. The step list is linted when it loads (`steps_problems`): a `wait_for` or

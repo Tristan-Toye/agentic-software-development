@@ -6,12 +6,22 @@
     quick_fix.py gui-check --root R --changed a,b [--browser]
     quick_fix.py pr-gate   --root R --changed a,b [--browser] --proofs DIR [--bug-viewport NAME] [--proof-lens-ok]
     quick_fix.py owner-pr  --root R --file PATH --line N
+    quick_fix.py in-flight --root WT --base BRANCH [--fix REF]
 
 `owner-pr` finds the open pull request that owns the root cause: one whose own change (its diff against its base,
 `git diff -U0 origin/<base>...origin/<head>`) adds or changes line N of PATH as the PR's head has it. A fix of a bug that
 an unmerged PR brought in goes onto that PR's branch as one commit instead of a pull request of its own. Prints
 `OWNER-PR: #<n> <head> -> <base> (<title>)` with `live run: <key>` when a live run of a dossier the title names holds
 that branch (then the fix may not be pushed there), and a JSON line. Exit 0 one owner, 4 none, 3 several, 2 error.
+
+`in-flight` runs before a fix opens a pull request of its own: it replays the fix's change (REF, default the worktree
+as it stands, uncommitted changes included) on every other open PR that changes the same files, each PR first merged
+with origin/BRANCH in memory so that BRANCH's own later changes never count, and reads the planned, ready, building
+and review dossiers that name those files. `IN-FLIGHT: none` and `IN-FLIGHT: independent — ...` (exit 0): the fix is
+its own silo. `IN-FLIGHT: entangled — ...` (exit 5): a PR collides with the fix (one line per stack, its lowest
+conflicting PR; `judged without a sync` when that PR conflicts with BRANCH itself) or a dossier plans on the files,
+and the owner decides whether the fix goes into that work or stays its own silo. Exit 2 error. It writes only loose
+git objects (a sync merge, a worktree snapshot): no ref, no index and no stash change.
 
 A UI fix (a changed file matches `proofs.gui.paths`, or `--browser`: the bug was seen in a browser) may not open its
 pull request without Playwright proofs: `pr-gate` exits 1 (`PR-GATE: blocked`) unless DIR (`.discovery/proofs/<ID>`)
@@ -211,6 +221,140 @@ def owner_pr(root: str, path: str, line: int, prs: list | None = None) -> dict:
     return {"owner": hits[0] if len(hits) == 1 else None, "several": hits if len(hits) > 1 else [], "touching": touching}
 
 
+OPEN_DOSSIER = ("planned", "ready", "building", "review")
+STATUS = re.compile(r"^status:\s*([A-Za-z_-]+)", re.M)
+
+
+def stack_root(pr: dict, prs: list) -> dict:
+    """The bottom PR of the stack PR sits in: follow each base to the open PR whose head it is, until a base no open PR
+    has as its head (the integration branch). A PR on the integration branch is its own root. `depth` on the
+    returned copy counts the hops from PR down to it."""
+    by_head = {str(p.get("headRefName") or ""): p for p in prs}
+    seen, cur = set(), pr
+    while str(cur.get("baseRefName") or "") in by_head and cur.get("number") not in seen:
+        seen.add(cur.get("number"))
+        cur = by_head[str(cur.get("baseRefName"))]
+    return dict(cur, depth=len(seen))
+
+
+def planned_dossiers(root: str, files: list) -> list:
+    """The dossiers not yet merged (status planned, ready, building or review) whose text names one of FILES: work
+    that is planned or building on the same code but has no pull request to compare against yet."""
+    d = os.path.join(root, ".discovery", "dossiers")
+    out = []
+    try:
+        names = sorted(os.listdir(d))
+    except OSError:
+        return out
+    for name in names:
+        if not name.endswith(".md"):
+            continue
+        try:
+            with open(os.path.join(d, name), encoding="utf-8") as fh:
+                text = fh.read()
+        except OSError:
+            continue
+        m = STATUS.search(text)
+        if not m or m.group(1) not in OPEN_DOSSIER:
+            continue
+        named = [f for f in files if f in text]
+        if named:
+            ident = (TITLE_ID.match(name) or re.match(r"([^.]+)", name)).group(1)
+            out.append({"id": ident, "file": name, "status": m.group(1), "files": named,
+                        "live": live_runs(root, ident)})
+    return out
+
+
+def synced_head(root: str, base: str, head: str, mb: str) -> tuple[str, bool]:
+    """The PR head as it reads once origin/BASE is merged into it, so that BASE's own later changes to a file are
+    never taken for the PR's: the head itself when it already holds MB (the fix's merge base), else a merge commit
+    of the two written as a loose object (no ref moves). When that merge conflicts the head cannot be judged until it
+    is synced: the head itself comes back with `stale` true."""
+    ref = f"origin/{head}"
+    if _git(root, "merge-base", "--is-ancestor", mb, ref).returncode == 0:
+        return ref, False
+    mt = _git(root, "merge-tree", "--write-tree", ref, f"origin/{base}")
+    if mt.returncode != 0:
+        return ref, True
+    tree = mt.stdout.split("\n")[0].strip()
+    env = dict(os.environ, GIT_AUTHOR_NAME="quick-fix", GIT_AUTHOR_EMAIL="quick-fix@localhost",
+               GIT_COMMITTER_NAME="quick-fix", GIT_COMMITTER_EMAIL="quick-fix@localhost")
+    c = subprocess.run(["git", "-C", root, "commit-tree", tree, "-p", ref, "-p", f"origin/{base}", "-m", "in-flight sync"],
+                       capture_output=True, text=True, timeout=120, env=env)
+    return (c.stdout.strip(), False) if c.returncode == 0 and c.stdout.strip() else (ref, True)
+
+
+def worktree_snapshot(root: str) -> str:
+    """HEAD when ROOT has no uncommitted change, else a loose commit of the working tree on HEAD (new files included),
+    written through a temporary index: no ref, no stash and the real index stay as they were."""
+    if not _git(root, "status", "--porcelain", "--untracked-files=normal").stdout.strip():
+        return "HEAD"
+    with tempfile.TemporaryDirectory() as t:
+        env = dict(os.environ, GIT_INDEX_FILE=os.path.join(t, "index"), GIT_AUTHOR_NAME="quick-fix",
+                   GIT_AUTHOR_EMAIL="quick-fix@localhost", GIT_COMMITTER_NAME="quick-fix",
+                   GIT_COMMITTER_EMAIL="quick-fix@localhost")
+        run = lambda *a: subprocess.run(["git", "-C", root, *a], capture_output=True, text=True, timeout=120, env=env)
+        for step in (("read-tree", "HEAD"), ("add", "-A")):
+            if run(*step).returncode != 0:
+                raise RuntimeError(f"snapshot of the worktree failed at git {step[0]}")
+        tree = run("write-tree").stdout.strip()
+        c = run("commit-tree", tree, "-p", "HEAD", "-m", "in-flight snapshot")
+        if c.returncode != 0 or not c.stdout.strip():
+            raise RuntimeError("snapshot of the worktree failed at git commit-tree")
+        return c.stdout.strip()
+
+
+def in_flight(root: str, base: str, fix: str = "HEAD", prs: list | None = None) -> dict:
+    """Where the fix stands against the work in flight on the same code. FIX's change since its merge base with
+    origin/BASE is compared with every other open PR's own change and with the planned dossiers:
+    - touching: open PRs that change a file the fix changes; each says whether the fix still applies on its head
+      (`clean`) or collides with it (`conflict`, with the files), judged on the head with BASE merged in, or on the
+      bare head with `stale` true when that merge itself conflicts, and names the bottom PR of its stack (`root`);
+    - planned: dossiers not yet merged whose text names a file the fix changes.
+    `verdict` is `none` (no PR or dossier touches the files), `independent` (every touching PR takes the fix cleanly
+    and no dossier names the files) or `entangled` (a touching PR conflicts, or a dossier plans on the files)."""
+    prs = open_prs(root) if prs is None else prs
+    _git(root, "fetch", "-q", "origin")
+    own = _git(root, "rev-parse", "--abbrev-ref", fix).stdout.strip().removeprefix("origin/")
+    if fix == "HEAD":
+        fix = worktree_snapshot(root)
+    mb = _git(root, "merge-base", f"origin/{base}", fix)
+    if mb.returncode != 0:
+        raise RuntimeError((mb.stderr or "no merge base with origin/" + base).strip()[:300])
+    mb = mb.stdout.strip()
+    names = _git(root, "diff", "--name-only", mb, fix)
+    files = [f for f in (names.stdout or "").splitlines() if f.strip()]
+    touching = []
+    for pr in prs:
+        head, pbase = str(pr.get("headRefName") or ""), str(pr.get("baseRefName") or "")
+        if not head or not pbase or head == own:
+            continue
+        d = _git(root, "diff", "--name-only", f"origin/{pbase}...origin/{head}", "--", *files) if files else None
+        shared = [f for f in ((d.stdout if d and d.returncode == 0 else "") or "").splitlines() if f.strip()]
+        if not shared:
+            continue
+        target, stale = synced_head(root, base, head, mb)
+        # The fix's own change replayed on the (synced) head: the merge base is the fix's, so the head's other
+        # differences from the integration branch never count as a conflict, only a collision on the fix's lines.
+        mt = _git(root, "merge-tree", "--write-tree", "--name-only", "--merge-base", mb, target, fix)
+        conflicts = []
+        if mt.returncode == 1:
+            conflicts = [f for f in mt.stdout.split("\n\n")[0].splitlines()[1:] if f.strip() in files]
+            conflicts = conflicts or shared
+        elif mt.returncode != 0:
+            raise RuntimeError((mt.stderr or "merge-tree failed").strip()[:300])
+        r = stack_root(pr, prs)
+        touching.append({"number": pr.get("number"), "url": pr.get("url", ""), "title": pr.get("title", ""),
+                         "head": head, "base": pbase, "files": shared, "state": "conflict" if conflicts else "clean",
+                         "conflicts": conflicts, "stale": stale,
+                         "root": {"number": r.get("number"), "head": r.get("headRefName", ""), "depth": r["depth"]},
+                         "live": live_runs(root, str(pr.get("title") or ""))})
+    planned = planned_dossiers(root, files)
+    verdict = ("entangled" if any(t["state"] == "conflict" for t in touching) or planned
+               else "independent" if touching else "none")
+    return {"verdict": verdict, "files": files, "touching": touching, "planned": planned}
+
+
 def selftest() -> int:
     fails = []
 
@@ -285,13 +429,80 @@ def selftest() -> int:
         twice = prs + [{"number": 9, "url": "u9", "title": "fix", "headRefName": "feat/w-7", "baseRefName": "main"}]
         check("two PRs that both change the line are several, no owner", owner_pr(work, "app.py", 4, twice)["owner"] is None
               and [h["number"] for h in owner_pr(work, "app.py", 4, twice)["several"]] == [7, 9])
+        # in-flight: main moves on after the PRs forked (a file they never saw), then fixes start from the new main.
+        g(work, "checkout", "-q", "main")
+        open(os.path.join(work, "other.py"), "w").write("drift\n")
+        g(work, "add", "other.py"); g(work, "commit", "-qm", "main moves on"); g(work, "push", "-q", "origin", "main")
+        g(work, "checkout", "-q", "feat/w-7"); g(work, "checkout", "-q", "-b", "feat/w-10")
+        open(os.path.join(work, "notes.md"), "w").write("stacked\n")
+        g(work, "add", "notes.md"); g(work, "commit", "-qm", "w-10"); g(work, "push", "-q", "origin", "feat/w-10")
+        stacked = prs + [{"number": 10, "url": "u10", "title": "W-10: on top", "headRefName": "feat/w-10", "baseRefName": "feat/w-7"}]
+
+        def fix_branch(name, edit):
+            g(work, "checkout", "-q", "main"); g(work, "checkout", "-q", "-b", name)
+            for fname, body in edit.items():
+                open(os.path.join(work, fname), "w").write(body)
+            g(work, "add", "-A"); g(work, "commit", "-qm", name)
+            return name
+
+        lines = lambda swap: "".join(swap.get(i, f"line {i}\n") for i in range(1, 11))
+        clash = in_flight(work, "main", fix_branch("fix/clash", {"app.py": lines({4: "fixed 4\n"})}), stacked)
+        w7 = next((t for t in clash["touching"] if t["number"] == 7), {})
+        check("a fix on the lines an open PR rewrote is entangled with it, and main's later drift is no conflict",
+              clash["verdict"] == "entangled" and w7.get("state") == "conflict" and w7.get("conflicts") == ["app.py"]
+              and next(t for t in clash["touching"] if t["number"] == 8)["state"] == "clean")
+        check("a PR stacked on another names the bottom of its stack",
+              {t["number"]: t["root"]["number"] for t in clash["touching"]} == {7: 7, 8: 8}
+              and stack_root(stacked[-1], stacked)["number"] == 7)
+        apart = in_flight(work, "main", fix_branch("fix/apart", {"app.py": lines({2: "fixed 2\n"})}), stacked)
+        check("a fix the touching PRs all take cleanly is independent",
+              apart["verdict"] == "independent" and sorted(t["number"] for t in apart["touching"]) == [7, 8]
+              and all(t["state"] == "clean" for t in apart["touching"]))
+        alone = in_flight(work, "main", fix_branch("fix/alone", {"lib.py": "new\n"}), stacked)
+        check("a fix in files no open PR changes is none", alone["verdict"] == "none" and alone["touching"] == [])
+        check("the stacked PR's own change counts, not its parent's",
+              not any(t["number"] == 10 for t in clash["touching"]))
+        g(work, "checkout", "-q", "main"); g(work, "checkout", "-q", "-b", "fix/dirty")
+        open(os.path.join(work, "app.py"), "w").write(lines({4: "fixed 4\n"}))
+        open(os.path.join(work, "app_test.py"), "w").write("new test\n")
+        index_before = g(work, "diff", "--cached", "--name-only").stdout
+        dirty = in_flight(work, "main", "HEAD", stacked)
+        check("an uncommitted fix, new files included, is read from the worktree and nothing is staged",
+              dirty["verdict"] == "entangled" and sorted(dirty["files"]) == ["app.py", "app_test.py"]
+              and g(work, "diff", "--cached", "--name-only").stdout == index_before
+              and g(work, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip() == "fix/dirty"
+              and g(work, "status", "--porcelain").stdout.strip() != "")
+        g(work, "checkout", "-q", "--", "app.py"); os.remove(os.path.join(work, "app_test.py"))
+        dd = os.path.join(work, ".discovery", "dossiers")
+        os.makedirs(dd)
+        open(os.path.join(dd, "W-11-rework.md"), "w").write("---\nid: W-11\nstatus: ready\n---\nRewrites lib.py.\n")
+        open(os.path.join(dd, "W-12-old.md"), "w").write("---\nid: W-12\nstatus: done\n---\nTouched lib.py.\n")
+        planned = in_flight(work, "main", "fix/alone", stacked)
+        check("a dossier planned on the fix's files makes it entangled; a done one does not",
+              planned["verdict"] == "entangled" and [p["id"] for p in planned["planned"]] == ["W-11"])
+        # main changes line 7 after the PRs forked; W-13 (forked before) changed line 7 its own way.
+        first = g(work, "rev-list", "--max-parents=0", "origin/main").stdout.strip()
+        g(work, "checkout", "-q", "-b", "feat/w-13", first)
+        open(os.path.join(work, "app.py"), "w").write(lines({7: "pr 7\n"}))
+        g(work, "commit", "-qam", "w-13"); g(work, "push", "-q", "origin", "feat/w-13")
+        g(work, "checkout", "-q", "main")
+        open(os.path.join(work, "app.py"), "w").write(lines({7: "drift 7\n"}))
+        g(work, "commit", "-qam", "main changes line 7"); g(work, "push", "-q", "origin", "main")
+        behind = [p for p in stacked if p["number"] == 8] + [
+            {"number": 13, "url": "u13", "title": "W-13: line 7", "headRefName": "feat/w-13", "baseRefName": "main"}]
+        drift = in_flight(work, "main", fix_branch("fix/drift", {"app.py": lines({7: "fixed 7\n"})}), behind)
+        by = {t["number"]: t for t in drift["touching"]}
+        check("main's own later change to the fix's line is no conflict with a PR that never touched it",
+              by[8]["state"] == "clean" and by[8]["stale"] is False)
+        check("a PR that conflicts with main itself is judged unsynced, as stale",
+              by[13]["state"] == "conflict" and by[13]["stale"] is True and drift["verdict"] == "entangled")
     print(f"{len(fails)} failed" if fails else "all passed")
     return 1 if fails else 0
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="the /quick-fix record")
-    ap.add_argument("action", nargs="?", choices=("record", "list", "gui-check", "pr-gate", "owner-pr"))
+    ap.add_argument("action", nargs="?", choices=("record", "list", "gui-check", "pr-gate", "owner-pr", "in-flight"))
     ap.add_argument("--file", default="")
     ap.add_argument("--line", type=int, default=0)
     ap.add_argument("--changed", default="")
@@ -306,6 +517,7 @@ def main() -> int:
     ap.add_argument("--cause", default="")
     ap.add_argument("--ticket", default="")
     ap.add_argument("--base", default="")
+    ap.add_argument("--fix", default="HEAD", help="in-flight: the fix's commit or branch (default HEAD of --root)")
     ap.add_argument("--files", type=int, default=0)
     ap.add_argument("--summary", default="")
     ap.add_argument("--commit", default="")
@@ -357,6 +569,35 @@ def main() -> int:
             print("OWNER-PR: none")
         print(json.dumps(found))
         return 0 if o else (3 if found["several"] else 4)
+    if a.action == "in-flight":
+        if not a.base:
+            print("in-flight needs --base BRANCH (the branch the fix's pull request goes into)", file=sys.stderr)
+            return 2
+        try:
+            found = in_flight(a.root, a.base, a.fix)
+        except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as e:
+            print(f"IN-FLIGHT: error — {e}")
+            return 2
+        tag = lambda t: f"#{t['number']} {t['head']}" + (f" (stack #{t['root']['number']})" if t["root"]["number"] != t["number"] else "")
+        clash = [t for t in found["touching"] if t["state"] == "conflict"]
+        if found["verdict"] == "none":
+            print("IN-FLIGHT: none")
+        elif found["verdict"] == "independent":
+            print("IN-FLIGHT: independent — " + ", ".join(tag(t) for t in found["touching"]) + " change the same files; the fix applies cleanly on each")
+        else:
+            stacks: dict = {}
+            for t in clash:   # one line per stack: its lowest conflicting PR, where a fix in the tree would go
+                stacks.setdefault(t["root"]["number"], []).append(t)
+            parts = []
+            for rows in stacks.values():
+                t = min(rows, key=lambda x: x["root"]["depth"])
+                parts.append(tag(t) + " conflicts in " + ", ".join(t["conflicts"])
+                             + (f" (judged without a sync: it conflicts with {a.base} itself)" if t["stale"] else "")
+                             + (f", and {len(rows) - 1} more PR(s) above it in that stack" if len(rows) > 1 else ""))
+            parts += [f"{p['id']} ({p['status']}) plans on " + ", ".join(p["files"]) for p in found["planned"]]
+            print("IN-FLIGHT: entangled — " + "; ".join(parts))
+        print(json.dumps(found))
+        return 5 if found["verdict"] == "entangled" else 0
     ap.print_usage(sys.stderr)
     return 2
 
