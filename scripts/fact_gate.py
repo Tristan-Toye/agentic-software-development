@@ -72,10 +72,16 @@ whole change measures it.
 | `set-aside` | a ledger line whose newest triage is `follow-up` or `escalate`, for a change request that no `NOTICED:` line names | the request's ledger id, as `CR-design-3` |
 | `contract-drift` | `rf_contract_drift.py`, once the build log has a `MERGE` line: a member of `## Contract` whose signature the code does not carry, or that the code does not have | `<path> <member>` |
 
-A `NOTICED:` line whose path (without `:line` or `:a-b`) is not a tracked file under the root is a
-pipeline note: a sibling worktree, a staging directory, a remark. So is a path under `.discovery/`
-or `.agent-staging/`. The gate prints it as `INFO`. It is never an open item, and the PR
-description does not list it.
+The gate reads the path of a `NOTICED:` key as git names it: `\\` is `/`, `#L50` is `:50`, `./` is
+removed, and an absolute path into a worktree of this repository (also a removed package worktree,
+`<main checkout>-...`) is the path inside it. A path that is the end of exactly one tracked file
+names that file. A file that the change deleted is a file of the change.
+
+A key is a pipeline note only when it clearly is one: a path under `.discovery/` or
+`.agent-staging/`, a path that leaves the repository (`../`, or an absolute path outside it), or
+free text that holds no file name. The gate prints it as `INFO`. It is never an open item, and the
+PR description lists it under `## Known issues`. Every other key that names no file (a wrong path,
+a directory, a list of paths) holds the change: nobody can tell whether the change wrote the place.
 
 # The answers
 
@@ -105,7 +111,8 @@ The `REVIEW-LENS:` line of a review return names the objections that return file
 with no `OBJECTION:` line in the build log is an open item that no ruling answers: append the
 line the review result holds (`objections[].line`), or run the pass again.
 
-A `set-aside` item has one answer: the `NOTICED:` line that names the request's id. The triage
+A `set-aside` item has one answer: a `NOTICED:` line that names the request's id and that the gate
+holds or lists. A pipeline note tracks nothing. The triage
 decided that this round does not fix the request, so that line is all that tracks it. With the
 line the item is gone, and the `noticed` item of that place is held and listed as any other.
 
@@ -184,7 +191,7 @@ CATEGORY = re.compile(r"\[cat:\s*[a-z0-9][a-z0-9-]*\s*\]")
 # A ledger line of a review round or of the closeout review, and the class its triage gave the request.
 TRIAGED = re.compile(r"^\s*-?\s*(?:r\d+ [a-z]+|closeout):\s+((?:CR|DEFECT)-[a-z]+-\d+|CL-\d+)\b(.*)$")
 TRIAGE_CLASS = re.compile(r"(?:accepted|retriaged|" + DASH + r")\s+(blocker|follow-up|escalate)\b")
-SET_ASIDE = ("the ledger classes it `%s`, and no `NOTICED:` line names it, so nothing tracks it. Log `NOTICED: <path:line> — <kind> — "
+SET_ASIDE = ("the ledger classes it `%s`, and no `NOTICED:` line that the gate holds or lists names it, so nothing tracks it. Log `NOTICED: <path:line> — <kind> — "
              "%s <issue>`, or fix it in this round and log it `retriaged blocker`")
 LOCATION = re.compile(r"^`?([^\s`:]+)(?::(\d+)(?:[-–](\d+))?)?`?")
 HUNK = re.compile(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@")
@@ -389,54 +396,99 @@ def wrote(span: tuple[int, int] | None, added: set[int] | None, is_new: bool) ->
     return any(span[0] - NEAR <= n <= span[1] + NEAR for n in added)
 
 
+PIPELINE_PATH = re.compile(r"^(\.discovery|\.agent-staging)(/|$)")
+FILE_NAME = re.compile(r"/|\.[A-Za-z][A-Za-z0-9]{0,7}(?=$|[\s,;:)`'\"])")
+LINE_ANCHOR = re.compile(r"#L(\d+)(?:-L?(\d+))?")
+NO_FILE = ("the path names no file of this repository, so nobody can tell whether this change wrote the place. Log the problem "
+           "again with the right `path:line`, then rule this line `not-a-defect: <the right path:line>` — ")
+
+
+def repo_path(root: str, path: str) -> str | None:
+    """PATH as git names it in the repository of ROOT, "" for the directory of a worktree, None when it leaves the
+    repository. An absolute or `../` path into any worktree counts, a removed package worktree (`<main>-...`) too."""
+    if path.startswith("~"):
+        return None
+    norm = os.path.normpath(path)
+    if not os.path.isabs(norm) and norm != ".." and not norm.startswith("../"):
+        return norm
+    full = os.path.realpath(os.path.join(os.path.realpath(root), norm))
+    listed = rs.git(root, "worktree", "list", "--porcelain").splitlines()
+    trees = [os.path.realpath(l[len("worktree "):]) for l in listed if l.startswith("worktree ")]
+    for tree in sorted(trees, key=len, reverse=True):   # a worktree inside the main checkout wins over it
+        if full == tree or full.startswith(tree + os.sep):
+            return full[len(tree) + 1:]
+    import repo_profile
+    main = repo_profile.main_checkout(root)
+    if full.startswith(main + "-"):
+        return full[len(main) + 1:].partition(os.sep)[2]
+    return None
+
+
+def place_of(root: str, named: str, files: frozenset) -> tuple[str, bool] | None:
+    """(the repository path that NAMED means, whether it is one of FILES), or None for a pipeline note."""
+    path = repo_path(root, named)
+    if not path or PIPELINE_PATH.match(path):
+        return None
+    if path in files:
+        return path, True
+    ends = [f for f in files if f.endswith("/" + path)]
+    if len(ends) == 1:
+        return ends[0], True
+    return (path, False) if FILE_NAME.search(named) else None
+
+
 def noticed_items(log: str, changed: set[str], added: dict[str, set[int]] | None = None, new_files: set[str] | None = None,
-                  root: str = "") -> tuple[list[dict], list[dict]]:
-    """(the NOTICED items in files of this change, those in other files). A line without
+                  root: str = "", files: frozenset = frozenset()) -> tuple[list[dict], list[dict], list[dict]]:
+    """(the NOTICED items the change holds, those in other files, the pipeline notes). A line without
     `<location> — <kind> — <issue>` is no item: it has no place to check. ADDED (the changed line numbers
-    per path, `hunk_lines`) and NEW_FILES tell whether the change wrote the place (`written_here`); without them it did.
-    ROOT, when given, brings each path to the form git names (`repo_path`)."""
+    per path, `hunk_lines`) and NEW_FILES tell whether the change wrote the place (`written_here`); without them
+    it did. ROOT and FILES (every path of the head, and those the change deleted) place each key (`place_of`);
+    without ROOT a path is taken as written."""
     own: list[dict] = []
     outside: list[dict] = []
+    remarks: list[dict] = []
     seen: set[str] = set()
     for line in log.splitlines():
         m = NOTICED.match(line)
         if not m or m.group(1).lower().startswith("none"):
             continue
         parts = re.split(r"\s+" + DASH + r"\s+", m.group(1), maxsplit=2)
-        loc = LOCATION.match(parts[0]) if len(parts) == 3 else None
+        if len(parts) != 3:
+            continue
+        where = LINE_ANCHOR.sub(lambda a: ":" + "-".join(filter(None, a.groups())), parts[0].replace("\\", "/"))
+        loc = LOCATION.match(where)
         if not loc or "/" not in loc.group(1) and "." not in loc.group(1):
             continue
-        key = squeeze(parts[0].split(" (")[0])
+        key = noticed_key(parts[0])
         if key in seen:
             continue
         seen.add(key)
-        path = repo_path(root, loc.group(1)) if root else loc.group(1)
+        named = loc.group(1)
         span = (int(loc.group(2)), int(loc.group(3) or loc.group(2))) if loc.group(2) else None
-        item = {"kind": "noticed", "key": key, "where": key, "path": path, "issue_kind": squeeze(parts[1]).lower(), "text": "%s — %s" % (squeeze(parts[1]), squeeze(parts[2])),
-                "written_here": wrote(span, None if added is None else added.get(path, set()), new_files is None or path in new_files)}
-        (own if path in changed else outside).append(item)
-    return own, outside
-
-
-PIPELINE_PATH = re.compile(r"^(\.discovery|\.agent-staging)(/|$)")
-
-
-def repo_path(root: str, path: str) -> str:
-    """PATH as git names it under ROOT: `./` and the ROOT prefix of an absolute path are removed."""
-    if os.path.isabs(path):
-        path = os.path.relpath(os.path.realpath(path), os.path.realpath(root))
-    return os.path.normpath(path)
-
-
-def pipeline_notes(root: str, head: str, items: list[dict]) -> tuple[list[dict], list[dict]]:
-    """(the NOTICED items whose path is a tracked product file of HEAD, the pipeline notes: every other item)."""
-    product: list[dict] = []
-    remarks: list[dict] = []
-    for item in items:
+        item = {"kind": "noticed", "key": key, "where": key, "path": named, "issue_kind": squeeze(parts[1]).lower(), "text": "%s — %s" % (squeeze(parts[1]), squeeze(parts[2]))}
+        known = True
+        if root:
+            # A list of paths names no single file, whichever of them comes first.
+            placed = place_of(root, where if "," in where else named, files)
+            if placed is None:
+                remarks.append(item)
+                continue
+            path, known = placed
+            item["path"] = path
+            if known and path != named:
+                item["where"] = path + (":" + "-".join(filter(None, loc.group(2, 3))) if loc.group(2) else "")
+        if not known:
+            own.append(dict(item, text=NO_FILE + item["text"], written_here=True))
+            continue
         path = item["path"]
-        kind = subprocess.run(["git", "-C", root, "cat-file", "-t", "%s:%s" % (head, path)], capture_output=True, text=True).stdout.strip()
-        (product if kind == "blob" and not PIPELINE_PATH.match(path) else remarks).append(item)
-    return product, remarks
+        item["written_here"] = wrote(span, None if added is None else added.get(path, set()), new_files is None or path in new_files)
+        (own if path in changed else outside).append(item)
+    return own, outside, remarks
+
+
+def noticed_key(location: str) -> str:
+    """The key of a `NOTICED:` line: its location, without a remark in parentheses."""
+    return squeeze(location.split(" (")[0])
 
 
 def objection_items(log: str) -> list[dict]:
@@ -461,9 +513,9 @@ def objection_items(log: str) -> list[dict]:
     return out
 
 
-def set_aside_items(log: str) -> list[dict]:
+def set_aside_items(log: str, tracked: set[str]) -> list[dict]:
     """The change requests whose newest ledger line classes them `follow-up` or `escalate` and that no `NOTICED:`
-    line names. The triage decided that this round does not fix them, and the `NOTICED:` line is what the gate
+    line of a held or listed item (its key in TRACKED) names. The triage decided that this round does not fix them, and the `NOTICED:` line is what the gate
     holds and what the PR description lists: without it the request is tracked by nobody."""
     newest: dict[str, tuple[str, str]] = {}
     for line in log.splitlines():
@@ -472,7 +524,8 @@ def set_aside_items(log: str) -> list[dict]:
         if classes:
             place = ANCHOR.search(m.group(2))
             newest[m.group(1)] = (classes[-1], place.group(0) if place else newest.get(m.group(1), ("", "no-location"))[1])
-    noted = "\n".join(l for l in log.splitlines() if NOTICED.match(l))
+    noted = "\n".join(m.group(1) for m in map(NOTICED.match, log.splitlines())
+                      if m and noticed_key(re.split(r"\s+" + DASH + r"\s+", m.group(1))[0]) in tracked)
     return [{"kind": "set-aside", "key": cr, "where": where, "lost": True, "text": SET_ASIDE % (triage, cr)}
             for cr, (triage, where) in newest.items()
             if triage != "blocker" and not re.search(r"(?<![\w-])%s(?![\w-])" % re.escape(cr), noted)]
@@ -587,14 +640,14 @@ def judge(root: str, base: str, head: str, dossier_text: str, producers: tuple =
     given, base = base, rs.change_base(root, base, head, log)
     paths = rs.added_lines(root, base, head)[0]
     new_files = {p for p in rs.git(root, "diff", "--name-only", "--diff-filter=A", f"{base}..{head}").splitlines() if p}
+    deleted = {p for p in rs.git(root, "diff", "--name-only", "--no-renames", "--diff-filter=D", f"{base}..{head}").splitlines() if p}
+    files = frozenset(rs.git(root, "ls-tree", "-r", "--name-only", head).splitlines()) | deleted
     items, notes = measured(root, base, head, producers)
     if base != given:
         notes.append("base: measured from %s, the sync commit or merge base, not from %s" % (base[:12], given[:24]))
-    own, outside = noticed_items(log, set(paths), hunk_lines(root, base, head), new_files, root)
-    product, remarks = pipeline_notes(root, head, own + outside)
-    own, outside = [i for i in product if i["path"] in paths], [i for i in product if i["path"] not in paths]
+    own, outside, remarks = noticed_items(log, set(paths) | deleted, hunk_lines(root, base, head), new_files | deleted, root, files)
     drifted, drift_notes = contract_items(root, dossier_text, log)
-    items += own + objection_items(log) + set_aside_items(log) + drifted
+    items += own + objection_items(log) + set_aside_items(log, {i["key"] for i in own + outside}) + drifted
     notes += drift_notes
     rulings: dict[tuple[str, str], tuple[str, str, str]] = {}
     # A change that answers an item, per kind: `NOTICED-FIXED` for a noticed item, `OBJECTION-AMENDED` for an objection.
@@ -616,7 +669,7 @@ def judge(root: str, base: str, head: str, dossier_text: str, producers: tuple =
         if item.get("lost"):
             if key in rulings:
                 used.add(key)
-                why = ("no `NOTICED:` line names %s: log that line, and rule on the place it names" if item["kind"] == "set-aside"
+                why = ("no `NOTICED:` line that the gate holds or lists names %s: log that line, and rule on the place it names" if item["kind"] == "set-aside"
                        else "the `OBJECTION:` line of %s is not in the build log: nobody can read what the ruling answers") % item["key"]
                 bad.append("%s  (%s)" % (rulings[key][2], why))
             continue
@@ -660,7 +713,7 @@ def render(res: dict) -> tuple[list[str], str]:
             tail = "%s  %s" % (i["where"], i["text"])
         lines.append("%-6s %-12s %s  — %s" % (i["state"].upper(), i["kind"], i["key"], tail))
     lines += ["PRIOR  %-12s %s  — %s  (pre-existing: no hunk of this change meets the line)" % (i["kind"], i["key"], i["text"]) for i in res["prior"]]
-    lines += ["INFO   %-12s %s  — pipeline note, not a tracked product file: %s" % (i["kind"], i["key"], i["text"]) for i in res["remarks"]]
+    lines += ["INFO   %-12s %s  — pipeline note, not a product-code location: %s" % (i["kind"], i["key"], i["text"]) for i in res["remarks"]]
     lines += ["BAD    " + b for b in res["bad"]]
     lines += ["NOTE   " + n for n in res["notes"]]
     n_open = sum(1 for i in res["items"] if i["state"] == "open")
@@ -709,7 +762,7 @@ def pr_section(res: dict) -> str:
             said = " — %s" % i["text"] if i["kind"] == "objection" else ""
             out.append("- **%s** `%s`%s, at `%s`%s — %s" % (i["kind"], i["key"], count, i["where"], said, i["answer"]))
         out.append("")
-    if issues or res["prior"] or res["outside"]:
+    if issues or res["prior"] or res["outside"] or res["remarks"]:
         out += [ISSUES_HEADING, ""]
         if issues:
             out += ["Seen in the files of this change, and kept:", ""]
@@ -723,6 +776,10 @@ def pr_section(res: dict) -> str:
             out += ["Seen in files this change does not touch:", ""]
             out += ["- `%s` — %s" % (i["key"], i["text"]) for i in res["outside"]]
             out.append("")
+        if res["remarks"]:
+            out += ["Pipeline notes, not taken as product code:", ""]
+            out += ["- `%s` — %s" % (i["key"], i["text"]) for i in res["remarks"]]
+            out.append("")
     return "\n".join(out).rstrip() + ("\n" if out else "")
 
 
@@ -733,7 +790,7 @@ def pr_problems(res: dict, body: str) -> list[str]:
     if n_open or res["bad"]:
         out.append("fact_gate.py: %d open item(s) and %d ruling(s) that are not valid: run it and answer each" % (n_open, len(res["bad"])))
     kept = [i for i in res["items"] if i["state"] == "ruled" and i["kind"] != "noticed"]
-    issues = [i for i in res["items"] if i["state"] == "ruled" and i["kind"] == "noticed"] + res["prior"] + res["outside"]
+    issues = [i for i in res["items"] if i["state"] == "ruled" and i["kind"] == "noticed"] + res["prior"] + res["outside"] + res["remarks"]
     flat = body.replace("`", "")
     for heading, group in ((EXCEPTIONS_HEADING, kept), (ISSUES_HEADING, issues)):
         if not group:
@@ -831,12 +888,11 @@ def selftest() -> int:
         res = judged("NOTICED: ../repo-W-1 — leftover — a sibling worktree is still there",
                      "NOTICED: .agent-staging contract staging — tooling — the staging area holds old payloads",
                      "NOTICED: .agent-staging/notes.md:3 — tooling — a pipeline file",
-                     "NOTICED: /tmp/outside.ts:1 — tooling — a file outside the repository",
-                     "NOTICED: api/nowhere.ts:210 — bug — no such file")
+                     "NOTICED: /tmp/outside.ts:1 — tooling — a file outside the repository")
         lines, _summary = render(res)
-        check("a NOTICED line whose key is not a tracked file is an INFO pipeline note, never an open item",
-              not [i for i in res["items"] if i["kind"] == "noticed"] and not res["outside"] and len(res["remarks"]) == 5
-              and sum(l.startswith("INFO   noticed") for l in lines) == 5 and "api/nowhere.ts" not in pr_section(res), (res["items"], lines))
+        check("a NOTICED line whose key is a pipeline place is an INFO note, never an open item",
+              not [i for i in res["items"] if i["kind"] == "noticed"] and not res["outside"] and len(res["remarks"]) == 4
+              and sum(l.startswith("INFO   noticed") for l in lines) == 4, (res["items"], lines))
         res = judged("NOTICED: ./api/auth.ts:1-3 — bug — the index is missing",
                      "NOTICED: %s/api/store.ts:2 — bug — the index is missing" % repo)
         check("a tracked product file of the change is held, also as `./path` or as an absolute path under the root",
@@ -1139,7 +1195,7 @@ def selftest() -> int:
         res = triaged("NOTICED: api/store.ts:3 — duplication — CR-design-40 another request", "FACT-RULED: set-aside CR-design-4 — follow-up: ENG-9 removes the second compare")
         check("a NOTICED line that names another id tracks nothing, and a ruling for the request is refused",
               "CR-design-4" in {i["key"] for i in res["items"] if i["kind"] == "set-aside"}
-              and any("no `NOTICED:` line names CR-design-4" in b for b in res["bad"]), (res["items"], res["bad"]))
+              and any("no `NOTICED:` line that the gate holds or lists names CR-design-4" in b for b in res["bad"]), (res["items"], res["bad"]))
         # After the merge the contract is amended by hand: a signature that the code does not carry is held.
         contract = ("\n## Contract\n\n### New: `api/auth.ts`\n\n```ts\n/** The count. */\nexport const c = 3\n\n"
                     "/** Mints. */\nexport function mint(id: string): Grant { … }\n```\n\n"
@@ -1186,6 +1242,67 @@ def selftest() -> int:
         with contextlib.redirect_stderr(io.StringIO()):
             check("an unknown base exits 2", main(["--root", repo, "--base", "nope", "--dossier", dos]) == 2)
             check("a missing dossier exits 2", main(["--root", repo, "--base", base, "--dossier", os.path.join(repo, "none.md")]) == 2)
+    # a key that does not name a file as git does, a line that moved, and a developer's diff settings
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = os.path.join(tmp, "repo")
+        os.makedirs(repo)
+
+        def run(*args: str) -> str:
+            return subprocess.run(["git", "-C", repo, "-c", "user.email=t@t", "-c", "user.name=t", *args], capture_output=True, check=True, text=True).stdout
+
+        def put(rel: str, text: str) -> None:
+            os.makedirs(os.path.dirname(os.path.join(repo, rel)), exist_ok=True)
+            with open(os.path.join(repo, rel), "w", encoding="utf-8") as fh:
+                fh.write(text)
+
+        def commit(message: str) -> str:
+            run("add", "-A")
+            run("commit", "-q", "-m", message)
+            return run("rev-parse", "HEAD").strip()
+        code_lines = ["const l%d = %d" % (n, n) for n in range(1, 61)]
+        run("init", "-q")
+        put("src/api/a.ts", "\n".join(code_lines) + "\n")
+        put("src/api/old.ts", "export const gone = 1\n" * 5)
+        put("src/web/far.ts", "export const far = 1\n")
+        base = commit("base")
+        code_lines[29] = "const bad = null!"
+        put("src/api/a.ts", "\n".join(code_lines) + "\n")
+        put(".agent-staging/tracked.md", "staged\n")
+        os.remove(os.path.join(repo, "src/api/old.ts"))
+        commit("change")
+        run("worktree", "add", "-q", "--detach", os.path.join(tmp, "repo-W-1-P1"))
+
+        def seen(*log: str) -> dict:
+            return judge(repo, base, "HEAD", DOSSIER + "".join("- %s\n" % l for l in log), (Fake("values", []),), {"deferred": None, "dossiers": set()})
+
+        def states(res: dict) -> list:
+            return [(i["kind"], i["path"], i["state"]) for i in res["items"]]
+
+        for key, path in (("api/a.ts:30", "src/api/a.ts"), ("a.ts:30", "src/api/a.ts"), ("src\\api\\a.ts:30", "src/api/a.ts"),
+                          ("src/api/a.ts#L30", "src/api/a.ts"), ("./src/api/a.ts#L28-L31", "src/api/a.ts"),
+                          (os.path.join(tmp, "repo-W-1-P1", "src/api/a.ts") + ":30", "src/api/a.ts"),
+                          (os.path.join(tmp, "repo-W-1-P2", "src/api/a.ts") + ":30", "src/api/a.ts"),
+                          ("src/api/old.ts", "src/api/old.ts"), ("src/api/old.ts:3", "src/api/old.ts"),
+                          ("src/api/a.ts, src/api/b.ts", None), ("src/api/", None), ("src/api/typo.ts:4", None)):
+            res = seen("NOTICED: %s — security — the tenant check is missing" % key)
+            got = states(res)
+            check("a NOTICED key that names or may name a file of the change holds the PR: %s" % key.replace(tmp, "<tmp>"),
+                  len(got) == 1 and got[0][2] == "open" and not res["remarks"] and not res["outside"] and (path is None or got[0][1] == path), (got, res["remarks"], res["outside"]))
+        res = seen("NOTICED: far.ts:1 — bug — an untouched file by its short name")
+        check("a short name of an untouched file is listed apart as that file", [i["path"] for i in res["outside"]] == ["src/web/far.ts"] and not res["items"], res)
+        notes = ["../elsewhere/x.ts:1", "/nonexistent/x.ts:1", ".discovery/dossiers/W-1.md", ".agent-staging/tracked.md:1",
+                 ".agent-staging contract staging", "../repo-W-1-P1", os.path.join(tmp, "repo-W-1-P1", ".agent-staging/x.md")]
+        res = seen(*("NOTICED: %s — tooling — a pipeline remark" % k for k in notes))
+        check("a staging, discovery or out-of-repository key is a pipeline note", not res["items"] and not res["outside"] and len(res["remarks"]) == len(notes), (states(res), res["outside"]))
+        section = pr_section(res)
+        check("the PR section lists every pipeline note, and the PR gate asks for it",
+              ISSUES_HEADING in section and all("`%s`" % i["key"] in section for i in res["remarks"]) and pr_problems(res, section) == []
+              and pr_problems(res, "") != [], (section, pr_problems(res, "")))
+        aside = "r1 design: CR-design-3 the check is missing — src/api/a.ts:30 [cat: authz] — accepted follow-up"
+        res = seen(aside, "NOTICED: ../elsewhere/a.ts:30 — bug — CR-design-3 the tenant check is missing")
+        check("a NOTICED line that is only a pipeline note does not answer a set-aside request", [i["key"] for i in res["items"]] == ["CR-design-3"], res["items"])
+        res = seen(aside, "NOTICED: src/api/a.ts:30 — bug — CR-design-3 the tenant check is missing")
+        check("a held NOTICED line answers it", [i["kind"] for i in res["items"]] == ["noticed"], res["items"])
     print(f"selftest: {len(failures)} failure(s)")
     return 1 if failures else 0
 
