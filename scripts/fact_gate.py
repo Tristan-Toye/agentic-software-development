@@ -139,8 +139,9 @@ code is never held against this change; a `NOTE   base:` line says when the base
 
 A `noticed` item with a line number holds the change only when its lines meet a hunk of
 `git diff -U0` over the range: the file is new, or a changed line (a removed one too) lies within
-three lines of the place. A `NOTICED:` line with no line number always holds. Every other item
-in a file of the change is pre-existing: it prints as `PRIOR`, it blocks nothing, and the PR
+three lines of the place. The hunks of every commit of the range count, not only those of the
+head: a line number is of the head it was written on, and a later commit can move the line. A
+`NOTICED:` line with no line number always holds. Every other item in a file of the change is pre-existing: it prints as `PRIOR`, it blocks nothing, and the PR
 description lists it under `## Known issues`. A ruling or a `NOTICED-FIXED:` line still answers it,
 and `--fix-noticed <key>` still adds it to the fix round.
 
@@ -378,7 +379,7 @@ def hunk_lines(root: str, base: str, head: str) -> dict[str, set[int]]:
     lines around the removal."""
     out: dict[str, set[int]] = defaultdict(set)
     cur = None
-    for line in rs.git(root, "diff", "-U0", "--no-color", "--diff-filter=d", f"{base}..{head}").splitlines():
+    for line in rs.git(root, "diff", "-U0", *rs.PLAIN_DIFF, "--diff-filter=d", f"{base}..{head}").splitlines():
         if line.startswith("+++ "):
             cur = line[6:] if line.startswith("+++ b/") else None
         elif cur:
@@ -386,6 +387,16 @@ def hunk_lines(root: str, base: str, head: str) -> dict[str, set[int]]:
             if m:
                 start, count = int(m.group(1)), int(m.group(2) or 1)
                 out[cur].update(range(start, start + count) if count else (start, start + 1))
+    return out
+
+
+def written_lines(root: str, base: str, head: str) -> dict[str, set[int]]:
+    """`hunk_lines`, joined over BASE..C for every commit C of the range. A `NOTICED:` line number is of the head it
+    was written on: the hunks of that commit still hold it after a later commit moved the line."""
+    out: dict[str, set[int]] = defaultdict(set)
+    for sha in {head, *rs.git(root, "rev-list", "--ancestry-path", f"{base}..{head}").split()}:
+        for path, lines in hunk_lines(root, base, sha).items():
+            out[path] |= lines
     return out
 
 
@@ -441,7 +452,7 @@ def noticed_items(log: str, changed: set[str], added: dict[str, set[int]] | None
                   root: str = "", files: frozenset = frozenset()) -> tuple[list[dict], list[dict], list[dict]]:
     """(the NOTICED items the change holds, those in other files, the pipeline notes). A line without
     `<location> — <kind> — <issue>` is no item: it has no place to check. ADDED (the changed line numbers
-    per path, `hunk_lines`) and NEW_FILES tell whether the change wrote the place (`written_here`); without them
+    per path, `written_lines`) and NEW_FILES tell whether the change wrote the place (`written_here`); without them
     it did. ROOT and FILES (every path of the head, and those the change deleted) place each key (`place_of`);
     without ROOT a path is taken as written."""
     own: list[dict] = []
@@ -645,7 +656,7 @@ def judge(root: str, base: str, head: str, dossier_text: str, producers: tuple =
     items, notes = measured(root, base, head, producers)
     if base != given:
         notes.append("base: measured from %s, the sync commit or merge base, not from %s" % (base[:12], given[:24]))
-    own, outside, remarks = noticed_items(log, set(paths) | deleted, hunk_lines(root, base, head), new_files | deleted, root, files)
+    own, outside, remarks = noticed_items(log, set(paths) | deleted, written_lines(root, base, head), new_files | deleted, root, files)
     drifted, drift_notes = contract_items(root, dossier_text, log)
     items += own + objection_items(log) + set_aside_items(log, {i["key"] for i in own + outside}) + drifted
     notes += drift_notes
@@ -695,6 +706,12 @@ def judge(root: str, base: str, head: str, dossier_text: str, producers: tuple =
     prior = [i for i in items if i["kind"] == "noticed" and not i["written_here"]
              and not any((i["kind"], squeeze(i["key"])) in answers for answers in (rulings, fixes))]
     items = [i for i in items if i not in prior]
+    held_older = {squeeze(i["key"]): i for i in items if i["kind"] == "noticed" and not i["written_here"] and i["state"] == "open"}
+    for n, line in enumerate(bad):
+        for key, item in held_older.items():
+            answer = rulings.get((item["kind"], key)) or fixes.get((item["kind"], key))
+            if answer and line.startswith(answer[2]):
+                bad[n] = line + "  (the item is older than this change, and an answer that is not valid holds it open: correct the line or delete it)"
     for key, (_tag, _reason, line) in rulings.items():
         if key not in used and key[0] not in KINDS:
             bad.append("%s  (`%s` is not a kind: %s)" % (line, key[0], ", ".join(KINDS)))
@@ -1303,6 +1320,25 @@ def selftest() -> int:
         check("a NOTICED line that is only a pipeline note does not answer a set-aside request", [i["key"] for i in res["items"]] == ["CR-design-3"], res["items"])
         res = seen(aside, "NOTICED: src/api/a.ts:30 — bug — CR-design-3 the tenant check is missing")
         check("a held NOTICED line answers it", [i["kind"] for i in res["items"]] == ["noticed"], res["items"])
+        # an invalid ruling on a pre-existing item holds it, and the message says so
+        res = seen("NOTICED: src/api/a.ts:5 — bug — an older compare reads a stale value", "FACT-RULED: noticed src/api/a.ts:5 — later: in another change")
+        check("a ruling that is not valid on a pre-existing item holds it, and says why",
+              states(res) == [("noticed", "src/api/a.ts", "open")] and "older than this change" in "\n".join(res["bad"]), res["bad"])
+
+        # a developer's diff settings do not empty the hunk map
+        run("config", "diff.noprefix", "true")
+        res = seen("NOTICED: src/api/a.ts:30 — bug — the new line crashes", "NOTICED: src/api/a.ts:5 — bug — an older line")
+        check("with diff.noprefix the written line still holds and the older one is still pre-existing",
+              [i["key"] for i in res["items"]] == ["src/api/a.ts:30"] and [i["key"] for i in res["prior"]] == ["src/api/a.ts:5"], (res["items"], res["prior"]))
+        check("review_signals.added_lines reads the diff with diff.noprefix set", rs.added_lines(repo, base, "HEAD")[1].get("src/api/a.ts") == {30},
+              rs.added_lines(repo, base, "HEAD"))
+        run("config", "--unset", "diff.noprefix")
+
+        # a later commit moves the line: the key still names what the change wrote
+        put("src/api/a.ts", "\n".join(["// header %d" % n for n in range(20)] + code_lines) + "\n")
+        commit("a fix round adds a header")
+        res = seen("NOTICED: src/api/a.ts:30 — bug — the new line crashes")
+        check("a line that a later commit moved still holds the PR", states(res) == [("noticed", "src/api/a.ts", "open")] and not res["prior"], (res["items"], res["prior"]))
     print(f"selftest: {len(failures)} failure(s)")
     return 1 if failures else 0
 
@@ -1317,7 +1353,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--crs", metavar="FILE.md", help="write the open measured facts as a change-request document for the fix round")
     ap.add_argument("--round", type=int, default=1, help="the review round the --crs document is for (default 1)")
     ap.add_argument("--fix-noticed", action="append", default=[], metavar="KEY",
-                    help="with --crs: add this open `noticed` item to the document (repeatable; `all` takes every open one)")
+                    help="with --crs: add this `noticed` item, open or pre-existing (PRIOR), to the document (repeatable; `all` takes every open one)")
     ap.add_argument("--out", metavar="FILE.json", help="write every item with its state as JSON")
     ap.add_argument("--log", action="store_true", help="append the summary line to the dossier's Build log")
     ap.add_argument("--self", dest="self_check", action="store_true",

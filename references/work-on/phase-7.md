@@ -121,8 +121,9 @@ It measures, on the lines this change wrote, what a reviewer would otherwise
 have to notice (a rule switched off, a value list or a function that now
 exists twice, a dependency nothing imports, a dropped result, a function past
 the length limit of the profile's `review.function_lines`). It reads every
-`NOTICED:` line that names a file of the change (a line number outside every
-hunk of the change is pre-existing: `PRIOR`, not blocking). It reads every
+`NOTICED:` line that names a file of the change (a line number more than three
+lines from every hunk, at every commit of the change, is pre-existing: `PRIOR`,
+not blocking). It reads every
 `OBJECTION:` line a review pass filed, and every ledger line whose triage set a
 request aside.
 It compares each member of `## Contract` with the code, because a signature

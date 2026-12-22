@@ -442,6 +442,9 @@ def git(root: str, *args: str) -> str:
     return proc.stdout
 
 
+# The flags of every diff that is parsed: a developer's `diff.noprefix`, `diff.mnemonicprefix`, colour or external
+# diff tool must not change its form.
+PLAIN_DIFF = ("--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/")
 SYNC_MERGED = re.compile(r"^\s*-?\s*SYNC: merged \S+?@([0-9a-f]{7,40})\b", re.M)
 
 
@@ -477,7 +480,7 @@ def added_lines(root: str, base: str, head: str) -> tuple[list[str], dict[str, s
     paths = [p for p in git(root, "diff", "--name-only", "--diff-filter=d", f"{base}..{head}").splitlines() if p]
     added: dict[str, set[int]] = defaultdict(set)
     cur = None
-    for line in git(root, "diff", "-U0", "--no-color", "--diff-filter=d", f"{base}..{head}").splitlines():
+    for line in git(root, "diff", "-U0", *PLAIN_DIFF, "--diff-filter=d", f"{base}..{head}").splitlines():
         if line.startswith("+++ "):
             cur = line[6:] if line.startswith("+++ b/") else None
         elif line.startswith("@@") and cur:
