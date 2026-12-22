@@ -120,6 +120,13 @@ CORRECTION: |
 CONTRACT_HASH: 3f2611f0a91c4d8e
 ```
 
+**A defect proof after the strip.** Under the profile's
+`contract_docs: strip_before_push` the stubs hold no contract doc lines. Quote
+the dossier's `## Contract` in the `doc: "..."` of the checklist line, and lint
+with `--worktree <X>`: `check_payload.py` accepts a quote that it finds in that
+section. Without that setting the quote must be in `CONTRACT`. A quote found in
+neither place is refused.
+
 **A "leaves state unchanged" line is a before/after equality.** When a
 `PROMISE_CHECKLIST` line says a call or `source` leaves the caller's state as it
 was (traps, shell options, umask, working directory, environment), the test

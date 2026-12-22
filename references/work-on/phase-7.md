@@ -208,6 +208,8 @@ Detail: `ref_section` with `phase-7-conditional` and the heading "Resolve RULES 
 - `review_shards.py` printed files under `not sharded`: "Rule on every exclusion before you spawn".
 - A reviewer lens that died, returned a partial text or left locations unread: "A lens that died mid-pass has reviewed nothing".
 - A change request of kind `DEFECT`: "Prove each DEFECT before anyone fixes it".
+  Under `contract_docs: strip_before_push` the proof payload quotes the dossier's
+  `## Contract`, and the payload lint accepts that quote (`--worktree <X>`).
 - A change request against a test path: "Check who may apply each CR before you route it".
 - A check round, or a fix that goes back to an agent that holds the context: "A fix or check round goes to the agent that holds the context".
 - A fix implementer returned: "Check the fix footprint against the CR footprints".
