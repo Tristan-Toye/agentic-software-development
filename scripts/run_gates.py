@@ -105,8 +105,9 @@ paths and kind. REV is the last head the full list passed on (the first push's h
 In this mode a gate that already passed on the same inputs is not rerun: it prints
 `REUSED name — green receipt ...`. Per-gate receipts sit beside the whole-list ones in
 the worktree's git dir (`run_gates-receipts/gates/`), keyed by gate name, command and a
-hash of the tree entries its paths claim (the whole tree for a gate with no paths and for a
-`[kind: check]` gate, so any changed file reruns a check); a
+hash of the tree entries its paths claim. The hash is of the whole tree for a gate with no paths, for a
+`[kind: check]` gate, and for a gate with no `[kind:]` whose command is no well-known tool, so any changed
+file reruns a check; mark a test script `[kind: test]` to key it on its paths. A
 pass writes one only when the tree is unchanged after the run. `--fresh` ignores them.
 A gate's declared paths also claim the directory of every file its command names, so a
 changed check script, or a baseline beside it, reruns the gate.
@@ -128,7 +129,8 @@ the gates of kind compile, lint, format and check (`[kind: check]` marks a cheap
 derived-document checker or a choke-point checker);
 the gates `--affected-since` finds a changed path claims (self-tests and script gates run only
 when their own files changed); and the named test gates. Every other gate is reported
-`skipped: not part of the round check`, a gate of unknown kind included. It never reads or writes
+`skipped: not part of the round check`, a gate of unknown kind included. A skipped gate of unknown kind that
+runs a repository script also prints a `WARNING`: mark a checker `[kind: check]`. It never reads or writes
 the whole-list receipt. The full mode (no `--round`) stays for /stub.
 
 An optional `autofix: COMMAND` line in the gates file (`autofix: pnpm exec eslint --fix {files}`; `{files}`
@@ -480,6 +482,32 @@ def infer_paths(command: str) -> list[str] | None:
     return out
 
 
+SCRIPT_TOKEN_RE = re.compile(r"^(?!-)(?:\./\S+|\S+\.(?:py|sh|bash|mjs|cjs|js|ts|rb))$")
+CHECKER_NAME_RE = re.compile(r"(^|[-_.])(check|checks|verify|validate|guard|lint)([-_.]|$)")
+
+
+def repo_scripts(command: str) -> list[str]:
+    """The script files a command runs or reads when it is no well-known tool: what such a gate reads is unknown."""
+    if infer_paths(command) is not None:
+        return []
+    words = re.findall(r"""[^\s;&|()'"]+""", EXPORT_PREFIX_RE.sub("", command))
+    return [w for w in words if SCRIPT_TOKEN_RE.match(w)]
+
+
+def is_repo_checker(command: str) -> bool:
+    """A repository script that checks: its file name says so, or it gets `--check` or `--verify`."""
+    scripts = repo_scripts(command)
+    return bool(scripts) and (any(CHECKER_NAME_RE.search(os.path.basename(x)) for x in scripts)
+                              or re.search(r"\s--(?:check|verify)\b", command) is not None)
+
+
+def unmarked_script_warnings(gates: list[dict], skips: dict[str, str]) -> list[str]:
+    """One line for each skipped gate that runs a repository script and has no kind: it can be a checker."""
+    return [f"run_gates: WARNING: {g['name']} runs a repository script, has no [kind:] and was skipped; "
+            "if it is a checker, mark it [kind: check] in the gates file"
+            for g in gates if g["name"] in skips and infer_kind(g) is None and repo_scripts(g["command"])]
+
+
 def infer_kind(gate: dict) -> str | None:
     """compile / lint / format / test / check, from `[kind:]`, else the command's tool and subcommand, else the name."""
     if gate.get("kind"):
@@ -599,7 +627,8 @@ def select_affected(gates: list[dict], changed: list[str]) -> tuple[dict[str, st
         more = f" (+{len(unclaimed) - 1} more)" if len(unclaimed) > 1 else ""
         return {}, f"changed path {unclaimed[0]!r}{more} maps to no gate; running every gate"
     skips = {g["name"]: "skipped: no changed paths" for g in known
-             if g.get("deferred") != "strip" and not any(path_matches(p, g["paths"]) for p in changed)}
+             if g.get("deferred") != "strip" and g.get("kind") != "check"
+             and not any(path_matches(p, g["paths"]) for p in changed)}
     return skips, f"{len(changed)} changed path(s)"
 
 
@@ -641,8 +670,10 @@ def select_round(gates: list[dict], changed: list[str] | None, tests: set[str],
 
 def gate_inputs_hash(gate: dict, fingerprint: tuple[str, str], entries: list[tuple[str, str]]) -> str:
     """What a gate's pass depends on: the tree entries its paths claim, else the whole tree.
-    A check gate always keys on the whole tree: it can read lines of files its paths do not name."""
-    if not gate.get("paths") or gate.get("kind") == "check":
+    A check gate always keys on the whole tree: it can read lines of files its paths do not name. So does a
+    gate with no [kind:] whose command is no well-known tool: it can be a checker that nobody marked."""
+    if (not gate.get("paths") or gate.get("kind") == "check"
+            or (not gate.get("kind") and infer_paths(gate["command"]) is None)):
         return "tree:" + fingerprint[0]
     h = hashlib.sha256()
     for path, ident in entries:
@@ -1063,7 +1094,7 @@ def from_workflow(paths: list[str], skip_globs: list[str] | None = None) -> int:
         if why:
             unsafe.append(f"# skipped: {name} - {why}")
         else:
-            kept.append((name, cmd))
+            kept.append((name, cmd + (" [kind: check]" if is_repo_checker(cmd) else "")))
     gates = kept
     ci_part = ", ".join(f"{k}: {v}" for k, v in sorted(ci.items())) or "none"
     summary = (f"# from-workflow: {len(gates)} gates; {sum(ci.values())} CI-only steps skipped ({ci_part}); "
@@ -1692,6 +1723,8 @@ def _run_selected(args: argparse.Namespace, gates: list[dict], gates_text: str, 
         for name, why in r_skips.items():
             skip_reason.setdefault(name, why)
         print(f"run_gates: round check: {r_note}")
+        for line in unmarked_script_warnings(gates, r_skips):
+            print(line)
     elif args.affected_since:
         changed = changed_paths(root, args.affected_since, fingerprint[0]) if fingerprint else None
         if changed is None:
@@ -1702,6 +1735,8 @@ def _run_selected(args: argparse.Namespace, gates: list[dict], gates_text: str, 
                 skip_reason.setdefault(name, why)
             print(f"run_gates: affected since {args.affected_since}: {note}; "
                   f"{len(gates) - len(skip_reason)} of {len(gates)} gates selected")
+            for line in unmarked_script_warnings(gates, af_skips):
+                print(line)
     if fingerprint:
         entries = tree_entries(root, fingerprint[0])
 
@@ -2245,6 +2280,23 @@ def selftest_cases() -> int:
             main(["--from-workflow", rwf, "--skip-step", "arch-plan"])
         check("repo-wide: --skip-step still drops one", "# skipped: arch-plan - --skip-step" in out_io.getvalue())
 
+        cwf = os.path.join(tmp, "checkers.yml")
+        with open(cwf, "w", encoding="utf-8") as fh:
+            fh.write("jobs:\n  ci:\n    runs-on: ubuntu-latest\n    steps:\n"
+                     "      - name: Views\n        run: python3 scripts/check_views.py --root .\n"
+                     "      - name: Inventory\n        run: ./scripts/inventory.sh --verify\n"
+                     "      - name: Seed\n        run: python3 scripts/seed.py\n"
+                     "      - name: Lint\n        run: ruff check .\n")
+        out_io = io.StringIO()
+        with contextlib.redirect_stdout(out_io), contextlib.redirect_stderr(io.StringIO()):
+            main(["--from-workflow", cwf])
+        cout = out_io.getvalue()
+        check("from-workflow: a step that runs a repository checker script is marked [kind: check] (#917)",
+              "ci-views: python3 scripts/check_views.py --root . [kind: check]\n" in cout
+              and "ci-inventory: ./scripts/inventory.sh --verify [kind: check]\n" in cout)
+        check("from-workflow: any other script and a known tool carry no [kind:]",
+              "ci-seed: python3 scripts/seed.py\n" in cout and "ci-lint: ruff check .\n" in cout)
+
 
         # --- #132: refuse during a merge/rebase/cherry-pick/bisect ---
         repo = os.path.join(tmp, "repo")
@@ -2398,7 +2450,7 @@ def selftest_cases() -> int:
         check("command files: the directory of each named file, once; flags, bare words and absolute paths are not",
               command_file_dirs("python3 ./scripts/check.py --root crates/harness/src && bash scripts/x.sh -o /tmp/a.log")
               == ["scripts/"] and command_file_dirs("cargo test -p harness") == [])
-        own = parse_gates("m: python3 scripts/check_modules.py [paths: crates/harness/]\nn: ./x.sh\n")
+        own = parse_gates("m: python3 scripts/check_modules.py [paths: crates/harness/] [kind: lint]\nn: ./x.sh\n")
         resolve_gate_paths(own)
         check("declared paths gain the gate's own script directory; a gate with no paths stays path-unknown",
               own[0]["paths"] == ["crates/harness/", "scripts/"] and own[1]["paths"] is None)
@@ -2408,6 +2460,8 @@ def selftest_cases() -> int:
         check("a changed baseline beside the gate's script changes its inputs hash; an unclaimed path does not",
               gate_inputs_hash(own[0], ("t", "h"), own_entries) != gate_inputs_hash(own[0], ("t", "h"), moved)
               and gate_inputs_hash(own[0], ("t", "h"), own_entries) == gate_inputs_hash(own[0], ("t", "h"), other))
+        check("an unmarked script gate keys its inputs hash on the whole tree, its declared paths or not (#917)",
+              gate_inputs_hash(dict(own[0], kind=None), ("t", "h"), own_entries) == "tree:t")
         check("infer: cargo and ruff chains are path-known, scripts and pipes are not",
               infer_paths("cargo clippy --all-targets -- -D warnings") == RUST_PATHS
               and infer_paths("ruff check . && ruff format --check .") == PY_PATHS
@@ -2615,6 +2669,28 @@ def selftest_cases() -> int:
             check("round: a doc-only change set runs a check gate its paths do not claim, never from a receipt, "
                   "and skips the expensive gate", rc == 0 and n("view") == 2 and "PASS view" in out
                   and n("slow") == 0 and "SKIP slow — skipped: not part of the round check" in out)
+            # #917: an unmarked checker. Its name reads as compile, so the round selects it; its declared paths do
+            # not say what the command reads, so its receipt is of the whole tree.
+            ug = os.path.join(tmp, "unmarked-gates.txt")
+            cnt["arch"] = os.path.join(tmp, "cnt-arch")
+            with open(ug, "w", encoding="utf-8") as fh:
+                fh.write(f"arch-check: echo a >> {cnt['arch']} [paths: docs/**]\n"
+                         "arch-views: python3 scripts/views.py [paths: docs/**]\n"
+                         "unit: ./scripts/run_unit.sh [paths: docs/**]\n")
+            agit("add", "-A")
+            agit("commit", "-qm", "before the source-only change")
+            arun("--round", "--affected-since", "HEAD", gates_file=ug)
+            edit("app/a.py")
+            rc, out = arun("--round", "--affected-since", "HEAD", gates_file=ug)
+            check("round: an unmarked checker is never reused across an edit outside its declared paths (#917)",
+                  n("arch") == 2 and "PASS arch-check" in out)
+            check("round: a skipped repo script with no [kind:] is named in a warning (#917)",
+                  "WARNING: arch-views" in out and "[kind: check]" in out and "WARNING: unit" not in out
+                  and "WARNING: arch-check" not in out)
+            sk, _ = select_affected(parse_gates("view: x [kind: check] [paths: docs/**]\nsrc: y [kind: test] [paths: *.py]\n"
+                                                "doc: z [kind: test] [paths: docs/**]\n"), ["app/a.py"])
+            check("affected: a check gate its paths do not claim is never skipped (#917)",
+                  sk == {"doc": "skipped: no changed paths"})
             with open(ag, "w", encoding="utf-8") as fh:
                 fh.write(f"bad: exit 3 [paths: *.py]\n")
             rc, out = arun("--affected-since", "HEAD", "--fresh")
