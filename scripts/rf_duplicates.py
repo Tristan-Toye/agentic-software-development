@@ -19,15 +19,18 @@ or an object literal that the change wrote and that the repository holds twice o
                      [--field] [--out FILE.json] [--log DOSSIER]
     rf_duplicates.py --selftest
 
-Prints one line per block, longest first, at most `--max` of them (the rest are counted on a
-`... <n> more` line, never dropped silently):
+Prints one line per block, longest first, then the repeated expressions and object literals
+under their own heading, most places first and then longest in tokens. Each of the two groups
+has at most `--max` lines (the rest are counted on a `... <n> more` line, never dropped
+silently), so long copied blocks do not push the small repeats out of a capped report:
 
     path:a-b  ==  other/path:c-d  (<n> lines)
     path:a-b  ==  other/path:c-d  (<n> lines) (+<k> more places)
 
 then one summary line for the build log:
 
-    DUPLICATES: <n> blocks in <k> changed files (longest <m> lines) | none in <k> changed files
+    DUPLICATES: <n> blocks in <k> changed files (longest <m> lines)[; <r> repeated expressions and object literals]
+    DUPLICATES: none in <k> changed files
     DUPLICATES: not measured — <why>        (no changed file is source this script reads)
 
 `--field` prints the same as one `DUPLICATES: |` payload block; `--out FILE.json` writes the
@@ -51,19 +54,26 @@ length counts normalised lines, not file lines.
 
 # Repeated expressions and object literals
 
-TypeScript and JavaScript only. The script compares tokens, so spacing, comments, line breaks,
+TypeScript and JavaScript only, without declaration and generated files (`.d.ts`, `.gen.`,
+`.generated.`). The script compares tokens, so spacing, comments, line breaks,
 quote style and trailing commas do not count. String contents do count, unlike in a window: in a
 span this small they carry the meaning. Two kinds are compared:
 
 - An expression of 11 tokens or more that computes something: it has a ternary, a logical, a
   comparison (`<` and `>` alone do not count: they also write generics and JSX) or an arithmetic
-  operator. Identifiers and numbers count.
-- An object literal of 9 tokens or more with two `key: value` entries or more. Numbers and the
-  object a field is read from do not count, so `{ day: row.day, n: 1 }` is
-  `{ day: input.day, n: 2 }`: those are the parameters of the helper that is missing.
+  operator. Local variable names do not count, only which of them are the same, so
+  `a < b ? a + b : b + a` is `x < y ? x + y : y + x`. Member names, called names, capitalised
+  names, numbers and the text and interpolations of a template literal count.
+- An object literal of 9 tokens or more with three `key: value` entries or more, or two entries
+  whose values are not a plain literal or a bare name, or two numbers in three places of one
+  file (a table). Numbers and the object a field is read from do not count, so
+  `{ day: row.day, n: 1 }` is `{ day: input.day, n: 2 }`: those are the parameters of the helper
+  that is missing. A brace in a type (`type`, `interface`, an annotation, a generic argument,
+  `as`, `satisfies`) is not an object literal.
 
 A repeat is reported when the change added a line of one of its places. It prints in the same form
-as a window block, with a length in file lines. A repeat inside a larger reported one is dropped.
+as a window block, with a length in file lines. A repeat inside a larger reported one is dropped,
+and two that share a file and its lines are one place.
 
 The check cannot see a rule that the change states inline although a predicate already answers it
 (`isAllowedPair`): the two texts differ. That stays the reviewer's judgement.
@@ -86,10 +96,11 @@ import re
 import subprocess
 import sys
 import tempfile
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 import code_nav
 import review_signals as rs
+from rf_value_sets import GENERATED_PATH
 
 WINDOW = 8
 MIN_DISTINCT = 6  # a window with fewer different lines is a table, a list or switch arms, not logic
@@ -102,6 +113,8 @@ TS_LIST_OPEN = re.compile(r"^(import\b|export\s+(type\s+)?\{)[^;]*\{[^}]*$|^expo
 MAX_TWINS = 50
 MIN_EXPR_TOKENS = 11  # `a < b ? a + b : b + a`
 MIN_OBJECT_TOKENS = 9  # `{ num: 1n, den: 3n }`
+MIN_OBJECT_ENTRIES = 3  # fewer count only when two values are computed, or one file holds a table of them
+MANY_PLACES = 3  # places in one file: a table whose entries spell the same numeric construction
 TOKEN = re.compile(r""""[^"\n]*"|'[^'\n]*'|`[^`]*`|\d[\w.]*|[A-Za-z_$#][\w$]*|===|!==|\.\.\.|=>|==|!=|<=|>=|&&=|\|\|=|\?\?="""
                    r"""|&&|\|\||\?\?|\?\.|\?:|</|/>|\+\+|--|\*\*=|\+=|-=|\*=|/=|%=|\*\*|\S""")
 OPERATORS = {"?", "&&", "||", "??", "===", "!==", "==", "!=", "<=", ">=", "+", "-", "*", "/", "%", "**"}
@@ -109,6 +122,14 @@ ASSIGN = {"=", "+=", "-=", "*=", "/=", "%=", "**=", "&&=", "||=", "??="}
 ENDS = ASSIGN | {";", ",", "=>", "</", "/>", "return", "throw", "const", "let", "var", "export", "default", "case", "else", "yield"}
 OBJECT_AFTER = {"=", "(", "[", ",", ":", "?", "&&", "||", "??", "return", "..."}
 CONTINUES = OPERATORS | ASSIGN | {".", "?.", ":", "=>"}  # a line break beside one of these ends nothing
+# A template literal with interpolations is "`[" text "${" expression "}$" text "]`".
+OPENERS = {"(", "[", "{", "`[", "${"}
+CLOSERS = {")", "]", "}", "]`", "}$"}
+# names that are not local variables: an expression keeps them when it renames its identifiers
+FIXED_NAMES = frozenset("""as async await break case catch class const continue default delete do else export extends false
+finally for from function if import in instanceof let new null of return satisfies static super switch this throw true try
+typeof undefined var void while yield any bigint boolean never number object string symbol unknown keyof readonly infer
+console document window process globalThis navigator localStorage sessionStorage fetch""".split())
 
 
 def comment_only(line: str, ext: str) -> bool:
@@ -170,11 +191,99 @@ def load(root: str, path: str) -> tuple[list[int], list[int]]:
     return nums, hs
 
 
-def spans(toks: list[str], lines: list[int]) -> list[tuple[str, int, int]]:
+def is_name(t: str) -> bool:
+    return bool(t) and (t[0].isalpha() or t[0] in "_$")
+
+
+def interpolation_end(text: str, i: int) -> int:
+    """The index of the `}` that closes the interpolation whose code starts at i, else the length of text."""
+    depth = 0
+    while i < len(text):
+        c = text[i]
+        if c in "'\"`":
+            i += 1
+            while i < len(text) and text[i] != c:
+                if c == "`" and text.startswith("${", i):
+                    i = interpolation_end(text, i + 2)
+                elif text[i] == "\\":
+                    i += 1
+                i += 1
+        elif c == "{":
+            depth += 1
+        elif c == "}":
+            if not depth:
+                return i
+            depth -= 1
+        i += 1
+    return len(text)
+
+
+def tokenise(text: str) -> list[tuple[str, int]]:
+    """(token, offset) of each token. The code inside a template literal's `${...}` is tokens too."""
+    masked = code_nav.ts_mask(text)[0]  # the mask keeps offsets; a string token takes its text from the source
+    out: list[tuple[str, int]] = []
+    for m in TOKEN.finditer(masked):
+        a, tok = m.start(), text[m.start():m.end()]
+        if tok[0] != "`" or "${" not in tok:
+            out.append((tok, a))
+            continue
+        out.append(("`[", a))
+        i = chunk = 1
+        while i < len(tok) - 1:
+            if tok.startswith("${", i):
+                if i > chunk:
+                    out.append(('"%s"' % tok[chunk:i], a + chunk))
+                end = interpolation_end(tok, i + 2)
+                out.append(("${", a + i))
+                out += [(t, a + i + 2 + at) for t, at in tokenise(tok[i + 2:end])]
+                out.append(("}$", a + end))
+                i = chunk = end + 1
+            else:
+                i += 2 if tok[i] == "\\" else 1
+        if len(tok) - 1 > chunk:
+            out.append(('"%s"' % tok[chunk:-1], a + chunk))
+        out.append(("]`", a + len(tok) - 1))
+    return out
+
+
+def declared_types(toks: list[str], lines: list[int]) -> set[int]:
+    """The token indexes of each `type X = ...` and `interface X { ... }` declaration."""
+    out: set[int] = set()
+    n = len(toks)
+    for i, t in enumerate(toks):
+        if t not in ("type", "interface") or i + 2 >= n or not is_name(toks[i + 1]) or (i and toks[i - 1] in (".", "?.")):
+            continue
+        if t == "type" and toks[i + 2] not in ("=", "<"):
+            continue
+        depth, j, body = 0, i + 2, False
+        while j < n:
+            u = toks[j]
+            if depth == 0 and body and t == "type" and lines[j] > lines[j - 1] and u not in ("|", "&", "?", ":", "=>", ".") \
+                    and toks[j - 1] not in ("=", "|", "&", "=>", ",", "?", ":"):
+                break
+            if u in OPENERS:
+                depth += 1
+            elif u in CLOSERS:
+                depth -= 1
+                if depth < 0 or (depth == 0 and u == "}" and t == "interface"):
+                    break
+            elif depth == 0 and u == ";":
+                break
+            body = body or u == "="
+            j += 1
+        out.update(range(i, min(j + 1, n)))
+    return out
+
+
+def spans(toks: list[str], lines: list[int], adjacent: set[int]) -> list[tuple[str, int, int]]:
     """(kind, first token, last token) of each object literal and each computing expression."""
     out: list[tuple[str, int, int]] = []
     opened: list[tuple[int, bool]] = []  # per open bracket: its token, whether it opens an object literal
     seg: list[int | None] = [None]  # per bracket level: the first token of the expression being read
+    ternary = [0]  # per bracket level: the `?` that still wait for their `:`
+    angle = [0]  # per bracket level: the open generic argument lists
+    typed = declared_types(toks, lines)
+    ternary_before: dict[int, int] = defaultdict(int)  # per `:`: the `?` open when it was read
 
     def close(end: int) -> None:
         a, seg[-1] = seg[-1], None
@@ -184,9 +293,9 @@ def spans(toks: list[str], lines: list[int]) -> list[tuple[str, int, int]]:
             a += 2
         depth, computes = 0, False
         for t in toks[a:end + 1]:
-            if t in ("(", "[", "{"):
+            if t in OPENERS:
                 depth += 1
-            elif t in (")", "]", "}"):
+            elif t in CLOSERS:
                 depth -= 1
             elif depth == 0 and t in OPERATORS:
                 computes = True
@@ -195,65 +304,114 @@ def spans(toks: list[str], lines: list[int]) -> list[tuple[str, int, int]]:
 
     for i, t in enumerate(toks):
         prev = toks[i - 1] if i else ""
-        if i and lines[i] > lines[i - 1] and prev not in CONTINUES | {"(", "[", "{", ","} \
-                and t not in CONTINUES | {"?", ")", "]", "}"}:
+        if i and lines[i] > lines[i - 1] and prev not in CONTINUES | OPENERS | {","} \
+                and t not in CONTINUES | CLOSERS | {"?"}:
             close(i - 1)
-        if t in ("(", "[", "{"):
-            literal = t == "{" and (prev in OBJECT_AFTER or (prev == "{" and i > 1 and toks[i - 2] == "="))
+        if t == ":":
+            ternary_before[i] = ternary[-1]
+        if t == "?":
+            ternary[-1] += 1
+        elif t == ":" and ternary[-1]:
+            ternary[-1] -= 1
+        elif t == "<" and i in adjacent and is_name(prev):  # `Array<`; a comparison has a space before it
+            angle[-1] += 1
+        elif t == ">" and angle[-1]:
+            angle[-1] -= 1
+        elif t == ";":
+            ternary[-1] = angle[-1] = 0
+        if t in OPENERS:
+            literal = t == "{" and (prev in OBJECT_AFTER or (prev == "{" and i > 1 and toks[i - 2] == "=")
+                                    or (prev == "default" and i > 1 and toks[i - 2] == "export"))
+            # a `:` leads to a value in a ternary or an object literal, and to a type everywhere else
+            if literal and prev == ":":
+                literal = bool(ternary_before[i - 1]) or bool(opened and opened[-1][1])
+            literal = literal and i not in typed and not any(angle)
             if t == "{" and not literal:
                 close(i - 1)
             elif seg[-1] is None:
                 seg[-1] = i
             opened.append((i, literal))
             seg.append(None)
-        elif t in (")", "]", "}"):
+            ternary.append(0)
+            angle.append(0)
+        elif t in CLOSERS:
             if not opened:
                 close(i - 1)
                 continue
             close(i - 1)
             seg.pop()
+            ternary.pop()
+            angle.pop()
             a, literal = opened.pop()
             # `{ a, b } = x` and `({ a, b }: Props)` take an object apart; they build none
-            if literal and i - a + 1 >= MIN_OBJECT_TOKENS and toks[i + 1:i + 2] not in (["="], [":"]) and keyed(toks[a + 1:i]) >= 2:
+            if literal and i - a + 1 >= MIN_OBJECT_TOKENS and toks[i + 1:i + 2] != ["="] and len(entries(toks[a + 1:i])) >= 2 \
+                    and (toks[i + 1:i + 2] != [":"] or ternary[-1]):  # `{ a, b }: Props` takes an object apart
                 out.append(("object", a, i))
         elif t in ENDS:
             close(i - 1)
         elif seg[-1] is None:
             seg[-1] = i
     close(len(toks) - 1)
-    return out
+    return [s for s in out if s[1] not in typed]
 
 
-def keyed(body: list[str]) -> int:
-    """The `key: value` entries of a brace body; 0 when a `;` shows that it is a block or a type."""
-    depth, start, n = 0, 0, 0
-    for i, t in enumerate(body):
-        if t in ("(", "[", "{"):
+def entries(body: list[str]) -> list[list[str]]:
+    """The values of the `key: value` entries of a brace body; none when a `;` shows that it is a block or a type."""
+    depth, start = 0, 0
+    values: list[list[str]] = []
+    value: int | None = None
+    for i, t in enumerate(body + [","]):
+        if t in OPENERS:
             depth += 1
-        elif t in (")", "]", "}"):
+        elif t in CLOSERS:
             depth -= 1
         elif depth == 0 and t == ";":
-            return 0
+            return []
         elif depth == 0 and t == ",":
-            start = i + 1
+            if value is not None:
+                values.append(body[value:i])
+            start, value = i + 1, None
         elif depth == 0 and t == ":" and i == start + 1:
-            n += 1
-    return n
+            value = i + 1
+    return values
+
+
+def plain(value: list[str]) -> bool:
+    """A number, a string, a boolean, a bare name, or a literal of those: nothing that a helper would compute."""
+    if value[0] in ("{", "["):
+        return not any(t in OPERATORS or t in ("(", ".", "?.", "`[") for t in value)
+    return len(value) == 1 or (len(value) == 2 and value[0] == "-")
+
+
+def enough(shape_: tuple[str, ...], found: list[tuple[str, int, int, int, int]]) -> bool:
+    """Whether a repeat is more than a common small literal."""
+    if shape_[0] != "object":
+        return True
+    values = entries(list(shape_[2:-1]))
+    return (len(values) >= MIN_OBJECT_ENTRIES or sum(not plain(v) for v in values) >= 2
+            or (all(v[-1][0].isdigit() for v in values) and max(Counter(at[0] for at in found).values()) >= MANY_PLACES))
 
 
 def shape(kind: str, toks: list[str]) -> tuple[str, ...]:
     """The comparable form of one span."""
     out: list[str] = []
+    names: dict[str, str] = {}  # the local names of an expression, numbered by first use
     for i, t in enumerate(toks):
         nxt = toks[i + 1] if i + 1 < len(toks) else ""
+        prev = toks[i - 1] if i else ""
         if t == "," and nxt in (")", "]", "}"):
             continue
+        member = prev in (".", "?.")
         if t[0] == "'":
             t = '"%s"' % t[1:-1]
         elif kind == "object" and t[0].isdigit():
             t = "0"
-        elif kind == "object" and nxt in (".", "?.") and (t[0].isalpha() or t[0] in "_$") and (not i or toks[i - 1] not in (".", "?.")):
+        elif kind == "object" and nxt in (".", "?.") and is_name(t) and not member:
             t = "$"
+        elif (kind == "expression" and is_name(t) and not member and t not in FIXED_NAMES and not t[0].isupper()
+              and nxt != "(" and not (nxt == ":" and prev in ("{", ","))
+              and prev != "</" and not (prev == "<" and (nxt in (">", "/>") or is_name(nxt)))):
+            t = names.setdefault(t, "\u00a7%d" % (len(names) + 1))
         out.append(t)
     return (kind, *out)
 
@@ -261,18 +419,19 @@ def shape(kind: str, toks: list[str]) -> tuple[str, ...]:
 def shapes_of(path: str, text: str) -> list[tuple[tuple[str, ...], int, int, int, int]]:
     """(shape, first token, last token, first line, last line) of each span of one file."""
     try:
-        masked = code_nav.ts_mask(text)[0]
+        found = tokenise(text)
     except (code_nav.ParseError, RecursionError):
         return []
-    starts = [0] + [m.end() for m in re.finditer("\n", masked)]
-    found = list(TOKEN.finditer(masked))
-    toks = [text[m.start():m.end()] for m in found]  # the mask keeps offsets; strings keep their text
-    lines = [bisect.bisect_right(starts, m.start()) for m in found]
-    return [(shape(kind, toks[a:b + 1]), a, b, lines[a], lines[b]) for kind, a, b in spans(toks, lines)]
+    starts = [0] + [m.end() for m in re.finditer("\n", text)]
+    toks = [t for t, _ in found]
+    lines = [bisect.bisect_right(starts, at) for _, at in found]
+    adjacent = {i for i, (_, at) in enumerate(found) if at and not text[at - 1].isspace()}
+    return [(shape(kind, toks[a:b + 1]), a, b, lines[a], lines[b]) for kind, a, b in spans(toks, lines, adjacent)]
 
 
 def repeats(root: str, files: list[str], changed: set[str], added: dict[str, set[int]]) -> list[dict]:
-    """Blocks for the expressions and object literals the change wrote that exist twice or more."""
+    """Blocks for the expressions and object literals the change wrote that exist twice or more,
+    most places first, then longest in tokens."""
     def read(path: str) -> str:
         try:
             with open(os.path.join(root, path), encoding="utf-8", errors="replace") as fh:
@@ -280,7 +439,7 @@ def repeats(root: str, files: list[str], changed: set[str], added: dict[str, set
         except OSError:
             return ""
 
-    ts = [p for p in files if os.path.splitext(p)[1] in code_nav.TS_EXTS]
+    ts = [p for p in files if os.path.splitext(p)[1] in code_nav.TS_EXTS and not GENERATED_PATH.search(p)]
     mine = {p: shapes_of(p, read(p)) for p in ts if p in changed}
     wanted = {s[0] for p, found in mine.items() for s in found if added[p].intersection(range(s[3], s[4] + 1))}
     if not wanted:
@@ -296,7 +455,8 @@ def repeats(root: str, files: list[str], changed: set[str], added: dict[str, set
                 continue
             found = shapes_of(p, text)
         for k, a, b, first, last in found:
-            if k in wanted and not any(q == p and a <= pb and pa <= b for q, pa, pb, _, _ in places[k]):
+            if k in wanted and not any(q == p and (a <= pb and pa <= b or (first, last) == (f, l))
+                                       for q, pa, pb, f, l in places[k]):
                 places[k].append((p, a, b, first, last))
 
     def is_new(at: tuple[str, int, int, int, int]) -> bool:
@@ -306,18 +466,19 @@ def repeats(root: str, files: list[str], changed: set[str], added: dict[str, set
     out = []
     for k, found in sorted(places.items(), key=lambda kv: (-len(kv[0]), kv[1][0])):
         new = [at for at in found if is_new(at) and not any(p == at[0] and a <= at[1] and at[2] <= b for p, a, b in claimed)]
-        if len(found) < 2 or not new:
+        if len(found) < 2 or not new or not enough(k, found):
             continue
         at = new[0]
         claimed += [(p, a, b) for p, a, b, _, _ in found]
-        out.append({"path": at[0], "start": at[3], "end": at[4], "lines": at[4] - at[3] + 1,
+        out.append({"path": at[0], "start": at[3], "end": at[4], "lines": at[4] - at[3] + 1, "tokens": len(k) - 1,
                     "twins": [{"path": p, "start": first, "end": last, "lines": last - first + 1}
                               for p, a, b, first, last in found if (p, a) != (at[0], at[1])]})
-    return out
+    return sorted(out, key=lambda b: (-len(b["twins"]), -b["tokens"], b["path"], b["start"]))
 
 
 def find_blocks(root: str, base: str, head: str, include_tests: bool) -> tuple[list[dict], int]:
-    """(blocks, number of changed source files scanned)."""
+    """(blocks, number of changed source files scanned). The copied blocks come first; a repeat
+    smaller than a window has a `tokens` length and follows them."""
     paths, added = rs.added_lines(root, base, head)
     files = source_files(root, include_tests)
     fset = set(files)
@@ -371,7 +532,7 @@ def find_blocks(root: str, base: str, head: str, include_tests: bool) -> tuple[l
     windows = dedupe(blocks)
     small = [b for b in repeats(root, files, changed, added)
              if not any(w["path"] == b["path"] and w["start"] <= b["start"] and b["end"] <= w["end"] for w in windows)]
-    return sorted(windows + small, key=lambda b: (-b["lines"], b["path"], b["start"])), len(changed)
+    return windows + small, len(changed)
 
 
 def make_block(files: list[str], nums: list[list[int]], path: str,
@@ -426,11 +587,19 @@ def render(b: dict) -> str:
 
 def report(root: str, base: str, head: str, cap: int, include_tests: bool = False) -> tuple[list[str], str, list[dict]]:
     blocks, k = find_blocks(root, base, head, include_tests)
-    lines = [render(b) for b in blocks[:cap]]
-    if len(blocks) > cap:
-        lines.append(f"... {len(blocks) - cap} more (raise --max to list them)")
+    copied = [b for b in blocks if "tokens" not in b]
+    small = [b for b in blocks if "tokens" in b]
+    lines: list[str] = []
+    for head_line, group in (("", copied), ("Repeated expressions and object literals (most places first):", small)):
+        if group and head_line:
+            lines.append(head_line)
+        lines += [render(b) for b in group[:cap]]
+        if len(group) > cap:
+            lines.append(f"... {len(group) - cap} more (raise --max to list them)")
     if blocks:
-        summary = f"DUPLICATES: {len(blocks)} blocks in {k} changed files (longest {blocks[0]['lines']} lines)"
+        longest = f" (longest {copied[0]['lines']} lines)" if copied else ""
+        repeated = f"; {len(small)} repeated expressions and object literals" if small else ""
+        summary = f"DUPLICATES: {len(copied)} blocks in {k} changed files{longest}{repeated}"
     elif k:
         summary = f"DUPLICATES: none in {k} changed files"
     else:
@@ -477,7 +646,7 @@ def repeat_cases(repo: str, check) -> None:
                 fh.write(text)
         run("add", "-A")
         run("commit", "-q", "-m", "c")
-        return report(repo, "HEAD~1", "HEAD", 30)[0]
+        return [l for l in report(repo, "HEAD~1", "HEAD", 30)[0] if "==" in l]
 
     run("init", "-q")
     old = "export const left = (a: string, b: string) => (a.length > 0 && b.length > 0 ? a + b : b)\n"
@@ -523,6 +692,69 @@ export async function saveMany(rows: Entry[]) {
                     "view.tsx": "export const V = () => <div className=\"a b\"><span>{one}</span></div>\n"
                                 "export const W = () => <div className=\"a b\"><span>{one}</span></div>\n"})
     check("destructuring and JSX markup are not flagged", lines == [], lines)
+
+    # the group of its own
+    body = "".join(f"  const v{i} = step{i}(input, v{i - 1})\n" for i in range(1, 11))
+    change({"long-a.ts": "export function longA(input: In) {\n" + body + "}\n"})
+    change({"long-b.ts": "export function longB(input: In) {\n" + body + "}\n",
+            "r1.ts": "export const r1 = (p: P) => send(p.left > 0 && p.right > 0 ? p.left : p.right)\n",
+            "r2.ts": "export const r2 = (p: P) => emit(p.left > 0 && p.right > 0 ? p.left : p.right)\n"})
+    capped = report(repo, "HEAD~1", "HEAD", 1)[0]
+    check("a long copied block does not push the repeats out of a capped report",
+          any(l.startswith("long-b.ts") for l in capped) and any(l.startswith("r1.ts") for l in capped), capped)
+    lines = change({"rank.ts": "export const q1 = (m: M) => push(m.aa > 0 && m.bb > 0 ? m.aa + m.bb : m.bb - m.aa)\n"
+                               "export const q2 = (m: M) => push(m.aa > 0 && m.bb > 0 ? m.aa + m.bb : m.bb - m.aa)\n"
+                               + "".join(f"export const n{i} = (m: M) => pull(m.cc > 0 && m.dd > 0 ? m.cc : m.dd)\n" for i in range(3))})
+    check("the repeats rank by number of places before length", [l.split()[0] for l in lines] == ["rank.ts:3-3", "rank.ts:1-1"], lines)
+
+    lines = change({"alpha-a.ts": "export function hasPair(a: string, b: string) {\n  const found = a < b ? a + b : b + a\n  return found\n}\n",
+                    "alpha-b.ts": "export function lookup(x: string, y: string) {\n  return cache.get(x < y ? x + y : y + x)\n}\n"})
+    check("shape 2: the same pair key under other variable names",
+          any(l.startswith("alpha-a.ts:2-2") and "alpha-b.ts:2-2" in l for l in lines), lines)
+    lines = change({"tmpl-a.ts": "export const k1 = (c: string, d: string) => (c < d ? `${c}|${d}` : `${d}|${c}`)\n",
+                    "tmpl-b.ts": "export const k2 = (e: string, f: string) => (e < f ? `${e}|${f}` : `${f}|${e}`)\n"})
+    check("shape 2: the same pair key as template literals", lines == ["tmpl-a.ts:1-1  ==  tmpl-b.ts:1-1  (1 lines)"], lines)
+    lines = change({"called.ts": "const t1 = one.size > 0 && open(one) ? one.head : one.tail\n"
+                                 "const t2 = two.size > 0 && shut(two) ? two.head : two.tail\n"
+                                 "const t3 = six.size > 0 && open(six) ? six.left : six.right\n"})
+    check("another called function or member name is another expression", lines == [], lines)
+
+    lines = change({"types.ts": "export type A = { id: string, name: string }\nexport type C = { id: string, name: string }\n"
+                                "type U =\n  | { id: string, size: number }\n  | { id: string, size: number }\n"
+                                "interface I { a: { id: string, name: string }, b: { id: string, name: string } }\n"
+                                "function f({ id, name }: { id: string, name: string }) {}\n"
+                                "function g({ id, name }: { id: string, name: string }) {}\n"
+                                "function h(row: { id: string, name: string }): { id: string, name: string } { return row }\n"
+                                "let v: Array<{ id: string, size: number }>\nlet w: Map<string, { id: string, size: number }>\n"
+                                "const x = y as { id: string, name: string }\nconst z = y satisfies { id: string, name: string }\n"
+                                "class K { p: { id: string, name: string }\n  q?: { id: string, name: string } }\n"})
+    check("braces in type position are not object literals", lines == [], lines)
+    lines = change({"values.ts": "export default {\n  one: { id: row.id, name: row.name },\n}\n"
+                                 "send(flag ? none : { id: row.id, name: row.name })\n"})
+    check("an object value after a `:` is still a literal", len(lines) == 1, lines)
+
+    lines = change({"noise-a.ts": "a({ status: 500, headers: corsHeaders })\nb({ select: { id: true, name: true } })\n"
+                                  "c({ amount: 612_400, currency: \"EUR\" })\nd({ kind: \"term\", label: X })\ne({ opacity: 1, y: 0 })\n",
+                    "noise-b.ts": "a({ status: 401, headers: corsHeaders })\nb({ select: { id: true, name: true } })\n"
+                                  "c({ amount: 100_000, currency: \"EUR\" })\nd({ kind: \"term\", label: X })\ne({ opacity: 1, y: 0 })\n"})
+    check("common small literals in two places are not flagged", lines == [], lines)
+    lines = change({"nested.ts": "find({ where: { id }, select: { id: true, name: true } })\n",
+                    "nested2.ts": "find({ where: { id }, select: { id: true, name: true } })\n"})
+    check("a nested literal of plain values is a plain value", lines == [], lines)
+    lines = change({"states.ts": "".join(f'r{i}({{ status: "error", message: r{i}.error }})\n' for i in range(3))})
+    check("one file repeating a literal that is not all numbers is no table", lines == [], lines)
+    lines = change({"calls.ts": "a({ num: big(row.n), den: big(row.d) })\nb({ num: big(row.n), den: big(row.d) })\n"})
+    check("two computed entries are enough", len(lines) == 1, lines)
+
+    lines = change({"db.d.ts": "export declare const D: f<1>\nsend({ id: row.id, name: row.name, at: row.at })\nsend({ id: row.id, name: row.name, at: row.at })\n",
+                    "x.generated.ts": "put({ key: row.key, kind: row.kind, at: row.at })\nput({ key: row.key, kind: row.kind, at: row.at })\n",
+                    "routeTree.gen.ts": "get({ path: row.path, root: row.root, at: row.at })\nget({ path: row.path, root: row.root, at: row.at })\n"})
+    check("generated and declaration files are not scanned for repeats", lines == [], lines)
+
+    lines = change({"anim.tsx": "export const A = () => <m.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} />\n"})
+    check("two literals on one line are one place", lines == [], lines)
+    lines = change({"anim2.tsx": "export const B = () => <m.div initial={{ a: p.a, b: p.b, c: p.c }} animate={{ a: q.a, b: q.b, c: q.c }} />\n"})
+    check("a block never points at itself", lines == [], lines)
 
 
 def selftest() -> int:
