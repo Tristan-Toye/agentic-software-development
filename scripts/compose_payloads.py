@@ -44,11 +44,12 @@ MAX_SINGLE_EDIT, CITATION and NAMING
 ROUND (default 1); ARBITRATIONS is always a fill. The layered standards
 (skills/standards/packs/README.md) are mechanical too: STANDARDS (the core; a
 staged slice for a test author), PACKS and REPO_STANDARDS (only when not
-empty) and VOCABULARY from the profile's `glossary`; `--standards-for ROLE`
+empty) and VOCABULARY from the profile's `glossary` (`none` for the unit test
+author when there is no glossary); `--standards-for ROLE`
 prints the same layers for a payload this script does not compose.
 
 Judgement, `@@FILL_<FIELD>@@` unless given with --set: PROMISE_CHECKLIST,
-TEST_PATHS, TEST_FRAMEWORK, CONVENTIONS, VOCABULARY, FIXTURES, STYLE_PATHS /
+TEST_PATHS, TEST_FRAMEWORK, CONVENTIONS, FIXTURES, STYLE_PATHS /
 STYLE_SAMPLE, SUPPORT_PATHS / SUPPORT (optional — omitted unless given),
 HARNESS, BOUNDARIES, SCOPE, RUN_EVIDENCE, RULES, CONTEXT_DOCS, CRS / FAILURES
 (implementer MODE=fix), LENS (reviewer — must be given with --set; there is
@@ -1312,7 +1313,8 @@ def add_standards(ctx: dict, fields: dict, role: str, staged: bool) -> None:
     file, PACKS and REPO_STANDARDS are added only when not empty. A test author reads only
     `.agent-staging/` and test files, so it gets staged copies: STANDARDS is its slice of the
     core plus its packs, REPO_STANDARDS the repository files' text. VOCABULARY is the profile's
-    `glossary` (staged for a test author), unless --set gives it. REPO_KNOWLEDGE is the
+    `glossary` (staged for a test author), unless --set gives it; with no glossary, or no file at its
+    path, the unit author's VOCABULARY is `none`. REPO_KNOWLEDGE is the
     profile's `knowledge` area files that reach this role and change: paths, or one staged
     copy for a test author."""
     root, plugin_root, sets = ctx["root"], ctx["plugin_root"], ctx["sets"]
@@ -1359,11 +1361,17 @@ def add_standards(ctx: dict, fields: dict, role: str, staged: bool) -> None:
     glossary = profile.get("glossary")
     wants_vocab = (role in TEST_AUTHOR_ROLES or role == "implementer"
                    or (role.startswith("reviewer:") and "style" in pass_sets(role.split(":", 1)[1])))
-    if glossary and wants_vocab and "VOCABULARY" not in sets:
-        gpath = glossary if os.path.isabs(glossary) else os.path.join(root, glossary)
-        if not os.path.isfile(gpath):
-            raise Refusal("repo profile: glossary %s does not exist under %s" % (glossary, root))
-        if staged:
+    if wants_vocab and "VOCABULARY" not in sets:
+        gpath = os.path.join(root, glossary) if glossary else None
+        if not gpath or not os.path.isfile(gpath):
+            # #931: no glossary is a normal repository, never an open fill; the field stays
+            # out of a payload that has it only with a glossary
+            if glossary:
+                warn_once("repo profile: glossary %s does not exist under %s; composing with no glossary"
+                          % (glossary, root))
+            if "VOCABULARY" in fields:
+                fields["VOCABULARY"] = Field("VOCABULARY", "none")
+        elif staged:
             gpath = stage_text(root, "glossary.md", read_text(gpath))
             fields["VOCABULARY"] = Field("VOCABULARY", "the terms of the project glossary, %s; a term it "
                                          "lacks takes the contract's own word" % gpath)
@@ -1997,13 +2005,13 @@ def compose_unit_test_author(ctx: dict) -> list[Field]:
     Code). MAX_SINGLE_EDIT/CITATION/NAMING: mechanical fixed process
     conventions from the skeleton (overridable with --set when a repo's own
     convention differs). PROMISE_CHECKLIST/TEST_PATHS/TEST_FRAMEWORK/
-    CONVENTIONS/VOCABULARY/FIXTURES/STYLE_PATHS or STYLE_SAMPLE: judgement —
+    CONVENTIONS/FIXTURES/STYLE_PATHS or STYLE_SAMPLE: judgement —
     the checklist's concrete assertions, where the test file lands, the
     repo's own verified conventions and a real existing test to match — none
     of this is derivable from the dossier or the contract alone, so all
     become @@FILL unless given with --set. SUPPORT_PATHS/SUPPORT/
     SHARED_IDIOM/DELIVERY_CHANGE: optional judgement, included only when
-    --set names them."""
+    --set names them. VOCABULARY: add_standards (the glossary, else `none`)."""
     sets, host = ctx["sets"], ctx["host"]
     contract_text = contract_text_for(ctx)
     fields: dict[str, Field] = {
@@ -2029,8 +2037,7 @@ def compose_unit_test_author(ctx: dict) -> list[Field]:
         "NAMING": Field("NAMING", NAMING_DEFAULT),
         "TEST_FORM_RULES": Field("TEST_FORM_RULES", test_form_rules(ctx["root"]), block=True),
         "PROPERTY_LIBRARY": Field("PROPERTY_LIBRARY", property_library(ctx["root"])),
-        "VOCABULARY": Field("VOCABULARY", placeholder(
-            "VOCABULARY", "the project's own terms for the ideas under test")),
+        "VOCABULARY": Field("VOCABULARY", "none"),
         "FIXTURES": Field("FIXTURES", placeholder(
             "FIXTURES", "how to build every value the checklist's assertions "
             "construct or call"), block=True),
@@ -4249,6 +4256,21 @@ def selftest_standards(failures: list[str]) -> None:
                   rc == 0 and "VOCABULARY: %s" % os.path.join(root, "GLOSSARY.md") in text, text)
             rc, text = compose_to("rv-arch.md", ["--kind", "reviewer", "--set", "LENS=architecture"])
             check("a pass without the style set gets no VOCABULARY", rc == 0 and "VOCABULARY" not in text, text)
+            # --- #931: no glossary composes with VOCABULARY none, without --set ---
+            for label, doc in (("no glossary key", {}), ("an absent glossary file", {"glossary": "NOWHERE.md"})):
+                with_profile(doc)
+                rc, text = compose_to("ut-vocab.md", ["--kind", "unit-test-author", "--contract-paths", "src/flush.py"])
+                check("#931: %s gives the unit author VOCABULARY none" % label,
+                      rc == 0 and "\nVOCABULARY: none\n" in text and "@@FILL_VOCABULARY@@" not in text, text)
+                lint = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "check_payload.py"),
+                                       os.path.join(root, ".agent-staging", "payloads", "ut-vocab.md"),
+                                       "--kind", "unit-test-author", "--host", "claude"], capture_output=True, text=True)
+                check("#931: %s: check_payload.py has no VOCABULARY finding" % label,
+                      "VOCABULARY" not in lint.stdout + lint.stderr, lint.stdout + lint.stderr)
+                rc, text = compose_to("impl-vocab.md", ["--kind", "implementer", "--package", "P1", "--contract-paths",
+                                                        "src/flush.py", "--test-command", "pytest -q", "--hooks", "none"])
+                check("#931: %s leaves the implementer's optional VOCABULARY out" % label,
+                      rc == 0 and "VOCABULARY" not in text, text)
             with open(prof_path, "w") as fh:
                 json.dump({"packs": {"enable": ["nope"]}}, fh)
             os.environ["ASD_PROFILE"] = prof_path

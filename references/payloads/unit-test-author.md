@@ -63,7 +63,7 @@ NAMING: Subject_StateUnderTest_ExpectedBehavior — Subject is the public member
         under test, e.g. Flush_EmptyQueue_ReturnsZero
 VOCABULARY: "drain", "coalesce", "batch" — the project's terms for these ideas
           # with the profile's `glossary`, the composer fills it with the
-          # staged glossary copy; --set still wins
+          # staged glossary copy, else with `none`; --set still wins
 STANDARDS: /abs/path/repo-W-014/.agent-staging/standards-unit-test-author.md
           # written by compose_payloads.py: the core's test rules and the packs
           # that apply to this change (skills/standards/packs/README.md)
