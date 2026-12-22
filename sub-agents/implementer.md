@@ -190,8 +190,9 @@ When your prompt is `PAYLOAD_FILE: <path>` (with `PAYLOAD_SHA256`), read that fi
     why>`. The orchestrator rules it.
 12. **Grep the config before you rename or move a file.** Search the test,
     build and lint config files for a pattern that matches the old path: a
-    vitest alias, a module-name regex, a lint glob, a knip entry. When a
-    pattern matches, the name is necessary. Do not rename or move the file:
+    vitest alias, a module-name regex, a lint glob, a knip entry. The name is
+    necessary when a pattern treats the old path and the new path differently:
+    it matches one and not the other. Then do not rename or move the file:
     stop and report the config line.
 
 ## Commits

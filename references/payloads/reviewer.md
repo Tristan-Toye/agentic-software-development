@@ -103,9 +103,10 @@ ROUND: 1
 A test, build or lint config can depend on a path: a vitest alias, a
 module-name regex, a lint glob, a knip entry. The pass greps these files for a
 pattern that matches the old path. A rename or move change request names the
-grep that the pass ran. When a config pattern matches the old path, the name is
-necessary. The item is then `not-a-defect`, with that config line as its
-evidence, and the pass files no change request.
+grep that the pass ran. The name is necessary when a config pattern treats the
+old path and the new path differently: it matches one and not the other. The
+pass then files no change request and no `NOTICED:` line, and gives the config
+line in the notes of its return.
 
 **A pass reviews one shard of the change.** With `--review-shard
 <shards.json>:<n>` (the file `review_shards.py --out` wrote)

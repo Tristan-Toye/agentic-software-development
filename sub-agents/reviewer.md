@@ -341,9 +341,10 @@ checked by script (`check_crs.py`): a section missing one is demoted unread.
 **Grep the config before you ask for a rename or a move.** A test, build or
 lint config can depend on a path: a vitest alias, a module-name regex, a lint
 glob, a knip entry. Search these files for a pattern that matches the old path,
-and name that search in the change request. When a pattern matches, the name is
-necessary: file no change request. Write the item as `not-a-defect`, with that
-config line as its evidence.
+and name that search in the change request. The name is necessary when a
+pattern treats the old path and the new path differently: it matches one and not
+the other. Then file no change request and no `NOTICED:` line. Give the config
+line in the notes of your return.
 
 ## The re-review, when `PRIOR_CRS` is in your payload
 

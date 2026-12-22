@@ -175,9 +175,10 @@ test after a fix means the fix was not behaviour-preserving. Never widen
 
 **A fix-mode implementer greps the config before it renames or moves a file.**
 It searches the test, build and lint config files for a pattern that matches the
-old path: vitest aliases, module-name regexes, lint globs, knip entries. When a
-pattern matches, it does not rename or move the file. It stops and returns a
-note with that config line.
+old path: vitest aliases, module-name regexes, lint globs, knip entries. The
+name is necessary when a pattern treats the old path and the new path
+differently: it matches one and not the other. Then it does not rename or move
+the file. It stops and returns a note with that config line.
 
 **A formatter instruction is scoped to `OWNED_PATHS`, never tree-wide.** A
 payload that says "leave `tests/perf_baseline_test.rs` exactly as it is" and

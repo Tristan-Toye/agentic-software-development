@@ -33,8 +33,8 @@ The PR-time checks (`pr_problems`) read the dossier, the PR description and `git
   Moved criterion     every `MOVED-CRITERION:` build-log line carries the URL of its PR comment.
   Measured facts      every item `fact_gate.py` holds has an answer (a suppression the change added, a value list
                       that exists twice, an unused dependency, a helper written a second time, a dropped outcome,
-                      a function past the length limit, a `NOTICED:` line in a file of this change, and an
-                      `OBJECTION:` line of a review pass), and the description lists what was kept
+                      a function past the length limit, a `NOTICED:` line on a place this change wrote or on a
+                      file that the gate cannot find, and an `OBJECTION:` line of a review pass), and the description lists what was kept
                       under `## Kept exceptions` and `## Known issues`. For every dossier, old or new: the items
                       come from the code and the build log, not from a line the plan had to write.
   Final head          the newest gate run on the final source tree is green and covered the whole change

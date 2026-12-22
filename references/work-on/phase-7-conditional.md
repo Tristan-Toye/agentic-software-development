@@ -264,9 +264,9 @@ return's `REVIEW-LENS:` line. When `noticed_logged` is false and `noticed` has
 entries, put each `noticed[].line` in the round checkpoint's `log`. When
 `objections_logged` is false and `objections` has entries, put each
 `objections[].line` there too. A
-`NOTICED:` line in a file of the change holds the pull request until it is
-answered (`phase-7`, "Answer the measured facts"), and so does every
-`OBJECTION:` line. The `REVIEW-LENS:` line names the objections of its
+`NOTICED:` line holds the pull request until it is answered when it names a
+place that the change wrote, or a file that the gate cannot find (`phase-7`,
+"Answer the measured facts"). Every `OBJECTION:` line holds it too. The `REVIEW-LENS:` line names the objections of its
 return, and `fact_gate.py` holds each id it names: an objection whose line
 you did not log is still open.
 
