@@ -343,6 +343,10 @@ checked by script (`check_crs.py`): a section missing one is demoted unread.
 Answer your own change requests, one line each: `CR-1: resolved`, or
 `CR-1: not resolved — {{what is still wrong, path:line}}`.
 
+In this round, `UNREACHED` covers only the footprint of those requests. Do not
+list a file of your earlier `SCOPE` that lies outside it: that file is not part
+of this round.
+
 **Do not open a new subject.** A new problem you notice anywhere else goes in
 a `NOTICED:` line, never in a document — that budget was spent on your one
 read.

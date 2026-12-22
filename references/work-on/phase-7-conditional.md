@@ -208,6 +208,10 @@ and a lens whose base worktree moved comes back `incomplete` with
   it answers**, so `answers[].ledger_id` is the id on the ledger. Its payload
   is composed without `--review-shard`: its `SCOPE` is the footprint of those
   CRs, so its return counts for no shard.
+- **A check round's item carries `footprint`**: the locations those CRs name
+  (`Location`, `Siblings`, the files a structural fix added). The workflow puts
+  an unreached row in a file outside them in `out_of_round`. Such a row does
+  not make the lens `incomplete` and gets no rest pass.
 
 Pass `args` as a JSON value, never as quoted text. A JSON-encoded string of the
 array is parsed; a string that does not parse, or parses to something other
@@ -243,6 +247,7 @@ pass:
   "answers": [ { "id": "CR-1", "ledger_id": "CR-design-201",
                  "status": "resolved | not-resolved", "detail": "…" } ],
   "unreached": [ "<a SCOPE location the reviewer did not read in full>" ],
+  "out_of_round": [ "<check round: an unreached row outside the footprint>" ],
   "notes": "…", "document_path": "<the verbatim document, empty on PASS>",
   "noticed": [ { "location": "path:line", "kind": "…", "issue": "…", "line": "<the build-log line>" } ],
   "noticed_logged": true, "lens_logged": true, "lens_command": "" }

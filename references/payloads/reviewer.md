@@ -227,6 +227,10 @@ PRIOR_CRS: |
   CR-2: hoist the serialiser construction out of the per-item loop
 ```
 
+**In a check round, `UNREACHED` covers only the footprint of the prior change
+requests.** The reviewer does not list a round-1 `SCOPE` file outside that
+footprint as unreached: the file is not part of the round.
+
 **Mark a structural request as such.** A pass may review the new structure
 that its own accepted request created, inside that request's footprint, one
 level deep. Applying a structural change request produces code that no

@@ -49,6 +49,10 @@ const modelFor = (agentType) => AGENT_MODELS[agentType] || { model: 'sonnet', ef
 //               CR-<lens>-<shard * 100 + n>; shard 1 keeps CR-<lens>-<n>. DEFECT and OBJECTION ids are made the same way.
 //   rest        optional, true on the follow-up pass over the locations a lens did not reach (a payload composed with
 //               --scope-rest): its ledger ids start 50 higher, so they never repeat the first pass's.
+//   footprint   optional, on a check round (round above 1, a payload with PRIOR_CRS) only (#893): the locations the
+//               prior change requests of this pass name (Location, Siblings, the files a structural fix added). An
+//               unreached row in a file outside them goes to `out_of_round` and does not make the lens incomplete.
+//               Files are compared, not lines: a fix moves lines. A row that names no file stays in `unreached`.
 //   dossier     optional, absolute: the live dossier. With pluginRoot, every NOTICED line of the return and its
 //               REVIEW-LENS line are appended to its Build log by script (verify_wave.py): `noticed_logged` and
 //               `lens_logged` are then true and nobody copies a line.
@@ -62,7 +66,7 @@ const modelFor = (agentType) => AGENT_MODELS[agentType] || { model: 'sonnet', ef
 //             defects: [{ id, ledger_id, location, input, missing }],
 //             objections: [{ id, ledger_id, severity, location, claim, proposed, moves, missing, line }], objections_logged,
 //             sets: [{ name, checked, result }],
-//             answers: [{ id, ledger_id, status, detail }], unreached, notes, document_path,
+//             answers: [{ id, ledger_id, status, detail }], unreached, out_of_round, notes, document_path,
 //             noticed: [{ location, kind, issue, line }], noticed_logged, lens_logged, lens_command }]
 // Each return writes one build-log line, `REVIEW-LENS: r<round> <lens>[ s<shard>@<plan>[ rest]] — <verdict>, <n> requests,
 // <k> unreached`. The script that writes it reads the shard and its plan from the payload the lens was given, never
@@ -175,6 +179,28 @@ function unreachedFromText(text) {
     }
   }
   return found
+}
+
+// #893: a check round answers its own change requests, so it is complete when it read their footprint. The files
+// a location string names; a symbol (`Store::write`) or a placeholder names none.
+function filesOf(text) {
+  return String(text || '').split(/[\s,;`*]+/).map((t) => t.replace(/:.*$/, '').replace(/^\.\/|[.\/]+$/g, ''))
+    .filter((t) => /\/|\w\.[A-Za-z]\w*$/.test(t))
+}
+// { inside, outside } of the unreached rows. A row is outside only when it names a file and no footprint file is
+// that file (a shorter or longer form of the path counts) or lies under it.
+function splitByFootprint(unreached, footprint) {
+  const files = footprint.flatMap(filesOf)
+  const same = (a, b) => a === b || a.endsWith('/' + b) || b.endsWith('/' + a) || b.startsWith(a + '/')
+  const inside = []
+  const outside = []
+  for (const row of unreached) {
+    // The first file of a row is its location; a later one is the reviewer's note.
+    const file = filesOf(row)[0]
+    if (files.length && file && !files.some((f) => same(file, f))) outside.push(row)
+    else inside.push(row)
+  }
+  return { inside, outside }
 }
 
 // A reviewer's NOTICED lines. Like `unreached` (#399), the structured `noticed` is the model's own fill and can be short
@@ -308,7 +334,7 @@ const RETURN_FORM =
 const sq = (value) => "'" + String(value == null ? '' : value).replace(/'/g, "'\\''") + "'"
 const slug = (value) => String(value).replace(/[^\w.-]+/g, '_')
 
-const bad = (why) => [{ label: 'phase7-review', lens: '', round: 0, verdict: 'died', crs: [], defects: [], objections: [], objections_logged: false, sets: [], answers: [], unreached: [], notes: why, document_path: '', noticed: [], noticed_logged: false, lens_logged: false, lens_command: '' }]
+const bad = (why) => [{ label: 'phase7-review', lens: '', round: 0, verdict: 'died', crs: [], defects: [], objections: [], objections_logged: false, sets: [], answers: [], unreached: [], out_of_round: [], notes: why, document_path: '', noticed: [], noticed_logged: false, lens_logged: false, lens_command: '' }]
 
 // A JSON-encoded string of the lens array runs as the parsed value. A string that does not parse,
 // or parses to something other than an array, is refused by naming the slip: an args-shape defect
@@ -331,6 +357,7 @@ for (const item of args) {
     if (!item || typeof item[key] !== 'string' || item[key] === '') return bad('item ' + (item && item.label) + ' lacks ' + key)
   }
   if (item.shard !== undefined && !(Number.isInteger(item.shard) && item.shard >= 1 && item.shard <= 99)) return bad('item ' + item.label + ': shard is a whole number from 1 to 99')
+  if (item.footprint !== undefined && !(item.round > 1 && Array.isArray(item.footprint) && item.footprint.flatMap(filesOf).length)) return bad('item ' + item.label + ': footprint is the list of locations the prior change requests name, on a check round (round above 1) only')
   // Two items of one lens and one shard would file the same ledger ids.
   const pair = item.lens + ' ' + (item.shard || 0) + (item.rest ? ' rest' : '')
   if (pairs.has(pair)) return bad('two items for the lens ' + item.lens + (item.shard ? ' and shard ' + item.shard : '') + ': a lens runs once per shard, each shard in its own call')
@@ -484,14 +511,15 @@ function assess(reviewed) {
     unreached.push('(unnamed: the notes say a SCOPE location was not read, but UNREACHED names none)')
     disagreed = true
   }
+  const split = splitByFootprint(unreached, reviewed.item.footprint || [])
   let verdict = out ? out.verdict : 'died'
-  if (verdict === 'PASS' && unreached.length > 0) verdict = 'incomplete'
+  if (verdict === 'PASS' && split.inside.length > 0) verdict = 'incomplete'
   // #257: a reviewer that could not read its payload whole reviewed nothing; the orchestrator checks payload_last
   // against the payload's real last line (verify_return.py --payload-last) for every other return.
   const payloadLast = out && typeof out.payload_last === 'string' ? out.payload_last.trim() : ''
   if (out && (payloadLast === '' || /^UNREAD\b/i.test(payloadLast))) verdict = 'unread'
   const checked = checkDocument(doc)
-  return { crs, unreached, disagreed, verdict, payloadLast, checked, requests: Object.keys(checked).length || crs.length }
+  return { crs, unreached: split.inside, outOfRound: split.outside, disagreed, verdict, payloadLast, checked, requests: Object.keys(checked).length || crs.length }
 }
 // The command that writes one return's REVIEW-LENS line, for a return the keeper did not log (verify_wave.py failed,
 // or it had no keeper). The same script function writes the line either way (review_shards.lens_line).
@@ -507,7 +535,7 @@ function keep(reviewed, kept) {
   const doc = docOf(reviewed)
   const path = docPathOf(item)
   const written = kept.has(path)
-  const { crs, unreached, disagreed, payloadLast, checked, requests } = reviewed.assessed
+  const { crs, unreached, outOfRound, disagreed, payloadLast, checked, requests } = reviewed.assessed
   let verdict = reviewed.assessed.verdict
   const left = unreached.length
   // #799: the base worktree moved while the lens read it: its reading is partial whatever it says.
@@ -546,6 +574,8 @@ function keep(reviewed, kept) {
     payload_last: payloadLast,
     answers: out && Array.isArray(out.answers) ? out.answers.map((a) => Object.assign({}, a, { ledger_id: ledgerId(a && a.id) })) : [],
     unreached,
+    // #893: unreached rows outside the footprint of a check round: not part of the round, no rest pass.
+    out_of_round: outOfRound,
     // What the lens saw and did not file. Each `line` is a build-log line; `noticed_logged` says the keeper wrote them.
     noticed,
     noticed_logged: noticed.length > 0 && logged.has(item.label),
@@ -553,7 +583,7 @@ function keep(reviewed, kept) {
     lens_logged: logged.has(item.label),
     lens_command: logged.has(item.label) ? '' : lensCommand(item, reviewed.assessed.verdict, requests, left, baseMoved, objections),
     base_moved: baseMoved,
-    notes: (baseMoved ? '[the base worktree HEAD or branch changed during the run] ' : '') + (disagreed ? '[unreached filled from the reviewer\'s text: its structured list was short] ' : '') + (out && typeof out.notes === 'string' ? out.notes.slice(0, 400) : ''),
+    notes: (baseMoved ? '[the base worktree HEAD or branch changed during the run] ' : '') + (disagreed ? '[unreached filled from the reviewer\'s text: its structured list was short] ' : '') + (outOfRound.length ? '[' + outOfRound.length + ' unreached outside the prior-CR footprint: out of round] ' : '') + (out && typeof out.notes === 'string' ? out.notes.slice(0, 400) : ''),
     document_path: written ? path : '',
   }
 }
@@ -563,7 +593,7 @@ for (const r of reviewedAll) if (r) r.assessed = assess(r)
 const kept = await writeAll(reviewedAll.filter((r) => r && (hasDoc(r) || scripted(r))))
 const results = reviewedAll.map((r) => (r ? keep(r, kept) : null))
 return args.map((item, i) => results[i] || {
-  label: item.label, lens: item.lens, round: item.round || 0, verdict: 'died', crs: [], defects: [], objections: [], sets: [], answers: [], unreached: [],
+  label: item.label, lens: item.lens, round: item.round || 0, verdict: 'died', crs: [], defects: [], objections: [], sets: [], answers: [], unreached: [], out_of_round: [],
   notes: 'the lens died or was skipped: it reviewed nothing, resume it from its transcript or re-spawn it', document_path: '',
   objections_logged: false, noticed: [], noticed_logged: false, lens_logged: false, lens_command: '',
 })

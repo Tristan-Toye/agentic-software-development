@@ -280,6 +280,10 @@ const fakeReview = (prompt: string, opts: Opts) => {
     if (prompt.includes("rv-style.md")) return { verdict: "PASS", crs: [], document: "", notes: "clean", unreached: ["none"], payload_last: "END" }
     if (prompt.includes("rv-performance.md")) return null
     if (prompt.includes("rv-tests.md")) return { verdict: "PASS", crs: [], document: "", notes: "", unreached: ["tests/flush_test.rs :: reload_drains_queue"], payload_last: "END" }
+    if (prompt.includes("rv-checkout.md")) return { verdict: "PASS", crs: [], document: "", notes: "UNREACHED: src/other.rs; lib/c.py :: lines 4-9", unreached: ["src/other.rs"], payload_last: "END",
+      answers: [{ id: "CR-1", status: "resolved" }] }
+    if (prompt.includes("rv-checkin.md")) return { verdict: "PASS", crs: [], document: "", notes: "", unreached: ["src/other.rs", "src/a.rs:40-88"], payload_last: "END",
+      answers: [{ id: "CR-1", status: "resolved" }] }
     if (prompt.includes("rv-notesonly.md")) return { verdict: "PASS", crs: [], document: "# Review\n\nUNREACHED: infra/prod/feedback.tf; modules/x/main.tf, engine/raise_sites.py\n", notes: "clean", unreached: [], payload_last: "END" }
     if (prompt.includes("rv-bullets.md")) return { verdict: "PASS", crs: [], document: "", notes: "ok\nUNREACHED:\n- a/b.tf\n- `c/d.rs :: f`\n", unreached: ["none"], payload_last: "END" }
     if (prompt.includes("rv-nonenone.md")) return { verdict: "PASS", crs: [], document: "ok\nUNREACHED: none\n", notes: "UNREACHED: none", unreached: [], payload_last: "END" }
@@ -333,6 +337,20 @@ const fakeReview = (prompt: string, opts: Opts) => {
   check("review: `UNREACHED: none (note)` is no unreached location (#522)", n2by("nonenote").verdict === "PASS" && n2by("nonenote").unreached.length === 0)
   check("review: `none (note); path` still flags the path (#522)", n2by("nonepath").verdict === "incomplete" && n2by("nonepath").unreached.join("|") === "src/a/b.rs:12")
   check("review: notes saying 'not read' with an empty UNREACHED flag the lens (#491)", n2by("notreadpass").verdict === "incomplete" && n2by("notreadpass").unreached.length === 1 && n2by("notread").unreached.length === 1)
+  {
+    // #893: a check round is judged against the footprint of its own prior CRs.
+    const round2 = (n: string) => ({ ...lens(n), round: 2, label: `r2 ${n}`, footprint: ["src/a.rs:10", "`src/b.rs:4`"] })
+    const ck = await run(review, [round2("checkout"), round2("checkin")], fakeReview)
+    const [o, i] = ck.result
+    check("review: a check round whose unreached files are all outside the prior-CR footprint is done (#893)",
+      o.verdict === "PASS" && o.unreached.length === 0 && o.out_of_round.join("|") === "src/other.rs|lib/c.py :: lines 4-9" && o.notes.includes("out of round"))
+    check("review: an unreached file inside the footprint keeps a check round incomplete (#893)",
+      i.verdict === "incomplete" && i.unreached.join("|") === "src/a.rs:40-88" && i.out_of_round.join("|") === "src/other.rs")
+    const none = await run(review, [{ ...lens("checkout"), round: 2 }], fakeReview)
+    check("review: with no footprint every unreached row counts", none.result[0].verdict === "incomplete" && none.result[0].unreached.length === 2)
+    const first = await run(review, [{ ...lens("checkout"), footprint: ["src/a.rs:10"] }], () => null)
+    check("review: a footprint on round 1 is refused", first.result[0].verdict === "died" && first.calls.length === 0)
+  }
   check("review: the schema demands the unreached list", calls.some((c) => c.opts.schema && c.opts.schema.required.includes("unreached")))
   check("review: PASS lens writes no document", by("style").verdict === "PASS" && by("style").crs.length === 0 && by("style").document_path === "")
   check("review: CRs are compact with ledger ids", by("architecture").verdict === "CHANGES-REQUIRED" && by("architecture").crs[0].ledger_id === "CR-architecture-1" && by("architecture").crs[0].location === "src/a.rs:10" && by("architecture").crs[0].severity === "blocking")
