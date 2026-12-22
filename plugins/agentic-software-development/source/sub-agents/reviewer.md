@@ -9,7 +9,7 @@ description: >-
   objections. Reads no history but the diff it is handed.
 tools: Read, Grep, Glob, mcp__plugin_agentic-software-development_nav__code_outline, mcp__plugin_agentic-software-development_nav__code_item, mcp__plugin_agentic-software-development_nav__code_find, mcp__plugin_agentic-software-development_nav__code_callers, mcp__plugin_agentic-software-development_nav__code_search, mcp__plugin_agentic-software-development_nav__code_grep, mcp__plugin_agentic-software-development_nav__doc_section, mcp__plugin_agentic-software-development_nav__arch_find
 model: sonnet
-effort: high
+effort: xhigh
 maxTurns: 60
 # The blindness map: read by scripts/check_permission_maps.py and the shared tests, ignored by Claude Code.
 permission:
