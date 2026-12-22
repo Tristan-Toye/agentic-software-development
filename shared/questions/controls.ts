@@ -6,11 +6,12 @@ export type Ctl = { show: boolean; ok: boolean; reason: string; command?: string
 export type Controls = { start: Ctl; resume: Ctl; stop: Ctl; "fix-deferred": Ctl }
 
 /** The dossier and the stop target of a run. A dossier a /plan run of a deferred item minted (W-155 from W-145 D-1) still
- *  runs under its source: Resume plans W-145 D-1 again, never "W-155 D-1", and Stop names the whole key. */
+ *  runs under its source: Resume plans W-145 D-1 again, never "W-155 D-1", and Stop names the whole key. A quick-fix run
+ *  that /plan's gate started (`<ID>.quick-fix`, `<ID>.quick-fix-D-n`) resumes as `<ID>` with --command quick-fix. */
 export function runTarget(repo: string, id: string, runKey?: string, action?: string): { dossier: string; stop: string } {
   if (action === "start") return { dossier: id, stop: id }   // Start builds this dossier; only Resume and Stop act on the run that minted it
   const k = runKey?.startsWith(repo + ".") ? runKey.slice(repo.length + 1) : ""
-  const m = k.match(/^(.+)\.plan-D-\d+$/)
+  const m = k.match(/^(.+)\.(?:plan-D-\d+|quick-fix(?:-D-\d+)?)$/)
   return m ? { dossier: m[1], stop: k } : { dossier: id, stop: id }
 }
 

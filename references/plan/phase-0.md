@@ -2,7 +2,7 @@
      in every phase stay in primary-agents/plan.md. -->
 <!-- Reads: none -->
 
-## Phase 0 — Mode: is `.discovery/` committed?
+## Phase 0 — Mode: is `.discovery/` committed? Then the quick-fix gate
 
 **Repository profile — first, before the gates.** The session start shows
 the repository profile when the repository has one (`formats/repo-profile.md`).
@@ -45,9 +45,88 @@ State the mode in one line before Phase 1. Every later phase names
 `${RUN_ROOT}`: **the checkout `/plan` was started from in local mode, the plan
 worktree in committed mode.** Every relative path from Phase 2 on resolves
 against `${RUN_ROOT}`, and every payload path is its absolute expansion.
-Then make the first checkpoint, `Phase 0 — plan: mode`, so the learned rules
-for `plan` reach you before intake (`primary-agents/plan.md`, "Checkpoint each
-phase").
+Then run the quick-fix gate (next section). When it does not pass, make the first
+checkpoint, `Phase 0 — plan: mode`, so the learned rules for `plan` reach you
+before intake (`primary-agents/plan.md`, "Checkpoint each phase"). Put the gate's
+`QUICK-FIX-GATE:` line in its summary.
+
+### The quick-fix gate
+
+A small bug fix does not need a dossier. `/quick-fix`
+(`skills/quick-fix/SKILL.md`) fixes it with one commit on the open PR that owns
+the cause, or with one PR into the integration branch. This gate decides between
+the two paths before any plan work: it is the first step of every `/plan` run.
+
+**Skip the gate** and go to the checkpoint when:
+- the arguments hold `--full-plan` (remove it from them);
+- the hand-off says that the quick fix sent this input back ("The quick-fix gate
+  of this /plan run passed, but ..."), or an interactive `/quick-fix` that this
+  `/plan` started refused;
+- the input is a dossier ID (a re-plan), a research document, or a grouped
+  follow-up seed that lists several keys.
+
+Log the skip as `QUICK-FIX-GATE: skipped — <which>`.
+
+**Read the input, lightly.** Classify `$ARGUMENTS` as Phase 1's intake does,
+and only read what it points at: the ticket (`tracker.py get`, or the tracker's
+MCP; not its relations, not the research lookup), the deferred item's ledger
+line, the brief file, the stack trace or the log. Ask no ticket question here:
+the quick fix asks it, and Phase 1 asks it on the plan path. You may open the
+suspected area: a few reads, or one `code-scout` question. Do not investigate.
+
+**The test.** It is a quick fix only when every condition of
+`skills/quick-fix/SKILL.md` Step 1 holds (a defect that a test can show failing,
+one work package, no public contract or migration change, no one-way decision,
+about 5 production files or fewer, Playwright proofs possible for a UI fix), and
+also:
+- No dossier that is still to be built (`planned` or `ready`) covers the same
+  problem: `python3 ${PLUGIN_ROOT}/scripts/plan_flow.py overlap --root . --files
+  <paths> --terms <concepts>`. That dossier takes it: Phase 1's overlap step
+  says how. An open PR, or a dossier that is building, that changed the faulty
+  code is no reason to refuse. The quick fix goes onto that PR's branch.
+- You can name the cause in one line, from what you read, with the place where
+  it shows. "Somewhere in the sync code" is not a cause.
+
+When in doubt, it is not a quick fix: a wrong "small" costs a hand-back and a
+second session, and a wrong "big" costs a plan.
+
+**The gate does not pass.** Log `QUICK-FIX-GATE: not a quick fix — <the condition
+that failed, in one line>` and continue as above. The owner gets no question and
+no note.
+
+**The gate passes.** Write the gate brief
+`./.agent-staging/plan-<key>/quick-fix-brief.md`, in the checkout `/plan` started
+from (there is no plan worktree yet). `<key>` is the ticket key, else two to five
+lowercase words of the bug. Keep the brief on one page, one line for each field:
+
+```
+# Quick-fix gate brief
+INPUT: <the arguments verbatim; for a seed or brief file, its path and its text>
+KIND: ticket <KEY> | deferred <source ID> D-<n> | brief | stack trace | log | free text
+TICKET: <KEY, or none>
+BUG: <one sentence: what is wrong, and where it shows>
+CAUSE: <the cause in one line, with the path:line you opened, or "not opened">
+SUSPECTED: <path:line, one per line, that you opened>
+BASE: <the branch or PR where the bug shows, as the evidence says, or "integration branch">
+OWNER-PR: <#n when the evidence names an open PR where the bug shows, else none>
+GATE: defect <why> | one package <why> | no contract or migration <why> | no one-way door <why> | about <N> production files | UI <yes or no>
+```
+
+Then:
+- **Under the runner** (`ASD_RUN_KEY` set): make the checkpoint `Phase 0 — plan:
+  quick-fix gate`. Its summary is the brief's path and its `BUG`, `CAUSE` and
+  `GATE` lines, and its last line is `NEXT: /quick-fix from the gate brief`. End
+  the turn with the line `RUNNER: QUICK-FIX <the brief's path>`. The runner ends
+  this `/plan` run and starts a `/quick-fix` run from a copy of the brief, in
+  place of Phase 1. Write no dossier and claim no ID. When the quick fix finds
+  that the fix is not small after all, the runner starts this `/plan` again and
+  the hand-off tells it to skip the gate.
+- **Interactive**: tell the owner in one line that the gate passed, and why.
+  Then follow `skills/quick-fix/SKILL.md` in this session from its Step 0, with
+  `the gate brief in <path>` as its argument. This `/plan` ends with the quick
+  fix's report. When the quick fix refuses (its gate re-check, a fix that grows,
+  a bug that does not reproduce), go on with Phase 1 here and skip the gate.
+  What it found seeds Phase 2.
 
 ### Resuming: a fresh phase session
 

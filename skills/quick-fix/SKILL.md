@@ -1,12 +1,12 @@
 ---
 name: quick-fix
 description: >-
-  Fix one small, well-understood bug in one pull request with no dossier: gate
-  (one work package, no contract or migration change, about 5 production files
-  or fewer), reproduce with a failing test first, root cause with file:line,
-  fix in its own worktree, prove, one review round, PR with cause, evidence and
-  tests. Refuses and points to /plan when it is not small. Never merges.
-argument-hint: "<bug description | ticket key | log, proof bundle, /stub finding or deferred item> [--base <branch>]"
+  Fix one small, well-understood bug with no dossier: gate (one work package,
+  no contract or migration change, about 5 production files or fewer), failing
+  test first, root cause with file:line, fix in its own worktree, prove, one
+  review round, then one commit on the open PR that owns the cause, or one PR.
+  /plan's first gate starts it. Not small: back to /plan. Never merges.
+argument-hint: "<bug description | ticket key | log, proof bundle, /stub finding or deferred item | the gate brief in <path>> [--base <branch>]"
 ---
 
 # /quick-fix — one small fix, one pull request, no dossier
@@ -23,9 +23,29 @@ worktree, the main one). The repository's rules file and `AGENTS.md` outrank
 this file's defaults. Ask the owner only where a step says so, and never about
 an approval.
 
-This command is **interactive only**: it is not started by the dashboard's
-runner. In a runner session (`ASD_RUN_KEY` set) or a headless one, say so in one
-line and stop; point to `/plan` for runner work.
+**Two ways in.** Every `/plan` runs the quick-fix gate first
+(`references/plan/phase-0.md`, "The quick-fix gate"). When it passes, the gate
+writes a **gate brief**, and this command runs from it: under the runner as a
+run of its own (`RUNNER: QUICK-FIX`; the first message reads `the gate brief in
+<path>`), in an interactive `/plan` in the same session. The owner can also type
+`/quick-fix` directly. A runner (`ASD_RUN_KEY` set) or headless session with no
+gate brief: say so in one line and stop; point to `/plan`, whose gate starts
+this command.
+
+**Under the runner** (`ASD_RUN_KEY` set, a gate brief given) the steps are the
+same, with these changes. A question goes through `python3 <S>/ask_owner.py ask`
+(`references/owner-questions.md`, "Asking, in a run"; `--dossier` is the run's
+ID, the part of `ASD_RUN_KEY` between the repository and `.quick-fix`), and the
+turn ends with `RUNNER: WAITING <id>`, never `AskUserQuestion`. Post
+`ask_owner.py note` at the cause, the proof and the push. Every "refuse" and
+"stop" below ends the run with `RUNNER: REPLAN <why>`, which hands the input to a
+full `/plan` that skips the gate. Never end with `FAILED` for that. Put the
+cause found so far and what you tried in the reason, because they seed the
+plan. The run ends with `RUNNER: DONE` after the report.
+
+**Interactive, from `/plan`.** Every "refuse" and "stop" below goes back to the
+`/plan` that started you: tell the owner the reason in one line, then go on with
+its Phase 1, skipping the gate. What you found seeds its Phase 2.
 
 ## Step 0 — the profile and the input
 
@@ -33,7 +53,10 @@ line and stop; point to `/plan` for runner work.
    `commits.subject`, `contract_docs`, `tracker.*`, `worktree.create`,
    `features.proofs` with `proofs.gui`, and `guardrails`. A profile that does
    not validate stops the command: report it.
-2. Classify `$ARGUMENTS`: a **ticket key** (fetch it as `/plan` Phase 1 does:
+2. **A gate brief** (`the gate brief in <path>`): read it first. Its `INPUT`,
+   `KIND`, `TICKET`, `BASE` and `OWNER-PR` lines replace the classification
+   below. Read what `INPUT` points at as that classification says, and open the
+   `SUSPECTED` lines. Otherwise classify `$ARGUMENTS`: a **ticket key** (fetch it as `/plan` Phase 1 does:
    `tracker.py get`, or the Atlassian or Linear MCP tools per `tracker.kind` and
    `tracker.via`; read the description and comments); a **pointer to evidence**
    (a log, a proof bundle, a `/stub` finding, a deferred item
@@ -44,18 +67,33 @@ line and stop; point to `/plan` for runner work.
    `tracker.require_issue: true`"): `AskUserQuestion` with **A** create one now
    (draft shown with `send_to_user`, created only after A through `tracker.py
    create`, or the tracker's MCP), **B** the owner gives a key, **C** continue
-   without (the PR body says `Ticket: none, owner waived`). With the tracker
-   `none`, or the option off, no ticket is needed.
-4. **The base.** `--base` when given (verify it exists on `origin`), else the
-   branch the evidence names (a bug "on main" is `main`), else `branches.base`.
-   Name it BASE. Do not pull or switch the main checkout; work from
-   `git fetch origin` and `origin/BASE`.
+   without (the PR body says `Ticket: none, owner waived`). Under the runner
+   the same three options go on an owner card, and a ticket is never created
+   there. With the tracker `none`, or the option off, no ticket is needed.
+4. **The base, and the owning pull request.** The base is where the bug shows.
+   Name it BASE. Do not pull or switch the main checkout. Work from `git fetch
+   origin` and `origin/BASE`.
+   - The evidence names an **open pull request** (or its branch) where the bug
+     shows: a review comment, a red CI run on the PR, the build of a dossier that
+     is not merged. That PR is the **owner candidate**, and BASE is its head
+     branch (`gh pr view <n> --json headRefName,baseRefName,url,title`).
+   - Otherwise `--base` when given (verify that it exists on `origin`), else the
+     branch the evidence names (a bug "on main" is `main`), else the
+     **integration branch**. With the stub flow on (`python3
+     <S>/delivery_flows.py --root R`), that is the accepting stub, from `python3
+     <S>/stub_target.py --root R`. Exit 3 (`wait <stub>`) is the stub
+     breakpoint: under the runner, end the turn with `RUNNER: WAITING stub`;
+     interactively, tell the owner and stop. Without the stub flow, it is
+     `branches.base`.
 
 ## Step 1 — the gate: is it small?
 
 Decide from what you have read (a quick read of the suspected area is allowed;
 no change yet). It is a quick fix only when **all** hold:
 
+- it is a **defect**: behaviour that is wrong today, which a test or a scripted
+  reproduction can show failing. A new feature, a change of behaviour that the
+  owner asks for, or a refactor is not a quick fix, however small;
 - it fits **one work package**: one component and one root cause;
 - it changes **no public contract** (an exported signature, API or event
   shape, config key, file format) and **no migration** (schema or data);
@@ -65,12 +103,16 @@ no change yet). It is a quick fix only when **all** hold:
 - for a **UI fix** (Step 5.4), the repository can take Playwright proofs
   (`features.proofs`, `proofs.stack.*`); they are mandatory, not optional.
 
+From a gate brief the gate has passed once, on a quick read. Check it again
+here against what you have now read. A gate row that no longer holds is a
+refusal.
+
 When one fails, or you cannot tell, **stop and refuse**: say which condition
-failed and why, and suggest `/plan` with a one-line description to paste. When
-in doubt, refuse: a wrong "small" costs a review round, a wrong "big" costs one
-sentence. The gate runs again at Step 4: if the real fix grows past it, stop
-there, leave nothing pushed, and refuse with the cause found so far (it is the
-best `/plan` seed).
+failed and why, and suggest `/plan` with a one-line description to paste (from
+a gate brief: hand it back, as "Two ways in" says). When in doubt, refuse: a
+wrong "small" costs a review round, a wrong "big" costs one sentence. The gate
+runs again at Step 4: if the real fix grows past it, stop there, leave nothing
+pushed, and refuse with the cause found so far (it is the best `/plan` seed).
 
 ## Step 2 — reproduce first
 
@@ -85,7 +127,8 @@ setup.
 
 If you cannot reproduce it: **stop and report** what you tried, the exact
 commands and output, and what evidence would settle it. **Never a speculative
-fix.** Remove the worktree and leave nothing pushed.
+fix.** Remove the worktree and leave nothing pushed. From a gate brief, hand it
+back to `/plan` with that report as the reason.
 
 ## Step 3 — the worktree
 
@@ -100,6 +143,10 @@ python3 <S>/worktree_cmd.py add --root R --path <parent of R>/<repo>-qf-<slug> -
 when there is one). It prints the path: that is WT. Every later command runs in
 WT; never touch the main checkout.
 
+With an owner candidate (Step 0.4), BASE is its head branch, and the fix starts
+on `fix/<slug>` from `origin/<head>` like any other. Step 4.4 decides where it
+lands.
+
 ## Step 4 — root cause, then the fix
 
 1. **Root cause with `file:line`**: trace the failing test to the line where
@@ -112,6 +159,23 @@ WT; never touch the main checkout.
    With `contract_docs: strip_before_push` or a repository that forbids
    comments, add no comments or doc comments.
 3. Re-check the gate with the real diff: `git -C WT diff --stat origin/BASE`.
+4. **Where the fix lands.** With an owner candidate, check that the cause is in
+   that PR's own change: `python3 <S>/quick_fix.py owner-pr --root WT --file
+   <cause path> --line <cause line>`. It reads the line as the PR's head has it.
+   - `OWNER-PR: #<n> ...` (exit 0), the candidate, with no `live run`: the fix
+     lands as **one commit on that PR's branch** (Step 7, "On the owning PR").
+   - The same with `live run: <key>`: a run is building that dossier, and a
+     push under it would race its session. The fix lands as a **stacked pull
+     request**, `fix/<slug>` into `<head>`. Say why in its body.
+   - `OWNER-PR: none` (exit 4): the cause is not in the PR's own change. The
+     bug is on the PR's base too, so it lands as a **pull request of its own**
+     into the integration branch (Step 0.4, the second case). Make a new
+     worktree from there, apply the change (`git -C WT diff origin/BASE`, then
+     `git apply` in the new one), and run Step 2's reproduction there.
+   - `OWNER-PR: several` (exit 3): ask the owner which PR owns the fix, or
+     whether it gets a pull request of its own.
+   Without an owner candidate, the fix lands as a **pull request of its own**
+   into BASE.
 
 ## Step 5 — prove it
 
@@ -172,7 +236,27 @@ before and after bundles against the criterion; `references/payloads/reviewer.md
 and `proof_run.py verify` must say `PROOF-VERIFY: ok` first. **One pass only**: no second round; a finding you
 cannot settle goes in the PR body as an open point.
 
-## Step 7 — commit, push, pull request
+## Step 7 — commit, push, and the pull request or the owning PR
+
+**On the owning PR** (Step 4.4), steps 1, 2 and 4 below apply, with these
+changes. There is no new pull request (step 3), and the owning PR's base, title
+and labels stay as they are.
+- Check out its head in a worktree of its own: `worktree_cmd.py add --root R
+  --path <parent of R>/<repo>-qf-<slug>-own --branch <head> --start
+  origin/<head>`, then `git -C <it> merge --ff-only origin/<head>`. Apply the
+  fix and the test there (`git apply` of WT's diff), and run the reproduction
+  and the affected tests there once. When the add fails because the branch is
+  checked out in another worktree, or the fast-forward fails (local commits
+  that are not on origin), do not push: open the stacked pull request instead.
+- Commit and push through `gate_commit.py ... --push` in that worktree. It
+  pushes to `origin/<head>`, never with force. A rejected push (the head moved)
+  is fetched, merged (never rebased) and pushed again, once. A second rejection
+  goes to the stacked pull request.
+- Comment on the owning PR (`gh pr comment <n> --body-file <file>`) with the
+  same sections as a PR body (step 3), headed `Quick fix <sha>`. When its title
+  names a dossier, also log `QUICK-FIX: <sha> on #<n> — <the cause, file:line>`
+  in that dossier's `## Build log` (`python3 <S>/dossier_edit.py log`), so its
+  later runs know that the commit is there.
 
 1. Commit per `commits.subject`: `conventional` is `fix(<scope>): <summary>`
    (the key only in the body); `key-prefix` is `KEY-1: <summary>`. Through
@@ -185,8 +269,8 @@ cannot settle goes in the PR body as an open point.
    lens passed). `PR-GATE: blocked — <why>` (exit 1) means **do not open the
    PR**: fix what it names. It checks the before capture of the bug, the
    verified after bundle, the bug's viewport and desktop in both, and the lens.
-3. Open the pull request into BASE (`--base` branch or the profile base), not a
-   draft: `gh pr create --base BASE --head fix/<slug>` (through
+3. Open the pull request into BASE (Step 0.4; a stacked pull request goes into
+   the owning PR's head), not a draft: `gh pr create --base BASE --head fix/<slug>` (through
    `python3 <S>/git_host.py pr create ...` when `delivery.host` is not
    `github`), then `python3 <S>/pr_review_label.py --root WT --pr <N> --apply` (`fast review` or `owner review`, never `full review`: only the owner sets that). The body: **Cause** (one sentence, `file:line`), **Reproduction**
    (the failing test or command, and its output before), **Fix**, **Evidence**
@@ -217,17 +301,21 @@ cannot settle goes in the PR body as an open point.
    URL, the tests. Never change the ticket's state.
 2. Record: `python3 <S>/quick_fix.py record --root R --branch fix/<slug> --pr
    <URL> --base BASE --ticket KEY --files N --cause "<one line>" --changed <files>
-   [--browser] [--proofs-attached]`. A UI fix is **refused** (exit 1) without
+   [--browser] [--proofs-attached]`. On the owning PR, `--branch` and `--pr` are
+   that PR's head and URL, and `--commit <sha>` names the fix. A UI fix is **refused** (exit 1) without
    `--proofs-attached`. It writes
    `$ASD_AGENTIC_DIR` (else `~/.agentic`) `quick-fix/<repo>.jsonl`, which the
    dashboard serves at `/api/quick-fix/<repo>`. No dossier file is made.
-3. Remove the worktree (and the base checkout of the before capture):
-   `python3 <S>/worktree_cmd.py remove --root R --path WT`, after deleting the
-   scratch stand-in.
+3. Remove the worktree (and the base checkout of the before capture, and the
+   owning PR's worktree): `python3 <S>/worktree_cmd.py remove --root R --path
+   WT`, after deleting the scratch stand-in.
 
 ## The report
 
-At most ten lines: the PR URL; the cause (`file:line`); the reproduction and its
-before and after; tests and gates; the review result; the ticket; anything
-refused, skipped or left open. You never merge, never mark a ticket done, never
-start `/plan` or `/work-on` yourself.
+At most ten lines: the PR URL (or the owning PR and the commit); the cause
+(`file:line`); the reproduction and its before and after; tests and gates; the
+review result; the ticket; anything refused, skipped or left open. You never
+merge, never mark a ticket done, and never start `/plan` or `/work-on`
+yourself. Handing back to `/plan` (`RUNNER: REPLAN`, or Phase 1 of the `/plan`
+that started you) is not starting one. Under the runner, end with `RUNNER:
+DONE`.
