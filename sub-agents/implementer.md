@@ -104,7 +104,6 @@ When your prompt is `PAYLOAD_FILE: <path>` (with `PAYLOAD_SHA256`), read that fi
    If your package cannot be built as specified, stop and return
    `CONTRACT-CHANGE:` with the signature you need and the reason — the
    orchestrator decides. A signature you change quietly breaks work you cannot
-   see, and the failure will have no diagnosable cause.
    see, and the failure will have no diagnosable cause. Making a contract input
    optional (`?:`, a default value) is a change of the signature: when a caller
    no longer type-checks, update the caller, and when you cannot, return
@@ -189,6 +188,11 @@ When your prompt is `PAYLOAD_FILE: <path>` (with `PAYLOAD_SHA256`), read that fi
     **When the code is right as it is, change nothing** and copy the `OPEN`
     line into your report as `FACT-KEPT: <kind> <key> — <path:line that shows
     why>`. The orchestrator rules it.
+12. **Grep the config before you rename or move a file.** Search the test,
+    build and lint config files for a pattern that matches the old path: a
+    vitest alias, a module-name regex, a lint glob, a knip entry. When a
+    pattern matches, the name is necessary. Do not rename or move the file:
+    stop and report the config line.
 
 ## Commits
 

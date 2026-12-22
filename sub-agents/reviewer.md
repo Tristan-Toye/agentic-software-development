@@ -338,6 +338,13 @@ clears the class; siblings outside `SCOPE` are listed as such and become notes.
 A bare `none` is a missing field — say what you searched. Every field is
 checked by script (`check_crs.py`): a section missing one is demoted unread.
 
+**Grep the config before you ask for a rename or a move.** A test, build or
+lint config can depend on a path: a vitest alias, a module-name regex, a lint
+glob, a knip entry. Search these files for a pattern that matches the old path,
+and name that search in the change request. When a pattern matches, the name is
+necessary: file no change request. Write the item as `not-a-defect`, with that
+config line as its evidence.
+
 ## The re-review, when `PRIOR_CRS` is in your payload
 
 Answer your own change requests, one line each: `CR-1: resolved`, or
