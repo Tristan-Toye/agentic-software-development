@@ -963,6 +963,21 @@ export async function handle(req: Request): Promise<Response> {
     emitChange("runs")
     return json({ ok: true, output: "writing the product summary" })
   }
+  // Priority: the dossier's runs skip the slot queue and the cap (scripts/run_dossier.py `priority`). Body {on: bool, reason?}.
+  const pz = path.match(/^\/api\/runs\/([\w.-]+)\/([\w.-]+)\/priority$/)
+  if (pz) {
+    if (req.method !== "POST") return json({ error: "method not allowed" }, 405)
+    const origin = req.headers.get("origin")
+    if (origin && origin !== `http://${host}`) return json({ error: "bad origin" }, 403)
+    const run = await findRun(pz[1], pz[2])
+    if (!run) return json({ error: "no such dossier" }, 404)
+    const body = await req.json().catch(() => ({})) as { on?: unknown; reason?: unknown }
+    if (typeof body.on !== "boolean") return json({ error: "on must be true or false" }, 400)
+    const reason = typeof body.reason === "string" ? body.reason.trim().slice(0, 300) : ""
+    const r = await runRunner(["priority", run.id, "--root", run.main, ...(body.on ? ["--on", ...(reason ? ["--reason", reason] : [])] : ["--off"])])
+    emitChange("runs")
+    return json({ ok: r.ok, output: r.output }, r.ok ? 200 : 500)
+  }
   const ch = path.match(/^\/api\/runs\/([\w.-]+)\/([\w.-]+)\/chat$/)
   if (ch) {
     if (req.method !== "POST") return json({ error: "method not allowed" }, 405)
