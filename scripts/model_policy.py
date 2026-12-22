@@ -26,9 +26,12 @@ from __future__ import annotations
 import re
 import sys
 
-DEFAULT_MODEL = "claude-opus-5-5"
+# The pins are family aliases, not ids, like the sub-agents' `model: sonnet`: the next Opus or Sonnet is picked up
+# without an edit here. A session reports the id it resolved to; `in_family` reads it, and FORBIDDEN_MODEL still
+# refuses a login on which an alias resolves to a model the pipeline never runs on (it once did: `opus` -> Fable).
+DEFAULT_MODEL = "opus"
 # The model of a session that does not rule alone: each of its rulings goes to the referee, on DEFAULT_MODEL.
-REFEREED_MODEL = "claude-sonnet-5-5"
+REFEREED_MODEL = "sonnet"
 # The build-model switch's default, as one table: (command, phases, model). "*" is every phase: the run starts on the
 # model. A tuple names the phases that run on it while the run starts on DEFAULT_MODEL (run_dossier.py
 # `referee_models`). Another command or phase is one more entry.
@@ -42,6 +45,19 @@ FORBIDDEN_MODEL = re.compile(r"fable", re.I)
 def forbidden(model: object) -> bool:
     """Whether MODEL (an id or an alias, any case) is one the pipeline never runs on."""
     return isinstance(model, str) and bool(FORBIDDEN_MODEL.search(model))
+
+
+ALIASES = ("opus", "sonnet", "haiku")
+
+
+def in_family(model: object, pinned: str) -> bool:
+    """Whether MODEL, as a session reports it, is the one PINNED names: for an alias (`opus`) any model of that family
+    (`claude-opus-5-6`, `claude-opus-5-5[1m]`), else the same id, a longer one that starts with it included."""
+    if not isinstance(model, str) or not model:
+        return False
+    if pinned in ALIASES:
+        return re.search(rf"(?:^|-){pinned}(?:-|$|\[)", model, re.I) is not None
+    return model.startswith(pinned)
 
 
 def selftest() -> int:
@@ -58,6 +74,10 @@ def selftest() -> int:
           all(not forbidden(m) and m != DEFAULT_MODEL and (ph == "*" or all(isinstance(n, int) for n in ph)) for _, ph, m in REFEREED_DEFAULTS))
     check("no model is not a forbidden model", not forbidden(None) and not forbidden("") and not forbidden(5))
     check("the default model is allowed", not forbidden(DEFAULT_MODEL))
+    check("a family alias covers every id of its family and no other",
+          in_family("claude-opus-5-5", "opus") and in_family("claude-opus-5-6[1m]", "opus") and in_family("opus", "opus")
+          and not in_family("claude-sonnet-5-5", "opus") and not in_family("claude-fable-5-2", "opus") and not in_family("", "opus")
+          and in_family("claude-opus-5-5", "claude-opus-5") and not in_family("claude-opus-5-5", "sonnet"))
     check("the refereed model is allowed, and it is another model than the default one", not forbidden(REFEREED_MODEL) and REFEREED_MODEL != DEFAULT_MODEL)
     print(f"selftest: {len(failures)} failure(s)")
     return 1 if failures else 0
