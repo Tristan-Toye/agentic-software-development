@@ -99,6 +99,14 @@ ARBITRATIONS: |
 ROUND: 1
 ```
 
+**The `design` pass checks the config before it asks for a rename or a move.**
+A test, build or lint config can depend on a path: a vitest alias, a
+module-name regex, a lint glob, a knip entry. The pass greps these files for a
+pattern that matches the old path. A rename or move change request names the
+grep that the pass ran. When a config pattern matches the old path, the name is
+necessary. The item is then `not-a-defect`, with that config line as its
+evidence, and the pass files no change request.
+
 **A pass reviews one shard of the change.** With `--review-shard
 <shards.json>:<n>` (the file `review_shards.py --out` wrote)
 `compose_payloads.py` writes `SCOPE` and `QUESTION_SETS` itself, and refuses

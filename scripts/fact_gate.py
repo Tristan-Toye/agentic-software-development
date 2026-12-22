@@ -91,7 +91,7 @@ description does not list it.
 | Tag | Meaning | The reason must name | Not for |
 |---|---|---|---|
 | `not-a-defect` | the fact is correct and is no problem here | a `path:line` that shows it | |
-| `rule-misfit` | the rule or check does not fit this case | why, in four words or more | `noticed`, `objection` |
+| `rule-misfit` | the rule or check does not fit this case, or a producer flagged a `noticed` item in error | why, in four words or more | `objection`, and a `noticed` defect on lines this change wrote |
 | `third-party` | generated or vendored code, or a library forces the form | which, in four words or more | `noticed`, `discarded` |
 | `owner-accepted` | the owner decided to keep it | a `DR-<n>` of this dossier, or the id of an `OWNER-RULING` line | |
 | `follow-up` | real, and tracked outside this change | a tracker key, a dossier id, a deferred id or a URL | `suppression`, `discarded`, `swallowed-error`, a `long-function` this change wrote, a `noticed` defect on lines this change wrote, and a `blocking` objection |
@@ -202,7 +202,7 @@ ISSUES_HEADING = "## Known issues"
 # tag -> (the kinds it is not for, what the reason must name)
 TAGS = {
     "not-a-defect": (("contract-drift",), "a `path:line` that shows it"),
-    "rule-misfit": (("noticed", "objection"), "why, in four words or more"),
+    "rule-misfit": (("objection",), "why, in four words or more"),
     "third-party": (("noticed", "discarded", "contract-drift"), "which code or library, in four words or more"),
     "owner-accepted": (("contract-drift",), "a `DR-<n>` of this dossier or the id of an `OWNER-RULING` line"),
     "follow-up": (("suppression", "discarded", "swallowed-error", "contract-drift"), "a tracker key, a dossier id, a deferred id or a URL"),
@@ -553,6 +553,8 @@ def ruling_problem(item: dict, tag: str, reason: str, dossier: str, log: str, tr
     kind = item["kind"]
     if kind in not_for:
         return "the tag `%s` is not for a %s item" % (tag, kind)
+    if tag == "rule-misfit" and kind == "noticed" and DEFECT.search(item.get("issue_kind", "")) and item.get("written_here", True):
+        return "a %s on lines this change wrote is fixed here, shown to be no defect (`not-a-defect`), or accepted by the owner: `rule-misfit` does not close it" % item["issue_kind"]
     if tag == "follow-up" and kind == "long-function" and item.get("new", True):
         return "a function that this change wrote is split here, or kept with a reason: `follow-up` does not close it"
     if tag == "follow-up" and kind == "objection" and item.get("severity") == "blocking":
@@ -891,6 +893,14 @@ def selftest() -> int:
               all(hasattr(importlib.import_module(p), "gated") or hasattr(importlib.import_module(p), "gated_with_note") for p in PRODUCERS))
         check("an unknown tag and an unknown kind are named", "the tag `later` is not one of" in bad and "`smell` is not a kind" in bad, bad)
         check("PR gate: open items stop the PR", pr_problems(res, "")[0] == "fact_gate.py: 6 open item(s) and 7 ruling(s) that are not valid: run it and answer each", pr_problems(res, ""))
+
+        res = judged("NOTICED: api/auth.ts:2 — naming — the `-filters` suffix should hold query predicates",
+                     "NOTICED: api/store.ts:2 — bug — the compare reads a stale value",
+                     "FACT-RULED: noticed api/auth.ts:2 — rule-misfit: the unit alias file requires this suffix",
+                     "FACT-RULED: noticed api/store.ts:2 — rule-misfit: the reviewer read the wrong compare")
+        check("`rule-misfit` closes a noticed item that a producer flagged in error, but no defect on lines the change wrote",
+              {i["key"]: i["state"] for i in res["items"] if i["kind"] == "noticed"} == {"api/auth.ts:2": "ruled", "api/store.ts:2": "open"}
+              and len(res["bad"]) == 1 and "`rule-misfit` does not close it" in res["bad"][0], (res["items"], res["bad"]))
 
         res = judged("NOTICED: api/auth.ts:153 — race — two writers pass the gate",
                      "OWNER-RULING (2026-12-14): repo.W-1.Q2 — keep the race, the cap bounds it",

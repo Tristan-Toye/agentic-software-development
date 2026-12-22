@@ -173,6 +173,12 @@ In `fix` mode the suite is the invariant, not a collateral-damage check: a red
 test after a fix means the fix was not behaviour-preserving. Never widen
 `OWNED_PATHS` to include a test path — the implementer never edits a test.
 
+**A fix-mode implementer greps the config before it renames or moves a file.**
+It searches the test, build and lint config files for a pattern that matches the
+old path: vitest aliases, module-name regexes, lint globs, knip entries. When a
+pattern matches, it does not rename or move the file. It stops and returns a
+note with that config line.
+
 **A formatter instruction is scoped to `OWNED_PATHS`, never tree-wide.** A
 payload that says "leave `tests/perf_baseline_test.rs` exactly as it is" and
 "run `cargo fmt --all` before you commit" cannot be obeyed whole: the
