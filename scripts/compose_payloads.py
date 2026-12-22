@@ -1835,9 +1835,15 @@ def _python_view(lines: list[str], start: int) -> list[str]:
     return out
 
 
-def type_view(text: str, name: str) -> str:
+def type_view(text: str, name: str, rel: str = "") -> str:
     """The declaration of `name` in `text`, its leading doc comments and
-    attributes included, member bodies elided; "" when it is not declared."""
+    attributes included, member bodies elided; "" when it is not declared.
+    A TS/JS file (by `rel`) is read by stage_surface's scanner view."""
+    if ss.language_of(rel) == "ts":
+        view = ss.ts_view(text, name).split("\n")
+        if len(view) > TYPE_VIEW_MAX_LINES:
+            view = view[:TYPE_VIEW_MAX_LINES] + ["// ... view cut at %d lines; the file holds the rest" % TYPE_VIEW_MAX_LINES]
+        return "\n".join(view)
     lines = text.split("\n")
     pattern = re.compile(r"\b" + TYPE_DECL_KEYWORDS + r"\s+(?:(?:struct|class)\s+)?" + re.escape(name) + r"\b")
     start = next((n for n, l in enumerate(lines) if pattern.search(l) and not l.lstrip().startswith(TYPE_COMMENT_START)), None)
@@ -1881,7 +1887,7 @@ def resolve_referenced_types(contract_text: str, root: str, ref: str | None, con
     found = []
     for name in names:
         if name in where:
-            view = type_view(texts[where[name]], name)
+            view = type_view(texts[where[name]], name, where[name])
             if view:
                 found.append((name, where[name], view))
     got = {f[0] for f in found}
@@ -1923,22 +1929,23 @@ def add_private_sources(ctx: dict, fields: dict[str, Field], roots: list[tuple[s
     """Append the source text of each module-private declaration that a staged type reaches to SUPPORT
     (#929), e.g. the `const` behind `export type X = z.infer<typeof privateShape>`, with what it names
     in turn. No import can name it, so the block says it is a read-only reference. A type whose whole
-    closure is exported adds nothing."""
+    closure is exported adds nothing. A name that cannot be followed gives an `UNRESOLVED:` line."""
     root, ref = ctx["root"], ctx.get("contract_ref")
     contract = {os.path.relpath(p if os.path.isabs(p) else os.path.join(root, p), root).replace(os.sep, "/")
                 for p in ctx["args"].contract_paths}
     read = lambda rel: tree_read(root, ref, rel)
-    view = lambda rel, name: type_view(read(rel), name)
-    found = [n for n in ss.private_closure(roots, read, view) if n[0] not in contract]
+    missing: list[str] = []
+    found = [n for n in ss.private_closure(roots, read, unresolved=missing) if n[0] not in contract]
     blocks = ["# type-source %s (%s; existing, %s)\n%s"
-              % (name, ss.PRIVATE_MARK if private else "exported; a module-private shape leads to or from it",
+              % (name, ss.PRIVATE_MARK if private else "exported; staged because no other view shows this shape",
                  rel, text)
               for rel, name, private, _kind, text in found[:PRIVATE_SOURCES_MAX]]
-    if not blocks:
-        return
     if len(found) > PRIVATE_SOURCES_MAX:
         blocks.append("# type-source: %d more declaration(s) not staged: %s"
                       % (len(found) - PRIVATE_SOURCES_MAX, ", ".join(n[1] for n in found[PRIVATE_SOURCES_MAX:])))
+    blocks += ["# " + line for line in missing]
+    if not blocks:
+        return
     mine = fields.get("SUPPORT")
     value = (mine.value.rstrip("\n") + "\n\n" if mine and mine.value.strip() else "") + "\n\n".join(blocks)
     fields["SUPPORT"] = Field("SUPPORT", value, block=True)
@@ -1973,7 +1980,7 @@ def collaborator_signatures(root: str, ref: str | None, contract_paths: list[str
             for name in names:
                 if name in seen or ss.signature_of(own, name, lang) or ss.declares_type(own, name):
                     continue
-                sig = ss.signature_of(hit[1], name, lang) or type_view(hit[1], name)
+                sig = ss.signature_of(hit[1], name, lang) or type_view(hit[1], name, hit[0])
                 if sig:
                     seen.add(name)
                     out.append((name, hit[0], sig))
@@ -4016,6 +4023,26 @@ def selftest_blind_inputs(failures: list[str]) -> None:
               rc == 0 and "interface Plain" in zsupport and "type-source" not in zsupport
               and ss.PRIVATE_MARK not in zsupport, zsupport)
         for rel in zod_files:
+            os.remove(os.path.join(root, rel))
+
+        # --- #929 review: a class view holds no body, and an import that cannot be followed is named ---
+        leak_files = {
+            "src/use.ts": "import { Meter } from \"./meter\";\n"
+                          "export function use(meter: Meter): number { throw new Error(\"todo\"); }\n",
+            "src/meter.ts": "import { Unit } from \"@/unit\";\n"
+                            "export class Meter {\n  read(unit: Unit): number {\n    return SECRET_BODY;\n  }\n}\n",
+        }
+        for rel, body in leak_files.items():
+            with open(os.path.join(root, rel), "w", encoding="utf-8") as fh:
+                fh.write(body)
+        _TREE_CACHE.clear()
+        rc, ztext, out = compose_to("UT-leak.md", pre, ["--contract-paths", "src/use.ts"])
+        zsupport = parsed_field(ztext, "SUPPORT") or ""
+        check("#929: a class in SUPPORT keeps its method signatures and no body",
+              rc == 0 and "read(unit: Unit): number { ... }" in zsupport and "SECRET_BODY" not in zsupport, zsupport or out)
+        check("#929: an alias import that cannot be followed is named in SUPPORT",
+              "# UNRESOLVED: Unit " in zsupport, zsupport)
+        for rel in leak_files:
             os.remove(os.path.join(root, rel))
 
         # --- #403 ---

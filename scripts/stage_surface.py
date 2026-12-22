@@ -14,7 +14,8 @@ items; an author then returns GAP: for a shape past the cut). This script writes
       a `const` member (`export const X = z.strictObject({...})`, an `as const` table) is staged with its
       whole initializer, up to 200 lines (#871)
       in a TS/JS file, a declaration the module does not export (`type X = z.infer<typeof privateShape>`)
-      is staged too, with what it names in the same file, and its header says `module-private` (#929)
+      is staged too, with what it names in the same file, and its header says `module-private` (#929);
+      one that holds a function body and was not asked for gives an `UNRESOLVED:` line, not its source
   stage_surface.py check --root X FILE...
       exit 1 when a staged surface differs from its source slice, or ends mid-item
       (unbalanced braces/brackets in the slice)
@@ -30,6 +31,9 @@ import re
 import subprocess
 import sys
 import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import code_nav as cn  # noqa: E402  the TypeScript scanner: masked text and declaration ranges
 
 DECL_KEYWORDS = r"(?:class|record|struct|enum|interface|trait|type|union)"
 PASCAL = re.compile(r"\b[A-Z][a-z0-9]+(?:[A-Z][A-Za-z0-9]*)+\b")
@@ -135,38 +139,48 @@ def reach(seeds: list[str], pool: list[str]) -> tuple[set[str], set[str]]:
     return reached, {n for n in reached if n in index}
 
 
-def symbol_ranges(src: list[str], symbols: list[str], path: str = "") -> list[tuple[int, int, bool]]:
+def symbol_ranges(src: list[str], symbols: list[str], path: str = "",
+                  unresolved: list[str] | None = None) -> list[tuple[int, int, bool]]:
     """1-based line ranges of the declarations of `symbols` and the same-file declarations they reach,
     each widened upward over its doc comment and attribute lines, merged and sorted. The third item is
-    True for a declaration a TS/JS module does not export (#929)."""
+    True for a declaration a TS/JS module does not export (#929). A staged part is source bytes, so a
+    TS/JS declaration that holds a function body and was not asked for by name is left out and named in
+    `unresolved`."""
     text = "".join(src)
     starts = [0]
     for line in src:
         starts.append(starts[-1] + len(line))
-    decls = declarations(text)
+    ts = language_of(path) == "ts"
+    decls: dict[str, list[tuple[int, int]]] = {}
     top: dict[str, dict] = {}
-    hidden: list[str] = []
-    if language_of(path) == "ts":
-        top = top_declarations(text)
-        # #929: `reach` follows PascalCase names only; a private `const fooShape` is found here
-        hidden = [n for _rel, n, _private, kind, _text in
-                  private_closure([(path, s) for s in symbols], lambda rel: text if rel == path else "",
-                                  keep_roots=True)
-                  if kind not in ("function", "arrow")]
+    todo = list(symbols)
+    if ts:
+        top = ts_module(text)["decls"]
+        decls = {name: item["spans"] for name, item in top.items()}
+        # #929: `code_names` follows PascalCase names only; a private `const fooShape` is found here
+        todo += [n for _rel, n, _private, _kind, _text in
+                 private_closure([(path, s) for s in symbols], lambda rel: text if rel == path else "",
+                                 keep_roots=True)]
+    else:
+        decls = declarations(text)
     want: set[str] = set()
-    todo = list(symbols) + hidden
     spans: list[tuple[int, int, bool]] = []
     while todo:
         name = todo.pop()
         if name in want or name not in decls:
             continue
         want.add(name)
+        if ts and top[name]["body"] and name not in symbols:
+            if unresolved is not None:
+                unresolved.append("UNRESOLVED: %s — %s holds a function body, so its source is not staged" % (name, path))
+            continue
         private = name in top and not top[name]["exported"]
         for a, b in decls[name]:
             todo.extend(code_names(text[a:b]))
             first = max(i for i in range(len(src)) if starts[i] <= a)
             last = max(i for i in range(len(src)) if starts[i] < max(b, a + 1))
-            while first > 0 and src[first - 1].lstrip().startswith(("///", "//", "/**", "*", "#", "@", "[")):
+            above = ("//",) if ts else ("///", "//", "/**", "*", "#", "@", "[")  # TS: the parser's span holds JSDoc
+            while first > 0 and src[first - 1].lstrip().startswith(above):
                 first -= 1
             spans.append((first + 1, last + 1, private))
     spans.sort()
@@ -180,106 +194,355 @@ def symbol_ranges(src: list[str], symbols: list[str], path: str = "") -> list[tu
 
 
 # --- declarations a module does not export, and what they name (#929) ----------------------------------
-TOP_DECL = re.compile(r"^(?P<export>export\s+(?:default\s+)?)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?"
-                      r"(?P<kw>const\s+enum|const|let|var|function\b\s*\*?|class|interface|type|enum)\s+"
-                      r"(?P<name>[A-Za-z_$][A-Za-z0-9_$]*)", re.M)
-TOP_STOP = re.compile(r"^(?:export|import)\b", re.M)
-EXPORT_LIST = re.compile(r"^export\s+(?:type\s+)?\{([^}]*)\}(?!\s*from)", re.M)
-EXPORT_DEFAULT = re.compile(r"^export\s+default\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*;?[ \t]*$", re.M)
-ARROW_INIT = re.compile(r"=\s*(?:async\s+)?(?:function\b|(?:<[^=]*>\s*)?\([^()]*(?:\([^()]*\)[^()]*)*\)\s*"
-                        r"(?::[^=;]*)?=>|[A-Za-z_$][A-Za-z0-9_$]*\s*=>)")
-NOT_CODE = re.compile(r'''"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`|//[^\n]*|/\*.*?\*/''', re.S)
-# a name that is neither a property (`a.name`, but `...name` counts) nor an object key (`name:`)
-VALUE_NAME = re.compile(r"(?<![A-Za-z0-9_$])(?:(?<=\.\.\.)|(?<!\.))([A-Za-z_$][A-Za-z0-9_$]*)(?![A-Za-z0-9_$])(?!\s*\??:)")
+# A blind author gets these texts, so no function body may be in one. Ranges, names and export words come
+# from code_nav's TypeScript scanner; bodies are found on its masked text (no comment or string bytes).
+TYPE_KINDS = ("type", "interface", "enum")  # staged whole; every other declaration has its bodies elided
+# a name that is neither a property (`a.name`, but `...name` counts) nor an object key (see `value_names`)
+VALUE_NAME = re.compile(r"(?<![A-Za-z0-9_$])(?:(?<=\.\.\.)|(?<!\.))([A-Za-z_$][A-Za-z0-9_$]*)(?![A-Za-z0-9_$])")
+KEY_BEFORE = re.compile(r"(?:[{,;(\[.]|\b(?:readonly|public|private|protected|static))\s*\Z")
+TYPEOF = re.compile(r"\btypeof\s+(?!import\b)([A-Za-z_$][A-Za-z0-9_$]*)")
+ALIAS_SPEC = re.compile(r"(?:@/|~|#|\$|src/)")  # a specifier that names a repository file through a path alias
 PRIVATE_MAX_NODES = 200
 
 
-def top_declarations(text: str) -> dict[str, dict]:
-    """{name: {kind, exported, text}} for every top-level declaration of a TS/JS module. The text is the
-    source with its leading comment lines; a function (`function`, `arrow`) gives its signature only, never
-    its body."""
-    listed: set[str] = set(EXPORT_DEFAULT.findall(text))
-    for block in EXPORT_LIST.findall(text):
-        listed.update(re.sub(r"^type\s+", "", part.strip()).split(" as ")[0].strip() for part in block.split(","))
-    found = list(TOP_DECL.finditer(text))
-    stops = sorted({m.start() for m in found} | {m.start() for m in TOP_STOP.finditer(text)})
-    out: dict[str, dict] = {}
-    for m in found:
-        name, kw = m.group("name"), m.group("kw")
-        stop = next((s for s in stops if s > m.start()), len(text))
-        kind = "function" if kw.startswith("function") else kw
-        if kw == "const" and ARROW_INIT.search(text[m.start():stop].split(";")[0]):
-            kind = "arrow"
-        if kind in ("function", "arrow"):
-            body = signature_of(text, name, "ts")
-        else:
-            end = decl_end(text, m.start() if kw == "const" else m.start("kw"))
-            lines = text[m.start():min(end, stop)].rstrip().split("\n")
-            while lines and lines[-1].lstrip().startswith(("//", "/*", "*")):
-                lines.pop()
-            body = "\n".join(lines).rstrip()
-        head = text[:m.start()].split("\n")[:-1]
-        docs: list[str] = []
-        while head and head[-1].lstrip().startswith(("//", "/*", "*")):
-            docs.insert(0, head.pop())
-        item = out.setdefault(name, {"kind": kind, "exported": False, "text": ""})
-        item["exported"] = item["exported"] or bool(m.group("export")) or name in listed
-        item["text"] = "\n".join(filter(None, [item["text"], "\n".join(docs + [body])]))
+def value_names(code: str) -> list[str]:
+    """The names masked code uses. `name:` is an object key only where a key can stand: the `Hidden` of
+    `T extends string ? Hidden : Other` is a use."""
+    out: list[str] = []
+    for m in VALUE_NAME.finditer(code):
+        if re.match(r"\s*\??:", code[m.end():m.end() + 40]):
+            before = code[max(0, m.start() - 40):m.start()]
+            gap = before[len(before.rstrip()):]
+            if before.rstrip()[-1:] != "?" and (not before.strip() or "\n" in gap or KEY_BEFORE.search(before)):
+                continue
+        out.append(m.group(1))
     return out
 
 
-def local_imports(text: str) -> dict[str, tuple[str, str]]:
-    """{local name: (module specifier, exported name)} for the named imports of a TS/JS file."""
-    out: dict[str, tuple[str, str]] = {}
+def _next_code(code: str, i: int) -> int:
+    while i < len(code) and code[i].isspace():
+        i += 1
+    return i
+
+
+def _type_end(code: str, i: int, stops: str) -> int:
+    """Offset where the type annotation that starts at `i` ends."""
+    depth = 0
+    while i < len(code):
+        c = code[i]
+        if c in "([{<":
+            depth += 1
+        elif c in ")]}" or (c == ">" and code[i - 1] != "="):
+            if not depth:
+                break
+            depth -= 1
+        elif not depth and c in stops and not (c == "=" and code[i + 1:i + 2] == ">"):
+            break
+        i += 1
+    return i
+
+
+def _type_spans(code: str, pairs: dict[int, int]) -> list[tuple[int, int]]:
+    """The annotations where a `=>` belongs to a function type: after a `const` name and after a
+    parameter name. A `=>` anywhere else counts as a function with a body."""
+    spans: list[tuple[int, int]] = []
+    for m in re.finditer(r"\b(?:const|let|var)\s+[\w$]+\s*!?\s*:", code):
+        spans.append((m.end(), _type_end(code, m.end(), "=;")))
+    for open_, close in pairs.items():
+        if code[open_] != "(" or not re.match(r"\s*(?:=>|\{|:)", code[close + 1:close + 40]):
+            continue
+        i, ternary = open_ + 1, False
+        while i < close:
+            c = code[i]
+            if c in "([{":
+                i = pairs[i] + 1
+                continue
+            if c == ",":
+                ternary = False
+            elif c == "?" and not re.match(r"\s*[:,)]", code[i + 1:i + 40]):
+                ternary = True
+            elif c == ":" and not ternary and re.search(r"[\w$?}\]]\s*\Z", code[open_:i]):
+                end = _type_end(code, i + 1, "=,")
+                spans.append((i, end))
+                i = end
+                continue
+            i += 1
+    return spans
+
+
+def _return_body(code: str, pairs: dict[int, int], i: int) -> int | None:
+    """The `{` of the body after a return type that starts at `i`, or None (a signature, a ternary)."""
+    angle = 0
+    while i < len(code):
+        c = code[i]
+        if c in "([":
+            i = pairs[i] + 1
+            continue
+        if c == "<":
+            angle += 1
+        elif c == ">" and code[i - 1] != "=" and angle:
+            angle -= 1
+        elif c == "{":
+            before = code[:i].rstrip()
+            if not angle and before[-1:] not in ":|&<,(=?[>" or (not angle and before.endswith(">") and not before.endswith("=>")):
+                return i
+            i = pairs[i] + 1
+            continue
+        elif c in ";}" or (c == "=" and not angle) or (c == "," and not angle):
+            return None
+        i += 1
+    return None
+
+
+def elide_bodies(snippet: str) -> str | None:
+    """`snippet` (one declaration) with every function body replaced by `{ ... }`: arrows (block or
+    expression), function expressions, functions, methods, getters and static blocks. A function type in
+    an annotation stays. None when the scanner cannot read it: then nothing of it may be shown."""
+    try:
+        parser = cn.TsParser(snippet)
+        code, pairs = parser.code, parser.pairs
+        types = _type_spans(code, pairs)
+        cuts: list[tuple[int, int, str]] = []
+        done = 0
+
+        def block(at: int) -> None:
+            nonlocal done
+            cuts.append((at, pairs[at] + 1, "{ ... }"))
+            done = pairs[at] + 1
+
+        def typed(at: int) -> bool:
+            return any(a <= at < b for a, b in types)
+
+        for i, c in enumerate(code):
+            if i < done:
+                continue
+            if code.startswith("=>", i) and not typed(i):
+                body = _next_code(code, i + 2)
+                if code[body:body + 1] == "{":
+                    block(body)
+                    continue
+                j, angle = body, 0
+                while j < len(code):
+                    ch = code[j]
+                    if ch in "([{":
+                        j = pairs[j] + 1
+                        continue
+                    if ch == "<" and re.match(r"[\w$]", code[j - 1]):
+                        angle += 1
+                    elif ch == ">" and angle and code[j - 1] != "=":
+                        angle -= 1
+                    elif ch in ")]};" or (ch == "," and not angle) or (ch == "\n" and not angle and parser.boundary(j, len(code), False)):
+                        break
+                    j += 1
+                done = parser.rtrim(j)
+                cuts.append((body, done, "{ ... }"))
+            elif c == "{" and re.search(r"(?:\)|\bstatic)\s*\Z", code[max(0, i - 40):i]):
+                block(i)
+            elif c == ")" and not typed(i) and code[_next_code(code, i + 1):_next_code(code, i + 1) + 1] == ":":
+                body = _return_body(code, pairs, _next_code(code, i + 1) + 1)
+                if body is not None:
+                    block(body)
+            elif c == "`":  # the mask blanks a template's expressions, so a function in one is cut whole
+                close = code.find("`", i + 1)
+                raw = snippet[i + 1:close]
+                if close > 0 and "${" in raw and re.search(r"=>|\bfunction\b", raw):
+                    cuts.append((i + 1, close, "${ ... }"))
+                done = close + 1
+    except (cn.ParseError, KeyError, IndexError):
+        return None
+    for a, b, mark in reversed(cuts):
+        snippet = snippet[:a] + mark + snippet[b:]
+    return snippet
+
+
+def ts_module(text: str, only: str | None = None) -> dict:
+    """The top-level declarations (a namespace's included), exports, re-exports and imports of a TS/JS
+    module. `decls[name]` = {kind, exported, named, text, body, spans}: `text` is the source with its
+    comments and no function body, `body` says one was elided (or the text could not be read). `only`
+    reads the text of that one declaration."""
+    mod: dict = {"decls": {}, "exports": {}, "reexports": {}, "stars": [], "imports": {}, "error": ""}
+    try:
+        parser = cn.TsParser(text)
+        items = parser.parse(0, len(text), "")
+        for it in items:  # grows while it is read: a namespace gives its members, a class does not
+            if it.kind == "namespace":
+                items.extend(it.children)
+    except (cn.ParseError, KeyError, IndexError) as exc:
+        mod["error"] = str(exc) or type(exc).__name__
+        return mod
+    code, decls, exports = parser.code, mod["decls"], mod["exports"]
     for m in TS_IMPORT.finditer(text):
-        brace = re.search(r"\{([^}]*)\}", m.group(1))
+        if code[text.index("import", m.start()):][:6] != "import":
+            continue  # commented out
+        clause, spec = m.group(1), m.group(2)
+        brace = re.search(r"\{([^}]*)\}", clause)
         for part in (brace.group(1).split(",") if brace else []):
             words = re.sub(r"^\s*type\s+", "", part).split()
             if words:
-                out[words[-1]] = (m.group(2), words[0])
-    return out
+                mod["imports"][words[-1]] = (spec, words[0])
+        star = re.search(r"\*\s*as\s+([\w$]+)", clause)
+        if star:
+            mod["imports"][star.group(1)] = (spec, "*")
+        default = re.match(r"\s*([A-Za-z_$][\w$]*)\s*(?:,|$)", clause)
+        if default:
+            mod["imports"][default.group(1)] = (spec, "default")
+    for m in re.finditer(r"^[ \t]*export\s+(?:type\s+)?(\{[^}]*\}|\*(?:\s*as\s+[\w$]+)?)(\s*from\s*[\"']([^\"']+)[\"'])?", text, re.M):
+        if code[text.index("export", m.start()):][:6] != "export":
+            continue
+        what, spec = m.group(1), m.group(3)
+        if what.startswith("*"):
+            alias = what.split()
+            if spec and len(alias) == 3:
+                mod["imports"][alias[2]] = (spec, "*")
+                exports[alias[2]] = alias[2]
+            elif spec:
+                mod["stars"].append(spec)
+            continue
+        for part in re.sub(r"//[^\n]*|/\*.*?\*/", "", what[1:-1], flags=re.S).split(","):
+            words = re.sub(r"^\s*type\s+", "", part).split()
+            if words and spec:
+                mod["reexports"][words[-1]] = (spec, words[0])
+            elif words:
+                exports[words[-1]] = words[0]
+    for it in items:
+        if it.kind == "re-export":
+            continue
+        name = it.qname.split(".")[-1]
+        if only is not None and name != only and it.kind != "default":
+            continue
+        stmt = text[it.attr:it.end]
+        exporting = re.match(r"export\b", code[it.attr:]) or re.match(r"export\b", code[it.sig_start:])
+        is_default = re.match(r"export\s+default\b", code[it.sig_start:])
+        if it.kind == "default":
+            plain = re.fullmatch(r"export\s+default\s+([A-Za-z_$][\w$]*)\s*;?", code[it.sig_start:it.end].strip())
+            if plain:
+                exports["default"] = plain.group(1)
+                continue
+        start = parser.S.line_start(it.head)
+        while start > 0:
+            above = parser.S.line_start(start - 1)
+            if not text[above:start].lstrip().startswith("//"):
+                break
+            start = above
+        head = text[start:it.attr]
+        if it.kind in ("const", "let", "var") and not re.match(r"(?:@|(?:export|declare|const|let|var)\b)", stmt):
+            stmt = "%s %s" % (it.kind, stmt)  # one declarator of `const a = 1, b = 2`
+        shown = stmt if it.kind in TYPE_KINDS else elide_bodies(stmt)
+        item = decls.setdefault(name, {"kind": it.kind, "exported": False, "named": False, "text": "",
+                                       "body": False, "spans": []})
+        item["body"] = item["body"] or shown != stmt
+        item["exported"] = item["exported"] or bool(exporting)
+        item["named"] = item["named"] or bool(exporting and not is_default)
+        item["spans"].append((it.head, it.end))
+        if shown is not None:
+            item["text"] = "\n".join(filter(None, [item["text"], (head + shown).strip("\n").rstrip()]))
+        if exporting:
+            exports["default" if is_default else name] = name
+    for public, local in exports.items():
+        if local in decls:
+            decls[local]["exported"] = True
+            decls[local]["named"] = decls[local]["named"] or public != "default"
+    return mod
 
 
-def private_closure(roots: list[tuple[str, str]], read, class_view=None,
-                    keep_roots: bool = False) -> list[tuple[str, str, bool, str, str]]:
+def private_closure(roots: list[tuple[str, str]], read, keep_roots: bool = False,
+                    unresolved: list[str] | None = None) -> list[tuple[str, str, bool, str, str]]:
     """[(file, name, private, kind, text)]: what a reader of the `roots` types (each (file, name)) needs
     because a declaration on the way is module-private (#929). The walk follows every name a declaration
-    uses that its module declares or imports by a relative path. It returns each private declaration, what
-    a private one names in turn, and the exported declarations that lead to one. A closure that is all
-    exported returns nothing. `class_view(file, name)` gives a class without its method bodies."""
-    modules: dict[str, tuple[dict, dict]] = {}
+    uses that its module declares, or imports or re-exports from a file that resolves. It returns each
+    private declaration, what a private one names in turn, the exported declarations that lead to one, and
+    each default-only export (no staged type view shows it). A closure that is all named exports returns
+    nothing. A name that cannot be followed adds an `UNRESOLVED: <name> — <why>` line to `unresolved`.
+    No returned text holds a function body."""
+    modules: dict[str, dict] = {}
+    missing: list[str] = [] if unresolved is None else unresolved
 
-    def module(rel: str) -> tuple[dict, dict]:
+    def module(rel: str) -> dict:
         if rel not in modules:
-            body = read(rel) if language_of(rel) == "ts" else ""
-            modules[rel] = (top_declarations(body), local_imports(body))
+            modules[rel] = ts_module(read(rel) if language_of(rel) == "ts" else "")
+            if modules[rel]["error"]:
+                miss(rel, "the file does not parse: %s" % modules[rel]["error"])
         return modules[rel]
+
+    def miss(name: str, why: str) -> None:
+        line = "UNRESOLVED: %s — %s" % (name, why)
+        if line not in missing:
+            missing.append(line)
+
+    def find(rel: str, name: str, seen: set) -> tuple[str, str] | None:
+        """(file, local name) of the declaration that `rel` exports as `name`."""
+        if (rel, name) in seen:
+            return None
+        seen.add((rel, name))
+        mod = module(rel)
+        local = mod["exports"].get(name)
+        if local in mod["decls"]:
+            return rel, local
+        via = mod["imports"].get(local) if local else mod["reexports"].get(name)
+        if via:
+            return follow(rel, via[0], via[1], seen)
+        for spec in mod["stars"]:
+            hit = follow(rel, spec, name, seen)
+            if hit:
+                return hit
+        return None
+
+    def follow(rel: str, spec: str, name: str, seen: set) -> tuple[str, str] | None:
+        hit = resolve_module(spec, "ts", rel, read)
+        return find(hit[0], name, seen) if hit and name != "*" else None
 
     nodes: dict[tuple[str, str], dict] = {}
     edges: dict[tuple[str, str], list[tuple[str, str]]] = {}
-    todo = [r for r in roots if r[1] in module(r[0])[0]]
+    todo: list[tuple[str, str]] = []
+    for rel, name in roots:
+        hit = (rel, name) if name in module(rel)["decls"] else find(rel, name, set())
+        if hit:
+            todo.append(hit)
+    roots = list(todo)
     while todo and len(nodes) < PRIVATE_MAX_NODES:
         key = todo.pop(0)
         if key in nodes:
             continue
         rel, name = key
-        decls, imports = module(rel)
-        item = dict(decls[name])
-        if item["kind"] == "class" and class_view:
-            item["text"] = class_view(rel, name) or item["text"]
+        mod = module(rel)
+        item = mod["decls"][name]
         nodes[key] = item
         edges[key] = []
-        for used in VALUE_NAME.findall(NOT_CODE.sub(" ", item["text"])):
+        try:
+            code = cn.ts_mask(item["text"])[0]
+        except cn.ParseError:
+            code = ""
+        if item["body"] and not item["text"]:
+            miss(name, "%s: the declaration could not be read" % rel)
+        typeofs = set(TYPEOF.findall(code))
+        for used in value_names(code):
             if used == name:
                 continue
-            if used in decls:
+            if used in mod["decls"]:
                 edges[key].append((rel, used))
-            elif used in imports:
-                spec, exported = imports[used]
-                hit = resolve_module(spec, "ts", rel, read)
-                if hit and exported in module(hit[0])[0]:
-                    edges[key].append((hit[0], exported))
+                continue
+            if used not in mod["imports"]:
+                if used in typeofs:
+                    miss(used, "`typeof %s` in %s: it is neither declared nor imported there" % (used, rel))
+                continue
+            spec, orig = mod["imports"][used]
+            local = spec.startswith(".") or ALIAS_SPEC.match(spec)
+            if orig == "*":
+                members = re.findall(r"(?<![\w$.])%s\.([A-Za-z_$][\w$]*)" % re.escape(used), code)
+                hits = [(m, follow(rel, spec, m, set())) for m in members]
+                if not members and (local or used in typeofs):
+                    miss(used, "the whole namespace of %r is used in %s" % (spec, rel))
+            else:
+                hits = [(used, follow(rel, spec, orig, set()))]
+            for wanted, hit in hits:
+                if hit:
+                    edges[key].append(hit)
+                elif local or used in typeofs:
+                    miss(wanted, "imported from %r in %s, and no declaration could be followed there" % (spec, rel))
         todo.extend(edges[key])
+    for rel, name in todo:
+        if (rel, name) not in nodes:
+            miss(name, "%s: past the limit of %d declarations" % (rel, PRIVATE_MAX_NODES))
 
     back: dict[tuple[str, str], list[tuple[str, str]]] = {}
     for key, targets in edges.items():
@@ -297,8 +560,16 @@ def private_closure(roots: list[tuple[str, str]], read, class_view=None,
 
     private = [k for k, item in nodes.items() if not item["exported"]]
     keep = spread(private, edges) | spread(private, back)
+    keep |= spread([k for k, item in nodes.items() if item["exported"] and not item["named"]], edges)
     return [(k[0], k[1], not item["exported"], item["kind"], item["text"])
-            for k, item in nodes.items() if k in keep and (keep_roots or k not in roots)]
+            for k, item in nodes.items() if item["text"] and k in keep and (keep_roots or k not in roots)]
+
+
+def ts_view(text: str, name: str) -> str:
+    """The declaration of `name` in a TS/JS `text` with its comments and no function body; "" when the
+    scanner finds none."""
+    item = ts_module(text, name)["decls"].get(name)
+    return item["text"] if item else ""
 
 
 # --- the imports of a contract file and the signatures they bring in (#857) ----------------------------
@@ -376,12 +647,9 @@ def resolve_module(spec: str, lang: str, from_rel: str, read) -> tuple[str, str]
     return None
 
 
-def _scan_header(text: str, start: int, end_at: str) -> int:
-    """Offset where a signature that begins at `start` ends: the body-opening `{` at bracket depth 0
-    (a `{` after `:`, `|`, `&`, `<` or `,` is an object type, not the body) for `end_at == "{"`, or the
-    `:` at depth 0 for `end_at == ":"`. -1 when none comes within MAX_SIGNATURE_LINES lines."""
+def _scan_header(text: str, start: int) -> int:
+    """Offset where a Python signature that begins at `start` ends: the `:` at depth 0. -1 when none comes within MAX_SIGNATURE_LINES lines."""
     depth = 0
-    type_braces = 0
     lines = 0
     for i in range(start, len(text)):
         c = text[i]
@@ -393,56 +661,31 @@ def _scan_header(text: str, start: int, end_at: str) -> int:
             depth += 1
         elif c in ")]":
             depth -= 1
-        elif end_at == "{" and c == "{":
-            prev = text[start:i].rstrip()[-1:]
-            if depth == 0 and type_braces == 0 and prev not in (":", "|", "&", "<", ","):
-                return i
-            type_braces += 1
-        elif end_at == "{" and c == "}" and type_braces:
-            type_braces -= 1
-        elif end_at == "{" and c == ";" and depth == 0 and type_braces == 0:
-            return i
-        elif end_at == ":" and c == ":" and depth == 0:
+        elif c == ":" and depth == 0:
             return i
     return -1
 
 
 def signature_of(text: str, name: str, lang: str) -> str:
     """The signature of the function or const `name` in `text`, its body left out: `function f(a): T`,
-    an arrow `const f = (a): T =>`, a Python `def f(a) -> T:`; a non-function `const` is returned whole
-    (up to MAX_SIGNATURE_LINES lines). "" when `name` is not such a declaration (a class or type goes
+    an arrow `const f = (a): T =>`, a Python `def f(a) -> T:`; a TS/JS `const` that is no arrow is
+    returned with each function body in it elided (up to MAX_SIGNATURE_LINES lines). "" when `name` is not such a declaration (a class or type goes
     through the type views of compose_payloads.py)."""
     n = re.escape(name)
     if lang == "ts":
-        m = re.search(r"^[ \t]*(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:async\s+)?function\s*\*?\s*%s\b" % n, text, re.M)
-        if m:
-            end = _scan_header(text, m.start(), "{")
-            return (text[m.start():end] if end > 0 else text[m.start():m.start() + 200]).strip() + " { ... }"
-        m = re.search(r"^[ \t]*(?:export\s+)?(?:declare\s+)?const\s+%s\b" % n, text, re.M)
+        m = (re.search(r"^[ \t]*(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:async\s+)?function\s*\*?\s*%s\b" % n, text, re.M)
+             or re.search(r"^[ \t]*(?:export\s+)?(?:declare\s+)?const\s+%s\b" % n, text, re.M))
         if not m:
             return ""
-        depth, lines, i = 0, 0, m.start()
-        while i < len(text):
-            c = text[i]
-            if c == "\n":
-                lines += 1
-                if lines > MAX_SIGNATURE_LINES:
-                    break
-            if c in "([{":
-                depth += 1
-            elif c in ")]}":
-                depth -= 1
-            elif c == "=" and text[i + 1:i + 2] == ">" and depth <= 0:
-                return text[m.start():i + 2].strip() + " ..."
-            elif c == ";" and depth <= 0:
-                break
-            i += 1
-        end = decl_end(text, m.start())
-        return "\n".join(text[m.start():end].splitlines()[:MAX_SIGNATURE_LINES]).strip()
+        lines = ts_view(text[m.start():], name).splitlines()
+        while lines and lines[0].lstrip().startswith(("//", "/*", "*")):
+            lines.pop(0)
+        sig = re.sub(r"=>\s*\{ \.\.\. \};?\Z", "=> ...", "\n".join(lines[:MAX_SIGNATURE_LINES]).strip())
+        return sig or m.group(0).strip() + " ..."  # unreadable: the name alone, never source that may hold a body
     m = re.search(r"^[ \t]*(?:async\s+)?def\s+%s\s*\(" % n, text, re.M)
     if not m:
         return ""
-    end = _scan_header(text, m.start(), ":")
+    end = _scan_header(text, m.start())
     if end < 0:
         return ""
     return text[m.start():end + 1].strip("\n") + "\n    ..."
@@ -458,9 +701,14 @@ def parse_spec(spec: str) -> tuple[str, int | None, int | None]:
     return (m.group(1), int(m.group(2)), int(m.group(3))) if m else (spec, None, None)
 
 
-def balanced(lines: list[str]) -> bool:
+def balanced(lines: list[str], path: str = "") -> bool:
     """False when the slice opens more braces/brackets/parens than it closes (cut mid-item)."""
     text = re.sub(r'"(?:\\.|[^"\\])*"', '""', "".join(l for l in lines if not l.lstrip().startswith(("//", "#"))))
+    if language_of(path) == "ts":
+        try:
+            text = cn.ts_mask("".join(lines))[0]  # no bracket of a comment, string or regex
+        except cn.ParseError:
+            return False
     return all(text.count(o) <= text.count(c) for o, c in ("{}", "[]", "()"))
 
 
@@ -470,7 +718,7 @@ def parts_of(text: str) -> list[tuple[dict, list[str]]]:
         m = HEADER.match(line.rstrip("\n"))
         if m:
             parts.append((m.groupdict(), []))
-        elif parts:
+        elif parts and not line.startswith("<!-- UNRESOLVED: "):
             parts[-1][1].append(line)
     return parts
 
@@ -481,9 +729,11 @@ def stage(root: str, ref: str, name: str, specs: list[str]) -> str:
         if "#" in spec:
             path, _, names = spec.partition("#")
             src = show(root, ref, path)
-            ranges = symbol_ranges(src, [n for n in names.split(",") if n], path)
+            missing: list[str] = []
+            ranges = symbol_ranges(src, [n for n in names.split(",") if n], path, missing)
             if not ranges:
                 raise SystemExit("stage_surface: no declaration of %s in %s" % (names, path))
+            out.extend("<!-- %s -->\n" % line for line in missing)  # before the header: not a staged slice
             for a, b, private in ranges:
                 mark = " (%s)" % PRIVATE_MARK if private else ""
                 out.append("<!-- stage_surface: %s @ %s lines %d-%d of %d%s -->\n" % (path, ref, a, b, len(src), mark))
@@ -518,7 +768,7 @@ def check(root: str, file: str) -> list[str]:
         elif [l.rstrip("\n") for l in src[a - 1:b]] != [l.rstrip("\n") for l in body]:
             bad.append("%s: %s lines %d-%d differ from the source (%d staged, %d expected)"
                        % (file, meta["path"], a, b, len(body), b - a + 1))
-        elif not balanced(body):
+        elif not balanced(body, meta["path"]):
             bad.append("%s: %s lines %d-%d end mid-item (unbalanced brackets); widen the range"
                        % (file, meta["path"], a, b))
     return bad
@@ -606,6 +856,82 @@ def selftest() -> int:
         ok("#929: an unreached declaration stays out", "zzz" not in ps, ps)
         ok("#929: a marked surface checks clean", check(tmp, target) == [], check(tmp, target))
         ok("#929: an all-exported closure has no mark", PRIVATE_MARK not in zs, zs)
+        # --- #929 review: no body reaches the blind author, ranges from the parser, cross-file shapes ---
+        head = "export type D = z.infer<typeof shape>\n"
+
+        def closure(fs: dict, root: tuple) -> tuple[str, str]:
+            missing: list[str] = []
+            try:
+                got = private_closure([root], lambda rel: fs.get(rel, ""), unresolved=missing)
+            except TypeError:
+                got = private_closure([root], lambda rel: fs.get(rel, ""))
+            return "\n".join(n[4] for n in got), "\n".join(missing)
+
+        def one(src: str, name: str = "D") -> str:
+            return closure({"a.ts": src}, ("a.ts", name))[0]
+
+        got = one("const LIMIT = 5\nconst inner = memo(async (x: number) => {\n  return x * LIMIT + 42 // SECRET\n})\n"
+                  "export const svc = {\n  run: (x: number) => inner(x),\n  raw: inner,\n}\n", "svc")
+        ok("#929: a wrapped function keeps no body", "memo(async (x: number) => { ... })" in got and "SECRET" not in got
+           and "* LIMIT" not in got and "=> inner(x)" not in got, got)
+        got = one("const helper: H = async function (x) {\n  return x * 42 // SECRET\n}\nexport type D = typeof helper\n")
+        ok("#929: an annotated function expression keeps no body", "async function (x) { ... }" in got and "SECRET" not in got, got)
+        got = one("class Impl {\n  run(x: number): number {\n    return x * 42 // SECRET\n  }\n  get size(): { n: number } {\n"
+                  "    return SECRET\n  }\n  map = (v: string): string => v + SECRET\n}\nexport type D = InstanceType<typeof Impl>\n")
+        ok("#929: class methods, getters and arrow fields keep no body",
+           "run(x: number): number { ... }" in got and "get size(): { n: number } { ... }" in got and "SECRET" not in got, got)
+        got = one("const pick = <T,>(a: T): T => wrap<T, string>(a, SECRET)\nconst q = `${[1].map((v) => SECRET)}`\n"
+                  "export type D = [typeof pick, typeof q]\n")
+        ok("#929: expression bodies and template arrows are elided", "SECRET" not in got and "const pick" in got, got)
+        got = one("const cb: (a: A) => Out = make()\nconst use = (f: (b: B) => Res, n = () => SECRET): void => {}\n"
+                  "export type D = [typeof cb, typeof use]\n")
+        ok("#929: a function type in an annotation stays", "(a: A) => Out" in got and "(b: B) => Res" in got and "SECRET" not in got, got)
+        got = one("const shape = z.literal(\"{\")\n\napp.listen(3000, () => {\n  secret()\n})\n\n" + head)
+        ok("#929: a semicolon-less const stops at its end", "z.literal" in got and "secret" not in got, got)
+        got = one("const shape = z.object({\n  // closes })\n  b: z.number(),\n})\n" + head)
+        ok("#929: a bracket in a comment does not end the const", "b: z.number()" in got, got)
+        got = one("const shape = { a: 1 }\n  satisfies Cfg\ntype Cfg = { a: number }\nexport type D = typeof shape\n")
+        ok("#929: a `satisfies` line is kept and followed", "satisfies Cfg" in got and "type Cfg" in got, got)
+        got = one("/*\nconst shape = OLD\n*/\nconst shape = z.object({x: z.number()})\n" + head)
+        ok("#929: a commented-out declaration stays out", "x: z.number" in got and "OLD" not in got, got)
+        got = one("type Hidden = {h: 1}\ntype Other = {o: 1}\nexport type D<T> = T extends string ? Hidden : Other\n")
+        ok("#929: the true branch of a conditional type is followed", "type Hidden" in got and "type Other" in got, got)
+        shape_d = "const shape = z.object({x: z.number()})\n" + head
+        use = "import { D } from \"./index\"\nexport interface R { d: D }\n"
+        for label, barrel in (("star", "export * from \"./d\"\n"), ("named", "export { D } from \"./d\"\n"),
+                              ("import-then-export", "import { D } from \"./d\"\nexport { D }\n")):
+            got = closure({"a.ts": use, "index.ts": barrel, "d.ts": shape_d}, ("a.ts", "R"))[0]
+            ok("#929: a %s barrel is followed" % label, "const shape" in got, got)
+        got = closure({"a.ts": "import * as s from \"./s\"\nexport type D = z.infer<typeof s.shape>\n",
+                       "s.ts": "const inner = z.number()\nexport const shape = z.object({inner})\n"}, ("a.ts", "D"))[0]
+        ok("#929: a namespace import is followed", "const inner" in got and "const shape" in got, got)
+        got = closure({"a.ts": "import shape from \"./s\"\nexport type D = z.infer<typeof shape>\n",
+                       "s.ts": "const shape = z.object({x: z.number()})\nexport default shape\n"}, ("a.ts", "D"))[0]
+        ok("#929: a default import is followed", "x: z.number" in got, got)
+        got, miss = closure({"a.ts": "import { D } from \"@/d\"\nexport interface R { d: D }\n", "d.ts": shape_d}, ("a.ts", "R"))
+        ok("#929: an alias import that cannot be followed is reported", "UNRESOLVED: D " in miss, miss)
+        got, miss = closure({"a.ts": "import { lib } from \"pkg\"\nexport type D = [typeof lib, typeof nowhere]\n"}, ("a.ts", "D"))
+        ok("#929: a `typeof` that cannot be followed is reported", "UNRESOLVED: lib " in miss and "UNRESOLVED: nowhere " in miss, miss)
+        got, miss = closure({"a.ts": "import { z } from \"zod\"\nconst shape = z.number()\n" + head}, ("a.ts", "D"))
+        ok("#929: a package value used in a schema is not reported", miss == "", miss)
+        ok("#929: the signature of an annotated function expression has no body", "SECRET" not in signature_of(
+            "export const h: H = async function (x) {\n  return SECRET\n}\n", "h", "ts"))
+        for label, src_ in (("a semicolon-less wrapped const", "export const a = memo(function () {\n  SECRET\n})\nexport const b = (x) => x\n"),
+                            ("a semicolon-less plain const", "export const a = make()\nexport function z() { SECRET }\nexport const b = (x) => x\n"),
+                            ("an arrow default", "export const a = (o = { f: () => SECRET }): void => {}\n")):
+            got = signature_of(src_, "a", "ts")
+            ok("#929: the signature of %s holds no body" % label, got.startswith("export const a =") and "SECRET" not in got, got)
+        review = ("const inner = memo(() => {\n  return SECRET\n})\n\nconst shape = z.object({\n  a: z.string().regex(/\\}\\)/),\n"
+                  "  // closes })\n  b: inner,\n})\n\n" + head)
+        with open(os.path.join(tmp, "r.ts"), "w") as fh:
+            fh.write(review)
+        git("add", "r.ts")
+        git("commit", "-qm", "r")
+        target = stage(tmp, "HEAD", "rev", ["r.ts#D"])
+        rs = open(target).read()
+        ok("#929: a staged slice holds the whole const, no body, and says what it left out",
+           "b: inner," in rs and "SECRET" not in rs and "UNRESOLVED: inner " in rs, rs)
+        ok("#929: that surface checks clean", check(tmp, target) == [], check(tmp, target))
         # --- #857: the imports of a contract file and the signatures they bring in ---
         ts_src = ("import { fetchOrder, type Row, save as persist } from \"./repo\"\n"
                   "import { z } from \"zod\"\n"
