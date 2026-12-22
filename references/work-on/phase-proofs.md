@@ -108,8 +108,20 @@ stubbed member shows an error instead of the base.
    glob characters) of the flows that run in the phase, in the logged-in
    context at the first viewport, with no screenshots or video. Each URL is
    visited once, a visit allows 90 s and the whole pass 300 s. A failed visit
-   is logged (`warmup: failed <url>` on stderr) and ignored. `--no-warmup`
-   skips it, for a stack that is already compiled (a production build).
+   is logged (`warmup: failed <url>` on stderr) and ignored.
+
+   A dev server also compiles a lazily loaded component when a step first uses
+   it, and then reloads the page. The reload drops unsaved client state. So for a
+   dev-mode stack the driver next runs each flow's steps once and discards the
+   result: no screenshot, no video, 300 s for the whole pass. A stack is dev
+   mode when `proofs.stack.up` holds the word `dev` (`pnpm dev`, `next dev`).
+   `--warm` turns both passes on for any stack. `--no-warm` turns both off. Use
+   it for a compiled stack (a production build), or when a flow cannot run
+   twice on the same data.
+
+   A step can fail on the first viewport and pass on a later one. `capture` and
+   `verify` then give a hint. Check for a dev-server compile reload before you
+   rule the failure intermittent.
 
    **Route preflight.** After `proofs.stack.register` and before the warm-up,
    `capture` requests each `goto` of the phase's flows once, with a session of
@@ -360,4 +372,5 @@ description.
 dossier's saved step list and integration tests again on the checkout it is
 given (a combined batch branch), checks the result like `verify`, and writes
 the bundle with its `manifest.json` to `<dir>`. `proof_run.py attach` with that
-bundle attaches it like any other. It warms up like `capture`; `--no-warmup` skips that.
+bundle attaches it like any other. It warms up like `capture`, with the same
+`--warm` and `--no-warm` flags.

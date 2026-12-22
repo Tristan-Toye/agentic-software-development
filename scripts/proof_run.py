@@ -4,11 +4,11 @@ check the proofs, and attach them to the PR and the ticket.
 
     proof_run.py applies --root R --dossier ID [--base REV]       does the proof phase apply; is it a GUI dossier
     proof_run.py stack up|down|url|status --root R                 the local stack, from the profile's commands
-    proof_run.py capture --root R --dossier ID --phase before|after [--steps F] [--out DIR] [--keep-stack] [--no-warmup] [--no-preflight]
+    proof_run.py capture --root R --dossier ID --phase before|after [--steps F] [--out DIR] [--keep-stack] [--warm|--no-warm] [--no-preflight]
     proof_run.py itest   --root R --dossier ID [--tests a,b] [--out DIR] [--with-stack]
     proof_run.py verify  --root R --dossier ID [--bundle DIR] [--log DOSSIER]
     proof_run.py vrt     --root R (--local | --pr URL) [--log DOSSIER]
-    proof_run.py replay  --root R --dossier ID --out DIR [--no-warmup]  rerun the saved proofs on this checkout
+    proof_run.py replay  --root R --dossier ID --out DIR [--warm|--no-warm]  rerun the saved proofs on this checkout
     proof_run.py attach  --root R --dossier ID --bundle DIR [--pr URL] [--log DOSSIER] [--dry-run]
     proof_run.py put-uploads --manifest F                          PUT each file of a manifest to its signed URL (MCP trackers)
     proof_run.py skip    --root R --dossier ID --log DOSSIER --reason TEXT [--owner-ruling REF]
@@ -727,6 +727,34 @@ def fresh_bundle(out: str) -> None:
 WARMUP_BUDGET_MS = 300000
 WARMUP_URL_TIMEOUT_MS = 90000
 GLOB_CHARS = set("*?{}[]()|\\^$+")
+# `dev` as a word of `proofs.stack.up` (`pnpm dev`, `next dev`, `dev:web`), never part of a path (`/dev/null`).
+DEV_UP_RE = re.compile(r"(?<![\w/])dev(?![\w/])")
+
+
+def warm_mode(conf: dict, warm: bool | None) -> tuple[bool, bool]:
+    """(visit the URLs first, run the flows once first) for one capture. `warm` is `--warm` (True),
+    `--no-warm` (False) or neither (None): then the URL visit always runs, and the throwaway run of the steps
+    runs when `proofs.stack.up` names a dev-mode server (`DEV_UP_RE`)."""
+    if warm is not None:
+        return warm, warm
+    return True, bool(DEV_UP_RE.search(str((conf.get("stack") or {}).get("up") or "")))
+
+
+def reload_hints(manifest: dict) -> list[str]:
+    """One hint per flow that has a failed step on the first viewport it ran and passes on a later one: the
+    sign of a cold dev server, not yet of an intermittent failure."""
+    order = [v["name"] for v in manifest.get("viewports", [])]
+    failed = {(e.get("flow"), e.get("viewport")) for e in manifest.get("errors", []) if e.get("step")}
+    ran: dict = {}
+    for f in manifest.get("files", []):
+        ran.setdefault(f.get("flow"), set()).add(f.get("viewport"))
+    out = []
+    for flow, seen in ran.items():
+        views = [v for v in order if v in seen or (flow, v) in failed]
+        if views and (flow, views[0]) in failed and any((flow, v) not in failed for v in views[1:]):
+            out.append(f"flow {flow} failed on the first viewport ({views[0]}) only: check for a dev-server "
+                       "compile reload before you rule it intermittent")
+    return out
 
 
 def warmup_urls(flows: list[dict], phase: str, seen: set[str] | None = None,
@@ -823,7 +851,7 @@ def preflight(base: str, login_url: str | None, flows: list[dict], phase: str) -
 
 def capture(root: str, did: str, phase: str, steps: str | None = None, out: str | None = None,
             keep_stack: bool = False, pdir: str | None = None, driver_env: dict | None = None,
-            warmup: bool = True, check_routes: bool = True) -> dict:
+            warm: bool | None = None, check_routes: bool = True) -> dict:
     conf = proofs_conf(root)
     home = proofs_dir(root, did, pdir)
     steps = steps or os.path.join(home, "steps.json")
@@ -857,11 +885,12 @@ def capture(root: str, did: str, phase: str, steps: str | None = None, out: str 
             login_url, login_proc = login_process(root, conf)
             if login_url:
                 env["ASD_PROOF_LOGIN_URL"] = login_url
+        visit, rehearse = warm_mode(conf, warm)
         run_spec = {"base_url": url, "out": out, "viewports": conf["gui"]["viewports"],
                     "playwright_from": os.path.join(os.path.abspath(root), conf["gui"]["playwright_from"]),
                     "login": spec.get("login", True), "flows": spec["flows"], "phase": phase,
                     "files_dir": os.path.dirname(os.path.abspath(steps)),
-                    "warmup": warmup_urls(spec["flows"], phase) if warmup else [],
+                    "warmup": warmup_urls(spec["flows"], phase) if visit else [], "rehearse": rehearse,
                     "warmup_budget_ms": WARMUP_BUDGET_MS, "warmup_url_timeout_ms": WARMUP_URL_TIMEOUT_MS}
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
             json.dump(run_spec, f)
@@ -892,7 +921,7 @@ def capture(root: str, did: str, phase: str, steps: str | None = None, out: str 
     old = os.path.join(out, "manifest.json")
     write_json(old, manifest)
     return {"bundle": out, "files": len(manifest["files"]), "errors": manifest["errors"],
-            "page_errors": len(manifest["page_errors"])}
+            "page_errors": len(manifest["page_errors"]), "hints": reload_hints(manifest)}
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -1042,7 +1071,7 @@ def verify(root: str, did: str, bundle: str | None = None, pdir: str | None = No
         problems.append("the bundle holds no capture and no integration-test run")
     result = {"ok": not problems, "bundle": bundle, "phase": m.get("phase"), "head": m.get("head"),
               "images": images, "videos": videos, "itest": None if it is None else ("green" if it.get("exit") == 0 else "red"),
-              "problems": problems, "warnings": warnings, "waived": waived, "checked": now()}
+              "problems": problems, "warnings": warnings, "waived": waived, "hints": reload_hints(m), "checked": now()}
     write_json(os.path.join(bundle, "verify.json"), result)
     return result
 
@@ -1052,7 +1081,7 @@ def verify_line(v: dict) -> str:
     what = f"{v['images']} images, {v['videos']} videos, itest {v['itest'] or 'not run'}"
     if v["ok"]:
         return f"PROOF-VERIFY: ok on {head} ({v['phase']}) — {what}"
-    return f"PROOF-VERIFY: failed on {head} ({v['phase']}) — {what}; " + "; ".join(v["problems"][:3])
+    return f"PROOF-VERIFY: failed on {head} ({v['phase']}) — {what}; " + "; ".join(v["problems"][:3] + v.get("hints", [])[:2])
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -1130,7 +1159,7 @@ def vrt_line(res: dict) -> str:
 # ---------------------------------------------------------------------------------------------------------
 
 def replay(root: str, did: str, out: str, pdir: str | None = None, driver_env: dict | None = None,
-           warmup: bool = True) -> dict:
+           warm: bool | None = None) -> dict:
     """The saved proofs of one dossier, run again on this checkout (a combined batch branch): the GUI steps, the
     integration tests the proof ran, then the checks. The bundle lands in `out` with its manifest."""
     home = proofs_dir(root, did, pdir)
@@ -1140,7 +1169,7 @@ def replay(root: str, did: str, out: str, pdir: str | None = None, driver_env: d
     ran = False
     if os.path.isfile(os.path.join(home, "steps.json")):
         result["capture"] = capture(root, did, "replay", out=out, keep_stack=False, pdir=pdir, driver_env=driver_env,
-                                   warmup=warmup)
+                                   warm=warm)
         ran = True
     else:
         fresh_bundle(out)
@@ -2018,6 +2047,34 @@ esac
             warmed = {"/x"}
             check("warmup: a URL already warmed in this process is skipped",
                   "/x" not in warmup_urls(wf, "after", warmed) and "/late" in warmed)
+            dev = {"stack": {"up": "pnpm docker && pnpm dev"}}
+            check("warm: a dev-mode stack gets the URL visit and the throwaway run by default",
+                  warm_mode(dev, None) == (True, True))
+            check("warm: another stack gets the URL visit only",
+                  warm_mode({"stack": {"up": "docker compose up >/dev/null"}}, None) == (True, False)
+                  and warm_mode({"stack": {"up": "pnpm build && pnpm start"}}, None) == (True, False))
+            check("warm: --no-warm turns both off and --warm turns both on",
+                  warm_mode(dev, False) == (False, False) and warm_mode({}, True) == (True, True))
+            parser = argparse.ArgumentParser()
+            warm_flags(parser)
+            check("warm: the flags parse, --no-warmup stays", [parser.parse_args(x).warm for x in
+                  ([], ["--warm"], ["--no-warm"], ["--no-warmup"])] == [None, True, False, False])
+            cold = {"viewports": [{"name": "desktop", "width": 1440}, {"name": "mobile", "width": 390}],
+                    "files": [{"flow": "add", "viewport": "desktop", "kind": "error-image", "file": "d.png"},
+                              {"flow": "add", "viewport": "mobile", "kind": "image", "file": "m.png"}],
+                    "errors": [{"flow": "add", "viewport": "desktop", "step": 3, "message": "Timeout"}]}
+            check("hint: a failure on the first viewport only names the compile reload",
+                  len(reload_hints(cold)) == 1 and "compile reload" in reload_hints(cold)[0], str(reload_hints(cold)))
+            later = dict(cold, errors=[dict(cold["errors"][0], viewport="mobile")])
+            both = dict(cold, errors=cold["errors"] + later["errors"])
+            check("hint: none when the later viewport fails, or both fail",
+                  reload_hints(later) == [] and reload_hints(both) == [] and reload_hints(dict(cold, errors=[])) == [])
+            cold_dir = os.path.join(td, "cold")
+            os.makedirs(cold_dir)
+            write_json(os.path.join(cold_dir, "manifest.json"), dict(cold, phase="after"))
+            v = verify(repo, "W-901", cold_dir)
+            check("hint: verify and its log line carry it",
+                  len(v["hints"]) == 1 and "compile reload" in verify_line(v), verify_line(v))
             check("steps: an unknown action is refused", any("step 1" in p for p in steps_problems(
                 {"flows": [{"name": "a", "criterion": 1, "steps": [{"drag": "x"}]}]})))
             up = [{"goto": "/x"}, {"upload": ["input[type=file]", "fixtures/bom.xlsx"]},
@@ -2108,7 +2165,7 @@ esac
                 shots = sorted(f["file"] for f in m["files"])
                 check("playwright smoke: the before run stops at the flow's before shot", not m["errors"] and shots == [
                     "save-start-desktop.png", "save-start-mobile.png"], json.dumps(m["errors"]) + str(shots))
-                res = capture(repo, "W-901", "after")
+                res = capture(repo, "W-901", "after", warm=True)
                 m = read_json(os.path.join(res["bundle"], "manifest.json"))
                 shots = sorted(f["file"] for f in m["files"])
                 check("playwright smoke: the after run takes every shot per viewport, no error", not m["errors"] and shots == [
@@ -2224,6 +2281,14 @@ def skip_refusal(root: str, did: str, ruling: str | None) -> str | None:
 # CLI
 # ---------------------------------------------------------------------------------------------------------
 
+def warm_flags(p: argparse.ArgumentParser) -> None:
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--warm", dest="warm", action="store_true", default=None,
+                   help="visit the URLs and run the steps once, discarded, before the capture")
+    g.add_argument("--no-warm", "--no-warmup", dest="warm", action="store_false",
+                   help="skip both throwaway passes")
+
+
 def main() -> int:
     if sys.argv[1:] == ["--selftest"]:
         return selftest()
@@ -2248,7 +2313,7 @@ def main() -> int:
     p.add_argument("--steps")
     p.add_argument("--out")
     p.add_argument("--keep-stack", action="store_true")
-    p.add_argument("--no-warmup", action="store_true", help="skip the throwaway pass that compiles dev-server routes")
+    warm_flags(p)
     p.add_argument("--no-preflight", action="store_true",
                    help="skip the route check (each goto requested once under the proof login before any screenshot)")
     p = sub.add_parser("itest")
@@ -2268,6 +2333,7 @@ def main() -> int:
     p = sub.add_parser("replay")
     common(p)
     p.add_argument("--out", required=True)
+    warm_flags(p)
     p = sub.add_parser("attach")
     common(p)
     p.add_argument("--bundle", required=True)
@@ -2311,7 +2377,7 @@ def main() -> int:
                 print(json.dumps(stack_status(a.root)))
         elif a.cmd == "capture":
             res = capture(a.root, a.dossier, a.phase, a.steps, a.out, a.keep_stack, a.proofs_dir,
-                          warmup=not a.no_warmup, check_routes=not a.no_preflight)
+                          warm=a.warm, check_routes=not a.no_preflight)
             print(json.dumps(res, indent=2))
             return 0 if not res["errors"] else 1
         elif a.cmd == "itest":
@@ -2331,7 +2397,7 @@ def main() -> int:
                 log_lines(a.log, [vrt_line(res)])
             return rc
         elif a.cmd == "replay":
-            res = replay(a.root, a.dossier, a.out, a.proofs_dir, warmup=not a.no_warmup)
+            res = replay(a.root, a.dossier, a.out, a.proofs_dir, warm=a.warm)
             print(json.dumps(res, indent=2))
             return 0 if res["verify"]["ok"] else 1
         elif a.cmd == "attach":

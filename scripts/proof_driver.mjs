@@ -8,6 +8,7 @@
 // references/work-on/phase-proofs.md). A one-use login URL comes in the environment
 // (ASD_PROOF_LOGIN_URL), never in the spec: it is a credential. The login runs in a context with no
 // video, and every flow context starts from its storage state, so no capture shows the login link.
+// Before the capture, `warmup` URLs are visited once; with `rehearse`, each flow's steps also run once, discarded.
 //
 // Output: one JSON object on stdout, {files, errors, page_errors, console_errors, warmup_log}. Exit 0 when the
 // driver ran (step failures are in `errors`), 2 when Playwright or a browser cannot start.
@@ -117,6 +118,51 @@ async function runStep(page, step, ctx) {
   }
 }
 
+// The steps one flow runs at one viewport in this phase, or null when the flow does not run there.
+function plannedSteps(flow, vp, specPhase) {
+  if (Array.isArray(flow.viewports) && !flow.viewports.includes(vp.name)) return null
+  const phase = specPhase === "replay" ? "after" : specPhase
+  if (Array.isArray(flow.phases) && !flow.phases.includes(phase)) return null
+  if (phase === "before" && flow.before) {
+    // The base has no new element to act on: the before run stops at the flow's `before` shot.
+    const at = flow.steps.findIndex((s) => s.screenshot === flow.before || (s.screenshot && s.screenshot.name === flow.before))
+    if (at >= 0) return flow.steps.slice(0, at + 1)
+  }
+  return flow.steps
+}
+
+// Throwaway run of every flow's steps at its first viewport: a dev server compiles a lazily loaded component
+// only when a step uses it, and then reloads the page, which drops unsaved client state. No video, no
+// screenshots, no result; a failed step ends that flow's run and is logged.
+async function rehearse(browser, spec, storageState, log) {
+  const budgetEnd = Date.now() + (spec.warmup_budget_ms || 300000)
+  for (const flow of spec.flows) {
+    const vp = spec.viewports.find((v) => plannedSteps(flow, v, spec.phase))
+    if (!vp) continue
+    if (Date.now() >= budgetEnd) {
+      log.push(`budget spent, skipped flow ${flow.name}`)
+      continue
+    }
+    const options = { viewport: { width: vp.width, height: vp.height }, ignoreHTTPSErrors: true }
+    if (storageState) options.storageState = storageState
+    const context = await browser.newContext(options)
+    const page = await context.newPage()
+    const ctx = { base: spec.base_url, filesDir: spec.files_dir || "." }
+    let index = 0
+    try {
+      for (const step of plannedSteps(flow, vp, spec.phase)) {
+        index += 1
+        if (Date.now() >= budgetEnd) throw new Error("budget spent")
+        if (!("screenshot" in step)) await runStep(page, step, ctx)
+      }
+      log.push(`ran flow ${flow.name} (${vp.name})`)
+    } catch (e) {
+      log.push(`failed flow ${flow.name} step ${index}: ${String(e && e.name || "error")}`)
+    }
+    await context.close().catch(() => {})
+  }
+}
+
 async function main() {
   const at = process.argv.indexOf("--spec")
   if (at < 0 || !process.argv[at + 1]) fail("usage: proof_driver.mjs --spec <file>")
@@ -174,18 +220,12 @@ async function main() {
     }
     await wctx.close().catch(() => {})
   }
+  if (spec.rehearse) await rehearse(browser, spec, storageState, warmupLog)
   for (const specFlow of spec.flows) {
     for (const vp of spec.viewports) {
       let flow = specFlow
-      if (Array.isArray(flow.viewports) && !flow.viewports.includes(vp.name)) continue
-      const phase = spec.phase === "replay" ? "after" : spec.phase
-      if (Array.isArray(flow.phases) && !flow.phases.includes(phase)) continue
-      let steps = flow.steps
-      if (phase === "before" && flow.before) {
-        // The base has no new element to act on: the before run stops at the flow's `before` shot.
-        const at = steps.findIndex((s) => s.screenshot === flow.before || (s.screenshot && s.screenshot.name === flow.before))
-        if (at >= 0) steps = steps.slice(0, at + 1)
-      }
+      const steps = plannedSteps(flow, vp, spec.phase)
+      if (!steps) continue
       const videoDir = join(spec.out, `.video-${flow.name}-${vp.name}`)
       const options = { viewport: { width: vp.width, height: vp.height }, ignoreHTTPSErrors: true }
       if (storageState) options.storageState = storageState
