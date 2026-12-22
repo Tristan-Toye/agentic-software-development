@@ -8,16 +8,18 @@
 // references/work-on/phase-proofs.md). A one-use login URL comes in the environment
 // (ASD_PROOF_LOGIN_URL), never in the spec: it is a credential. The login runs in a context with no
 // video, and every flow context starts from its storage state, so no capture shows the login link.
-// Before the capture, `warmup` URLs are visited once; with `rehearse`, each flow's steps also run once, discarded.
+// Before the capture, `warmup` URLs are visited once. A flow that fails after its page reloaded itself (a dev
+// server that compiles on first use does that, and the reload drops unsaved client state) runs again in a fresh
+// context, at most `reload_retries` times; the failed attempt's files are removed.
 //
-// Output: one JSON object on stdout, {files, errors, page_errors, console_errors, warmup_log}. Exit 0 when the
+// Output: one JSON object on stdout, {files, errors, page_errors, console_errors, retries, warmup_log}. Exit 0 when the
 // driver ran (step failures are in `errors`), 2 when Playwright or a browser cannot start.
 // No dependency of its own: Playwright comes from the target repository's node_modules.
 import { createRequire } from "node:module"
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs"
 import { join, resolve, sep } from "node:path"
 
-const STEP_TIMEOUT = 30000
+let STEP_TIMEOUT = 30000
 const ACTIONS = new Set(["goto", "click", "fill", "press", "hover", "select", "check", "wait_for", "wait_for_url",
   "wait", "expect_text", "screenshot", "scroll_to", "upload"])
 
@@ -131,42 +133,86 @@ function plannedSteps(flow, vp, specPhase) {
   return flow.steps
 }
 
-// Throwaway run of every flow's steps at its first viewport: a dev server compiles a lazily loaded component
-// only when a step uses it, and then reloads the page, which drops unsaved client state. No video, no
-// screenshots, no result; a failed step ends that flow's run and is logged.
-async function rehearse(browser, spec, storageState, log) {
-  const budgetEnd = Date.now() + (spec.warmup_budget_ms || 300000)
-  for (const flow of spec.flows) {
-    const vp = spec.viewports.find((v) => plannedSteps(flow, v, spec.phase))
-    if (!vp) continue
-    if (Date.now() >= budgetEnd) {
-      log.push(`budget spent, skipped flow ${flow.name}`)
-      continue
-    }
-    const options = { viewport: { width: vp.width, height: vp.height }, ignoreHTTPSErrors: true }
-    if (storageState) options.storageState = storageState
-    const context = await browser.newContext(options)
-    const page = await context.newPage()
-    const ctx = { base: spec.base_url, filesDir: spec.files_dir || "." }
-    let index = 0
-    try {
-      for (const step of plannedSteps(flow, vp, spec.phase)) {
-        index += 1
-        if (Date.now() >= budgetEnd) throw new Error("budget spent")
-        if (!("screenshot" in step)) await runStep(page, step, ctx)
-      }
-      log.push(`ran flow ${flow.name} (${vp.name})`)
-    } catch (e) {
-      log.push(`failed flow ${flow.name} step ${index}: ${String(e && e.name || "error")}`)
-    }
-    await context.close().catch(() => {})
+// One run of one flow at one viewport, in a fresh context. `reloads` counts the documents the page loaded by a
+// reload: no step action reloads (`goto`, a link and a form post are plain navigations), so each one is the
+// app's own. A failed attempt with a reload is thrown away while `mayRetry`.
+async function runAttempt(browser, spec, storageState, specFlow, vp, steps, mayRetry) {
+  let flow = specFlow
+  const files = [], errors = [], pageErrors = [], consoleErrors = []
+  const videoDir = join(spec.out, `.video-${flow.name}-${vp.name}`)
+  const options = { viewport: { width: vp.width, height: vp.height }, ignoreHTTPSErrors: true }
+  if (storageState) options.storageState = storageState
+  if (flow.video) options.recordVideo = { dir: videoDir, size: { width: vp.width, height: vp.height } }
+  let context, page
+  try {
+    context = await browser.newContext(options)
+    page = await context.newPage()
+  } catch (e) {
+    if (!options.recordVideo) throw e
+    // No video encoder here: the flow still runs, and the missing video is an error the check reports.
+    errors.push({ flow: flow.name, viewport: vp.name, step: 0, message: "video not recorded: " + String(e && e.message || e).split("\n")[0] })
+    if (context) await context.close().catch(() => {})
+    delete options.recordVideo
+    flow = { ...flow, video: false }
+    context = await browser.newContext(options)
+    page = await context.newPage()
   }
+  let reloads = 0
+  await context.exposeBinding("__asdReloaded", (source) => {
+    if (source.page === page && source.frame === page.mainFrame()) reloads += 1
+  })
+  await context.addInitScript(() => {
+    if (window === window.top && performance.getEntriesByType("navigation")[0]?.type === "reload") window.__asdReloaded()
+  })
+  page.on("pageerror", (e) => pageErrors.push({ flow: flow.name, viewport: vp.name, message: String(e.message).slice(0, 300) }))
+  page.on("console", (m) => {
+    if (m.type() === "error") consoleErrors.push({ flow: flow.name, viewport: vp.name, message: m.text().slice(0, 300) })
+  })
+  const ctx = { base: spec.base_url, out: spec.out, filesDir: spec.files_dir || ".", flow, vp, files, shots: 0 }
+  let index = 0, retry = null
+  try {
+    for (const step of steps) {
+      index += 1
+      const keys = Object.keys(step)
+      if (keys.length !== 1 || !ACTIONS.has(keys[0])) throw new Error(`step ${index} is not one known action`)
+      await runStep(page, step, ctx)
+    }
+    if (ctx.shots === 0) await runStep(page, { screenshot: "final" }, ctx)
+  } catch (e) {
+    const message = String(e && e.message || e).split("\n")[0].slice(0, 300)
+    // A round trip to the page, so that a reload report still on its way is counted.
+    await page.waitForLoadState("load", { timeout: 10000 }).catch(() => {})
+    await page.evaluate(() => 0).catch(() => {})
+    if (reloads > 0 && mayRetry) {
+      retry = { flow: flow.name, viewport: vp.name, step: index, reason: "page reload no step asked for", message }
+    } else {
+      errors.push({ flow: flow.name, viewport: vp.name, step: index, message })
+      const file = `${flow.name}-error-${vp.name}.png`
+      await page.screenshot({ path: join(spec.out, file), fullPage: true }).catch(() => {})
+      if (existsSync(join(spec.out, file))) files.push({ kind: "error-image", file, flow: flow.name, viewport: vp.name, width: vp.width })
+    }
+  }
+  const video = flow.video ? page.video() : null
+  await context.close()
+  if (video && !retry) {
+    try {
+      const file = `${flow.name}-${vp.name}.webm`
+      renameSync(await video.path(), join(spec.out, file))
+      files.push({ kind: "video", file, flow: flow.name, viewport: vp.name, width: vp.width, criterion: flow.criterion ?? null })
+    } catch (e) {
+      errors.push({ flow: flow.name, viewport: vp.name, step: 0, message: "video not saved: " + String(e && e.message || e).split("\n")[0] })
+    }
+  }
+  if (flow.video) rmSync(videoDir, { recursive: true, force: true })
+  if (retry) for (const f of files) rmSync(join(spec.out, f.file), { force: true })
+  return { retry, files, errors, pageErrors, consoleErrors }
 }
 
 async function main() {
   const at = process.argv.indexOf("--spec")
   if (at < 0 || !process.argv[at + 1]) fail("usage: proof_driver.mjs --spec <file>")
   const spec = JSON.parse(readFileSync(process.argv[at + 1], "utf8"))
+  STEP_TIMEOUT = spec.step_timeout_ms || STEP_TIMEOUT
   const pw = loadPlaywright(spec.playwright_from || ".")
   if (!pw) fail(`Playwright is not resolvable from ${spec.playwright_from} (proofs.gui.playwright_from)`)
   let browser
@@ -220,66 +266,27 @@ async function main() {
     }
     await wctx.close().catch(() => {})
   }
-  if (spec.rehearse) await rehearse(browser, spec, storageState, warmupLog)
-  for (const specFlow of spec.flows) {
+  const retries = []
+  for (const flow of spec.flows) {
     for (const vp of spec.viewports) {
-      let flow = specFlow
       const steps = plannedSteps(flow, vp, spec.phase)
       if (!steps) continue
-      const videoDir = join(spec.out, `.video-${flow.name}-${vp.name}`)
-      const options = { viewport: { width: vp.width, height: vp.height }, ignoreHTTPSErrors: true }
-      if (storageState) options.storageState = storageState
-      if (flow.video) options.recordVideo = { dir: videoDir, size: { width: vp.width, height: vp.height } }
-      let context, page
-      try {
-        context = await browser.newContext(options)
-        page = await context.newPage()
-      } catch (e) {
-        if (!options.recordVideo) throw e
-        // No video encoder here: the flow still runs, and the missing video is an error the check reports.
-        errors.push({ flow: flow.name, viewport: vp.name, step: 0, message: "video not recorded: " + String(e && e.message || e).split("\n")[0] })
-        if (context) await context.close().catch(() => {})
-        delete options.recordVideo
-        flow = { ...flow, video: false }
-        context = await browser.newContext(options)
-        page = await context.newPage()
-      }
-      page.on("pageerror", (e) => pageErrors.push({ flow: flow.name, viewport: vp.name, message: String(e.message).slice(0, 300) }))
-      page.on("console", (m) => {
-        if (m.type() === "error") consoleErrors.push({ flow: flow.name, viewport: vp.name, message: m.text().slice(0, 300) })
-      })
-      const ctx = { base: spec.base_url, out: spec.out, filesDir: spec.files_dir || ".", flow, vp, files, shots: 0 }
-      let index = 0
-      try {
-        for (const step of steps) {
-          index += 1
-          const keys = Object.keys(step)
-          if (keys.length !== 1 || !ACTIONS.has(keys[0])) throw new Error(`step ${index} is not one known action`)
-          await runStep(page, step, ctx)
+      for (let attempt = 1; ; attempt++) {
+        const run = await runAttempt(browser, spec, storageState, flow, vp, steps, attempt <= (spec.reload_retries || 0))
+        if (run.retry) {
+          retries.push(run.retry)
+          continue
         }
-        if (ctx.shots === 0) await runStep(page, { screenshot: "final" }, ctx)
-      } catch (e) {
-        errors.push({ flow: flow.name, viewport: vp.name, step: index, message: String(e && e.message || e).split("\n")[0].slice(0, 300) })
-        const file = `${flow.name}-error-${vp.name}.png`
-        await page.screenshot({ path: join(spec.out, file), fullPage: true }).catch(() => {})
-        if (existsSync(join(spec.out, file))) files.push({ kind: "error-image", file, flow: flow.name, viewport: vp.name, width: vp.width })
-      }
-      const video = flow.video ? page.video() : null
-      await context.close()
-      if (video) {
-        try {
-          const file = `${flow.name}-${vp.name}.webm`
-          renameSync(await video.path(), join(spec.out, file))
-          files.push({ kind: "video", file, flow: flow.name, viewport: vp.name, width: vp.width, criterion: flow.criterion ?? null })
-        } catch (e) {
-          errors.push({ flow: flow.name, viewport: vp.name, step: 0, message: "video not saved: " + String(e && e.message || e).split("\n")[0] })
-        }
-        rmSync(videoDir, { recursive: true, force: true })
+        files.push(...run.files)
+        errors.push(...run.errors)
+        pageErrors.push(...run.pageErrors)
+        consoleErrors.push(...run.consoleErrors)
+        break
       }
     }
   }
   await browser.close()
-  process.stdout.write(JSON.stringify({ files, errors, page_errors: pageErrors, console_errors: consoleErrors, warmup_log: warmupLog }) + "\n")
+  process.stdout.write(JSON.stringify({ files, errors, page_errors: pageErrors, console_errors: consoleErrors, retries, warmup_log: warmupLog }) + "\n")
 }
 
 main().catch((e) => fail(String(e && e.message || e).split("\n")[0]))

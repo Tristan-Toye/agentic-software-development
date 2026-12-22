@@ -108,16 +108,22 @@ stubbed member shows an error instead of the base.
    glob characters) of the flows that run in the phase, in the logged-in
    context at the first viewport, with no screenshots or video. Each URL is
    visited once, a visit allows 90 s and the whole pass 300 s. A failed visit
-   is logged (`warmup: failed <url>` on stderr) and ignored.
+   is logged (`warmup: failed <url>` on stderr) and ignored. `--no-warmup`
+   skips it, for a stack that is already compiled (a production build).
 
-   A dev server also compiles a lazily loaded component when a step first uses
-   it, and then reloads the page. The reload drops unsaved client state. So for a
-   dev-mode stack the driver next runs each flow's steps once and discards the
-   result: no screenshot, no video, 300 s for the whole pass. A stack is dev
-   mode when `proofs.stack.up` holds the word `dev` (`pnpm dev`, `next dev`).
-   `--warm` turns both passes on for any stack. `--no-warm` turns both off. Use
-   it for a compiled stack (a production build), or when a flow cannot run
-   twice on the same data.
+   **Reload retry.** A dev server also compiles a lazily loaded component when a
+   step first uses it, and then reloads the page. The reload drops unsaved client
+   state. So when a step fails and the page reloaded itself in that run, the
+   driver runs the flow again at that viewport in a fresh context. It does this
+   at most 3 times for each flow and viewport. It removes the files of the failed
+   run. `manifest.json` records each retry in `retries`, and the `PROOF-VERIFY`
+   line names it. A flow that fails with no reload is not run again. The driver
+   sees only a true reload (`location.reload()`, the reload of a dev server), not
+   a navigation that the app does to the same URL.
+
+   A retry does not reset the data. The new run meets what the failed run saved,
+   the same as a second viewport does. So a flow that creates a record with a
+   fixed name can fail on a retry. Read `retries` before you read that error.
 
    A step can fail on the first viewport and pass on a later one. `capture` and
    `verify` then give a hint. Check for a dev-server compile reload before you
@@ -372,5 +378,4 @@ description.
 dossier's saved step list and integration tests again on the checkout it is
 given (a combined batch branch), checks the result like `verify`, and writes
 the bundle with its `manifest.json` to `<dir>`. `proof_run.py attach` with that
-bundle attaches it like any other. It warms up like `capture`, with the same
-`--warm` and `--no-warm` flags.
+bundle attaches it like any other. It warms up like `capture`; `--no-warmup` skips that.

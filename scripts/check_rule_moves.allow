@@ -475,10 +475,6 @@ In a file the change touched, `fact_gate.py` holds it open until a `FACT-RULED: 
 (compile, lint, format, `[kind: check]` gates, the gates the changed paths touch
 # #925: a rule-misfit producer can also be the agent that wrote a NOTICED line
 It says that a producer of `fact_gate.py` flags code that is right
-# #897: `--no-warmup` became `--warm` / `--no-warm` (the old flag stays an alias)
-`--no-warmup` skips it, for a stack that is already compiled
-It warms up like `capture`;
-`--no-warmup` skips that.
 # #917: the Phase 2 gates-list sentence now names derived-document and choke-point checkers as `[kind: check]` gates
 Mark a cheap checker script (a docs, schema or dossier checker) ` [kind: check]` when you write the list
 # #917: the Phase 6 round-check sentence says each `[kind: check]` gate runs on every changed tree
