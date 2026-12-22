@@ -32,8 +32,8 @@ Prints one line per item, open ones first, then one summary line:
 
 `--pr-section` prints instead the Markdown that the PR description must carry, so that the
 person who reviews the PR reads every exception the build kept: `## Kept exceptions` (the ruled
-facts) and `## Known issues` (the `NOTICED:` items that were kept, and those in files the change
-did not touch). `--log` appends the summary line to the dossier's Build log.
+facts) and `## Known issues` (the `NOTICED:` items that were kept, the pre-existing ones, and those in files
+the change did not touch). `--log` appends the summary line to the dossier's Build log.
 
 `--crs FILE.md` writes the open measured facts as a change-request document in the form
 `check_crs.py` checks, one `## CR-<n>` per item, so that the Phase 7 fix round takes them like a
@@ -43,9 +43,10 @@ review round: the requests of round 2 start at `CR-1001`, those of round 3 at `C
 names one request in the whole build.
 
 An open `noticed` item joins that document only when `--fix-noticed <key>` names it (the key as
-the `OPEN` line prints it; `all` takes every open one): a problem that a person or a lens
+the `OPEN` or `PRIOR` line prints it; `all` takes every open one): a problem that a person or a lens
 described needs its triage first, and this flag is how a triage of `blocker` reaches the fix
-round. A key that is not an open `noticed` item is refused with exit 2.
+round. A key that is not an open or pre-existing `noticed` item is refused
+with exit 2.
 
 `--self` is for the agent that writes the code, before it reports: the measured facts on the lines
 its branch wrote, each with what to change, and no dossier. The base is the commit the current
@@ -129,13 +130,16 @@ better (`review_signals.change_base`): the newest `SYNC: merged <target>@<sha>` 
 build log, or the merge base when `--base` is a target branch that moved. The target's merged
 code is never held against this change; a `NOTE   base:` line says when the base moved.
 
+A `noticed` item with a line number holds the change only when its lines meet a hunk of
+`git diff -U0` over the range: the file is new, or a changed line (a removed one too) lies within
+three lines of the place. A `NOTICED:` line with no line number always holds. Every other item
+in a file of the change is pre-existing: it prints as `PRIOR`, it blocks nothing, and the PR
+description lists it under `## Known issues`. A ruling or a `NOTICED-FIXED:` line still answers it,
+and `--fix-noticed <key>` still adds it to the fix round.
+
 A defect kind is one that names `bug`, `race`, `security`, `supply-chain`, `data-loss`,
 `correctness`, `regression` or `leak`. A defect on lines this change wrote is fixed here, shown
-not to be one, or accepted by the owner. The build alone never moves it to a later change. The
-change wrote the lines when the file is new, when an added line of the range lies within three
-lines of the place, or when the `NOTICED:` line names no line number. A defect in the older code
-of a file the change touched may be a `follow-up` with its tracker key: the open line says which
-of the two it is (`[lines of this change]`, `[older code]`).
+not to be one, or accepted by the owner. The build alone never moves it to a later change.
 
 Exit codes: 0 no item is open; 1 an item is open or a ruling is not valid; 2 unusable input.
 
@@ -154,6 +158,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from collections import defaultdict
 
 import dossier_edit
 import review_shards
@@ -182,6 +187,7 @@ TRIAGE_CLASS = re.compile(r"(?:accepted|retriaged|" + DASH + r")\s+(blocker|foll
 SET_ASIDE = ("the ledger classes it `%s`, and no `NOTICED:` line names it, so nothing tracks it. Log `NOTICED: <path:line> — <kind> — "
              "%s <issue>`, or fix it in this round and log it `retriaged blocker`")
 LOCATION = re.compile(r"^`?([^\s`:]+)(?::(\d+)(?:[-–](\d+))?)?`?")
+HUNK = re.compile(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@")
 NEAR = 3  # a NOTICED line number is of the head it was written on: lines move a little before the gate reads it
 ANCHOR = re.compile(r"[\w./@()\[\]-]+\.[A-Za-z0-9]+:\d+")
 DECISION = re.compile(r"\bDR-\d+\b")
@@ -280,19 +286,21 @@ def open_noticed(res: dict) -> list[dict]:
 
 
 def noticed_to_fix(res: dict, asked: list[str]) -> tuple[list[str], list[str]]:
-    """(the keys of the open `noticed` items that ASKED names, the entries of ASKED that name none). `all` names every one."""
+    """(the keys of the open or pre-existing `noticed` items that ASKED names, the entries of ASKED that name none).
+    `all` names every open one, and no pre-existing one."""
     have = [i["key"] for i in open_noticed(res)]
+    prior = [i["key"] for i in res["prior"]]
     want = [squeeze(a) for a in asked]
-    if "all" in want:
-        return have, [a for a in want if a != "all" and a not in have]
-    return [k for k in have if k in want], [a for a in want if a not in have]
+    named = [k for k in prior if k in want]
+    unknown = [a for a in want if a != "all" and a not in have + prior]
+    return (have if "all" in want else [k for k in have if k in want]) + named, unknown
 
 
 def crs_document(res: dict, round_no: int = 1, noticed: tuple | list = ()) -> tuple[str, list[str]]:
     """(the open measured facts, and the open `noticed` items whose key is in NOTICED, as a change-request
     document; their ledger lines). ('', []) when there is none. The measured facts come first, so a later
     run that adds a `noticed` item keeps their numbers."""
-    todo = open_measured(res) + [i for i in open_noticed(res) if i["key"] in noticed]
+    todo = open_measured(res) + [i for i in open_noticed(res) + res["prior"] if i["key"] in noticed]
     if not todo:
         return "", []
     doc = ["# Change requests — facts (round %d)" % round_no, ""]
@@ -358,6 +366,22 @@ def measured(root: str, base: str, head: str, producers: tuple = PRODUCERS) -> t
     return items, notes
 
 
+def hunk_lines(root: str, base: str, head: str) -> dict[str, set[int]]:
+    """Per path, the lines of HEAD that a hunk of BASE..HEAD covers. A hunk that only removes lines covers the two
+    lines around the removal."""
+    out: dict[str, set[int]] = defaultdict(set)
+    cur = None
+    for line in rs.git(root, "diff", "-U0", "--no-color", "--diff-filter=d", f"{base}..{head}").splitlines():
+        if line.startswith("+++ "):
+            cur = line[6:] if line.startswith("+++ b/") else None
+        elif cur:
+            m = HUNK.match(line)
+            if m:
+                start, count = int(m.group(1)), int(m.group(2) or 1)
+                out[cur].update(range(start, start + count) if count else (start, start + 1))
+    return out
+
+
 def wrote(span: tuple[int, int] | None, added: set[int] | None, is_new: bool) -> bool:
     """True when the change wrote the place: a new file, no line number to check, or an added line within NEAR of SPAN."""
     if is_new or span is None or added is None:
@@ -368,8 +392,8 @@ def wrote(span: tuple[int, int] | None, added: set[int] | None, is_new: bool) ->
 def noticed_items(log: str, changed: set[str], added: dict[str, set[int]] | None = None, new_files: set[str] | None = None,
                   root: str = "") -> tuple[list[dict], list[dict]]:
     """(the NOTICED items in files of this change, those in other files). A line without
-    `<location> — <kind> — <issue>` is no item: it has no place to check. ADDED (the added line numbers
-    per path) and NEW_FILES tell whether the change wrote the place (`written_here`); without them it did.
+    `<location> — <kind> — <issue>` is no item: it has no place to check. ADDED (the changed line numbers
+    per path, `hunk_lines`) and NEW_FILES tell whether the change wrote the place (`written_here`); without them it did.
     ROOT, when given, brings each path to the form git names (`repo_path`)."""
     own: list[dict] = []
     outside: list[dict] = []
@@ -550,7 +574,7 @@ def ruling_problem(item: dict, tag: str, reason: str, dossier: str, log: str, tr
 
 
 def judge(root: str, base: str, head: str, dossier_text: str, producers: tuple = PRODUCERS, tracks: dict | None = None) -> dict:
-    """{items, outside, remarks, bad, notes}: every item with its `state` (`open`, `ruled`, `fixed`) and `answer`.
+    """{items, prior, outside, remarks, bad, notes}: every item with its `state` (`open`, `ruled`, `fixed`) and `answer`.
     TRACKS replaces what `tracking` reads from the repository (the selftest passes it)."""
     fm, body = dossier_edit.split_front_matter(dossier_text)
     log = dossier_edit.build_log_text(body)
@@ -559,12 +583,12 @@ def judge(root: str, base: str, head: str, dossier_text: str, producers: tuple =
         tracks = tracking(root, ids[0] if ids else "")
     # A mid-run sync, or a target that moved, must not put other people's code on this change.
     given, base = base, rs.change_base(root, base, head, log)
-    paths, added = rs.added_lines(root, base, head)
+    paths = rs.added_lines(root, base, head)[0]
     new_files = {p for p in rs.git(root, "diff", "--name-only", "--diff-filter=A", f"{base}..{head}").splitlines() if p}
     items, notes = measured(root, base, head, producers)
     if base != given:
         notes.append("base: measured from %s, the sync commit or merge base, not from %s" % (base[:12], given[:24]))
-    own, outside = noticed_items(log, set(paths), added, new_files, root)
+    own, outside = noticed_items(log, set(paths), hunk_lines(root, base, head), new_files, root)
     product, remarks = pipeline_notes(root, head, own + outside)
     own, outside = [i for i in product if i["path"] in paths], [i for i in product if i["path"] not in paths]
     drifted, drift_notes = contract_items(root, dossier_text, log)
@@ -612,10 +636,14 @@ def judge(root: str, base: str, head: str, dossier_text: str, producers: tuple =
                 bad.append("%s  (%s)" % (line, why))
             else:
                 item["state"], item["answer"], item["tag"] = "ruled", "%s: %s" % (tag, reason), tag
+    # A place on lines this change did not write, which the build log does not answer, is older than the change.
+    prior = [i for i in items if i["kind"] == "noticed" and not i["written_here"]
+             and not any((i["kind"], squeeze(i["key"])) in answers for answers in (rulings, fixes))]
+    items = [i for i in items if i not in prior]
     for key, (_tag, _reason, line) in rulings.items():
         if key not in used and key[0] not in KINDS:
             bad.append("%s  (`%s` is not a kind: %s)" % (line, key[0], ", ".join(KINDS)))
-    return {"items": items, "outside": outside, "remarks": remarks, "bad": bad, "notes": notes}
+    return {"items": items, "prior": prior, "outside": outside, "remarks": remarks, "bad": bad, "notes": notes}
 
 
 def render(res: dict) -> tuple[list[str], str]:
@@ -625,10 +653,11 @@ def render(res: dict) -> tuple[list[str], str]:
         if i["state"] != "open":
             tail = i["answer"]
         elif i["kind"] == "noticed":
-            tail = "%s  [%s]" % (i["text"], "lines of this change" if i.get("written_here", True) else "older code")
+            tail = i["text"]
         else:
             tail = "%s  %s" % (i["where"], i["text"])
         lines.append("%-6s %-12s %s  — %s" % (i["state"].upper(), i["kind"], i["key"], tail))
+    lines += ["PRIOR  %-12s %s  — %s  (pre-existing: no hunk of this change meets the line)" % (i["kind"], i["key"], i["text"]) for i in res["prior"]]
     lines += ["INFO   %-12s %s  — pipeline note, not a tracked product file: %s" % (i["kind"], i["key"], i["text"]) for i in res["remarks"]]
     lines += ["BAD    " + b for b in res["bad"]]
     lines += ["NOTE   " + n for n in res["notes"]]
@@ -678,11 +707,15 @@ def pr_section(res: dict) -> str:
             said = " — %s" % i["text"] if i["kind"] == "objection" else ""
             out.append("- **%s** `%s`%s, at `%s`%s — %s" % (i["kind"], i["key"], count, i["where"], said, i["answer"]))
         out.append("")
-    if issues or res["outside"]:
+    if issues or res["prior"] or res["outside"]:
         out += [ISSUES_HEADING, ""]
         if issues:
             out += ["Seen in the files of this change, and kept:", ""]
             out += ["- `%s` — %s — %s" % (i["key"], i["text"], i["answer"]) for i in issues]
+            out.append("")
+        if res["prior"]:
+            out += ["Older than this change, on lines it did not write:", ""]
+            out += ["- `%s` — %s" % (i["key"], i["text"]) for i in res["prior"]]
             out.append("")
         if res["outside"]:
             out += ["Seen in files this change does not touch:", ""]
@@ -698,7 +731,7 @@ def pr_problems(res: dict, body: str) -> list[str]:
     if n_open or res["bad"]:
         out.append("fact_gate.py: %d open item(s) and %d ruling(s) that are not valid: run it and answer each" % (n_open, len(res["bad"])))
     kept = [i for i in res["items"] if i["state"] == "ruled" and i["kind"] != "noticed"]
-    issues = [i for i in res["items"] if i["state"] == "ruled" and i["kind"] == "noticed"] + res["outside"]
+    issues = [i for i in res["items"] if i["state"] == "ruled" and i["kind"] == "noticed"] + res["prior"] + res["outside"]
     flat = body.replace("`", "")
     for heading, group in ((EXCEPTIONS_HEADING, kept), (ISSUES_HEADING, issues)):
         if not group:
@@ -866,23 +899,45 @@ def selftest() -> int:
         check("an OWNER-RULING id answers owner-accepted, and a commit outside the change fixes nothing",
               [i["state"] for i in res["items"] if i["kind"] == "noticed"] == ["ruled"] and any("is not in this change" in b for b in res["bad"]), (res["items"], res["bad"]))
 
-        res = judged("NOTICED: api/store.ts:40 — bug — the older compare reads a stale value",
-                     "NOTICED: api/store.ts:5 — bug — the new compare reads a stale value",
-                     "NOTICED: api/store.ts — race — two writers",
-                     "FACT-RULED: noticed api/store.ts:40 — follow-up: ENG-130 fixes the older compare",
-                     "FACT-RULED: noticed api/store.ts:5 — follow-up: ENG-131 fixes the new compare",
-                     "FACT-RULED: noticed api/store.ts — follow-up: ENG-132 serialises the two writers")
-        lines, _summary = render(res)
-        states = {i["key"]: (i["state"], i["written_here"]) for i in res["items"] if i["kind"] == "noticed"}
-        check("a defect in the older code of a touched file may be a follow-up with its tracker key; one within three lines of an added line, or with no line number, may not",
-              states == {"api/store.ts:40": ("ruled", False), "api/store.ts:5": ("open", True), "api/store.ts": ("open", True)}
-              and sum("on lines this change wrote" in b for b in res["bad"]) == 2, (states, res["bad"]))
-        check("an open NOTICED line says whether the change wrote the place",
-              any(l.startswith("OPEN   noticed      api/store.ts:5  — bug — the new compare reads a stale value  [lines of this change]") for l in lines), lines)
-        older = judged("NOTICED: api/store.ts:40 — bug — the older compare reads a stale value")
-        check("the older code is marked on its open line", any(l.endswith("[older code]") for l in render(older)[0]), render(older)[0])
+        put("api/long.ts", "".join("export const l%d = %d\n" % (n, n) for n in range(1, 61)))
+        run("add", "-A")
+        run("commit", "-q", "-m", "a long file")
+        long_base = run("rev-parse", "HEAD").strip()
+        put("api/long.ts", "".join("export const l%d = %d\n" % (n, 0 if n == 10 else n) for n in range(1, 61) if n != 40))
+        run("add", "-A")
+        run("commit", "-q", "-m", "change line 10, remove line 40")
+
+        def hunked(*log: str) -> dict:
+            return judge(repo, long_base, "HEAD", DOSSIER + "".join("- %s\n" % l for l in log), (Fake("values", []),))
+
+        res = hunked("NOTICED: api/long.ts:25 — bug — an older compare reads a stale value",
+                     "NOTICED: api/long.ts:50-55 — size — the function was already long")
+        lines, summary = render(res)
+        check("a NOTICED key on a changed file outside every hunk is pre-existing and does not hold the PR",
+              not res["items"] and not is_open(res) and [i["key"] for i in res["prior"]] == ["api/long.ts:25", "api/long.ts:50-55"]
+              and summary == "FACT-GATE: no item needs an answer" and sum(l.startswith("PRIOR  noticed") for l in lines) == 2, (res["items"], lines))
+        section = pr_section(res)
+        check("the PR description lists a pre-existing item, and the PR gate asks for it",
+              "- `api/long.ts:25` — bug — an older compare reads a stale value" in section and pr_problems(res, section) == []
+              and "## Known issues" in pr_problems(res, "")[0], (section, pr_problems(res, "")))
+        check("a pre-existing item joins the fix round only by its key",
+              noticed_to_fix(res, ["all"]) == ([], []) and noticed_to_fix(res, ["api/long.ts:25"]) == (["api/long.ts:25"], [])
+              and "CR-1" in crs_document(res, 1, ["api/long.ts:25"])[0])
+        res = hunked("NOTICED: api/long.ts:10 — bug — the new compare reads a stale value",
+                     "NOTICED: api/long.ts:2-9 — duplication — the range meets the hunk",
+                     "NOTICED: api/long.ts:39 — race — the removed line guarded this",
+                     "NOTICED: api/long.ts — race — two writers",
+                     "FACT-RULED: noticed api/long.ts:10 — follow-up: ENG-130 fixes the new compare",
+                     "FACT-RULED: noticed api/long.ts — follow-up: ENG-131 serialises the two writers")
+        check("a NOTICED key inside a hunk, or with no line number, still holds the PR, and a defect there is no follow-up",
+              [(i["key"], i["state"]) for i in res["items"]] == [(k, "open") for k in ("api/long.ts:10", "api/long.ts:2-9", "api/long.ts:39", "api/long.ts")]
+              and not res["prior"] and sum("on lines this change wrote" in b for b in res["bad"]) == 2, (res["items"], res["prior"], res["bad"]))
+        res = hunked("NOTICED: api/long.ts:25 — bug — an older compare reads a stale value",
+                     "FACT-RULED: noticed api/long.ts:25 — follow-up: ENG-132 fixes the older compare")
+        check("a ruling still answers a pre-existing item", [i["state"] for i in res["items"]] == ["ruled"] and not res["prior"] and not res["bad"], res)
         check("without the diff every NOTICED item counts as written by the change",
               noticed_items("- NOTICED: api/store.ts:40 — bug — x y z", {"api/store.ts"})[0][0]["written_here"] is True)
+        run("reset", "-q", "--hard", fix)
 
         # what a follow-up names is checked: a deferred id against the record, a dossier id against the dossiers
         dup = "NOTICED: api/store.ts:40 — duplication — the older compare is written twice"
@@ -994,7 +1049,7 @@ def selftest() -> int:
         with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
             code = main(["--root", repo, "--base", base, "--dossier", dos, "--crs", crs_path, "--fix-noticed", "api/none.ts:4"])
         check("a key that names no open noticed item is refused, with the open keys",
-              code == 2 and out.getvalue() == "" and "names no open `noticed` item of this change. Open: api/auth.ts:153, api/store.ts" in err.getvalue(), (code, err.getvalue()))
+              code == 2 and out.getvalue() == "" and "names no open or pre-existing `noticed` item of this change. Open: api/auth.ts:153, api/store.ts" in err.getvalue(), (code, err.getvalue()))
         with contextlib.redirect_stderr(io.StringIO()) as err:
             check("--fix-noticed without --crs is refused", main(["--root", repo, "--base", base, "--dossier", dos, "--fix-noticed", "all"]) == 2 and "give --crs" in err.getvalue())
         put("W-1.md", DOSSIER + "- NOTICED: api/auth.ts:153 — latent-bug — the call is not refused\n- NOTICED-FIXED: api/auth.ts:153 — %s the call is refused\n" % fix[:10])
@@ -1173,7 +1228,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1 if is_open(res) else 0
     to_fix, unknown = noticed_to_fix(res, args.fix_noticed)
     if unknown:
-        print("fact_gate: --fix-noticed %s names no open `noticed` item of this change. Open: %s"
+        print("fact_gate: --fix-noticed %s names no open or pre-existing `noticed` item of this change. Open: %s"
               % (", ".join(unknown), ", ".join(i["key"] for i in open_noticed(res)) or "none"), file=sys.stderr)
         return 2
     lines, summary = render(res)

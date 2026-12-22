@@ -117,8 +117,10 @@ It measures, on the lines this change wrote, what a reviewer would otherwise
 have to notice (a rule switched off, a value list or a function that now
 exists twice, a dependency nothing imports, a dropped result, a function past
 the length limit of the profile's `review.function_lines`). It reads every
-`NOTICED:` line that names a file of the change, every `OBJECTION:` line a
-review pass filed, and every ledger line whose triage set a request aside.
+`NOTICED:` line that names a file of the change (a line number outside every
+hunk of the change is pre-existing: `PRIOR`, not blocking). It reads every
+`OBJECTION:` line a review pass filed, and every ledger line whose triage set a
+request aside.
 It compares each member of `## Contract` with the code, because a signature
 that changed after the merge is a contract change nobody recorded.
 Before the first
@@ -135,9 +137,8 @@ joins this round's fix spawn, never a late one. Exit 1 means an item is open:
   and writes its ledger line. After the fix commit, log `NOTICED-FIXED:
   <path:line> — <commit> <what changed>`.
 - **Rule an item only when no change is the right answer**: the code is
-  right as it is, the owner accepted it, or it is in older code and a tracked
-  follow-up owns it. One line each: `FACT-RULED: <kind> <key> — <tag>:
-  <reason>`. The script prints the key, and refuses a tag that is not for the
+  right as it is, the owner accepted it, or a tracked follow-up owns it. One
+  line each: `FACT-RULED: <kind> <key> — <tag>: <reason>`. The script prints the key, and refuses a tag that is not for the
   kind or a reason that does not name what the tag needs.
 - **An open `objection` item has its own answers** (below, "Answer every
   objection before the fix round").
@@ -258,9 +259,10 @@ Detail: `ref_section` with `phase-7-conditional` and the heading "Resolve RULES 
   - **follow-up**: real, in code this change did not write, and it belongs
     to another owner, bug class or hardening track. No fix now: log `NOTICED:
     <path:line> — <kind> — <CR id> <issue>`; the PR description lists it
-    under `## Known issues`. In a file the change touched, `fact_gate.py`
-    holds it open until a `FACT-RULED: noticed <path:line> — follow-up: <id>`
-    line names what tracks it: a tracker key or a URL. Where the profile keeps
+    under `## Known issues`. On lines the change wrote, or with no line number,
+    `fact_gate.py` holds it open until a `FACT-RULED: noticed <path:line> —
+    follow-up: <id>` line names what tracks it: a tracker key or a URL. Where
+    the profile keeps
     the deferred report (`features.deferred: true`), the `D-<n>` that
     `build_records.py deferred add` prints also counts. The script refuses an
     id that tracks nothing. The CR is closed.
