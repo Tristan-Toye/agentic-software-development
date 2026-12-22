@@ -356,8 +356,10 @@ with the approval lint.
   `runs_overview`, `run_detail`, `deferred`, `stubs`, `stub_detail`, `questions`, `question`,
   `runner_log`. Act, exactly as the page's buttons: `answer_question`,
   `reply_question`, `message_run`, `run_control` (start, resume, stop,
-  fix-deferred), `plan_item`, `merge_preview`, `merge`, `block_ruling`,
-  `write_summary`, `refresh_usage`. A dashboard that is down is reported as
+  fix-deferred), `set_priority` (a dossier whose runs skip the slot queue and
+  the cap; references/runner.md, "Priority dossiers"), `plan_item`,
+  `merge_preview`, `merge`, `block_ruling`, `write_summary`,
+  `refresh_usage`. A dashboard that is down is reported as
   such. **Only sessions in this plugin's own repository** (any worktree of
   it; `ASD_RUNS_MCP_REPOS` widens the list) get the tools: elsewhere,
   runner stages and implementers included, `tools/list` is empty and a call

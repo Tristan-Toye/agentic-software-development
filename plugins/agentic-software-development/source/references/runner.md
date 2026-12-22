@@ -292,6 +292,22 @@ the recorded checkpoints.
   slot (N reserved for a, b)" or "waiting for the reserved slot of X", and the start event "using
   the reserved slot of X". With the file the dashboard (runs, stubs and, through them, the auto-work
   facts) lists only the active repos: `shared/questions/activerepos.ts`, applied in `candidateRoots`.
+  **Priority dossiers:** `run_dossier.py priority ID --on [--reason TEXT]`
+  (or `POST /api/runs/<repo>/<ID>/priority {"on": true, "reason": ".."}`, or
+  the runs MCP's `set_priority`) writes `<repo>.<ID>.priority.json` in the runs
+  dir; `--off` removes it, and `priority ID` alone shows it. Every run of a
+  priority dossier (its own key and its `.resolve-<pr>` runs; a `.plan-<D-n>`
+  run plans another dossier and is not covered) is admitted by `take_slot` at
+  once: no queue, no cap, fixed or paced, and the reserved slots do not hold it
+  back. A run already `queued` is admitted on its next poll once the mark is
+  set. The disk and VM floors still queue it. It records `priority: true` in
+  its runner state and the event "priority: skips the queue and the slot cap;
+  N runs working (cap C)". It counts as working for every other run (it
+  spends the same budget, so the others wait longer), but, like a run back
+  from testing over the cap, it never takes the slot a reserved repo is owed
+  (`slot_overflow`). The mark stays until cleared: the dossier's later stages,
+  owner answers and re-runs all skip the queue. The dashboard's run record
+  carries it as `priority` ({since, reason}, read fresh on every request).
   **`testing` releases the slot:** while the session is blocked on a long wait
   the runner records `testing` and `slot_census` does not count it, so queued
   runs may start (podcast W-007 once sat 35 min in the foreground on
