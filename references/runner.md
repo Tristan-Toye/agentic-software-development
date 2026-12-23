@@ -270,23 +270,20 @@ the recorded checkpoints.
   the `<repo>` of a run key; case is ignored):
   `{"name": "work", "dir": "~/.claude-work", "repos": ["shop-api", "shop-web"]}`.
   Only runs of those repos use that account: the first pick, the switch on a
-  usage limit or a signed-out account, the move to the account with the most
-  headroom, and the model calls of follow-up triage all skip it for any other
+  usage limit or a signed-out account, the move off a limit-marked account when a slot is granted, and the model calls of follow-up triage all skip it for any other
   repo. A run of a listed repo also uses the accounts without `repos`. An
   account without `repos` is open to every repo. A run never falls back to
   an account reserved for another repo: with its own accounts at their limit
   it pauses until one resets, and when every account is reserved for other
-  repos the start is refused with that reason. Under the paced cap a repo
-  also runs no more runs than the accounts it may use are paced for (at
-  least one), because the shared cap sums every account. A run that resumes
+  repos the start is refused with that reason. A run that resumes
   a session stays on its account until that stage ends; a changed `repos`
   applies from the next account choice. Set it with
   `setup_claude_account.sh NAME --repos a,b` or `--reserve NAME [a,b]`, or
   with **change** on the account's dashboard card; the dashboard shows "only a, b" on the account, and its "next runs use this"
   marks an open account while one exists (the owner's own agent uses that
   one). `run_dossier.py usage` still reads every account.
-- **Run slots:** at most `ASD_RUNNER_MAX_LIVE` runs (default 4; 0 = no limit)
-  work at once (unless the cap is paced, see "Slots that follow the budget"). A run takes a slot before each stage and after an owner's
+- **Run slots:** at most `ASD_RUNNER_MAX_LIVE` runs (fixed, default 5; 0 = no limit)
+  work at once, across all repos (see "Run slots: a fixed cap"). A run takes a slot before each stage and after an owner's
   answer; only `running` runs hold one. Without a free slot it records
   `queued` (`queued_since`) and waits, longest-queued first. A run the owner
   just answered queues first (`queued_first`): it already waited on the owner,
@@ -317,7 +314,7 @@ the recorded checkpoints.
   dir; `--off` removes it, and `priority ID` alone shows it. Every run of a
   priority dossier (its own key and its `.resolve-<pr>` runs; a `.plan-<D-n>`
   run plans another dossier and is not covered) is admitted by `take_slot` at
-  once: no queue, no cap, fixed or paced, and the reserved slots do not hold it
+  once: no queue, no cap, and the reserved slots do not hold it
   back. A run already `queued` is admitted on its next poll once the mark is
   set. The disk and VM floors still queue it. It records `priority: true` in
   its runner state and the event "priority: skips the queue and the slot cap;
@@ -661,65 +658,35 @@ the recorded checkpoints.
 - **Limits:** a run has no stage limit by default. `--max-stages N` stops
   it after N started stages (exit 4); 0 means no limit. A crash of the process counts as `FAILED`.
 
-## Slots that follow the budget
+## Run slots: a fixed cap
 
-Unless `ASD_RUNNER_ADAPTIVE=0` or `ASD_RUNNER_MAX_LIVE` is set (either keeps the
-fixed cap above, exactly), the number of runs that may work at once is paced by
-what the accounts have left.
+The number of runs that may work at once, across all repos, is a fixed number:
+5 by default, `ASD_RUNNER_MAX_LIVE` overrides it, and 0 means no limit. It does
+not follow the accounts' usage: it is a number the owner sets.
 
-- **Burn rate.** `r5` is the percentage points of an account's `five_hour`
-  window that one running run uses per hour; `r7` is the same for `seven_day`.
-  Each usage reading (`rate_limit_event`) is compared with the account's
-  previous one: delta used% divided by (runs in state `running` on that account
-  x delta hours). An interval that crosses a reset, runs over 2 h, has no run
-  working, or shows the percentage falling is skipped. An EWMA (alpha 0.2) per
-  window lives in `<usage dir>/burn.json` as the pooled rate, and each account
-  has its own EWMA and sample count (`{"rates": {...}, "by_account": {name:
-  {window: {"rate", "n"}}}, "last": {...}}`; a file without `by_account` still
-  loads). Accounts are different plans, so an account's own rate is used once
-  it has `ASD_BURN_MIN_SAMPLES` (3) samples in that window, else the pooled
-  rate, else the prior; the `accounts` rows of `slots-cap.json` say which
-  (`burn`, `burn_from`). The prior, until something is learned:
-  `five_hour` 6.0 and `seven_day` 0.5 points per run-hour. They come from this
-  machine's history: the runs' `.jsonl` `state` events give how many runs were
-  `running` over time (41 runs, 435 run-hours), `~/.claude/usage-log.jsonl`
-  gives the percentages (613 pairs in one window, at most 2 h apart: +1377
-  points over 208 run-hours = 6.6 for the 5-hour window, 0.58 for the weekly
-  one; per-window highs agree, as lower bounds because most hit 100).
-- **Per usable account** (configured in `accounts.json`, not limit-marked,
-  weekly window under 98%): with `h5`/`h7` the hours to the resets and margins
-  `m5 = 10`, `m7 = 5`,
-  `runs5 = (100 - m5 - used5) / (r5 x max(h5, 0.25))`,
-  `runs7 = (100 - m7 - used7) / (r7 x max(h7, 1))`,
-  `runs_a = max(0, min(runs5, runs7))`. A window that reset since the reading
-  counts as empty.
-- **Cap** = `clamp(floor(sum runs_a), ASD_RUNNER_MIN_LIVE (3), ASD_RUNNER_CAP_MAX (6))`.
-  With every account limit-marked the existing pause logic applies and the cap
-  is the minimum.
-- **Stale readings.** A reading older than 30 min, with no running run on the
-  account refreshing it, is refreshed by whichever runner is deciding, through
-  the tiny usage call (`run_dossier.py usage`), at most once per 15 min per
-  account (`<usage dir>/<account>.refresh`, with a lock file so several runners
-  do not all refresh). An account with no reading counts `4 / number of
-  accounts`; with no reading anywhere the cap is 4.
+- **Reservations still hold.** An account reserved for a repo (`repos` in
+  `accounts.json`) and the slots reserved for such a repo are unchanged: the
+  cap is shared, and a reserved repo keeps the slot it is owed.
+- **A usage limit.** A run that hits a usage limit switches to another account
+  of its repo that is not limited, or pauses until one resets (see the limit
+  pause above). While paused it re-checks the limit-marked accounts about once a
+  minute, refreshing each one's reading at most once per 15 min
+  (`ASD_PACE_REFRESH_S`, a lock file so several runners do not all refresh), so a
+  limit that ended early is noticed.
 - **Account at slot grant.** A run that starts a stage with no session to
-  resume (no `--resume`: a fresh session) is placed, when it is granted its
-  slot, on the account with the most paced headroom: the largest `runs_a` minus
-  the runs already working on that account. Limited accounts and accounts with
-  no reading are not chosen; a tie keeps the account it had. A run that resumes
-  a session keeps its account (the transcript lives in that account's config
-  dir) unless it is limited, as before. The event is `slot free on account
-  NAME (most headroom: ...)`. Not with a fixed cap.
-- **Never preempts.** A lower cap only stops admissions; a run that works
-  keeps working. The cap is cached for ~60 s (`ASD_PACE_TTL`) in
-  `<runs dir>/slots-cap.json` (`{cap, reason, ts, accounts, rates, ...}`), so
-  all runners agree. The dashboard's "Running now" header shows it ("4 working
-  · 5 slots", the reason on hover), and the `queued` event carries it: `queued:
-  3 of 3 runs are working (3 slots: main 5h 85% resets in 2.0h, ...)`.
+  resume (a fresh session) stays on its account unless that account is
+  limit-marked; then it moves, when it is granted its slot, to a usable account
+  of its repo. The event is `slot free on account NAME (account OLD is
+  limited); was on OLD`. A run that resumes a session keeps its account (the
+  transcript lives in that account's config dir).
+- **Never preempts.** A lower cap only stops admissions; a run that works keeps
+  working. The cap is written to `<runs dir>/slots-cap.json` (`{cap, reason,
+  ts}`; rewritten when it changes or is 5 min old) for the dashboard's "Running
+  now" header ("4 working · 5 slots", the reason on hover), and the `queued`
+  event carries it: `queued: 5 of 5 runs are working (5 slots (fixed)); ...`.
 
-Knobs: `ASD_RUNNER_ADAPTIVE` (`0` = fixed), `ASD_RUNNER_MAX_LIVE` (fixed cap),
-`ASD_RUNNER_MIN_LIVE` (3), `ASD_RUNNER_CAP_MAX` (6), `ASD_PACE_TTL` (60 s),
-`ASD_PACE_REFRESH_S` (900 s), `ASD_BURN_MIN_SAMPLES` (3), and for tests `ASD_RUNNER_NOW` (epoch seconds).
+Knobs: `ASD_RUNNER_MAX_LIVE` (cap, default 5), `ASD_PACE_REFRESH_S` (900 s), and
+for tests `ASD_RUNNER_NOW` (epoch seconds).
 
 ## Keep-alive pings
 
