@@ -484,6 +484,15 @@ A runaway agent stops two ways:
   exclusion guards traversal only, so a named record is corrupted anyway)
   unless it passes `--force-exclude`. `ASD_FIXER_GUARD=0` turns it off; it
   fails open.
+- **No kill by process name.** `shared/claude/bash-rules.ts` denies `pkill`,
+  `killall` and a `kill` whose PIDs come from `pgrep`, `pidof` or `ps | grep`
+  (substitution, pipe, input redirection, `xargs`, or a variable set on the same
+  line): such a kill
+  also stops the identical process of another worktree. `kill <pid>`, `kill $!`,
+  a search by parent (`-P <pid>`), a PID file
+  (`-F`), signal 0 and a lone `pgrep` pass. It applies
+  to every agent, the main session included, in a repository that holds
+  `.discovery/` (or a linked worktree of one). `ASD_BASH_RULES=0` turns it off.
 - **A Bash guard.** `hooks/hooks.json` runs `scripts/hooks/bash_guard.py`
   before every Bash call, in a repository that holds `.discovery/` only, and
   denies four shapes the learned rules name: a
