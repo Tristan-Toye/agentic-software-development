@@ -18,7 +18,8 @@ This hook is the check. It refuses a call when all of these hold:
      that ran in the background, or from the hand-back message that delivers the referee's report when the result
      of its spawn only names the agent (`origin.handback` of a queued command or a user record, linked to the spawn
      by its agent id). A referee continued with SendMessage (after its turn limit, or for more rulings) counts the
-     same way, from its hand-back or the notification of that call. One `VERDICT` line of one agent counts once.
+     same way, from its hand-back or the notification of that call, whether the call addresses it by agent id or
+     by the name or description of its spawn. One `VERDICT` line of one agent counts once.
 
 The check counts. It does not compare the text of a ruling with the text of its verdict: both stay in the
 transcript for the reader of the experiment (`ledger/token-spend.md`, C-145).
@@ -206,6 +207,7 @@ def session_counts(transcript: str) -> tuple[bool, int, int]:
     waiting: dict[str, int] = {}     # tool_use id -> ruling lines of a build-log write, or -1 for a referee spawn
     referees: dict[str, str] = {}    # tool_use id of a referee spawn or follow-up -> its agent id once known, else itself
     agents: set[str] = set()         # the agent id of every referee spawn, from the result of the spawn
+    names: dict[str, str] = {}       # name or description of a referee spawn -> its tool_use id
     said_by: set[tuple[str, str]] = set()   # (agent id, VERDICT line) of a result or a notification
     reports: set[tuple[str, str]] = set()   # (agent id, report) of every hand-back
     with open(transcript, encoding="utf-8", errors="replace") as fh:
@@ -224,7 +226,8 @@ def session_counts(transcript: str) -> tuple[bool, int, int]:
                 if isinstance(rec, dict):
                     reports.update(handbacks(rec))
             uses = '"tool_use"' in line and (REFEREE in line or "dossier_edit.py" in line or CHECKPOINT in line
-                                             or ("SendMessage" in line and any(a in line for a in agents)))
+                                             or ("SendMessage" in line and referees)
+                                             or (names and '"subagent_type"' in line))
             if not uses and not ('"tool_result"' in line and any(i in line for i in waiting)):
                 continue
             try:
@@ -239,12 +242,20 @@ def session_counts(transcript: str) -> tuple[bool, int, int]:
                     name = str(block.get("name", ""))
                     args = block.get("input") if isinstance(block.get("input"), dict) else {}
                     if name in ("Agent", "Task"):
-                        if str(args.get("subagent_type", "")).split(":")[-1] == REFEREE:
+                        called = [str(args[k]) for k in ("name", "description") if args.get(k)]
+                        if str(args.get("subagent_type", "")).split(":")[-1] != REFEREE:
+                            for label in called:    # a later agent of another type takes the name over
+                                names.pop(label, None)
+                        else:
+                            names.update((label, str(block.get("id"))) for label in called)
                             waiting[str(block.get("id"))] = -1
                             referees[str(block.get("id"))] = str(block.get("id"))
                     elif name == "SendMessage":
-                        if str(args.get("to", "")) in agents:
-                            referees[str(block.get("id"))] = str(args.get("to"))
+                        to = str(args.get("to", ""))
+                        if to not in agents and to in names:
+                            to = referees[names[to]]
+                        if to in agents:
+                            referees[str(block.get("id"))] = to
                     else:
                         count = sum(is_ruling(x) for x in call_lines(name, args)[0])
                         if count:
@@ -444,6 +455,17 @@ def selftest() -> int:
             stray = session("strayfollow", start, reply(small, ask), pointer, reply(small, use("s2", "SendMessage", to="zz", message="m")),
                             result("s2", "ok"), notice("s2", report), reply(small))
             check("a follow-up to an agent that is not a referee counts nothing", bool(bash(stray, arb)))
+            called = use("a1", "Agent", subagent_type=f"{PLUGIN}:{REFEREE}", description="Rule W-1 gaps", prompt="p")
+            called["input"]["name"] = "judge"
+            for label, to in (("name", "judge"), ("description", "Rule W-1 gaps")):
+                named = session("by" + label, start, reply(small, called), launched, notice("a1", "(partial result)"),
+                                reply(small, use("s1", "SendMessage", to=to, message="continue")), resumed, notice("s1", report), reply(small))
+                check(f"a follow-up addressed by the spawn's {label} counts its verdicts",
+                      bash(named, f"{arb} 'RULING: two'") is None and bool(bash(named, f"{arb} 'RULING: two' 'RULING: three'")))
+            taken = session("taken", start, reply(small, called), launched,
+                            reply(small, {**use("x1", "Agent"), "input": {"subagent_type": "Explore", "name": "judge"}}),
+                            reply(small, use("s1", "SendMessage", to="judge", message="m")), resumed, notice("s1", report), reply(small))
+            check("a name that a later agent of another type took over counts nothing", bool(bash(taken, arb)))
             both = session("both", start, reply(small, ask), launched,
                            notice("a1", report), peer("ag1"), reply(small))
             check("a report its notification counted does not count again from its hand-back",
