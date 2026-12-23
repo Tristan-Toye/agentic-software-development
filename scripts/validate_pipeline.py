@@ -7048,7 +7048,7 @@ def selftest_diagram_gate() -> bool:
 
 
 def selftest_dossier_lookup() -> bool:
-    """--pr-gate, plain --dossier, --pre-fanout and --diagram-gate from a build worktree with no `.discovery/`: an ID
+    """--pr-gate, plain --dossier, --pre-fanout, --diagram-gate and --branch-rule from a build worktree with no `.discovery/`: an ID
     resolves in the main checkout, a path is read as given. A line only that dossier holds proves which file was read."""
     print("\n--- selftest: the gates and validation find their dossier ---")
     if not shutil.which("git"):
@@ -7142,6 +7142,17 @@ def selftest_dossier_lookup() -> bool:
                  "SETTLED at stage 3: diagram c4-a unchanged" in got, got)
         got = run("--diagram-gate", "--base", "main", "--dossier", "W-099")
         case("the diagram gate says an unknown ID was not read", "W-099" in got and "was not read" in got, got)
+
+        # --branch-rule: the answer is read from that dossier, and no dossier is never a "no"
+        dossier.write_text(dossier.read_text().replace("## Acceptance criteria\n",
+                                                       "## Acceptance criteria\n\n- A failed flush is retried once.\n", 1))
+        for label, value in (("an ID", "W-014"), ("an absolute path", str(dossier))):
+            got = run("--branch-rule", "--dossier", value)
+            case(f"--branch-rule takes {label}", "DECISION: yes" in got, got)
+        for label, extra in (("an unknown ID", ["--dossier", "W-099"]), ("no --dossier", [])):
+            got = run("--branch-rule", *extra)
+            case(f"--branch-rule with {label} says why and gives no answer",
+                 "DEFECT" in got and "DECISION:" not in got, got)
 
         # committed mode: with build logs of equal length, --root's own copy is the one read
         own = wt / ".discovery" / "dossiers"
@@ -7328,7 +7339,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.branch_rule:
-        words = branch_markers(_dossier_text(root, dossier_id=args.dossier or "")) if args.dossier else []
+        path, why = find_dossier(root, args.dossier)
+        if not path:
+            print(f"DEFECT  --branch-rule: {why or 'requires --dossier'}; no DECISION")
+            return 1
+        words = branch_markers(path.read_text(encoding="utf-8"))
         print("DECISION: " + ("yes" if words else "no") + (" (" + ", ".join(words) + ")" if words else ""))
         return 0
 
