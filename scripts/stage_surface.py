@@ -584,7 +584,10 @@ TS_IMPORT = re.compile(r"""^[ \t]*import\s+(?:type\s+)?((?:/\*(?:[^*]|\*(?!/))*\
 TS_EXPORT = re.compile(r"""^[ \t]*export\s+(?:type\s+)?(\{[^}]*\}|\*(?:\s*as\s+[\w$]+)?)(\s*from\s*["']([^"']+)["'])?""", re.M)
 COMMENT = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
 PY_FROM = re.compile(r"^[ \t]*from\s+(\.*[\w.]*)\s+import\s+(\([^)]*\)|[^\n]+)", re.M)
-TS_EXTS = (".ts", ".tsx", ".js", ".jsx", ".mjs")
+TS_EXTS = (".ts", ".tsx", ".d.ts", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".d.mts", ".d.cts")  # in probe order
+# the sources TypeScript tries for a specifier that names the emitted file, before that file itself
+TS_OF_JS = {".js": (".ts", ".tsx", ".d.ts"), ".jsx": (".tsx", ".ts", ".d.ts"),
+            ".mjs": (".mts", ".d.mts"), ".cjs": (".cts", ".d.cts")}
 MAX_SIGNATURE_LINES = 30
 
 
@@ -640,8 +643,14 @@ def imported_names(text: str, lang: str) -> list[tuple[str, list[str]]]:
 # - A specifier that is not relative and matches no pattern is looked up under `baseUrl`.
 # - `extends`: the base loads first and the extending config overrides it (`paths` as a whole). In an array a
 #   later entry wins. A relative path belongs to the file that holds it; `${configDir}` to the config that
-#   extends. A package `extends` is skipped: node_modules is not in the git tree.
-# Not read: the `references` of a solution-style config, and `include` / `files` (the nearest config counts).
+#   extends. A package `extends` is read only when the tree holds `node_modules/<package>` (its package.json
+#   is not consulted).
+# - A config covers a file that `files` lists, or that `include` matches and `exclude` does not. With no
+#   `files` and no `include`, `include` is `**/*` under the config's directory. An `include` entry whose last
+#   segment has no `.`, `*` or `?` is a directory.
+# - The config of a file is the nearest one that covers it, itself or through one of its `references` (a
+#   solution-style config). `references` do not nest here. When none covers the file, the nearest config
+#   applies, then the `paths` of each project it references, in order.
 CONFIG_NAMES = ("tsconfig.json", "jsconfig.json")
 JSON_STRING = r'("(?:\\.|[^"\\\n])*")'
 
@@ -662,49 +671,114 @@ def _join(*parts: str) -> str:
     return "" if path == "." else path
 
 
+def _extended(holder: str, name: str, read) -> str | None:
+    """The config file that the `extends` entry `name` of a config in `holder` names, or None."""
+    if name.startswith("."):
+        bases = [_join(holder, name)]
+    elif name.startswith("/"):
+        return None
+    else:  # a package: probed in each node_modules on the way up
+        bases = []
+        here = holder
+        while True:
+            bases.append(_join(here, "node_modules", name))
+            if not here:
+                break
+            here = os.path.dirname(here)
+    for base in bases:
+        for cand in (base, base + ".json", base + "/tsconfig.json"):
+            if read(cand).lstrip("\ufeff \t\r\n").startswith(("{", "/")):
+                return cand
+    return None
+
+
 def _config_options(path: str, read, seen: frozenset) -> dict:
-    """{"baseUrl" | "paths": (directory of the config that holds it, value)} of `path` and what it extends."""
+    """{option: (directory of the config that holds it, value)} of `path` and what it extends, for the
+    options that resolve an import or say which files a config covers."""
     data = parse_jsonc(read(path))
+    holder = os.path.dirname(path)
     out: dict = {}
     extends = data.get("extends")
-    for base in extends if isinstance(extends, list) else [extends]:
-        if not isinstance(base, str) or not base.startswith("."):
-            continue
-        target = _join(os.path.dirname(path), base)
-        if not target.endswith(".json") and not read(target).lstrip().startswith(("{", "/")):
-            target += ".json"
-        if target not in seen and target != path:
+    for name in extends if isinstance(extends, list) else [extends]:
+        target = _extended(holder, name, read) if isinstance(name, str) else None
+        if target and target != path and target not in seen:
             out.update(_config_options(target, read, seen | {path}))
     options = data.get("compilerOptions")
     options = options if isinstance(options, dict) else {}
-    for key, kind in (("baseUrl", str), ("paths", dict)):
-        if isinstance(options.get(key), kind):
-            out[key] = (os.path.dirname(path), options[key])
+    for source, key, kind in ((options, "baseUrl", str), (options, "paths", dict), (data, "include", list),
+                              (data, "exclude", list), (data, "files", list)):
+        if isinstance(source.get(key), kind):
+            out[key] = (holder, source[key])
     return out
 
 
-def ts_config(here: str, read, configs: dict) -> tuple[str | None, dict[str, list[str]]]:
-    """(baseUrl directory or None, {pattern: repo-relative targets}) of the config nearest to directory
-    `here`. `configs` caches the answer per directory."""
-    if here in configs:
-        return configs[here]
-    path = next((p for p in (_join(here, n) for n in CONFIG_NAMES) if read(p)), None)
-    if path is None:
-        configs[here] = ts_config(os.path.dirname(here), read, configs) if here else (None, {})
-        return configs[here]
+def _glob(pattern: str) -> re.Pattern:
+    """An `include` / `exclude` entry, already repo-relative, as a regex over file paths."""
+    if not re.search(r"[.*?]", pattern.rsplit("/", 1)[-1]):
+        pattern = _join(pattern, "**/*") if pattern else "**/*"
+    parts = re.split(r"(\*\*/|\*\*|\*|\?)", pattern)
+    wild = {"**/": "(?:[^/]*/)*", "**": ".*", "*": "[^/]*", "?": "[^/]"}
+    return re.compile("".join(wild.get(part, re.escape(part)) for part in parts) + r"\Z")
+
+
+def _load_config(path: str, read, configs: dict) -> dict:
+    """One config file, ready to use: `base`, `paths`, what it covers and the projects it references."""
+    if ("file", path) in configs:
+        return configs["file", path]
     options = _config_options(path, read, frozenset())
+    here = os.path.dirname(path)
 
     def anchor(holder: str, value: str) -> str:
         if value.startswith("${configDir}"):
-            return _join(os.path.dirname(path), "./" + value[len("${configDir}"):].lstrip("/"))
+            return _join(here, "./" + value[len("${configDir}"):].lstrip("/"))
         return _join(holder, value)
+
+    def entries(key: str) -> list[str]:
+        holder, values = options.get(key, ("", []))
+        return [anchor(holder, v) for v in values if isinstance(v, str)]
 
     base = anchor(*options["baseUrl"]) if "baseUrl" in options else None
     holder, table = options.get("paths", ("", {}))
     paths = {key: [anchor(holder if base is None else base, t) for t in targets if isinstance(t, str)]
              for key, targets in table.items() if isinstance(targets, list)}
-    configs[here] = (base, paths)
-    return configs[here]
+    include = entries("include") if "include" in options or "files" in options else [here]
+    refs = []
+    listed = parse_jsonc(read(path)).get("references")  # never inherited
+    for ref in listed if isinstance(listed, list) else []:
+        if isinstance(ref, dict) and isinstance(ref.get("path"), str):
+            target = _join(here, ref["path"])
+            refs.append(target if target.endswith(".json") else _join(target, "tsconfig.json"))
+    configs["file", path] = {"base": base, "paths": paths, "files": set(entries("files")), "refs": refs,
+                             "include": [_glob(p) for p in include], "exclude": [_glob(p) for p in entries("exclude")]}
+    return configs["file", path]
+
+
+def _covers(config: dict, rel: str) -> bool:
+    return rel in config["files"] or (any(g.match(rel) for g in config["include"])
+                                      and not any(g.match(rel) for g in config["exclude"]))
+
+
+def ts_configs(from_rel: str, read, configs: dict) -> list[dict]:
+    """The configs that resolve the imports of `from_rel`, in the order to try: the one that covers it, or
+    else the nearest one and the projects it references. `configs` caches each file and directory."""
+    here = os.path.dirname(from_rel)
+    nearest: list[dict] = []
+    while True:
+        if ("dir", here) not in configs:
+            configs["dir", here] = next((p for p in (_join(here, n) for n in CONFIG_NAMES) if read(p)), None)
+        path = configs["dir", here]
+        if path:
+            config = _load_config(path, read, configs)
+            referenced = [_load_config(r, read, configs) for r in config["refs"] if read(r)]
+            # a root that covers everything by default but maps nothing is a solution file all the same
+            own = _covers(config, from_rel) and (config["paths"] or config["base"] is not None or not referenced)
+            covering = [config] if own else [r for r in referenced if _covers(r, from_rel)][:1]
+            if covering:
+                return covering
+            nearest = nearest or [config] + referenced
+        if not here:
+            return nearest
+        here = os.path.dirname(here)
 
 
 def match_paths(paths: dict[str, list[str]], spec: str) -> tuple[str, list[str]] | None:
@@ -722,15 +796,15 @@ def match_paths(paths: dict[str, list[str]], spec: str) -> tuple[str, list[str]]
 
 def path_alias(spec: str, from_rel: str, read, configs: dict) -> bool:
     """True when a `paths` entry other than a `*` catch-all maps `spec` to files of the repository."""
-    hit = match_paths(ts_config(os.path.dirname(from_rel), read, configs)[1], spec)
-    return bool(hit) and hit[0] != "*" and any("node_modules" not in t for t in hit[1])
+    hits = [match_paths(c["paths"], spec) for c in ts_configs(from_rel, read, configs)]
+    return any(hit and hit[0] != "*" and any("node_modules" not in t for t in hit[1]) for hit in hits)
 
 
 def resolve_module(spec: str, lang: str, from_rel: str, read, configs: dict | None = None) -> tuple[str, str] | None:
     """(repo-relative path, text) of the repository file an import names, or None (a package, a missing
     file). `read(rel)` returns the file's text or "". A TS specifier resolves when relative, through the
-    `paths` of the nearest tsconfig.json / jsconfig.json, or from its `baseUrl`; `configs` caches the
-    configs across calls that share one `read`. A Python one resolves relative to the importing file, or
+    `paths` of the tsconfig.json / jsconfig.json that covers the importing file, or from its `baseUrl`;
+    `configs` caches the configs across calls that share one `read`. A Python one resolves relative to the importing file, or
     from the root or `src/`."""
     here = os.path.dirname(from_rel)
     cands: list[str] = []
@@ -740,12 +814,14 @@ def resolve_module(spec: str, lang: str, from_rel: str, read, configs: dict | No
         elif spec.startswith("/"):
             return None
         else:
-            base_url, paths = ts_config(here, read, {} if configs is None else configs)
-            hit = match_paths(paths, spec)
-            bases = hit[1] if hit else [] if base_url is None else [_join(base_url, spec)]
+            bases = []
+            for config in ts_configs(from_rel, read, {} if configs is None else configs):
+                hit = match_paths(config["paths"], spec)
+                bases += hit[1] if hit else [] if config["base"] is None else [_join(config["base"], spec)]
         for base in bases:
-            stem = re.sub(r"\.(?:m?js|jsx)$", "", base)
-            cands += [base] + [stem + e for e in TS_EXTS] + [stem + "/index" + e for e in TS_EXTS]
+            stem, ext = os.path.splitext(base)
+            cands += [stem + e for e in TS_OF_JS.get(ext, ())] + [base]
+            cands += [base + e for e in TS_EXTS] + [base + "/index" + e for e in TS_EXTS]
     else:
         dots = len(spec) - len(spec.lstrip("."))
         mod = spec.lstrip(".").replace(".", "/")
@@ -1143,6 +1219,47 @@ def selftest() -> int:
         for spec in ("@app/gone", "@/gone"):
             got, miss = closure(dict(config, **{"a.ts": "import { D } from \"%s\"\nexport interface R { d: D }\n" % spec}), ("a.ts", "R"))
             ok("#929: %s with no file is reported" % spec, "UNRESOLVED: D " in miss, miss)
+        # --- #929: solution-style configs, `include` / `files`, and every TS extension ---
+        def paths_to(folder: str, **extra) -> str:
+            return json.dumps(dict({"compilerOptions": {"paths": {"@/*": ["./%s/*" % folder]}}}, **extra))
+
+        tree = {"web/foo.ts": body, "node/foo.ts": body, "any/foo.ts": body}
+        fs = dict(tree, **{"tsconfig.json": '{"files": [], "references": [{"path": "./tsconfig.node.json"}, {"path": "./app"}]}',
+                           "tsconfig.node.json": paths_to("node", include=["vite.config.ts", "tools/**/*.ts"]),
+                           "app/tsconfig.json": paths_to("../web", include=["../src"])})
+        for frm, want in (("src/deep/a.ts", "web/foo.ts"), ("vite.config.ts", "node/foo.ts"), ("tools/a/b.ts", "node/foo.ts"),
+                          ("tools/b.ts", "node/foo.ts"), ("other/a.ts", "node/foo.ts")):
+            ok("#929: a solution config gives %s the referenced project that covers it" % frm,
+               where(fs, "@/foo", frm) == want, where(fs, "@/foo", frm))
+        fs["tsconfig.node.json"] = '{"include": ["vite.config.ts"]}'
+        ok("#929: with no covering project each referenced `paths` is tried", where(fs, "@/foo", "other/a.ts") == "web/foo.ts",
+           where(fs, "@/foo", "other/a.ts"))
+        fs = dict(tree, **{"tsconfig.json": paths_to("any"), "app/tsconfig.json": paths_to("../web", files=["main.ts"])})
+        ok("#929: a listed file takes its config", where(fs, "@/foo", "app/main.ts") == "web/foo.ts", where(fs, "@/foo", "app/main.ts"))
+        ok("#929: a config that does not cover the file gives way to one that does",
+           where(fs, "@/foo", "app/x.ts") == "any/foo.ts", where(fs, "@/foo", "app/x.ts"))
+        fs["tsconfig.json"] = paths_to("any", include=["lib"])
+        ok("#929: with no covering config the nearest one applies", where(fs, "@/foo", "app/x.ts") == "web/foo.ts",
+           where(fs, "@/foo", "app/x.ts"))
+        fs = dict(tree, **{"tsconfig.json": paths_to("any"),
+                           "app/tsconfig.json": paths_to("../web", include=["**/*"], exclude=["**/*.test.ts"])})
+        ok("#929: an excluded file is not covered", where(fs, "@/foo", "app/a.test.ts") == "any/foo.ts",
+           where(fs, "@/foo", "app/a.test.ts"))
+        fs = dict(tree, **{"tsconfig.json": '{"extends": "@org/cfg"}',
+                           "node_modules/@org/cfg/tsconfig.json": paths_to("../../../any")})
+        ok("#929: a package `extends` is read when the repository holds it", where(fs, "@/foo") == "any/foo.ts", where(fs, "@/foo"))
+        for name, spec in (("m.mts", "./m"), ("m.cts", "./m"), ("m.d.ts", "./m"), ("m.d.mts", "./m"), ("m.d.cts", "./m"),
+                           ("m/index.mts", "./m"), ("m/index.d.ts", "./m"), ("m.ts", "./m.js"), ("m.d.ts", "./m.js"),
+                           ("m.mts", "./m.mjs"), ("m.cts", "./m.cjs"), ("m.d.cts", "./m.cjs"), ("m.tsx", "./m.jsx")):
+            fs = {"src/" + name: body, "tsconfig.json": paths_to("src")}
+            for how, wanted in (("relative", spec), ("alias", "@/" + spec[2:])):
+                ok("#929: %s %s finds %s" % (how, wanted, name), where(fs, spec if how == "relative" else wanted) == "src/" + name)
+        ok("#929: `./m.js` takes the TypeScript source over the emitted file",
+           where({"src/m.js": body, "src/m.ts": body}, "./m.js") == "src/m.ts")
+        ok("#929: `./m` takes a declaration file over a JavaScript one",
+           where({"src/m.js": body, "src/m.d.ts": body}, "./m") == "src/m.d.ts")
+        got, miss = closure({"a.ts": "import { D } from \"./d.mjs\"\nexport interface R { d: D }\n", "d.mts": shape_d}, ("a.ts", "R"))
+        ok("#929: a `.mts` module is read", "const shape" in got and miss == "", (got, miss))
         ok("a surface with no header is reported", any("no stage_surface header" in b for b in check(tmp, raw)))
     for f in fails:
         print("SELFTEST FAIL", f)

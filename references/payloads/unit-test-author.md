@@ -290,7 +290,8 @@ staged contract can never leak into a commit.
   `compose_payloads.py` adds a `# type-source <name>` block for that
   declaration and for each name it uses in turn, through relative imports,
   re-exports, namespace imports and default imports too. It follows the
-  `paths` and `baseUrl` of the nearest `tsconfig.json` or `jsconfig.json`, so an
+  `paths` and `baseUrl` of the `tsconfig.json` or `jsconfig.json` that covers
+  the file, a referenced project of a solution config included, so an
   import through a path alias works as a relative one does. The block of a
   private one says `module-private: read-only reference, cannot be imported`.
   No block holds a function body: each body shows as `{ ... }`. A name that
