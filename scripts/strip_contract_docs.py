@@ -671,7 +671,7 @@ def leftover_text(rel: str, text: str, base_text: str | None, names: set[str] | 
     if not lang:
         return []
     lines = text.split("\n")
-    base_set = {ln.strip() for ln in (base_text or "").split("\n") if ln.strip()}
+    base_set = {ln.strip() for ln in (base_text or "").split("\n")}
     out: list[Edit] = []
     for block in doc_blocks(lines, lang):
         if not on_surface(block, names):
@@ -1212,6 +1212,12 @@ def selftest() -> int:
     check("shapes: a base comment and a lint directive are no leftover",
           leftover_text("z.ts", jsdoc_base, jsdoc_base, {"z"}) == []
           and leftover_text("d.ts", "// oxlint-disable-next-line x -- why\nexport const k = 1\n", "", {"k"}) == [])
+    blank_base = 'def f():\n    """One.\n\n    Two."""\n    return 1\n'
+    blank_head = blank_base.replace("return 1", "return 2")
+    check("shapes: a base docstring with a blank line is no leftover",
+          leftover_text("b.py", blank_head, blank_base, None) == [])
+    check("shapes: a new docstring with a blank line is a leftover",
+          len(leftover_text("b.py", blank_base, "def f():\n    return 1\n", None)) == 1)
     check("shapes: the single-line `// @invariant` form is no leftover",
           leftover_text("t.ts", "// @invariant z never throws\nexport function z(): void {}\n", "", {"z"}) == [])
 
