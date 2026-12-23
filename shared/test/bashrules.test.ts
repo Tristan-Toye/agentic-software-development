@@ -122,6 +122,16 @@ for (const c of [
   'bash <<< "echo pkill"', 'cat <<< "pkill x"', 'bash run.sh <<< "pkill x"',
 ]) check(`kill by name allowed: ${c}`, killByName(c) === undefined)
 
+for (const c of [
+  "A=($(pgrep x)); kill ${A[@]}", "A+=($(pgrep x)); kill ${A[@]}", 'A=(); A+=($(pidof x)); kill -9 "${A[@]}"', 'A=("$(pgrep x)"); kill "${A[0]}"',
+  "P=$(pgrep x); A=($P); kill ${A[@]}", 'A=($(pgrep x)); for p in "${A[@]}"; do kill $p; done', "A=(\n  $(pgrep x)\n); echo ${A[@]} | xargs kill",
+  "declare -a A=($(ps aux | grep x | awk '{print $2}')); kill ${A[@]}", "P+=$(pgrep x); kill $P",
+]) check(`kill by name refused: ${c}`, killByName(c) !== undefined)
+for (const c of [
+  "A=(123 456); kill ${A[@]}", "A=($!); A+=($!); kill ${A[@]}", "A=($(cat x.pid)); kill ${A[@]}", "A=(pkill node); echo ${A[@]}",
+  "A=(\n  killall\n  node\n)", "A=($(pgrep x)); echo ${A[@]}",
+]) check(`kill by name allowed: ${c}`, killByName(c) === undefined)
+
 // ---- the hook, as Claude Code runs it ---------------------------------------------------------------------------
 const tmp = mkdtempSync(join(tmpdir(), "bashrules-"))
 const fake = join(tmp, "plugin")

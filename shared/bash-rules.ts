@@ -140,7 +140,8 @@ class Scanner {
   constructor(readonly s: string, readonly out: string[][], readonly depth: number, readonly trace?: Trace) {}
 
   // Scans from i until the `closer` (")" or "`") at this nesting, or the end; returns the index after it.
-  run(start: number, closer: "" | ")" | "`"): number {
+  // `arrayOf`: these are the elements of that command's array `A=(...)`: words, not commands; only their substitutions run.
+  run(start: number, closer: "" | ")" | "`", arrayOf?: string[]): number {
     const { s } = this
     let words: string[] = []
     let word = ""
@@ -180,7 +181,10 @@ class Scanner {
     const endCommand = () => {
       endWord()
       skip = false
-      if (words.length) {
+      if (words.length && arrayOf) {
+        for (const w of words) addInput(this.trace, arrayOf, w, true)
+        fed = []
+      } else if (words.length) {
         this.out.push(words)
         this.trace?.fed.set(words, fed)
         this.trace?.up.set(words, up)
@@ -220,6 +224,8 @@ class Scanner {
         }
         i = sub(() => this.run(i + 1, "`"))
         inWord = true
+      } else if (c === "(" && inWord && /^[A-Za-z_]\w*\+?=$/.test(word)) {
+        i = sub(() => this.run(i + 1, ")", words))
       } else if (c === "(" ) {
         endCommand()
         openGroup(this.out.length)
@@ -490,7 +496,7 @@ export function killByName(line: string, depth = 0): string | undefined {
     const piped = carriesPids(stages) || stages.some((w) => carriesPids(trace.fed.get(w) ?? []))
     const around = (trace.closers.get(raw) ?? []).some((c) => carriesPids(trace.fed.get(c) ?? []) || readsTainted(c))
     for (const word of raw) {
-      const assigned = /^([A-Za-z_]\w*)=/.exec(word)
+      const assigned = /^([A-Za-z_]\w*)\+?=/.exec(word)
       if (assigned && fed) tainted.add(assigned[1])
     }
     const w = bareCommand(raw)
