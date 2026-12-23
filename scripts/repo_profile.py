@@ -429,6 +429,29 @@ def feature(root: str, name: str) -> bool:
     return bool(load(root)["features"].get(name, False))
 
 
+def glossary_file(root: str, profile: dict) -> tuple[str | None, str | None]:
+    """(the glossary file of ROOT, a warning). Both None without a `glossary` key; a key that names no file under
+    ROOT gives the warning alone. A missing glossary is never an error."""
+    rel = profile.get("glossary")
+    if not rel:
+        return None, None
+    path = rel if os.path.isabs(rel) else os.path.join(root, rel)
+    if os.path.isfile(path):
+        return path, None
+    return None, f"repo profile key `glossary` names {rel}, which does not exist under {root}"
+
+
+def path_warnings(root: str, profile: dict) -> list[str]:
+    """What the profile names and the checkout holding ROOT lacks, for the session start and `check`."""
+    try:
+        p = subprocess.run(["git", "-C", root, "rev-parse", "--show-toplevel"], capture_output=True, text=True, timeout=20)
+        top = p.stdout.strip() if p.returncode == 0 and p.stdout.strip() else root
+    except (OSError, subprocess.TimeoutExpired):
+        top = root
+    warning = glossary_file(top, profile)[1]
+    return [f"{warning}; fix or remove the key in the profile"] if warning else []
+
+
 def summary(root: str) -> str:
     """What a session in this repository reads first: only what differs from the defaults. Empty without a file."""
     path = where(root)
@@ -452,6 +475,8 @@ def summary(root: str) -> str:
     walk(prof, base, "")
     if len(lines) == 4:
         lines.append("- (no setting differs from the defaults)")
+    for warning in path_warnings(root, prof):
+        lines += ["", f"**WARNING:** {warning}. Tell the user."]
     if prof.get("delivery", {}).get("host") == "bitbucket":
         lines += ["", "**The git host is Bitbucket, and `gh` does not work here.** Wherever a phase text or command says "
                   "`gh pr …` or `gh run …`, run the same arguments through "
@@ -718,6 +743,21 @@ def selftest() -> int:
                 json.dump({"auto_work": {"followups": "approve"}}, f)
             check("auto_work.followups: approve loads over the default auto",
                   load(repo)["auto_work"]["followups"] == "approve" and defaults()["auto_work"]["followups"] == "auto")
+            with open(inrepo, "w") as f:
+                json.dump({"glossary": "docs/GLOSSARY.md"}, f)
+            warned = summary(repo)
+            check("summary: a missing glossary is a warning naming key and path",
+                  "WARNING" in warned and "`glossary`" in warned and "docs/GLOSSARY.md" in warned)
+            cli = [sys.executable, os.path.abspath(__file__), "check", "--root", repo]
+            r = subprocess.run(cli, capture_output=True, text=True, env=os.environ)
+            check("CLI check: a missing glossary warns and passes",
+                  r.returncode == 0 and "warning:" in r.stdout and "docs/GLOSSARY.md" in r.stdout)
+            os.makedirs(os.path.join(repo, "docs"))
+            with open(os.path.join(repo, "docs", "GLOSSARY.md"), "w") as f:
+                f.write("# Glossary\n")
+            os.makedirs(os.path.join(repo, "src"))
+            check("summary: a glossary that exists is not warned about, from a subdirectory too",
+                  "WARNING" not in summary(repo) and path_warnings(os.path.join(repo, "src"), load(repo)) == [])
             _selftest_stale(td, check)
     finally:
         for k, v in saved.items():
@@ -751,11 +791,14 @@ def main() -> int:
             if not path:
                 print("ok: no profile file, the defaults apply")
                 return 0
-            problems = validate(_merge(defaults(), read_file(path)))
+            merged = _merge(defaults(), read_file(path))
+            problems = validate(merged)
             for p in problems:
                 print(f"{path}: {p}")
             if problems:
                 return 1
+            for warning in path_warnings(os.path.abspath(a.root), merged):
+                print(f"warning: {path}: {warning}")
             print(f"ok: {path}")
         elif a.action == "show":
             print(json.dumps(load(a.root), indent=2))
