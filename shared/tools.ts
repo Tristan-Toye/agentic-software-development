@@ -10,8 +10,8 @@ import { MAX_SUMMARY_CHARS, TOOL as CHECKPOINT } from "./checkpoint"
 // live here once. phase_checkpoint has no execute: the MCP server handles it.
 //
 // The code_* tools wrap scripts/code_nav.py, which parses Rust (tokenizer-exact brace
-// matching), C# (masked-source brace scanner), Python (ast), TypeScript and JavaScript (the target repo's own
-// TypeScript compiler when it is installed, else a masked-source scanner) and Markdown (headings, fences respected)
+// matching), C# (masked-source brace scanner), Python (ast), TypeScript and JavaScript
+// (masked-source scanner) and Markdown (headings, fences respected)
 // and returns one item or one section, bounded in size. They hold no state and persist nothing. The repository
 // profile (`nav.*`) chooses which of them a repository offers: navTools() below, and code_nav.py refuses the same
 // requests itself (exit 3), so the script fallback behaves like the tools.
@@ -207,9 +207,8 @@ export const TOOLS: ToolDef[] = [
       "or every USE of a field, enum variant, const, static, property, getter or event (no call parentheses; the declaration is " +
       "not listed): one row per " +
       "site, `path:line  enclosing_item  [exact|inferred]  — source line`, sorted by path and line. Rust asks " +
-      "rust-analyzer first (incoming calls; references for a field, variant, const or static), TypeScript the repo's own compiler " +
-      "(the tsconfig nearest the definition, path aliases included; incoming calls, or findReferences for a property, getter " +
-      "or const) (rows `exact`, hard time limit, then falls back); otherwise, and for Python and C#, " +
+      "rust-analyzer first (incoming calls; references for a field, variant, const or static; rows `exact`, hard time limit, " +
+      "then falls back); otherwise, and for TypeScript, JavaScript, Python and C#, " +
       "rows come from a name search (`inferred`: they may include same-named functions of other types; comments " +
       "and string literals are skipped). Skips target/, .git/, node_modules/, .venv/. Pass `path` (the defining " +
       "file) when the name is ambiguous.",
