@@ -113,7 +113,12 @@ the recorded checkpoints.
       never asked: it is repaired and proven, or the run stops with `STACK-ENV:
       stopped`). See "Standing repair" below.
     - `RUNNER: DONE` — the dossier is finished: the runner records `done`
-      and exits 0.
+      and exits 0. For `/work-on` it checks that first: the dossier's
+      `status:` is `pr`, `done` or `dropped` (the checkout's copy, or in
+      committed mode the newest commit of the file on any branch). Else the
+      session is told once to finish the remaining phases; a second `DONE`
+      ends the run `stopped` with `needs attention: ...` (exit 4), and Resume
+      carries on from the checkpoints.
     - `RUNNER: REPLAN <why>` — the owner ruled the dossier back to `/plan`
       (or the build showed it must be re-planned and the owner agreed). Not
       a failure and not a question: the runner sets the dossier's `status:`
