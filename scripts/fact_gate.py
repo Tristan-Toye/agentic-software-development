@@ -27,7 +27,7 @@ Prints one line per item, open ones first, then one summary line:
     OPEN   objection    OBJECTION-design-1  — apps/api/mint.ts:40  should-fix — the mint returns expiresInSeconds, and no client reads it
     RULED  value-set    apps/api/kinds.ts [active,closed,+2]  — owner-accepted: DR-4 keeps the worker free of the API package
     FIXED  noticed      apps/api/poll.ts:74  — 1a2b3c4 the poller waits for the lock
-    BAD    FACT-RULED: discarded apps/api/bind.ts bindChat — follow-up: later  (the tag `follow-up` is not for a discarded outcome)
+    BAD    FACT-RULED: twin apps/api/bind.ts bindChat — later: in another change  (the tag `later` is not one of the tags)
     FACT-GATE: 9 items, 6 answered, 3 open | FACT-GATE: no item needs an answer
 
 `--pr-section` prints instead the Markdown that the PR description must carry, so that the
@@ -52,8 +52,6 @@ its branch wrote, each with what to change, and no dossier. The base is the comm
 branch started from (the oldest entry of its reflog) unless `--base` names one. It prints
 `FACT-SELF: <n> open` or `FACT-SELF: none` and exits 1 while a fact is open. `verify_return.py
 --facts` measures the same on the returned branch, so a fact the agent leaves comes back to it.
-Both leave out the compiler pass (`discarded`), which takes a minute or more: the run over the
-whole change measures it.
 
 # The items
 
@@ -63,7 +61,6 @@ whole change measures it.
 | `value-set` | `rf_value_sets.py`: a list of values that exists at a second place | `<path> [v1,v2,+n]` |
 | `unused-dep` | `rf_dependencies.py`: a new runtime dependency that nothing uses | `<manifest> <name>` |
 | `twin` | `rf_twins.py`: a new function whose body another function has | `<path> <name>` |
-| `discarded` | `rf_ts_semantics.py`: a call that drops the outcome its callee returns | `<path> <callee>` |
 | `swallowed-error` | `rf_error_paths.py`: a `catch` that drops the error it caught, in TypeScript and JavaScript (the `failure/swallow` markers of `review_signals.py`; a handler that only checks input is left out) | `<path> <function>` |
 | `long-function` | `rf_observables.py`: a function this change wrote, or made longer, past the profile's `review.function_lines` | `<path> <name>` |
 | `noticed` | a build-log line `NOTICED: <path[:line]> — <kind> — <issue>` whose path the change touched, or whose path names no file of the repository (a wrong path must not hide the item) | `<path[:line]>` |
@@ -86,9 +83,9 @@ whole change measures it.
 |---|---|---|---|
 | `not-a-defect` | the fact is correct and is no problem here | a `path:line` that shows it | |
 | `rule-misfit` | the rule or check does not fit this case | why, in four words or more | `noticed`, `objection` |
-| `third-party` | generated or vendored code, or a library forces the form | which, in four words or more | `noticed`, `discarded` |
+| `third-party` | generated or vendored code, or a library forces the form | which, in four words or more | `noticed` |
 | `owner-accepted` | the owner decided to keep it | a `DR-<n>` of this dossier, or the id of an `OWNER-RULING` line | |
-| `follow-up` | real, and tracked outside this change | a tracker key, a dossier id, a deferred id or a URL | `suppression`, `discarded`, `swallowed-error`, a `long-function` this change wrote, a `noticed` defect on lines this change wrote, and a `blocking` objection |
+| `follow-up` | real, and tracked outside this change | a tracker key, a dossier id, a deferred id or a URL | `suppression`, `swallowed-error`, a `long-function` this change wrote, a `noticed` defect on lines this change wrote, and a `blocking` objection |
 
 For an `objection`, `not-a-defect` says that the present form is right: the reason names the
 place that shows it (the reader the reviewer did not find, the caller that needs the member).
@@ -154,11 +151,10 @@ import dossier_edit
 import review_shards
 import review_signals as rs
 
-PRODUCERS = ("rf_suppressions", "rf_value_sets", "rf_dependencies", "rf_twins", "rf_ts_semantics", "rf_observables", "rf_error_paths")
-# What one agent's return is measured with: every producer but the compiler pass, which takes a minute or more.
-# The whole-change run (Phase 7, the PR gate) uses PRODUCERS.
-FAST_PRODUCERS = tuple(p for p in PRODUCERS if p != "rf_ts_semantics")
-KINDS = ("suppression", "value-set", "unused-dep", "twin", "discarded", "swallowed-error", "long-function", "noticed", "objection", "set-aside", "contract-drift")
+PRODUCERS = ("rf_suppressions", "rf_value_sets", "rf_dependencies", "rf_twins", "rf_observables", "rf_error_paths")
+KINDS = ("suppression", "value-set", "unused-dep", "twin", "swallowed-error", "long-function", "noticed", "objection", "set-aside", "contract-drift")
+# Kinds no producer measures any more: a build log written before may still rule on one, and that line is no error.
+RETIRED_KINDS = ("discarded",)
 DASH = r"(?:—|–|--)"
 NOTICED = re.compile(r"^\s*-?\s*NOTICED:\s*(.+?)\s*$")
 RULED = re.compile(r"^\s*-?\s*FACT-RULED:\s*(\S+)\s+(.+?)\s+" + DASH + r"\s+([A-Za-z-]+):\s*(.*?)\s*$")
@@ -192,15 +188,15 @@ ISSUES_HEADING = "## Known issues"
 TAGS = {
     "not-a-defect": (("contract-drift",), "a `path:line` that shows it"),
     "rule-misfit": (("noticed", "objection"), "why, in four words or more"),
-    "third-party": (("noticed", "discarded", "contract-drift"), "which code or library, in four words or more"),
+    "third-party": (("noticed", "contract-drift"), "which code or library, in four words or more"),
     "owner-accepted": (("contract-drift",), "a `DR-<n>` of this dossier or the id of an `OWNER-RULING` line"),
-    "follow-up": (("suppression", "discarded", "swallowed-error", "contract-drift"), "a tracker key, a dossier id, a deferred id or a URL"),
+    "follow-up": (("suppression", "swallowed-error", "contract-drift"), "a tracker key, a dossier id, a deferred id or a URL"),
 }
 MERGED = re.compile(r"^\s*[-*]?\s*MERGE\b", re.M)  # from this line on `dossier_edit.py sync-contract` refuses
 SPLIT = re.compile(r"^\s*[-*]?\s*TESTS-SPLIT:", re.M)
 HELP = """Answer each OPEN item. Change the code so that the fact is gone, or add one build-log line:
   FACT-RULED: <kind> <key> — <tag>: <reason>
-Tags: not-a-defect (name the path:line that shows it) | rule-misfit | third-party | owner-accepted (name the DR-<n> or the OWNER-RULING id) | follow-up (name the tracker key; never for a suppression, a discarded outcome, a swallowed error, a long function or a defect that this change wrote).
+Tags: not-a-defect (name the path:line that shows it) | rule-misfit | third-party | owner-accepted (name the DR-<n> or the OWNER-RULING id) | follow-up (name the tracker key; never for a suppression, a swallowed error, a long function or a defect that this change wrote).
 A NOTICED item that this change must fix: run again with `--crs FILE.md --fix-noticed <key>`, and the fix round takes the document.
 A fixed NOTICED item closes with: NOTICED-FIXED: <path[:line]> — <commit> <what changed>
 An OBJECTION item: amend the contract, write the tests first, change the code, then log OBJECTION-AMENDED: <id> — <commit> <what changed> [cat: <slug>].
@@ -226,10 +222,6 @@ FIX = {
     "twin": ("Use the existing function in place of the copy at {where}",
              "Call the function that already exists (export it from its module when needed) and delete the copy.",
              "Duplicated knowledge: two places that must change together"),
-    "discarded": ("Handle the outcome that the call at {where} drops",
-                  "Read the value the callee returns: return the failure to the caller, or act on it here when this code is "
-                  "the last that can. When that changes a signature or a promise of the contract, stop and return `CONTRACT-CHANGE:`.",
-                  "ASD 1: an expected failure is a return value that the caller must handle"),
     "swallowed-error": ("Handle the error that the handler at {where} drops",
                         "Name the error that the handler catches and carry it: return it in the failure value, log it with the "
                         "repository's logger, or throw with it as the `cause`. When the drop is right (a cleanup that must not "
@@ -338,12 +330,7 @@ def measured(root: str, base: str, head: str, producers: tuple = PRODUCERS) -> t
         mod = importlib.import_module(name) if isinstance(name, str) else name
         label = getattr(mod, "__name__", str(name))
         try:
-            if hasattr(mod, "gated_with_note"):
-                got, note = mod.gated_with_note(root, base, head)
-                if note:
-                    notes.append(f"{label}: not measured — {note}")
-            else:
-                got = mod.gated(root, base, head)
+            got = mod.gated(root, base, head)
         except ValueError:
             raise
         except Exception as err:  # a producer that breaks must not open the gate silently
@@ -606,7 +593,7 @@ def judge(root: str, base: str, head: str, dossier_text: str, producers: tuple =
             else:
                 item["state"], item["answer"], item["tag"] = "ruled", "%s: %s" % (tag, reason), tag
     for key, (_tag, _reason, line) in rulings.items():
-        if key not in used and key[0] not in KINDS:
+        if key not in used and key[0] not in KINDS + RETIRED_KINDS:
             bad.append("%s  (`%s` is not a kind: %s)" % (line, key[0], ", ".join(KINDS)))
     return {"items": items, "outside": outside, "bad": bad, "notes": notes}
 
@@ -642,7 +629,7 @@ def branch_start(root: str) -> str:
     return shas[-1]
 
 
-def self_check(root: str, base: str, head: str = "HEAD", producers: tuple = FAST_PRODUCERS) -> tuple[list[str], int]:
+def self_check(root: str, base: str, head: str = "HEAD", producers: tuple = PRODUCERS) -> tuple[list[str], int]:
     """(the lines for the agent that wrote the code, the count of open measured facts): no dossier, no ruling."""
     items, notes = measured(root, base, head, producers)
     lines = []
@@ -725,11 +712,21 @@ id: W-1
 class Fake:
     """A producer with fixed gated items."""
 
-    def __init__(self, name: str, items: list[dict], note: str = "") -> None:
-        self.__name__, self.items, self.note = name, items, note
+    def __init__(self, name: str, items: list[dict]) -> None:
+        self.__name__, self.items = name, items
 
-    def gated_with_note(self, root: str, base: str, head: str) -> tuple[list[dict], str]:
-        return [dict(i) for i in self.items], self.note
+    def gated(self, root: str, base: str, head: str) -> list[dict]:
+        return [dict(i) for i in self.items]
+
+
+class Broken(Fake):
+    """A producer that cannot run."""
+
+    def __init__(self) -> None:
+        super().__init__("broken", [])
+
+    def gated(self, root: str, base: str, head: str) -> list[dict]:
+        raise RuntimeError("no parser")
 
 
 def selftest() -> int:
@@ -765,8 +762,8 @@ def selftest() -> int:
         fakes = (importlib.import_module("rf_suppressions"),
                  Fake("values", [{"kind": "value-set", "key": "api/kinds.ts [active,closed,+2]", "where": "api/kinds.ts:3", "text": "[active, closed, done, open] (4 values) is also at web/kinds.ts:9"}]),
                  Fake("deps", [{"kind": "unused-dep", "key": "api/package.json left-pad", "where": "api/package.json", "text": "left-pad is new in dependencies and no import under api"}]),
-                 Fake("semantics", [{"kind": "discarded", "key": "api/bind.ts bindChat", "where": "api/bind.ts:50", "count": 2, "text": "the call drops the Promise<boolean> that bindChat() returns"}],
-                      note="no typescript with a JavaScript API"))
+                 Fake("copies", [{"kind": "twin", "key": "api/bind.ts bindChat", "where": "api/bind.ts:50", "count": 2, "text": "the body of bindChat() is also at api/chat.ts:9"}]),
+                 Broken())
 
         def judged(*log: str) -> dict:
             return judge(repo, base, "HEAD", DOSSIER + "".join("- %s\n" % l for l in log), fakes)
@@ -783,7 +780,7 @@ def selftest() -> int:
               any(l.startswith("OPEN   suppression  api/store.ts acme/tenant-scope  — api/store.ts:2") for l in lines), lines)
         check("a NOTICED item in a file the change does not touch is listed apart, and never gated",
               [i["key"] for i in res["outside"]] == ["ui/form.tsx:37"] and not any("ui/form.tsx" in l for l in lines), res["outside"])
-        check("a producer that cannot measure is a note, never silence", "NOTE   semantics: not measured — no typescript with a JavaScript API" in lines, lines)
+        check("a producer that cannot measure is a note, never silence", "NOTE   broken: not measured — RuntimeError: no parser" in lines, lines)
 
         res = judged("NOTICED: api/nowhere.ts:210 — bug — the index is missing",
                      "NOTICED: .agent-staging/notes.md:3 — tooling — a pipeline file",
@@ -809,7 +806,7 @@ def selftest() -> int:
                      "FACT-RULED: suppression api/store.ts acme/tenant-scope — rule-misfit: the table has no tenant column before the bind",
                      "FACT-RULED: value-set api/kinds.ts [active,closed,+2] — owner-accepted: DR-4 keeps the worker free of the API package",
                      "FACT-RULED: unused-dep api/package.json left-pad — not-a-defect: the worker entry loads it at api/worker.mjs:12 by name",
-                     "FACT-RULED: discarded `api/bind.ts bindChat` — not-a-defect: the loser of the bind is handled at api/bind.ts:58 by the delete",
+                     "FACT-RULED: twin `api/bind.ts bindChat` — not-a-defect: the loser of the bind is handled at api/bind.ts:58 by the delete",
                      "NOTICED-FIXED: api/auth.ts:153 — %s the call is refused while the organisation is set up" % fix[:10],
                      "FACT-RULED: noticed api/store.ts:2-9 — follow-up: ENG-123 moves both compares to one helper")
         lines, summary = render(res)
@@ -818,7 +815,7 @@ def selftest() -> int:
         section = pr_section(res)
         check("the PR section lists the kept facts with their rulings",
               section.startswith(EXCEPTIONS_HEADING) and "- **suppression** `api/store.ts acme/tenant-scope`, at `api/store.ts:2` — rule-misfit: the table has no tenant column before the bind" in section
-              and "- **discarded** `api/bind.ts bindChat` (2 places), at `api/bind.ts:50` — not-a-defect:" in section, section)
+              and "- **twin** `api/bind.ts bindChat` (2 places), at `api/bind.ts:50` — not-a-defect:" in section, section)
         check("the PR section lists the kept issue and the one outside the change, and not the fixed one",
               ISSUES_HEADING in section and "- `api/store.ts:2-9` — duplication — two compares do the same — follow-up: ENG-123" in section
               and "- `ui/form.tsx:37` — bug — the success message is blanked" in section and "api/auth.ts:153" not in section, section)
@@ -836,7 +833,7 @@ def selftest() -> int:
                      "FACT-RULED: suppression api/store.ts acme/tenant-scope — follow-up: ENG-125 removes the comment later on",
                      "FACT-RULED: value-set api/kinds.ts [active,closed,+2] — owner-accepted: DR-9 says the copy stays here",
                      "FACT-RULED: unused-dep api/package.json left-pad — not-a-defect: it is used somewhere in the worker",
-                     "FACT-RULED: discarded api/bind.ts bindChat — third-party: the library wants it this way",
+                     "FACT-RULED: twin api/bind.ts bindChat — third-party: library",
                      "FACT-RULED: noticed api/store.ts:2-9 — later: we fix this in another change",
                      "FACT-RULED: smell api/x.ts y — not-a-defect: fine at api/x.ts:1 as it is")
         lines, summary = render(res)
@@ -846,11 +843,12 @@ def selftest() -> int:
         check("a suppression cannot be a follow-up", "the tag `follow-up` is not for a suppression item" in bad, bad)
         check("owner-accepted needs a decision this dossier has", "the reason must name a `DR-<n>` of this dossier or the id of an `OWNER-RULING` line" in bad, bad)
         check("not-a-defect needs a path:line", "the reason must name a `path:line` that shows it" in bad, bad)
-        check("third-party is not for a discarded outcome", "the tag `third-party` is not for a discarded item" in bad, bad)
+        check("a short third-party reason is not valid", "FACT-RULED: twin api/bind.ts bindChat — third-party: library  (the reason is shorter than four words)" in bad, bad)
+        check("a ruling of a retired kind is no error", judged("FACT-RULED: discarded api/bind.ts bindChat — not-a-defect: handled at api/bind.ts:58")["bad"] == [])
         check("a swallowed error is a kind with a fix text, and never a follow-up",
               "swallowed-error" in KINDS and "swallowed-error" in FIX and "swallowed-error" in TAGS["follow-up"][0])
         check("every producer gives the gate its items",
-              all(hasattr(importlib.import_module(p), "gated") or hasattr(importlib.import_module(p), "gated_with_note") for p in PRODUCERS))
+              all(hasattr(importlib.import_module(p), "gated") for p in PRODUCERS))
         check("an unknown tag and an unknown kind are named", "the tag `later` is not one of" in bad and "`smell` is not a kind" in bad, bad)
         check("PR gate: open items stop the PR", pr_problems(res, "")[0] == "fact_gate.py: 6 open item(s) and 7 ruling(s) that are not valid: run it and answer each", pr_problems(res, ""))
 

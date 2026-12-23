@@ -1,4 +1,4 @@
-// Fixture for code_nav.py: TypeScript items the scanner and the compiler must agree on.
+// Fixture for code_nav.py: TypeScript items the scanner must read.
 import { readFileSync } from "node:fs"
 
 /** Adds two numbers, or joins two strings. */

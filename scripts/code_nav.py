@@ -28,15 +28,10 @@ raw string, byte string, char literal vs lifetime), so brace matching and the en
 of an item are exact, not regex guesses. C# gets the same kind of scanner (comments, verbatim, interpolated and raw strings and
 preprocessor lines masked; types and members found by bracket pairing). Python goes
 through `ast`. TypeScript and JavaScript (.ts .tsx .mts .cts .js .jsx .mjs .cjs) go
-through the target repository's own TypeScript compiler (scripts/ts_nav.mjs, run with
-bun or node) when a node_modules/typescript with the JavaScript API lies between the
-file and the repository root; otherwise through a scanner (comments, strings,
-templates and regex literals masked; a statement without `;` ends at a line break
-before a new declaration), and the output then ends with a `note:` line that says
-so. Overloads are one item; a getter and a setter of one name are `X.name:get` and
-`X.name:set`; an exported arrow function is a `function`; JSDoc is the doc comment.
-CODE_NAV_TS=<typescript.js> picks the compiler, CODE_NAV_TS=off forces the scanner,
-CODE_NAV_JS=<command> picks the runtime. Markdown is
+through a scanner (comments, strings, templates and regex literals masked; a statement
+without `;` ends at a line break before a new declaration). Overloads are one item; a
+getter and a setter of one name are `X.name:get` and `X.name:set`; an exported arrow
+function is a `function`; JSDoc is the doc comment. Markdown is
 split on headings, fences respected.
 
 The repository profile (scripts/repo_profile.py, `nav.*`) turns parts off:
@@ -97,11 +92,9 @@ still parse, and is written atomically (tempfile + os.replace).
 For Rust it asks rust-analyzer first (rows `exact`, hard time limit --timeout for the whole attempt,
 server start included); when it is absent, fails or times out it says so on stderr and falls back
 to a name search over the tree (`name(`, `.name(`, `::name(`, `name::<`; comments and string
-literals skipped; rows `inferred`: a same-named function elsewhere is listed too). TypeScript asks
-the compiler's LanguageService (the incoming calls of the definition, from the tsconfig nearest the
-defining file, path aliases included; rows `exact`; files outside that project get the name search),
-within --timeout; without the compiler it is the name search. Python
-always uses the name search (through `ast`, so only real calls count). The environment
+literals skipped; rows `inferred`: a same-named function elsewhere is listed too). TypeScript and
+Python always use the name search (Python through `ast`, so only real calls count). Exact TypeScript
+callers will come back through an LSP-based lookup (follow-up). The environment
 variable CODE_NAV_NO_RA=1 (or --no-ra) skips rust-analyzer.
 
 A member that is used without call parentheses lists every use, in every language: a C# property or
@@ -109,8 +102,7 @@ event; a Rust struct or union field, enum variant (and the fields of a struct-li
 and `static` (associated consts too); a Python `@property` (or its setter), class attribute and module
 constant; a TypeScript or JavaScript property, getter, setter and `const`/`let`/`var`. The declaration is not
 listed; comments and strings never are. Rust asks rust-analyzer for the references of the member (not its
-incoming calls); TypeScript asks the LanguageService's findReferences (member access and destructuring
-included). The name search counts every word use in code: Rust `x.f`, `S { f: .. }`, `S { f, .. }`, `CONST`,
+incoming calls). The name search counts every word use in code: Rust `x.f`, `S { f: .. }`, `S { f, .. }`, `CONST`,
 `Enum::Variant`; C# `x.P`, `T { P: ... }`, `nameof(P)`; TypeScript `x.p` and `const { p } = x`; Python the
 attribute access `x.p` (with or without parentheses, read or written), the bare name of a module constant
 (and its `from m import NAME`), the bare name of a class attribute inside its class. A TypeScript enum member
@@ -126,8 +118,7 @@ Exit codes: 0 done; 1 symbol or section not found / ambiguous; 2 unusable input
 (unknown file type, unreadable or unparsable file, bad arguments, a profile that does
 not load); 3 refused by the repository profile.
 
-No third-party imports: this runs wherever python3 (3.10+) does (TypeScript through the
-compiler also needs bun or node and the target repository's own typescript).
+No third-party imports: this runs wherever python3 (3.10+) does.
 """
 
 from __future__ import annotations
@@ -993,18 +984,10 @@ def parse_python(text: str) -> list[Item]:
 
 # ---------------------------------------------------------------- TypeScript and JavaScript
 #
-# Two parsers, one item model. With `typescript` resolvable from the file (a node_modules between the file and the
-# repository root that holds the compiler's JavaScript API) and bun or node on PATH, scripts/ts_nav.mjs parses
-# with the compiler, and `callers` asks its LanguageService (call hierarchy, the tsconfig nearest the defining file,
-# path aliases included). Otherwise the scanner below runs and every output says so (TS_NOTE). JSDoc `/** */` is the
-# doc comment and the contract.
+# A masked-source scanner over the one item model. JSDoc `/** */` is the doc comment and the contract.
 
 TS_EXTS = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
-TS_ENV = "CODE_NAV_TS"  # a typescript.js to use for every file (tests); `off` = never the compiler, the scanner only
-JS_ENV = "CODE_NAV_JS"  # the JavaScript runtime command (default: bun, else node)
-TS_HELPER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ts_nav.mjs")
 TS_FN_KINDS = ("function", "method", "constructor")
-TS_NOTES: set[str] = set()  # the scanner fallback, said once at the end of the output
 _REGEX_PREV = set("(,=:[!&|?{;+-*%<>~^")
 _REGEX_KW = {"return", "typeof", "case", "do", "else", "in", "of", "new", "delete", "void", "throw", "yield", "await", "instanceof"}
 _TS_STMT_START = re.compile(r"(?:export|import|function|class|interface|type|enum|const|let|var|declare|abstract|async|namespace|module|default)\b|@")
@@ -1195,7 +1178,7 @@ def jsdoc_first(text: str, spans: list[tuple[int, int]]) -> str:
 
 def ts_merge_overloads(items: list[Item]) -> list[Item]:
     """Bodiless overload signatures and the implementation after them are one item; a getter and a setter of one
-    name become `X.name:get` / `X.name:set`. The compiler path (ts_nav.mjs) applies the same rule."""
+    name become `X.name:get` / `X.name:set`."""
     out: list[Item] = []
     open_overload = False
     for it in items:
@@ -1634,188 +1617,15 @@ class TsParser:
         return ts_merge_overloads(items)
 
 
-def _ts_runtime() -> list[str] | None:
-    override = os.environ.get(JS_ENV)
-    if override:
-        return shlex.split(override)
-    for exe in ("bun", "node"):
-        found = shutil.which(exe)
-        if found:
-            return [found]
-    return None
+def parse_ts(text: str) -> tuple[Source, list[Item]]:
+    p = TsParser(text)
+    return p.S, p.parse(0, len(text), "")
 
 
-def _repo_top(path: str) -> str:
-    d = os.path.dirname(os.path.abspath(path))
-    while True:
-        if os.path.exists(os.path.join(d, ".git")):
-            return d
-        up = os.path.dirname(d)
-        if up == d:
-            return d
-        d = up
-
-
-def ts_module_for(path: str) -> tuple[str | None, str]:
-    """(typescript.js, '') for the compiler that serves `path`, or (None, why not). Searched: CODE_NAV_TS, then
-    `node_modules/typescript` in every directory from the file's up to the repository root, then the root's pnpm
-    store (`node_modules/.pnpm/node_modules/typescript`, then the newest `node_modules/.pnpm/typescript@*`). A
-    typescript without a JavaScript API (7.x, the native compiler) does not count."""
-    env = os.environ.get(TS_ENV, "")
-    if env == "off":
-        return None, f"{TS_ENV}=off"
-    if env:
-        return (env, "") if os.path.isfile(env) else (None, f"{TS_ENV}={env} is not a file")
-    top = _repo_top(path)
-    d = os.path.dirname(os.path.abspath(path))
-    cands = []
-    while True:
-        cands.append(os.path.join(d, "node_modules", "typescript", "lib", "typescript.js"))
-        if d == top or os.path.dirname(d) == d:
-            break
-        d = os.path.dirname(d)
-    cands.append(os.path.join(top, "node_modules", ".pnpm", "node_modules", "typescript", "lib", "typescript.js"))
-    store = os.path.join(top, "node_modules", ".pnpm")
-    try:  # pnpm's store at the root: the newest typescript there that still has the JavaScript API
-        vers = [n for n in os.listdir(store) if n.startswith("typescript@")]
-    except OSError:
-        vers = []
-    key = lambda n: [int(x) if x.isdigit() else 0 for x in re.split(r"[.@_-]", n.split("@", 1)[1])[:3]]  # noqa: E731
-    cands += [os.path.join(store, n, "node_modules", "typescript", "lib", "typescript.js") for n in sorted(vers, key=key, reverse=True)]
-    for c in cands:
-        if os.path.isfile(c):
-            return c, ""
-    return None, f"no typescript with a JavaScript API in a node_modules between {os.path.dirname(os.path.abspath(path))} and {top}"
-
-
-def ts_call(req: dict, timeout: float) -> dict:
-    """Run scripts/ts_nav.mjs with one request; raises Unusable on any failure (the caller falls back)."""
-    import json
-    import subprocess
-    rt = _ts_runtime()
-    if rt is None:
-        raise Unusable("neither bun nor node is on PATH")
+def ts_syntax_errors(text: str) -> list[str]:
+    """The syntax errors the scanner finds in a TypeScript text."""
     try:
-        p = subprocess.run(rt + [TS_HELPER], input=json.dumps(req), capture_output=True, text=True, timeout=timeout)
-    except subprocess.TimeoutExpired as exc:
-        raise Unusable(f"the TypeScript compiler timed out after {timeout:g} s") from exc
-    except OSError as exc:
-        raise Unusable(f"cannot start {rt[0]}: {exc}") from exc
-    if p.returncode != 0:
-        raise Unusable(f"ts_nav.mjs failed: {(p.stderr or p.stdout).strip()[-300:]}")
-    try:
-        return json.loads(p.stdout)
-    except ValueError as exc:
-        raise Unusable("ts_nav.mjs printed no JSON") from exc
-
-
-class _Utf16:
-    """UTF-16 offsets (the compiler's) to Python string indexes."""
-
-    def __init__(self, text: str) -> None:
-        self.wide = [i for i, ch in enumerate(text) if ord(ch) > 0xFFFF]
-
-    def __call__(self, off: int | None) -> int | None:
-        if off is None or not self.wide:
-            return off
-        idx, k = off, 0
-        while k < len(self.wide) and self.wide[k] < idx:
-            k += 1
-            idx = off - k
-        return idx
-
-
-def ts_items_from(data: list[dict], text: str) -> list[Item]:
-    S = Source(text)
-    conv = _Utf16(text)
-
-    def build(d: dict) -> Item:
-        it = Item("typescript", d["kind"], d["name"], d["qname"], head=conv(d["head"]), attr=conv(d["attr"]),
-                  sig_start=conv(d["sig_start"]), sig_end=conv(d["sig_end"]), end=conv(d["end"]), open=conv(d["open"]),
-                  docs=[(conv(a), conv(b)) for a, b in d["docs"]], aliases=list(d.get("aliases", [])))
-        it.doc_first = jsdoc_first(text, it.docs)
-        it.start_line, it.end_line = S.line(it.head), S.line(max(it.end - 1, it.head))
-        it.children = [build(c) for c in d.get("children", [])]
-        return it
-
-    return [build(d) for d in data]
-
-
-_TS_CACHE: dict[str, list[dict]] = {}  # path -> the compiler's items, filled by ts_prime
-_TS_STAMP: dict[str, tuple[int, int]] = {}  # path -> (mtime_ns, size) the items were parsed at
-
-
-def _stamp(fp: str) -> tuple[int, int]:
-    try:
-        st = os.stat(fp)
-        return st.st_mtime_ns, st.st_size
-    except OSError:
-        return 0, -1
-
-
-def _cached(fp: str) -> bool:
-    if fp in _TS_CACHE and _TS_STAMP.get(fp) != _stamp(fp):
-        del _TS_CACHE[fp]
-    return fp in _TS_CACHE
-
-
-def _store(fp: str, items: list[dict]) -> None:
-    _TS_CACHE[fp] = items
-    _TS_STAMP[fp] = _stamp(fp)
-
-
-def ts_prime(paths) -> None:
-    """Parse many TypeScript files with the compiler in one call per typescript module (find, search and callers
-    open many files); files with no compiler are left to the scanner."""
-    groups: dict[str, list[str]] = {}
-    for fp in paths:
-        if not fp.lower().endswith(TS_EXTS) or _cached(os.path.abspath(fp)):
-            continue
-        mod, _ = ts_module_for(fp)
-        if mod:
-            groups.setdefault(mod, []).append(os.path.abspath(fp))
-    for mod, files in groups.items():
-        try:
-            res = ts_call({"op": "parse", "ts": mod, "files": files}, timeout=60 + len(files) / 20)
-        except Unusable:
-            continue
-        for fp, r in res.get("files", {}).items():
-            if "items" in r:
-                _store(fp, r["items"])
-
-
-def parse_ts(path: str, text: str) -> tuple[Source, list[Item]]:
-    """The compiler's items when typescript serves the file, else the scanner's (and a note)."""
-    absf = os.path.abspath(path)
-    if not _cached(absf):
-        mod, why = ts_module_for(path)
-        if mod:
-            try:
-                res = ts_call({"op": "parse", "ts": mod, "files": [absf]}, timeout=60)
-                r = res.get("files", {}).get(absf, {})
-                if "items" in r:
-                    _store(absf, r["items"])
-                else:
-                    why = r.get("error", "the compiler returned nothing")
-            except Unusable as exc:
-                why = str(exc)
-        if absf not in _TS_CACHE:
-            TS_NOTES.add(why)
-            p = TsParser(text)
-            return p.S, p.parse(0, len(text), "")
-    return Source(text), ts_items_from(_TS_CACHE[absf], text)
-
-
-def ts_syntax_errors(path: str, text: str) -> list[str]:
-    """Syntax errors of a TypeScript text: the compiler's when it serves the file, else the scanner's."""
-    mod, _ = ts_module_for(path)
-    if mod:
-        try:
-            return ts_call({"op": "check", "ts": mod, "file": os.path.abspath(path), "text": text}, timeout=60).get("errors", [])
-        except Unusable:
-            pass
-    try:
-        TsParser(text).parse(0, len(text), "")
+        parse_ts(text)
     except ParseError as exc:
         return [str(exc)]
     return []
@@ -1896,8 +1706,8 @@ def parse_markdown(text: str) -> list[Item]:
 # ---------------------------------------------------------------- loading and matching
 
 
-def load(path: str, fast: bool = False) -> tuple[str, Source, list[Item]]:
-    """Parse `path`. `fast`: a TypeScript file never starts the compiler (its cached items when present, else the scanner)."""
+def load(path: str) -> tuple[str, Source, list[Item]]:
+    """Parse `path`."""
     ext = os.path.splitext(path)[1].lower()
     lang = {".rs": "rust", ".py": "python", ".cs": "csharp", ".md": "md", ".markdown": "md",
             **{e: "typescript" for e in TS_EXTS}}.get(ext)
@@ -1917,13 +1727,7 @@ def load(path: str, fast: bool = False) -> tuple[str, Source, list[Item]]:
         cs = CSharpParser(text)
         return lang, cs.S, cs.parse(0, len(text), "")
     if lang == "typescript":
-        if fast:
-            absf = os.path.abspath(path)
-            if _cached(absf):
-                return lang, Source(text), ts_items_from(_TS_CACHE[absf], text)
-            scan = TsParser(text)
-            return lang, scan.S, scan.parse(0, len(text), "")
-        S, items = parse_ts(path, text)
+        S, items = parse_ts(text)
         return lang, S, items
     return lang, Source(text), parse_markdown(text)
 
@@ -2214,7 +2018,6 @@ def cmd_find(a: argparse.Namespace) -> int:
                     pool.append(fp)
         except (OSError, UnicodeDecodeError):
             skipped += 1
-    ts_prime(pool)
     for fp in pool:
         try:
             _, _, items = load(fp)
@@ -2591,16 +2394,6 @@ def name_search(files, last: str, langs: set[str], member_kinds: dict[str, set[s
     skipped = 0
     word = re.compile(r"(?<![A-Za-z0-9_])" + re.escape(last) + r"(?![A-Za-z0-9_])")
     files = list(files)
-    pool = []
-    for fp in files:
-        if LANG_OF_EXT[os.path.splitext(fp)[1].lower()] == "typescript" and "typescript" in langs:
-            try:
-                with open(fp, encoding="utf-8") as fh:
-                    if word.search(fh.read()):
-                        pool.append(fp)
-            except (OSError, UnicodeDecodeError):
-                pass
-    ts_prime(pool)
     for fp in files:
         lang = LANG_OF_EXT[os.path.splitext(fp)[1].lower()]
         if lang not in langs:
@@ -2676,29 +2469,6 @@ def ra_callers(defs: list[tuple[str, Item, Source]], root: str, timeout: float, 
     return sites, ""
 
 
-def ts_callers(defs: list[tuple[str, Item, Source]], timeout: float) -> tuple[list[tuple[str, int]] | None, set[str], str]:
-    """Use sites (path, line) from the TypeScript LanguageService (the tsconfig nearest the defining file, its path aliases
-    included), the files that project covers, or (None, {}, reason): the incoming calls of a function, the references
-    (findReferences: member access and destructuring; the declarations left out) of a property, accessor or constant."""
-    sites: list[tuple[str, int]] = []
-    covered: set[str] = set()
-    for fp, it, S in defs:
-        mod, why = ts_module_for(fp)
-        if not mod:
-            return None, set(), why
-        m = re.search(r"(?<![\w$])" + re.escape(it.name) + r"(?![\w$])", S.text[it.sig_start:it.sig_end])
-        off = it.sig_start + (m.start() if m else 0)
-        pos = off + sum(1 for ch in S.text[:off] if ord(ch) > 0xFFFF)
-        try:
-            res = ts_call({"op": "references" if is_member(it) else "callers", "ts": mod, "file": os.path.abspath(fp), "pos": pos}, timeout=timeout)
-        except Unusable as exc:
-            return None, set(), str(exc)
-        covered.update(os.path.normpath(f) for f in res.get("files", []))
-        for site in res.get("sites", []):
-            sites.append((site["file"], int(site["line"])))
-    return sites, covered, ""
-
-
 def cmd_callers(a: argparse.Namespace) -> int:
     if not os.path.isdir(a.root):
         err(f"--root {a.root} is not a directory")
@@ -2731,22 +2501,7 @@ def cmd_callers(a: argparse.Namespace) -> int:
             for fp, ln in exact:
                 found[(fp, ln)] = ("", "exact")
             langs.discard("rust")
-    ts_defs = [d for d in defs if LANG_OF_EXT.get(os.path.splitext(d[0])[1].lower()) == "typescript"]
-    ns_files = files
-    if ts_defs:
-        exact, covered, reason = ts_callers(ts_defs, a.timeout)
-        if exact is None:
-            err(f"TypeScript compiler unavailable ({reason}): name search, rows marked inferred")
-        else:
-            absroot = os.path.abspath(a.root)
-            for fp, ln in exact:
-                rel = os.path.relpath(os.path.abspath(fp), absroot)
-                if not rel.startswith(".."):
-                    found[(os.path.normpath(os.path.join(a.root, rel)), ln)] = ("", "exact")
-            # files outside the project the compiler loaded still get the name search
-            ns_files = [f for f in files if LANG_OF_EXT[os.path.splitext(f)[1].lower()] != "typescript"
-                        or os.path.normpath(os.path.abspath(f)) not in covered]
-    sites, skipped = name_search(ns_files, last, langs, member_kinds)
+    sites, skipped = name_search(files, last, langs, member_kinds)
     if skipped:
         err(f"skipped {skipped} unreadable or unparsable file(s)")
     for key, who in sites.items():
@@ -2811,7 +2566,6 @@ def cmd_search(a: argparse.Namespace) -> int:
                 pool.append(fp)
         except (OSError, UnicodeDecodeError):
             skipped += 1
-    ts_prime(pool)
     for fp in pool:
         try:
             _, S, items = load(fp)
@@ -2934,7 +2688,7 @@ def cmd_replace(a: argparse.Namespace) -> int:
         elif lang == "csharp":
             CSharpParser(new).parse(0, len(new), "")
         elif lang == "typescript":
-            bad = ts_syntax_errors(a.file, new)
+            bad = ts_syntax_errors(new)
             if bad:
                 raise ParseError("; ".join(bad[:3]))
         else:
@@ -2953,8 +2707,7 @@ def cmd_replace(a: argparse.Namespace) -> int:
 # ---------------------------------------------------------------- addressing by line
 #
 # `lines FILE RANGE...` and the `@N` / `@N-M` forms of `item` and `section`: what `sed -n 'N,Mp'` does, plus the item or
-# section that holds the lines. A TypeScript file is read from the compiler's cached items or the scanner, never by
-# starting the compiler for a header line.
+# section that holds the lines.
 
 LINE_CAP = 200  # lines one range prints at most
 MODULE_WINDOW = 40  # lines around N when no item or section holds N
@@ -3045,7 +2798,7 @@ def line_block(path: str, lang: str, S: Source, items: list[Item], lines: list[s
 
 def lines_for(path: str, specs: list[str]) -> int:
     try:
-        lang, S, items = load(path, fast=True)
+        lang, S, items = load(path)
         lines = S.text.split("\n")
         if lines and lines[-1] == "":
             lines.pop()
@@ -3158,7 +2911,7 @@ def grep_locator(path: str, cache: dict):
     res = None
     try:
         if os.path.getsize(path) <= MAX_FILE_BYTES:
-            lang, S, items = load(path, fast=True)
+            lang, S, items = load(path)
             lines = S.text.split("\n")
             flat = flatten(items)
 
@@ -4177,11 +3930,11 @@ def selftest() -> int:
                     os.environ.pop(k, None)
                 else:
                     os.environ[k] = v
-    saved = {k: os.environ.pop(k, None) for k in ("ASD_PROFILE", "ASD_PROFILES_DIR", "ASD_DOSSIER", "ASD_RUN_KEY", TS_ENV)}
+    saved = {k: os.environ.pop(k, None) for k in ("ASD_PROFILE", "ASD_PROFILES_DIR", "ASD_DOSSIER", "ASD_RUN_KEY")}
     try:
         with tempfile.TemporaryDirectory() as tmp:
             os.environ["ASD_PROFILES_DIR"] = os.path.join(tmp, "no-profiles")
-            ts_selftest(check, run, L, tmp, saved.get(TS_ENV))
+            ts_selftest(check, run, L, tmp)
             nav_selftest(check, run, L, tmp)
     finally:
         for k, v in saved.items():
@@ -4223,8 +3976,6 @@ API_CS = "namespace N\n{\n    public class A\n    {\n        public void Go() { 
 
 def nav_selftest(check, run, L, tmp: str) -> None:
     """`lines`, the `@N` forms, `grep` and `item --mode api`."""
-    os.environ[TS_ENV] = "off"
-    _TS_CACHE.clear()
     d = os.path.join(tmp, "addr")
     os.makedirs(d)
 
@@ -4267,7 +4018,7 @@ def nav_selftest(check, run, L, tmp: str) -> None:
     code, out, _ = run("lines", cs, f"{L(CS_FIXTURE, 'return w;')}")
     check(code == 0 and "in method Shape.Area(int) (" in out and "public double Area(int w)" in out, "lines: csharp")
     code, out, _ = run("lines", math_ts, f"{L(mtext, 'return this.sum')}")
-    check(code == 0 and "in get Calc.total:get (" in out and "note:" not in out, "lines: typescript, from the scanner, no compiler note")
+    check(code == 0 and "in get Calc.total:get (" in out and "note:" not in out, "lines: typescript, from the scanner")
     code, out, _ = run("lines", md, f"{L(MD_FIXTURE, 'more')}")
     check(code == 0 and out.split("\n")[0].startswith(f"{md}:") and "  in Title > ADR-0150 — The decision > `Sub` heading (" in out.split("\n")[0]
           and out.rstrip().endswith("more"), "lines: markdown, the heading path of the innermost section")
@@ -4448,16 +4199,14 @@ def nav_selftest(check, run, L, tmp: str) -> None:
 TS_FIXTURE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "shared", "test", "fixtures", "ts-nav")
 
 
-def ts_selftest(check, run, L, tmp: str, compiler: str | None) -> None:
+def ts_selftest(check, run, L, tmp: str) -> None:
     """TypeScript and JavaScript on the fixture project shared/test/fixtures/ts-nav (tsconfig with a `@/*` path
-    alias, overloads, classes, arrow-function exports, re-exports, .tsx, .mts, .js), the scanner always, the compiler
-    when CODE_NAV_TS names a typescript.js at the start of the selftest; and the repository-profile gates."""
+    alias, overloads, classes, arrow-function exports, re-exports, .tsx, .mts, .js); and the repository-profile
+    gates."""
     root = os.path.join(tmp, "ts-nav")
     shutil.copytree(TS_FIXTURE, root)
     math_ts = os.path.join(root, "src", "lib", "math.ts")
     text = open(math_ts, encoding="utf-8").read()
-    os.environ[TS_ENV] = "off"
-    _TS_CACHE.clear()
 
     code, out, _ = run("outline", math_ts)
     check(code == 0 and f"{L(text, '/** Adds two')}-{L(text, 'return /[{}]+/') + 1}  function add  — Adds two numbers, or joins two strings." in out,
@@ -4470,7 +4219,6 @@ def ts_selftest(check, run, L, tmp: str, compiler: str | None) -> None:
           and "  method Calc.reset  — Resets to zero." in out and "  method Calc.of" in out, "ts: class members")
     check("interface RunOptions" in out and "  method RunOptions.onItem" in out and "type Key" in out and "enum Color" in out
           and "  function Tools.trim  — Trims both ends." in out and "function main" in out, "ts: interface, type, enum, namespace, default export")
-    check(out.rstrip().split("\n")[-1].startswith("note: TypeScript read by code_nav's own scanner"), "ts: the scanner fallback is said in the output")
     code, out, _ = run("item", math_ts, "add", "--mode", "contract")
     check(code == 0 and out.count("export function add(") == 3 and "{ … }" in out and "const t" not in out and "The string form." in out,
           "ts: contract of an overloaded function: every signature with its JSDoc, the body elided")
@@ -4502,7 +4250,7 @@ def ts_selftest(check, run, L, tmp: str, compiler: str | None) -> None:
     use_ts = open(os.path.join(root, "src", "use.ts"), encoding="utf-8").read()
     rows = [x for x in out.splitlines() if "[inferred]" in x]
     check(code == 0 and len(rows) == 4 and f"use.ts:{L(use_ts, 'return add(2, 3)')}  useIt  [inferred]" in out
-          and "Button.tsx:9  Button  [inferred]" in out and "TypeScript compiler unavailable" in er,
+          and "Button.tsx:9  Button  [inferred]" in out and not er,
           "ts callers by name search: overload signatures, comment and string left out")
     # non-function members: property access and destructuring, without call parentheses
     mem = os.path.join(tmp, "ts-members")
@@ -4512,24 +4260,17 @@ def ts_selftest(check, run, L, tmp: str, compiler: str | None) -> None:
         with open(os.path.join(mem, n), "w", encoding="utf-8") as fh:
             fh.write(t)
 
-    def ts_rows(*args: str) -> tuple[list[str], str]:
-        code, out, er = run("callers", *args, "--root", mem)
+    def ts_rows(*args: str) -> list[str]:
+        code, out, _ = run("callers", *args, "--root", mem)
         found = [re.match(r".*:(\d+)  .*  \[(\w+)\]  — ", x) for x in out.splitlines()]
-        return ([f"{m.group(1)}/{m.group(2)}" for m in found if m] if code == 0 else [f"exit {code}"]), er
+        return [f"{m.group(1)}/{m.group(2)}" for m in found if m] if code == 0 else [f"exit {code}"]
 
-    def ts_member_checks(how: str) -> None:
-        ls = lambda *ns: [f"{L(MEMBERS_TS, n)}/{how}" for n in ns]  # noqa: E731
-        rows, _ = ts_rows("Box.size")
-        check(rows == ls("const { size } = b", "return b.size"), f"ts property ({how}): destructuring and property access; declaration, comment, string left out")
-        rows, _ = ts_rows("Box.label")
-        check(rows == ls("return b.size"), f"ts getter ({how}): property access")
-        rows, _ = ts_rows("LIMIT")
-        check(rows == ls("export const cap"), f"ts const ({how}): the use, not the declaration")
-        rows, _ = ts_rows("Cfg.port")
-        check(rows == [f"{L(MEMBERS_JS, 'const { port }')}/{how}", f"{L(MEMBERS_JS, 'return port')}/{how}"] if how == "inferred" else rows == [f"{L(MEMBERS_JS, 'const { port }')}/{how}"],
-              f"js getter ({how}): destructuring")
-
-    ts_member_checks("inferred")
+    at = lambda text, *ns: [f"{L(text, n)}/inferred" for n in ns]  # noqa: E731
+    check(ts_rows("Box.size") == at(MEMBERS_TS, "const { size } = b", "return b.size"),
+          "ts property: destructuring and property access; declaration, comment, string left out")
+    check(ts_rows("Box.label") == at(MEMBERS_TS, "return b.size"), "ts getter: property access")
+    check(ts_rows("LIMIT") == at(MEMBERS_TS, "export const cap"), "ts const: the use, not the declaration")
+    check(ts_rows("Cfg.port") == at(MEMBERS_JS, "const { port }", "return port"), "js getter: destructuring")
     repl = os.path.join(tmp, "dbl.txt")
     with open(repl, "w", encoding="utf-8") as fh:
         fh.write("export const double = (n: number): number => n + n")
@@ -4542,26 +4283,7 @@ def ts_selftest(check, run, L, tmp: str, compiler: str | None) -> None:
     code, _, _ = run("replace", math_ts, "double", "--from-file", repl)
     check(code == 2 and open(math_ts, encoding="utf-8").read() == before, "ts replace refuses a result that does not parse")
 
-    if compiler and os.path.isfile(compiler):
-        os.environ[TS_ENV] = compiler
-        for fp in walk_sources(root):
-            _TS_CACHE.clear()
-            os.environ[TS_ENV] = "off"
-            _, scan, _ = run("outline", fp)
-            os.environ[TS_ENV] = compiler
-            _, comp, _ = run("outline", fp)
-            check(comp.strip() and "note:" not in comp and comp == "\n".join(scan.splitlines()[:-1]) + "\n",
-                  f"ts: scanner and compiler outlines agree on {os.path.relpath(fp, root)}")
-        code, out, er = run("callers", "add", "--root", root, "--path", math_ts)
-        check(code == 0 and "Button.tsx:9  Button  [exact]" in out and "useIt  [exact]" in out and "[inferred]" not in out
-              and not er, "ts callers by the LanguageService: through the `@/` path alias, rows exact")
-        _TS_CACHE.clear()
-        ts_member_checks("exact")
-    else:
-        print("code_nav selftest: TypeScript compiler checks skipped (set CODE_NAV_TS to a typescript/lib/typescript.js to run them)")
-
     # --- repository profile gates (refusals exit 3)
-    os.environ[TS_ENV] = "off"
     prof = os.path.join(tmp, "profile.json")
     os.environ["ASD_PROFILE"] = prof
     try:
@@ -4621,7 +4343,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--root", default=".")
     p.add_argument("--path", help="the file that defines it, when the name is ambiguous")
     p.add_argument("--limit", type=int, default=40)
-    p.add_argument("--timeout", type=float, default=20.0, help="seconds for the whole rust-analyzer (or TypeScript compiler) attempt, server start included")
+    p.add_argument("--timeout", type=float, default=20.0, help="seconds for the whole rust-analyzer attempt, server start included")
     p.add_argument("--no-ra", action="store_true", help="skip rust-analyzer: name search only")
     p = sub.add_parser("search", parents=[common], help="keywords in item names and doc comments")
     p.add_argument("keywords")
@@ -4676,11 +4398,6 @@ def main(argv: list[str] | None = None) -> int:
     except ProfileRefusal as exc:
         err(str(exc))
         return EXIT_PROFILE
-    finally:
-        if TS_NOTES:
-            sys.stdout.write("note: TypeScript read by code_nav's own scanner, not the compiler ("
-                             + "; ".join(sorted(TS_NOTES))[:300] + "); a construct the scanner does not know can be missing\n")
-            TS_NOTES.clear()
 
 
 if __name__ == "__main__":

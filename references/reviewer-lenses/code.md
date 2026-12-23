@@ -45,7 +45,7 @@ of a set your payload does not name.
 - `SIGNALS` and `CONTEXT_MAP` — what scripts already measured on these lines.
   A marker or a fact is a place to look, never a finding. A fact that is a
   problem by itself (a suppression, a value set written twice, an unused
-  dependency, a copied block, a discarded result) is already held by the fact
+  dependency, a copied block) is already held by the fact
   gate: do not file it again, and use it where it supports a finding of yours.
 
 ### The read
