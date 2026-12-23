@@ -366,8 +366,8 @@ def freed_account(cur: str, repo: str | None = None, now_s: float | None = None,
     (one added to accounts.json while the run slept, one whose limit ended first, or `cur` itself once a newer reading
     shows its limit lifted early), else None. The pause loop asks it about once a minute, so a run does not sleep until
     the recorded reset while a usable account exists. `refresh(acc, t)` (the loop passes `refresh_gate`) first takes a
-    fresh usage reading of each limit-marked account, paced across runners: nothing else reads a limited account
-    (`compute_cap` skips it), so without it a limit that ended early is never seen."""
+    fresh usage reading of each limit-marked account, limited to one per 15 minutes across runners: nothing else reads a limited account
+    (it would not be picked), so without it a limit that ended early is never seen."""
     now_s = time.time() if now_s is None else now_s
     try:
         if refresh:
@@ -409,11 +409,6 @@ def auth_status(acc: dict, force: bool = False) -> bool:
         ok = not (m and m.group(1) == "false")
     except (OSError, subprocess.SubprocessError):
         pass
-    if ok != c.get("loggedIn", True):
-        try:   # the paced cap's rows follow the change at once
-            os.remove(os.path.join(runs_dir(), "slots-cap.json"))
-        except OSError:
-            pass
     try:
         write_json(path, {"loggedIn": ok, "ts": t})
         if ok:
@@ -468,7 +463,6 @@ def record_usage(account: str, info: dict) -> None:
         write_json(path, {"ts": now(), "status": info.get("status"), "windows": wins})
     except OSError:
         return
-    learn_burn(account, wins, now_s())
 
 
 MONTHS = {m: i for i, m in enumerate(["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], 1)}
@@ -1229,7 +1223,7 @@ def model_ok(expected: str, actual: str) -> bool:
     return actual.split("[")[0] == expected.split("[")[0]
 
 
-# ---- run slots: at most ASD_RUNNER_MAX_LIVE runs work at once (default 4; see "slots that follow the budget" below) ----
+# ---- run slots: at most ASD_RUNNER_MAX_LIVE runs work at once (fixed, default 5) ----
 # Ten runs resuming at one limit reset spent a whole 5-hour window in 12 minutes. A run takes a slot before each
 # stage and after an owner's answer; only `running` runs hold one (waiting, paused and queued runs spend nothing).
 # Without a free slot it records `queued` and waits its turn: the longest-queued run goes first.
@@ -1272,44 +1266,19 @@ PROGRESS_SUBTYPES = ("task_started", "task_progress")
 LIVE_STATES = ("running", "testing", "waiting", "queued")   # a runner in one of these is alive (paused ones are checked separately)
 
 
+MAX_LIVE_DEFAULT = 5
+
+
 def max_live() -> int:
+    """The fixed slot cap: ASD_RUNNER_MAX_LIVE, default 5; 0 means no limit."""
     try:
-        return max(0, int(os.environ.get("ASD_RUNNER_MAX_LIVE") or 4))
+        return max(0, int(os.environ.get("ASD_RUNNER_MAX_LIVE") or MAX_LIVE_DEFAULT))
     except ValueError:
-        return 4
-
-
-# ---- slots that follow the budget (pacing) ----
-# Unless ASD_RUNNER_ADAPTIVE=0 or ASD_RUNNER_MAX_LIVE is set, the number of runs that may work at once follows what the
-# accounts have left: for each usable account, how many runs fit in the rest of its 5-hour and weekly windows at the
-# observed burn rate, summed, clamped to ASD_RUNNER_MIN_LIVE..ASD_RUNNER_CAP_MAX (3..6). A lower cap only stops
-# admissions; a run that works is never preempted. The cap is cached for 60 s in `slots-cap.json` in the runs dir (all
-# runners agree; the dashboard shows it).
-#
-# BURN_PRIOR, percentage points of a window used per hour by ONE running run, calibrated on 2026-11-10 from this
-# machine's history: the 41 runs' `state` events in ~/.agentic/runs/*.jsonl give how many runs were `running` over time
-# (350 running intervals, 435 run-hours); ~/.claude/usage-log.jsonl gives the usage percentages over time.
-#   five_hour: 613 consecutive log pairs in one window, <= 2 h apart, with >= 1 run running: +1377 points over 208
-#     run-hours = 6.6 points per run-hour (it includes the owner's interactive use, so slightly high); per-window
-#     highs give a median of 4.7 points per run-hour, but 9 of 11 windows hit 100 (a lower bound). Prior: 6.0.
-#   seven_day: the same pairs give +121 points over 208 run-hours = 0.58; the week of 11-06 (high 100, 168 run-hours)
-#     gives 0.60. Prior: 0.5.
-# Both are replaced by an EWMA of what the usage readings show (burn.json), so the prior only matters at the start.
-BURN_PRIOR = {"five_hour": 6.0, "seven_day": 0.5}
-BURN_ALPHA = 0.2
-PACE_MARGIN = {"five_hour": 10.0, "seven_day": 5.0}
-WINDOW_HOURS = {"five_hour": 5.0, "seven_day": 168.0}
-BURN_FILE = lambda: os.path.join(USAGE_DIR(), "burn.json")
-# One run cannot plausibly burn more than a whole window in half the window's time: 100 points / window hours x 2
-# (five_hour 40 points/h, seven_day ~1.19). Real rates are 0.3-6; a sample above the bound is another consumer's
-# usage (an interactive session on the same login) charged to the runs, so it is skipped (never clamped) and counted.
-BURN_MAX_FACTOR = 2.0
-BURN_MAX = lambda w: 100.0 / WINDOW_HOURS[w] * BURN_MAX_FACTOR
-BURN_MIN_SAMPLES = 3   # an account's own rate replaces the pooled one once it has this many samples (ASD_BURN_MIN_SAMPLES)
+        return MAX_LIVE_DEFAULT
 
 
 def now_s() -> float:
-    """The clock of pacing and keep-alive; ASD_RUNNER_NOW (epoch seconds) is the tests' knob."""
+    """The clock of the slot cap file and keep-alive; ASD_RUNNER_NOW (epoch seconds) is the tests' knob."""
     try:
         return float(os.environ["ASD_RUNNER_NOW"])
     except (KeyError, ValueError):
@@ -1321,153 +1290,6 @@ def env_num(name: str, default: float, conv=float):
         return conv(os.environ.get(name) or default)
     except ValueError:
         return default
-
-
-def fixed_slots() -> bool:
-    """The old behaviour: ASD_RUNNER_ADAPTIVE=0, or a cap the owner set with ASD_RUNNER_MAX_LIVE."""
-    return (os.environ.get("ASD_RUNNER_ADAPTIVE") or "").strip() == "0" or bool((os.environ.get("ASD_RUNNER_MAX_LIVE") or "").strip())
-
-
-def epoch_of(s) -> float | None:
-    try:
-        return datetime.datetime.strptime(str(s), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc).timestamp()
-    except ValueError:
-        return None
-
-
-def running_by_account() -> dict[str, int]:
-    """Runs in state `running` with a live runner, by the account they use."""
-    n: dict[str, int] = {}
-    try:
-        names = [x for x in os.listdir(runs_dir()) if x.endswith(".runner.json")]
-    except OSError:
-        return n
-    for x in names:
-        st = read_json(os.path.join(runs_dir(), x), {}) or {}
-        if st.get("state") in ("running", "testing") and alive(st.get("pid")):
-            n[str(st.get("account") or "")] = n.get(str(st.get("account") or ""), 0) + 1
-    return n
-
-
-def burn_rates() -> dict[str, float]:
-    """{window: points per hour of one running run}: the pooled EWMA in burn.json, else the prior."""
-    cur = (read_json(BURN_FILE(), {}) or {}).get("rates") or {}
-    return {w: float(cur[w]) if isinstance(cur.get(w), (int, float)) and 0 < cur[w] <= BURN_MAX(w) else p for w, p in BURN_PRIOR.items()}
-
-
-def burn_for(account: str) -> tuple[dict[str, float], dict[str, str]]:
-    """({window: points per hour}, {window: "account"|"pooled"|"prior"}) for one account. Accounts are different plans,
-    so an account's own EWMA is used once it has ASD_BURN_MIN_SAMPLES samples in that window, else the pooled one, else
-    the prior. burn.json written before the per-account rates (no `by_account`) still loads: everything is pooled."""
-    data = read_json(BURN_FILE(), {}) or {}
-    pooled, mine = data.get("rates") or {}, (data.get("by_account") or {}).get(account) or {}
-    need = max(1, int(env_num("ASD_BURN_MIN_SAMPLES", BURN_MIN_SAMPLES, int)))
-    rates, src = {}, {}
-    for w, prior in BURN_PRIOR.items():
-        own = mine.get(w) if isinstance(mine, dict) else None
-        ok = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v <= BURN_MAX(w)   # above the bound: polluted, as missing
-        if isinstance(own, dict) and ok(own.get("rate")) and isinstance(own.get("n"), (int, float)) and own["n"] >= need:
-            rates[w], src[w] = float(own["rate"]), "account"
-        elif ok(pooled.get(w)):
-            rates[w], src[w] = float(pooled[w]), "pooled"
-        else:
-            rates[w], src[w] = prior, "prior"
-    return rates, src
-
-
-def _run_sessions() -> set[str]:
-    """Session ids of every run the runner knows (`session`, `result_session` of the *.runner.json files)."""
-    ids: set[str] = set()
-    try:
-        names = [x for x in os.listdir(runs_dir()) if x.endswith(".runner.json")]
-    except OSError:
-        return ids
-    for x in names:
-        st = read_json(os.path.join(runs_dir(), x), {}) or {}
-        ids.update(str(st[k]) for k in ("session", "result_session") if st.get(k))
-    return ids
-
-
-def interactive_active(account: str, t0: float, t1: float) -> bool:
-    """Whether an interactive (non-run) session on the account's login wrote a transcript in [t0, t1]. The config dirs
-    logged in as the account's email (accounts.json `email`; reads `.claude.json` only, no network) are scanned for
-    projects/*/<session>.jsonl mtimes; a file whose session id belongs to a run is not interactive. Only reached when
-    a sample would otherwise be learned, and one stat per top-level transcript."""
-    email = next((a.get("email") for a in load_accounts() if a["name"] == account), None)
-    if not email:
-        return False
-    home = os.path.expanduser("~")
-    dirs = {a["dir"] for a in load_accounts()} | {os.path.join(home, ".claude")} | set(glob.glob(os.path.join(home, ".claude-*")))
-    dirs = [d for d in sorted(dirs) if os.path.isdir(d) and account_login(d).lower() == email.lower()]
-    runs: set[str] | None = None
-    for d in dirs:
-        try:
-            projects = list(os.scandir(os.path.join(d, "projects")))
-        except OSError:
-            continue
-        for pd in projects:
-            try:
-                for f in os.scandir(pd.path):
-                    if f.name.endswith(".jsonl") and t0 <= f.stat().st_mtime <= t1:
-                        runs = _run_sessions() if runs is None else runs
-                        if f.name[:-len(".jsonl")] not in runs:
-                            return True
-            except OSError:
-                continue
-    return False
-
-
-def learn_burn(account: str, wins: dict, t: float, running: int | None = None) -> None:
-    """From a new reading: delta used% / (running runs on the account x delta hours) feeds the EWMA of each window
-    (burn.json: the pooled rate per window, and each account's own rate and sample count in `by_account`). An interval that crosses a reset, runs over 2 h, has no run working,
-    or shows the percentage falling is skipped, and so is one whose rate is over BURN_MAX or in which an interactive session of the account wrote a transcript. The baseline stays put until 5 minutes or 1 point have passed."""
-    if not account:
-        return
-    n = running_by_account().get(account, 0) if running is None else running
-    path = BURN_FILE()
-    cur = read_json(path, {}) or {}
-    last, rates = cur.get("last") or {}, dict(cur.get("rates") or {})
-    by_acct = {k: dict(v) for k, v in (cur.get("by_account") or {}).items() if isinstance(v, dict)}
-    own = {w: dict(v) for w, v in (by_acct.get(account) or {}).items() if isinstance(v, dict)}
-    mine = dict(last.get(account) or {})
-    skipped_all = {k: dict(v) for k, v in (cur.get("skipped_outliers") or {}).items() if isinstance(v, dict)}
-    skipped = skipped_all.setdefault(account, {})
-    for w in BURN_PRIOR:
-        win = wins.get(w) or {}
-        used, reset = win.get("used_percentage"), win.get("resets_at")
-        if not isinstance(used, (int, float)) or not isinstance(reset, (int, float)):
-            continue
-        base = mine.get(w)
-        new = {"t": t, "used": used, "reset": reset, "n": n}
-        if base and base.get("reset") == reset and 0 < t - base["t"]:
-            dh, du = (t - base["t"]) / 3600, used - base["used"]
-            if dh > 2 or du < 0:
-                pass
-            elif dh * 60 < 5 and du < 1:
-                new = base   # too little to measure: keep the older baseline
-            else:
-                k = (n + base.get("n", 0)) / 2   # runs working at both ends of the interval, else it was not loaded steadily
-                r = du / (k * dh) if k > 0 else 0.0
-                if n > 0 and base.get("n", 0) > 0 and (r > BURN_MAX(w) or interactive_active(account, base["t"], t)):
-                    if r > BURN_MAX(w):
-                        skipped[w] = int(skipped.get(w) or 0) + 1   # visible in burn.json, never clamped into the EWMA
-                elif n > 0 and base.get("n", 0) > 0:
-                    old = rates.get(w) if isinstance(rates.get(w), (int, float)) and 0 < rates[w] <= BURN_MAX(w) else BURN_PRIOR[w]
-                    rates[w] = round(old * (1 - BURN_ALPHA) + r * BURN_ALPHA, 4)
-                    # the account's own EWMA starts from the first sample (the pooled rate is another plan's), and counts them
-                    o = own.get(w) or {}
-                    if isinstance(o.get("rate"), (int, float)) and 0 < o["rate"] <= BURN_MAX(w):
-                        o = {"rate": round(o["rate"] * (1 - BURN_ALPHA) + r * BURN_ALPHA, 4), "n": int(o.get("n") or 0) + 1}
-                    else:
-                        o = {"rate": round(r, 4), "n": 1}
-                    own[w] = o
-        mine[w] = new
-    last[account] = mine
-    by_acct[account] = own
-    try:
-        write_json(path, {"rates": rates, "by_account": by_acct, "last": last, "skipped_outliers": skipped_all})
-    except OSError:
-        pass
 
 
 def refresh_usage(acc: dict) -> bool:
@@ -1535,129 +1357,20 @@ def refresh_gate(acc: dict, t: float) -> bool:
     return True
 
 
-def compute_cap(t: float | None = None) -> dict:
-    """The paced cap and why: {cap, reason, ts, mode, accounts: [...]}; see the comment above for the formula."""
-    t = now_s() if t is None else t
-    lo = max(1, int(env_num("ASD_RUNNER_MIN_LIVE", 3, int)))
-    hi = max(lo, int(env_num("ASD_RUNNER_CAP_MAX", 6, int)))
-    rates = burn_rates()   # pooled; each account row uses burn_for(name)
-    all_accs, st = load_accounts(), account_state()
-    accs = [a for a in all_accs if not account_problem(a, all_accs)] or all_accs
-    running = running_by_account()
-    rows, parts, total, known, limited = [], [], 0.0, 0, 0
-    for a in accs:
-        name = a["name"]
-        path = os.path.join(USAGE_DIR(), name + ".json")
-        mark = st.get(name)
-        use = read_json(path, {}) or {}
-        if mark and float(mark.get("limited_until") or 0) > t and not limit_superseded(mark, use):
-            limited += 1
-            rows.append({"account": name, "limited": True, "runs": 0})
-            parts.append(f"{name} limit-marked → 0")
-            continue
-        if account_signed_out(a):
-            limited += 1
-            rows.append({"account": name, "limited": True, "signedout": True, "runs": 0})
-            parts.append(f"{name} signed out → 0")
-            continue
-        ts = epoch_of(use.get("ts"))
-        if (ts is None or t - ts > 1800) and not running.get(name):
-            if refresh_gate(a, t):
-                use = read_json(path, {}) or {}
-                ts = epoch_of(use.get("ts"))
-        w = use.get("windows") or {}
-        w5, w7 = w.get("five_hour") or {}, w.get("seven_day") or {}
-        if ts is None or not isinstance(w5.get("used_percentage"), (int, float)):
-            share = 4.0 / max(1, len(accs))
-            total += share
-            rows.append({"account": name, "unknown": True, "runs": round(share, 2)})
-            parts.append(f"{name} no reading → {share:.1f}")
-            continue
-        known += 1
-
-        def left(win: dict, key: str) -> tuple[float, float]:
-            used, reset = win.get("used_percentage"), win.get("resets_at")
-            if not isinstance(used, (int, float)):
-                return 0.0, WINDOW_HOURS[key]
-            if isinstance(reset, (int, float)) and reset <= t:
-                return 0.0, WINDOW_HOURS[key]    # the window reset after the reading: it is empty again
-            return float(used), (reset - t) / 3600 if isinstance(reset, (int, float)) else WINDOW_HOURS[key]
-
-        u5, h5 = left(w5, "five_hour")
-        u7, h7 = left(w7, "seven_day") if isinstance(w7.get("used_percentage"), (int, float)) else (0.0, WINDOW_HOURS["seven_day"])
-        ar, src = burn_for(name)
-        if u7 >= 98:
-            runs = 0.0
-        else:
-            runs5 = (100 - PACE_MARGIN["five_hour"] - u5) / (ar["five_hour"] * max(h5, 0.25))
-            runs7 = (100 - PACE_MARGIN["seven_day"] - u7) / (ar["seven_day"] * max(h7, 1.0))
-            runs = max(0.0, min(runs5, runs7))
-        total += runs
-        rows.append({"account": name, "five_hour": u5, "h5": round(h5, 2), "seven_day": u7, "h7": round(h7, 1), "runs": round(runs, 2),
-                     "burn": ar, "burn_from": src})
-        parts.append(f"{name} 5h {u5:.0f}% resets in {h5:.1f}h, weekly {u7:.0f}% → {runs:.1f}")
-    if known == 0 and limited < len(accs):
-        cap, parts = 4, ["no usage reading yet"]
-    else:
-        cap = max(lo, min(hi, int(total)))
-    reserved_for = {a["name"]: a["repos"] for a in accs if a.get("repos")}
-    rows = [{**r, "repos": reserved_for[r["account"]]} if r["account"] in reserved_for else r for r in rows]
-    return {"cap": cap, "reason": f"{cap} slots: " + "; ".join(parts), "ts": t, "mode": "adaptive", "accounts": rows,
-            "min": lo, "max": hi, "rates": rates}
-
-
-def rows_for(rows: list, repo: str) -> list:
-    """The cap rows of the accounts a run of `repo` may use."""
-    return [r for r in rows or [] if isinstance(r, dict) and account_allows(r, repo)]
-
-
-def repo_room(rows: list, repo: str) -> int | None:
-    """How many runs of `repo` its accounts are paced for, or None when no account is reserved for a repo (the shared cap
-    is then the whole answer). At least 1: a repo with no headroom still runs one, as the shared cap keeps its minimum,
-    and a run on a spent account pauses by itself."""
-    if not any(isinstance(r, dict) and r.get("repos") for r in rows or []):
-        return None
-    return max(1, int(sum(float(r.get("runs") or 0) for r in rows_for(rows, repo))))
-
-
 def slot_cap() -> tuple[int, str]:
-    """(cap, reason) for admissions. Fixed (ASD_RUNNER_ADAPTIVE=0 or ASD_RUNNER_MAX_LIVE) or paced and cached ~60 s."""
-    if fixed_slots():
-        n = max_live()
-        return n, f"fixed at {n}: " + ("ASD_RUNNER_ADAPTIVE=0" if (os.environ.get("ASD_RUNNER_ADAPTIVE") or "").strip() == "0" else "ASD_RUNNER_MAX_LIVE")
-    c = paced_cap()
-    return c["cap"], c["reason"]
-
-
-def paced_cap() -> dict:
-    """compute_cap(), cached ~60 s in slots-cap.json (ASD_PACE_TTL)."""
+    """(cap, reason) for admissions: a fixed number of runs working at once, ASD_RUNNER_MAX_LIVE or 5 (0: no limit). The
+    dashboard reads it from `slots-cap.json` in the runs dir, rewritten when it changes or is older than 5 minutes."""
+    n = max_live()
+    reason = f"{n} slots (fixed{'; ASD_RUNNER_MAX_LIVE' if (os.environ.get('ASD_RUNNER_MAX_LIVE') or '').strip() else ''})"
     path, t = os.path.join(runs_dir(), "slots-cap.json"), now_s()
     c = read_json(path, {}) or {}
-    if c.get("mode") == "adaptive" and isinstance(c.get("ts"), (int, float)) and abs(t - c["ts"]) < env_num("ASD_PACE_TTL", 60):
-        return c
-    c = compute_cap(t)
-    try:
-        write_json(path, c)
-    except OSError:
-        pass
-    return c
+    if not (c.get("cap") == n and c.get("reason") == reason and isinstance(c.get("ts"), (int, float)) and abs(t - c["ts"]) < 300):
+        try:
+            write_json(path, {"cap": n, "reason": reason, "ts": t})
+        except OSError:
+            pass
+    return n, reason
 
-
-def headroom_pick(rows: list, running: dict, current: str) -> tuple[str, str]:
-    """(account, why) for a run with no session to resume: the account with the most paced headroom, i.e. the largest
-    `runs` of compute_cap's rows minus the runs already working on it. Limited accounts and accounts with no reading are
-    never chosen; a tie, or no reading on the current account, keeps `current`; a limited current account moves to the best."""
-    score = {r["account"]: float(r.get("runs") or 0) - running.get(r["account"], 0) for r in rows or []
-             if isinstance(r, dict) and r.get("account") and not r.get("limited") and not r.get("signedout") and not r.get("unknown")}
-    if not score:
-        return current, ""
-    cur_row = next((r for r in rows if isinstance(r, dict) and r.get("account") == current), None)
-    if cur_row is not None and cur_row.get("unknown"):
-        return current, ""
-    best = max(score, key=lambda k: (score[k], k == current))
-    if best == current or (current in score and score[best] <= score[current]):
-        return current, ""
-    return best, ", ".join(f"{k} {v:.1f}" for k, v in sorted(score.items()))
 
 
 # ---- priority dossiers: no queue, no cap ----
@@ -2430,8 +2143,8 @@ class Runner:
         """Wait for a run slot (max_live); False when the run was stopped while it waited. `first`: the owner just
         answered this run, so it queues ahead of every run not answered (it already waited on the owner), or a paused stage
         resumes (`first_why`: it held a slot until the pause and is not sent behind the runs started meanwhile). `rehome`: the
-        run is about to start a stage in a fresh session (nothing to resume), so the slot goes with the account that has the
-        most paced headroom, not the one it used last; a run with a session to resume keeps its account."""
+        run is about to start a stage in a fresh session (nothing to resume), so the slot leaves an account that is limit-marked
+        for a usable one; a run with a session to resume keeps its account."""
         free0, floor0 = disk_free_gib(self.root), disk_floor()
         if os.environ.pop("ASD_REEXEC_HELD", None) == self.key and not (free0 is not None and free0 < floor0):
             # this process is the exec of a runner that held a slot at a stage boundary (reexec_if_changed): same pid, same
@@ -2485,7 +2198,7 @@ class Runner:
                 self.save(state="running", queued_since=None, queued_first=None, over_cap=None, priority=True)
                 self.ka_since = None
                 return True
-            cap, why = slot_cap()   # paced and cached for ~60 s, or fixed; a lower cap only stops admissions
+            cap, why = slot_cap()   # fixed; a lower cap only stops admissions
             if cap == 0:
                 self.save(state="running", queued_since=None, queued_first=None, priority=None)
                 self.ka_since = None
@@ -2500,11 +2213,6 @@ class Runner:
             reserved = reserved_repos()
             repo = repo_of_key(self.key)
             ok, how = slot_admission(repo, cap, held_by, queued, mine, reserved, slot_overflow(self.key))
-            room = None if fixed_slots() else repo_room(paced_cap().get("accounts") or [], repo)
-            if ok and room is not None and held_by.get(repo, 0) >= room:
-                # Accounts reserved for repos (accounts.json `repos`): the shared cap sums every account, but this repo may
-                # use only some of them.
-                ok, how = False, f"the accounts {repo} may use are paced for {room} run{'s' if room != 1 else ''}, and it has {held_by.get(repo, 0)} working"
             if ok:
                 if mine:
                     self.event(f"{'disk has room' if low_said else 'slot free'}; {held + 1} of {cap} runs working"
@@ -2525,26 +2233,24 @@ class Runner:
         return False
 
     def rehome_account(self) -> None:
-        """A slot was just granted to a run that starts a fresh session: move it to the account with the most paced
-        headroom (see headroom_pick). Not for a run that resumes a session (its transcript lives in its account's dir)."""
-        if fixed_slots() or (self.resume_sid and self.resume_acct == self.account["name"]):
+        """A slot was just granted to a run that starts a fresh session: if its account is limit-marked and another account
+        the repo may use is usable, move to that one. A fresh run never leaves an account that is not limited. Not for a
+        run that resumes a session (its transcript lives in its account's dir)."""
+        if self.resume_sid and self.resume_acct == self.account["name"]:
             return
         try:
-            running = running_by_account()
-            if self.state.get("state") in ("running", "testing"):
-                cur = self.account["name"]
-                running[cur] = max(0, running.get(cur, 0) - 1)   # this run is counted on its old account; it is the one moving
-            nxt, why = headroom_pick(rows_for(paced_cap().get("accounts") or [], self.repo), running, self.account["name"])
-            if nxt == self.account["name"]:
+            cur = self.account["name"]
+            nxt, usable = pick_account(prefer=cur, repo=self.repo)
+            if nxt["name"] == cur or usable > time.time():
                 return
-            acc = next((a for a in load_accounts() if a["name"] == nxt), None)
-            if acc is None:
-                return
-            old, self.account = self.account["name"], acc
-            self.save(account=nxt)
-            self.event(f"slot free on account {nxt} (most headroom: {why}); was on {old}", "running")
+            self.account = nxt
+            self.save(account=nxt["name"])
+            self.event(f"slot free on account {nxt['name']} (account {cur} is limited); was on {cur}", "running")
+        except NoAccount:
+            return
         except Exception as e:   # the account choice is an optimisation: never fail a slot over it
-            self.log(f"headroom pick failed: {e}")
+            self.log(f"account re-pick failed: {e}")
+
 
     def merge_wake(self) -> float:
         """Under `delivery.flows.branched_work`, the dashboard's merge detector touches `<repo>.merged.wake` in the runs directory on
@@ -5450,9 +5156,9 @@ def selftest() -> int:
         env = dict(os.environ, ASD_ALLOW_UNKNOWN_DOSSIER="1", ASD_QUESTIONS_DIR=qdir, ASD_RUNS_DIR=rdir, ASD_FAKE_DIR=fdir, ASD_RUNNER_DEFERRED="0", ASD_RUNNER_SUMMARY="0", ASD_RUNNER_IDLE="1",
                    ASD_CLAUDE_BIN=f"{shlex.quote(sys.executable)} {shlex.quote(fake)}",
                    ASD_ASK_OWNER=ASK_OWNER, ASD_OWNER_POLL="0.1", ASD_RUNNER_GRACE="0.2",
-                   # the runners of this test see no accounts file (the one default account), and the paced cap is off: the
-                   # tests of pacing and of the pings set what they need
-                   ASD_RUNNER_ADAPTIVE="0", ASD_ACCOUNTS=os.path.join(tmp, "no-accounts.json"), ASD_ACCOUNT_STATE=os.path.join(tmp, "e2e-state.json"),
+                   # the runners of this test see no accounts file (the one default account), and the cap is 4: the
+                   # tests of the cap and of the pings set what they need
+                   ASD_RUNNER_MAX_LIVE="4", ASD_ACCOUNTS=os.path.join(tmp, "no-accounts.json"), ASD_ACCOUNT_STATE=os.path.join(tmp, "e2e-state.json"),
                    ASD_USAGE_DIR=os.path.join(tmp, "usage-e2e"))
         # the transcripts the fake sessions "left": a run only resumes a session whose transcript its account holds
         tproj0 = os.path.join(tmp, "tproj0")
@@ -5661,15 +5367,6 @@ def selftest() -> int:
             _refused = str(e)
         check("account repos: a repo no account may serve is refused with the reason, not given a reserved account",
               "may be used by repo other" in _refused and pick_account(t0, repo="alpha")[0]["name"] == "a")
-        rr = [{"account": "a", "runs": 3.6, "repos": ["alpha"]}, {"account": "b", "runs": 1.2}, {"account": "c", "limited": True, "runs": 0, "repos": ["gamma"]}]
-        check("account repos: the cap rows of a repo are its own accounts' and the open ones",
-              [r["account"] for r in rows_for(rr, "alpha")] == ["a", "b"] and [r["account"] for r in rows_for(rr, "other")] == ["b"])
-        check("account repos: a repo's room is the paced runs of the accounts it may use, at least 1; none without a reservation",
-              repo_room(rr, "alpha") == 4 and repo_room(rr, "other") == 1 and repo_room(rr, "gamma") == 1
-              and repo_room([{"account": "b", "runs": 0.2}], "other") is None and repo_room([], "other") is None)
-        check("account repos: the headroom pick of another repo never lands on the reserved account, and leaves it when it is on it",
-              headroom_pick(rows_for(rr, "other"), {}, "b") == ("b", "") and headroom_pick(rows_for(rr, "other"), {}, "a")[0] == "b"
-              and headroom_pick(rows_for(rr, "alpha"), {}, "b")[0] == "a")
         for k in ("ASD_ACCOUNTS", "ASD_ACCOUNT_STATE"):
             os.environ.pop(k, None)
         br = datetime.datetime(2026, 11, 3, 10, 0, tzinfo=datetime.timezone.utc).timestamp()
@@ -6511,7 +6208,7 @@ def selftest() -> int:
         p = start("W-94")
         check("testing: progress lines of the call in flight do not hide a quiet wait", bool(until(lambda: state_of("W-94").get("state") == "testing", 20)))
         p.wait(timeout=60)
-        env.pop("ASD_TESTING_QUIET_SECS")  # ASD_RUNNER_MAX_LIVE stays set: the disk-floor cases below pop it
+        env.pop("ASD_TESTING_QUIET_SECS")  # ASD_RUNNER_MAX_LIVE stays set
         # ---- the disk floor: below it the run queues (no claude), and starts once the disk has room ----
         env["ASD_DISK_FLOOR_GIB"] = "1e12"; env["ASD_DISK_NO_RECLAIM"] = "1"
         scenario([{"turns": [[{"final": "RUNNER: DONE"}]]}])
@@ -6520,7 +6217,7 @@ def selftest() -> int:
         check("disk: below the floor the run is queued, its claude not started", bool(low) and state_of("W-38").get("state") == "queued" and not os.path.exists(os.path.join(fdir, "pid.1")))
         p.kill(); p.wait()
         env.pop("ASD_DISK_FLOOR_GIB"); env.pop("ASD_DISK_NO_RECLAIM")
-        env.pop("ASD_RUNNER_MAX_LIVE"); env.pop("ASD_RUNNER_SLOT_POLL")
+        env["ASD_RUNNER_MAX_LIVE"] = "4"; env.pop("ASD_RUNNER_SLOT_POLL")
 
         # ---- accounts bound to an email: a dir logged in as someone else, or as a twin, is skipped ----
         ah = os.path.join(tmp, "acchome"); os.makedirs(os.path.join(ah, "d1")); os.makedirs(os.path.join(ah, "d2")); os.makedirs(os.path.join(ah, "d3"))
@@ -7274,17 +6971,16 @@ def selftest() -> int:
         check("message: the answer still goes through and the run finishes", p.wait(timeout=60) == 0 and state_of("W-30").get("inbox_seen") == 1)
         check("message: the timeline has the owner's message", any(x.get("event") == "owner-message" for x in lines_of(os.path.join(rdir, "repo.W-30.jsonl"))))
 
-        # ---- slots that follow the budget (pacing): the math, in process, with an injected clock and usage files ----
+        # ---- the fixed slot cap, the usage refresh gate and the account at slot grant: in process, with an injected clock ----
         pdir = os.path.join(tmp, "pace"); pusage = os.path.join(pdir, "usage"); pruns = os.path.join(pdir, "runs")
         for d in (pusage, pruns):
             os.makedirs(d, exist_ok=True)
         saved = {k: os.environ.get(k) for k in ("ASD_RUNS_DIR", "ASD_USAGE_DIR", "ASD_ACCOUNTS", "ASD_ACCOUNT_STATE", "ASD_RUNNER_NOW", "ASD_CLAUDE_BIN",
-                                                "ASD_RUNNER_ADAPTIVE", "ASD_RUNNER_MAX_LIVE", "ASD_PACE_TTL", "ASD_PACE_REFRESH_S")}
+                                                "ASD_RUNNER_MAX_LIVE", "ASD_PACE_REFRESH_S")}
         T = time.time()
-        iso = lambda e: datetime.datetime.fromtimestamp(e, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         os.environ.update(ASD_RUNS_DIR=pruns, ASD_USAGE_DIR=pusage, ASD_ACCOUNTS=os.path.join(pdir, "accounts.json"),
                           ASD_ACCOUNT_STATE=os.path.join(pdir, "state.json"), ASD_RUNNER_NOW=str(T))
-        for k in ("ASD_RUNNER_ADAPTIVE", "ASD_RUNNER_MAX_LIVE", "ASD_PACE_TTL", "ASD_PACE_REFRESH_S"):
+        for k in ("ASD_RUNNER_MAX_LIVE", "ASD_PACE_REFRESH_S"):
             os.environ.pop(k, None)
         write_json(os.environ["ASD_ACCOUNTS"], {"accounts": [{"name": "main", "dir": os.path.join(pdir, "cm")}, {"name": "gmail", "dir": os.path.join(pdir, "cg")}]})
         counter = os.path.join(pdir, "refreshes")
@@ -7296,14 +6992,9 @@ def selftest() -> int:
             "'seven_day':{'utilization':0.1,'resetsAt':int(time.time())+86400*3,'status':'allowed'}}}}))\n" % counter)
         os.environ["ASD_CLAUDE_BIN"] = f"{shlex.quote(sys.executable)} {shlex.quote(refresher)}"
 
-        def put(name: str, u5, h5, u7, h7, age=60) -> None:
-            write_json(os.path.join(pusage, name + ".json"), {"ts": iso(T - age), "status": "allowed", "windows": {
-                "five_hour": {"used_percentage": u5, "resets_at": int(T + h5 * 3600), "status": "allowed"},
-                "seven_day": {"used_percentage": u7, "resets_at": int(T + h7 * 3600), "status": "allowed"}}})
-
         def fresh() -> None:
             for f in os.listdir(pusage):
-                if f.endswith((".refresh", ".lock")) or f in ("burn.json",):
+                if f.endswith((".refresh", ".lock")):
                     os.remove(os.path.join(pusage, f))
             for f in (counter, os.path.join(pruns, "slots-cap.json"), os.environ["ASD_ACCOUNT_STATE"]):
                 if os.path.exists(f):
@@ -7312,205 +7003,76 @@ def selftest() -> int:
         def refreshes() -> int:
             return len(open(counter).read()) if os.path.exists(counter) else 0
 
-        fresh(); put("main", 5, 3, 0, 30); put("gmail", 5, 3, 0, 30)
-        c = compute_cap()
-        check("pacing: low use gives the maximum, 6 (each account fits 4.7 runs in its 5-hour window)", c["cap"] == 6 and c["reason"].startswith("6 slots: main 5h 5% resets in 3.0h"))
-        put("main", 85, 2, 10, 30); put("gmail", 85, 2, 10, 30)
-        check("pacing: high use gives the minimum, 3", compute_cap()["cap"] == 3)
-        put("main", 40, 2, 10, 30); put("gmail", 90, 2, 10, 30)
-        check("pacing: one account with room (4.2 runs), one without: 4", compute_cap()["cap"] == 4)
-        put("main", 5, 3, 0, 30); put("gmail", 5, 3, 98, 30)
-        c = compute_cap()
-        check("pacing: an account whose weekly window is at 98% contributes nothing", c["cap"] == 4 and c["accounts"][1]["runs"] == 0)
-        put("gmail", 5, 3, 0, 30)
-        write_json(os.environ["ASD_ACCOUNT_STATE"], {"main": {"limited_until": T + 3600, "marked": iso(T)}})
-        c = compute_cap()
-        check("pacing: a limit-marked account is excluded", c["cap"] == 4 and c["accounts"][0].get("limited") and "limit-marked" in c["reason"])
-        write_json(os.environ["ASD_ACCOUNT_STATE"], {"main": {"limited_until": T + 3600, "marked": iso(T)}, "gmail": {"limited_until": T + 3600, "marked": iso(T)}})
-        check("pacing: every account limit-marked leaves the minimum (the pause logic does the rest)", compute_cap()["cap"] == 3)
-        # a reading whose window has reset since counts as an empty window
-        write_json(os.environ["ASD_ACCOUNT_STATE"], {})
-        put("main", 99, -1, 0, 30); put("gmail", 99, -1, 0, 30)
-        check("pacing: a window that reset since the reading is empty again", compute_cap()["cap"] == 6)
-        # stale reading: refreshed through the usage call, once per 15 minutes
-        fresh(); put("main", 5, 3, 0, 30); put("gmail", 99, 3, 0, 30, age=7200)
-        c = compute_cap()
-        check("pacing: a stale reading with no run on the account is refreshed (one call), and the new reading counts",
-              refreshes() == 1 and c["accounts"][1].get("five_hour") == 50.0)
-        put("gmail", 99, 3, 0, 30, age=7200); compute_cap()
-        check("pacing: the refresh happens at most once per 15 minutes per account", refreshes() == 1)
-        os.utime(os.path.join(pusage, "gmail.refresh"), (T - 1000, T - 1000)); put("gmail", 99, 3, 0, 30, age=7200); compute_cap()
-        check("pacing: ... and again after the 15 minutes", refreshes() == 2)
-        write_json(os.path.join(pruns, "repo.W-299.runner.json"), {"pid": os.getpid(), "state": "running", "account": "gmail"})
-        os.utime(os.path.join(pusage, "gmail.refresh"), (T - 1000, T - 1000)); put("gmail", 99, 3, 0, 30, age=7200)
-        c = compute_cap()
-        check("pacing: a run working on the account keeps its reading fresh: no refresh, the old reading is used", refreshes() == 2 and c["accounts"][1].get("five_hour") == 99.0)
-        os.remove(os.path.join(pruns, "repo.W-299.runner.json"))
-        # no reading at all: 4 / number of accounts each, 4 overall
-        fresh(); os.environ["ASD_CLAUDE_BIN"] = f"{shlex.quote(sys.executable)} -c pass"
-        for f in os.listdir(pusage):
-            os.remove(os.path.join(pusage, f))
-        c = compute_cap()
-        check("pacing: with no reading anywhere the cap falls back to 4", c["cap"] == 4 and "no usage reading" in c["reason"])
-        fresh(); put("main", 5, 3, 0, 30)
-        c = compute_cap()
-        check("pacing: an account with no reading counts 4/accounts (2) next to the known one: 4.7 + 2 = 6", c["cap"] == 6 and c["accounts"][1]["runs"] == 2.0)
-        # fixed caps: ADAPTIVE=0, or MAX_LIVE set, keep the old behaviour; the paced cap is cached for a minute
-        put("gmail", 90, 2, 10, 30); put("main", 90, 2, 10, 30)
-        os.environ["ASD_RUNNER_ADAPTIVE"] = "0"
-        check("pacing: ASD_RUNNER_ADAPTIVE=0 keeps the fixed cap, 4", slot_cap()[0] == 4)
-        os.environ.pop("ASD_RUNNER_ADAPTIVE"); os.environ["ASD_RUNNER_MAX_LIVE"] = "2"
-        check("pacing: an explicit ASD_RUNNER_MAX_LIVE keeps the fixed cap", slot_cap()[0] == 2)
-        os.environ["ASD_RUNNER_MAX_LIVE"] = "0"
-        check("pacing: ASD_RUNNER_MAX_LIVE=0 stays 'no limit'", slot_cap()[0] == 0)
-        os.environ.pop("ASD_RUNNER_MAX_LIVE")
-        fresh(); put("gmail", 5, 3, 0, 30); put("main", 5, 3, 0, 30)
-        check("pacing: slot_cap is paced without either knob, and writes the dashboard's record", slot_cap()[0] == 6
-              and read_json(os.path.join(pruns, "slots-cap.json"), {}).get("reason", "").startswith("6 slots: "))
-        put("gmail", 90, 2, 10, 30); put("main", 90, 2, 10, 30)
-        check("pacing: the cap is cached for ~60 s, so runners agree", slot_cap()[0] == 6)
-        os.environ["ASD_RUNNER_NOW"] = str(T + 61)
-        check("pacing: ... and recomputed after it", slot_cap()[0] == 3)
-        os.environ["ASD_RUNNER_NOW"] = str(T)
-        # burn rates: learned from successive readings, keyed by window; reset-crossing and long intervals are skipped
+        # the usage refresh: a reading per account at most once per 15 minutes, whichever runner asks first
         fresh()
-        check("burn: the prior is used until something is learned", burn_rates() == BURN_PRIOR)
-        win = lambda u, r: {"five_hour": {"used_percentage": u, "resets_at": r}, "seven_day": {"used_percentage": u / 10, "resets_at": 9_000_000_000}}
-        learn_burn("main", win(10, 5000), 1000.0, running=2)
-        learn_burn("main", win(14, 5000), 1000.0 + 1800, running=2)    # +4 points in 0.5 h with 2 runs: 4 points/run-hour
-        check("burn: delta used% / (runs x hours) feeds an EWMA (0.8 x 6 + 0.2 x 4 = 5.6)", abs(burn_rates()["five_hour"] - 5.6) < 1e-6)
-        learn_burn("main", win(3, 9000), 1000.0 + 3600, running=2)     # a new window: the interval crosses a reset
-        learn_burn("main", win(80, 9000), 1000.0 + 3600 * 5, running=2)  # 4 h gap: longer than 2 h
-        check("burn: an interval that crosses a reset, or is longer than 2 h, is skipped", abs(burn_rates()["five_hour"] - 5.6) < 1e-6)
-        learn_burn("main", win(80, 9000), 1000.0 + 3600 * 5 + 900, running=0)
-        learn_burn("main", win(83, 9000), 1000.0 + 3600 * 5 + 1800, running=0)   # nobody running: nothing to divide by
-        check("burn: an interval with no run working is skipped", abs(burn_rates()["five_hour"] - 5.6) < 1e-6)
-        check("burn: the weekly rate is learned apart from the five-hour one",
-              burn_rates()["seven_day"] != BURN_PRIOR["seven_day"] and abs(burn_rates()["seven_day"] - (0.5 * 0.8 + 0.2 * (0.4 / (2 * 0.5)))) < 1e-6)
-        # per-account burn: an account's own rate counts once it has BURN_MIN_SAMPLES samples; before that the pooled rate
-        fresh()
-        write_json(BURN_FILE(), {"rates": {"five_hour": 3.0}, "last": {}})   # the shape before per-account rates
-        r_old, s_old = burn_for("main")
-        check("burn: an old burn.json (pooled rates only) still loads: pooled where it has a rate, the prior elsewhere",
-              r_old == {"five_hour": 3.0, "seven_day": BURN_PRIOR["seven_day"]} and s_old == {"five_hour": "pooled", "seven_day": "prior"})
-        fresh()
-        learn_burn("main", win(10, 5000), 1000.0, running=2)
-        for i in (1, 2):
-            learn_burn("main", win(10 + 4 * i, 5000), 1000.0 + 1800 * i, running=2)    # 4 points/run-hour each
-        check("burn: two samples on an account are not enough: its rate is still the pooled one",
-              burn_for("main")[1]["five_hour"] == "pooled" and abs(burn_for("main")[0]["five_hour"] - burn_rates()["five_hour"]) < 1e-9)
-        learn_burn("main", win(22, 5000), 1000.0 + 1800 * 3, running=2)
-        rm, sm = burn_for("main")
-        check("burn: the third sample switches the account to its own rate (4.0, not the pooled EWMA)",
-              sm["five_hour"] == "account" and abs(rm["five_hour"] - 4.0) < 1e-6 and abs(burn_rates()["five_hour"] - 4.0) > 0.1)
-        check("burn: another account with no samples still uses the pooled rate", burn_for("gmail")[1]["five_hour"] == "pooled")
-        check("burn: the account's sample count is stored", read_json(BURN_FILE(), {})["by_account"]["main"]["five_hour"]["n"] == 3)
-        put("main", 20, 3, 0, 30); put("gmail", 20, 3, 0, 30)
-        rows = {r["account"]: r for r in compute_cap()["accounts"]}
-        check("burn: compute_cap uses the account's own rate and says so in its row",
-              rows["main"]["burn_from"]["five_hour"] == "account" and abs(rows["main"]["burn"]["five_hour"] - 4.0) < 1e-6
-              and rows["gmail"]["burn_from"]["five_hour"] == "pooled" and rows["main"]["runs"] > rows["gmail"]["runs"])
-        # burn learner vs interactive usage: outliers skipped and counted, interactive intervals skipped, stored outliers self-heal
-        fresh()
-        learn_burn("main", win(10, 5000), 1000.0, running=1)
-        learn_burn("main", win(60, 5000), 1000.0 + 1800, running=1)    # +50 points in 0.5 h for one run: 100/h > the 40/h bound
-        bf = read_json(BURN_FILE(), {})
-        check("burn: a sample over the bound is skipped (not clamped) and counted",
-              bf["rates"] == {} and not bf["by_account"]["main"] and bf["skipped_outliers"]["main"]["five_hour"] == 1 and BURN_MAX("five_hour") == 40.0)
-        learn_burn("main", win(64, 5000), 1000.0 + 3600, running=1)    # the baseline moved on: +4 in 0.5 h = 8/h is valid
-        check("burn: the next valid sample is learned", abs(burn_rates()["five_hour"] - (0.8 * 6 + 0.2 * 8)) < 1e-6)
-        write_json(BURN_FILE(), {"rates": {"five_hour": 1945.182, "seven_day": 18.845}, "last": {}, "by_account": {
-            "main": {"five_hour": {"rate": 1945.182, "n": 2926}, "seven_day": {"rate": 18.845, "n": 1396}},
-            "gmail": {"five_hour": {"rate": 2.9653, "n": 3}, "seven_day": {"rate": 0.3577, "n": 3}}}})
-        check("burn: a stored rate above the bound is treated as missing (prior), a sane one is kept",
-              burn_rates() == BURN_PRIOR and burn_for("main") == (BURN_PRIOR, {"five_hour": "prior", "seven_day": "prior"})
-              and burn_for("gmail")[1] == {"five_hour": "account", "seven_day": "account"})
-        learn_burn("main", win(10, 5000), 1000.0, running=1)
-        learn_burn("main", win(14, 5000), 1000.0 + 1800, running=1)    # 8/h
-        check("burn: the next valid sample restarts the account's EWMA from the prior, not from the polluted value",
-              abs(burn_rates()["five_hour"] - (0.8 * 6 + 0.2 * 8)) < 1e-6 and read_json(BURN_FILE(), {})["by_account"]["main"]["five_hour"] == {"rate": 8.0, "n": 1})
-        # an interactive transcript of the same login inside the interval skips it; a run's own transcript does not
-        fresh()
-        home_d, acc_f, old_acc = os.path.join(tmp, "ih"), os.path.join(tmp, "iacc.json"), os.environ.get("ASD_ACCOUNTS")
-        for nm, mail in (("m", "me@x.io"), ("o", "other@x.io")):
-            os.makedirs(os.path.join(home_d, nm, "projects", "p"), exist_ok=True)
-            write_json(os.path.join(home_d, nm, ".claude.json"), {"oauthAccount": {"emailAddress": mail}})
-        write_json(acc_f, {"accounts": [{"name": "main", "dir": os.path.join(home_d, "m"), "email": "me@x.io"}]})
-        os.environ["ASD_ACCOUNTS"] = acc_f
-        write_json(os.path.join(pruns, "x.runner.json"), {"session": "run-sess", "state": "done"})
-        tr = lambda d, sid, at: (open(os.path.join(home_d, d, "projects", "p", sid + ".jsonl"), "w").close(), os.utime(os.path.join(home_d, d, "projects", "p", sid + ".jsonl"), (at, at)))
-        tr("m", "run-sess", 1500.0); tr("o", "other-sess", 1500.0)
-        check("burn: a run's own transcript, and another login's, are not interactive", not interactive_active("main", 1000.0, 2800.0))
-        tr("m", "me-sess", 1500.0)
-        check("burn: an unlisted transcript of the account's login inside the interval is interactive; outside it is not",
-              interactive_active("main", 1000.0, 2800.0) and not interactive_active("main", 1600.0, 2800.0))
-        learn_burn("main", win(10, 5000), 1000.0, running=1)
-        learn_burn("main", win(14, 5000), 2800.0, running=1)
-        check("burn: an interval with interactive activity is skipped (and the baseline moves on)",
-              read_json(BURN_FILE(), {})["rates"] == {} and read_json(BURN_FILE(), {})["last"]["main"]["five_hour"]["used"] == 14)
-        learn_burn("main", win(18, 5000), 4600.0, running=1)
-        check("burn: the next quiet interval is learned", abs(burn_rates()["five_hour"] - (0.8 * 6 + 0.2 * 8)) < 1e-6)
-        if old_acc is None:
-            os.environ.pop("ASD_ACCOUNTS", None)
-        else:
-            os.environ["ASD_ACCOUNTS"] = old_acc
-        os.environ["ASD_BURN_MIN_SAMPLES"] = "4"
-        check("burn: ASD_BURN_MIN_SAMPLES raises the bar", burn_for("main")[1]["five_hour"] == "pooled")
-        os.environ.pop("ASD_BURN_MIN_SAMPLES")
+        acc_g = next(a for a in load_accounts() if a["name"] == "gmail")
+        check("refresh gate: the first ask refreshes the account (one call) and the new reading is recorded",
+              refresh_gate(acc_g, T) is True and refreshes() == 1
+              and read_json(os.path.join(pusage, "gmail.json"), {}).get("windows", {}).get("five_hour", {}).get("used_percentage") == 50.0)
+        check("refresh gate: a second ask inside 15 minutes does nothing", refresh_gate(acc_g, T) is False and refreshes() == 1)
+        os.utime(os.path.join(pusage, "gmail.refresh"), (T - 1000, T - 1000))
+        check("refresh gate: ... and again after the 15 minutes", refresh_gate(acc_g, T) is True and refreshes() == 2)
 
-        # account at slot grant: a run with nothing to resume goes to the account with the most paced headroom
+        # the slot cap is fixed: 5 by default, ASD_RUNNER_MAX_LIVE overrides it, 0 means no limit
         fresh()
-        put("main", 92, 3, 61, 30); put("gmail", 8, 3, 1, 30)
-        for i in range(3):   # three runs already working on main (this process stands for their live runners)
-            write_json(os.path.join(pruns, f"busy{i}.runner.json"), {"pid": os.getpid(), "state": "running", "account": "main"})
+        n5, why5 = slot_cap()
+        rec = read_json(os.path.join(pruns, "slots-cap.json"), {})
+        check("slot cap: 5 by default, with the reason", n5 == 5 and why5 == "5 slots (fixed)" and max_live() == 5)
+        check("slot cap: it writes the dashboard's record (cap, reason, ts)", rec.get("cap") == 5 and rec.get("reason") == why5 and abs(rec.get("ts", 0) - T) < 1)
+        os.environ["ASD_RUNNER_MAX_LIVE"] = "2"
+        n2, why2 = slot_cap()
+        check("slot cap: ASD_RUNNER_MAX_LIVE=2 gives 2, names the variable, and rewrites the record at once",
+              n2 == 2 and "ASD_RUNNER_MAX_LIVE" in why2 and read_json(os.path.join(pruns, "slots-cap.json"), {}).get("cap") == 2)
+        os.environ["ASD_RUNNER_MAX_LIVE"] = "0"
+        check("slot cap: ASD_RUNNER_MAX_LIVE=0 stays 'no limit'", slot_cap()[0] == 0)
+        os.environ["ASD_RUNNER_MAX_LIVE"] = "junk"
+        check("slot cap: an unusable ASD_RUNNER_MAX_LIVE falls back to 5", slot_cap()[0] == 5)
+        os.environ.pop("ASD_RUNNER_MAX_LIVE")
+        write_json(os.path.join(pruns, "slots-cap.json"), {"cap": 5, "reason": "5 slots (fixed)", "ts": T - 1000})
+        slot_cap()
+        check("slot cap: a record older than 5 minutes is refreshed, a current one is left alone",
+              abs(read_json(os.path.join(pruns, "slots-cap.json"), {}).get("ts", 0) - T) < 1)
+        write_json(os.path.join(pruns, "slots-cap.json"), {"cap": 5, "reason": "5 slots (fixed)", "ts": T - 100})
+        slot_cap()
+        check("slot cap: ... a record younger than 5 minutes with the same cap keeps its ts",
+              abs(read_json(os.path.join(pruns, "slots-cap.json"), {}).get("ts", 0) - (T - 100)) < 1)
+
+        # account at slot grant: a fresh run leaves an account only when it is limit-marked
+        fresh()
         ha = Runner(pdir, "W-H1", "work-on", None, "auto", 1)
         ha.state["state"] = "queued"
-        check("headroom: a fresh run starts on the first account (the setup)", ha.account["name"] == "main")
+        check("rehome: a fresh run starts on the first account (the setup)", ha.account["name"] == "main")
         ha.rehome_account()
-        st_h = read_json(ha.state_path, {})
-        check("headroom: a fresh run moves to the account with the most headroom (gmail), saved and logged",
-              ha.account["name"] == "gmail" and st_h.get("account") == "gmail"
-              and any("slot free on account gmail (most headroom" in str(x.get("detail") or x.get("text") or x) for x in lines_of(ha.updates)))
+        check("rehome: a fresh run on an account that is not limited stays, even when another is free", ha.account["name"] == "main")
         hb = Runner(pdir, "W-H2", "work-on", None, "auto", 1)
         hb.state["state"] = "queued"
         hb.resume_sid, hb.resume_acct = "sess-x", "main"
+        mark_limited("main", T + 3600)
         hb.rehome_account()
-        check("headroom: a run with a session to resume stays on its account", hb.account["name"] == "main" and hb.resume_sid == "sess-x")
-        mark_limited("gmail", T + 3600)
-        os.remove(os.path.join(pruns, "slots-cap.json"))
+        check("rehome: a run with a session to resume stays on its account, limited or not", hb.account["name"] == "main" and hb.resume_sid == "sess-x")
+        ha.rehome_account()
+        st_h = read_json(ha.state_path, {})
+        check("rehome: a fresh run on a limit-marked account moves to a usable one (gmail), saved and logged",
+              ha.account["name"] == "gmail" and st_h.get("account") == "gmail"
+              and any("slot free on account gmail (account main is limited); was on main" in str(x.get("detail") or x.get("text") or x) for x in lines_of(ha.updates)))
+        mark_limited("gmail", T + 7200)
         hc = Runner(pdir, "W-H3", "work-on", None, "auto", 1)
         hc.state["state"] = "queued"
         hc.rehome_account()
-        check("headroom: a limited account is skipped (the fresh run stays on main)", hc.account["name"] == "main")
-        _acc_file = os.environ.get("ASD_ACCOUNTS")
-        if _acc_file and os.path.exists(_acc_file):
-            _saved_accs = read_json(_acc_file, {})
-            write_json(_acc_file, {"accounts": [{**x, **({"repos": ["elsewhere"]} if x.get("name") == "gmail" else {})} for x in _saved_accs.get("accounts", [])]})
-            _rows = compute_cap()["accounts"]
-            check("account repos: compute_cap's rows carry the reservation of their account only",
-                  {r["account"]: r.get("repos") for r in _rows} == {"main": None, "gmail": ["elsewhere"]})
-            _hr = Runner(pdir, "W-H9", "work-on", None, "auto", 1)
-            _hr.state["state"] = "queued"
-            try:
-                os.remove(os.path.join(pruns, "slots-cap.json"))
-            except OSError:
-                pass
-            _hr.rehome_account()
-            check("account repos: a run is not moved to an account reserved for another repo, whatever its headroom",
-                  _hr.account["name"] == "main" and _hr.repo == repo_of_key(_hr.key))
-            write_json(_acc_file, _saved_accs)
-            try:
-                os.remove(os.path.join(pruns, "slots-cap.json"))
-            except OSError:
-                pass
-        else:
-            check("account repos: the pacing fixture has an accounts file to reserve in", False)
-        check("headroom: headroom_pick keeps the current account on a tie", headroom_pick([{"account": "a", "runs": 2.0}, {"account": "b", "runs": 2.0}], {}, "b") == ("b", ""))
-        check("headroom: ... and subtracts the runs already working on an account",
-              headroom_pick([{"account": "a", "runs": 4.0}, {"account": "b", "runs": 3.0}], {"a": 2}, "a")[0] == "b")
-        check("headroom: ... keeps the current account when it has no reading, and leaves a limited one",
-              headroom_pick([{"account": "a", "unknown": True, "runs": 2.0}, {"account": "b", "runs": 3.0}], {}, "a")[0] == "a"
-              and headroom_pick([{"account": "a", "limited": True, "runs": 0}, {"account": "b", "runs": 0.5}], {}, "a")[0] == "b")
+        check("rehome: with every account limited the fresh run stays where it is", hc.account["name"] == "main")
+        write_json(os.environ["ASD_ACCOUNT_STATE"], {})
+        _acc_file = os.environ["ASD_ACCOUNTS"]
+        _saved_accs = read_json(_acc_file, {})
+        write_json(_acc_file, {"accounts": [{**x, **({"repos": ["elsewhere"]} if x.get("name") == "gmail" else {})} for x in _saved_accs.get("accounts", [])]})
+        mark_limited("main", T + 3600)
+        _hr = Runner(pdir, "W-H9", "work-on", None, "auto", 1)
+        _hr.state["state"] = "queued"
+        _hr.rehome_account()
+        check("account repos: a limited run is not moved to an account reserved for another repo",
+              _hr.account["name"] == "main" and _hr.repo == repo_of_key(_hr.key))
+        write_json(_acc_file, _saved_accs)
+        write_json(os.environ["ASD_ACCOUNT_STATE"], {})
+
         # ---- a signed-out account: recognised, moved away from or waited out, asked about once ----
         check("logged out: 'Not logged in · Please run /login' matches", logged_out("Not logged in · Please run /login"))
         check("logged out: 'Invalid API key · Please run /login' matches", logged_out("Invalid API key · Please run /login"))
@@ -7538,13 +7100,6 @@ def selftest() -> int:
         n_calls = len(open(lo_cnt).read().split())
         auth_status(accs["main"]); auth_status(accs["main"])
         check("logged out: the result is cached per account (no new calls inside the TTL)", len(open(lo_cnt).read().split()) == n_calls)
-        put("main", 20, 3, 0, 30); put("gmail", 20, 3, 0, 30)
-        rows = {r["account"]: r for r in compute_cap()["accounts"]}
-        check("logged out: compute_cap marks the account limited and signed out, with no runs",
-              rows["main"].get("limited") and rows["main"].get("signedout") and rows["main"]["runs"] == 0 and not rows["gmail"].get("limited"))
-        check("logged out: headroom_pick never picks a signed-out account and leaves it",
-              headroom_pick([{"account": "main", "limited": True, "signedout": True, "runs": 0}, {"account": "gmail", "runs": 0.5}], {}, "main")[0] == "gmail"
-              and headroom_pick([{"account": "main", "signedout": True, "runs": 9.0}, {"account": "gmail", "runs": 0.5}], {}, "gmail")[0] == "gmail")
         # a fresh-stage run moves to the signed-in account
         asked = []
 
@@ -7582,12 +7137,9 @@ def selftest() -> int:
         check("logged out: the waiting runs resume once the account is signed in, on the same account",
               sorted(res) == sorted(r.key for r in runs) and all(res.values()) and all(r.account["name"] == "main" and r.resume_sid for r in runs)
               and all(any("account main is signed in again" in str(x) for x in lines_of(r.updates)) for r in runs))
-        check("logged out: signing in clears the once-per-account marker and the cap row", not os.path.exists(auth_question_path("main"))
-              and not {r["account"]: r for r in compute_cap()["accounts"]}["main"].get("signedout"))
+        check("logged out: signing in clears the once-per-account marker", not os.path.exists(auth_question_path("main")))
         for k in ("ASD_AUTH_STATUS_CMD", "ASD_AUTH_TTL", "ASD_AUTH_POLL"):
             os.environ.pop(k, None)
-        for i in range(3):
-            os.remove(os.path.join(pruns, f"busy{i}.runner.json"))
         fresh()
         for k, v in saved.items():
             if v is None:
@@ -7595,25 +7147,18 @@ def selftest() -> int:
             else:
                 os.environ[k] = v
 
-        # ---- the queued event names the cap and why (paced), through a real runner ----
-        pe_acc, pe_use = os.path.join(tmp, "pe-accounts.json"), os.path.join(tmp, "pe-usage")
-        os.makedirs(pe_use, exist_ok=True)
-        write_json(pe_acc, {"accounts": [{"name": "k1", "dir": os.path.join(tmp, "k1")}, {"name": "k2", "dir": os.path.join(tmp, "k2")}]})
-        for nm in ("k1", "k2"):
-            write_json(os.path.join(pe_use, nm + ".json"), {"ts": now(), "status": "allowed", "windows": {
-                "five_hour": {"used_percentage": 85, "resets_at": int(time.time() + 7200), "status": "allowed"},
-                "seven_day": {"used_percentage": 10, "resets_at": int(time.time() + 86400 * 3), "status": "allowed"}}})
+        # ---- the queued event names the cap and why (fixed), through a real runner ----
         for i in (291, 292, 293):
             write_json(os.path.join(rdir, f"repo.W-{i}.runner.json"), {"pid": os.getpid(), "state": "running"})
-        env.pop("ASD_RUNNER_ADAPTIVE"); env.update(ASD_ACCOUNTS=pe_acc, ASD_USAGE_DIR=pe_use, ASD_RUNNER_SLOT_POLL="0.2")
+        env.update(ASD_RUNNER_MAX_LIVE="3", ASD_RUNNER_SLOT_POLL="0.2")
         scenario([{"turns": [[{"final": "RUNNER: DONE"}]]}])
         p = start("W-239")
-        qd = until(lambda: any(t.startswith("queued:") and "3 of 3 runs are working (3 slots: k1 5h 85%" in t for t in texts("W-239")), 20)
-        check("pacing: high use paces the cap to 3; the queued event carries the reason", bool(qd) and state_of("W-239").get("state") == "queued" and not os.path.exists(os.path.join(fdir, "pid.1")))
+        qd = until(lambda: any(t.startswith("queued:") and "3 of 3 runs are working (3 slots (fixed; ASD_RUNNER_MAX_LIVE))" in t for t in texts("W-239")), 20)
+        check("slots: with the fixed cap full the run queues, and the queued event carries the reason", bool(qd) and state_of("W-239").get("state") == "queued" and not os.path.exists(os.path.join(fdir, "pid.1")))
         for i in (291, 292, 293):
             os.remove(os.path.join(rdir, f"repo.W-{i}.runner.json"))
-        check("pacing: the queued run starts when a slot frees (never preempting the others)", p.wait(timeout=60) == 0)
-        env["ASD_RUNNER_ADAPTIVE"] = "0"; env["ASD_ACCOUNTS"] = os.path.join(tmp, "no-accounts.json"); env["ASD_USAGE_DIR"] = os.path.join(tmp, "usage-e2e")
+        check("slots: the queued run starts when a slot frees (never preempting the others)", p.wait(timeout=60) == 0)
+        env["ASD_RUNNER_MAX_LIVE"] = "4"
         env.pop("ASD_RUNNER_SLOT_POLL")
 
         # ---- keep-alive pings for the prompt cache, through a real runner and a fake claude that answers them ----
