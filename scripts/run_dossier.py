@@ -1726,6 +1726,7 @@ class Runner:
         self.ka_said: set[str] = set()
         self.ka_skipped: dict[str, str] = {}   # session -> the reason of its last logged skipped ping
         self.stray = 0                      # ping results still to come that read_turn must not take for a turn's
+        self.waited = False                 # a WAITING line was acted on and the session is not read again yet (see send)
         self.ctx = 0                        # the session's context now: the last assistant usage, input + cache read + cache write
         self.split: dict | None = None      # a checkpoint taken above ASD_RUNNER_SPLIT_AT: {tid, name, ctx, ready}
         self.resume_sid = ""                # the session the next stage resumes (--resume) after a failure from outside the model
@@ -2055,6 +2056,7 @@ class Runner:
         self.wrong_model = ""
         self.stack_stop = ""   # a /stub run's shared-stack failure the runner could not repair: ends the run, never a question
         self.stray = 0
+        self.waited = False   # a new process: nothing of it is unread
         self.ctx = 0
         self.split = None
         self.last_api = now_s()
@@ -2431,7 +2433,33 @@ class Runner:
         self.log(f"delivered {len(new)} message(s) from the owner to the running agent")
         return True
 
+    def drop_unread_turns(self) -> None:
+        """Read off what the session wrote while the runner was in a wait and not reading it. The CLI starts turns of its
+        own (a background notice), and such a turn ended before whatever is sent next: its result is not the reply, and
+        acting on its RUNNER: line would start the same wait again (W-092: the owner ruled a merge wait off). The events
+        are still noted (session id, checkpoints, usage)."""
+        while True:
+            try:
+                ev = self.q.get_nowait()
+            except queue.Empty:
+                return
+            if ev is None:
+                self.q.put(None)   # the process ended: read_turn reports it
+                return
+            self.note_event(ev)
+            if ev.get("type") != "result":
+                continue
+            self.split = None   # as in read_turn: a finished turn is no place to cut the next one
+            if self.stray > 0:
+                self.stray -= 1
+                continue
+            mk = parse_marker(str(ev.get("result") or ""))
+            self.log("a turn ended while the runner was waiting; its result is not read as a reply"
+                     + (f" (it ended with RUNNER: {mk[0]} {mk[1][:120]})" if mk else ""))
+
     def send(self, text: str) -> None:
+        if self.waited and self.q is not None:
+            self.drop_unread_turns()
         self.turn_open = True
         self.bg_wait = ""
         self.last_out = time.monotonic()
@@ -2822,6 +2850,7 @@ class Runner:
     def read_turn(self, q: queue.Queue, extra: bool, idle: float | None = None, keepalive: bool = False) -> tuple[str, object]:
         """('result', (text, is_error)) | ('exit', code) | ('stopped', None) | ('idle', None)
         when `idle` seconds pass with no event at all."""
+        self.waited = False   # the session's events are read again from here
         last_text = ""
         result: tuple[str, bool] | None = None
         quiet_since = time.monotonic()
@@ -3563,6 +3592,7 @@ class Runner:
                 kill_group(self.proc)
                 self.end_process()
                 return "failed", rest or "no reason given"
+            self.waited = True   # until the next read_turn: whatever is sent drops the turns that ended unread first
             ids = [i for i in re.split(r"[,\s]+", rest) if i]
             tags = [m.group(1) for m in map(DOSSIER_TAG.match, ids) if m]
             ids = [i for i in ids if not DOSSIER_TAG.match(i)]
@@ -4862,7 +4892,13 @@ for raw in sys.stdin:
             if a.get("progress"):   # the CLI's own progress lines while the call runs, as a real Bash call sends them
                 out({"type": "system", "subtype": "task_started"})
                 end = time.monotonic() + a["hold"]
-                while time.monotonic() < end:
+                rec = os.path.join(os.environ["ASD_RUNS_DIR"], os.environ["ASD_RUN_KEY"] + ".runner.json")
+                def seen():   # `until_testing`: the call lasts until the runner released the slot, however slow the machine
+                    try:
+                        return not a.get("until_testing") or json.load(open(rec)).get("state") == "testing"
+                    except (OSError, ValueError):
+                        return False
+                while time.monotonic() < end or (not seen() and time.monotonic() < end + 60):
                     time.sleep(min(a["progress"], max(0.0, end - time.monotonic())))
                     out({"type": "tool_progress"})
             else:
@@ -4893,6 +4929,10 @@ for raw in sys.stdin:
         out({"type": "result", "subtype": "error_during_execution", "is_error": True, "session_id": f"sess-{n}", "result": err})
         continue
     out({"type": "result", "subtype": "success", "is_error": False, "session_id": f"sess-{n}", "result": "SECRET-MODEL-TEXT\n" + final})
+    for a in acts:
+        if "late" in a:   # a turn the CLI starts by itself (a background notice) while nobody reads the session
+            import time; time.sleep(1.0)
+            out({"type": "result", "subtype": "success", "is_error": False, "session_id": f"sess-{n}", "result": a["late"]})
     if script.get("exit_after_turn"):
         break
 '''
@@ -5867,6 +5907,27 @@ def selftest() -> int:
                   and any(f"waiting for PR {pr} to merge" in t for t in texts(dos)))
         check("merge wait: closed unmerged tells the session to ask the owner (a real decision)", "ask the owner" in got[0])
 
+        # a turn that ended while the runner waited is not the reply to what the runner sends next (W-092: the owner ruled
+        # the wait off, and the runner read the older "WAITING merged:" turn and went back into the same wait)
+        gh_open = os.path.join(tmp, "gh_open.py")
+        open(gh_open, "w").write("import json, sys\nprint('[]' if sys.argv[2] == 'list' else json.dumps({'state': 'OPEN', 'mergedAt': None, 'baseRefName': 'stub/1'}))\n")
+        parked = "stubs need PR 638\nRUNNER: WAITING merged:638"
+        scenario([{"turns": [[{"final": parked}, {"late": parked}], [{"final": "stacked instead\nRUNNER: STAGE-DONE Phase 1"}]]},
+                  {"turns": [[{"final": "RUNNER: DONE"}]]}])
+        env.update(ASD_GH_BIN=f"{sys.executable} {gh_open}", ASD_PR_POLL="0.2")
+        p = start("W-85")
+        until(lambda: any("waiting for PR 638" in t for t in texts("W-85")))
+        time.sleep(2.5)   # the late turn has ended by now and sits unread
+        append_line(os.path.join(rdir, "repo.W-85.inbox.jsonl"), {"ts": now(), "text": "do not wait for PR 638: stack on its branch"})
+        try:
+            rc = p.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            p.kill(); rc = p.wait()
+        for k_ in ("ASD_GH_BIN", "ASD_PR_POLL"):
+            env.pop(k_)
+        check("merge wait: an owner message ends it for good; a turn that ended during the wait is not read as the reply",
+              rc == 0 and state_of("W-85").get("state") == "done" and len([t for t in texts("W-85") if "waiting for PR 638" in t]) == 1)
+
         # ---- 3c. a changed runner script is exec'd at the next stage boundary, same run --
         sd = os.path.join(tmp, "reexec", "scripts")
         shutil.copytree(HERE, sd, ignore=shutil.ignore_patterns("__pycache__"))
@@ -6257,10 +6318,11 @@ def selftest() -> int:
         check("testing: any Bash call quiet past the threshold flips to testing", bool(until(lambda: state_of("W-93").get("state") == "testing", 20)))
         p.wait(timeout=60)
         # the CLI's progress lines during a long call are not work: a quiet poll loop still flips (W-018, 2026-11-13)
-        scenario([{"turns": [[{"bash": "for i in $(seq 1 58); do sleep 10; done", "hold": 6, "progress": 0.3, "after": 3}, {"final": "RUNNER: DONE"}]]}])
+        scenario([{"turns": [[{"bash": "for i in $(seq 1 58); do sleep 10; done", "hold": 2, "progress": 0.3, "until_testing": True, "after": 1}, {"final": "RUNNER: DONE"}]]}])
         p = start("W-94")
-        check("testing: progress lines of the call in flight do not hide a quiet wait", bool(until(lambda: state_of("W-94").get("state") == "testing", 20)))
-        p.wait(timeout=60)
+        rc = p.wait(timeout=180)
+        check("testing: progress lines of the call in flight do not hide a quiet wait",
+              rc == 0 and any(t.startswith("session waits on `for i in") for t in texts("W-94")))
         env.pop("ASD_TESTING_QUIET_SECS")  # ASD_RUNNER_MAX_LIVE stays set
         # ---- the disk floor: below it the run queues (no claude), and starts once the disk has room ----
         env["ASD_DISK_FLOOR_GIB"] = "1e12"; env["ASD_DISK_NO_RECLAIM"] = "1"
@@ -7302,6 +7364,15 @@ def selftest() -> int:
         check("keepalive: the resumed ping is logged with its cache usage and leaves the run's state alone",
               "keepalive ping: cache read 7000, written 50 tokens" in texts("W-247") and rk.state["state"] == "queued")
         # ---- no keep-alive while queued; the git hardening of child_env ----
+        # ---- a restart after a wait starts with nothing to drop: the new process is read from its first event ----
+        scenario([{"turns": [[{"final": "RUNNER: DONE"}]]}])
+        rn_ = Runner(root, "W-279", "work-on", None, "auto", 1)
+        fresh_flag = rn_.waited
+        rn_.waited = True   # the last process ended inside a wait (a failed owner wait, then Retry)
+        rn_.spawn()
+        check("spawn: a new process is not in a wait (nor is a new runner), so its own first result is never dropped",
+              fresh_flag is False and rn_.waited is False)
+        rn_.end_process()
         scenario([{"turns": [], "pings": [[7000, 50]]}])
         rk.state["state"] = "queued"; rk.last_api = 1.0; rk.ka_checked = 0.0
         rk.keepalive_tick()
