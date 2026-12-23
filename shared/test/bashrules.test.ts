@@ -88,6 +88,21 @@ for (const c of [
   "cat > f <<'EOF'\npkill x\nEOF", "kill $(ps -o ppid= -p $!)",
 ]) check(`kill by name allowed: ${c}`, killByName(c) === undefined)
 
+for (const c of [
+  'PIDS=$(pgrep -f x); echo "$PIDS" | xargs kill', "echo $(pgrep x) | xargs kill", "p=$(pidof x); printf '%s' $p | tr ' ' '\\n' | xargs -r kill -9",
+  "echo $(pgrep x) | while read p; do kill $p; done", "ps -C node -o pid= | xargs kill", "kill $(ps -C node -o pid=)",
+  "{ pgrep x; } | xargs kill", "{ pgrep x; pidof y; } | xargs kill", "(pgrep x; true) | xargs kill", "pgrep x | { sleep 1; xargs kill; }",
+  "find . -name '*.pid' -exec pkill -f x \\;", "find . -execdir killall node +", "bash <<EOF\npkill x\nEOF", "sh -s <<'EOF'\nkill $(pgrep x)\nEOF",
+  "cat <<EOF | bash\nkillall node\nEOF", "pkill -P 1 -f x", "pkill -fP 1 x", "pkill -HUP nginx", "pkill -STOP node", "pkill -PIPE nginx", "pkill -FPE nginx", "ps -p $! | cat; ps aux | grep x | xargs kill",
+]) check(`kill by name refused: ${c}`, killByName(c) !== undefined)
+for (const c of [
+  "pkill -F server.pid", "pkill --pidfile server.pid", "pkill --pidfile=server.pid", "pkill -TERM -F /tmp/x.pid", "pkill -fP 123", "pkill -fP $! node",
+  "pgrep -fP $$ | xargs kill", "p=$(ps -p $! -o pid= | grep -v x); kill $p", "kill $(ps --ppid $$ -o pid= | grep -v x)",
+  "ps -o pid= --ppid=123 | awk '{print $1}' | xargs kill", "ps -fp 123 | awk 'NR>1{print $2}' | xargs kill", "pgrep -F x.pid | xargs kill",
+  "{ echo 123; } | xargs kill", "{ pgrep x; }; echo 123 | xargs kill", "PID=$!; echo $PID | xargs kill", "find . -name pkill",
+  "cat <<EOF\npkill x\nEOF", "bash build.sh <<EOF\npkill x\nEOF", "python3 <<EOF\npkill x\nEOF",
+]) check(`kill by name allowed: ${c}`, killByName(c) === undefined)
+
 // ---- the hook, as Claude Code runs it ---------------------------------------------------------------------------
 const tmp = mkdtempSync(join(tmpdir(), "bashrules-"))
 const fake = join(tmp, "plugin")

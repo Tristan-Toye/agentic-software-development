@@ -488,7 +488,8 @@ A runaway agent stops two ways:
   `killall` and a `kill` whose PIDs come from `pgrep`, `pidof` or `ps | grep`
   (substitution, pipe, `xargs`, or a variable set on the same line): such a kill
   also stops the identical process of another worktree. `kill <pid>`, `kill $!`,
-  a search by parent (`-P <pid>`), signal 0 and a lone `pgrep` pass. It applies
+  a search by parent (`-P <pid>`), a PID file
+  (`-F`), signal 0 and a lone `pgrep` pass. It applies
   to every agent, the main session included, in a repository that holds
   `.discovery/` (or a linked worktree of one). `ASD_BASH_RULES=0` turns it off.
 - **A Bash guard.** `hooks/hooks.json` runs `scripts/hooks/bash_guard.py`

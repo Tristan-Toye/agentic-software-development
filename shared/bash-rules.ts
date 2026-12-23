@@ -98,9 +98,10 @@ export function decide(rules: Rule[], command: string): Rule | undefined {
 
 const MAX_DEPTH = 6
 
-// Per command (keyed by its words array): the commands of the substitutions in its words, and the earlier stages of
-// its pipeline. Only the kill-by-name rule asks for it.
-type Trace = { fed: Map<string[], string[][]>; up: Map<string[], string[][]> }
+// Per command (keyed by its words array): the commands of the substitutions in its words, the earlier stages of its
+// pipeline (a `{ }` or `( )` group counts as all its commands), and its heredoc bodies. Only the kill-by-name rule
+// asks for it.
+type Trace = { fed: Map<string[], string[][]>; up: Map<string[], string[][]>; docs: Map<string[], string[]> }
 
 // Every simple command of a line, as its words (quotes removed), including those inside substitutions.
 export function commandsOf(line: string, depth = 0, trace?: Trace): string[][] {
@@ -111,7 +112,7 @@ export function commandsOf(line: string, depth = 0, trace?: Trace): string[][] {
 }
 
 class Scanner {
-  heredocs: { delim: string; tabs: boolean; expand: boolean }[] = []
+  heredocs: { delim: string; tabs: boolean; expand: boolean; owner: string[] }[] = []
   constructor(readonly s: string, readonly out: string[][], readonly depth: number, readonly trace?: Trace) {}
 
   // Scans from i until the `closer` (")" or "`") at this nesting, or the end; returns the index after it.
@@ -125,7 +126,15 @@ class Scanner {
     let i = start
     let fed: string[][] = [] // commands of this command's substitutions
     let up: string[][] = [] // earlier stages of this pipeline
-    let last: string[] | undefined // the command of this pipeline that ended last
+    let last: string[][] = [] // the command or group that ended last
+    const groups: { start: number; up: string[][] }[] = [] // open `{ }` and `( )`, with the pipeline that feeds each
+    const openGroup = (from: number) => groups.push({ start: from, up })
+    const closeGroup = () => {
+      const g = groups.pop()
+      if (!g) return
+      last = this.out.slice(g.start)
+      up = g.up
+    }
     // runs a scan that may hold substitutions, and notes the commands it found as feeding this command
     const sub = (scan: () => number) => {
       const before = this.out.length
@@ -148,8 +157,10 @@ class Scanner {
         this.out.push(words)
         this.trace?.fed.set(words, fed)
         this.trace?.up.set(words, up)
-        last = words
+        last = [words]
         fed = []
+        if (words[0] === "}") closeGroup()
+        else if (words.slice(0, 3).includes("{")) openGroup(this.out.length - 1)
       }
       words = []
     }
@@ -184,19 +195,22 @@ class Scanner {
         inWord = true
       } else if (c === "(" ) {
         endCommand()
+        openGroup(this.out.length)
         parens++
         i++
       } else if (c === ")") {
         endCommand()
-        if (parens > 0) parens--
-        else if (closer === ")") return i + 1
+        if (parens > 0) {
+          parens--
+          closeGroup()
+        } else if (closer === ")") return i + 1
         i++
       } else if (c === "<" && s[i + 1] === "(" || c === ">" && s[i + 1] === "(") {
         endCommand()
         i++ // the "(" is next
       } else if (c === "<" && s.startsWith("<<", i) && s[i + 2] !== "<") {
         if (/^\d+$/.test(word)) { word = ""; inWord = false }
-        i = this.heredocStart(i + 2)
+        i = this.heredocStart(i + 2, words)
       } else if (c === "<" || c === ">" || (c === "&" && s[i + 1] === ">")) {
         if (inWord && /^\d+$/.test(word)) { word = ""; inWord = false } else endWord()
         i++
@@ -205,11 +219,11 @@ class Scanner {
       } else if (c === ";" || c === "|" || c === "&" || c === "\n") {
         endCommand()
         if (c === "|" && s[i + 1] !== "|" && s[i - 1] !== "|") {
-          if (last) up = [...up, last]
-          last = undefined
-        } else if (last || (c !== "\n" && !(c === "&" && s[i - 1] === "|"))) {
-          up = [] // any other separator ends the pipeline; a newline straight after a `|` does not
-          last = undefined
+          up = [...up, ...last]
+          last = []
+        } else if (last.length || (c !== "\n" && !(c === "&" && s[i - 1] === "|"))) {
+          up = groups.at(-1)?.up ?? [] // any other separator ends the pipeline; a newline straight after a `|` does not
+          last = []
         }
         i++
         if (c === "\n" && this.heredocs.length) i = this.heredocBodies(i)
@@ -244,7 +258,7 @@ class Scanner {
   }
 
   // `<<[-]DELIM` after the operator: remember it, its body is skipped at the next newline.
-  heredocStart(from: number): number {
+  heredocStart(from: number, owner: string[]): number {
     const { s } = this
     let i = from
     const tabs = s[i] === "-"
@@ -264,7 +278,7 @@ class Scanner {
         expand = false
       } else delim += s[i++]
     }
-    this.heredocs.push({ delim, tabs, expand })
+    this.heredocs.push({ delim, tabs, expand, owner })
     return i
   }
 
@@ -282,6 +296,7 @@ class Scanner {
         if ((h.tabs ? line.replace(/^\t+/, "") : line) === h.delim) break
         body.push(line)
       }
+      this.trace?.docs.set(h.owner, [...(this.trace.docs.get(h.owner) ?? []), body.join("\n")])
       if (h.expand) for (const sub of substitutions(body.join("\n"), this.depth)) this.out.push(...sub)
     }
     return i
@@ -366,12 +381,32 @@ export function refused(rules: Rule[], line: string, depth = 0): Refusal | undef
 const PID_SEARCH = new Set(["pgrep", "pidof"])
 const TEXT_FILTERS = new Set(["grep", "egrep", "rg", "awk", "gawk", "sed"])
 
+// The value of an option: after it (`-P 1`, a flag cluster like `-fP 1`), attached (`-fP1`) or after `=`.
+// `undefined` when no argument is that option. An attached value must look like `attached`: `-PIPE` is a signal.
+function optionValue(args: string[], cluster: RegExp, long: string, attached: RegExp): string | undefined {
+  for (const [i, a] of args.entries()) {
+    if (a === long || cluster.test(a)) return args[i + 1]
+    if (a.startsWith(long + "=")) return a.slice(long.length + 1)
+    const v = attached.exec(a)?.[1]
+    if (v !== undefined) return v
+  }
+  return undefined
+}
+
 // `pgrep -P <pid>` / `pkill -P <pid>` reaches the children of one process only, not everything of a name.
-const byParent = (args: string[]) =>
-  args.some((a, i) => {
-    const v = a === "-P" || a === "--parent" ? args[i + 1] : /^(?:-P|--parent=)(.+)$/.exec(a)?.[1]
-    return v !== undefined && v !== "1"
-  })
+const byParent = (args: string[]) => {
+  const v = optionValue(args, /^-[a-z]*P$/, "--parent", /^-[a-z]*P(\d+|\$.*)$/)
+  return v !== undefined && v !== "1"
+}
+
+// `-F <pidfile>` reaches the PIDs a file names.
+const byPidfile = (args: string[]) => optionValue(args, /^-[a-z]*F$/, "--pidfile", /^-[a-z]*F([^A-Z].*)$/) !== undefined
+
+// `ps -p <pid>` and `ps --ppid <pid>` list one process or one parent's children.
+const psByPid = (args: string[]) =>
+  [optionValue(args, /^-[a-zA-Z]*p$/, "--pid", /^-[a-z]*p(\d.*|\$.*)$/), optionValue(args, /^--ppid$/, "--ppid", /^$a/)].some(
+    (v) => v !== undefined && v !== "1",
+  )
 
 const bareCommand = (words: string[]) => {
   const w = normalise(words)
@@ -381,27 +416,41 @@ const bareCommand = (words: string[]) => {
 // Whether these commands pick processes by name.
 function searchesByName(commands: string[][]): boolean {
   const all = commands.map(bareCommand)
+  const ps = all.filter((w) => w[0] === "ps").map((w) => w.slice(1))
   return (
-    all.some((w) => PID_SEARCH.has(w[0]) && !byParent(w.slice(1))) ||
-    (all.some((w) => w[0] === "ps") && all.some((w) => TEXT_FILTERS.has(w[0])))
+    all.some((w) => PID_SEARCH.has(w[0]) && !byParent(w.slice(1)) && !byPidfile(w.slice(1))) ||
+    ps.some((args) => args.some((a) => /^-[a-zA-Z]*C/.test(a))) ||
+    (ps.some((args) => !psByPid(args)) && all.some((w) => TEXT_FILTERS.has(w[0])))
   )
 }
 
 function harmlessNameKill(name: string, args: string[]): boolean {
   if (args.some((a) => a === "-0" || a === "--help" || a === "--version" || a === "-V")) return true
-  return name === "killall" ? args.some((a) => a === "-l" || a === "--list") : byParent(args)
+  return name === "killall" ? args.some((a) => a === "-l" || a === "--list") : byParent(args) || byPidfile(args)
+}
+
+// The script texts a command runs: `sh -c '...'`, `eval`, and the heredoc a shell reads as its script, its own or
+// one piped into it.
+function scriptsOf(name: string, args: string[], stages: string[][], trace: Trace): string[] {
+  if (name === "eval") return [args.join(" ")]
+  if (!SHELLS.has(name)) return []
+  const c = args.findIndex((a) => /^-[A-Za-z]*c[A-Za-z]*$/.test(a))
+  if (c >= 0) return args.slice(c + 1, c + 2)
+  const readsStdin = args.includes("-s") || args.every((a, i) => /^[-+]/.test(a) || /^[-+]o$/.test(args[i - 1] ?? ""))
+  return readsStdin ? stages.flatMap((w) => trace.docs.get(w) ?? []) : []
 }
 
 // The first command of `line` that kills processes by name, as text; undefined when none does.
 export function killByName(line: string, depth = 0): string | undefined {
   if (!/kill/.test(line)) return undefined
-  const trace: Trace = { fed: new Map(), up: new Map() }
+  const trace: Trace = { fed: new Map(), up: new Map(), docs: new Map() }
   const tainted = new Set<string>() // variables that hold PIDs found by name
   const usesTainted = (args: string[]) => args.some((a) => [...a.matchAll(/\$\{?([A-Za-z_]\w*)/g)].some((m) => tainted.has(m[1])))
   for (const raw of commandsOf(line, depth, trace)) {
     if (raw[0] === "command" && /^-[vV]$/.test(raw[1] ?? "")) continue // a lookup, not a run
     const fed = searchesByName(trace.fed.get(raw) ?? [])
-    const piped = searchesByName(trace.up.get(raw) ?? [])
+    const stages = trace.up.get(raw) ?? []
+    const piped = searchesByName(stages) || stages.some((w) => searchesByName(trace.fed.get(w) ?? []) || usesTainted(w))
     for (const word of raw) {
       const assigned = /^([A-Za-z_]\w*)=/.exec(word)
       if (assigned && fed) tainted.add(assigned[1])
@@ -418,14 +467,17 @@ export function killByName(line: string, depth = 0): string | undefined {
       const targets = args.map(base)
       if (targets.includes("pkill") || targets.includes("killall")) return found
       if ((piped || fed) && args.some((a) => /(^|[\s/;])kill(\s|$)/.test(a))) return found
+    } else if (name === "find") {
+      for (const [i, a] of args.entries()) {
+        if (!/^-(exec|execdir|ok|okdir)$/.test(a)) continue
+        const [run, ...rest] = bareCommand(args.slice(i + 1))
+        if ((run === "pkill" || run === "killall") && !harmlessNameKill(run, rest)) return found
+      }
     } else if (depth < MAX_DEPTH) {
-      let inner: string | undefined
-      if (SHELLS.has(name)) {
-        const c = args.findIndex((a) => /^-[A-Za-z]*c[A-Za-z]*$/.test(a))
-        if (c >= 0) inner = args[c + 1]
-      } else if (name === "eval") inner = args.join(" ")
-      const r = inner ? killByName(inner, depth + 1) : undefined
-      if (r) return r
+      for (const script of scriptsOf(name, args, [raw, ...stages], trace)) {
+        const r = killByName(script, depth + 1)
+        if (r) return r
+      }
     }
   }
   return undefined
