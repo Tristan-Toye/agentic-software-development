@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process"
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, isAbsolute, join, resolve } from "node:path"
@@ -43,16 +44,91 @@ export type ToolDef = {
 // The script lives in this repo, one directory above shared/ (resolved through symlinks).
 const SCRIPT = join(dirname(realpathSync(import.meta.path)), "..", "scripts", "code_nav.py")
 
-function run(args: string[], cwd: string, noMatch?: string): string {
-  const proc = Bun.spawnSync(["python3", SCRIPT, ...args], { cwd, stdout: "pipe", stderr: "pipe" })
-  const out = proc.stdout.toString()
-  if (proc.exitCode === 0) return out
-  const err = proc.stderr.toString().trim()
+// A lookup that runs longer than this is stopped and answered with an error, so one runaway walk (a root that holds
+// many checkouts, a grep over a whole disk) cannot hold the session for hours. ASD_NAV_TIMEOUT_MS overrides it.
+const DEFAULT_TIMEOUT_MS = 120_000
+export function navTimeoutMs(): number {
+  const raw = Number(process.env.ASD_NAV_TIMEOUT_MS)
+  return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_TIMEOUT_MS
+}
+
+// `bounded: false` for a call that writes a file (code_replace): stopping it halfway could leave the file half written.
+// The script runs in its own process group, so a stop also ends what it started (grep, the TypeScript helper,
+// rust-analyzer), not only Python.
+// Every running lookup's process group. A detached group no longer dies with the server, so when the server is
+// stopped (a signal, or its own exit) it ends each group itself.
+const liveGroups = new Set<number>()
+function endGroup(pid: number) {
+  try {
+    process.kill(-pid, "SIGKILL")
+  } catch {
+    // already gone
+  }
+}
+let groupsWatched = false
+function watchServerExit() {
+  if (groupsWatched) return
+  groupsWatched = true
+  process.on("exit", () => liveGroups.forEach(endGroup))
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+    process.on(signal, () => {
+      liveGroups.forEach(endGroup)
+      process.exit(128 + ({ SIGHUP: 1, SIGINT: 2, SIGTERM: 15 } as const)[signal])
+    })
+  }
+}
+
+async function run(args: string[], cwd: string, noMatch?: string, bounded = true): Promise<string> {
+  watchServerExit()
+  const proc = spawn("python3", [SCRIPT, ...args], { cwd, stdio: ["ignore", "pipe", "pipe"], detached: true })
+  if (proc.pid) liveGroups.add(proc.pid)
+  const outChunks: Buffer[] = []
+  const errChunks: Buffer[] = []
+  proc.stdout.on("data", (b: Buffer) => outChunks.push(b))
+  proc.stderr.on("data", (b: Buffer) => errChunks.push(b))
+  const limit = navTimeoutMs()
+  let timedOut = false
+  const timer = bounded
+    ? setTimeout(() => {
+        timedOut = true
+        if (proc.pid) endGroup(proc.pid)
+      }, limit)
+    : undefined
+  const exitCode: number = await new Promise((done) => {
+    proc.on("error", () => done(127))
+    proc.on("close", (code) => done(code ?? 1))
+  })
+  if (timer) clearTimeout(timer)
+  if (proc.pid) liveGroups.delete(proc.pid)
+  const out = Buffer.concat(outChunks).toString()
+  const errText = Buffer.concat(errChunks).toString()
+  if (timedOut) {
+    return (
+      `code_nav failed (timed out after ${Math.round(limit / 1000)} s): \`${args.slice(0, 4).join(" ")}\` did not finish. ` +
+      "Narrow the search: pass a root or path inside one checkout (a directory of the code you mean), not a folder that holds many."
+    )
+  }
+  if (exitCode === 0) return out
+  const err = errText.trim()
   // grep's exit 1: nothing matched, which is an answer.
-  if (noMatch && proc.exitCode === 1 && !err && !out) return noMatch
+  if (noMatch && exitCode === 1 && !err && !out) return noMatch
   // Exit 3: the repository profile turns this request off. An answer, not a tool failure.
-  if (proc.exitCode === 3) return `${err}${out ? `\n${out}` : ""}`
-  return `code_nav failed (exit ${proc.exitCode}): ${err}${out ? `\n${out}` : ""}`
+  if (exitCode === 3) return `${err}${out ? `\n${out}` : ""}`
+  return `code_nav failed (exit ${exitCode}): ${err}${out ? `\n${out}` : ""}`
+}
+
+// code_replace reads a whole file and writes it back: two at once on one file would lose one edit. Calls on the same
+// file run one after another; other files are not held up.
+const writers = new Map<string, Promise<unknown>>()
+function oneWriterPerFile<T>(file: string, work: () => Promise<T>): Promise<T> {
+  const before = writers.get(file) ?? Promise.resolve()
+  const next = before.then(work, work)
+  const tail = next.catch(() => undefined)
+  writers.set(file, tail)
+  tail.then(() => {
+    if (writers.get(file) === tail) writers.delete(file)
+  })
+  return next
 }
 
 const abs = (path: string, ctx: ToolContext) => (isAbsolute(path) ? path : resolve(ctx.directory, path))
@@ -115,7 +191,7 @@ export const TOOLS: ToolDef[] = [
       "finding usages or text: use grep for that.",
     params: [
       { name: "symbol", type: "string", description: "name to find, bare or qualified" },
-      { name: "root", type: "string", optional: true, description: "directory to search; default the working directory" },
+      { name: "root", type: "string", optional: true, description: "directory to search, inside one checkout (never a folder of checkouts); default the working directory" },
       { name: "kind", type: "string", optional: true, description: "restrict to a kind: fn, struct, enum, trait, impl, const, class, ..." },
     ],
     execute: ({ symbol, root, kind }, ctx) => {
@@ -139,7 +215,7 @@ export const TOOLS: ToolDef[] = [
       "file) when the name is ambiguous.",
     params: [
       { name: "symbol", type: "string", description: "function or method name, bare or qualified (`Type::method`, `Class.method`)" },
-      { name: "root", type: "string", optional: true, description: "directory to search; default the working directory" },
+      { name: "root", type: "string", optional: true, description: "directory to search, inside one checkout (never a folder of checkouts); default the working directory" },
       { name: "path", type: "string", optional: true, description: "the file that defines it, when the name is ambiguous" },
       { name: "limit", type: "number", optional: true, description: "maximum rows; default 40" },
     ],
@@ -160,7 +236,7 @@ export const TOOLS: ToolDef[] = [
       "member whose documentation says what happens in a case, then read it with code_item (mode contract).",
     params: [
       { name: "keywords", type: "string", description: "one or more words, space separated; all must match" },
-      { name: "root", type: "string", optional: true, description: "directory to search; default the working directory" },
+      { name: "root", type: "string", optional: true, description: "directory to search, inside one checkout (never a folder of checkouts); default the working directory" },
       { name: "kind", type: "string", optional: true, description: "restrict to a kind: fn, struct, enum, trait, const, class, ..." },
       { name: "limit", type: "number", optional: true, description: "maximum rows; default 40" },
     ],
@@ -276,18 +352,18 @@ export const TOOLS: ToolDef[] = [
       { name: "content", type: "string", description: "the new text of the item" },
       { name: "with_docs", type: "boolean", optional: true, description: "also replace the doc comment; default false" },
     ],
-    execute: ({ path, symbol, content, with_docs }, ctx) => {
+    execute: ({ path, symbol, content, with_docs }, ctx) => oneWriterPerFile(abs(path, ctx), async () => {
       const dir = mkdtempSync(join(tmpdir(), "code-nav-"))
       try {
         const file = join(dir, "content.txt")
         writeFileSync(file, content)
         const args = ["replace", abs(path, ctx), symbol, "--from-file", file]
         if (with_docs) args.push("--with-docs")
-        return run(args, ctx.directory)
+        return await run(args, ctx.directory, undefined, false)
       } finally {
         rmSync(dir, { recursive: true, force: true })
       }
-    },
+    }),
   },
   {
     name: CHECKPOINT,
