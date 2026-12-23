@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import faulthandler
 import glob
 import json
 import os
@@ -719,8 +720,9 @@ def merge(root: str, dossier: str, method: str, dry: bool, no_cleanup: bool = Fa
             open_left.append(f"#{n} ({st.strip() or 'unknown'})")
     if open_left:
         return fail(state_path, nums, base, "not merged afterwards: " + ", ".join(open_left))
-    write_json(state_path, {"state": "merged", "prs": nums, "base": base, "error": "", "ts": now()})
-    close_failure_questions(key)
+    if not no_cleanup:   # the queue says "merged" itself, once /after-merge has started: integrate starts /stub on that word
+        write_json(state_path, {"state": "merged", "prs": nums, "base": base, "error": "", "ts": now()})
+        close_failure_questions(key)
     append_line(os.path.join(d, key + ".jsonl"), {"ts": now(), "kind": "runner", "text": f"merged {label} into {base}" + (" as one stack" if len(nums) > 1 else "") + f" ({source_text(by)})"})
     mark_detector(repo, chain, dossier)
     mark_reverify(root, base, dossier)
@@ -2418,6 +2420,13 @@ def selftest() -> int:
     # checks; with gh off the PATH (an agent's non-interactive shell) every answer read "pending" and the case waited out
     # the 1 h check timeout. A stub that always fails is what an unreachable GitHub looks like.
     os.environ.setdefault("ASD_GH_BIN", "false")
+    # ... and no fixture commit may reach the user's git config: `commit.gpgsign` there makes each one ask a signing agent,
+    # which can wait on a person for ever.
+    os.environ.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t",
+                      GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+    # Hang guard: integrate() waits for its queue for as long as it takes, so a case whose queue never finishes must end
+    # the run with the stack of where it sat, not sit for ever.
+    faulthandler.dump_traceback_later(float(os.environ.get("ASD_SELFTEST_LIMIT") or 900), exit=True)
     fails: list[str] = []
     # Leak guard: the questions and runs the owner really sees must not gain a fixture's (repo.*, clone.*) file during this run.
     real_dirs = [os.environ.get("ASD_QUESTIONS_DIR") or os.path.expanduser("~/.agentic/questions"), runs_dir()]
@@ -2428,6 +2437,22 @@ def selftest() -> int:
         print(("ok   " if ok else "FAIL ") + name + ("" if ok or not why else "  — " + why[:400]))
         if not ok:
             fails.append(name)
+
+    def wait_for(done, limit: float = 180.0) -> bool:
+        """Poll `done` until it is true. The limit only stops a hang: it is far above what any case takes, so load fails none."""
+        end = time.monotonic() + limit
+        while not done():
+            if time.monotonic() >= end:
+                return False
+            time.sleep(0.1)
+        return True
+
+    def queue_idle(repo: str = "repo") -> bool:
+        """The queue is empty and its worker has ended: only then may a case rewrite or remove the queue's files."""
+        def idle() -> bool:
+            q = read_json(queue_path(repo), {}) or {}
+            return not q.get("items") and not (q.get("worker") and alive(q["worker"]))
+        return wait_for(idle)
 
     with tempfile.TemporaryDirectory() as mt:
         saved_mm = {v: os.environ.get(v) for v in ("ASD_PROFILE", "ASD_MERGE_METHOD")}
@@ -2873,9 +2898,11 @@ def selftest() -> int:
 
         # ---- the merge queue: FIFO; a conflict wakes the dossier's agent, then the script merges, then cleanup ----
         FAKE_RUN = r"""
-import json, os, sys, datetime
+import json, os, sys, datetime, time
 a = sys.argv[1:]; d = os.environ["FAKE_GH_DIR"]; rdir = os.environ["ASD_RUNS_DIR"]
 dossier, cmd = a[0], a[a.index("--command") + 1]
+if cmd == "after-merge" and dossier == os.environ.get("FAKE_SLOW_AFTER_MERGE"):
+    time.sleep(2)   # a slow start: whoever waits for the merge must not overtake it
 open(os.path.join(d, "runs.txt"), "a").write(f"{dossier} {cmd}\n")
 if cmd == "resolve-merge":
     n = open(os.path.join(d, "runs.txt")).read().count("resolve-merge")
@@ -2900,13 +2927,7 @@ print("started")
             import io, contextlib
             with contextlib.redirect_stdout(io.StringIO()):
                 enqueue(root, "W-128"); enqueue(root, "W-130", by="eager")
-            qp = queue_path("repo")
-            done = False
-            for _ in range(300):
-                q = read_json(qp, {}) or {}
-                if not q.get("items") and not (q.get("worker") and alive(q["worker"])):
-                    done = True; break
-                time.sleep(0.1)
+            done = queue_idle()
         finally:
             os.environ.clear(); os.environ.update(old)
         runs = open(os.path.join(fdir, "runs.txt")).read().split("\n") if os.path.exists(os.path.join(fdir, "runs.txt")) else []
@@ -3001,11 +3022,7 @@ print("started")
             try:
                 with contextlib.redirect_stdout(io.StringIO()):
                     enqueue(root, dossier)
-                for _ in range(600):
-                    q = read_json(queue_path("repo"), {}) or {}
-                    if not q.get("items") and not (q.get("worker") and alive(q["worker"])):
-                        break
-                    time.sleep(0.1)
+                queue_idle()
             finally:
                 os.environ.clear(); os.environ.update(saved)
             made = open(os.path.join(fdir, "runs.txt")).read().split("\n") if os.path.exists(os.path.join(fdir, "runs.txt")) else []
@@ -3218,11 +3235,12 @@ print("started")
                 P(700, "feat/W-140-a", "stub/s"), P(701, "fix/W-140-deferred", "feat/W-140-a", True), P(800, "docs/notes-12", "stub/s")]
         json.dump(prs3, open(os.path.join(fdir, "prs.json"), "w"))
         old = dict(os.environ)
-        os.environ.update(env, ASD_RUNNER_BIN=fr, ASD_MERGE_POLL="0.2")
+        os.environ.update(env, ASD_RUNNER_BIN=fr, ASD_MERGE_POLL="0.2", FAKE_SLOW_AFTER_MERGE="W-130")
         RUNNER = fr   # integrate starts /stub in this process; the queue's worker reads ASD_RUNNER_BIN
         try:
             with contextlib.redirect_stdout(io.StringIO()):
                 rc = integrate(root, "stub/s")
+            queue_idle()
         finally:
             os.environ.clear(); os.environ.update(old)
         runs = open(os.path.join(fdir, "runs.txt")).read().split("\n")
@@ -3247,9 +3265,7 @@ print("started")
             write_json(ip, {"state": "merging", "pid": 999999, "root": root, "branch": "stub/t", "finished": []})
             with contextlib.redirect_stdout(io.StringIO()):
                 revive()
-            for _ in range(100):
-                if (read_json(ip, {}) or {}).get("state") == "stub": break
-                time.sleep(0.1)
+            wait_for(lambda: (read_json(ip, {}) or {}).get("state") == "stub")
             rv = read_json(ip, {})
         finally:
             os.environ.clear(); os.environ.update(saved_env)
@@ -3296,6 +3312,7 @@ print("started")
             try:
                 with contextlib.redirect_stdout(io.StringIO()):
                     rc_e = integrate(root, stub)
+                queue_idle()
             finally:
                 os.environ.clear(); os.environ.update(saved)
             slug = stub.replace("/", "-")
@@ -3331,11 +3348,7 @@ print("started")
         os.environ.update(env, ASD_RUNNER_BIN=fr, ASD_MERGE_POLL="0.1", ASD_MERGE_BATCH="0")
         try:
             enqueue_pr(clone, 437); enqueue_pr(clone, 434); enqueue_pr(clone, 438)
-            qp = queue_path(repo_name(clone))
-            for _ in range(400):
-                q = read_json(qp, {}) or {}
-                if not q.get("items") and not (q.get("worker") and alive(q["worker"])): break
-                time.sleep(0.1)
+            queue_idle(repo_name(clone))
         finally:
             os.environ.clear(); os.environ.update(old)
         g("fetch", "-q", "origin", cwd=clone)
@@ -3378,10 +3391,7 @@ print("started")
             try:
                 g("fetch", "-q", "origin", cwd=clone)
                 enqueue_pr(clone, ia); enqueue_pr(clone, ib)
-                for _ in range(400):
-                    q = read_json(queue_path(repo_name(clone)), {}) or {}
-                    if not q.get("items") and not (q.get("worker") and alive(q["worker"])): break
-                    time.sleep(0.1)
+                queue_idle(repo_name(clone))
             finally:
                 os.environ.clear(); os.environ.update(saved)
             rn_ = repo_name(clone)
@@ -3752,6 +3762,7 @@ print("started")
     leaked = {d: sorted(now_ - before_real[d]) for d, now_ in listing().items() if now_ - before_real[d]}
     check("no file was created in the real questions or runs dir during the selftest", not leaked, str(leaked))
     print("FAILED: " + ", ".join(fails) if fails else "all ok")
+    faulthandler.cancel_dump_traceback_later()
     return 1 if fails else 0
 
 
