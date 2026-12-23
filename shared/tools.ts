@@ -55,8 +55,33 @@ export function navTimeoutMs(): number {
 // `bounded: false` for a call that writes a file (code_replace): stopping it halfway could leave the file half written.
 // The script runs in its own process group, so a stop also ends what it started (grep, the TypeScript helper,
 // rust-analyzer), not only Python.
+// Every running lookup's process group. A detached group no longer dies with the server, so when the server is
+// stopped (a signal, or its own exit) it ends each group itself.
+const liveGroups = new Set<number>()
+function endGroup(pid: number) {
+  try {
+    process.kill(-pid, "SIGKILL")
+  } catch {
+    // already gone
+  }
+}
+let groupsWatched = false
+function watchServerExit() {
+  if (groupsWatched) return
+  groupsWatched = true
+  process.on("exit", () => liveGroups.forEach(endGroup))
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+    process.on(signal, () => {
+      liveGroups.forEach(endGroup)
+      process.exit(128 + ({ SIGHUP: 1, SIGINT: 2, SIGTERM: 15 } as const)[signal])
+    })
+  }
+}
+
 async function run(args: string[], cwd: string, noMatch?: string, bounded = true): Promise<string> {
+  watchServerExit()
   const proc = spawn("python3", [SCRIPT, ...args], { cwd, stdio: ["ignore", "pipe", "pipe"], detached: true })
+  if (proc.pid) liveGroups.add(proc.pid)
   const outChunks: Buffer[] = []
   const errChunks: Buffer[] = []
   proc.stdout.on("data", (b: Buffer) => outChunks.push(b))
@@ -66,11 +91,7 @@ async function run(args: string[], cwd: string, noMatch?: string, bounded = true
   const timer = bounded
     ? setTimeout(() => {
         timedOut = true
-        try {
-          process.kill(-proc.pid!, "SIGKILL")
-        } catch {
-          proc.kill("SIGKILL")
-        }
+        if (proc.pid) endGroup(proc.pid)
       }, limit)
     : undefined
   const exitCode: number = await new Promise((done) => {
@@ -78,6 +99,7 @@ async function run(args: string[], cwd: string, noMatch?: string, bounded = true
     proc.on("close", (code) => done(code ?? 1))
   })
   if (timer) clearTimeout(timer)
+  if (proc.pid) liveGroups.delete(proc.pid)
   const out = Buffer.concat(outChunks).toString()
   const errText = Buffer.concat(errChunks).toString()
   if (timedOut) {

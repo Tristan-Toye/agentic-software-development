@@ -259,6 +259,23 @@ check("nav.contract surface: structural modes answer", r[2].result.content[0].te
   await Bun.sleep(300)
   const left = Bun.spawnSync(["ps", "-axo", "command"]).stdout.toString().split("\n").filter((l) => l.includes(fifo) && !l.includes("ps -axo"))
   check("time limit: the stopped lookup leaves no grep behind", out[0].result.content[0].text.includes("timed out") && left.length === 0)
+  // Stopping the server mid-lookup ends the lookup too (its process group is detached from the server's).
+  const fifo2 = join(big, `stuck2-${process.pid}.fifo`)
+  Bun.spawnSync(["mkfifo", fifo2])
+  const server = Bun.spawn(["bun", "--no-install", join(root, "shared", "claude", "mcp.ts")], {
+    stdin: "pipe",
+    stdout: "pipe",
+    stderr: "pipe",
+    env: { ...process.env, CLAUDE_PROJECT_DIR: dir, CODE_NAV_TS: "off" },
+  })
+  server.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "code_grep", arguments: { pattern: "x", path: fifo2 } } }) + "\n")
+  const grepOn = (f: string) => Bun.spawnSync(["ps", "-axo", "command"]).stdout.toString().split("\n").filter((l) => l.includes(f) && !l.includes("ps -axo"))
+  for (let i = 0; i < 50 && grepOn(fifo2).length === 0; i++) await Bun.sleep(100)
+  const startedGrep = grepOn(fifo2).length > 0
+  server.kill("SIGTERM")
+  await server.exited
+  await Bun.sleep(300)
+  check("server stop: a running lookup ends with the server", startedGrep && grepOn(fifo2).length === 0)
   out = serveRaw({}, [{ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "code_find", arguments: { symbol: "checkRevision", root: many } } }])
   const f = out[0].result
   check("folder of checkouts: code_find refuses it and names the checkouts", f.isError === true && f.content[0].text.includes("folder of 3 checkouts") && f.content[0].text.includes("one"))

@@ -2270,7 +2270,10 @@ def _is_linked_worktree(path: str) -> bool:
         return False
     if not head.startswith("gitdir:"):
         return False
-    gitdir = head[len("gitdir:"):].strip().splitlines()[0].rstrip("/").replace(os.sep, "/")
+    rest = head[len("gitdir:"):].strip()
+    if not rest:
+        return False
+    gitdir = rest.splitlines()[0].rstrip("/").replace(os.sep, "/")
     # A linked worktree's gitdir is <repo>/.git/worktrees/<name>; a submodule's is .../modules/<name> (also when the
     # submodule sits inside a linked worktree: .../worktrees/<wt>/modules/<name>), and a submodule is walked.
     return os.path.basename(os.path.dirname(gitdir)) == "worktrees"
@@ -3908,6 +3911,11 @@ def selftest() -> int:
                 fh.write("def vendored_fn():\n    pass\n")
             code, out, _ = run("find", "vendored_fn", "--root", os.path.join(farm, "main"))
             check(code == 0 and "vendored_fn" in out, "find walks a submodule, also one of a linked worktree")
+            bare = os.path.join(farm, "main", "bare-gitfile")
+            os.makedirs(bare)
+            with open(os.path.join(bare, ".git"), "w") as fh:
+                fh.write("gitdir:\n")
+            check(not _is_linked_worktree(bare), "an empty gitdir line is no worktree and no crash")
 
         # --- markdown
         code, out, _ = run("section", md, "--list")
