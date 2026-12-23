@@ -646,7 +646,8 @@ def carry_over(root: str, stub: str) -> tuple[bool, list[str]]:
 
 
 def mark_detector(repo: str, chain: list[dict], dossier: str) -> None:
-    """Record the PRs as started in the merge detector's file, so it does not start a second cleanup run."""
+    """Record the PRs as started in the merge detector's file, so it does not start a second cleanup run. Call it only where
+    the run is started or about to be: the queue's restart takes an unmarked PR to mean that no cleanup has started."""
     path = os.path.join(runs_dir(), f"{repo}.merges.json")
     seen = read_json(path, {}) or {}
     for p in chain:
@@ -724,7 +725,8 @@ def merge(root: str, dossier: str, method: str, dry: bool, no_cleanup: bool = Fa
         write_json(state_path, {"state": "merged", "prs": nums, "base": base, "error": "", "ts": now()})
         close_failure_questions(key)
     append_line(os.path.join(d, key + ".jsonl"), {"ts": now(), "kind": "runner", "text": f"merged {label} into {base}" + (" as one stack" if len(nums) > 1 else "") + f" ({source_text(by)})"})
-    mark_detector(repo, chain, dossier)
+    if not no_cleanup:   # the queue marks them once it has started the run
+        mark_detector(repo, chain, dossier)
     mark_reverify(root, base, dossier)
     if branches.branched_work(root):   # the PRs stacked on this one follow it to its base (a merge of the base, never a rebase)
         for ln in restack(root, [p["headRefName"] for p in chain], base):
@@ -1623,12 +1625,20 @@ def work_one(root: str, dossier: str, ahead=None) -> str:
         while run_live(key) or resolve_runs_live(key):
             idle_tick()
             time.sleep(float(os.environ.get("ASD_MERGE_POLL") or 15))
-    # A worker killed around the merge (a logout, a reboot) comes back to PRs GitHub has already merged. The merge
-    # detector starts their /after-merge, so all that is left here is to say so.
+    # A worker killed around the merge (a logout, a reboot) comes back to PRs GitHub has already merged. Their
+    # /after-merge is started here unless the detector's file says one already was (by the queue or by the detector).
     prior = read_json(os.path.join(runs_dir(), key + ".merge.json"), {}) or {}
     if prior.get("prs") and prior.get("state") in ("merging", "cleanup"):
         merged = [gh(root, "pr", "view", str(n), "--json", "state", "-q", ".state") for n in prior["prs"]]
         if all(rc == 0 and st.strip() == "MERGED" for rc, st in merged):
+            seen = read_json(os.path.join(runs_dir(), f"{repo}.merges.json"), {}) or {}
+            if any((seen.get(str(n)) or {}).get("state") != "started" for n in prior["prs"]):
+                chain = []
+                for n in prior["prs"]:
+                    rc, out = gh(root, "pr", "view", str(n), "--json", "baseRefName,headRefName")
+                    chain.append({"headRefName": "", **(json.loads(out) if rc == 0 else {}), "number": n})
+                start_run(root, dossier_id(root, dossier, chain), "after-merge", prior["prs"])
+                mark_detector(repo, chain, dossier)
             set_state(key, state="merged", error="", pid=None, note="merged; found so after the merge queue restarted")
             return "merged"
     chain, why = plan(root, dossier)
@@ -1692,6 +1702,7 @@ def work_one(root: str, dossier: str, ahead=None) -> str:
     nums = st.get("prs") or []
     # /after-merge runs beside the queue: it never pushes to the stub, and a question it asks must not hold up the next merge.
     start_run(root, agent, "after-merge", nums)
+    mark_detector(repo, [{"number": n, "baseRefName": st.get("base", "")} for n in nums], dossier)
     set_state(key, state="merged", pid=None, note="merged; /after-merge runs")
     return "merged"
 
@@ -2934,6 +2945,38 @@ print("started")
         calls = open(os.path.join(fdir, "calls.txt")).read().split("\n")
         check("queue: worked to the end", done)
         check("queue: a conflict wakes the dossier's agent first, then its cleanup; FIFO order", runs[:3] == ["W-128 resolve-merge", "W-128 after-merge", "W-130 after-merge"], str(runs))
+        # a worker killed between the merge and the start of /after-merge: the restarted worker starts it, once
+        class Killed(BaseException):
+            pass
+        def killed_start(*_a):
+            raise Killed
+        real_start = start_run
+        started: list = []
+        for did_, pr_, seen_as in (("W-148", 448, None), ("W-149", 449, "started")):
+            json.dump([P(pr_, f"feat/{did_}-x", "stub/s")], open(os.path.join(fdir, "prs.json"), "w"))
+            old = dict(os.environ)
+            os.environ.update(env, ASD_MERGE_POLL="0.05")
+            try:
+                globals()["start_run"] = killed_start
+                try:
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        work_one(root, did_)
+                except Killed:
+                    pass
+                if seen_as:   # the merge detector got there while the queue was down
+                    mark_detector(repo_name(root), [{"number": pr_, "baseRefName": "stub/s"}], did_)
+                globals()["start_run"] = lambda _r, d, c, n: started.append((d, c, n)) or "started"
+                with contextlib.redirect_stdout(io.StringIO()):
+                    got = work_one(root, did_)
+            finally:
+                globals()["start_run"] = real_start
+                os.environ.clear(); os.environ.update(old)
+            rec = read_json(os.path.join(rdir, f"repo.{did_}.merge.json"), {}) or {}
+            seen = (read_json(os.path.join(rdir, "repo.merges.json"), {}) or {}).get(str(pr_), {})
+            want = [] if seen_as else [(did_, "after-merge", [pr_])]
+            check("queue: a worker killed before /after-merge started: the restart " + ("leaves a cleanup the detector already started alone" if seen_as else "starts it"),
+                  got == "merged" and rec.get("state") == "merged" and started == want and seen.get("state") == "started", f"{got} {rec} {started} {seen}")
+            started.clear()
         m128 = [i for i, c in enumerate(calls) if c.startswith("stack merge 429")]
         m130 = [i for i, c in enumerate(calls) if c.startswith("pr merge 500")]
         check("queue: the script merges each, W-128 before W-130", bool(m128) and bool(m130) and m128[0] < m130[0], str(calls))
