@@ -27,6 +27,10 @@
 - **One verdict, one run.** The suite runner is decided at the contract
   commit (`SUITE-RUNNER:`), and every full-suite verdict from Phase 6 on
   comes from that runner's coverage-complete run on the relevant inputs.
+  Under the profile's `tests.full_suite: once` (default) that run happens one
+  time: CI's on each pushed head (`ci`), the `/stub` run (`stub`), or one local
+  run on the final head (`local`, Phase 9). Phase 6 and the fix rounds run the
+  tests named below, and "green" means those tests are green.
   Choose by actual coverage and repository policy: partial CI gates can run
   alongside a required full local suite. Under `SUITE-RUNNER: stub` this
   build owes no full-suite verdict: the integrated verdict is the `/stub`
@@ -61,8 +65,22 @@ only when the summary carries a `truncated` or `see log` marker, and then only
 the slice it points to; a green or fully listed failure needs no `grep`, `tail`
 or `cat` of the log, and no second run.
 
+**Which tests run.** Under `tests.full_suite: once` the first test round runs
+every test the build wrote plus the affected tests (the importer graph, below),
+in one focused `run_tests.py` call without `--build-log`, and skips the rest of
+the suite: under `local` log `FULL-SUITE: skipped — disabled by repo profile
+(tests.full_suite); it runs on the final head, Phase 9`. Under `ci` these tests
+run locally before the push too; CI's run is the verdict and holds the full
+suite. A later round runs, under
+`tests.round_scope: affected` (default), the red-proof tests of its fixes and
+the affected tests of the files it touched; under `full` also the full tests of
+the packages it changed. A base merge (a mid-build sync, a stacked build taking
+newer work of the dossier below) follows the same rule for the files the merge
+touched. CI under `ci` still runs what it runs on each push.
+
 **The verdict comes from the runner `SUITE-RUNNER:` names (Phase 2), once
-per head, never twice.** Under `ci`: sync first (below). Under the profile's
+per head, never twice.** Under `local` with `tests.full_suite: once` there is
+no runner verdict before Phase 9. Under `ci`: sync first (below). Under the profile's
 `contract_docs: strip_before_push`, strip before the first push, in this
 order: `python3 ${PLUGIN_ROOT}/scripts/strip_contract_docs.py --root <X>
 --dossier <ID>` (it prints each comment it removes, and the `@invariant` and
@@ -101,7 +119,7 @@ a line the digest names. With `--log` it appends `SUITE: ci run <url> on <sha> �
 that did not start, or that failed before the suite ran — a checkout error,
 a missing secret, a cache step — is not a verdict: exit-2 semantics. Fix the
 CI wiring on your branch, or fall back to `local` for this head and log why.
-**`vacuous` is not green.** `wait_ci.py` exits 9 (the runner sends `CI RESULT <N>: vacuous <check names>`) when no check ran a job: every check was skipped, for example a PR stacked on a feature branch whose quality workflow triggers only on pull requests into the main branch. Nothing was verified. Never log `CI: green`; log `CI-COVERAGE: vacuous — <check names> skipped; evidence: <the local round checks that ran>` and do not wait on that head again. Phase 9 states it in the PR description.
+**`vacuous` is not green.** `wait_ci.py` exits 9 (the runner sends `CI RESULT <N>: vacuous <check names>`) when no check ran a job: every check was skipped, for example a PR stacked on a feature branch whose quality workflow triggers only on pull requests into the main branch. Nothing was verified. Never log `CI: green`; log `CI-COVERAGE: vacuous — <check names> skipped; evidence: <the local round checks that ran>` and do not wait on that head again. The full `SUITE-COMMAND` then runs once, locally, on the final head (Phase 9, step 2). Phase 9 states it in the PR description.
 **A repository-declared recovery is not a question.** A repo can declare, in
 `.agentic/ci-recover.json`, a check that only its own command clears (the sealed
 secrets backup lacking a name this change made required: the command reseals it in
@@ -142,10 +160,11 @@ log`, do not write that line by hand): the new or affected tests (with the
 feature-flag variants where needed), compile, lint and format, the `[kind:
 check]` gates, the feature-axis compiles, and the self-tests or script gates
 whose own files changed. Release the slot while it runs. The first time all new
-tests are green, run the full service-free test suite once, then the mutation
-check, then review. Later rounds run the round check plus the full tests of the
-packages that round changed. The push runs nothing extra. The final head gets
-the round check over the whole change (Phase 9, step 2).
+tests are green, run the mutation check, then review; under
+`tests.full_suite: every_round` run the full service-free test suite once before
+them. Later rounds run the round check plus the tests of "Which tests run"
+above. The push runs nothing extra. The final head gets the round check over
+the whole change (Phase 9, step 2).
 
 **A red gate is answered by a change, never by a sentence.** The PR gate reads
 the newest `GATES: run` line on the final source tree and refuses a red one,
@@ -164,7 +183,7 @@ whatever the build log says beside it.
 
 Detail: `ref_section` with `phase-6-conditional` and the heading "First, check whether the target branch has moved, and sync now". (before you arbitrate anything.)
 
-**After a sync that merged a moved base, census the merged-in files before the next suite run.** Run the Phase 3 `CENSUS:` searches again over `git diff --name-only <pre-sync head>..HEAD` and route each hit like Phase 3: an owner per hit, a test file to the test-author correction, a harness script a row-4 fix. Log `CENSUS-SYNC: <files the merge added or changed> — <literal searched> — <hits and owner | none>` before the next `SUITE:` line; `validate_pipeline.py` warns on a `SYNC: merged` line followed by a `SUITE:` line with no `CENSUS-SYNC:` between them.
+**After a sync that merged a moved base, census the merged-in files before the next suite run.** Run the Phase 3 `CENSUS:` searches again over `git diff --name-only <pre-sync head>..HEAD` and route each hit like Phase 3: an owner per hit, a test file to the test-author correction, a harness script a row-4 fix. Log `CENSUS-SYNC: <files the merge added or changed> — <literal searched> — <hits and owner | none>` before the next `SUITE:` or `GATES: run` line; `validate_pipeline.py` warns on a `SYNC: merged` line followed by a `SUITE:` or `GATES: run` line with no `CENSUS-SYNC:` between them.
 
 **Rule on the whole round, then correct once per package.****Run the repository's autofix before arbitrating a lint or format finding on a
 test file (#859).** Blind test authors cannot run the linter. When the gates
@@ -243,7 +262,7 @@ reads for ADRs: `python3 scripts/build_records.py decision add <ID> --decision
 `phase-proofs` and the heading "Phase 6 — after: prove the green head". The
 integration-test proof, the after capture and its check land before the review.
 
-Marked files also get `flake_loop.py` (repeated, throttled runs of their tests). Detail: `ref_section` with `phase-6-conditional` and the heading "Investigate flake risk before mutation checks and review". (once the verdict is green; it sets `status: review`.)
+Scan the test files for flake risk. `flake_loop.py` (repeated, throttled runs) is off unless the profile's `tests.flake_loop` is `final_head`, and then runs in Phase 9 only; off, log `FLAKE-LOOP: skipped — disabled by repo profile (tests.flake_loop)`. Detail: `ref_section` with `phase-6-conditional` and the heading "Investigate flake risk before mutation checks and review". (once the verdict is green; it sets `status: review`.)
 
 ### Triggered parts — read the section only when its trigger fires
 
@@ -257,9 +276,10 @@ Marked files also get `flake_loop.py` (repeated, throttled runs of their tests).
 - A ruling of row 3 (ambiguous contract): "Row 3 is a lesson, not just a count".
 
 **Checkpoint after each arbitration round.** A round ends when its rulings are
-written, its re-spawns have returned and been verified, and the runner's
-verdict on the new head is in `## Build log` (`wait_ci.py --log` or
-`run_tests.py --build-log` put it there). Then call `phase_checkpoint` with
+written, its re-spawns have returned and been verified, and the round's result
+on the new head is in `## Build log` (the runner's verdict where one is due:
+`wait_ci.py --log` or `run_tests.py --build-log` put it there; else the round
+check's `GATES:` line). Then call `phase_checkpoint` with
 `Phase 6 — round <n>`, `dossier`, the round's `ARBITRATION:` lines as `log`, the round's owner
 note as `note`, and the hand-off: the head SHA, the verdict counts, every
 ruling so far with its site (the repeat-fingerprint needs them), the rounds
@@ -285,7 +305,7 @@ question wearing an arbitration costume.
 
 Detail: `ref_section` with `phase-6-conditional` and the heading "Mutation check: default on, scale it honestly". (the moment the suite first goes green.)
 
-**Each local or VM round in one call.** When the round's verdict comes from a local or VM run (not `ci`), run it through `test_round.py`, from the build worktree X (`<ID>` is the bare dossier ID, e.g. `W-014`; `<N>` the round number): `python3 "${PLUGIN_ROOT}/scripts/test_round.py" --dossier <ID> --worktree <X> --round <N> [--gates <gates file>] [--run-tests-arg=<run_tests.py flag> ...] --log <live dossier> -- <the suite command>`; a VM round passes `run_tests.py`'s VM flag through `--run-tests-arg`, its value joined with `=`. It runs the gates and the suite once (through `run_gates.py` and `run_tests.py`, so the `SUITE:` line still lands in the build log), and prints per-failure evidence: file, package, kind hint, first line, and whether the same file failed in an earlier round (the repeat-fingerprint above). It never rules: arbitrating each failure stays yours. Exit 0 green, 1 failures (evidence printed), 2 a surprise: a suite that exits non-zero with no parseable failure, or a missing flag. On 2, read its `stopped at` line and run the round by hand with `run_gates.py` and `run_tests.py` as above. Copy the command whole.
+**Each local or VM round in one call.** When the round's tests run locally or in a VM (under `every_round`: not `ci`), run it through `test_round.py`, from the build worktree X (`<ID>` is the bare dossier ID, e.g. `W-014`; `<N>` the round number): `python3 "${PLUGIN_ROOT}/scripts/test_round.py" --dossier <ID> --worktree <X> --round <N> [--gates <gates file> --affected-since <sha of the last round's head>] [--run-tests-arg=<run_tests.py flag> ...] --log <live dossier> -- <the round's test command>` (under `tests.full_suite: once` the focused command of "Which tests run"; the gates step is then the round check and no `SUITE:` line is written); a VM round passes `run_tests.py`'s VM flag through `--run-tests-arg`, its value joined with `=`. It runs the gates and the tests once (through `run_gates.py` and `run_tests.py`; under `every_round` the `SUITE:` line lands in the build log), and prints per-failure evidence: file, package, kind hint, first line, and whether the same file failed in an earlier round (the repeat-fingerprint above). It never rules: arbitrating each failure stays yours. Exit 0 green, 1 failures (evidence printed), 2 a surprise: a suite that exits non-zero with no parseable failure, or a missing flag. On 2, read its `stopped at` line and run the round by hand with `run_gates.py` and `run_tests.py` as above. Copy the command whole.
 
 ## Phase 6b — Stress test through the real entry points
 
@@ -343,6 +363,6 @@ promise is the scenario's error (log `STRESS: <id> withdrawn — <why>`); a
 broken promise is row 2, and the scenario and its evidence travel as
 `FAILURES:`; a case the contract leaves open is row 3. The round counts
 against the arbitration budget and the repeat-fingerprint. On the fixed head,
-run the round check and the runner's verdict, then run each failed scenario
-once more. Then call `phase_checkpoint` with `Phase 6b — stress test`, the
+run the round check and the round's tests ("Which tests run"), then run each
+failed scenario once more. Then call `phase_checkpoint` with `Phase 6b — stress test`, the
 `STRESS:` lines as `log`, and `NEXT: Phase 7`.

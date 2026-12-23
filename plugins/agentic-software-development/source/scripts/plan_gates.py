@@ -41,6 +41,10 @@ The PR-time checks (`pr_problems`) read the dossier, the PR description and `git
                       (`final_run_problems`). The check reads only lines that scripts write: `GATES: run ...`
                       (`run_gates.py --build-log`), `SUITE: ci run ...` (`wait_ci.py --log`) and `SUITE: local ...`
                       (`run_tests.py --build-log`). A sentence in the build log does not answer a red line.
+                      The full suite itself, by `SUITE-RUNNER:`: `local` needs a green `SUITE: local` line on
+                      that tree (none when the log records no `SUITE-COMMAND` and no test gate), `ci` a CI run
+                      there (or that local line when CI ran no check), `stub` a `SUITE: stub-deferred` line, a
+                      green local line or a CI run with a passed check, each on that tree.
   Review coverage     every pass the shard plan asks for returned complete on every shard (`review_problems`).
                       The check reads the `REVIEW-SHARDS:` line (`review_shards.py --log`) and the `REVIEW-LENS:`
                       lines (`verify_wave.py`, one per return). A build log with no shard plan is a problem
@@ -318,6 +322,11 @@ RUN_SCOPE = re.compile(r";\s*(full list|(?:affected|round check) since ([0-9a-f]
 CI_RUN = re.compile(r"^\s*-?\s*SUITE: ci run (\S+) on ([0-9a-f]{7,40}) — (\d+) failed / (\d+) passed")
 LOCAL_RUN = re.compile(r"^\s*-?\s*SUITE: local on ([0-9a-f]{7,40}),.*, (passed|exit \d+); ")
 SUITE_RUNNER = re.compile(r"^\s*[-*]?\s*SUITE-RUNNER:\s*(ci|local|stub)\b", re.M)
+STUB_DEFERRED = re.compile(r"^\s*-?\s*SUITE: stub-deferred on ([0-9a-f]{7,40})\b", re.M)
+SUITE_COMMAND = re.compile(r"^\s*[-*]?\s*SUITE-COMMAND:\s*(\S.*)$", re.M)
+GATES_FILE = re.compile(r"^\s*[-*]?\s*GATES:\s*(\S+)\s+—\s+\d+\s+gates?\b", re.M)
+SUITE_HOW = ("run the recorded `SUITE-COMMAND` on the final head: `run_tests.py --log <file> --build-log <dossier> "
+             "--suite-base <baseline> -- <command>`")
 NO_GATES = re.compile(r"^\s*[-*]?\s*GATES:\s*none\b", re.M)
 FINAL_RUN_HOW = ("run the gates over the whole change on the final head: `run_gates.py <gates file> --root <X> --round "
                  "--affected-since <baseline_commit> --round-tests <the new and affected test gates> --build-log <dossier>` "
@@ -348,6 +357,29 @@ def evidence_problems(log: str, line: str, body: str | None) -> list[str]:
         return ["the PR description does not carry the signed evidence of the gate run on the final source tree: copy the "
                 f"`GATES: run` line and its `EVIDENCE:` line from the build log under `## Local verdict` (`{line}`)"]
     return []
+
+
+def no_suite(root: str, log: str) -> bool:
+    """The dossier has no suite to run: no `SUITE-COMMAND` (or `none`), and `GATES: none` or a gates file with no
+    test gate. A gates file that cannot be read counts as holding one."""
+    commands = SUITE_COMMAND.findall(log)
+    if commands and not commands[-1].lower().startswith("none"):
+        return False
+    if NO_GATES.search(log):
+        return True
+    files = GATES_FILE.findall(log)
+    if not files:
+        return False
+    import repo_profile
+    import run_gates
+    for folder in (root, repo_profile.main_checkout(root)):
+        try:
+            with open(os.path.join(folder, files[-1]), encoding="utf-8") as fh:
+                gates = run_gates.parse_gates(fh.read())
+        except (OSError, run_gates.GateFileError):
+            continue
+        return not any(run_gates.infer_kind(g) == "test" or run_gates.runs_tests(g["command"]) for g in gates)
+    return False
 
 
 def final_run_problems(root: str, base: str, head: str, log: str, body: str | None = None, signed: bool | None = None) -> list[str]:
@@ -396,8 +428,20 @@ def final_run_problems(root: str, base: str, head: str, log: str, body: str | No
     if local_here and local_here[-1][1] != "passed":
         out.append(f"the newest local suite run on the final source tree ended `{local_here[-1][1]}`: a green run of the same command replaces it, a sentence does not")
     runners = SUITE_RUNNER.findall(log)
-    if runners and runners[-1] == "ci" and ci_here and not ci_here[-1][2] and ci_here[-1][3]:
+    runner = runners[-1] if runners else None
+    ci_ok = bool(ci_here) and not ci_here[-1][2] and bool(ci_here[-1][3])
+    if runner == "ci" and ci_ok:
         return out   # CI verified this tree, and the dossier names CI as its runner
+    # The one full-suite run of the build. A red local or CI run is reported above already.
+    if runner == "local" and not local_here and not no_suite(root, log):
+        out.append(f"SUITE-RUNNER is local and the build log has no green full-suite run on the final source tree: {SUITE_HOW}")
+    elif runner == "ci" and not local_here and not (ci_here and ci_here[-1][2]):
+        out.append("SUITE-RUNNER is ci and the build log has no CI run with a passed check on the final source tree "
+                   f"(`wait_ci.py --pr <N> --log <dossier>`). When CI runs no check, {SUITE_HOW}")
+    elif (runner == "stub" and not local_here and not ci_ok and not (ci_here and ci_here[-1][2])
+          and not on_final([(sha,) for sha in STUB_DEFERRED.findall(log)])):
+        out.append("SUITE-RUNNER is stub and the build log has no suite line on the final source tree: log "
+                   "`SUITE: stub-deferred on <sha> — ...; full suite deferred to /stub on <branch>`")
     if not gates and NO_GATES.search(log):
         return out   # the dossier recorded that the repository has nothing to gate
     here = on_final(gates)
@@ -642,11 +686,58 @@ def selftest() -> int:
         ci_green = "SUITE: ci run https://github.com/o/r/actions/runs/7 on %s — 0 failed / 3 passed" % final
         check("final head: under the ci runner a CI run with passed checks on the tree stands in",
               not final_run("SUITE-RUNNER: ci — .github/workflows/ci.yml, on pull_request; push and draft PR: yes", ci_green))
-        check("final head: under the stub runner CI does not stand in for the gates",
-              len(final_run("SUITE-RUNNER: stub — profile; target feature/x; integrated verdict deferred", ci_green)) == 1)
         hollow = ci_green.replace("3 passed", "0 passed") + "; no check ran: not a verdict"
-        check("final head: a CI run in which no check passed verifies nothing",
-              len(final_run("SUITE-RUNNER: ci — .github/workflows/ci.yml, on pull_request; push and draft PR: yes", hollow)) == 1)
+        deferred = "SUITE: stub-deferred on %s — CI green, new tests 3 passed, mutation skipped; full suite deferred to /stub on feature/x" % final
+        stub = "SUITE-RUNNER: stub — profile; target feature/x; integrated verdict deferred"
+        check("final head: under the stub runner CI does not stand in for the gates",
+              len(final_run(stub, deferred, ci_green)) == 1)
+        got = final_run(stub, green + "full list")
+        check("final head: under the stub runner the deferral line is required", len(got) == 1 and "SUITE: stub-deferred" in got[0], str(got))
+        check("final head: under the stub runner the gates and the deferral line pass", not final_run(stub, green + "full list", deferred))
+        stale = deferred.replace(final, before)
+        check("final head: under the stub runner a deferral line on an older head does not count",
+              len(final_run(stub, green + "full list", stale)) == 1)
+        stub_local = "SUITE: local on %s, base 0123456789ab — 812 passed, 0 failed, 3 skipped, passed; /tmp/suite.log" % final
+        check("final head: under the stub runner a green local suite line passes", not final_run(stub, green + "full list", stub_local))
+        check("final head: under the stub runner a CI run with a passed check passes", not final_run(stub, green + "full list", ci_green))
+        check("final head: under the stub runner a CI run that ran no check does not", len(final_run(stub, green + "full list",
+              ci_green.replace("3 passed", "0 passed") + "; no check ran: not a verdict")) == 1)
+        in_flight = ("SUITE-RUNNER: stub — profile; target feature/x; integrated verdict deferred to the /stub run; push and draft PR: yes",
+                     "SUITE-COMMAND: pnpm test", "GATES: .discovery/analysis/gates-W-1.txt — 6 gates; axes: default",
+                     green + "round check since " + base[:12], stub_local)
+        check("final head: the build log of an in-flight stub dossier, with no stub-deferred line, passes", not final_run(*in_flight), str(final_run(*in_flight)))
+        local = "SUITE-RUNNER: local — no CI in this repository"
+        local_green = "SUITE: local on %s, base unknown — 8 passed, 0 failed, 0 skipped, passed; /tmp/s.log" % final
+        whole_round = green + "round check since " + base[:12]
+        got = final_run(local, whole_round)
+        check("final head: under the local runner a green round check without the full suite is refused",
+              len(got) == 1 and "no green full-suite run" in got[0], str(got))
+        check("final head: under the local runner the full-suite line passes it", not final_run(local, whole_round, local_green))
+        check("final head: a full-suite line on an older head does not count",
+              len(final_run(local, whole_round, local_green.replace(final, before))) == 1)
+        check("final head: `GATES: none` does not waive a recorded suite command",
+              len(final_run(local, "SUITE-COMMAND: pytest -q", "GATES: none — no linter")) == 1
+              and not final_run(local, "SUITE-COMMAND: pytest -q", "GATES: none — no linter", local_green))
+        os.makedirs(os.path.join(td, ".agent-staging"), exist_ok=True)
+        for name, text in (("lint.txt", "lint: oxlint .\n"), ("tests.txt", "lint: oxlint .\nunit: pytest -q\n")):
+            with open(os.path.join(td, ".agent-staging", name), "w") as fh:
+                fh.write(text)
+
+        def listed(name: str) -> str:
+            return "GATES: .agent-staging/%s — 2 gates; axes: default" % name
+        check("final head: local with no SUITE-COMMAND and no test gate owes no full-suite line",
+              not final_run(local, "GATES: none — no tests, no linter") and not final_run(local, "SUITE-COMMAND: none — no test suite", "GATES: none — x")
+              and not final_run(local, listed("lint.txt"), whole_round))
+        check("final head: a SUITE-COMMAND, a test gate or an unreadable gates file still owes the line",
+              len(final_run(local, "SUITE-COMMAND: pytest -q", "GATES: none — x")) == 1
+              and len(final_run(local, listed("tests.txt"), whole_round)) == 1
+              and len(final_run(local, listed("gone.txt"), whole_round)) == 1)
+        ci = "SUITE-RUNNER: ci — .github/workflows/ci.yml, on pull_request; push and draft PR: yes"
+        got = final_run(ci, whole_round)
+        check("final head: under the ci runner green gates without CI's run are refused", len(got) == 1 and "no CI run" in got[0], str(got))
+        check("final head: a CI run in which no check passed verifies nothing", len(final_run(ci, hollow)) == 2)
+        check("final head: when CI ran no check, the local full run and the gates stand in",
+              not final_run(ci, hollow, whole_round, local_green) and len(final_run(ci, hollow, whole_round)) == 1)
         got = final_run(green + "full list", ci_green.replace("0 failed", "2 failed"))
         check("final head: a failed CI check on the tree is a problem under every runner", len(got) == 1 and "2 failed check(s)" in got[0], str(got))
         import evidence

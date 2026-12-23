@@ -275,16 +275,21 @@ proving). The dossier's `SUITE-COMMAND` and `SUITE:` lines say its suite mode:
   service-backed test may hold the stack lease for its own run, through
   `run_tests.py`.
 - **`ci`**: the same one focused local run, and CI is the verdict.
-- **`local`**: Phase 6's full `SUITE-COMMAND`, through `run_tests.py`.
+- **`local`**: the same one focused local run. The full `SUITE-COMMAND`
+  (`run_tests.py`) runs once, on the final head before Step 6; a failure is
+  handled like a red batch below. Under the profile's `tests.full_suite:
+  every_round` it is this run instead.
 
 Then ONE `run_gates.py` call, the **round check** (`--round --affected-since
 <fork sha>`, `--round-tests` for the new or affected test gates), in `<WT>`:
 compile, lint and format, the `[kind: check]` gates, the feature-axis compiles
 and the gates whose own files changed. The full gates are never run here; the
-pull request's CI is the full verification. The first time every new test is
-green, run the full service-free test suite once (not under `stub` mode, above),
-then the mutation check, then review; later rounds run the round check plus the
-full tests of the packages that round changed. A red CI job is compared with the
+pull request's CI is the full verification. When every new test is green, run
+the mutation check, then review (under `tests.full_suite: every_round`, and not
+under `stub`, run the full service-free suite once first). Later rounds run the
+round check plus the red-proof tests of their fixes and the affected tests of
+the touched files (`affected_literals.py importers`); under `tests.round_scope:
+full` also the full tests of the packages that round changed. A red CI job is compared with the
 base's CI only when it is doubtful the change caused it; else run that one gate
 locally. Every test and gate
 run goes through these two scripts, never a script of your own: their result
@@ -344,7 +349,7 @@ the round:
    (`--to-dossier` in Step 6). Never "later".
 3. All direct fixes of the round go back through Step 4 together: one wave,
    one merge, test first, and after it the round check (`run_gates.py --round
-   --affected-since`) plus the full tests of the packages the round changed,
+   --affected-since`) plus the round's tests (Step 4, "later rounds"),
    never the full batch again.
 
 Then run the next review round (`"round": 2`, …) on the branch's whole diff. Repeat until a
