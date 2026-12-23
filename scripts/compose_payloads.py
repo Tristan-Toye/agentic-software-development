@@ -1173,6 +1173,15 @@ def knowledge_dir(root: str, profile: dict) -> str | None:
     return path
 
 
+def glossary_path(root: str, profile: dict) -> str | None:
+    """The profile's glossary file, or None for no glossary. A `glossary` key whose file is absent from the build
+    tree (deleted or renamed there) never stops a build: one WARN line, no VOCABULARY from it."""
+    path, warning = rp.glossary_file(root, profile)
+    if warning:
+        warn_once("%s; composing with no VOCABULARY from it" % warning)
+    return path
+
+
 COMMENT_RULE_TEXT = (
     "This repository's lint refuses prose comments (knowledge area `%s`). Write no comment of your "
     "own: no citation comment, no criterion-number comment, no doc comment on a new helper. Say it in "
@@ -1359,10 +1368,8 @@ def add_standards(ctx: dict, fields: dict, role: str, staged: bool) -> None:
     glossary = profile.get("glossary")
     wants_vocab = (role in TEST_AUTHOR_ROLES or role == "implementer"
                    or (role.startswith("reviewer:") and "style" in pass_sets(role.split(":", 1)[1])))
-    if glossary and wants_vocab and "VOCABULARY" not in sets:
-        gpath = glossary if os.path.isabs(glossary) else os.path.join(root, glossary)
-        if not os.path.isfile(gpath):
-            raise Refusal("repo profile: glossary %s does not exist under %s" % (glossary, root))
+    gpath = glossary_path(root, profile) if glossary and wants_vocab and "VOCABULARY" not in sets else None
+    if gpath:
         if staged:
             gpath = stage_text(root, "glossary.md", read_text(gpath))
             fields["VOCABULARY"] = Field("VOCABULARY", "the terms of the project glossary, %s; a term it "
@@ -1382,8 +1389,9 @@ def standards_report(root: str, plugin_root: str, role: str, scope: list[str]) -
     lines += ["pack-replaced: %s — %s" % (n, w) for n, w in sel["why"].items() if "replaced" in w]
     lines += ["repo: %s" % p for p in sel["repo"]]
     lines += ["knowledge: %s — %s" % (k["path"], k["why"]) for k in select_knowledge(root, role, scope, profile)]
-    if profile.get("glossary"):
-        lines.append("glossary: %s" % os.path.join(root, profile["glossary"]))
+    glossary = glossary_path(root, profile)
+    if glossary:
+        lines.append("glossary: %s" % glossary)
     lines.append("precedence: " + PRECEDENCE_LINE)
     return "\n".join(lines) + "\n"
 
@@ -4171,6 +4179,32 @@ def selftest_standards(failures: list[str]) -> None:
                   rc == 0 and "VOCABULARY: %s" % os.path.join(root, "GLOSSARY.md") in text, text)
             rc, text = compose_to("rv-arch.md", ["--kind", "reviewer", "--set", "LENS=architecture"])
             check("a pass without the style set gets no VOCABULARY", rc == 0 and "VOCABULARY" not in text, text)
+            # A glossary the repository deleted never stops a build: composed as with no glossary, one warning.
+            with_profile({"glossary": "docs/gone.md"})
+            for name, argv, role in (("gone-ut.md", ["--kind", "unit-test-author", "--contract-paths", "src/flush.py"], "unit author"),
+                                     ("gone-impl.md", ["--kind", "implementer", "--package", "P1", "--contract-paths",
+                                                       "src/flush.py", "--test-command", "pytest -q", "--hooks", "none"],
+                                      "implementer"),
+                                     ("gone-rv.md", ["--kind", "reviewer", "--set", "LENS=design"], "style pass")):
+                _WARNED.clear()
+                err_w = io.StringIO()
+                out_path = os.path.join(root, ".agent-staging", "payloads", name)
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err_w):
+                    rc = main(argv + ["--dossier", dossier, "--root", root, "--out", out_path,
+                                      "--plugin-root", plugin, "--force"])
+                text = read_text(out_path) if rc == 0 else ""
+                vocab = ("VOCABULARY: @@FILL_VOCABULARY@@" in text) if name == "gone-ut.md" else "VOCABULARY" not in text
+                check("a missing glossary composes the %s payload as with no glossary" % role,
+                      rc == 0 and vocab and "gone.md" not in text, err_w.getvalue() + text)
+                check("a missing glossary warns the %s, naming the profile key and the path" % role,
+                      "WARN:" in err_w.getvalue() and "`glossary`" in err_w.getvalue()
+                      and "docs/gone.md" in err_w.getvalue(), err_w.getvalue())
+            _WARNED.clear()
+            err_w = io.StringIO()
+            with contextlib.redirect_stderr(err_w):
+                report = standards_report(root, plugin, "implementer", [])
+            check("--standards-for lists no missing glossary and warns",
+                  "glossary:" not in report and "docs/gone.md" in err_w.getvalue(), report + err_w.getvalue())
             with open(prof_path, "w") as fh:
                 json.dump({"packs": {"enable": ["nope"]}}, fh)
             os.environ["ASD_PROFILE"] = prof_path
