@@ -465,8 +465,10 @@ This is the step everything else depends on.
    because a line shift in any file can make its document stale.
    `--from-workflow` writes that mark for a repository script whose file name
    says check, verify, validate, guard or lint, or that gets `--check` or
-   `--verify`. Mark each other checker yourself. The round check prints a
-   `WARNING` for a skipped script gate of unknown kind. A gate with no
+   `--verify`. Mark each other checker yourself. A script gate of unknown
+   kind runs in each round check, because it can be a checker that nobody
+   marked, and the round check prints a `NOTE` for it: write its kind, so
+   that the round check skips it when it is not a checker. A gate with no
    `[kind:]` that runs no well-known tool also reuses a result only on an
    identical tree. A self-test
    or script gate runs in the round only when its own files changed, so give it

@@ -325,9 +325,9 @@ Detail: `ref_section` with `phase-7-conditional` and the heading "One fix spawn 
 
 - **Run the ROUND CHECK (Phase 2) on the fixed head before you push**:
   `run_gates.py --build-log <live dossier> --round --affected-since <sha of the
-  last round's head>` (compile, lint, format, every `[kind: check]` gate whatever
-  the changed paths are, the gates the changed paths touch, and the tests the
-  round changed), then the full tests of
+  last round's head>` (compile, lint, format, every `[kind: check]` gate and
+  every script gate of unknown kind whatever the changed paths are, the gates
+  the changed paths touch, and the tests the round changed), then the full tests of
   the packages that round changed. A red gate is answered by a change, never
   by a line that explains it away. The gates run over the whole change once
   more on the final head (Phase 9, step 2), and the PR gate reads that run.

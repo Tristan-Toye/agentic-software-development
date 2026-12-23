@@ -128,9 +128,10 @@ and, for the new or touched tests, `--round-tests NAME[,NAME]`, the names of tes
 the gates of kind compile, lint, format and check (`[kind: check]` marks a cheap checker script: a
 derived-document checker or a choke-point checker);
 the gates `--affected-since` finds a changed path claims (self-tests and script gates run only
-when their own files changed); and the named test gates. Every other gate is reported
-`skipped: not part of the round check`, a gate of unknown kind included. A skipped gate of unknown kind that
-runs a repository script also prints a `WARNING`: mark a checker `[kind: check]`. It never reads or writes
+when their own files changed); the gates of unknown kind that run a repository script (they can be
+unmarked checkers, so they fail safe to running and print a `NOTE`: mark their kind); and the named test
+gates. Every other gate is reported `skipped: not part of the round check`. With `--round-kinds` that has
+no `check`, a gate of unknown kind that runs a repository script is skipped and prints a `WARNING`. It never reads or writes
 the whole-list receipt. The full mode (no `--round`) stays for /stub.
 
 An optional `autofix: COMMAND` line in the gates file (`autofix: pnpm exec eslint --fix {files}`; `{files}`
@@ -501,11 +502,28 @@ def is_repo_checker(command: str) -> bool:
                               or re.search(r"\s--(?:check|verify)\b", command) is not None)
 
 
+def unmarked_script(gate: dict) -> bool:
+    """A gate of unknown kind that runs a repository script: it can be a checker that nobody marked. A script's
+    own `--selftest` is not one: it tests the script, and its `[paths:]` say when it must run."""
+    cmd = gate.get("command") or ""
+    return (bool(cmd) and infer_kind(gate) is None and bool(repo_scripts(cmd))
+            and re.search(r"\s--self-?test\b", cmd) is None)
+
+
 def unmarked_script_warnings(gates: list[dict], skips: dict[str, str]) -> list[str]:
-    """One line for each skipped gate that runs a repository script and has no kind: it can be a checker."""
-    return [f"run_gates: WARNING: {g['name']} runs a repository script, has no [kind:] and was skipped; "
-            "if it is a checker, mark it [kind: check] in the gates file"
-            for g in gates if g["name"] in skips and infer_kind(g) is None and repo_scripts(g["command"])]
+    """One line for each gate that runs a repository script and has no kind. A selected one runs because its
+    kind is unknown (fail safe); a skipped one (a round of `--round-kinds` without `check`) can be a checker."""
+    out = []
+    for g in gates:
+        if not unmarked_script(g):
+            continue
+        if g["name"] in skips:
+            out.append(f"run_gates: WARNING: {g['name']} runs a repository script, has no [kind:] and was skipped; "
+                       "if it is a checker, mark it [kind: check] in the gates file")
+        else:
+            out.append(f"run_gates: NOTE: {g['name']} runs a repository script and has no [kind:], so it runs in "
+                       "each round check; mark its kind in the gates file ([kind: check] for a checker)")
+    return out
 
 
 def infer_kind(gate: dict) -> str | None:
@@ -627,7 +645,7 @@ def select_affected(gates: list[dict], changed: list[str]) -> tuple[dict[str, st
         more = f" (+{len(unclaimed) - 1} more)" if len(unclaimed) > 1 else ""
         return {}, f"changed path {unclaimed[0]!r}{more} maps to no gate; running every gate"
     skips = {g["name"]: "skipped: no changed paths" for g in known
-             if g.get("deferred") != "strip" and g.get("kind") != "check"
+             if g.get("deferred") != "strip" and g.get("kind") != "check" and not unmarked_script(g)
              and not any(path_matches(p, g["paths"]) for p in changed)}
     return skips, f"{len(changed)} changed path(s)"
 
@@ -649,11 +667,15 @@ def select_contract(gates: list[dict]) -> tuple[dict[str, str], list[str]]:
 def select_round(gates: list[dict], changed: list[str] | None, tests: set[str],
                  kinds: tuple[str, ...] = ("compile", "lint", "format", "check")) -> tuple[dict[str, str], str]:
     """The round check: ({gate name: skip reason}, note). Runs compile, lint, format and check gates, the named
-    test gates, and every gate a changed path claims. An unclaimed changed path never widens the round."""
+    test gates, and every gate a changed path claims. When `kinds` holds `check`, a gate of unknown kind that
+    runs a repository script runs too: it can be a checker nobody marked, and an unknown kind fails safe to
+    running, as in the contract commit. An unclaimed changed path never widens the round."""
     skips: dict[str, str] = {}
     for g in gates:
         kind = infer_kind(g)
         if kind in kinds or g["name"] in tests or g.get("deferred") == "strip":
+            continue
+        if "check" in kinds and unmarked_script(g):
             continue
         if changed and g.get("paths") and any(path_matches(p, g["paths"]) for p in changed):
             continue
@@ -2684,12 +2706,21 @@ def selftest_cases() -> int:
             rc, out = arun("--round", "--affected-since", "HEAD", gates_file=ug)
             check("round: an unmarked checker is never reused across an edit outside its declared paths (#917)",
                   n("arch") == 2 and "PASS arch-check" in out)
-            check("round: a skipped repo script with no [kind:] is named in a warning (#917)",
-                  "WARNING: arch-views" in out and "[kind: check]" in out and "WARNING: unit" not in out
-                  and "WARNING: arch-check" not in out)
+            check("round: a repo script with no [kind:] runs in the round and is named in a note (#917)",
+                  "arch-views (exit" in out and "SKIP arch-views" not in out and "NOTE: arch-views" in out and "[kind: check]" in out
+                  and "WARNING" not in out and "NOTE: unit" not in out and "NOTE: arch-check" not in out
+                  and "SKIP unit" in out)
+            rc, out = arun("--round", "--round-kinds", "compile,lint", "--affected-since", "HEAD", gates_file=ug)
+            check("round: --round-kinds without check skips an unmarked repo script with a warning (#917)",
+                  "SKIP arch-views" in out and "WARNING: arch-views" in out)
             sk, _ = select_affected(parse_gates("view: x [kind: check] [paths: docs/**]\nsrc: y [kind: test] [paths: *.py]\n"
                                                 "doc: z [kind: test] [paths: docs/**]\n"), ["app/a.py"])
             check("affected: a check gate its paths do not claim is never skipped (#917)",
+                  sk == {"doc": "skipped: no changed paths"})
+            sk, _ = select_affected(parse_gates("views: python3 scripts/views.py [paths: docs/**]\n"
+                                                "doc: z [kind: test] [paths: docs/**]\n"
+                                                "src: y [kind: test] [paths: app/**]\n"), ["app/a.py"])
+            check("affected: an unmarked repo script its paths do not claim is never skipped (#917)",
                   sk == {"doc": "skipped: no changed paths"})
             with open(ag, "w", encoding="utf-8") as fh:
                 fh.write(f"bad: exit 3 [paths: *.py]\n")
