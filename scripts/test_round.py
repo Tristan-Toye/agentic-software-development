@@ -18,8 +18,9 @@ Steps:
     gates   run_gates.py over X with `--gates FILE` (it reuses a green receipt on
             an unchanged tree); a failed gate prints its excerpt. It is the round
             check (`--round`, with `--affected-since REV` when given), the whole list
-            only under the profile's `tests.full_suite: every_round`; the `SUITE:`
-            build-log line too is written only then
+            only under the profile's `tests.full_suite: every_round`. The round check
+            logs its `GATES:` line to `--log`; the `SUITE:` line is written only
+            under `every_round`
     suite   run_tests.py with `--run-tests-arg` pass-throughs (`--vm=NAME`,
             `--workdir=DIR`, `--repeat=N` ...) and the suite command after `--`;
             the log is parsed with run_tests.parse_log, never read through grep
@@ -129,6 +130,8 @@ def run(d: dc.Driver, args) -> int:
         scope = [] if every_round else ["--round"]
         if scope and args.affected_since:
             scope += ["--affected-since", args.affected_since]
+        if scope and args.log:
+            scope += ["--build-log", args.log]
         rc, out = dc.script("run_gates.py", args.gates, "--root", wt, *scope, cwd=wt, timeout=3600)
         d.facts["gates_tail"] = dc.cap(out, 6)
         if rc == 0:
@@ -257,11 +260,15 @@ def selftest() -> int:
             if os.path.exists(ran):
                 os.remove(ran)
             before = open(dossier).read().count("\n- SUITE: local")
+            gates_before = open(dossier).read().count("\n- GATES: run")
             rc, out = dc.run_self("test_round.py", *base, "--round", "5", "--gates", gates, "--log", dossier, "--",
                                   "sh", "-c", green, env={"ASD_PROFILE": prof})
             c(f"tests.full_suite {mode}: whole gate list only under every_round", rc == 0 and os.path.exists(ran) is old)
             c(f"tests.full_suite {mode}: a SUITE: line only for a full run",
               (open(dossier).read().count("\n- SUITE: local") - before) == (1 if old else 0))
+            if not old:
+                c("tests.full_suite once: the round's GATES: line is in the build log",
+                  open(dossier).read().count("\n- GATES: run green") - gates_before == 1)
         rc, out = dc.run_self("test_round.py", *base, "--round", "4", "--", "sh", "-c", crash, env=env)
         c("an unknown crash output is a surprise, not green", rc == 2 and "no failure parsed" in out)
         # derived from the run context: no --worktree, and --dossier from the branch name

@@ -326,7 +326,8 @@ Detail: `ref_section` with `phase-7-conditional` and the heading "One fix spawn 
   Under `contract_docs: strip_before_push` the round check also runs every gate
   marked `[deferred: strip]` (#836): a lint rule that refuses prose comments
   checks the fix agents' work here, not first in CI.
-- Under `ci`, push the fix commit and read CI's run. Under `local`, the
+- Under `ci`, run the round's tests locally, then push the fix commit and read
+  CI's run. Under `local`, the
   round's tests are the proof; the full suite waits for Phase 9 (under
   `tests.full_suite: every_round`, run it now). Any test that turns
   red means the fix was not behaviour-preserving: return it to the

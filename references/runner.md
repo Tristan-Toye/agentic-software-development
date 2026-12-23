@@ -74,8 +74,9 @@ the recorded checkpoints.
       `vacuous`: every check was skipped (a workflow that triggers only for
       another base branch), so CI verified nothing. The session is told that
       this is not a green, to take the verdict from a local run of the full
-      gate list and its suite runner's tests, and not to wait on CI for that
-      head again. Exit 6 is
+      gate list and its suite runner's tests (for a build: the round check,
+      and one full `SUITE-COMMAND` on the final head, `phase-9`, step 2), and
+      not to wait on CI for that head again. Exit 6 is
       `never-started`: the PR head has no workflow run even after `wait_ci`
       re-triggered it once (`gh pr close` + `gh pr reopen`, once per head sha,
       never a force-push). It means CI did not run, not that it failed. The

@@ -448,8 +448,12 @@ This is the step everything else depends on.
    runs the ROUND CHECK, `--round --affected-since <sha of the last round's
    head>` (`--round-tests NAME,...` names the new or affected test gates): the
    compile, lint, format and `check` gates, the gates a changed path touches, and
-   those tests. Under `tests.round_scope: affected` (default) a changed path does
-   not claim a whole-suite test gate; name focused test gates only. The final head gets the same check over the whole change,
+   those tests. Under `tests.round_scope: affected` (default) a gate with no
+   `[paths:]` that is a test gate or holds a test command is held back from every
+   round, a scoped one too (`pytest tests/a.py`, `cargo test -p x`), unless
+   named. Write lint and tests as two gates, not `cargo clippy && cargo test`,
+   or the lint is held back with them. Mark an umbrella script that runs tests
+   (`pnpm check:ci`) `[kind: test]`, or it runs every round. The final head gets the same check over the whole change,
    `--affected-since <baseline_commit>` (Phase 9, step 2): the PR gate reads
    the line that run logs and refuses a pull request without a green one. Every other gate prints `skipped: not part of the round check`;
    a gate already green on the same inputs prints `REUSED`. Mark a cheap checker

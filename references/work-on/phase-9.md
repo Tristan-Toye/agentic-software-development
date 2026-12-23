@@ -159,7 +159,10 @@
     evidence as in Phase 6 (under the profile's `tests.full_suite: once` this
     is the build's one full run; a red test is a Phase 6 failure: fix it with
     that round's focused tests, then run the full command on the new final
-    head). Under `stub` there is no full run here. Reuse that run when the
+    head; the PR gate refuses a `local` build with no green `SUITE: local` line
+    on that tree). Under `ci` with a `vacuous` CI, run it the same way. Under
+    `stub` there is no full run here; the gate needs the
+    `SUITE: stub-deferred` line. Reuse that run when the
     relevant inputs are unchanged; entering Phase 9 does not require a duplicate run. A
     bookkeeping-only sync does not invalidate the earlier run: record the
     tested commit and final head with that explanation, run validators, and
@@ -173,7 +176,9 @@
     platform names the misses.
 
     **Run the gates over the whole change on that head**, after the last
-    commit that changes a source file:
+    commit that changes a source file. Add to `--round-tests` every gate the
+    round check lists as `held back` whose command `SUITE-COMMAND` does not
+    wholly run (under `ci`, CI covers them):
     `python3 ${PLUGIN_ROOT}/scripts/run_gates.py <gates file> --root <X> --round --affected-since <baseline_commit> --round-tests <the new and affected test gates> --build-log <live dossier>`.
     The round checks of Phase 7 each ran on a part of the change; this run is
     the one the PR gate reads. A red gate is answered by a change to the code,
@@ -187,7 +192,8 @@
     **The flake loop, on this head.** Under the profile's `tests.flake_loop:
     final_head`, run `flake_loop.py` on the build's marked test files
     (`phase-6-conditional`, "Investigate flake risk before mutation checks and
-    review"). A flaky test is a row-6 arbitration; fix it before the PR. Off
+    review"). A flaky test is a row-6 arbitration; fix it before the PR, with a
+    Phase 7 check round on the fix. Off
     (default): `FLAKE-LOOP: skipped — disabled by repo profile
     (tests.flake_loop)`, already logged in Phase 6.
 
@@ -318,6 +324,8 @@
    On `vacuous` (no check ran a job) CI verified nothing: write one line in the PR description,
    "CI ran no check on this head (<check names> skipped); verified by <the local round checks>",
    next to the `CI-COVERAGE:` log line (phase-6.md), and never call the PR CI-green.
+   Run the full `SUITE-COMMAND` once on that head with `run_tests.py
+   --build-log` (step 2), unless that line is there already.
    The local suite does not run in CI's environment (a tool installed here
    but not on the runner, another OS), so a green local run does not prove
    the PR is green. Green: log `CI: green on <sha> (<run URL>)`. Red because

@@ -68,8 +68,10 @@ or `cat` of the log, and no second run.
 **Which tests run.** Under `tests.full_suite: once` the first test round runs
 every test the build wrote plus the affected tests (the importer graph, below),
 in one focused `run_tests.py` call without `--build-log`, and skips the rest of
-the suite: log `FULL-SUITE: skipped — disabled by repo profile
-(tests.full_suite)` under `local`. A later round runs, under
+the suite: under `local` log `FULL-SUITE: skipped — disabled by repo profile
+(tests.full_suite); it runs on the final head, Phase 9`. Under `ci` these tests
+run locally before the push too; CI's run is the verdict and holds the full
+suite. A later round runs, under
 `tests.round_scope: affected` (default), the red-proof tests of its fixes and
 the affected tests of the files it touched; under `full` also the full tests of
 the packages it changed. A base merge (a mid-build sync, a stacked build taking
@@ -117,7 +119,7 @@ a line the digest names. With `--log` it appends `SUITE: ci run <url> on <sha> �
 that did not start, or that failed before the suite ran — a checkout error,
 a missing secret, a cache step — is not a verdict: exit-2 semantics. Fix the
 CI wiring on your branch, or fall back to `local` for this head and log why.
-**`vacuous` is not green.** `wait_ci.py` exits 9 (the runner sends `CI RESULT <N>: vacuous <check names>`) when no check ran a job: every check was skipped, for example a PR stacked on a feature branch whose quality workflow triggers only on pull requests into the main branch. Nothing was verified. Never log `CI: green`; log `CI-COVERAGE: vacuous — <check names> skipped; evidence: <the local round checks that ran>` and do not wait on that head again. Phase 9 states it in the PR description.
+**`vacuous` is not green.** `wait_ci.py` exits 9 (the runner sends `CI RESULT <N>: vacuous <check names>`) when no check ran a job: every check was skipped, for example a PR stacked on a feature branch whose quality workflow triggers only on pull requests into the main branch. Nothing was verified. Never log `CI: green`; log `CI-COVERAGE: vacuous — <check names> skipped; evidence: <the local round checks that ran>` and do not wait on that head again. The full `SUITE-COMMAND` then runs once, locally, on the final head (Phase 9, step 2). Phase 9 states it in the PR description.
 **A repository-declared recovery is not a question.** A repo can declare, in
 `.agentic/ci-recover.json`, a check that only its own command clears (the sealed
 secrets backup lacking a name this change made required: the command reseals it in
@@ -181,7 +183,7 @@ whatever the build log says beside it.
 
 Detail: `ref_section` with `phase-6-conditional` and the heading "First, check whether the target branch has moved, and sync now". (before you arbitrate anything.)
 
-**After a sync that merged a moved base, census the merged-in files before the next suite run.** Run the Phase 3 `CENSUS:` searches again over `git diff --name-only <pre-sync head>..HEAD` and route each hit like Phase 3: an owner per hit, a test file to the test-author correction, a harness script a row-4 fix. Log `CENSUS-SYNC: <files the merge added or changed> — <literal searched> — <hits and owner | none>` before the next `SUITE:` line; `validate_pipeline.py` warns on a `SYNC: merged` line followed by a `SUITE:` line with no `CENSUS-SYNC:` between them.
+**After a sync that merged a moved base, census the merged-in files before the next suite run.** Run the Phase 3 `CENSUS:` searches again over `git diff --name-only <pre-sync head>..HEAD` and route each hit like Phase 3: an owner per hit, a test file to the test-author correction, a harness script a row-4 fix. Log `CENSUS-SYNC: <files the merge added or changed> — <literal searched> — <hits and owner | none>` before the next `SUITE:` or `GATES: run` line; `validate_pipeline.py` warns on a `SYNC: merged` line followed by a `SUITE:` or `GATES: run` line with no `CENSUS-SYNC:` between them.
 
 **Rule on the whole round, then correct once per package.****Run the repository's autofix before arbitrating a lint or format finding on a
 test file (#859).** Blind test authors cannot run the linter. When the gates
@@ -303,7 +305,7 @@ question wearing an arbitration costume.
 
 Detail: `ref_section` with `phase-6-conditional` and the heading "Mutation check: default on, scale it honestly". (the moment the suite first goes green.)
 
-**Each local or VM round in one call.** When the round's tests run locally or in a VM (not `ci`), run it through `test_round.py`, from the build worktree X (`<ID>` is the bare dossier ID, e.g. `W-014`; `<N>` the round number): `python3 "${PLUGIN_ROOT}/scripts/test_round.py" --dossier <ID> --worktree <X> --round <N> [--gates <gates file> --affected-since <sha of the last round's head>] [--run-tests-arg=<run_tests.py flag> ...] --log <live dossier> -- <the round's test command>` (under `tests.full_suite: once` the focused command of "Which tests run"; the gates step is then the round check and no `SUITE:` line is written); a VM round passes `run_tests.py`'s VM flag through `--run-tests-arg`, its value joined with `=`. It runs the gates and the tests once (through `run_gates.py` and `run_tests.py`; under `every_round` the `SUITE:` line lands in the build log), and prints per-failure evidence: file, package, kind hint, first line, and whether the same file failed in an earlier round (the repeat-fingerprint above). It never rules: arbitrating each failure stays yours. Exit 0 green, 1 failures (evidence printed), 2 a surprise: a suite that exits non-zero with no parseable failure, or a missing flag. On 2, read its `stopped at` line and run the round by hand with `run_gates.py` and `run_tests.py` as above. Copy the command whole.
+**Each local or VM round in one call.** When the round's tests run locally or in a VM (under `every_round`: not `ci`), run it through `test_round.py`, from the build worktree X (`<ID>` is the bare dossier ID, e.g. `W-014`; `<N>` the round number): `python3 "${PLUGIN_ROOT}/scripts/test_round.py" --dossier <ID> --worktree <X> --round <N> [--gates <gates file> --affected-since <sha of the last round's head>] [--run-tests-arg=<run_tests.py flag> ...] --log <live dossier> -- <the round's test command>` (under `tests.full_suite: once` the focused command of "Which tests run"; the gates step is then the round check and no `SUITE:` line is written); a VM round passes `run_tests.py`'s VM flag through `--run-tests-arg`, its value joined with `=`. It runs the gates and the tests once (through `run_gates.py` and `run_tests.py`; under `every_round` the `SUITE:` line lands in the build log), and prints per-failure evidence: file, package, kind hint, first line, and whether the same file failed in an earlier round (the repeat-fingerprint above). It never rules: arbitrating each failure stays yours. Exit 0 green, 1 failures (evidence printed), 2 a surprise: a suite that exits non-zero with no parseable failure, or a missing flag. On 2, read its `stopped at` line and run the round by hand with `run_gates.py` and `run_tests.py` as above. Copy the command whole.
 
 ## Phase 6b — Stress test through the real entry points
 
