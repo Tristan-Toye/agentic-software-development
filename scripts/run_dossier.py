@@ -4466,17 +4466,18 @@ def front_status(text: str) -> str:
 
 def unfinished_status(root: str, dossier: str) -> str:
     """The `status:` that says `dossier`'s /work-on is not finished, or "" when it is (`pr`, `done`, `dropped`) or
-    when there is no dossier file to tell by. The checkout's copy (notes laid over it) is read first; in committed mode
-    that copy is never written, so the newest commit of the file on any branch counts too."""
-    d = os.path.join(root, ".discovery", "dossiers")
+    when there is no one dossier file to tell by. The file is `root`'s or its main checkout's (local mode: a linked
+    worktree has none), notes laid over it; in committed mode that copy is never written, so the newest commit of the
+    file on any branch counts too."""
+    import driver_common  # noqa: PLC0415 (scripts/ is on sys.path)
     try:
-        names = sorted(n for n in os.listdir(d) if re.match(re.escape(dossier) + r"(-.*)?\.md$", n))
-    except OSError:
+        path = driver_common.resolve_dossier(root, dossier, required=False, also=(driver_common.main_checkout(root),))
+    except driver_common.Surprise:
         return ""
-    status = front_status(dossier_text(os.path.join(d, names[0])) or "") if names else ""
+    status = front_status(dossier_text(path) or "") if path else ""
     if not status or status in FINISHED_STATUSES:
         return ""
-    rel = f".discovery/dossiers/{names[0]}"
+    rel = f".discovery/dossiers/{os.path.basename(path)}"
     git = ["git", "-C", root]
     sha = subprocess.run(git + ["log", "--all", "--date-order", "-1", "--format=%H", "--", rel], capture_output=True, text=True).stdout.strip()
     if sha:
@@ -5601,6 +5602,14 @@ def selftest() -> int:
         check("unfinished_status: a dossier with no finished write anywhere reads its own status", unfinished_status(_sr, "W-96") == "review")
         os.remove(os.path.join(_sr, ".discovery", "dossiers", "W-96-open.md"))
         _g("checkout", "-q", "stub/x")
+        _lm, _lw = os.path.join(tmp, "localrepo"), os.path.join(tmp, "localrepo-wt")
+        os.makedirs(_lm)
+        for a_ in (("init", "-q", "-b", "main"), ("commit", "-q", "--allow-empty", "-m", "root"), ("worktree", "add", "-q", _lw)):
+            subprocess.run(["git", "-C", _lm, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *a_], capture_output=True)
+        os.makedirs(os.path.join(_lm, ".discovery", "dossiers"))   # local mode: untracked, so the worktree has none
+        open(os.path.join(_lm, ".discovery", "dossiers", "W-5-x.md"), "w").write("---\nid: W-5\nstatus: review\n---\n")
+        check("unfinished_status: from a linked worktree in local mode, the main checkout's dossier is checked",
+              os.path.isdir(_lw) and unfinished_status(_lw, "W-5") == "review")
         _real_ref = globals()["build_stub_ref"]
         try:
             globals()["build_stub_ref"] = lambda r_, d_: ""
