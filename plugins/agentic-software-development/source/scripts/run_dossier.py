@@ -345,6 +345,15 @@ def mark_limited(name: str, until: float) -> None:
     write_json(ACCOUNT_STATE(), st)
 
 
+def account_limited(name: str, t: float | None = None) -> bool:
+    """Whether account `name` is limit-marked at `t` (a mark a later usage reading supersedes does not count)."""
+    t = time.time() if t is None else t
+    mark = account_state().get(name)
+    if not mark or limit_superseded(mark, read_json(os.path.join(USAGE_DIR(), name + ".json"), {})):
+        return False
+    return float(mark.get("limited_until") or 0) > t
+
+
 def pick_account(now_s: float | None = None, prefer: str = "", repo: str | None = None) -> tuple[dict, float]:
     """The account to run on and the time it is usable from: one that is not limited,
     `prefer` first, else the one whose limit resets first. With `repo`, only among the accounts that repo may use
@@ -1231,14 +1240,17 @@ def model_ok(expected: str, actual: str) -> bool:
     return actual.split("[")[0] == expected.split("[")[0]
 
 
-# ---- run slots: at most ASD_RUNNER_MAX_LIVE runs work at once (fixed, default 5) ----
+# ---- run slots: at most ASD_RUNNER_MAX_LIVE runs work at once on each account (fixed, default 5) ----
 # Ten runs resuming at one limit reset spent a whole 5-hour window in 12 minutes. A run takes a slot before each
 # stage and after an owner's answer; only `running` runs hold one (waiting, paused and queued runs spend nothing).
 # Without a free slot it records `queued` and waits its turn: the longest-queued run goes first.
 # A `running` run whose session is blocked on a long test or gate wait records `testing` and releases its slot: the
 # session spends nothing while it waits (podcast W-007 sat 35 min in the foreground on run_tests.py holding a slot
 # while queued runs idled). Trade-off, accepted by the owner: when the wait ends the run goes straight back to
-# `running` WITHOUT queueing, so the live count may briefly exceed the cap until another run finishes or waits.
+# `running` WITHOUT queueing, so the live count of an account may briefly exceed its cap until another run finishes or waits.
+# The cap is per account (profile): each account in accounts.json has its own N slots, and a run counts against the
+# account it works on. A repo uses the accounts it may (`repos` on an account), so a repo reserved to one account and
+# open repos on another never take each other's slots.
 
 # a stage the agent ended with "duplicate run: <id> is already owned by the live run <key> ...; this run changed nothing",
 # or in its own words: "another live /plan session is already planning W-035 ...; this duplicate run stopped before any write"
@@ -1280,7 +1292,7 @@ MAX_LIVE_DEFAULT = 5
 
 
 def max_live() -> int:
-    """The fixed slot cap: ASD_RUNNER_MAX_LIVE, default 5; 0 means no limit."""
+    """The slot cap of ONE account: ASD_RUNNER_MAX_LIVE, default 5; 0 means no limit."""
     try:
         return max(0, int(os.environ.get("ASD_RUNNER_MAX_LIVE") or MAX_LIVE_DEFAULT))
     except ValueError:
@@ -1367,19 +1379,29 @@ def refresh_gate(acc: dict, t: float) -> bool:
     return True
 
 
+def slot_reason(n: int, held: dict[str, int]) -> str:
+    """The per-account state, e.g. `5 per account: gmail 2/5, main 4/5` (`no limit` when n is 0)."""
+    if n == 0:
+        return "no limit"
+    return f"{n} per account: " + ", ".join(f"{a['name']} {held.get(a['name'], 0)}/{n}" for a in load_accounts())
+
+
 def slot_cap() -> tuple[int, str]:
-    """(cap, reason) for admissions: a fixed number of runs working at once, ASD_RUNNER_MAX_LIVE or 5 (0: no limit). The
-    dashboard reads it from `slots-cap.json` in the runs dir, rewritten when it changes or is older than 5 minutes."""
+    """(cap, reason) for the dashboard: N slots per account (ASD_RUNNER_MAX_LIVE or 5; 0: no limit), so `cap` is N times
+    the number of accounts (0 for no limit) and the reason lists each account's working runs, e.g. `5 per account: gmail
+    2/5, main 4/5`. Admissions look at the account (`account_with_room`), not at this sum. The dashboard reads it from
+    `slots-cap.json` in the runs dir, rewritten when it changes or is older than 5 minutes."""
     n = max_live()
-    reason = f"{n} slots (fixed{'; ASD_RUNNER_MAX_LIVE' if (os.environ.get('ASD_RUNNER_MAX_LIVE') or '').strip() else ''})"
+    cap = n * len(load_accounts())
+    reason = slot_reason(n, slot_census_by_account("")[0])
     path, t = os.path.join(runs_dir(), "slots-cap.json"), now_s()
     c = read_json(path, {}) or {}
-    if not (c.get("cap") == n and c.get("reason") == reason and isinstance(c.get("ts"), (int, float)) and abs(t - c["ts"]) < 300):
+    if not (c.get("cap") == cap and c.get("reason") == reason and isinstance(c.get("ts"), (int, float)) and abs(t - c["ts"]) < 300):
         try:
-            write_json(path, {"cap": n, "reason": reason, "ts": t})
+            write_json(path, {"cap": cap, "reason": reason, "ts": t})
         except OSError:
             pass
-    return n, reason
+    return cap, reason
 
 
 
@@ -1478,6 +1500,66 @@ def slot_census_by_repo(me: str) -> tuple[dict[str, int], list[tuple[tuple[int, 
         elif st.get("state") == "queued":
             queued.append((queue_order(st), key))
     return held, sorted(queued)
+
+
+def slot_census_by_account(me: str) -> tuple[dict[str, int], dict[str, tuple[str, bool]]]:
+    """({account: runs working on it}, {queued key: (its account, pinned)}), other than `me`, live pids only. A run's
+    account is the `account` of its runner.json (the first account for a record without one); `pinned` is a queued
+    run that resumes a session, which cannot leave its account (`slot_pinned`, set by take_slot)."""
+    default = load_accounts()[0]["name"]
+    held: dict[str, int] = {}
+    queued: dict[str, tuple[str, bool]] = {}
+    try:
+        names = [n for n in os.listdir(runs_dir()) if n.endswith(".runner.json")]
+    except OSError:
+        return {}, {}
+    for n in names:
+        key = n[: -len(".runner.json")]
+        if key == me:
+            continue
+        st = read_json(os.path.join(runs_dir(), n), {}) or {}
+        if not alive(st.get("pid")):
+            continue
+        acct = str(st.get("account") or default)
+        if st.get("state") == "running":
+            held[acct] = held.get(acct, 0) + 1
+        elif st.get("state") == "queued":
+            queued[key] = (acct, bool(st.get("slot_pinned")))
+    return held, queued
+
+
+def account_with_room(repo: str | None, cur: str, pinned: bool, n: int, held: dict[str, int],
+                      t: float | None = None) -> tuple[str | None, str]:
+    """(account to work on, why it moved) for a run of `repo` now on `cur`; (None, "") when no account has room.
+    `held` counts the OTHER working runs per account, so the run itself is counted out. Room: fewer than `n` working runs
+    (0: no limit). A pinned run (it resumes a session, whose transcript lives in its account's dir) can only use `cur`,
+    limited or not. A fresh run prefers `cur`, else the first account its repo may use (`accounts_for`) that is neither
+    limit-marked nor logged in wrongly and has room; `why` is then `full` or `limited` (the state of `cur`). When no
+    allowed account is usable at all, the limit marks are ignored (the run starts and the limit pause takes over)."""
+    def room(a: str) -> bool:
+        return n == 0 or held.get(a, 0) < n
+    if pinned:
+        return (cur, "") if room(cur) else (None, "")
+    try:
+        allowed = accounts_for(repo)
+    except NoAccount:
+        return (cur, "") if room(cur) else (None, "")
+    every = load_accounts()
+    good = [a["name"] for a in allowed if not account_problem(a, every)] or [a["name"] for a in allowed]
+    usable = [a for a in good if not account_limited(a, t)]
+    for a in sorted(usable or good, key=lambda x: x != cur):
+        if room(a):
+            if a == cur:
+                return cur, ""
+            return a, ("full" if cur in usable and not room(cur) else "limited")
+    return None, ""
+
+
+def slot_pinned(runner, rehome: bool) -> bool:
+    """True when `runner` cannot leave its account at slot grant: it resumes a session (`resume_sid` of its own account:
+    the transcript lives in that account's config dir), or it is not about to start a fresh stage (`rehome` False)."""
+    cur = (getattr(runner, "account", None) or {}).get("name")
+    return (not rehome) or bool(getattr(runner, "resume_sid", "") and getattr(runner, "resume_acct", "") == cur)
 
 
 def slot_overflow(me: str) -> int:
@@ -2152,11 +2234,11 @@ class Runner:
         return live
 
     def take_slot(self, first: bool = False, rehome: bool = False, first_why: str = "answered") -> bool:
-        """Wait for a run slot (max_live); False when the run was stopped while it waited. `first`: the owner just
+        """Wait for a run slot on an account (`account_with_room`: fewer than max_live working runs on it); False when the run was stopped while it waited. `first`: the owner just
         answered this run, so it queues ahead of every run not answered (it already waited on the owner), or a paused stage
         resumes (`first_why`: it held a slot until the pause and is not sent behind the runs started meanwhile). `rehome`: the
         run is about to start a stage in a fresh session (nothing to resume), so the slot leaves an account that is limit-marked
-        for a usable one; a run with a session to resume keeps its account."""
+        or full for one with room; a run with a session to resume keeps its account (and waits for room on it)."""
         free0, floor0 = disk_free_gib(self.root), disk_floor()
         if os.environ.pop("ASD_REEXEC_HELD", None) == self.key and not (free0 is not None and free0 < floor0):
             # this process is the exec of a runner that held a slot at a stage boundary (reexec_if_changed): same pid, same
@@ -2185,7 +2267,7 @@ class Runner:
                     if not mine:
                         since = now()
                         mine = queue_order({"queued_since": since, "queued_first": first})
-                        self.save(state="queued", queued_since=since, queued_first=first or None)
+                        self.save(state="queued", queued_since=since, queued_first=first or None, slot_pinned=slot_pinned(self, rehome) or None)
                     if vm_low:
                         e = vm_low[0]
                         self.event(f"queued: Docker engine {e['name']} ({e['kind']}) has {e['freeGiB']:.1f} GiB of {e['totalGiB']:.0f} GiB free, "
@@ -2210,7 +2292,8 @@ class Runner:
                 self.save(state="running", queued_since=None, queued_first=None, over_cap=None, priority=True)
                 self.ka_since = None
                 return True
-            cap, why = slot_cap()   # fixed; a lower cap only stops admissions
+            cap, _ = slot_cap()   # per account; a lower cap only stops admissions
+            n_acct = max_live()
             if cap == 0:
                 self.save(state="running", queued_since=None, queued_first=None, priority=None)
                 self.ka_since = None
@@ -2221,47 +2304,67 @@ class Runner:
                 self.save(queued_first=True)
                 self.event("queued first: the owner replied while this run waited for a slot", "queued")
             held_by, queued = slot_census_by_repo(self.key)
-            held = sum(held_by.values())
+            held_acct, qinfo = slot_census_by_account(self.key)
+            why = slot_reason(n_acct, held_acct)   # the other runs: this one is not working yet
             reserved = reserved_repos()
             repo = repo_of_key(self.key)
+            cur = (getattr(self, "account", None) or {}).get("name") or load_accounts()[0]["name"]
+            pinned = slot_pinned(self, rehome)
+            # a queued run that could not start anyway (no room on any account it may use) is not "ahead" of this one
+            queued = [(o, k) for o, k in queued
+                      if account_with_room(repo_of_key(k), qinfo.get(k, (cur, False))[0], qinfo.get(k, (cur, False))[1], n_acct, held_acct)[0] is not None]
             ok, how = slot_admission(repo, cap, held_by, queued, mine, reserved, slot_overflow(self.key))
+            dest, moved = None, ""
+            if ok:
+                dest, moved = account_with_room(repo, cur, pinned, n_acct, held_acct)
+                if dest is None:
+                    ok, how = False, f"waiting for a slot on account {cur}" if pinned else "waiting for a slot on an account of this repo"
             if ok:
                 if mine:
-                    self.event(f"{'disk has room' if low_said else 'slot free'}; {held + 1} of {cap} runs working"
+                    self.event(f"{'disk has room' if low_said else 'slot free'}; {held_acct.get(dest, 0) + 1} of {n_acct} working on account {dest}"
                                + (f"; using the reserved slot of {repo}" if how == "reserved" else ""), "running")
-                if rehome:
-                    self.rehome_account()
-                self.save(state="running", queued_since=None, queued_first=None, over_cap=None, priority=None)
+                if dest and dest != cur:
+                    self.move_account(dest, moved)
+                self.save(state="running", queued_since=None, queued_first=None, over_cap=None, priority=None, slot_pinned=None)
                 self.ka_since = None
                 return True
             if not mine:
                 since = now()
                 mine = queue_order({"queued_since": since, "queued_first": first})
-                self.save(state="queued", queued_since=since, queued_first=first or None)
-                self.event(f"queued{' first (a merge-queue run)' if queue_run else ' first (' + first_why + ')' if first else ''}: {held} of {cap} runs are working ({why}); "
+                self.save(state="queued", queued_since=since, queued_first=first or None, slot_pinned=pinned or None)
+                self.event(f"queued{' first (a merge-queue run)' if queue_run else ' first (' + first_why + ')' if first else ''}: {why}; "
                            f"{how}; this one starts when a slot frees", "queued")
             self.keepalive_tick()
             time.sleep(float(os.environ.get("ASD_RUNNER_SLOT_POLL") or 10))
         return False
 
-    def rehome_account(self) -> None:
-        """A slot was just granted to a run that starts a fresh session: if its account is limit-marked and another account
-        the repo may use is usable, move to that one. A fresh run never leaves an account that is not limited. Not for a
-        run that resumes a session (its transcript lives in its account's dir)."""
+    def rehome_account(self, n: int = 0, held: dict[str, int] | None = None) -> None:
+        """A slot was just granted to a run that starts a fresh session: if its account is limit-marked, or (with `n`, the
+        per-account cap, and `held`, the other working runs per account) full, and another account the repo may use is
+        usable and has room, move to that one. A fresh run never leaves an account that is neither. Not for a run that
+        resumes a session (its transcript lives in its account's dir)."""
         if self.resume_sid and self.resume_acct == self.account["name"]:
             return
         try:
             cur = self.account["name"]
-            nxt, usable = pick_account(prefer=cur, repo=self.repo)
-            if nxt["name"] == cur or usable > time.time():
+            dest, why = account_with_room(self.repo, cur, False, n, held or {})
+            if dest is None or dest == cur:
                 return
-            self.account = nxt
-            self.save(account=nxt["name"])
-            self.event(f"slot free on account {nxt['name']} (account {cur} is limited); was on {cur}", "running")
+            self.move_account(dest, why)
         except NoAccount:
             return
         except Exception as e:   # the account choice is an optimisation: never fail a slot over it
             self.log(f"account re-pick failed: {e}")
+
+    def move_account(self, name: str, why: str) -> None:
+        """Work on account `name` from now on (`why`: `full` or `limited`, the state of the account left): saved and logged."""
+        cur = self.account["name"]
+        nxt = next((a for a in load_accounts() if a["name"] == name), None)
+        if nxt is None or name == cur:
+            return
+        self.account = nxt
+        self.save(account=name)
+        self.event(f"slot free on account {name} (account {cur} is {why}); was on {cur}", "running")
 
 
     def merge_wake(self) -> float:
@@ -2745,14 +2848,17 @@ class Runner:
             self.event(f"session waits on `{why}`; slot released while it tests", "testing")
         elif not why and cur == "testing":
             owed = self.return_over_cap()
-            self.save(state="running", over_cap=bool(owed) or None)
+            over_acct = self.account_over_cap()
+            self.save(state="running", over_cap=bool(owed) or over_acct or None)
             self.event("the wait ended; the run works again" + (
                 f" over the cap, on a slot reserved for {', '.join(owed)}; a run of that repo still starts"
-                if owed else " (no queue; the cap may be briefly exceeded)"), "running")
+                if owed else f" over the cap of account {self.account['name']} (no queue; the cap may be briefly exceeded)"
+                if over_acct else " (no queue; the cap may be briefly exceeded)"), "running")
 
     def return_over_cap(self) -> list[str]:
         """The reserved repos (other than this run's) holding no slot, when this run coming back from testing takes a
-        slot they are owed: the others' held slots plus those reservations already reach the cap. [] otherwise."""
+        slot they are owed: the others' held slots plus those reservations already reach the cap (N per account times the
+        accounts). [] otherwise."""
         try:
             cap, _ = slot_cap()
             if cap == 0:
@@ -2763,6 +2869,16 @@ class Runner:
             return idle if idle and sum(held_by.values()) + len(idle) >= cap else []
         except Exception:
             return []
+
+    def account_over_cap(self) -> bool:
+        """True when this run, coming back from testing, makes its account hold more than N working runs (its slot was
+        taken while it tested; the cap is per account)."""
+        try:
+            n = max_live()
+            held, _ = slot_census_by_account(self.key)
+            return n > 0 and held.get(self.account["name"], 0) >= n
+        except Exception:
+            return False
 
     def stalled(self) -> bool:
         """True when the session is wedged: mid-turn, running, and no stream-json output for ASD_STALL_MIN minutes
@@ -5963,6 +6079,8 @@ def selftest() -> int:
         check("re-exec keeps the slot: the restarted run goes on with 3 of 3 busy, no queue",
               ended == 0 and any("runner code changed" in t for t in texts("W-97")) and any("keeps the slot" in t for t in texts("W-97"))
               and not any(t.startswith("queued") for t in texts("W-97")))
+        saved_accs_env = {k: os.environ.get(k) for k in ("ASD_ACCOUNTS", "ASD_ACCOUNT_STATE")}   # the stand-ins below see the one default account
+        os.environ.update(ASD_ACCOUNTS=os.path.join(tmp, "no-accounts.json"), ASD_ACCOUNT_STATE=os.path.join(tmp, "e2e-state.json"))
         class _R:   # a stand-in runner: take_slot only needs these
             key, stopping, ka_since, state = "repo.W-99", False, None, {}
             def __init__(me2): me2.calls = []; me2.root = root
@@ -6021,6 +6139,9 @@ def selftest() -> int:
               Runner.take_slot(rp_) is False and any(c[0] == "save" and c[1].get("state") == "queued" for c in rp_.calls))  # pyright: ignore[reportArgumentType]
         if saved_cap is None: os.environ.pop("ASD_RUNNER_MAX_LIVE")
         else: os.environ["ASD_RUNNER_MAX_LIVE"] = saved_cap
+        for k, v in saved_accs_env.items():
+            if v is None: os.environ.pop(k, None)
+            else: os.environ[k] = v
         check("priority: a resolve-merge run shares its dossier's mark, a plan-item run does not",
               priority_key("repo.W-99.resolve-12-13") == "repo.W-99" and priority_key("repo.W-99.plan-D-2") == "repo.W-99.plan-D-2")
         n_over = slot_overflow("x")
@@ -7128,31 +7249,49 @@ def selftest() -> int:
         os.utime(os.path.join(pusage, "gmail.refresh"), (T - 1000, T - 1000))
         check("refresh gate: ... and again after the 15 minutes", refresh_gate(acc_g, T) is True and refreshes() == 2)
 
-        # the slot cap is fixed: 5 by default, ASD_RUNNER_MAX_LIVE overrides it, 0 means no limit
+        # the slot cap is per account: N each (ASD_RUNNER_MAX_LIVE, default 5), 0 means no limit
+        def clear_runs() -> None:
+            for f in glob.glob(os.path.join(pruns, "*.runner.json")):
+                os.remove(f)
+
+        def occupy(acct: str, k: int, state: str = "running", tag: str = "occ") -> None:
+            for i in range(k):
+                write_json(os.path.join(pruns, f"{tag}.{acct}{i}.runner.json"), {"pid": os.getpid(), "state": state, "account": acct})
+
+        clear_runs()
         fresh()
-        n5, why5 = slot_cap()
+        n5, why5 = slot_cap()   # two accounts: main, gmail
         rec = read_json(os.path.join(pruns, "slots-cap.json"), {})
-        check("slot cap: 5 by default, with the reason", n5 == 5 and why5 == "5 slots (fixed)" and max_live() == 5)
-        check("slot cap: it writes the dashboard's record (cap, reason, ts)", rec.get("cap") == 5 and rec.get("reason") == why5 and abs(rec.get("ts", 0) - T) < 1)
+        check("slot cap: 5 per account by default (cap 10 for two accounts), the reason lists both accounts",
+              n5 == 10 and why5 == "5 per account: main 0/5, gmail 0/5" and max_live() == 5)
+        check("slot cap: it writes the dashboard's record (cap, reason, ts)", rec.get("cap") == 10 and rec.get("reason") == why5 and abs(rec.get("ts", 0) - T) < 1)
         os.environ["ASD_RUNNER_MAX_LIVE"] = "2"
         n2, why2 = slot_cap()
-        check("slot cap: ASD_RUNNER_MAX_LIVE=2 gives 2, names the variable, and rewrites the record at once",
-              n2 == 2 and "ASD_RUNNER_MAX_LIVE" in why2 and read_json(os.path.join(pruns, "slots-cap.json"), {}).get("cap") == 2)
+        check("slot cap: ASD_RUNNER_MAX_LIVE=2 gives 2 per account (cap 4) and rewrites the record at once",
+              n2 == 4 and why2.startswith("2 per account: ") and read_json(os.path.join(pruns, "slots-cap.json"), {}).get("cap") == 4)
+        occupy("gmail", 2); occupy("main", 1)
+        check("slot cap: the reason counts the working runs of each account",
+              slot_cap()[1] == "2 per account: main 1/2, gmail 2/2" and slot_census_by_account("zz")[0] == {"main": 1, "gmail": 2})
+        occupy("gmail", 1, state="testing", tag="tst"); occupy("main", 1, state="queued", tag="que")
+        check("slot cap: a testing or queued run holds no slot", slot_census_by_account("zz")[0] == {"main": 1, "gmail": 2}
+              and slot_census_by_account("zz")[1] == {"que.main0": ("main", False)})
+        clear_runs()
         os.environ["ASD_RUNNER_MAX_LIVE"] = "0"
-        check("slot cap: ASD_RUNNER_MAX_LIVE=0 stays 'no limit'", slot_cap()[0] == 0)
+        check("slot cap: ASD_RUNNER_MAX_LIVE=0 stays 'no limit'", slot_cap() == (0, "no limit"))
         os.environ["ASD_RUNNER_MAX_LIVE"] = "junk"
-        check("slot cap: an unusable ASD_RUNNER_MAX_LIVE falls back to 5", slot_cap()[0] == 5)
+        check("slot cap: an unusable ASD_RUNNER_MAX_LIVE falls back to 5 per account", slot_cap()[0] == 10)
         os.environ.pop("ASD_RUNNER_MAX_LIVE")
-        write_json(os.path.join(pruns, "slots-cap.json"), {"cap": 5, "reason": "5 slots (fixed)", "ts": T - 1000})
+        write_json(os.path.join(pruns, "slots-cap.json"), {"cap": 10, "reason": why5, "ts": T - 1000})
         slot_cap()
         check("slot cap: a record older than 5 minutes is refreshed, a current one is left alone",
               abs(read_json(os.path.join(pruns, "slots-cap.json"), {}).get("ts", 0) - T) < 1)
-        write_json(os.path.join(pruns, "slots-cap.json"), {"cap": 5, "reason": "5 slots (fixed)", "ts": T - 100})
+        write_json(os.path.join(pruns, "slots-cap.json"), {"cap": 10, "reason": why5, "ts": T - 100})
         slot_cap()
         check("slot cap: ... a record younger than 5 minutes with the same cap keeps its ts",
               abs(read_json(os.path.join(pruns, "slots-cap.json"), {}).get("ts", 0) - (T - 100)) < 1)
 
-        # account at slot grant: a fresh run leaves an account only when it is limit-marked
+        # account at slot grant (no per-account cap here): a fresh run leaves an account only when it is limit-marked
+        clear_runs()
         fresh()
         ha = Runner(pdir, "W-H1", "work-on", None, "auto", 1)
         ha.state["state"] = "queued"
@@ -7187,6 +7326,85 @@ def selftest() -> int:
               _hr.account["name"] == "main" and _hr.repo == repo_of_key(_hr.key))
         write_json(_acc_file, _saved_accs)
         write_json(os.environ["ASD_ACCOUNT_STATE"], {})
+
+        # ---- per-account slots, N=2: who may take a slot on which account ----
+        clear_runs(); fresh()
+        _acc_all = read_json(os.environ["ASD_ACCOUNTS"], {})   # main, gmail (no repos)
+        _env_keys = ("ASD_RUNNER_MAX_LIVE", "ASD_DISK_FLOOR_GIB", "ASD_DISK_VM_GUARD", "ASD_RUNNER_SLOT_POLL", "ASD_ACTIVE_REPOS_FILE")
+        _env_before = {k: os.environ.get(k) for k in _env_keys}
+        os.environ["ASD_RUNNER_MAX_LIVE"] = "2"
+        os.environ.update(ASD_DISK_FLOOR_GIB="0", ASD_DISK_VM_GUARD="0", ASD_RUNNER_SLOT_POLL="0.01",
+                          ASD_ACTIVE_REPOS_FILE=os.path.join(pdir, "no-active-repos.json"))
+        full_main = {"main": 2}
+        check("per account: a fresh run on a full account moves to the one with room, saying why",
+              account_with_room("pace", "main", False, 2, full_main) == ("gmail", "full"))
+        check("per account: a fresh run stays on its account while it has room", account_with_room("pace", "main", False, 2, {"main": 1}) == ("main", ""))
+        check("per account: a resuming (pinned) run on a full account has no room, with room it stays",
+              account_with_room("pace", "main", True, 2, full_main) == (None, "") and account_with_room("pace", "main", True, 2, {"main": 1}) == ("main", ""))
+        check("per account: both accounts full is no room", account_with_room("pace", "main", False, 2, {"main": 2, "gmail": 2}) == (None, ""))
+        check("per account: N=0 is no limit", account_with_room("pace", "main", False, 0, {"main": 99}) == ("main", "") and account_with_room("pace", "main", True, 0, {"main": 99}) == ("main", ""))
+        mark_limited("gmail", T + 3600)
+        check("per account: a limit-marked account counts as no room", account_with_room("pace", "main", False, 2, full_main) == (None, ""))
+        write_json(os.environ["ASD_ACCOUNT_STATE"], {})
+        mark_limited("main", T + 3600)
+        check("per account: a fresh run on a limited account moves to the one with room (limited)", account_with_room("pace", "main", False, 2, {"main": 1}) == ("gmail", "limited"))
+        write_json(os.environ["ASD_ACCOUNT_STATE"], {})
+        write_json(_acc_file, {"accounts": [{**x, **({"repos": ["elsewhere"]} if x.get("name") == "gmail" else {})} for x in _acc_all.get("accounts", [])]})
+        check("per account: an account reserved for another repo is no room", account_with_room("pace", "main", False, 2, full_main) == (None, ""))
+        check("per account: ... but the repo it is reserved for uses it", account_with_room("elsewhere", "main", False, 2, full_main) == ("gmail", "full"))
+        write_json(_acc_file, _acc_all)
+
+        def try_slot(name: str, resume: bool = False):
+            r = Runner(pdir, name, "work-on", None, "auto", 1)
+            r.state["state"] = "queued"
+            if resume:
+                r.resume_sid, r.resume_acct = "sess-x", r.account["name"]
+            r.keepalive_tick = lambda: setattr(r, "stopping", True)   # waits once, then stops
+            return r, Runner.take_slot(r, rehome=True)
+
+        def said(r, text: str) -> bool:
+            return any(text in str(x) for x in lines_of(r.updates))
+
+        occupy("main", 2)
+        r1, ok1 = try_slot("W-S1")
+        check("per account: take_slot moves a fresh run off a full account (saved, logged), the other account has room",
+              ok1 is True and r1.account["name"] == "gmail" and read_json(r1.state_path, {}).get("account") == "gmail"
+              and said(r1, "slot free on account gmail (account main is full); was on main"))
+        clear_runs(); occupy("main", 2)
+        r2, ok2 = try_slot("W-S2", resume=True)
+        check("per account: a resuming run on a full account waits (queued, pinned), the queued event lists both accounts",
+              ok2 is False and read_json(r2.state_path, {}).get("state") == "queued" and read_json(r2.state_path, {}).get("slot_pinned") is True
+              and said(r2, "queued: 2 per account: main 2/2, gmail 0/2"))
+        clear_runs(); occupy("main", 2)
+        write_json(_acc_file, {"accounts": [{**x, **({"repos": ["elsewhere"]} if x.get("name") == "gmail" else {})} for x in _acc_all.get("accounts", [])]})
+        r3, ok3 = try_slot("W-S3")
+        check("per account: a repo not allowed on the account with room waits", ok3 is False and read_json(r3.state_path, {}).get("state") == "queued")
+        write_json(_acc_file, _acc_all)
+        clear_runs(); occupy("main", 2); mark_limited("gmail", T + 3600)
+        r4, ok4 = try_slot("W-S4")
+        check("per account: a limit-marked account with room does not take the run", ok4 is False and read_json(r4.state_path, {}).get("state") == "queued")
+        write_json(os.environ["ASD_ACCOUNT_STATE"], {})
+        clear_runs(); occupy("main", 1)
+        r5, ok5 = try_slot("W-S5")
+        check("per account: with room on its own account a fresh run stays", ok5 is True and r5.account["name"] == "main")
+        clear_runs(); occupy("main", 2); occupy("gmail", 2)
+        r6, ok6 = try_slot("W-S6")
+        check("per account: every account full queues the run, the event names both", ok6 is False and said(r6, "2 per account: main 2/2, gmail 2/2"))
+        # a queued run that cannot start (pinned to a full account) does not hold up a run for an account with room
+        clear_runs(); occupy("main", 2); occupy("gmail", 1)
+        write_json(os.path.join(pruns, "pace.W-Q1.runner.json"), {"pid": os.getpid(), "state": "queued", "account": "main", "slot_pinned": True,
+                                                                  "queued_since": "2020-01-01T00:00:00Z"})
+        r7, ok7 = try_slot("W-S7")
+        check("per account: a queued run pinned to a full account is not ahead of a run that can use another", ok7 is True and r7.account["name"] == "gmail")
+        clear_runs()
+        os.environ["ASD_RUNNER_MAX_LIVE"] = "0"
+        occupy("main", 9)
+        r8, ok8 = try_slot("W-S8")
+        check("per account: N=0 admits whatever is working", ok8 is True and r8.account["name"] == "main")
+        clear_runs()
+        for k, v in _env_before.items():
+            if v is None: os.environ.pop(k, None)
+            else: os.environ[k] = v
 
         # ---- a signed-out account: recognised, moved away from or waited out, asked about once ----
         check("logged out: 'Not logged in · Please run /login' matches", logged_out("Not logged in · Please run /login"))
@@ -7268,7 +7486,7 @@ def selftest() -> int:
         env.update(ASD_RUNNER_MAX_LIVE="3", ASD_RUNNER_SLOT_POLL="0.2")
         scenario([{"turns": [[{"final": "RUNNER: DONE"}]]}])
         p = start("W-239")
-        qd = until(lambda: any(t.startswith("queued:") and "3 of 3 runs are working (3 slots (fixed; ASD_RUNNER_MAX_LIVE))" in t for t in texts("W-239")), 20)
+        qd = until(lambda: any(t.startswith("queued:") and "3 per account: default 3/3" in t for t in texts("W-239")), 20)
         check("slots: with the fixed cap full the run queues, and the queued event carries the reason", bool(qd) and state_of("W-239").get("state") == "queued" and not os.path.exists(os.path.join(fdir, "pid.1")))
         for i in (291, 292, 293):
             os.remove(os.path.join(rdir, f"repo.W-{i}.runner.json"))
