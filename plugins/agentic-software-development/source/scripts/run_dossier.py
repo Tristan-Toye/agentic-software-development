@@ -361,16 +361,25 @@ def pick_account(now_s: float | None = None, prefer: str = "", repo: str | None 
     return a, free_at(a)
 
 
-def freed_account(cur: str, repo: str | None = None, now_s: float | None = None) -> dict | None:
-    """The account a run paused on `cur`'s usage limit can move to right now: another account of `repo` that is not
-    limited (one added to accounts.json while the run slept, or one whose limit ended first), else None. The pause
-    loop asks it about once a minute, so a run does not sleep until `cur` resets while a free account exists."""
+def freed_account(cur: str, repo: str | None = None, now_s: float | None = None, refresh=None) -> dict | None:
+    """The account a run paused on `cur`'s usage limit can move to right now: an account of `repo` that is not limited
+    (one added to accounts.json while the run slept, one whose limit ended first, or `cur` itself once a newer reading
+    shows its limit lifted early), else None. The pause loop asks it about once a minute, so a run does not sleep until
+    the recorded reset while a usable account exists. `refresh(acc, t)` (the loop passes `refresh_gate`) first takes a
+    fresh usage reading of each limit-marked account, paced across runners: nothing else reads a limited account
+    (`compute_cap` skips it), so without it a limit that ended early is never seen."""
     now_s = time.time() if now_s is None else now_s
     try:
+        if refresh:
+            st = account_state()
+            for a in accounts_for(repo):
+                mark = st.get(a["name"])
+                if mark and float(mark.get("limited_until") or 0) > now_s and not limit_superseded(mark, read_json(os.path.join(USAGE_DIR(), a["name"] + ".json"), {})):
+                    refresh(a, now_s)
         nxt, usable = pick_account(now_s, prefer=cur, repo=repo)
     except NoAccount:
         return None
-    return nxt if nxt["name"] != cur and usable <= now_s else None
+    return nxt if usable <= now_s else None
 
 
 # ---- a signed-out account: `claude auth status` (its `loggedIn` only), cached ~60 s per account in runs_dir() ----
@@ -4218,7 +4227,10 @@ class Runner:
                     time.sleep(min(30.0, max(0.5, until - time.time())))
                     if time.time() - checked >= LIMIT_RECHECK_S:
                         checked = time.time()
-                        free = freed_account(self.account["name"], self.repo)
+                        free = freed_account(self.account["name"], self.repo, refresh=refresh_gate)
+                        if free and free["name"] == self.account["name"]:   # its own limit lifted before the recorded reset
+                            self.event(f"account {free['name']} is usable again before {at}: leaving the pause", "running")
+                            break
                         if free:   # another account is usable now: do not sleep until this one resets
                             self.event(f"account {free['name']} is usable: leaving the pause of account {self.account['name']}", "running")
                             self.account, self.resume_sid = free, ""   # its session belongs to the old account's config dir
@@ -5592,8 +5604,22 @@ def selftest() -> int:
         mark_limited("a", t0 + 900); mark_limited("b", t0 + 900)
         check("limit pause: with every account limited a paused run stays", freed_account("a", None, t0) is None)
         write_json(os.environ["ASD_ACCOUNTS"], {"accounts": [{"name": "a", "dir": os.path.join(tmp, "ca")}, {"name": "b", "dir": os.path.join(tmp, "cb")}, {"name": "c", "dir": os.path.join(tmp, "cc")}]})
-        check("limit pause: an account added while it sleeps frees the run, and the limited one it left never does",
-              (freed_account("a", None, t0) or {}).get("name") == "c" and freed_account("c", None, t0) is None)
+        check("limit pause: an account added while it sleeps frees the run, and the limited ones never do",
+              (freed_account("a", None, t0) or {}).get("name") == "c" and (freed_account("b", None, t0) or {}).get("name") == "c")
+        write_json(os.environ["ASD_ACCOUNTS"], {"accounts": [{"name": "a", "dir": os.path.join(tmp, "ca")}, {"name": "b", "dir": os.path.join(tmp, "cb")}]})
+        _asked: list = []
+        check("limit pause: the refresh is asked for each limit-marked account, and a reading still rejected frees nothing",
+              freed_account("a", None, t0, refresh=lambda acc, t: _asked.append(acc["name"])) is None and sorted(_asked) == ["a", "b"])
+        _open = {"five_hour": {"used_percentage": 6.0, "status": "allowed"}, "seven_day": {"used_percentage": 1.0, "status": "allowed"}}
+        _later = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        os.makedirs(USAGE_DIR(), exist_ok=True)
+        _read = lambda name: (lambda acc, t: acc["name"] == name and write_json(os.path.join(USAGE_DIR(), name + ".json"), {"ts": _later, "windows": _open}))
+        check("limit pause: a fresh reading that shows another account's limit lifted early frees the run onto it",
+              (freed_account("a", None, t0, refresh=_read("b")) or {}).get("name") == "b")
+        os.remove(os.path.join(USAGE_DIR(), "b.json"))
+        check("limit pause: a fresh reading that shows the paused account's own limit lifted early frees the run on it",
+              (freed_account("a", None, t0, refresh=_read("a")) or {}).get("name") == "a")
+        os.remove(os.path.join(USAGE_DIR(), "a.json"))
         write_json(os.environ["ASD_ACCOUNT_STATE"], {})
         write_json(os.environ["ASD_ACCOUNTS"], {"accounts": [{"name": "a", "dir": os.path.join(tmp, "ca"), "repos": ["alpha"]}]})
         try:
