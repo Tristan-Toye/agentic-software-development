@@ -187,7 +187,12 @@ the recorded checkpoints.
   resumes at <time>` (also to the Slack run thread), sleeps until the reset
   time the CLI printed (an epoch after `|` or an ISO time; else it retries
   every 30 minutes, `ASD_RUNNER_LIMIT_WAIT`), then runs the same stage again
-  from its checkpoints. `stop` ends a paused run.
+  from its checkpoints. While it sleeps it looks once a minute for a usable
+  account of its repo and leaves the pause early on one: an account added
+  meanwhile, or a limit-marked one (its own included) whose fresh usage
+  reading shows its windows open again. That reading is a tiny haiku call per
+  limit-marked account, at most once per 15 minutes across all runners
+  (`ASD_PACE_REFRESH_S`). `stop` ends a paused run.
 - **The model:** the orchestrator runs on `opus` (a fresh
   `/work-on` under the build-model switch runs on another model: see below),
   passed as a family alias, like the sub-agents' `model: sonnet`, so the next
