@@ -196,7 +196,8 @@ function serve(profile: object, calls: object[]): any[] {
     stdout: "pipe",
     stderr: "pipe",
   })
-  return p.stdout.toString().trim().split("\n").map((l) => JSON.parse(l))
+  // Replies come back as each request finishes; JSON-RPC matches them by id.
+  return p.stdout.toString().trim().split("\n").map((l) => JSON.parse(l)).sort((a, b) => a.id - b.id)
 }
 const tsFile = join(root, "shared", "test", "fixtures", "ts-nav", "src", "lib", "math.ts")
 const names = (r: any[]) => r[0].result.tools.map((t: any) => t.name).join()
@@ -216,6 +217,36 @@ const surf = r[0].result.tools.find((t: any) => t.name === "code_item")
 check("nav.contract surface: every mode, and the description says contract reads are surface-only", modesOf(r) === "full,contract,members,doc,signature,api" && surf.description.includes("contract surface"))
 check("nav.contract surface: off the surface, a clear refusal that is not a tool error", r[1].result.isError === undefined && r[1].result.content[0].text.includes("no contract here") && r[1].result.content[0].text.includes("read the code"))
 check("nav.contract surface: structural modes answer", r[2].result.content[0].text.includes("export function add(a: any, b: any): any"))
+
+// A slow lookup holds up nothing: the ping sent after it is answered first, and a lookup over its time limit is
+// stopped with an error that says how to narrow it.
+{
+  const many = mkdtempSync(join(tmpdir(), "mcp-many-"))
+  for (const name of ["one", "two", "three"]) {
+    mkdirSync(join(many, name, ".git"), { recursive: true })
+    writeFileSync(join(many, name, "a.ts"), "export function checkRevision() {}\n")
+  }
+  const big = mkdtempSync(join(tmpdir(), "mcp-big-"))
+  for (let i = 0; i < 400; i++) writeFileSync(join(big, `f${i}.ts`), `export function f${i}() {}\n`.repeat(200))
+  const serveRaw = (env: Record<string, string>, msgs: object[]) => {
+    const p = Bun.spawnSync(["bun", "--no-install", join(root, "shared", "claude", "mcp.ts")], {
+      stdin: new TextEncoder().encode(msgs.map((m) => JSON.stringify(m)).join("\n") + "\n"),
+      env: { ...process.env, CLAUDE_PROJECT_DIR: dir, CODE_NAV_TS: "off", ...env },
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    return p.stdout.toString().trim().split("\n").map((l) => JSON.parse(l))
+  }
+  const slow = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "code_find", arguments: { symbol: "nothing_here", root: big } } }
+  let out = serveRaw({}, [slow, { jsonrpc: "2.0", id: 2, method: "ping" }])
+  check("parallel: a ping after a slow lookup is answered first", out.length === 2 && out[0].id === 2 && out[1].id === 1)
+  out = serveRaw({ ASD_NAV_TIMEOUT_MS: "1" }, [slow])
+  const t = out[0].result
+  check("time limit: a lookup over the limit is stopped with an error that says how to narrow it", t.isError === true && t.content[0].text.includes("timed out") && t.content[0].text.includes("inside one checkout"))
+  out = serveRaw({}, [{ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "code_find", arguments: { symbol: "checkRevision", root: many } } }])
+  const f = out[0].result
+  check("folder of checkouts: code_find refuses it and names the checkouts", f.isError === true && f.content[0].text.includes("folder of 3 checkouts") && f.content[0].text.includes("one"))
+}
 
 console.log(fails.length ? "FAIL " + fails.join(" | ") : "PASS (all cases)")
 process.exit(fails.length ? 1 : 0)

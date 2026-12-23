@@ -2200,6 +2200,8 @@ def cmd_find(a: argparse.Namespace) -> int:
     if not os.path.isdir(a.root):
         err(f"--root {a.root} is not a directory")
         return 2
+    if refuse_checkout_folder(a.root, "code_find"):
+        return 2
     gate_structural(a.root, "code_find")
     last = (re.findall(r"[A-Za-z_]\w*", a.symbol) or [a.symbol])[-1]
     hits: list[tuple[int, str, int, str]] = []
@@ -2252,10 +2254,68 @@ RA_CMD_ENV = "CODE_NAV_RA_CMD"  # a command line replacing `rust-analyzer` (the 
 NO_RA_ENV = "CODE_NAV_NO_RA"  # set (non-empty): never start rust-analyzer, same as --no-ra
 
 
+def _holds_git(path: str) -> bool:
+    return os.path.exists(os.path.join(path, ".git"))
+
+
+def _is_linked_worktree(path: str) -> bool:
+    """A directory whose `.git` is a file pointing into another repository's worktrees/: a second checkout."""
+    gitfile = os.path.join(path, ".git")
+    if not os.path.isfile(gitfile):
+        return False
+    try:
+        with open(gitfile, encoding="utf-8") as fh:
+            head = fh.read(4096)
+    except OSError:
+        return False
+    return head.startswith("gitdir:") and "/worktrees/" in head.replace(os.sep, "/")
+
+
+def checkout_folder(root: str) -> list[str]:
+    """The checkouts under `root` when `root` is a folder of checkouts and not inside one repository; else [].
+
+    A walk over such a folder reads every checkout (often dozens of copies of one repository) and runs for hours."""
+    here = os.path.abspath(root)
+    probe = here
+    while True:
+        if _holds_git(probe):
+            return []
+        up = os.path.dirname(probe)
+        if up == probe:
+            break
+        probe = up
+    found: list[str] = []
+    try:
+        children = sorted(e.path for e in os.scandir(here) if e.is_dir(follow_symlinks=False))
+    except OSError:
+        return []
+    for child in children:
+        if _holds_git(child):
+            found.append(child)
+            continue
+        try:
+            found.extend(sorted(e.path for e in os.scandir(child) if e.is_dir(follow_symlinks=False) and _holds_git(e.path)))
+        except OSError:
+            continue
+    return found if len(found) >= 2 else []
+
+
+def refuse_checkout_folder(root: str, what: str) -> bool:
+    """Print the refusal and return True when `root` is a folder of checkouts (see checkout_folder)."""
+    found = checkout_folder(root)
+    if not found:
+        return False
+    shown = ", ".join(os.path.relpath(f, root) for f in found[:6]) + (f", ... ({len(found)} in all)" if len(found) > 6 else "")
+    err(f"{what}: --root {root} is a folder of {len(found)} checkouts ({shown}), not one repository; a walk would read "
+        f"every copy. Pass the one checkout (or a directory inside it) that holds the code you mean")
+    return True
+
+
 def walk_sources(root: str):
     """Every .rs/.py/.cs/TypeScript/JavaScript file under `root` (SKIP_DIRS and oversized files left out), sorted, as normalised paths."""
     for dirpath, dirs, files in os.walk(root):
-        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
+        # A linked worktree nested in the tree is another checkout of the same code: never walk into it.
+        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not _is_linked_worktree(os.path.join(dirpath, d)))
         for fn in sorted(files):
             if not fn.endswith(SOURCE_EXTS):
                 continue
@@ -2635,6 +2695,8 @@ def cmd_callers(a: argparse.Namespace) -> int:
     if not os.path.isdir(a.root):
         err(f"--root {a.root} is not a directory")
         return 2
+    if refuse_checkout_folder(a.root, "code_callers"):
+        return 2
     gate_structural(a.root, "code_callers")
     if a.path and not os.path.isfile(a.path):
         err(f"--path {a.path} is not a file")
@@ -2722,6 +2784,8 @@ def doc_lines(it: Item, S: Source) -> list[str]:
 def cmd_search(a: argparse.Namespace) -> int:
     if not os.path.isdir(a.root):
         err(f"--root {a.root} is not a directory")
+        return 2
+    if refuse_checkout_folder(a.root, "code_search"):
         return 2
     gate_structural(a.root, "code_search")
     words = [w.lower() for w in a.keywords.split()]
@@ -3812,6 +3876,25 @@ def selftest() -> int:
         check("1 more hits" in out, "find --limit")
         code, _, _ = run("find", "zzz_missing", "--root", tmp)
         check(code == 1, "find miss exit 1")
+
+        # A folder of checkouts (no repository above it) is refused; a linked worktree nested in a repository is skipped.
+        with tempfile.TemporaryDirectory() as farm:
+            for name in ("main", "wt-a"):
+                os.makedirs(os.path.join(farm, name, ".git"))
+                with open(os.path.join(farm, name, "m.py"), "w") as fh:
+                    fh.write("def farm_fn():\n    pass\n")
+            code, _, er = run("find", "farm_fn", "--root", farm)
+            check(code == 2 and "folder of 2 checkouts" in er and "main" in er, "find refuses a folder of checkouts")
+            code, out, _ = run("find", "farm_fn", "--root", os.path.join(farm, "main"))
+            check(code == 0 and "farm_fn" in out, "find inside one checkout of the folder answers")
+            nested = os.path.join(farm, "main", "inner-wt")
+            os.makedirs(nested)
+            with open(os.path.join(nested, ".git"), "w") as fh:
+                fh.write("gitdir: /elsewhere/.git/worktrees/inner-wt\n")
+            with open(os.path.join(nested, "n.py"), "w") as fh:
+                fh.write("def nested_only():\n    pass\n")
+            code, _, _ = run("find", "nested_only", "--root", os.path.join(farm, "main"))
+            check(code == 1, "find skips a linked worktree nested in the repository")
 
         # --- markdown
         code, out, _ = run("section", md, "--list")

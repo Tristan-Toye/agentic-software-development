@@ -43,16 +43,40 @@ export type ToolDef = {
 // The script lives in this repo, one directory above shared/ (resolved through symlinks).
 const SCRIPT = join(dirname(realpathSync(import.meta.path)), "..", "scripts", "code_nav.py")
 
-function run(args: string[], cwd: string, noMatch?: string): string {
-  const proc = Bun.spawnSync(["python3", SCRIPT, ...args], { cwd, stdout: "pipe", stderr: "pipe" })
-  const out = proc.stdout.toString()
-  if (proc.exitCode === 0) return out
-  const err = proc.stderr.toString().trim()
+// A lookup that runs longer than this is stopped and answered with an error, so one runaway walk (a root that holds
+// many checkouts, a grep over a whole disk) cannot hold the session for hours. ASD_NAV_TIMEOUT_MS overrides it.
+const DEFAULT_TIMEOUT_MS = 120_000
+export function navTimeoutMs(): number {
+  const raw = Number(process.env.ASD_NAV_TIMEOUT_MS)
+  return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_TIMEOUT_MS
+}
+
+// `bounded: false` for a call that writes a file (code_replace): stopping it halfway could leave the file half written.
+async function run(args: string[], cwd: string, noMatch?: string, bounded = true): Promise<string> {
+  const proc = Bun.spawn(["python3", SCRIPT, ...args], { cwd, stdout: "pipe", stderr: "pipe", stdin: "ignore" })
+  const limit = navTimeoutMs()
+  let timedOut = false
+  const timer = bounded
+    ? setTimeout(() => {
+        timedOut = true
+        proc.kill("SIGKILL")
+      }, limit)
+    : undefined
+  const [out, errText, exitCode] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited])
+  if (timer) clearTimeout(timer)
+  if (timedOut) {
+    return (
+      `code_nav failed (timed out after ${Math.round(limit / 1000)} s): \`${args.slice(0, 4).join(" ")}\` did not finish. ` +
+      "Narrow the search: pass a root or path inside one checkout (a directory of the code you mean), not a folder that holds many."
+    )
+  }
+  if (exitCode === 0) return out
+  const err = errText.trim()
   // grep's exit 1: nothing matched, which is an answer.
-  if (noMatch && proc.exitCode === 1 && !err && !out) return noMatch
+  if (noMatch && exitCode === 1 && !err && !out) return noMatch
   // Exit 3: the repository profile turns this request off. An answer, not a tool failure.
-  if (proc.exitCode === 3) return `${err}${out ? `\n${out}` : ""}`
-  return `code_nav failed (exit ${proc.exitCode}): ${err}${out ? `\n${out}` : ""}`
+  if (exitCode === 3) return `${err}${out ? `\n${out}` : ""}`
+  return `code_nav failed (exit ${exitCode}): ${err}${out ? `\n${out}` : ""}`
 }
 
 const abs = (path: string, ctx: ToolContext) => (isAbsolute(path) ? path : resolve(ctx.directory, path))
@@ -115,7 +139,7 @@ export const TOOLS: ToolDef[] = [
       "finding usages or text: use grep for that.",
     params: [
       { name: "symbol", type: "string", description: "name to find, bare or qualified" },
-      { name: "root", type: "string", optional: true, description: "directory to search; default the working directory" },
+      { name: "root", type: "string", optional: true, description: "directory to search, inside one checkout (never a folder of checkouts); default the working directory" },
       { name: "kind", type: "string", optional: true, description: "restrict to a kind: fn, struct, enum, trait, impl, const, class, ..." },
     ],
     execute: ({ symbol, root, kind }, ctx) => {
@@ -139,7 +163,7 @@ export const TOOLS: ToolDef[] = [
       "file) when the name is ambiguous.",
     params: [
       { name: "symbol", type: "string", description: "function or method name, bare or qualified (`Type::method`, `Class.method`)" },
-      { name: "root", type: "string", optional: true, description: "directory to search; default the working directory" },
+      { name: "root", type: "string", optional: true, description: "directory to search, inside one checkout (never a folder of checkouts); default the working directory" },
       { name: "path", type: "string", optional: true, description: "the file that defines it, when the name is ambiguous" },
       { name: "limit", type: "number", optional: true, description: "maximum rows; default 40" },
     ],
@@ -160,7 +184,7 @@ export const TOOLS: ToolDef[] = [
       "member whose documentation says what happens in a case, then read it with code_item (mode contract).",
     params: [
       { name: "keywords", type: "string", description: "one or more words, space separated; all must match" },
-      { name: "root", type: "string", optional: true, description: "directory to search; default the working directory" },
+      { name: "root", type: "string", optional: true, description: "directory to search, inside one checkout (never a folder of checkouts); default the working directory" },
       { name: "kind", type: "string", optional: true, description: "restrict to a kind: fn, struct, enum, trait, const, class, ..." },
       { name: "limit", type: "number", optional: true, description: "maximum rows; default 40" },
     ],
@@ -276,14 +300,14 @@ export const TOOLS: ToolDef[] = [
       { name: "content", type: "string", description: "the new text of the item" },
       { name: "with_docs", type: "boolean", optional: true, description: "also replace the doc comment; default false" },
     ],
-    execute: ({ path, symbol, content, with_docs }, ctx) => {
+    execute: async ({ path, symbol, content, with_docs }, ctx) => {
       const dir = mkdtempSync(join(tmpdir(), "code-nav-"))
       try {
         const file = join(dir, "content.txt")
         writeFileSync(file, content)
         const args = ["replace", abs(path, ctx), symbol, "--from-file", file]
         if (with_docs) args.push("--with-docs")
-        return run(args, ctx.directory)
+        return await run(args, ctx.directory, undefined, false)
       } finally {
         rmSync(dir, { recursive: true, force: true })
       }

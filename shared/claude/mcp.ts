@@ -122,7 +122,22 @@ async function handle(msg: Rpc): Promise<object | undefined> {
   }
 }
 
-let pending = Promise.resolve()
+// Requests are answered as each one finishes (JSON-RPC matches replies by id), so a slow lookup never holds up a
+// ping, a checkpoint or another lookup. At most MAX_PARALLEL tool calls run at once; the rest wait their turn.
+const MAX_PARALLEL = 4
+let running = 0
+const waiting: (() => void)[] = []
+async function slot<T>(work: () => Promise<T>): Promise<T> {
+  if (running >= MAX_PARALLEL) await new Promise<void>((go) => waiting.push(go))
+  running++
+  try {
+    return await work()
+  } finally {
+    running--
+    waiting.shift()?.()
+  }
+}
+const inFlight = new Set<Promise<void>>()
 function onLine(line: string) {
   if (!line.trim()) return
   let msg: Rpc
@@ -132,11 +147,12 @@ function onLine(line: string) {
     process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "parse error" } }) + "\n")
     return
   }
-  // Requests are answered in arrival order.
-  pending = pending.then(async () => {
-    const out = await handle(msg)
+  const work = msg.method === "tools/call" ? slot(() => handle(msg)) : handle(msg)
+  const done = work.then((out) => {
     if (out) process.stdout.write(JSON.stringify(out) + "\n")
   })
+  inFlight.add(done)
+  done.finally(() => inFlight.delete(done))
 }
 
 const decoder = new TextDecoder()
@@ -150,4 +166,4 @@ for await (const chunk of Bun.stdin.stream()) {
   }
 }
 onLine(buffer)
-await pending
+await Promise.all(inFlight)
