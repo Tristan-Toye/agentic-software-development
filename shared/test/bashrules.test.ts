@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-const { parseBashRules, refused, decide, commandsOf, normalise } = await import("../bash-rules.ts")
+const { parseBashRules, refused, decide, commandsOf, normalise, killByName } = await import("../bash-rules.ts")
 const root = join(import.meta.dir, "..", "..")
 const fails: string[] = []
 let n = 0
@@ -68,6 +68,26 @@ check("parse: an empty map is malformed", kind(card("  bash:\n")) === "malformed
 check("parse: a scalar that is no verdict is malformed", kind(card("  bash: nope\n")) === "malformed")
 check("parse: an unterminated front matter with a bash map is malformed", kind('---\npermission:\n  bash:\n    "*": "allow"\n') === "malformed")
 
+// ---- kill by name ------------------------------------------------------------------------------------------------
+for (const c of [
+  'pkill -f "tsc -p tsconfig.app.json"', "pkill node", "pkill -9 -f closure.py; sleep 1", "killall node", "/usr/bin/pkill x",
+  "sudo pkill x", "FOO=1 killall x", "command pkill x", "rtk pkill x", "cd x && pkill -f y", "a; pkill y", "true || killall y",
+  "bash -c 'pkill x'", 'eval "killall x"', "echo $(pkill x)", "if true; then pkill x; fi", "pkill -u me", "pkill -P 1 node",
+  "kill $(pgrep -f x)", "kill -9 $(pidof x)", "kill -TERM `pgrep x`", 'kill "$(pgrep -f x)"', "kill $(pgrep -f x | head -1)",
+  "pgrep x | xargs kill", "pgrep -f x | xargs -r kill -9", "pgrep x | head -1 | xargs -I{} kill {}", "pidof x | xargs -n1 kill",
+  "pgrep x | xargs sh -c 'kill \"$@\"'", "ps aux | grep vite | grep -v grep | awk '{print $2}' | xargs kill",
+  "kill $(ps aux | grep vite | awk '{print $2}')", "pgrep x | while read p; do kill $p; done", "for p in $(pgrep x); do kill -9 \"$p\"; done",
+  "PIDS=$(pgrep -f x); kill $PIDS", "p=`pidof x`\nkill ${p}",
+]) check(`kill by name refused: ${c}`, killByName(c) !== undefined)
+for (const c of [
+  "kill 22473", "kill -9 123 456", "kill $!", "kill %1", 'kill "$PID"', "sleep 9 & pid=$!; kill $pid", "kill $(cat server.pid)",
+  "kill $(lsof -ti:3000)", "pgrep -fl watch.py", "kill 22473; sleep 1; pgrep -f watch.py", "lsof -p $(pgrep -f watch.py)",
+  "sleep 9 & p=$!; kill $p; pgrep -f x", "kill -0 $(pgrep x)", "kill -l", "pkill -P $$", "pkill -P $! -f node", "kill $(pgrep -P $!)",
+  "pgrep -P $$ | xargs kill", "killall -l", "pkill --help", "command -v pkill", "which pkill killall", "man pkill",
+  "echo 'pkill -f x'", 'git commit -m "refuse pkill and kill $(pgrep x)"', "grep -rn killall src", "# pkill x",
+  "cat > f <<'EOF'\npkill x\nEOF", "kill $(ps -o ppid= -p $!)",
+]) check(`kill by name allowed: ${c}`, killByName(c) === undefined)
+
 // ---- the hook, as Claude Code runs it ---------------------------------------------------------------------------
 const tmp = mkdtempSync(join(tmpdir(), "bashrules-"))
 const fake = join(tmp, "plugin")
@@ -116,6 +136,21 @@ check("hook: a malformed bash map denies every call with the parse message", !!b
 check("control: a card with no bash map is untouched", run(call("git push", { agent_id: "a7", agent_type: "nomap" }), { CLAUDE_PLUGIN_ROOT: fake, CLAUDE_CONTEXT_GUARD_CONFIG: cfg }).out === "")
 check("config: an agent left out of bash_rules_agents is not enforced", run(call("git push", IMPL), { CLAUDE_CONTEXT_GUARD_CONFIG: cfg }).out === "")
 check("control: a card that does not exist is untouched", run(call("git push", { agent_id: "a8", agent_type: "gone" }), { CLAUDE_PLUGIN_ROOT: fake, CLAUDE_CONTEXT_GUARD_CONFIG: cfg }).out === "")
+
+// kill by name: every agent's call, main session included, in a repository the pipeline runs in.
+const repo = join(tmp, "repo")
+mkdirSync(join(repo, ".discovery"), { recursive: true })
+mkdirSync(join(repo, "apps"), { recursive: true })
+const git = (...a: string[]) => Bun.spawnSync(["git", "-C", repo, "-c", "user.email=t@t", "-c", "user.name=t", ...a], { stdout: "pipe", stderr: "pipe" })
+git("init", "-q"), git("commit", "-q", "--allow-empty", "--no-gpg-sign", "-m", "init"), git("worktree", "add", "-q", "-b", "wt", join(tmp, "wt"))
+const k1 = reason(run(call("pkill -f tsc", { cwd: repo, ...STUB })))
+check("hook: a sub-agent's pkill is denied, naming the command and the way that passes", !!k1 && k1.includes("pkill -f tsc") && k1.includes("$!") && k1.includes("owner"))
+check("hook: the main session's pkill is denied too", !!reason(run(call("pkill -f tsc", { cwd: join(repo, "apps") }))))
+check("hook: a non-plugin agent's kill $(pgrep) is denied", !!reason(run(call("kill $(pgrep -f x)", { cwd: repo, agent_id: "a3", agent_type: "Explore" }))))
+check("hook: a linked worktree without .discovery/ is guarded", !!reason(run(call("killall node", { cwd: join(tmp, "wt") }))))
+check("control: kill of an own PID is allowed", run(call("kill $!", { cwd: repo, ...STUB })).out === "")
+check("control: outside a pipeline repository pkill is allowed", run(call("pkill x")).out === "")
+check("control: ASD_BASH_RULES=0 allows pkill", run(call("pkill x", { cwd: repo }), { ASD_BASH_RULES: "0" }).out === "")
 
 if (fails.length) { for (const f of fails) console.log(`FAIL ${f}`); console.log(`${fails.length}/${n} failed`); process.exit(1) }
 console.log(`PASS ${n} checks`)
