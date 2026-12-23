@@ -408,6 +408,9 @@ This is the step everything else depends on.
    SUITE-COVERAGE: <required feature, service and host axes; expected opt-outs and where they are covered>
    ```
 
+   A repository with no test suite records `SUITE-COMMAND: none — <why>`: a
+   `local` build then owes no full-suite line when no gate runs tests.
+
    Run one full suite for a verdict on an integrated candidate (under
    `tests.full_suite: every_round`, one per head that needs a verdict). Reuse that
    verdict until relevant code, tests, dependencies, deployment inputs or a

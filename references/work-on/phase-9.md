@@ -161,8 +161,11 @@
     that round's focused tests, then run the full command on the new final
     head; the PR gate refuses a `local` build with no green `SUITE: local` line
     on that tree). Under `ci` with a `vacuous` CI, run it the same way. Under
-    `stub` there is no full run here; the gate needs the
-    `SUITE: stub-deferred` line. Reuse that run when the
+    `stub` there is no full run here; the gate needs on that
+    tree a `SUITE: stub-deferred` line (log it with the final sha), a green
+    `SUITE: local` line or a CI run with a passed check. A repository with no
+    test suite records `SUITE-COMMAND: none — <why>` and owes no suite line
+    when no gate runs tests. Reuse that run when the
     relevant inputs are unchanged; entering Phase 9 does not require a duplicate run. A
     bookkeeping-only sync does not invalidate the earlier run: record the
     tested commit and final head with that explanation, run validators, and
