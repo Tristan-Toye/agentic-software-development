@@ -171,7 +171,9 @@ way Step 2b fixes one, then pushed and waited for again. A check that is still
 pending at the timeout, or red for a cause the change did not make, goes into
 the note. Remove the worktrees. Post one note: which pull requests conflicted, in which
 files, how each was resolved, and the test and gate results. Under the runner,
-end with `RUNNER: DONE`; the merge queue merges next.
+end with `RUNNER: DONE`; the merge queue merges next. When another command of
+this session started this one (`/work-on` on a conflicting PR), do not: go back
+to that command's next step, which is not finished yet.
 
 ### The stub's own pull request
 

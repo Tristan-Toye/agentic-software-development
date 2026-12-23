@@ -33,7 +33,9 @@ the `result` event ends a turn and the turn's RUNNER: line decides:
                                 reported instead of asked about; with ASD_STACK_REPAIR=1 (or a /stub run) the runner repairs vm and
                                 stack (scripts/stack_repair.py) and answers `RUNNER ENV <kind>: repaired ..` or
                                 `.. not repaired ..`; the turn goes on, no stage ends
-    RUNNER: DONE                state done, exit 0
+    RUNNER: DONE                state done, exit 0; for /work-on only when the dossier reads
+                                `pr`, `done` or `dropped`, else the session is sent back once,
+                                and a second DONE ends the run stopped (needs attention), exit 4
     RUNNER: REPLAN <why>        an owner ruling (or the contract) sends the
                                 dossier back to /plan: the run ends done, the
                                 dossier is set to planned, and a /plan run of
@@ -497,6 +499,12 @@ KEEPALIVE_MSG = "RUNNER KEEPALIVE: reply with exactly OK and do nothing else."
 NUDGE = ("RUNNER: your last turn ended without a RUNNER: line and nothing has happened since. "
          "If you were waiting on a background command or workflow, check its result now and continue. "
          "Every turn must end with a RUNNER: line (STAGE-DONE, WAITING, DONE, REPLAN, QUICK-FIX or FAILED).")
+
+# A /work-on that says DONE before its dossier is finished is told so once per stage; a second DONE ends the run stopped.
+NOT_FINISHED = ("RUNNER: not done: the dossier reads `status: {status}`, so /work-on is not finished (a finished one reads `pr` or "
+                "`done`). A command you ran inside it (/resolve-merge, /fix-pr-comments) ending is not the end of /work-on. "
+                "Carry on with the remaining phases from that status. End the turn with RUNNER: DONE only once they are done, "
+                "with RUNNER: WAITING, STAGE-DONE or REPLAN as usual, or with RUNNER: FAILED <why> when you cannot go on.")
 
 # A question id from ask_owner.py: `<repo>.<ID>.Qn` (or a bare `Qn`).
 QUESTION_ID = re.compile(r"(?:^|\.)Q\d+$")
@@ -1237,6 +1245,8 @@ def model_ok(expected: str, actual: str) -> bool:
 # A /stub run whose shared-stack ownership or settings could not be repaired (handle_stub_stack) ends `failed` with this head and
 # no owner question: the dashboard shows the exact reason as the run's status.
 STACK_ENV_STOP_RE = re.compile(r"^STACK-ENV: stopped\b")
+# The statuses a /work-on may end at: `pr` (waiting for the URL), `done`, or `dropped` (nothing to build).
+FINISHED_STATUSES = ("pr", "done", "dropped")
 DUPLICATE_RUN_RE = re.compile(r"duplicate run\b[^\n]*\bchanged nothing|another live /?\w+ (?:session|run) is already (?:planning|building|fixing)\b[^\n]*\bduplicate run\b", re.I)
 TESTING_HUNG_MIN = 240      # a known test/CI wait is hung only after this many minutes (ASD_TESTING_HUNG_MIN), not the plain stall limit
 TESTING_QUIET_SECS = 300    # an in-flight Bash call with no output for longer than this counts as a long wait
@@ -1716,6 +1726,7 @@ class Runner:
         self.ka_said: set[str] = set()
         self.ka_skipped: dict[str, str] = {}   # session -> the reason of its last logged skipped ping
         self.stray = 0                      # ping results still to come that read_turn must not take for a turn's
+        self.waited = False                 # a WAITING line was acted on and the session is not read again yet (see send)
         self.ctx = 0                        # the session's context now: the last assistant usage, input + cache read + cache write
         self.split: dict | None = None      # a checkpoint taken above ASD_RUNNER_SPLIT_AT: {tid, name, ctx, ready}
         self.resume_sid = ""                # the session the next stage resumes (--resume) after a failure from outside the model
@@ -2045,6 +2056,7 @@ class Runner:
         self.wrong_model = ""
         self.stack_stop = ""   # a /stub run's shared-stack failure the runner could not repair: ends the run, never a question
         self.stray = 0
+        self.waited = False   # a new process: nothing of it is unread
         self.ctx = 0
         self.split = None
         self.last_api = now_s()
@@ -2421,7 +2433,33 @@ class Runner:
         self.log(f"delivered {len(new)} message(s) from the owner to the running agent")
         return True
 
+    def drop_unread_turns(self) -> None:
+        """Read off what the session wrote while the runner was in a wait and not reading it. The CLI starts turns of its
+        own (a background notice), and such a turn ended before whatever is sent next: its result is not the reply, and
+        acting on its RUNNER: line would start the same wait again (W-092: the owner ruled a merge wait off). The events
+        are still noted (session id, checkpoints, usage)."""
+        while True:
+            try:
+                ev = self.q.get_nowait()
+            except queue.Empty:
+                return
+            if ev is None:
+                self.q.put(None)   # the process ended: read_turn reports it
+                return
+            self.note_event(ev)
+            if ev.get("type") != "result":
+                continue
+            self.split = None   # as in read_turn: a finished turn is no place to cut the next one
+            if self.stray > 0:
+                self.stray -= 1
+                continue
+            mk = parse_marker(str(ev.get("result") or ""))
+            self.log("a turn ended while the runner was waiting; its result is not read as a reply"
+                     + (f" (it ended with RUNNER: {mk[0]} {mk[1][:120]})" if mk else ""))
+
     def send(self, text: str) -> None:
+        if self.waited and self.q is not None:
+            self.drop_unread_turns()
         self.turn_open = True
         self.bg_wait = ""
         self.last_out = time.monotonic()
@@ -2812,6 +2850,7 @@ class Runner:
     def read_turn(self, q: queue.Queue, extra: bool, idle: float | None = None, keepalive: bool = False) -> tuple[str, object]:
         """('result', (text, is_error)) | ('exit', code) | ('stopped', None) | ('idle', None)
         when `idle` seconds pass with no event at all."""
+        self.waited = False   # the session's events are read again from here
         last_text = ""
         result: tuple[str, bool] | None = None
         quiet_since = time.monotonic()
@@ -3338,7 +3377,7 @@ class Runner:
             return f"RUNNER ENV {kind}: repaired by the runner; carry on with the step you stopped at."
         return fail(f"not repaired ({res})")
     def run_stage(self) -> tuple[str, str]:
-        """('next'|'done'|'failed'|'stopped', detail)."""
+        """('next'|'done'|'unfinished'|'failed'|'stopped', detail)."""
         n0 = len(self.checkpoints)
         q, extra = self.spawn()
         idle = float(os.environ.get("ASD_RUNNER_IDLE") or 1200)
@@ -3349,6 +3388,7 @@ class Runner:
         bg_max = float(os.environ.get("ASD_RUNNER_BG_MAX") or 14400)
         bg_waited = 0.0  # quiet seconds spent waiting on background work the transcript shows in flight
         env_msgs = 0     # RUNNER: ENV lines this stage
+        sent_back = False   # a DONE of an unfinished dossier was refused in this stage
         while True:
             kind, val = self.read_turn(q, extra, idle if quiet else None, keepalive=True)
             extra = False
@@ -3532,9 +3572,16 @@ class Runner:
                     self.no_checkpoint(rest)
                 return "next", rest
             if verb == "DONE":
+                left = unfinished_status(self.root, self.dossier) if self.command == "work-on" and not self.items else ""
+                if left and not sent_back and self.proc is not None and self.proc.poll() is None:
+                    sent_back = True
+                    self.log(f"the session said DONE, but the dossier reads status: {left}; sending it back to finish")
+                    self.send(NOT_FINISHED.format(status=left))
+                    quiet = True
+                    continue
                 self.record_result(text)
                 self.end_process()
-                return "done", ""
+                return ("unfinished", left) if left else ("done", "")
             if verb == "REPLAN":
                 self.end_process()
                 return "replan", rest or "sent back to /plan"
@@ -3545,6 +3592,7 @@ class Runner:
                 kill_group(self.proc)
                 self.end_process()
                 return "failed", rest or "no reason given"
+            self.waited = True   # until the next read_turn: whatever is sent drops the turns that ended unread first
             ids = [i for i in re.split(r"[,\s]+", rest) if i]
             tags = [m.group(1) for m in map(DOSSIER_TAG.match, ids) if m]
             ids = [i for i in ids if not DOSSIER_TAG.match(i)]
@@ -3866,6 +3914,11 @@ class Runner:
                 rc = self.finish("done", "done", 0)
                 self.requeue_build()
                 return rc
+            if outcome == "unfinished":
+                # Never `done`: the dashboard and auto_work would take the build as finished. Stopped keeps the
+                # checkpoints, so Resume runs the remaining phases.
+                return self.finish("stopped", f"needs attention: /work-on said DONE, but the dossier reads status: {detail}, "
+                                   "not pr or done; Resume runs the remaining phases", 4)
             if outcome == "replan":
                 return self.replan(detail)
             if outcome == "quickfix":
@@ -4441,6 +4494,29 @@ def front_status(text: str) -> str:
     return s.group(1) if s else ""
 
 
+def unfinished_status(root: str, dossier: str) -> str:
+    """The `status:` that says `dossier`'s /work-on is not finished, or "" when it is (`pr`, `done`, `dropped`) or
+    when there is no one dossier file to tell by. The file is `root`'s or its main checkout's (local mode: a linked
+    worktree has none), notes laid over it; in committed mode that copy is never written, so the newest commit of the
+    file on any branch counts too."""
+    import driver_common  # noqa: PLC0415 (scripts/ is on sys.path)
+    try:
+        path = driver_common.resolve_dossier(root, dossier, required=False, also=(driver_common.main_checkout(root),))
+    except driver_common.Surprise:
+        return ""
+    status = front_status(dossier_text(path) or "") if path else ""
+    if not status or status in FINISHED_STATUSES:
+        return ""
+    rel = f".discovery/dossiers/{os.path.basename(path)}"
+    git = ["git", "-C", root]
+    sha = subprocess.run(git + ["log", "--all", "--date-order", "-1", "--format=%H", "--", rel], capture_output=True, text=True).stdout.strip()
+    if sha:
+        shown = subprocess.run(git + ["show", f"{sha}:./{rel}"], capture_output=True, text=True).stdout
+        if front_status(shown) in FINISHED_STATUSES:
+            return ""
+    return status
+
+
 def replan_followup(root: str, dossier: str, since: float = 0.0) -> tuple[str, str]:
     """What a finished re-plan hands to /work-on: ("plain", "") when this checkout's dossier reads `ready` (local mode,
     or committed with the plan merged and pulled); ("stacked", "plan/<KEY>") when the checkout's copy is tracked and
@@ -4816,7 +4892,13 @@ for raw in sys.stdin:
             if a.get("progress"):   # the CLI's own progress lines while the call runs, as a real Bash call sends them
                 out({"type": "system", "subtype": "task_started"})
                 end = time.monotonic() + a["hold"]
-                while time.monotonic() < end:
+                rec = os.path.join(os.environ["ASD_RUNS_DIR"], os.environ["ASD_RUN_KEY"] + ".runner.json")
+                def seen():   # `until_testing`: the call lasts until the runner released the slot, however slow the machine
+                    try:
+                        return not a.get("until_testing") or json.load(open(rec)).get("state") == "testing"
+                    except (OSError, ValueError):
+                        return False
+                while time.monotonic() < end or (not seen() and time.monotonic() < end + 60):
                     time.sleep(min(a["progress"], max(0.0, end - time.monotonic())))
                     out({"type": "tool_progress"})
             else:
@@ -4833,6 +4915,10 @@ for raw in sys.stdin:
             with open(a["append"], "a") as fh:
                 fh.write(a["line"] + "\n")
             final = a.get("final", final)
+        elif "write" in a:
+            with open(a["write"], "w") as fh:
+                fh.write(a["text"])
+            final = a.get("final", final)
         elif "subagent" in a:
             out({"type": "assistant", "parent_tool_use_id": "toolu_1", "message": {"model": a["subagent"], "content": [{"type": "text", "text": "x"}]}})
             final = a.get("final", final)
@@ -4843,6 +4929,10 @@ for raw in sys.stdin:
         out({"type": "result", "subtype": "error_during_execution", "is_error": True, "session_id": f"sess-{n}", "result": err})
         continue
     out({"type": "result", "subtype": "success", "is_error": False, "session_id": f"sess-{n}", "result": "SECRET-MODEL-TEXT\n" + final})
+    for a in acts:
+        if "late" in a:   # a turn the CLI starts by itself (a background notice) while nobody reads the session
+            import time; time.sleep(1.0)
+            out({"type": "result", "subtype": "success", "is_error": False, "session_id": f"sess-{n}", "result": a["late"]})
     if script.get("exit_after_turn"):
         break
 '''
@@ -5438,6 +5528,9 @@ def selftest() -> int:
             check(f"replan {did}: a re-plan that did not reach ready does not requeue /work-on",
                   bool(until(lambda: any("/work-on not requeued" in t for t in texts(did)), 30)) and state_of(did).get("command") == "plan")
 
+        for did in ("W-90", "W-91"):   # later cases reuse these ids for runs with no dossier
+            os.remove(os.path.join(root, ".discovery", "dossiers", f"{did}-x.md"))
+
         # ---- 2a-qf. /plan's quick-fix gate: QUICK-FIX hands the run to /quick-fix, whose REPLAN starts a full /plan ----
         qseed = os.path.join(tmp, "qf-seed.md")
         open(qseed, "w").write("The login button overlaps the logo at 390 px.\n")
@@ -5481,7 +5574,8 @@ def selftest() -> int:
         open(dpath, "w").write("---\nid: W-92\nstatus: ready\nblocked_by: []\n---\n# W-92\n")
         append_line(os.path.join(rdir, "repo.W-92.jsonl"), {"ts": now(), "kind": "runner", "text": f"start /work-on W-92 in {root}", "state": "running"})
         write_json(os.path.join(rdir, "repo.W-92.runner.json"), {"command": "work-on", "state": "done"})
-        scenario([{"turns": [[{"final": "RUNNER: DONE"}]]}, {"turns": [[{"final": "RUNNER: DONE"}]]}])
+        built = [{"write": dpath, "text": "---\nid: W-92\nstatus: done\n---\n"}, {"final": "RUNNER: DONE"}]   # a build finishes its dossier
+        scenario([{"turns": [[{"final": "RUNNER: DONE"}]]}, {"turns": [built]}])
         p = start("W-92", "--command", "plan")
         check("requeue: the re-plan run ends done", p.wait(timeout=60) == 0)
         check("requeue: /work-on starts by itself and gets the plain command",
@@ -5491,7 +5585,9 @@ def selftest() -> int:
         ddir = os.path.join(root, ".discovery", "dossiers")
         bpath = os.path.join(ddir, "W-95-blocker.md")
         open(bpath, "w").write("---\nid: W-95\nstatus: building\n---\n")
-        open(os.path.join(ddir, "W-94-x.md"), "w").write("---\nid: W-94\nstatus: ready\nblocked_by: [W-92, W-95]  # why\n---\n# W-94\n")
+        w94, w94_ready = os.path.join(ddir, "W-94-x.md"), "---\nid: W-94\nstatus: ready\nblocked_by: [W-92, W-95]  # why\n---\n# W-94\n"
+        open(w94, "w").write(w94_ready)
+        w94_built = [{"write": w94, "text": w94_ready.replace("status: ready", "status: done")}, {"final": "RUNNER: DONE"}]
         check("blocked_by_of: inline, comment dropped", blocked_by_of("---\nid: X\nblocked_by: [W-1, 'W-2']  # c\n---\n") == ["W-1", "W-2"])
         check("blocked_by_of: block list", blocked_by_of("---\nid: X\nblocked_by:\n  - W-1\n  - W-2 # c\nstatus: ready\n---\n") == ["W-1", "W-2"])
         open(os.path.join(ddir, "W-92-x.md"), "w").write("---\nid: W-92\nstatus: done\n---\n")
@@ -5538,6 +5634,22 @@ def selftest() -> int:
         check("done_on_ref: the blocker's copy on the given ref decides; a longer id's file is not taken for it",
               done_on_ref(_sr, "stub/x", "W-95") and not done_on_ref(_sr, "main", "W-95") and not done_on_ref(_sr, "stub/x", "W-9")
               and not done_on_ref(_sr, "no/such", "W-95") and not done_on_ref(_sr, "stub/x", "W-97"))
+        _g("checkout", "-q", "main")   # committed mode: this checkout's copy stays at `ready`, the build's branch says done
+        check("unfinished_status: a finished write committed on the build's branch counts; no record of one does not",
+              unfinished_status(_sr, "W-95") == "" and unfinished_status(_sr, "W-950") == "" and unfinished_status(_sr, "W-97") == ""
+              and unfinished_status(root, "W-113-none") == "")
+        open(os.path.join(_sr, ".discovery", "dossiers", "W-96-open.md"), "w").write("---\nid: W-96\nstatus: review\n---\n")
+        check("unfinished_status: a dossier with no finished write anywhere reads its own status", unfinished_status(_sr, "W-96") == "review")
+        os.remove(os.path.join(_sr, ".discovery", "dossiers", "W-96-open.md"))
+        _g("checkout", "-q", "stub/x")
+        _lm, _lw = os.path.join(tmp, "localrepo"), os.path.join(tmp, "localrepo-wt")
+        os.makedirs(_lm)
+        for a_ in (("init", "-q", "-b", "main"), ("commit", "-q", "--allow-empty", "-m", "root"), ("worktree", "add", "-q", _lw)):
+            subprocess.run(["git", "-C", _lm, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *a_], capture_output=True)
+        os.makedirs(os.path.join(_lm, ".discovery", "dossiers"))   # local mode: untracked, so the worktree has none
+        open(os.path.join(_lm, ".discovery", "dossiers", "W-5-x.md"), "w").write("---\nid: W-5\nstatus: review\n---\n")
+        check("unfinished_status: from a linked worktree in local mode, the main checkout's dossier is checked",
+              os.path.isdir(_lw) and unfinished_status(_lw, "W-5") == "review")
         _real_ref = globals()["build_stub_ref"]
         try:
             globals()["build_stub_ref"] = lambda r_, d_: ""
@@ -5608,7 +5720,7 @@ def selftest() -> int:
                 os.environ.update(saved)
         append_line(os.path.join(rdir, "repo.W-94.jsonl"), {"ts": now(), "kind": "runner", "text": f"start /work-on W-94 in {root}", "state": "running"})
         write_json(os.path.join(rdir, "repo.W-94.runner.json"), {"command": "work-on", "state": "done"})
-        scenario([{"turns": [[{"final": "RUNNER: DONE"}]]}, {"turns": [[{"final": "RUNNER: DONE"}]]}])
+        scenario([{"turns": [[{"final": "RUNNER: DONE"}]]}, {"turns": [w94_built]}])
         p = start("W-94", "--command", "plan")
         check("park: the re-plan run ends done", p.wait(timeout=60) == 0)
         check("park: the requeued /work-on parks on the open blocker, no session",
@@ -5630,12 +5742,14 @@ def selftest() -> int:
               p.wait(timeout=60) == 0 and state_of("W-94").get("state") == "parked"
               and (state_of("W-94").get("parked") or {}).get("session") == "sess-held")
         open(bpath, "w").write("---\nid: W-95\nstatus: done\n---\n")
-        scenario([{"turns": [[{"final": "RUNNER: DONE"}]]}])
+        open(w94, "w").write(w94_ready)
+        scenario([{"turns": [w94_built]}])
         check("unpark: the parked resumed run starts again and finishes",
               in_env(lambda: unpark(spath, state_of("W-94"))) is True and bool(until(lambda: state_of("W-94").get("state") == "done", 60)))
         env["ASD_RUNNER_PARK"] = "0"
         open(bpath, "w").write("---\nid: W-95\nstatus: building\n---\n")
-        scenario([{"turns": [[{"final": "RUNNER: DONE"}]]}])
+        open(w94, "w").write(w94_ready)
+        scenario([{"turns": [w94_built]}])
         p = start("W-94")
         check("park: ASD_RUNNER_PARK=0 builds anyway", p.wait(timeout=60) == 0 and state_of("W-94").get("state") == "done")
         del env["ASD_RUNNER_PARK"]
@@ -5648,6 +5762,7 @@ def selftest() -> int:
         p = start("W-93", "--command", "plan")
         check("requeue: a first /plan (no build before it) does not start /work-on",
               p.wait(timeout=60) == 0 and state_of("W-93").get("command") == "plan" and not any("requeued" in t for t in texts("W-93")))
+        os.remove(dpath.replace("W-92", "W-93"))   # a later case reuses this id for a run with no dossier
         bad = subprocess.run([sys.executable, me, "--root", root, "--dossier", "W-92", "--plan-branch", "feat/x"], env=env, capture_output=True, text=True)
         check("--plan-branch takes only plan/<KEY>", bad.returncode == 2)
 
@@ -5680,6 +5795,37 @@ def selftest() -> int:
         p = start("W-20")
         check("WAITING without a question id keeps the session and ends DONE", p.wait(timeout=60) == 0 and state_of("W-20").get("state") == "done")
         check("no owner question for a background wait", not os.path.exists(qfile("repo.W-20.Q1")))
+
+        # ---- 2b'. RUNNER: DONE is believed for /work-on only when the dossier is finished (W-113: a resolve-merge inside
+        # the session ended it with DONE at `status: review`, and Phases 7 to 9 never ran) ----
+        os.makedirs(os.path.join(root, ".discovery", "dossiers"), exist_ok=True)
+
+        def unfinished_dossier(did: str, status: str) -> tuple[str, str]:
+            path = os.path.join(root, ".discovery", "dossiers", f"{did}-x.md")
+            body = f"---\nid: {did}\nstatus: {status}\n---\n# {did}\n"
+            open(path, "w").write(body)
+            return path, body
+
+        dpath, body = unfinished_dossier("W-113", "review")
+        scenario([{"turns": [[{"final": "merge resolved\nRUNNER: DONE"}],
+                             [{"write": dpath, "text": body.replace("review", "done"), "final": "phases 7 to 9 ran\nRUNNER: DONE"}]]}])
+        p = start("W-113")
+        rc = p.wait(timeout=60)
+        check("done at review: the runner sends the session back to finish the phases, then records done",
+              rc == 0 and state_of("W-113").get("state") == "done" and any("status: review" in m for m in msgs(1)[1:]))
+        unfinished_dossier("W-114", "review")
+        scenario([{"turns": [[{"final": "RUNNER: DONE"}], [{"final": "INTENDED: only a resolve-merge\nRUNNER: DONE"}]]}])
+        p = start("W-114")
+        rc = p.wait(timeout=60)
+        check("done at review twice: the run ends stopped and says it needs attention, never done",
+              rc == 4 and state_of("W-114").get("state") == "stopped" and not os.path.exists(qfile("repo.W-114.Q1"))
+              and any("needs attention" in t and "status: review" in t for t in texts("W-114")))
+        unfinished_dossier("W-115", "pr")
+        scenario([{"turns": [[{"final": "waiting for the PR URL\nRUNNER: DONE"}]]}])
+        p = start("W-115")
+        check("done at pr: recorded done at once", p.wait(timeout=60) == 0 and state_of("W-115").get("state") == "done" and len(msgs(1)) == 1)
+        for n in ("W-113-x.md", "W-114-x.md", "W-115-x.md"):   # a not-done dossier left behind would reserve a slot for this repo
+            os.remove(os.path.join(root, ".discovery", "dossiers", n))
 
         # ---- 3. a crashed process counts as FAILED -----------------------------
         scenario([{"crash": 3}])
@@ -5760,6 +5906,27 @@ def selftest() -> int:
                   rc == 0 and len(got) == 1 and want in got[0] and not os.path.exists(qfile(f"repo.{dos}.Q1"))
                   and any(f"waiting for PR {pr} to merge" in t for t in texts(dos)))
         check("merge wait: closed unmerged tells the session to ask the owner (a real decision)", "ask the owner" in got[0])
+
+        # a turn that ended while the runner waited is not the reply to what the runner sends next (W-092: the owner ruled
+        # the wait off, and the runner read the older "WAITING merged:" turn and went back into the same wait)
+        gh_open = os.path.join(tmp, "gh_open.py")
+        open(gh_open, "w").write("import json, sys\nprint('[]' if sys.argv[2] == 'list' else json.dumps({'state': 'OPEN', 'mergedAt': None, 'baseRefName': 'stub/1'}))\n")
+        parked = "stubs need PR 638\nRUNNER: WAITING merged:638"
+        scenario([{"turns": [[{"final": parked}, {"late": parked}], [{"final": "stacked instead\nRUNNER: STAGE-DONE Phase 1"}]]},
+                  {"turns": [[{"final": "RUNNER: DONE"}]]}])
+        env.update(ASD_GH_BIN=f"{sys.executable} {gh_open}", ASD_PR_POLL="0.2")
+        p = start("W-85")
+        until(lambda: any("waiting for PR 638" in t for t in texts("W-85")))
+        time.sleep(2.5)   # the late turn has ended by now and sits unread
+        append_line(os.path.join(rdir, "repo.W-85.inbox.jsonl"), {"ts": now(), "text": "do not wait for PR 638: stack on its branch"})
+        try:
+            rc = p.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            p.kill(); rc = p.wait()
+        for k_ in ("ASD_GH_BIN", "ASD_PR_POLL"):
+            env.pop(k_)
+        check("merge wait: an owner message ends it for good; a turn that ended during the wait is not read as the reply",
+              rc == 0 and state_of("W-85").get("state") == "done" and len([t for t in texts("W-85") if "waiting for PR 638" in t]) == 1)
 
         # ---- 3c. a changed runner script is exec'd at the next stage boundary, same run --
         sd = os.path.join(tmp, "reexec", "scripts")
@@ -6151,10 +6318,11 @@ def selftest() -> int:
         check("testing: any Bash call quiet past the threshold flips to testing", bool(until(lambda: state_of("W-93").get("state") == "testing", 20)))
         p.wait(timeout=60)
         # the CLI's progress lines during a long call are not work: a quiet poll loop still flips (W-018, 2026-11-13)
-        scenario([{"turns": [[{"bash": "for i in $(seq 1 58); do sleep 10; done", "hold": 6, "progress": 0.3, "after": 3}, {"final": "RUNNER: DONE"}]]}])
+        scenario([{"turns": [[{"bash": "for i in $(seq 1 58); do sleep 10; done", "hold": 2, "progress": 0.3, "until_testing": True, "after": 1}, {"final": "RUNNER: DONE"}]]}])
         p = start("W-94")
-        check("testing: progress lines of the call in flight do not hide a quiet wait", bool(until(lambda: state_of("W-94").get("state") == "testing", 20)))
-        p.wait(timeout=60)
+        rc = p.wait(timeout=180)
+        check("testing: progress lines of the call in flight do not hide a quiet wait",
+              rc == 0 and any(t.startswith("session waits on `for i in") for t in texts("W-94")))
         env.pop("ASD_TESTING_QUIET_SECS")  # ASD_RUNNER_MAX_LIVE stays set
         # ---- the disk floor: below it the run queues (no claude), and starts once the disk has room ----
         env["ASD_DISK_FLOOR_GIB"] = "1e12"; env["ASD_DISK_NO_RECLAIM"] = "1"
@@ -6355,7 +6523,7 @@ def selftest() -> int:
                                 "    print(json.dumps({'state':'OPEN','mergeStateStatus':'CLEAN' if clean else 'DIRTY','mergeable':'MERGEABLE' if clean else 'CONFLICTING'})); sys.exit(0)\n"
                                 "print('[]')\n")
         dos_dir = os.path.join(root, ".discovery", "dossiers"); os.makedirs(dos_dir, exist_ok=True)
-        open(os.path.join(dos_dir, "W-43-ci.md"), "w").write("---\nid: W-43\nstatus: ready\n---\n")
+        open(os.path.join(dos_dir, "W-43-ci.md"), "w").write("---\nid: W-43\nstatus: done\n---\n")
         for dos, prs, want in (("W-43", "ci:71", ["CI RESULT 71: green all green"]),
                                ("W-44", "ci:72", ["CI RESULT 72: red FAIL unit-tests | assert 1 == 2"]),
                                ("W-45", "ci:73", ["CI RESULT 73: timeout still pending"]),
@@ -7196,6 +7364,15 @@ def selftest() -> int:
         check("keepalive: the resumed ping is logged with its cache usage and leaves the run's state alone",
               "keepalive ping: cache read 7000, written 50 tokens" in texts("W-247") and rk.state["state"] == "queued")
         # ---- no keep-alive while queued; the git hardening of child_env ----
+        # ---- a restart after a wait starts with nothing to drop: the new process is read from its first event ----
+        scenario([{"turns": [[{"final": "RUNNER: DONE"}]]}])
+        rn_ = Runner(root, "W-279", "work-on", None, "auto", 1)
+        fresh_flag = rn_.waited
+        rn_.waited = True   # the last process ended inside a wait (a failed owner wait, then Retry)
+        rn_.spawn()
+        check("spawn: a new process is not in a wait (nor is a new runner), so its own first result is never dropped",
+              fresh_flag is False and rn_.waited is False)
+        rn_.end_process()
         scenario([{"turns": [], "pings": [[7000, 50]]}])
         rk.state["state"] = "queued"; rk.last_api = 1.0; rk.ka_checked = 0.0
         rk.keepalive_tick()

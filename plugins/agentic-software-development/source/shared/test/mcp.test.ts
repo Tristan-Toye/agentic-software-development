@@ -196,7 +196,8 @@ function serve(profile: object, calls: object[]): any[] {
     stdout: "pipe",
     stderr: "pipe",
   })
-  return p.stdout.toString().trim().split("\n").map((l) => JSON.parse(l))
+  // Replies come back as each request finishes; JSON-RPC matches them by id.
+  return p.stdout.toString().trim().split("\n").map((l) => JSON.parse(l)).sort((a, b) => a.id - b.id)
 }
 const tsFile = join(root, "shared", "test", "fixtures", "ts-nav", "src", "lib", "math.ts")
 const names = (r: any[]) => r[0].result.tools.map((t: any) => t.name).join()
@@ -216,6 +217,69 @@ const surf = r[0].result.tools.find((t: any) => t.name === "code_item")
 check("nav.contract surface: every mode, and the description says contract reads are surface-only", modesOf(r) === "full,contract,members,doc,signature,api" && surf.description.includes("contract surface"))
 check("nav.contract surface: off the surface, a clear refusal that is not a tool error", r[1].result.isError === undefined && r[1].result.content[0].text.includes("no contract here") && r[1].result.content[0].text.includes("read the code"))
 check("nav.contract surface: structural modes answer", r[2].result.content[0].text.includes("export function add(a: any, b: any): any"))
+
+// A slow lookup holds up nothing: the ping sent after it is answered first, and a lookup over its time limit is
+// stopped with an error that says how to narrow it.
+{
+  const many = mkdtempSync(join(tmpdir(), "mcp-many-"))
+  for (const name of ["one", "two", "three"]) {
+    mkdirSync(join(many, name, ".git"), { recursive: true })
+    writeFileSync(join(many, name, "a.ts"), "export function checkRevision() {}\n")
+  }
+  const big = mkdtempSync(join(tmpdir(), "mcp-big-"))
+  for (let i = 0; i < 400; i++) writeFileSync(join(big, `f${i}.ts`), `export function f${i}() {}\n`.repeat(200))
+  const serveRaw = (env: Record<string, string>, msgs: object[]) => {
+    const p = Bun.spawnSync(["bun", "--no-install", join(root, "shared", "claude", "mcp.ts")], {
+      stdin: new TextEncoder().encode(msgs.map((m) => JSON.stringify(m)).join("\n") + "\n"),
+      env: { ...process.env, CLAUDE_PROJECT_DIR: dir, CODE_NAV_TS: "off", ...env },
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    return p.stdout.toString().trim().split("\n").map((l) => JSON.parse(l))
+  }
+  const slow = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "code_find", arguments: { symbol: "nothing_here", root: big } } }
+  let out = serveRaw({}, [slow, { jsonrpc: "2.0", id: 2, method: "ping" }])
+  check("parallel: a ping after a slow lookup is answered first", out.length === 2 && out[0].id === 2 && out[1].id === 1)
+  out = serveRaw({ ASD_NAV_TIMEOUT_MS: "1" }, [slow])
+  const t = out[0].result
+  check("time limit: a lookup over the limit is stopped with an error that says how to narrow it", t.isError === true && t.content[0].text.includes("timed out") && t.content[0].text.includes("inside one checkout"))
+  // Two code_replace calls on one file, sent together: both edits land (each reads and writes the whole file).
+  const twoFns = join(big, "two.ts")
+  writeFileSync(twoFns, "export function first() {\n  return 1\n}\n\nexport function second() {\n  return 2\n}\n")
+  out = serveRaw({}, [
+    { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "code_replace", arguments: { path: twoFns, symbol: "first", content: "export function first() {\n  return 10\n}" } } },
+    { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "code_replace", arguments: { path: twoFns, symbol: "second", content: "export function second() {\n  return 20\n}" } } },
+  ])
+  const after = readFileSync(twoFns, "utf8")
+  check("code_replace: two calls on one file both land", out.length === 2 && after.includes("return 10") && after.includes("return 20"))
+  // A stopped lookup also ends what it started: grep on a FIFO never finishes, and must not outlive the limit.
+  const fifo = join(big, `stuck-${process.pid}.fifo`)
+  Bun.spawnSync(["mkfifo", fifo])
+  out = serveRaw({ ASD_NAV_TIMEOUT_MS: "1500" }, [{ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "code_grep", arguments: { pattern: "x", path: fifo } } }])
+  await Bun.sleep(300)
+  const left = Bun.spawnSync(["ps", "-axo", "command"]).stdout.toString().split("\n").filter((l) => l.includes(fifo) && !l.includes("ps -axo"))
+  check("time limit: the stopped lookup leaves no grep behind", out[0].result.content[0].text.includes("timed out") && left.length === 0)
+  // Stopping the server mid-lookup ends the lookup too (its process group is detached from the server's).
+  const fifo2 = join(big, `stuck2-${process.pid}.fifo`)
+  Bun.spawnSync(["mkfifo", fifo2])
+  const server = Bun.spawn(["bun", "--no-install", join(root, "shared", "claude", "mcp.ts")], {
+    stdin: "pipe",
+    stdout: "pipe",
+    stderr: "pipe",
+    env: { ...process.env, CLAUDE_PROJECT_DIR: dir, CODE_NAV_TS: "off" },
+  })
+  server.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "code_grep", arguments: { pattern: "x", path: fifo2 } } }) + "\n")
+  const grepOn = (f: string) => Bun.spawnSync(["ps", "-axo", "command"]).stdout.toString().split("\n").filter((l) => l.includes(f) && !l.includes("ps -axo"))
+  for (let i = 0; i < 50 && grepOn(fifo2).length === 0; i++) await Bun.sleep(100)
+  const startedGrep = grepOn(fifo2).length > 0
+  server.kill("SIGTERM")
+  await server.exited
+  await Bun.sleep(300)
+  check("server stop: a running lookup ends with the server", startedGrep && grepOn(fifo2).length === 0)
+  out = serveRaw({}, [{ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "code_find", arguments: { symbol: "checkRevision", root: many } } }])
+  const f = out[0].result
+  check("folder of checkouts: code_find refuses it and names the checkouts", f.isError === true && f.content[0].text.includes("folder of 3 checkouts") && f.content[0].text.includes("one"))
+}
 
 console.log(fails.length ? "FAIL " + fails.join(" | ") : "PASS (all cases)")
 process.exit(fails.length ? 1 : 0)
