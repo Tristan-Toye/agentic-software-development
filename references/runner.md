@@ -289,7 +289,7 @@ the recorded checkpoints.
   marks an open account while one exists (the owner's own agent uses that
   one). `run_dossier.py usage` still reads every account.
 - **Run slots:** at most `ASD_RUNNER_MAX_LIVE` runs (fixed, default 5; 0 = no limit)
-  work at once, across all repos (see "Run slots: a fixed cap"). A run takes a slot before each stage and after an owner's
+  work at once on each account (see "Run slots: a fixed cap per account"). A run takes a slot before each stage and after an owner's
   answer; only `running` runs hold one. Without a free slot it records
   `queued` (`queued_since`) and waits, longest-queued first. A run the owner
   just answered queues first (`queued_first`): it already waited on the owner,
@@ -664,35 +664,52 @@ the recorded checkpoints.
 - **Limits:** a run has no stage limit by default. `--max-stages N` stops
   it after N started stages (exit 4); 0 means no limit. A crash of the process counts as `FAILED`.
 
-## Run slots: a fixed cap
+## Run slots: a fixed cap per account
 
-The number of runs that may work at once, across all repos, is a fixed number:
-5 by default, `ASD_RUNNER_MAX_LIVE` overrides it, and 0 means no limit. It does
-not follow the accounts' usage: it is a number the owner sets.
+Each account (profile) in `~/.agentic/accounts.json` has its own slots: at most
+N runs work at once on one account, N being 5 by default, `ASD_RUNNER_MAX_LIVE`
+overrides it, and 0 means no limit. It does not follow the accounts' usage: it is
+a number the owner sets. A run counts against the account it works on (`account`
+in `<key>.runner.json`). Example: `gmail` is reserved to config-harness and
+neith-graph (`repos`), `main` is open to all; config-harness can work 5 runs on
+gmail plus 5 on main, while podcast only ever uses main's 5.
 
+- **Admission.** A run takes a slot when an account its repo may use
+  (`accounts_for`) is not limit-marked and has fewer than N other working runs
+  (`account_with_room`, used by `take_slot`). It prefers its current account, then
+  the accounts in `accounts.json` order. A run with a session to resume cannot
+  move (the transcript lives in its account's config dir): only its own account
+  counts and it waits for room there. A queued run that could not start anyway
+  (pinned to a full account, `slot_pinned` in its runner.json) is not "ahead" of
+  runs that can.
 - **Reservations still hold.** An account reserved for a repo (`repos` in
-  `accounts.json`) and the slots reserved for such a repo are unchanged: the
-  cap is shared, and a reserved repo keeps the slot it is owed.
+  `accounts.json`) and the slots reserved for such a repo are unchanged: a
+  reserved repo keeps the slot it is owed (the reservation arithmetic runs over N
+  times the accounts).
 - **A usage limit.** A run that hits a usage limit switches to another account
   of its repo that is not limited, or pauses until one resets (see the limit
   pause above). While paused it re-checks the limit-marked accounts about once a
   minute, refreshing each one's reading at most once per 15 min
   (`ASD_PACE_REFRESH_S`, a lock file so several runners do not all refresh), so a
-  limit that ended early is noticed.
+  limit that ended early is noticed. A limit-marked account counts as having no
+  room (unless every account the repo may use is limited: the run then starts
+  and the limit pause takes over).
 - **Account at slot grant.** A run that starts a stage with no session to
   resume (a fresh session) stays on its account unless that account is
-  limit-marked; then it moves, when it is granted its slot, to a usable account
-  of its repo. The event is `slot free on account NAME (account OLD is
-  limited); was on OLD`. A run that resumes a session keeps its account (the
-  transcript lives in that account's config dir).
+  limit-marked or full; then it moves, when it is granted its slot, to an account
+  of its repo that is usable and has room. The event is `slot free on account
+  NAME (account OLD is full|limited); was on OLD`.
 - **Never preempts.** A lower cap only stops admissions; a run that works keeps
-  working. The cap is written to `<runs dir>/slots-cap.json` (`{cap, reason,
-  ts}`; rewritten when it changes or is 5 min old) for the dashboard's "Running
-  now" header ("4 working · 5 slots", the reason on hover), and the `queued`
-  event carries it: `queued: 5 of 5 runs are working (5 slots (fixed)); ...`.
+  working, and a run back from `testing` may take its account over N (see
+  `over_cap`). The cap is written to `<runs dir>/slots-cap.json` (`{cap, reason,
+  ts}`; `cap` is N times the number of accounts, 0 for no limit; rewritten when it
+  changes or is 5 min old) for the dashboard's "Running now" header ("4 working ·
+  10 slots", the reason on hover: `5 per account: gmail 2/5, main 4/5`), and the
+  `queued` event carries the reason: `queued: 5 per account: gmail 5/5, main 5/5;
+  waiting for a slot on an account of this repo; ...`.
 
-Knobs: `ASD_RUNNER_MAX_LIVE` (cap, default 5), `ASD_PACE_REFRESH_S` (900 s), and
-for tests `ASD_RUNNER_NOW` (epoch seconds).
+Knobs: `ASD_RUNNER_MAX_LIVE` (cap per account, default 5), `ASD_PACE_REFRESH_S`
+(900 s), and for tests `ASD_RUNNER_NOW` (epoch seconds).
 
 ## Keep-alive pings
 
