@@ -7120,12 +7120,21 @@ def selftest_dossier_lookup() -> bool:
         seen: list = []
         real = globals()["check_pre_fanout"]
         globals()["check_pre_fanout"] = lambda *a: seen.append(a) or 0
+        other = Path(tmp) / "other"
+        git("worktree", "add", "-q", "-b", "other", str(other))
+        theirs = other / ".discovery" / "dossiers" / "W-014-flush.md"
+        theirs.parent.mkdir(parents=True)
+        theirs.write_text(dossier.read_text())
         try:
             got = run("--dossier", "W-014", "--pre-fanout")
+            case("--pre-fanout takes the dossier's checkout as root and --root as the worktree",
+                 seen == [(dossier.resolve(), main_tree.resolve(), wt.resolve())], f"{seen}\n{got}")
+            seen.clear()
+            got = run("--root", str(main_tree), "--dossier", str(theirs), "--pre-fanout")
+            case("--pre-fanout from the main checkout never passes it as the build worktree",
+                 seen == [(theirs.resolve(), other.resolve(), None)], f"{seen}\n{got}")
         finally:
             globals()["check_pre_fanout"] = real
-        case("--pre-fanout takes the dossier's checkout as root and --root as the worktree",
-             seen == [(dossier.resolve(), main_tree.resolve(), wt.resolve())], f"{seen}\n{got}")
 
         # the diagram gate: the dossier's line and its stage-3 answers both live in the main checkout
         arch = wt / "docs" / "architecture"
@@ -7396,8 +7405,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.pre_fanout:
             worktree = Path(args.worktree).resolve() if args.worktree else None
             home = dossier_checkout(targets_d[0])
-            if home and home != root:  # --root is the build worktree, the dossier lives in another checkout
-                return check_pre_fanout(targets_d[0], home, worktree or root)
+            if home and home != root:  # the dossier lives in another checkout than --root
+                linked = dc.toplevel(str(root)) not in (None, dc.main_checkout(str(root)))
+                return check_pre_fanout(targets_d[0], home, worktree or (root if linked else None))
             return check_pre_fanout(targets_d[0], root, worktree)
     elif args.pre_fanout:
         print("DEFECT  --pre-fanout requires --dossier <ID>")
