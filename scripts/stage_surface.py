@@ -16,6 +16,8 @@ items; an author then returns GAP: for a shape past the cut). This script writes
       in a TS/JS file, a declaration the module does not export (`type X = z.infer<typeof privateShape>`)
       is staged too, with what it names in the same file, and its header says `module-private` (#929);
       one that holds a function body and was not asked for gives an `UNRESOLVED:` line, not its source
+  Imports of a TS/JS file are followed when relative, through tsconfig `paths` / `baseUrl`, or not at all
+  (an `UNRESOLVED:` line for a name that should be in the repository).
   stage_surface.py check --root X FILE...
       exit 1 when a staged surface differs from its source slice, or ends mid-item
       (unbalanced braces/brackets in the slice)
@@ -26,6 +28,7 @@ module-private part adds `(module-private: ...)` before the `-->`.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -201,7 +204,8 @@ TYPE_KINDS = ("type", "interface", "enum")  # staged whole; every other declarat
 VALUE_NAME = re.compile(r"(?<![A-Za-z0-9_$])(?:(?<=\.\.\.)|(?<!\.))([A-Za-z_$][A-Za-z0-9_$]*)(?![A-Za-z0-9_$])")
 KEY_BEFORE = re.compile(r"(?:[{,;(\[.]|\b(?:readonly|public|private|protected|static))\s*\Z")
 TYPEOF = re.compile(r"\btypeof\s+(?!import\b)([A-Za-z_$][A-Za-z0-9_$]*)")
-ALIAS_SPEC = re.compile(r"(?:@/|~|#|\$|src/)")  # a specifier that names a repository file through a path alias
+# a specifier that names a repository file by convention: reported when it cannot be followed, config or not
+ALIAS_SPEC = re.compile(r"(?:@/|~|#|\$|src/)")
 PRIVATE_MAX_NODES = 200
 
 
@@ -375,18 +379,17 @@ def ts_module(text: str, only: str | None = None) -> dict:
         if code[text.index("import", m.start()):][:6] != "import":
             continue  # commented out
         clause, spec = m.group(1), m.group(2)
+        clause = COMMENT.sub(" ", clause)
         brace = re.search(r"\{([^}]*)\}", clause)
-        for part in (brace.group(1).split(",") if brace else []):
-            words = re.sub(r"^\s*type\s+", "", part).split()
-            if words:
-                mod["imports"][words[-1]] = (spec, words[0])
+        for words in (list_words(brace.group(1)) if brace else []):
+            mod["imports"][words[-1]] = (spec, words[0])
         star = re.search(r"\*\s*as\s+([\w$]+)", clause)
         if star:
             mod["imports"][star.group(1)] = (spec, "*")
         default = re.match(r"\s*([A-Za-z_$][\w$]*)\s*(?:,|$)", clause)
         if default:
             mod["imports"][default.group(1)] = (spec, "default")
-    for m in re.finditer(r"^[ \t]*export\s+(?:type\s+)?(\{[^}]*\}|\*(?:\s*as\s+[\w$]+)?)(\s*from\s*[\"']([^\"']+)[\"'])?", text, re.M):
+    for m in TS_EXPORT.finditer(text):
         if code[text.index("export", m.start()):][:6] != "export":
             continue
         what, spec = m.group(1), m.group(3)
@@ -398,11 +401,10 @@ def ts_module(text: str, only: str | None = None) -> dict:
             elif spec:
                 mod["stars"].append(spec)
             continue
-        for part in re.sub(r"//[^\n]*|/\*.*?\*/", "", what[1:-1], flags=re.S).split(","):
-            words = re.sub(r"^\s*type\s+", "", part).split()
-            if words and spec:
+        for words in list_words(what[1:-1]):
+            if spec:
                 mod["reexports"][words[-1]] = (spec, words[0])
-            elif words:
+            else:
                 exports[words[-1]] = words[0]
     for it in items:
         if it.kind == "re-export":
@@ -452,9 +454,11 @@ def private_closure(roots: list[tuple[str, str]], read, keep_roots: bool = False
     uses that its module declares, or imports or re-exports from a file that resolves. It returns each
     private declaration, what a private one names in turn, the exported declarations that lead to one, and
     each default-only export (no staged type view shows it). A closure that is all named exports returns
-    nothing. A name that cannot be followed adds an `UNRESOLVED: <name> — <why>` line to `unresolved`.
+    nothing. A tsconfig path alias and a `baseUrl` import are followed (see `resolve_module`). A name that
+    cannot be followed adds an `UNRESOLVED: <name> — <why>` line to `unresolved`.
     No returned text holds a function body."""
     modules: dict[str, dict] = {}
+    configs: dict = {}  # tsconfig per directory, for this walk
     missing: list[str] = [] if unresolved is None else unresolved
 
     def module(rel: str) -> dict:
@@ -488,7 +492,7 @@ def private_closure(roots: list[tuple[str, str]], read, keep_roots: bool = False
         return None
 
     def follow(rel: str, spec: str, name: str, seen: set) -> tuple[str, str] | None:
-        hit = resolve_module(spec, "ts", rel, read)
+        hit = resolve_module(spec, "ts", rel, read, configs)
         return find(hit[0], name, seen) if hit and name != "*" else None
 
     nodes: dict[tuple[str, str], dict] = {}
@@ -526,7 +530,8 @@ def private_closure(roots: list[tuple[str, str]], read, keep_roots: bool = False
                     miss(used, "`typeof %s` in %s: it is neither declared nor imported there" % (used, rel))
                 continue
             spec, orig = mod["imports"][used]
-            local = spec.startswith(".") or ALIAS_SPEC.match(spec)
+            local = (spec.startswith(".") or ALIAS_SPEC.match(spec) or path_alias(spec, rel, read, configs)
+                     or resolve_module(spec, "ts", rel, read, configs) is not None)
             if orig == "*":
                 members = re.findall(r"(?<![\w$.])%s\.([A-Za-z_$][\w$]*)" % re.escape(used), code)
                 hits = [(m, follow(rel, spec, m, set())) for m in members]
@@ -574,7 +579,10 @@ def ts_view(text: str, name: str) -> str:
 
 # --- the imports of a contract file and the signatures they bring in (#857) ----------------------------
 IDENT = r"[A-Za-z_$][A-Za-z0-9_$]*"
-TS_IMPORT = re.compile(r"""^[ \t]*import\s+(?:type\s+)?([^;'"]*?)\s*from\s*["']([^"']+)["']""", re.M)
+# a comment in the list may hold a quote or a `;`, so the clause reads each comment whole
+TS_IMPORT = re.compile(r"""^[ \t]*import\s+(?:type\s+)?((?:/\*(?:[^*]|\*(?!/))*\*/|//[^\n]*|[^;'"/])*?)\s*from\s*["']([^"']+)["']""", re.M)
+TS_EXPORT = re.compile(r"""^[ \t]*export\s+(?:type\s+)?(\{[^}]*\}|\*(?:\s*as\s+[\w$]+)?)(\s*from\s*["']([^"']+)["'])?""", re.M)
+COMMENT = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
 PY_FROM = re.compile(r"^[ \t]*from\s+(\.*[\w.]*)\s+import\s+(\([^)]*\)|[^\n]+)", re.M)
 TS_EXTS = (".ts", ".tsx", ".js", ".jsx", ".mjs")
 MAX_SIGNATURE_LINES = 30
@@ -587,23 +595,34 @@ def language_of(path: str) -> str | None:
     return "py" if path.endswith(".py") else None
 
 
+def list_words(names: str) -> list[list[str]]:
+    """The words of each entry of an import or export list: `type X as Y` gives [X, as, Y]. An inline
+    `type` modifier is dropped; `type` alone or `type as T` names an export `type`."""
+    out: list[list[str]] = []
+    for part in COMMENT.sub(" ", names).split(","):
+        words = re.sub(r"^\s*type\s+(?!as\s+[\w$]+\s*$)", "", part).split()
+        if words:
+            out.append(words)
+    return out
+
+
 def imported_names(text: str, lang: str) -> list[tuple[str, list[str]]]:
-    """[(module specifier, [imported names])] of `text`: the named imports of a TS/JS file (`{ a, b as c }`,
-    default and namespace imports left out: a local name says nothing about the export) or the names of a
-    Python `from x import a, b`. The name is the exported one, before any `as`."""
+    """[(module specifier, [imported names])] of `text`: the named imports and named re-exports of a TS/JS
+    file (`{ a, type b as c }`; default and namespace imports left out: a local name says nothing about the
+    export) or the names of a Python `from x import a, b`. The name is the exported one, before any `as`."""
     out: list[tuple[str, list[str]]] = []
     if lang == "ts":
+        lists = []
         for m in TS_IMPORT.finditer(text):
-            brace = re.search(r"\{([^}]*)\}", m.group(1))
-            if not brace:
-                continue
-            names = []
-            for part in brace.group(1).split(","):
-                name = re.sub(r"^\s*type\s+", "", part).split(" as ")[0].strip()
-                if re.fullmatch(IDENT, name):
-                    names.append(name)
+            brace = re.search(r"\{([^}]*)\}", COMMENT.sub(" ", m.group(1)))
+            if brace:
+                lists.append((m.group(2), brace.group(1)))
+        lists += [(m.group(3), m.group(1)[1:-1]) for m in TS_EXPORT.finditer(text)
+                  if m.group(3) and m.group(1).startswith("{")]
+        for spec, inner in lists:
+            names = [w[0] for w in list_words(inner) if w[0] != "default" and re.fullmatch(IDENT, w[0])]
             if names:
-                out.append((m.group(2), names))
+                out.append((spec, names))
     else:
         for m in PY_FROM.finditer(text):
             names = [re.sub(r"#.*$", "", p).split(" as ")[0].strip() for p in m.group(2).strip("() \n").split(",")]
@@ -613,18 +632,120 @@ def imported_names(text: str, lang: str) -> list[tuple[str, list[str]]]:
     return out
 
 
-def resolve_module(spec: str, lang: str, from_rel: str, read) -> tuple[str, str] | None:
+# --- tsconfig `paths` and `baseUrl` (#929) --------------------------------------------------------------
+# TypeScript's rules (handbook "Modules - Reference", `paths` / `baseUrl`; tsconfig reference, `extends`):
+# - `paths` targets are relative to `baseUrl` when one is set, else to the config that defines `paths`.
+# - A pattern holds at most one `*`. An exact key wins, then the longest prefix before the `*`. The targets of
+#   that one pattern are tried in order.
+# - A specifier that is not relative and matches no pattern is looked up under `baseUrl`.
+# - `extends`: the base loads first and the extending config overrides it (`paths` as a whole). In an array a
+#   later entry wins. A relative path belongs to the file that holds it; `${configDir}` to the config that
+#   extends. A package `extends` is skipped: node_modules is not in the git tree.
+# Not read: the `references` of a solution-style config, and `include` / `files` (the nearest config counts).
+CONFIG_NAMES = ("tsconfig.json", "jsconfig.json")
+JSON_STRING = r'("(?:\\.|[^"\\\n])*")'
+
+
+def parse_jsonc(text: str) -> dict:
+    """The object of a tsconfig (comments and trailing commas allowed), or {} when it cannot be read."""
+    for drop in (r"//[^\n]*|/\*.*?\*/", r",(?=\s*[}\]])"):
+        text = re.sub(JSON_STRING + "|" + drop, lambda m: m.group(1) or " ", text, flags=re.S)
+    try:
+        data = json.loads(text.lstrip("\ufeff"))
+    except (ValueError, RecursionError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _join(*parts: str) -> str:
+    path = os.path.normpath(os.path.join(*parts) or ".").replace(os.sep, "/")
+    return "" if path == "." else path
+
+
+def _config_options(path: str, read, seen: frozenset) -> dict:
+    """{"baseUrl" | "paths": (directory of the config that holds it, value)} of `path` and what it extends."""
+    data = parse_jsonc(read(path))
+    out: dict = {}
+    extends = data.get("extends")
+    for base in extends if isinstance(extends, list) else [extends]:
+        if not isinstance(base, str) or not base.startswith("."):
+            continue
+        target = _join(os.path.dirname(path), base)
+        if not target.endswith(".json") and not read(target).lstrip().startswith(("{", "/")):
+            target += ".json"
+        if target not in seen and target != path:
+            out.update(_config_options(target, read, seen | {path}))
+    options = data.get("compilerOptions")
+    options = options if isinstance(options, dict) else {}
+    for key, kind in (("baseUrl", str), ("paths", dict)):
+        if isinstance(options.get(key), kind):
+            out[key] = (os.path.dirname(path), options[key])
+    return out
+
+
+def ts_config(here: str, read, configs: dict) -> tuple[str | None, dict[str, list[str]]]:
+    """(baseUrl directory or None, {pattern: repo-relative targets}) of the config nearest to directory
+    `here`. `configs` caches the answer per directory."""
+    if here in configs:
+        return configs[here]
+    path = next((p for p in (_join(here, n) for n in CONFIG_NAMES) if read(p)), None)
+    if path is None:
+        configs[here] = ts_config(os.path.dirname(here), read, configs) if here else (None, {})
+        return configs[here]
+    options = _config_options(path, read, frozenset())
+
+    def anchor(holder: str, value: str) -> str:
+        if value.startswith("${configDir}"):
+            return _join(os.path.dirname(path), "./" + value[len("${configDir}"):].lstrip("/"))
+        return _join(holder, value)
+
+    base = anchor(*options["baseUrl"]) if "baseUrl" in options else None
+    holder, table = options.get("paths", ("", {}))
+    paths = {key: [anchor(holder if base is None else base, t) for t in targets if isinstance(t, str)]
+             for key, targets in table.items() if isinstance(targets, list)}
+    configs[here] = (base, paths)
+    return configs[here]
+
+
+def match_paths(paths: dict[str, list[str]], spec: str) -> tuple[str, list[str]] | None:
+    """(pattern, the targets with `*` filled in) of the `paths` entry that TypeScript takes for `spec`."""
+    if spec in paths and "*" not in spec:
+        return spec, paths[spec]
+    best: tuple[int, str, str] | None = None
+    for key in paths:
+        head, star, tail = key.partition("*")
+        if (star and "*" not in tail and len(spec) >= len(head) + len(tail) and spec.startswith(head)
+                and spec.endswith(tail) and (best is None or len(head) > best[0])):
+            best = (len(head), key, spec[len(head):len(spec) - len(tail)])
+    return (best[1], [t.replace("*", best[2], 1) for t in paths[best[1]]]) if best else None
+
+
+def path_alias(spec: str, from_rel: str, read, configs: dict) -> bool:
+    """True when a `paths` entry other than a `*` catch-all maps `spec` to files of the repository."""
+    hit = match_paths(ts_config(os.path.dirname(from_rel), read, configs)[1], spec)
+    return bool(hit) and hit[0] != "*" and any("node_modules" not in t for t in hit[1])
+
+
+def resolve_module(spec: str, lang: str, from_rel: str, read, configs: dict | None = None) -> tuple[str, str] | None:
     """(repo-relative path, text) of the repository file an import names, or None (a package, a missing
-    file). `read(rel)` returns the file's text or "". A TS specifier resolves only when relative; a Python
-    one relative to the importing file, or from the root or `src/`."""
+    file). `read(rel)` returns the file's text or "". A TS specifier resolves when relative, through the
+    `paths` of the nearest tsconfig.json / jsconfig.json, or from its `baseUrl`; `configs` caches the
+    configs across calls that share one `read`. A Python one resolves relative to the importing file, or
+    from the root or `src/`."""
     here = os.path.dirname(from_rel)
     cands: list[str] = []
     if lang == "ts":
-        if not spec.startswith("."):
+        if spec.startswith("."):
+            bases = [_join(here, spec)]
+        elif spec.startswith("/"):
             return None
-        base = os.path.normpath(os.path.join(here, spec)).replace(os.sep, "/")
-        stem = re.sub(r"\.(?:m?js|jsx)$", "", base)
-        cands = [base] + [stem + e for e in TS_EXTS] + [stem + "/index" + e for e in TS_EXTS]
+        else:
+            base_url, paths = ts_config(here, read, {} if configs is None else configs)
+            hit = match_paths(paths, spec)
+            bases = hit[1] if hit else [] if base_url is None else [_join(base_url, spec)]
+        for base in bases:
+            stem = re.sub(r"\.(?:m?js|jsx)$", "", base)
+            cands += [base] + [stem + e for e in TS_EXTS] + [stem + "/index" + e for e in TS_EXTS]
     else:
         dots = len(spec) - len(spec.lstrip("."))
         mod = spec.lstrip(".").replace(".", "/")
@@ -965,6 +1086,63 @@ def selftest() -> int:
         ok("a Python def keeps a multi-line header", signature_of(files["pkg/util.py"], "log", "py")
            == "def log(msg: str,\n        level: int = 0) -> None:\n    ...", signature_of(files["pkg/util.py"], "log", "py"))
         ok("an unknown name has no signature", signature_of(rt, "nope", "ts") == "")
+        # --- #929: inline `type` modifiers, and comments in an import list ---
+        for label, src, want in (
+                ("`import { type X, Y as Z }`", "import { type X, Y as Z } from './m'", ["X", "Y"]),
+                ("`import type { X }`", "import type { X } from './m'", ["X"]),
+                ("`export { type X } from`", "export { type X } from './m'", ["X"]),
+                ("`export type { X } from`", "export type { X } from './m'", ["X"]),
+                ("`import D, { type Y }`", "import D, { type Y } from './m'", ["Y"]),
+                ("a comment in the list", "import {\n  // it's; one\n  type X, /* c */ Y,\n} from './m'", ["X", "Y"]),
+                ("an export named `type`", "import { type as T } from './m'", ["type"])):
+            mod = ts_module(src)
+            read_by_module = sorted(orig for spec, orig in list(mod["imports"].values()) + list(mod["reexports"].values())
+                                    if spec == "./m" and orig != "default")
+            ok("#929: ts_module reads %s" % label, read_by_module == sorted(want), mod)
+            ok("#929: imported_names reads %s" % label, imported_names(src, "ts") == [("./m", want)], imported_names(src, "ts"))
+        # --- #929: tsconfig `paths` and `baseUrl` ---
+        def where(fs: dict, spec: str, frm: str = "src/a.ts") -> str | None:
+            hit = resolve_module(spec, "ts", frm, lambda rel: fs.get(rel, ""))
+            return hit[0] if hit else None
+
+        body = "export const x = 1\n"
+        fs = {"tsconfig.json": '{\n  // a comment\n  "compilerOptions": {\n    /* block */\n    "paths": {\n'
+                               '      "@/*": ["./src/*"],\n      "@/lib/*": ["./missing/*", "./lib/*"],\n'
+                               '      "exact": ["./src/one"],\n      "s": ["./src//*not-a-comment*/"],\n    },\n  },\n}\n',
+              "src/foo.ts": body, "lib/x.tsx": body, "src/one.ts": body, "src/dir/index.ts": body, "src/lib/x.ts": body}
+        ok("#929: a paths alias resolves, JSONC read", where(fs, "@/foo") == "src/foo.ts", where(fs, "@/foo"))
+        ok("#929: the longest prefix wins and targets are tried in order", where(fs, "@/lib/x") == "lib/x.tsx", where(fs, "@/lib/x"))
+        ok("#929: an exact key resolves", where(fs, "exact") == "src/one.ts", where(fs, "exact"))
+        ok("#929: an alias to a directory takes its index", where(fs, "@/dir") == "src/dir/index.ts", where(fs, "@/dir"))
+        ok("#929: an alias with no file does not resolve", where(fs, "@/nope") is None)
+        ok("#929: without baseUrl a bare specifier is a package", where(fs, "src/foo") is None)
+        fs = {"tsconfig.base.json": '{"compilerOptions": {"baseUrl": "./src", "paths": {"~/*": ["*"]}}}',
+              "app/tsconfig.json": '{"extends": ["pkg/tsconfig", "../tsconfig.base"]}',
+              "src/foo.ts": body, "app/other/foo.ts": body}
+        ok("#929: extends is followed from its own directory, a package one skipped",
+           where(fs, "~/foo", "app/a.ts") == "src/foo.ts", where(fs, "~/foo", "app/a.ts"))
+        ok("#929: a bare specifier resolves from baseUrl", where(fs, "foo", "app/a.ts") == "src/foo.ts", where(fs, "foo", "app/a.ts"))
+        fs["app/tsconfig.json"] = '{"extends": "../tsconfig.base.json", "compilerOptions": {"paths": {"~/*": ["../app/other/*"]}}}'
+        ok("#929: paths of a child resolve from an inherited baseUrl",
+           where(fs, "~/foo", "app/a.ts") == "app/other/foo.ts", where(fs, "~/foo", "app/a.ts"))
+        fs = {"tsconfig.json": '{"compilerOptions": {"paths": {"@/*": ["./wrong/*"]}}}',
+              "app/jsconfig.json": '{"compilerOptions": {"paths": {"@/*": ["./*"]}}}', "app/foo.js": body}
+        ok("#929: the nearest config wins, jsconfig.json included",
+           where(fs, "@/foo", "app/deep/a.js") == "app/foo.js", where(fs, "@/foo", "app/deep/a.js"))
+        fs = {"base/t.json": '{"compilerOptions": {"paths": {"@/*": ["${configDir}/src/*"]}}}',
+              "app/tsconfig.json": '{"extends": "../base/t.json"}', "app/src/foo.ts": body}
+        ok("#929: `${configDir}` is the directory of the config that extends",
+           where(fs, "@/foo", "app/a.ts") == "app/src/foo.ts", where(fs, "@/foo", "app/a.ts"))
+        for label, config in (("broken", "{ nope"), ("circular", '{"extends": "./tsconfig.json"}'),
+                              ("oddly shaped", '{"extends": 3, "compilerOptions": {"paths": {"@/*": "x"}, "baseUrl": 1}}')):
+            ok("#929: a %s config resolves no alias and does not crash" % label, where({"tsconfig.json": config}, "@/foo") is None)
+        config = {"tsconfig.json": '{"compilerOptions": {"paths": {"@app/*": ["./src/*"], "@/*": ["./src/*"]}}}'}
+        got, miss = closure(dict(config, **{"a.ts": "import { D } from \"@app/d\"\nexport interface R { d: D }\n",
+                                            "src/d.ts": shape_d}), ("a.ts", "R"))
+        ok("#929: a resolved alias is followed and not reported", "const shape" in got and miss == "", (got, miss))
+        for spec in ("@app/gone", "@/gone"):
+            got, miss = closure(dict(config, **{"a.ts": "import { D } from \"%s\"\nexport interface R { d: D }\n" % spec}), ("a.ts", "R"))
+            ok("#929: %s with no file is reported" % spec, "UNRESOLVED: D " in miss, miss)
         ok("a surface with no header is reported", any("no stage_surface header" in b for b in check(tmp, raw)))
     for f in fails:
         print("SELFTEST FAIL", f)

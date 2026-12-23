@@ -289,17 +289,19 @@ staged contract can never leak into a commit.
   privateShape>` gives no shape, and no import can name `privateShape`.
   `compose_payloads.py` adds a `# type-source <name>` block for that
   declaration and for each name it uses in turn, through relative imports,
-  re-exports, namespace imports and default imports too. The block of a
+  re-exports, namespace imports and default imports too. It follows the
+  `paths` and `baseUrl` of the nearest `tsconfig.json` or `jsconfig.json`, so an
+  import through a path alias works as a relative one does. The block of a
   private one says `module-private: read-only reference, cannot be imported`.
   No block holds a function body: each body shows as `{ ... }`. A name that
-  the composer cannot follow (a path alias, a `typeof` with no declaration)
+  the composer cannot follow (an alias with no file, a `typeof` with no declaration)
   gives an `# UNRESOLVED: <name> — <why>` line. `stage_surface.py stage ...
   PATH#X` stages the private declarations of that one file and marks their
   headers the same way. It stages source bytes, so it does not stage a
   declaration that holds a body unless you name it.
 - **`SUPPORT` stages the signature of every collaborator the unit must mock
   (#857).** `compose_payloads.py` reads the imports of each contract file at the
-  contract commit (TS/JS named imports, Python from-imports), and for each
+  contract commit (TS/JS named imports and re-exports, Python from-imports), and for each
   imported function, const or class that lives in another repository file and
   is not a contract member it appends a `# collaborator <name> (existing, <file>;
   signature only, ...)` block to `SUPPORT`: the signature, never the body. A

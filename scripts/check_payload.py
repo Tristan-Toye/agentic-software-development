@@ -1083,12 +1083,13 @@ def collaborator_findings(lines: list[str], kind: str | None, worktree: str | No
     staged = "\n".join(world)
     out: list[str] = []
     seen: set[str] = set()
+    configs: dict = {}
     for rel, text in sections.items():
         lang = ss.language_of(rel)
         if lang is None:
             continue
         for spec, names in ss.imported_names(text, lang):
-            hit = ss.resolve_module(spec, lang, rel, read)
+            hit = ss.resolve_module(spec, lang, rel, read, configs)
             if hit is None or hit[0] in sections:
                 continue
             for name in names:

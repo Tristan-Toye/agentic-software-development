@@ -1969,12 +1969,13 @@ def collaborator_signatures(root: str, ref: str | None, contract_paths: list[str
     read = lambda rel: tree_read(root, ref, rel)
     out: list[tuple[str, str, str]] = []
     seen: set[str] = set()
+    configs: dict = {}
     for rel in rels:
         lang = ss.language_of(rel)
         if lang is None:
             continue
         for spec, names in ss.imported_names(bodies[rel], lang):
-            hit = ss.resolve_module(spec, lang, rel, read)
+            hit = ss.resolve_module(spec, lang, rel, read, configs)
             if hit is None or hit[0] in rels:
                 continue
             for name in names:
@@ -4029,6 +4030,24 @@ def selftest_blind_inputs(failures: list[str]) -> None:
         check("#857: a collaborator's body is never staged", "REPOBODY" not in csupport and "NOTIFYBODY" not in csupport, csupport)
         check("#857: a package import and the contract's own member are not staged", "zod" not in csupport and "placeOrder" not in csupport, csupport)
         for rel in ts_files:
+            os.remove(os.path.join(root, rel))
+
+        # --- #929: a collaborator behind a tsconfig path alias ---
+        alias_files = {
+            "tsconfig.json": '{ // aliases\n  "compilerOptions": {"paths": {"@/*": ["./src/*"]},},\n}\n',
+            "src/orders.ts": "import { fetchOrder } from \"@/repo\"\n"
+                             "export function placeOrder(id: string): void { throw new Error(\"todo\") }\n",
+            "src/repo.ts": "export async function fetchOrder(id: string): Promise<void> {\n  return REPOBODY\n}\n",
+        }
+        for rel, body in alias_files.items():
+            with open(os.path.join(root, rel), "w", encoding="utf-8") as fh:
+                fh.write(body)
+        _TREE_CACHE.clear()
+        rc, ctext, out = compose_to("UT-alias.md", pre, ["--contract-paths", "src/orders.ts"])
+        csupport = parsed_field(ctext, "SUPPORT") or ""
+        check("#929: a collaborator imported through a path alias is staged as a signature",
+              rc == 0 and "# collaborator fetchOrder (existing, src/repo.ts" in csupport and "REPOBODY" not in csupport, csupport or out)
+        for rel in alias_files:
             os.remove(os.path.join(root, rel))
 
         # --- #929: the module-private schemas behind an exported type reach SUPPORT ---
