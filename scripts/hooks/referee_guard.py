@@ -227,7 +227,7 @@ def session_counts(transcript: str) -> tuple[bool, int, int]:
                     reports.update(handbacks(rec))
             uses = '"tool_use"' in line and (REFEREE in line or "dossier_edit.py" in line or CHECKPOINT in line
                                              or ("SendMessage" in line and referees)
-                                             or (names and '"subagent_type"' in line))
+                                             or (names and ('"Agent"' in line or '"Task"' in line)))
             if not uses and not ('"tool_result"' in line and any(i in line for i in waiting)):
                 continue
             try:
@@ -243,7 +243,7 @@ def session_counts(transcript: str) -> tuple[bool, int, int]:
                     args = block.get("input") if isinstance(block.get("input"), dict) else {}
                     if name in ("Agent", "Task"):
                         called = [str(args[k]) for k in ("name", "description") if args.get(k)]
-                        if str(args.get("subagent_type", "")).split(":")[-1] != REFEREE:
+                        if str(args.get("subagent_type") or "general-purpose").split(":")[-1] != REFEREE:
                             for label in called:    # a later agent of another type takes the name over
                                 names.pop(label, None)
                         else:
@@ -466,6 +466,10 @@ def selftest() -> int:
                             reply(small, {**use("x1", "Agent"), "input": {"subagent_type": "Explore", "name": "judge"}}),
                             reply(small, use("s1", "SendMessage", to="judge", message="m")), resumed, notice("s1", report), reply(small))
             check("a name that a later agent of another type took over counts nothing", bool(bash(taken, arb)))
+            untyped = session("untyped", start, reply(small, called), launched,
+                              reply(small, {**use("x1", "Agent"), "input": {"name": "judge", "prompt": "p"}}),
+                              reply(small, use("s1", "SendMessage", to="judge", message="m")), resumed, notice("s1", report), reply(small))
+            check("a later agent with no subagent_type takes the name over too", bool(bash(untyped, arb)))
             both = session("both", start, reply(small, ask), launched,
                            notice("a1", report), peer("ag1"), reply(small))
             check("a report its notification counted does not count again from its hand-back",
