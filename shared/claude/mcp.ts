@@ -123,7 +123,7 @@ async function handle(msg: Rpc): Promise<object | undefined> {
 }
 
 // Requests are answered as each one finishes (JSON-RPC matches replies by id), so a slow lookup never holds up a
-// ping, a checkpoint or another lookup. At most MAX_PARALLEL tool calls run at once; the rest wait their turn.
+// ping, a checkpoint or another lookup (a checkpoint takes no slot). At most MAX_PARALLEL tool calls run at once; the rest wait their turn.
 const MAX_PARALLEL = 4
 let running = 0
 const waiting: (() => void)[] = []
@@ -147,7 +147,9 @@ function onLine(line: string) {
     process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "parse error" } }) + "\n")
     return
   }
-  const work = msg.method === "tools/call" ? slot(() => handle(msg)) : handle(msg)
+  // A checkpoint is answered at once; only the lookups share the slots.
+  const isLookup = msg.method === "tools/call" && msg.params?.name !== TOOL
+  const work = isLookup ? slot(() => handle(msg)) : handle(msg)
   const done = work.then((out) => {
     if (out) process.stdout.write(JSON.stringify(out) + "\n")
   })

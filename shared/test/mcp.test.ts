@@ -243,6 +243,22 @@ check("nav.contract surface: structural modes answer", r[2].result.content[0].te
   out = serveRaw({ ASD_NAV_TIMEOUT_MS: "1" }, [slow])
   const t = out[0].result
   check("time limit: a lookup over the limit is stopped with an error that says how to narrow it", t.isError === true && t.content[0].text.includes("timed out") && t.content[0].text.includes("inside one checkout"))
+  // Two code_replace calls on one file, sent together: both edits land (each reads and writes the whole file).
+  const twoFns = join(big, "two.ts")
+  writeFileSync(twoFns, "export function first() {\n  return 1\n}\n\nexport function second() {\n  return 2\n}\n")
+  out = serveRaw({}, [
+    { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "code_replace", arguments: { path: twoFns, symbol: "first", content: "export function first() {\n  return 10\n}" } } },
+    { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "code_replace", arguments: { path: twoFns, symbol: "second", content: "export function second() {\n  return 20\n}" } } },
+  ])
+  const after = readFileSync(twoFns, "utf8")
+  check("code_replace: two calls on one file both land", out.length === 2 && after.includes("return 10") && after.includes("return 20"))
+  // A stopped lookup also ends what it started: grep on a FIFO never finishes, and must not outlive the limit.
+  const fifo = join(big, `stuck-${process.pid}.fifo`)
+  Bun.spawnSync(["mkfifo", fifo])
+  out = serveRaw({ ASD_NAV_TIMEOUT_MS: "1500" }, [{ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "code_grep", arguments: { pattern: "x", path: fifo } } }])
+  await Bun.sleep(300)
+  const left = Bun.spawnSync(["ps", "-axo", "command"]).stdout.toString().split("\n").filter((l) => l.includes(fifo) && !l.includes("ps -axo"))
+  check("time limit: the stopped lookup leaves no grep behind", out[0].result.content[0].text.includes("timed out") && left.length === 0)
   out = serveRaw({}, [{ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "code_find", arguments: { symbol: "checkRevision", root: many } } }])
   const f = out[0].result
   check("folder of checkouts: code_find refuses it and names the checkouts", f.isError === true && f.content[0].text.includes("folder of 3 checkouts") && f.content[0].text.includes("one"))

@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process"
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, isAbsolute, join, resolve } from "node:path"
@@ -52,18 +53,33 @@ export function navTimeoutMs(): number {
 }
 
 // `bounded: false` for a call that writes a file (code_replace): stopping it halfway could leave the file half written.
+// The script runs in its own process group, so a stop also ends what it started (grep, the TypeScript helper,
+// rust-analyzer), not only Python.
 async function run(args: string[], cwd: string, noMatch?: string, bounded = true): Promise<string> {
-  const proc = Bun.spawn(["python3", SCRIPT, ...args], { cwd, stdout: "pipe", stderr: "pipe", stdin: "ignore" })
+  const proc = spawn("python3", [SCRIPT, ...args], { cwd, stdio: ["ignore", "pipe", "pipe"], detached: true })
+  const outChunks: Buffer[] = []
+  const errChunks: Buffer[] = []
+  proc.stdout.on("data", (b: Buffer) => outChunks.push(b))
+  proc.stderr.on("data", (b: Buffer) => errChunks.push(b))
   const limit = navTimeoutMs()
   let timedOut = false
   const timer = bounded
     ? setTimeout(() => {
         timedOut = true
-        proc.kill("SIGKILL")
+        try {
+          process.kill(-proc.pid!, "SIGKILL")
+        } catch {
+          proc.kill("SIGKILL")
+        }
       }, limit)
     : undefined
-  const [out, errText, exitCode] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited])
+  const exitCode: number = await new Promise((done) => {
+    proc.on("error", () => done(127))
+    proc.on("close", (code) => done(code ?? 1))
+  })
   if (timer) clearTimeout(timer)
+  const out = Buffer.concat(outChunks).toString()
+  const errText = Buffer.concat(errChunks).toString()
   if (timedOut) {
     return (
       `code_nav failed (timed out after ${Math.round(limit / 1000)} s): \`${args.slice(0, 4).join(" ")}\` did not finish. ` +
@@ -77,6 +93,20 @@ async function run(args: string[], cwd: string, noMatch?: string, bounded = true
   // Exit 3: the repository profile turns this request off. An answer, not a tool failure.
   if (exitCode === 3) return `${err}${out ? `\n${out}` : ""}`
   return `code_nav failed (exit ${exitCode}): ${err}${out ? `\n${out}` : ""}`
+}
+
+// code_replace reads a whole file and writes it back: two at once on one file would lose one edit. Calls on the same
+// file run one after another; other files are not held up.
+const writers = new Map<string, Promise<unknown>>()
+function oneWriterPerFile<T>(file: string, work: () => Promise<T>): Promise<T> {
+  const before = writers.get(file) ?? Promise.resolve()
+  const next = before.then(work, work)
+  const tail = next.catch(() => undefined)
+  writers.set(file, tail)
+  tail.then(() => {
+    if (writers.get(file) === tail) writers.delete(file)
+  })
+  return next
 }
 
 const abs = (path: string, ctx: ToolContext) => (isAbsolute(path) ? path : resolve(ctx.directory, path))
@@ -300,7 +330,7 @@ export const TOOLS: ToolDef[] = [
       { name: "content", type: "string", description: "the new text of the item" },
       { name: "with_docs", type: "boolean", optional: true, description: "also replace the doc comment; default false" },
     ],
-    execute: async ({ path, symbol, content, with_docs }, ctx) => {
+    execute: ({ path, symbol, content, with_docs }, ctx) => oneWriterPerFile(abs(path, ctx), async () => {
       const dir = mkdtempSync(join(tmpdir(), "code-nav-"))
       try {
         const file = join(dir, "content.txt")
@@ -311,7 +341,7 @@ export const TOOLS: ToolDef[] = [
       } finally {
         rmSync(dir, { recursive: true, force: true })
       }
-    },
+    }),
   },
   {
     name: CHECKPOINT,

@@ -2268,7 +2268,12 @@ def _is_linked_worktree(path: str) -> bool:
             head = fh.read(4096)
     except OSError:
         return False
-    return head.startswith("gitdir:") and "/worktrees/" in head.replace(os.sep, "/")
+    if not head.startswith("gitdir:"):
+        return False
+    gitdir = head[len("gitdir:"):].strip().splitlines()[0].rstrip("/").replace(os.sep, "/")
+    # A linked worktree's gitdir is <repo>/.git/worktrees/<name>; a submodule's is .../modules/<name> (also when the
+    # submodule sits inside a linked worktree: .../worktrees/<wt>/modules/<name>), and a submodule is walked.
+    return os.path.basename(os.path.dirname(gitdir)) == "worktrees"
 
 
 def checkout_folder(root: str) -> list[str]:
@@ -3895,6 +3900,14 @@ def selftest() -> int:
                 fh.write("def nested_only():\n    pass\n")
             code, _, _ = run("find", "nested_only", "--root", os.path.join(farm, "main"))
             check(code == 1, "find skips a linked worktree nested in the repository")
+            sub = os.path.join(farm, "main", "vendorlib")
+            os.makedirs(sub)
+            with open(os.path.join(sub, ".git"), "w") as fh:
+                fh.write("gitdir: /elsewhere/.git/worktrees/wt/modules/vendorlib\n")
+            with open(os.path.join(sub, "v.py"), "w") as fh:
+                fh.write("def vendored_fn():\n    pass\n")
+            code, out, _ = run("find", "vendored_fn", "--root", os.path.join(farm, "main"))
+            check(code == 0 and "vendored_fn" in out, "find walks a submodule, also one of a linked worktree")
 
         # --- markdown
         code, out, _ = run("section", md, "--list")
