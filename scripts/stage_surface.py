@@ -25,9 +25,15 @@ items; an author then returns GAP: for a shape past the cut). This script writes
 
 Each staged part is `<!-- stage_surface: PATH @ REF lines A-B of N -->` then the lines verbatim; a
 module-private part adds `(module-private: ...)` before the `-->`.
+
+`PATH#Type` in any other language stages no member body (a blind author must not read one): each body,
+and each value that is no literal, is replaced, and the part's header says `bodies elided`. `check`
+compares such a part with the source elided the same way. A file that cannot be read that way stages
+nothing. A `PATH` or `PATH:START-END` spec is always verbatim.
 """
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
@@ -44,7 +50,7 @@ MAX_DECL = 20000
 MAX_CONST_LINES = 200  # a `const` member's initializer is staged whole, up to this many lines (#871)
 CONST_DECL = re.compile(r"^(?:export\s+)?(?:declare\s+)?const\s+(?!enum\b)([A-Za-z_$][A-Za-z0-9_$]*)", re.M)
 HEADER = re.compile(r"^<!-- stage_surface: (?P<path>.+) @ (?P<ref>\S+) lines (?P<a>\d+)-(?P<b>\d+) of (?P<n>\d+)"
-                    r"(?: \([^)]*\))? -->$")
+                    r"(?P<mark> \(.*\))? -->$")
 PRIVATE_MARK = "module-private: read-only reference, cannot be imported"
 
 
@@ -99,6 +105,375 @@ def decl_end(text: str, start: int) -> int:
                 and not re.match(r"\s*[|&]", text[i + 1:i + 40]):
             return i
     return limit
+
+
+# --- the type shape, with no member body (every language but TS/JS, which ts_view reads) -------------------
+# A blind test author gets these texts. A block inside a type is a body unless it is shown to be shape: a
+# nested type or a `{ get; set; }` list. Comments and strings are masked first, so no brace in one counts.
+BODY_MARK = "bodies elided"
+SHAPE_KEYWORDS = r"(?:class|record|struct|enum|interface|trait|type|union|protocol)"
+MODIFIERS = (r"(?:public|private|protected|internal|fileprivate|static|abstract|sealed|partial|final|open|data|inner|value|"
+             r"readonly|ref|unsafe|new|file|indirect|companion|case|override|strictfp|non-sealed|annotation|implicit|lazy|"
+             r"suspend|inline|operator|infix|lateinit|const|mutating|nonmutating|convenience|required|external|tailrec)")
+NESTED_TYPE = re.compile(r"\s*(?:%s\s+)*@?(?:class|record|struct|enum|interface|trait|protocol|object|extension)\b" % MODIFIERS)
+ACCESSOR_LIST = re.compile(r"(?:\s*(?:(?:private|protected|internal|public|fileprivate|readonly|mutating|nonmutating)"
+                           r"(?:\(set\))?\s+)*(?:get|set|init)\b\s*(?:async\b\s*)?(?:throws\b\s*)?;?)+\s*")
+LITERAL = re.compile(r"""(?:-?\d[\w.]*|"[^"$\\{]*"|'[^']*'|true|false|null|nil)\Z""")
+NEWLINE_EXTS = (".go", ".kt", ".swift", ".scala", ".fs")  # a declaration can end with its line
+MEMBER_START = (r"[ \t]*(?:@|\}|(?:%s\s+)*(?:(?:fun|val|var|def|func|let|deinit|constructor|typealias|type|class|struct|"
+                r"interface|enum|object|protocol|extension|trait|associatedtype%s)\b(?!\s*[.(\[=])|(?:init|subscript)\s*[({?<]))")
+CONTINUES = re.compile(r"\s*(?:\{|:|\(|\)|,|where\b|extends\b|implements\b|with\b|\||&|=|<|throws\b|derives\b|permits\b)")
+UNFINISHED = re.compile(r"(?:[,:=|&(<+]|\b(?:extends|with|where|implements|derives))[ \t]*\Z")
+FS_MEMBER = re.compile(r"^([ \t]*)(?:(?:static|abstract|override|default|private|public|internal|inline|mutable)\s+)*"
+                       r"(?:member|let|do|override|default|new|val)\b", re.M)
+
+
+class Unreadable(Exception):
+    """A source no body can be found in safely: nothing of it may be shown."""
+
+
+def mask_source(text: str, ext: str) -> str:
+    """`text` with comments and literal contents blanked, offsets and newlines kept."""
+    def blank(m: re.Match) -> str:
+        return re.sub(r"[^\n]", " ", m.group(0))
+
+    if ext == ".go":
+        text = re.sub(r"(?<=`)[^`]*(?=`)", blank, text)
+    try:
+        code = (cn.rust_mask if ext == ".rs" else cn.csharp_mask)(text)[0]
+    except cn.ParseError as exc:
+        raise Unreadable(str(exc))
+    return re.sub(r"\(\*(?!\)).*?\*\)", blank, code, flags=re.S) if ext == ".fs" else code
+
+
+def _match(code: str, i: int) -> int:
+    """Offset of the bracket that closes the one at `i`."""
+    open_, close = code[i], {"(": ")", "[": "]", "{": "}"}[code[i]]
+    depth = 0
+    for m in re.compile("[%s]" % re.escape(open_ + close)).finditer(code, i):
+        depth += 1 if m.group() == open_ else -1
+        if not depth:
+            return m.start()
+    raise Unreadable("unclosed '%s' at line %d" % (open_, code.count("\n", 0, i) + 1))
+
+
+def _decl_close(code: str, start: int, ext: str) -> tuple[int | None, int]:
+    """(offset of the declaration's `{` or None, end offset) of the declaration that starts at `start`."""
+    if ext == ".fs":  # the declaration is its line and every line indented deeper
+        line = code.rfind("\n", 0, start) + 1
+        indent = len(code[line:]) - len(code[line:].lstrip(" \t"))
+        rows = code[start:].split("\n")
+        n = next((n for n, l in enumerate(rows) if n and l.strip() and len(l) - len(l.lstrip()) <= indent), len(rows))
+        return None, start + len("\n".join(rows[:n]).rstrip())
+    i = start
+    while i < len(code):
+        c = code[i]
+        if c in "([":
+            i = _match(code, i) + 1
+            continue
+        if c == "{":
+            if code.count("<", start, i) - code.count(">", start, i) + code.count("->", start, i) <= 0:
+                return i, _match(code, i) + 1
+            i = _match(code, i) + 1  # a const generic argument, `Foo<{ N }>`
+            continue
+        if c == ";":
+            return None, i + 1
+        if c in ")]}":
+            return None, len(code[:i].rstrip())
+        if c == "\n" and ext in NEWLINE_EXTS:
+            head = code[start:i].rstrip()
+            indented = ext == ".scala" and head.endswith(":")  # an indentation body: the header alone
+            if indented or (not UNFINISHED.search(head) and not CONTINUES.match(code, i + 1 + len(code[i + 1:]) - len(code[i + 1:].lstrip()))):
+                return None, len(head) + start
+        i += 1
+    return None, len(code.rstrip())
+
+
+def _closure_spans(code: str, i: int, j: int, ext: str, out: list[tuple[int, int, str]]) -> None:
+    """The closure bodies between the brackets at `i` and `j`: each block, and in C# and Java the
+    expression after a lambda arrow."""
+    arrow = {".cs": "=>", ".java": "->"}.get(ext)
+    k = i + 1
+    while k < j:
+        if code[k] == "{":
+            end = _match(code, k)
+            out.append((k, end + 1, "{ ... }"))
+            k = end + 1
+        elif arrow and code.startswith(arrow, k):
+            end = k + 2
+            while end < j and code[end] not in ",)]}":
+                end = _match(code, end) + 1 if code[end] in "([{" else end + 1
+            if code[k + 2:end].strip().startswith("{"):
+                k += 2
+            else:
+                out.append((k + 2, len(code[:end].rstrip()), " ..."))
+                k = end
+        else:
+            k += 1
+
+
+def _member_spans(text: str, code: str, open_: int, close: int, ext: str, out: list[tuple[int, int, str]]) -> None:
+    """The body and value spans of the members of the type whose braces are at `open_` and `close`."""
+    newline = ext in NEWLINE_EXTS
+    member_start = re.compile(MEMBER_START % (MODIFIERS, "|case" if ext == ".swift" else ""))
+
+    def indent(at: int) -> int:
+        line = code.rfind("\n", 0, at) + 1
+        return len(code[line:]) - len(code[line:].lstrip(" \t"))
+
+    def next_member(at: int) -> int | None:
+        """The indent of the member the line after the newline at `at` starts, None when it starts none."""
+        k = at + 1 + len(code[at + 1:]) - len(code[at + 1:].lstrip())
+        line = code.rfind("\n", 0, k) + 1
+        return k - line if k >= close or member_start.match(code, line) else None
+
+    def value_end(j: int, level: int) -> int:
+        while j < close:
+            c = code[j]
+            if c in "([{":
+                j = _match(code, j) + 1
+                continue
+            if c == ";":
+                break
+            if newline and c == "\n" and code[:j].rstrip()[-1:] not in "=":
+                found = next_member(j)
+                if found is not None and found <= level:
+                    break
+            j += 1
+        return len(code[:min(j, close)].rstrip())
+
+    i = member = open_ + 1
+    angle = 0
+    while i < close:
+        c = code[i]
+        operator = re.compile(r"(?<![\w$])(?:operator|func)\s*[^\s\w(){}]+").match(code, i)
+        if operator:
+            i = operator.end()
+            continue
+        if c in "([":
+            j = _match(code, i)
+            _closure_spans(code, i, j, ext, out)  # a default argument can hold one
+            i = j + 1
+            continue
+        if c == "<" and re.match(r"[\w:.]", code[i - 1]):
+            angle += 1
+        elif c == ">" and angle and code[i - 1] not in "-=":
+            angle -= 1
+        elif c == "{":
+            j = _match(code, i)
+            if angle:
+                out.append((i, j + 1, "{ ... }"))
+            else:
+                header = re.sub(r"\[[^\[\]]*\]|\([^()]*\)|@(?!interface\b)[\w.]+", " ", code[member:i])
+                if ext != ".rs" and NESTED_TYPE.match(header):
+                    if not (ext == ".cs" and re.search(r"\benum\b", header)):
+                        _member_spans(text, code, i, j, ext, out)
+                elif not ACCESSOR_LIST.fullmatch(code[i + 1:j]):
+                    out.append((i, j + 1, "{ ... }"))
+                member = j + 1
+            i = j + 1
+            continue
+        elif c in ";}":
+            member, angle = i + 1, 0
+        elif c == "\n" and newline and next_member(i) is not None:
+            member, angle = i + 1, 0
+        elif code.startswith("==", i):
+            i += 2
+            continue
+        elif c == "=" and not angle:
+            arrow = code.startswith("=>", i)
+            if arrow and ext != ".cs":  # a function type
+                i += 2
+                continue
+            first = member + len(code[member:i]) - len(code[member:i].lstrip())
+            end = value_end(i + (2 if arrow else 1), indent(first))
+            if arrow:
+                out.append((i, end, "{ ... }"))
+            elif not LITERAL.match(text[i + 1:end].strip()) \
+                    and not re.match(r"\s*(?:%s\s+)*(?:type|typealias|associatedtype)\b" % MODIFIERS, code[first:i]):
+                out.append((i + 1, end, " ..."))
+            i = max(end, i + 1)
+            if newline:
+                member = i
+            continue
+        i += 1
+
+
+def _fsharp_spans(code: str) -> list[tuple[int, int, str]]:
+    """F# has no braces around a body: a member's text after its `=` (or `do`), its deeper lines included."""
+    out: list[tuple[int, int, str]] = []
+    for m in FS_MEMBER.finditer(code):
+        end = code.find("\n", m.end())
+        end = len(code) if end < 0 else end
+        while end < len(code):
+            stop = code.find("\n", end + 1)
+            stop = len(code) if stop < 0 else stop
+            line = code[end + 1:stop]
+            if line.strip() and len(line) - len(line.lstrip()) <= len(m.group(1)):
+                break
+            end = stop
+        cut = re.compile(r"(?<![<>!=])=(?!=)|\bdo\b").search(code, m.start(), end)
+        if cut:
+            out.append((cut.end(), len(code[:end].rstrip()), " ..."))
+    return out
+
+
+def _python_tree(text: str) -> tuple[ast.Module, list[int]]:
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError) as exc:
+        raise Unreadable(str(exc))
+    return tree, [0] + [m.end() for m in re.finditer("\n", text)]
+
+
+def _python_spans(text: str) -> list[tuple[int, int, str]]:
+    """In every class: each def body (its docstring stays), each lambda body, each value that is no literal
+    and each other statement that runs code."""
+    tree, starts = _python_tree(text)
+    lines = text.split("\n")
+    out: list[tuple[int, int, str]] = []
+
+    def at(line: int, col: int) -> int:  # ast columns count UTF-8 bytes
+        return starts[line - 1] + len(lines[line - 1].encode("utf-8")[:col].decode("utf-8", "ignore"))
+
+    def span(node: ast.AST, repl: str = "...") -> None:
+        out.append((at(node.lineno, node.col_offset), at(node.end_lineno, node.end_col_offset), repl))
+
+    def plain(node: ast.expr) -> bool:
+        try:
+            ast.literal_eval(node)
+            return True
+        except (ValueError, TypeError, SyntaxError, RecursionError):
+            return False
+
+    def lambdas(nodes: list) -> None:
+        for node in nodes:
+            for sub in ast.walk(node) if node is not None else ():
+                if isinstance(sub, ast.Lambda):
+                    span(sub.body)
+
+    def function(node: ast.FunctionDef) -> None:
+        lambdas([node.args, node.returns, *node.decorator_list])
+        first = node.body[0]
+        docstring = isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str)
+        rest = node.body[1:] if docstring else node.body
+        if not rest:
+            return
+        end = at(node.end_lineno, node.end_col_offset)
+        line = rest[0].lineno
+        begin = at(line, rest[0].col_offset)
+        if not text[starts[line - 1]:begin].strip():  # the body has its own lines: drop the comments above too
+            above = line - 1
+            while above > node.lineno and (not lines[above - 1].strip() or lines[above - 1].lstrip().startswith("#")):
+                above -= 1
+            begin = starts[above - 1] + len(lines[above - 1])
+            out.append((begin, end, "\n" + " " * rest[0].col_offset + "..."))
+        else:
+            out.append((begin, end, "..."))
+
+    def body(stmts: list) -> None:
+        for st in stmts:
+            if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                function(st)
+            elif isinstance(st, ast.ClassDef):
+                lambdas([*st.bases, *st.keywords, *st.decorator_list])
+                body(st.body)
+            elif isinstance(st, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+                if st.value is not None and not plain(st.value):
+                    span(st.value)
+            elif isinstance(st, (ast.If, ast.For, ast.AsyncFor, ast.While, ast.With, ast.AsyncWith)) or hasattr(st, "handlers"):
+                for computed in (getattr(st, "iter", None), getattr(st, "test", None)):
+                    if computed is not None and not plain(computed):
+                        span(computed)
+                for item in getattr(st, "items", []):
+                    span(item.context_expr)
+                for block in ("body", "orelse", "finalbody"):
+                    body(getattr(st, block, []))
+                for handler in getattr(st, "handlers", []):
+                    body(handler.body)
+            elif not (isinstance(st, (ast.Pass, ast.Import, ast.ImportFrom))
+                      or isinstance(st, ast.Expr) and isinstance(st.value, ast.Constant)) and type(st).__name__ != "TypeAlias":
+                span(st)
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef):
+            body([node])  # an outer class is walked first; `elided` drops the spans of the second walk
+    return out
+
+
+def body_spans(text: str, rel: str) -> list[tuple[int, int, str]]:
+    """(start, end, replacement) for every member body and computed value in the types `text` declares."""
+    ext = os.path.splitext(rel)[1]
+    if ext == ".py":
+        return _python_spans(text)
+    code = mask_source(text, ext)
+    if ext == ".fs":
+        return _fsharp_spans(code)
+    out: list[tuple[int, int, str]] = []
+    keywords = {".go": None, ".rs": "trait", ".cs": "(?:class|record|struct|interface)"}.get(ext, SHAPE_KEYWORDS + "|object")
+    if keywords is None:
+        return out
+    done = 0
+    for m in re.finditer(r"\b(?:%s)\s+(?:(?:struct|class)\s+)?[A-Za-z_]\w*" % keywords, code):
+        if m.start() < done:
+            continue
+        open_, end = _decl_close(code, m.start(), ext)
+        if open_ is not None:
+            for group in re.finditer(r"\(", code[m.start():open_]):  # a base-constructor argument can hold a closure
+                k = m.start() + group.start()
+                _closure_spans(code, k, _match(code, k), ext, out)
+            _member_spans(text, code, open_, end - 1, ext, out)
+            done = end
+    return out
+
+
+def type_ranges(text: str, rel: str) -> dict[str, list[tuple[int, int]]]:
+    """Every declared type name of `text` with the (start, end) offsets of each declaration."""
+    ext = os.path.splitext(rel)[1]
+    found: dict[str, list[tuple[int, int]]] = {}
+    if ext == ".py":
+        tree, starts = _python_tree(text)
+        for node in ast.walk(tree):
+            name = node.name if isinstance(node, ast.ClassDef) else \
+                getattr(getattr(node, "name", None), "id", None) if type(node).__name__ == "TypeAlias" else None
+            if name:
+                first = min([node.lineno] + [d.lineno for d in getattr(node, "decorator_list", [])])
+                stop = starts[node.end_lineno] - 1 if node.end_lineno < len(starts) else len(text)
+                found.setdefault(name, []).append((starts[first - 1] + node.col_offset, stop))
+        return found
+    code = mask_source(text, ext)
+    kinds = SHAPE_KEYWORDS[:-1] + ("|object)" if ext in (".kt", ".scala") else ")")
+    for m in re.finditer(r"\b%s\s+(?:(?:struct|class)\s+)?([A-Za-z_]\w*)" % kinds, code):
+        found.setdefault(m.group(1), []).append((m.start(), _decl_close(code, m.start(), ext)[1]))
+    for m in CONST_DECL.finditer(code):
+        found.setdefault(m.group(1), []).append((m.start(), decl_end(code, m.start())))
+    return found
+
+
+def elided(text: str, spans: list[tuple[int, int, str]], lo: int, hi: int) -> str:
+    """text[lo:hi] with every span inside it replaced; a span that the slice cuts cannot be shown."""
+    out, at = [], lo
+    for a, b, repl in sorted(spans, key=lambda s: (s[0], -s[1])):
+        if b <= at or a >= hi:
+            continue
+        if a < at:
+            if b <= hi and a >= lo:
+                continue  # inside a span already replaced
+            raise Unreadable("a body crosses the edge of the slice")
+        if b > hi:
+            raise Unreadable("a body crosses the edge of the slice")
+        out.append(text[at:a] + repl)
+        at = b
+    out.append(text[at:hi])
+    return "".join(out)
+
+
+def body_free(text: str, rel: str, name: str) -> str:
+    """The first declaration of `name`, member bodies elided; "" when there is none."""
+    spans = type_ranges(text, rel).get(name)
+    if not spans:
+        return ""
+    return elided(text, body_spans(text, rel), text.rfind("\n", 0, spans[0][0]) + 1, spans[0][1])
 
 
 def declarations(text: str) -> dict[str, list[tuple[int, int]]]:
@@ -165,7 +540,8 @@ def symbol_ranges(src: list[str], symbols: list[str], path: str = "",
                  private_closure([(path, s) for s in symbols], lambda rel: text if rel == path else "",
                                  keep_roots=True)]
     else:
-        decls = declarations(text)
+        decls = type_ranges(text, path)
+    hidden = [] if ts else body_spans(text, path)
     want: set[str] = set()
     spans: list[tuple[int, int, bool]] = []
     while todo:
@@ -179,7 +555,7 @@ def symbol_ranges(src: list[str], symbols: list[str], path: str = "",
             continue
         private = name in top and not top[name]["exported"]
         for a, b in decls[name]:
-            todo.extend(code_names(text[a:b]))
+            todo.extend(code_names(elided(text, hidden, a, b)))  # a name only a body holds is not followed
             first = max(i for i in range(len(src)) if starts[i] <= a)
             last = max(i for i in range(len(src)) if starts[i] < max(b, a + 1))
             above = ("//",) if ts else ("///", "//", "/**", "*", "#", "@", "[")  # TS: the parser's span holds JSDoc
@@ -927,14 +1303,21 @@ def stage(root: str, ref: str, name: str, specs: list[str]) -> str:
             path, _, names = spec.partition("#")
             src = show(root, ref, path)
             missing: list[str] = []
-            ranges = symbol_ranges(src, [n for n in names.split(",") if n], path, missing)
+            try:
+                ranges = symbol_ranges(src, [n for n in names.split(",") if n], path, missing)
+                spans = [] if language_of(path) == "ts" else body_spans("".join(src), path)
+                slices = [(a, b, private, part_of(src, spans, a, b)) for a, b, private in ranges]
+            except Unreadable as exc:
+                raise SystemExit("stage_surface: %s cannot be read without its bodies (%s); nothing staged" % (path, exc))
             if not ranges:
                 raise SystemExit("stage_surface: no declaration of %s in %s" % (names, path))
             out.extend("<!-- %s -->\n" % line for line in missing)  # before the header: not a staged slice
-            for a, b, private in ranges:
+            for a, b, private, part in slices:
                 mark = " (%s)" % PRIVATE_MARK if private else ""
+                if part != "".join(src[a - 1:b]):
+                    mark = " (%s)" % BODY_MARK
                 out.append("<!-- stage_surface: %s @ %s lines %d-%d of %d%s -->\n" % (path, ref, a, b, len(src), mark))
-                out.extend(src[a - 1:b])
+                out.append(part)
                 if not out[-1].endswith("\n"):
                     out.append("\n")
             continue
@@ -952,6 +1335,25 @@ def stage(root: str, ref: str, name: str, specs: list[str]) -> str:
     return target
 
 
+def part_of(src: list[str], spans: list[tuple[int, int, str]], a: int, b: int) -> str:
+    """Lines a..b of `src` with the bodies of `spans` elided."""
+    lo = len("".join(src[:a - 1]))
+    return elided("".join(src), spans, lo, lo + len("".join(src[a - 1:b])))
+
+
+def _expected(src: list[str], meta: dict) -> list[str] | None:
+    """The lines a staged part must hold: the source's bytes, or for a part marked so the source with
+    its bodies elided. None when the source cannot be read that way."""
+    a, b = int(meta["a"]), int(meta["b"])
+    if BODY_MARK not in (meta.get("mark") or ""):
+        return [l.rstrip("\n") for l in src[a - 1:b]]
+    try:
+        part = part_of(src, body_spans("".join(src), meta["path"]), a, b)
+    except Unreadable:
+        return None
+    return [l.rstrip("\n") for l in part.splitlines(keepends=True)]
+
+
 def check(root: str, file: str) -> list[str]:
     bad: list[str] = []
     parts = parts_of(open(file, encoding="utf-8", errors="replace").read())
@@ -962,13 +1364,69 @@ def check(root: str, file: str) -> list[str]:
         src = show(root, meta["ref"], meta["path"])
         if len(src) != n:
             bad.append("%s: %s has %d lines at %s, header says %d" % (file, meta["path"], len(src), meta["ref"], n))
-        elif [l.rstrip("\n") for l in src[a - 1:b]] != [l.rstrip("\n") for l in body]:
+        elif _expected(src, meta) != [l.rstrip("\n") for l in body]:
             bad.append("%s: %s lines %d-%d differ from the source (%d staged, %d expected)"
-                       % (file, meta["path"], a, b, len(body), b - a + 1))
+                       % (file, meta["path"], a, b, len(body), len(_expected(src, meta) or [])))
         elif not balanced(body, meta["path"]):
             bad.append("%s: %s lines %d-%d end mid-item (unbalanced brackets); widen the range"
                        % (file, meta["path"], a, b))
     return bad
+
+
+# (label, file name, type, source, shape words that stay); every `SECRET` is inside a body or a computed value
+BODY_CASES = [
+    ("rs trait default", "a.rs", "T", "pub trait T {\n    fn f(&self) -> u32 { self.x * SECRET }\n}\n", ["fn f(&self) -> u32"]),
+    ("rs brace on the next line", "b.rs", "T",
+     "pub trait T {\n    fn f<X>(&self) -> u32\n    where\n        X: Copy,\n    {\n        SECRET\n    }\n    fn g(&self);\n}\n",
+     ["X: Copy", "fn g(&self);"]),
+    ("rs braces in strings", "c.rs", "T",
+     "pub trait T {\n    fn f<'a>(&self, s: &'a str) { let c = '{'; let s = \"}\"; /* } */ SECRET }\n    fn g(&self) -> u8;\n}\n",
+     ["s: &'a str", "fn g(&self) -> u8;"]),
+    ("rs trait consts and macro", "d.rs", "T",
+     "pub trait T {\n    type Item: Iterator<Item = u8>;\n    const X: fn() -> u32 = || SECRET;\n    const Y: u32 = SECRET + 1;\n"
+     "    const Z: u32 = 4;\n    forward! { fn f() { SECRET } }\n}\n",
+     ["type Item: Iterator<Item = u8>;", "const Y: u32 = ...;", "const Z: u32 = 4;"]),
+    ("rs struct shape", "e.rs", "S", "pub enum S {\n    A { x: u8 },\n    B(u32),\n}\nfn f() { SECRET }\n",
+     ["A { x: u8 }", "B(u32)"]),
+    ("cs interface", "a.cs", "I",
+     "public interface I\n{\n    int F() { return SECRET; }\n    int G()\n    {\n        return SECRET;\n    }\n    int H => SECRET;\n"
+     "    int P { get { return SECRET; } set => SECRET = value; }\n    int K() => SECRET;\n    int Q { get; set; }\n"
+     "    static bool operator ==(I a, I b) => SECRET;\n}\n",
+     ["int F()", "int Q { get; set; }", "int P"]),
+    ("cs class", "b.cs", "C",
+     "public class C\n{\n    public void F<T>() where T : class\n    {\n        SECRET();\n    }\n    public C(int x) : base(x) { SECRET(); }\n"
+     "    private Func<int> f = () => SECRET;\n    public int N { get; } = SECRET;\n    public const int M = 3;\n"
+     "    public class Inner { public int Id; int Z() { return SECRET; } }\n}\n",
+     ["F<T>() where T : class", "const int M = 3;", "public int Id;", "{ get; }"]),
+    ("java", "a.java", "C",
+     "public class C {\n    @Override\n    public void f() throws Exception {\n        SECRET();\n    }\n    static { SECRET(); }\n"
+     "    enum E { A { int g() { return SECRET; } } }\n    Runnable r = new Runnable() { public void run() { SECRET(); } };\n}\n",
+     ["public void f() throws Exception", "enum E"]),
+    ("go type before funcs", "a.go", "ID", "type ID string\n\nfunc (i ID) F() string {\n    return SECRET\n}\n", ["type ID string"]),
+    ("kt declaration without braces", "a.kt", "A", "data class A(val x: Int)\n\nfun f() = SECRET\nfun g(): Int {\n    return SECRET\n}\n",
+     ["data class A(val x: Int)"]),
+    ("kt members", "b.kt", "A",
+     "class A {\n    fun f(): Int = SECRET\n    val x: Int get() = SECRET\n    init { SECRET() }\n"
+     "    fun g(a: Int) = when (a) {\n        1 -> SECRET\n        else -> SECRET\n    }\n    val y =\n        SECRET\n"
+     "    fun h(): Int\n}\n",
+     ["fun f(): Int", "fun h(): Int"]),
+    ("swift", "a.swift", "A",
+     "struct A {\n    var x: Int { SECRET }\n    func f() -> Int\n    {\n        SECRET\n    }\n    static func < (a: A, b: A) -> Bool { SECRET }\n"
+     "    var y = SECRET()\n    var z: Int { get set }\n}\n",
+     ["func f() -> Int", "{ get set }"]),
+    ("scala", "a.scala", "A",
+     "trait A {\n  def f: Int = SECRET\n  def g(x: Int) = x match\n    case 1 => SECRET\n  def h =\n    val y = SECRET\n    y\n  def k: Int => Int\n}\n",
+     ["def f: Int", "def k: Int => Int"]),
+    ("fs", "a.fs", "A", "type A() =\n    let z = SECRET\n    member this.F() = SECRET\n    member this.G() =\n        SECRET\n    abstract H: int -> int\n",
+     ["member this.F()", "abstract H: int -> int"]),
+    ("py methods", "a.py", "A",
+     "class A:\n    x: int = SECRET()\n    f = lambda s: SECRET\n    n: int = 3\n\n    @property\n    def p(self): return SECRET\n\n"
+     "    async def q(\n        self,\n    ) -> int:\n        \"\"\"Doc.\"\"\"\n        # SECRET\n        return SECRET\n\n"
+     "    class N:\n        def g(self, k=lambda: SECRET):\n            return SECRET\n\n    if True:\n        def r(self):\n            return SECRET\n",
+     ["n: int = 3", "def p(self)", "Doc.", "class N:", "def r(self)"]),
+    ("py multiline bases", "b.py", "A", "class A(\n    B,\n):\n    def f(self) -> int:\n        return SECRET\n", ["B,", "def f(self) -> int:"]),
+    ("py trailing comment", "c.py", "A", "class A(B):  # c\n    def f(self):\n        return SECRET\n", ["def f(self)"]),
+]
 
 
 def selftest() -> int:
@@ -1015,6 +1473,26 @@ def selftest() -> int:
         ok("a symbol stages its declaration chain", "record Used" in sym and "record LeafNode" in sym, sym)
         ok("a symbol leaves unreached declarations out", "Other" not in sym and "Wide" not in sym, sym)
         ok("a symbol surface checks clean", check(tmp, stage(tmp, "HEAD", "sym", ["big.cs#Used"])) == [])
+        # --- no member body reaches a blind author, in a view or a staged `PATH#Type` part ---
+        for label, rel, name, src, keep in BODY_CASES:
+            seen = "".join(body_free(src, rel, name))
+            ok("%s: no body" % label, "SECRET" not in seen, seen)
+            ok("%s: the shape stays" % label, all(k in seen for k in keep), seen)
+            with open(os.path.join(tmp, rel), "w") as fh:
+                fh.write(src)
+            git("add", rel)
+            git("commit", "-qm", "b")
+            part = stage(tmp, "HEAD", "body", ["%s#%s" % (rel, name)])
+            text = open(part).read()
+            ok("%s: no body staged" % label, "SECRET" not in text, text)
+            ok("%s: the staged part checks clean" % label, check(tmp, part) == [], check(tmp, part))
+        with open(os.path.join(tmp, "dep.cs"), "w") as fh:
+            fh.write("public class UsesIt { SeenShape Get() { return new HiddenShape().X; } }\npublic record SeenShape(int A);\n"
+                     "public record HiddenShape(int X);\n")
+        git("add", "dep.cs")
+        git("commit", "-qm", "dep")
+        dep = open(stage(tmp, "HEAD", "dep", ["dep.cs#UsesIt"])).read()
+        ok("a type only a body names is not reached", "record SeenShape" in dep and "record HiddenShape" not in dep, dep)
         zod = ("import { z } from \"zod\"\n\n"
                "export const CreateUser = z.strictObject({\n  name: z.string().max(40),\n  age: z.number().min(18),\n})\n\n"
                "export type CreateUser = z.infer<typeof CreateUser>\n\n"

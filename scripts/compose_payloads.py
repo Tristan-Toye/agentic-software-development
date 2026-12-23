@@ -1755,109 +1755,43 @@ def tree_read(root: str, ref: str | None, rel: str) -> str:
         return ""
 
 
-def _block_end_braces(lines: list[str], start: int) -> int:
-    depth, seen = 0, False
-    for n in range(start, len(lines)):
-        code = re.sub(r'"(?:\\.|[^"\\])*"', '""', lines[n])
-        code = re.sub(r"//.*$", "", code)
-        depth += code.count("{") - code.count("}")
-        seen = seen or "{" in code
-        if seen and depth <= 0:
-            return n
-        if not seen and code.rstrip().endswith(";"):
-            return n  # a bodiless declaration (a positional record)
-    return min(len(lines) - 1, start + TYPE_VIEW_MAX_LINES)
-
-
-def _elide_brace_bodies(block: list[str]) -> list[str]:
-    """Inside a type body (depth >= 1), a `{ ... }` that follows `)` or `=>` is
-    a member body and becomes `{ ... }`; the type's own braces and property
-    accessors (`{ get; set; }`) stay."""
-    text = "\n".join(block)
-    out: list[str] = []
-    depth, i = 0, 0
-    while i < len(text):
-        ch = text[i]
-        if ch == "{":
-            before = "".join(out).rstrip()
-            if depth >= 1 and (before.endswith(")") or before.endswith("=>")):
-                level, j = 1, i + 1
-                while j < len(text) and level:
-                    level += (text[j] == "{") - (text[j] == "}")
-                    j += 1
-                out.append("{ ... }")
-                i = j
-                continue
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-        out.append(ch)
-        i += 1
-    return "".join(out).split("\n")
-
-
-def _python_view(lines: list[str], start: int) -> list[str]:
-    """A Python class: its lines with every def body replaced by `...`, a
-    leading docstring kept."""
-    indent = len(lines[start]) - len(lines[start].lstrip())
-    block = [lines[start]]
-    for n in range(start + 1, len(lines)):
-        if lines[n].strip() and len(lines[n]) - len(lines[n].lstrip()) <= indent:
-            break
-        block.append(lines[n])
-    out: list[str] = []
-    n = 0
-    while n < len(block):
-        m = re.match(r"^(\s*)(?:async\s+)?def\s", block[n])
-        if not m:
-            out.append(block[n])
-            n += 1
-            continue
-        body_indent = len(m.group(1))
-        sig_end = n
-        while sig_end < len(block) - 1 and not block[sig_end].rstrip().endswith(":"):
-            sig_end += 1
-        out.extend(block[n:sig_end + 1])
-        j = sig_end + 1
-        while j < len(block) and (not block[j].strip() or len(block[j]) - len(block[j].lstrip()) > body_indent):
-            j += 1
-        k = sig_end + 1
-        if k < j and block[k].lstrip().startswith(('"""', "'''")):
-            quote = block[k].lstrip()[:3]
-            end = k
-            if block[k].count(quote) < 2:
-                end = k + 1
-                while end < j and quote not in block[end]:
-                    end += 1
-            out.extend(block[k:end + 1])
-        out.append(" " * (body_indent + 4) + "...")
-        n = j
-    return out
-
-
 def type_view(text: str, name: str, rel: str = "") -> str:
     """The declaration of `name` in `text`, its leading doc comments and
     attributes included, member bodies elided; "" when it is not declared.
-    A TS/JS file (by `rel`) is read by stage_surface's scanner view."""
+    A TS/JS file (by `rel`) is read by stage_surface's scanner view, every
+    other language by its body spans. A source that cannot be read that way
+    gives the declaration's first line only, never a body."""
     if ss.language_of(rel) == "ts":
         view = ss.ts_view(text, name).split("\n")
         if len(view) > TYPE_VIEW_MAX_LINES:
             view = view[:TYPE_VIEW_MAX_LINES] + ["// ... view cut at %d lines; the file holds the rest" % TYPE_VIEW_MAX_LINES]
         return "\n".join(view)
     lines = text.split("\n")
-    pattern = re.compile(r"\b" + TYPE_DECL_KEYWORDS + r"\s+(?:(?:struct|class)\s+)?" + re.escape(name) + r"\b")
-    start = next((n for n, l in enumerate(lines) if pattern.search(l) and not l.lstrip().startswith(TYPE_COMMENT_START)), None)
-    if start is None:
-        return ""
-    head = start
+    readable = True
+    try:
+        ranges = ss.type_ranges(text, rel).get(name)
+        if not ranges:
+            return ""
+        start, end = ranges[0]
+        spans = ss.body_spans(text, rel)
+        first = text.count("\n", 0, start)
+    except ss.Unreadable:
+        pattern = re.compile(r"\b" + TYPE_DECL_KEYWORDS + r"\s+(?:(?:struct|class)\s+)?" + re.escape(name) + r"\b")
+        first = next((n for n, l in enumerate(lines) if pattern.search(l) and not l.lstrip().startswith(TYPE_COMMENT_START)), None)
+        if first is None:
+            return ""
+        readable = False
+    head = first
     while head > 0 and lines[head - 1].strip().startswith(("///", "//", "#", "[", "@", "*", "/**", "/*")):
         head -= 1
-    if lines[start].lstrip().startswith("class ") and lines[start].rstrip().endswith(":"):
-        body = _python_view(lines, start)
-    else:
-        end = _block_end_braces(lines, start)
-        body = _elide_brace_bodies(lines[start:end + 1])
-    view = lines[head:start] + body
+    if readable:
+        lo = sum(len(l) + 1 for l in lines[:head])
+        try:
+            view = ss.elided(text, spans, lo, end).split("\n")
+        except ss.Unreadable:
+            readable = False
+    if not readable:
+        view = lines[head:first] + [re.split(r"[{=]", lines[first])[0].rstrip(), "// ... view not read; the file holds the declaration"]
     if len(view) > TYPE_VIEW_MAX_LINES:
         view = view[:TYPE_VIEW_MAX_LINES] + ["// ... view cut at %d lines; the file holds the rest" % TYPE_VIEW_MAX_LINES]
     return "\n".join(view)
@@ -3997,6 +3931,11 @@ def selftest_blind_inputs(failures: list[str]) -> None:
         support = parsed_field(text, "SUPPORT") or ""
         check("#401: the record the handler reads is pasted into SUPPORT", rc == 0 and "record DecisionRecord(string Id, int Score);" in support, support[:300])
         check("#401: the port is pasted into SUPPORT", "interface IRevisionStore" in support and "Task<DecisionRecord> Load(string id);" in support)
+        for label, rel, name, source, keep in ss.BODY_CASES:
+            view = type_view(source, name, rel)
+            check("type view, %s: no body, shape kept" % label, "SECRET" not in view and all(k in view for k in keep), view)
+        view = type_view("pub trait T {\n    fn f() { SECRET \"\n", "T", "a.rs")
+        check("type view of a source that cannot be read: the first line only", view.startswith("pub trait T\n") and "SECRET" not in view, view)
         check("#401: the key helper named in prose is pasted, its body elided", "class KeyHelper" in support and "public static string Key(string id)" in support and "{ ... }" in support and "KEYBODY" not in support, support)
         check("#401: a type no declaration exists for is listed by name, not dropped",
               "UNRESOLVED-TYPES" in support and "MissingThing" in support and "MissingThing" in out, support)

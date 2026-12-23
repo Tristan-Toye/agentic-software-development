@@ -284,6 +284,12 @@ staged contract can never leak into a commit.
   slice, not a whole file: `stage_surface.py stage --root X --ref <sha>
   --name <n> PATH#Type[,Type2]` writes only those declarations and the
   same-file declarations they reach, with their doc comments.
+- **A `PATH#Type` part holds no member body.** In all languages but
+  TypeScript and JavaScript, `stage_surface.py` replaces each body in the
+  type, and each value that is not a literal. The header of the part then
+  says `bodies elided`, and `check` accepts it. If the script cannot read the
+  file, it stages nothing. A `PATH:A-B` part is always verbatim, so do not
+  stage a range that holds a body.
 - **`SUPPORT` stages a module-private declaration that a staged type reaches
   (#929).** In TypeScript and JavaScript, `export type X = z.infer<typeof
   privateShape>` gives no shape, and no import can name `privateShape`.
