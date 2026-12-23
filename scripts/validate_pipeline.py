@@ -3786,7 +3786,7 @@ def selftest() -> int:
         plan_gates_ok = selftest_plan_gate_wiring() and plan_gates.selftest() == 0
         envoy_adr_ok = selftest_envoy_adr()
         owner_grammar_ok = selftest_owner_grammar()
-        pr_gate_ok = selftest_pr_gate_dossier()
+        lookup_ok = selftest_dossier_lookup()
         return (
             rc
             if (
@@ -3815,7 +3815,7 @@ def selftest() -> int:
                 and proofs_ok
                 and envoy_adr_ok
                 and owner_grammar_ok
-                and pr_gate_ok
+                and lookup_ok
             )
             else 1
         )
@@ -6528,15 +6528,41 @@ def parse_diagrams_new(text: str) -> list[str]:
     return stems
 
 
+def pr_gate_dossier(root: Path, value: str) -> Path:
+    """The dossier file of one `--dossier` VALUE, for the PR gate, the diagram gate and plain validation. A VALUE that
+    names a file (absolute, or relative to the working directory) is read as given; an ID resolves in ROOT and in its
+    main checkout (`driver_common.resolve_dossier`): in local mode a build worktree holds no `.discovery/`. ROOT comes
+    first, so its own copy wins a tie. Raises dc.Surprise."""
+    if value.endswith(".md") or os.sep in value:
+        if not os.path.isfile(value):
+            raise dc.Surprise(f"no dossier file at {value}")
+        return Path(value).resolve()
+    return Path(dc.resolve_dossier(str(root), value, also=(dc.main_checkout(str(root)),))).resolve()
+
+
+def find_dossier(root: Path, value: str | None) -> tuple[Path | None, str]:
+    """(`pr_gate_dossier`, "") or (None, why there is none), for a reader that only notes a missing dossier."""
+    if not value:
+        return None, ""
+    try:
+        return pr_gate_dossier(root, value), ""
+    except dc.Surprise as exc:
+        return None, str(exc)
+
+
+def dossier_checkout(path: Path) -> Path | None:
+    """The checkout of a `<tree>/.discovery/dossiers/<file>` PATH; None for a file kept anywhere else."""
+    if path.parent.name == "dossiers" and path.parent.parent.name == ".discovery":
+        return path.parents[2]
+    return None
+
+
 def dossier_new_diagrams(root: Path, dossier_id: str | None) -> list[str]:
     """Stems the dossier's `Diagrams new:` line lists; [] for `none`, no dossier or no line (an older dossier has none)."""
-    if not dossier_id:
+    path, _ = find_dossier(root, dossier_id)
+    if not path:
         return []
-    ddir = root / ".discovery" / "dossiers"
-    files = sorted(ddir.glob(f"{dossier_id}-*.md")) if ddir.is_dir() else []
-    if not files:
-        return []
-    m = DIAGRAMS_NEW_RE.search(files[0].read_text())
+    m = DIAGRAMS_NEW_RE.search(path.read_text())
     return parse_diagrams_new(m.group(1)) if m else []
 
 
@@ -6592,12 +6618,12 @@ def dossier_diagrams(root: Path, dossier_id: str | None) -> tuple[list[str] | No
     """(stems the dossier's `Diagrams affected:` line lists, note). None = no dossier or no line; [] = `none`."""
     if not dossier_id:
         return None, ""
-    files = sorted((root / ".discovery" / "dossiers").glob(f"{dossier_id}-*.md")) if (root / ".discovery" / "dossiers").is_dir() else []
-    if not files:
-        return None, f"diagram gate: dossier {dossier_id} not found under .discovery/dossiers; its `Diagrams affected:` line was not read"
-    m = DIAGRAMS_AFFECTED_RE.search(files[0].read_text())
+    path, why = find_dossier(root, dossier_id)
+    if not path:
+        return None, f"diagram gate: {why}; its `Diagrams affected:` line was not read"
+    m = DIAGRAMS_AFFECTED_RE.search(path.read_text())
     if not m:
-        return None, f"diagram gate: {files[0].name} has no `Diagrams affected:` line"
+        return None, f"diagram gate: {path.name} has no `Diagrams affected:` line"
     return parse_diagrams_affected(m.group(1)), ""
 
 
@@ -6605,13 +6631,10 @@ DRAFTABLE_VIEWS = ("c1", "c4", "seq")
 
 
 def _dossier_line(root: Path, dossier_id: str | None, rx) -> str | None:
-    if not dossier_id:
+    path, _ = find_dossier(root, dossier_id)
+    if not path:
         return None
-    ddir = root / ".discovery" / "dossiers"
-    files = sorted(ddir.glob(f"{dossier_id}-*.md")) if ddir.is_dir() else []
-    if not files:
-        return None
-    m = rx.search(files[0].read_text())
+    m = rx.search(path.read_text())
     return m.group(1) if m else None
 
 
@@ -6658,10 +6681,18 @@ def affected_diagrams_stage3(root: Path, base: str, dossier_id: str | None = Non
 
 def stage3_settlements(root: Path, dossier_id: str | None) -> tuple[dict[str, str], set[str]]:
     """({stem: reason} the stage-3 review settled as `unchanged`, {stems} with a draft of the existing diagram) of a dossier's
-    `.discovery/visual-review/<ID>/` (parts.json and arch/*.json with meta.updates_existing). Empty when there was no stage-3 review."""
+    `.discovery/visual-review/<ID>/` (parts.json and arch/*.json with meta.updates_existing), in ROOT or else in the dossier's
+    checkout. Empty when there was no stage-3 review."""
     if not dossier_id:
         return {}, set()
+    path, _ = find_dossier(root, dossier_id)
+    if path:
+        found = re.match(r"W-\d+", path.name)
+        dossier_id = found.group(0) if found else dossier_id
     vdir = root / ".discovery" / "visual-review" / dossier_id
+    home = dossier_checkout(path) if path else None
+    if home and not vdir.is_dir():
+        vdir = home / ".discovery" / "visual-review" / dossier_id
     unchanged: dict[str, str] = {}
     drafts: set[str] = set()
     try:
@@ -6769,6 +6800,9 @@ def diagram_gate_run(root: Path, base: str, dossier_id: str | None = None, pr_te
                      if p.startswith("docs/architecture/") and p.endswith((".json", ".md"))}
     code_changed = {p for p in changed if not p.startswith("docs/architecture/")}
     unchanged3, drafts3 = stage3_settlements(root, dossier_id)
+    named = find_dossier(root, dossier_id)[0]
+    found = re.match(r"W-\d+", named.name) if named else None
+    promote_id = found.group(0) if found else dossier_id
 
     def settled(stem: str, what: str) -> bool:
         """A REVIEW the stage-3 visual review already answered: `unchanged` (the owner saw the statement) or an approved draft."""
@@ -6777,7 +6811,7 @@ def diagram_gate_run(root: Path, base: str, dossier_id: str | None = None, pr_te
             return True
         if stem in drafts3:
             notes.append(f"REVIEW: {stem} {what}; the owner approved an update at stage 3: apply it "
-                         f"(`vr_promote.py --dossier-id {dossier_id} --stem {stem} --repo .`; DIVERGED, STALE-ANCHOR or STALE-APPROVAL "
+                         f"(`vr_promote.py --dossier-id {promote_id} --stem {stem} --repo .`; DIVERGED, STALE-ANCHOR or STALE-APPROVAL "
                          "means the code moved since: the owner approves the updated draft again)")
             return True
         return False
@@ -7013,10 +7047,10 @@ def selftest_diagram_gate() -> bool:
     return not fails
 
 
-def selftest_pr_gate_dossier() -> bool:
-    """--pr-gate from a build worktree with no `.discovery/`: an ID resolves in the main checkout, a path is read as
-    given. The MOVED-CRITERION line with no URL is the proof of which file the gate read."""
-    print("\n--- selftest: the PR gate finds its dossier ---")
+def selftest_dossier_lookup() -> bool:
+    """--pr-gate, plain --dossier, --pre-fanout and --diagram-gate from a build worktree with no `.discovery/`: an ID
+    resolves in the main checkout, a path is read as given. A line only that dossier holds proves which file was read."""
+    print("\n--- selftest: the gates and validation find their dossier ---")
     if not shutil.which("git"):
         print("SKIP  git not found; the PR gate scenario was not run")
         return True
@@ -7024,7 +7058,7 @@ def selftest_pr_gate_dossier() -> bool:
 
     def case(name: str, cond: bool, detail: str = "") -> None:
         nonlocal ok
-        print(("PASS  " if cond else "FAIL  ") + "pr gate: " + name + ("" if cond else f"\n{detail}"))
+        print(("PASS  " if cond else "FAIL  ") + "dossier lookup: " + name + ("" if cond else f"\n{detail}"))
         ok = ok and cond
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -7066,18 +7100,56 @@ def selftest_pr_gate_dossier() -> bool:
         case("a path with no file is a defect that names it", "DEFECT" in got and "W-099-none.md" in got and "CRASH" not in got, got)
         got = gate("W-099")
         case("an unknown ID is a defect", "DEFECT" in got and "W-099" in got, got)
+
+        def run(*argv: str) -> str:
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                try:
+                    main(["--root", str(wt), *argv])
+                except Exception as exc:
+                    print(f"CRASH {type(exc).__name__}: {exc}")
+            return buf.getvalue()
+
+        for label, value in (("an ID", "W-014"), ("an absolute path", str(dossier))):
+            got = run("--dossier", value)
+            case(f"plain --dossier takes {label}", "checked 1 dossier(s)" in got, got)
+        got = run("--dossier", "W-099")
+        case("plain --dossier: an unknown ID is a defect", "DEFECT" in got and "W-099" in got and "CRASH" not in got, got)
+
+        # --pre-fanout from the worktree runs as it does from the main checkout: that root, this worktree
+        seen: list = []
+        real = globals()["check_pre_fanout"]
+        globals()["check_pre_fanout"] = lambda *a: seen.append(a) or 0
+        try:
+            got = run("--dossier", "W-014", "--pre-fanout")
+        finally:
+            globals()["check_pre_fanout"] = real
+        case("--pre-fanout takes the dossier's checkout as root and --root as the worktree",
+             seen == [(dossier.resolve(), main_tree.resolve(), wt.resolve())], f"{seen}\n{got}")
+
+        # the diagram gate: the dossier's line and its stage-3 answers both live in the main checkout
+        arch = wt / "docs" / "architecture"
+        arch.mkdir(parents=True)
+        (arch / "c4-a.json").write_text(json.dumps({"nodes": [], "edges": []}))
+        dossier.write_text(GOOD_DOSSIER.replace("## Build log", "Diagrams affected: c4-a, c4-zz\n\n## Build log", 1))
+        vr = main_tree / ".discovery" / "visual-review" / "W-014"
+        vr.mkdir(parents=True)
+        (vr / "parts.json").write_text(json.dumps({"unchanged": [{"stem": "c4-a", "reason": "only a body moved"}]}))
+        for label, value in (("an ID", "W-014"), ("an absolute path", str(dossier))):
+            got = run("--diagram-gate", "--base", "main", "--dossier", value)
+            case(f"the diagram gate takes {label}: the dossier's line is read", "dossier lists diagram c4-zz" in got, got)
+            case(f"the diagram gate takes {label}: the stage-3 answer is found",
+                 "SETTLED at stage 3: diagram c4-a unchanged" in got, got)
+        got = run("--diagram-gate", "--base", "main", "--dossier", "W-099")
+        case("the diagram gate says an unknown ID was not read", "W-099" in got and "was not read" in got, got)
+
+        # committed mode: with build logs of equal length, --root's own copy is the one read
+        own = wt / ".discovery" / "dossiers"
+        own.mkdir(parents=True)
+        (own / "W-014-flush.md").write_text(dossier.read_text().replace("c4-zz", "c4-own"))
+        got = run("--diagram-gate", "--base", "main", "--dossier", "W-014")
+        case("--root's copy wins a tie with the main checkout's", "c4-own" in got and "c4-zz" not in got, got)
     return ok
-
-
-def pr_gate_dossier(root: Path, value: str) -> Path:
-    """The dossier file `--pr-gate` reads. VALUE that names a file (absolute, or relative to the working directory)
-    is read as given; an ID resolves in the main checkout and in ROOT (`driver_common.resolve_dossier`): in local
-    mode a build worktree holds no `.discovery/`. Raises dc.Surprise."""
-    if value.endswith(".md") or os.sep in value:
-        if not os.path.isfile(value):
-            raise dc.Surprise(f"no dossier file at {value}")
-        return Path(value).resolve()
-    return Path(dc.resolve_dossier(dc.main_checkout(str(root)), value, also=(str(root),)))
 
 
 def run_pr_gate(root: Path, base: str, dossier_id: str, pr_body: str,
@@ -7111,7 +7183,7 @@ def main(argv: list[str] | None = None) -> int:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     ap.add_argument("--root", default=".", help="repository root (default: .)")
-    ap.add_argument("--dossier", help="one dossier ID, e.g. W-014 (--pr-gate also takes the dossier file path)")
+    ap.add_argument("--dossier", help="one dossier, e.g. W-014, or its file path")
     ap.add_argument("--adr", help="one ADR ID, e.g. ADR-0007")
     ap.add_argument("--all", action="store_true", help="every dossier and ADR")
     ap.add_argument(
@@ -7301,16 +7373,17 @@ def main(argv: list[str] | None = None) -> int:
     targets_a: list[Path] = []
 
     if args.dossier:
-        targets_d = sorted(dossier_dir.glob(f"{args.dossier}-*.md"))
-        if not targets_d:
-            print(f"DEFECT  no dossier matches '{args.dossier}' in {dossier_dir}")
+        try:
+            targets_d = [pr_gate_dossier(root, args.dossier)]
+        except dc.Surprise as exc:
+            print(f"DEFECT  {exc}")
             return 1
         if args.pre_fanout:
-            return check_pre_fanout(
-                targets_d[0],
-                root,
-                Path(args.worktree).resolve() if args.worktree else None,
-            )
+            worktree = Path(args.worktree).resolve() if args.worktree else None
+            home = dossier_checkout(targets_d[0])
+            if home and home != root:  # --root is the build worktree, the dossier lives in another checkout
+                return check_pre_fanout(targets_d[0], home, worktree or root)
+            return check_pre_fanout(targets_d[0], root, worktree)
     elif args.pre_fanout:
         print("DEFECT  --pre-fanout requires --dossier <ID>")
         return 1
