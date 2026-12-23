@@ -103,6 +103,25 @@ for (const c of [
   "cat <<EOF\npkill x\nEOF", "bash build.sh <<EOF\npkill x\nEOF", "python3 <<EOF\npkill x\nEOF",
 ]) check(`kill by name allowed: ${c}`, killByName(c) === undefined)
 
+for (const c of [
+  'P=$(pgrep x); xargs kill <<< "$P"', "xargs kill < <(pgrep x)", "P=$(pgrep x); xargs kill <<EOF\n$P\nEOF", "xargs kill <<EOF\n$(pgrep x)\nEOF",
+  "xargs -r kill -9 <<< $(pidof x)", 'P=$(pgrep x); cat <<< "$P" | xargs kill', 'P=$(pgrep x); kill $(echo $P)',
+  "P=$(pgrep x); for p in $P; do kill $p; done", 'P=$(pgrep x); for p in "${P}"; do kill -9 "$p"; done',
+  "while read p; do kill $p; done < <(pgrep x)", 'P=$(pgrep x); while read p; do kill $p; done <<< "$P"', "{ xargs kill; } < <(pgrep x)",
+  "for n in a b; do pgrep $n; done | xargs kill", "if true; then pgrep x; fi | xargs kill", "while true; do pidof x; break; done | xargs kill",
+  "for n in a; do if true; then pgrep $n; fi; done | xargs kill", 'find . -exec sh -c "pkill x" \\;', "find . -execdir bash -c 'killall x' +",
+  'bash <<< "pkill x"', "sh -s <<< 'kill $(pgrep x)'",
+  "mapfile -t A < <(pgrep x); kill ${A[@]}", 'P=$(pgrep x); readarray -t A <<< "$P"; kill "${A[@]}"',
+  "for i in 1; do while read p; do kill $p; done < <(pgrep x); done", "{ while read p; do kill $p; done; } < <(pgrep x)",
+]) check(`kill by name refused: ${c}`, killByName(c) !== undefined)
+for (const c of [
+  'P=$!; xargs kill <<< "$P"', 'xargs kill <<< "123 456"', "xargs kill < pids.txt", "xargs kill < <(cat pids.txt)", "xargs kill <<EOF\n123\nEOF",
+  "P=$(pgrep x); xargs kill <<'EOF'\n$P\nEOF", "P=$(pgrep x); xargs echo <<< \"$P\"", "P=$(cat x.pid); for p in $P; do kill $p; done",
+  "while read p; do kill $p; done < pids.txt", "pgrep x; for p in 1 2; do kill $p; done", "for n in a; do pgrep $n; done; echo 1 | xargs kill",
+  "if pgrep x; then echo up; fi; cat x.pid | xargs kill", "for n in a b; do echo $n; done | xargs kill", 'find . -exec sh -c "echo pkill" \\;',
+  'bash <<< "echo pkill"', 'cat <<< "pkill x"', 'bash run.sh <<< "pkill x"',
+]) check(`kill by name allowed: ${c}`, killByName(c) === undefined)
+
 // ---- the hook, as Claude Code runs it ---------------------------------------------------------------------------
 const tmp = mkdtempSync(join(tmpdir(), "bashrules-"))
 const fake = join(tmp, "plugin")

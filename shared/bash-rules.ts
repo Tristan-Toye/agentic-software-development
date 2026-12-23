@@ -99,9 +99,33 @@ export function decide(rules: Rule[], command: string): Rule | undefined {
 const MAX_DEPTH = 6
 
 // Per command (keyed by its words array): the commands of the substitutions in its words, the earlier stages of its
-// pipeline (a `{ }` or `( )` group counts as all its commands), and its heredoc bodies. Only the kill-by-name rule
-// asks for it.
-type Trace = { fed: Map<string[], string[][]>; up: Map<string[], string[][]>; docs: Map<string[], string[]> }
+// pipeline (a group or a compound command counts as all its commands), its here-strings and heredoc bodies, and for
+// a command inside groups the commands that close them (`done < <(...)` feeds the whole loop). `expand` is false for a
+// quoted heredoc, whose `$x` is text. Only the kill-by-name rule asks for it.
+type Trace = {
+  fed: Map<string[], string[][]>
+  up: Map<string[], string[][]>
+  input: Map<string[], { text: string; expand: boolean }[]>
+  closers: Map<string[], string[][]>
+}
+
+const addInput = (trace: Trace | undefined, owner: string[], text: string, expand: boolean) =>
+  trace?.input.set(owner, [...(trace.input.get(owner) ?? []), { text, expand }])
+
+// The words that may stand before the keyword that opens a compound command, and the keywords.
+const BEFORE_OPENER = new Set(["then", "else", "elif", "do", "!", "time", "{"])
+const OPENERS = new Set(["for", "while", "until", "if", "select"])
+const CLOSERS = new Set(["done", "fi", "}"])
+
+// How many groups a command opens: each `{` and compound keyword at its head.
+function opened(words: string[]): number {
+  let n = 0
+  for (const w of words) {
+    if (w === "{" || OPENERS.has(w)) n++
+    if (!BEFORE_OPENER.has(w)) break
+  }
+  return n
+}
 
 // Every simple command of a line, as its words (quotes removed), including those inside substitutions.
 export function commandsOf(line: string, depth = 0, trace?: Trace): string[][] {
@@ -127,12 +151,14 @@ class Scanner {
     let fed: string[][] = [] // commands of this command's substitutions
     let up: string[][] = [] // earlier stages of this pipeline
     let last: string[][] = [] // the command or group that ended last
-    const groups: { start: number; up: string[][] }[] = [] // open `{ }` and `( )`, with the pipeline that feeds each
+    let hereString = false // the redirection target to come is the text of a `<<<`
+    const groups: { start: number; up: string[][] }[] = [] // open groups and compounds, with the pipeline that feeds each
     const openGroup = (from: number) => groups.push({ start: from, up })
-    const closeGroup = () => {
+    const closeGroup = (closer?: string[]) => {
       const g = groups.pop()
       if (!g) return
       last = this.out.slice(g.start)
+      if (closer) for (const w of last) if (w !== closer) this.trace?.closers.set(w, [...(this.trace.closers.get(w) ?? []), closer])
       up = g.up
     }
     // runs a scan that may hold substitutions, and notes the commands it found as feeding this command
@@ -144,8 +170,9 @@ class Scanner {
     }
     const endWord = () => {
       if (inWord) {
-        if (skip) skip = false
-        else words.push(word)
+        if (!skip) words.push(word)
+        else if (hereString) addInput(this.trace, words, word, true)
+        skip = false
       }
       word = ""
       inWord = false
@@ -159,8 +186,8 @@ class Scanner {
         this.trace?.up.set(words, up)
         last = [words]
         fed = []
-        if (words[0] === "}") closeGroup()
-        else if (words.slice(0, 3).includes("{")) openGroup(this.out.length - 1)
+        if (CLOSERS.has(words[0])) closeGroup(words)
+        else for (let k = opened(words); k > 0; k--) openGroup(this.out.length - 1)
       }
       words = []
     }
@@ -206,13 +233,14 @@ class Scanner {
         } else if (closer === ")") return i + 1
         i++
       } else if (c === "<" && s[i + 1] === "(" || c === ">" && s[i + 1] === "(") {
-        endCommand()
-        i++ // the "(" is next
+        i = sub(() => this.run(i + 2, ")"))
+        inWord = true
       } else if (c === "<" && s.startsWith("<<", i) && s[i + 2] !== "<") {
         if (/^\d+$/.test(word)) { word = ""; inWord = false }
         i = this.heredocStart(i + 2, words)
       } else if (c === "<" || c === ">" || (c === "&" && s[i + 1] === ">")) {
         if (inWord && /^\d+$/.test(word)) { word = ""; inWord = false } else endWord()
+        hereString = s.startsWith("<<<", i)
         i++
         while (i < s.length && /[<>&|]/.test(s[i])) i++
         skip = true
@@ -296,8 +324,12 @@ class Scanner {
         if ((h.tabs ? line.replace(/^\t+/, "") : line) === h.delim) break
         body.push(line)
       }
-      this.trace?.docs.set(h.owner, [...(this.trace.docs.get(h.owner) ?? []), body.join("\n")])
-      if (h.expand) for (const sub of substitutions(body.join("\n"), this.depth)) this.out.push(...sub)
+      addInput(this.trace, h.owner, body.join("\n"), h.expand)
+      if (h.expand)
+        for (const sub of substitutions(body.join("\n"), this.depth)) {
+          this.out.push(...sub)
+          this.trace?.fed.get(h.owner)?.push(...sub)
+        }
     }
     return i
   }
@@ -376,7 +408,7 @@ export function refused(rules: Rule[], line: string, depth = 0): Refusal | undef
 // worktree's processes"). Refused: `pkill`, `killall`, and `kill` (direct or through `xargs`) whose PIDs come from
 // `pgrep`, `pidof` or `ps | grep`: by substitution, pipe, or a variable set from one of them on the same line.
 // Allowed: `kill <pid>`, `kill $!`, a PID file, a search by parent (`-P <pid>`), signal 0, and a lone `pgrep`.
-// Not seen: PIDs carried from an earlier call, a file or `< <(...)`, `lsof -t` (by port), scripts.
+// Not seen: PIDs carried from an earlier call or through a file, `case` arms, functions, `lsof -t` (by port), scripts.
 
 const PID_SEARCH = new Set(["pgrep", "pidof"])
 const TEXT_FILTERS = new Set(["grep", "egrep", "rg", "awk", "gawk", "sed"])
@@ -429,28 +461,34 @@ function harmlessNameKill(name: string, args: string[]): boolean {
   return name === "killall" ? args.some((a) => a === "-l" || a === "--list") : byParent(args) || byPidfile(args)
 }
 
-// The script texts a command runs: `sh -c '...'`, `eval`, and the heredoc a shell reads as its script, its own or
-// one piped into it.
+// The script texts a command runs: `sh -c '...'`, `eval`, and the heredoc or here-string a shell reads as its
+// script, its own or one piped into it.
 function scriptsOf(name: string, args: string[], stages: string[][], trace: Trace): string[] {
   if (name === "eval") return [args.join(" ")]
   if (!SHELLS.has(name)) return []
   const c = args.findIndex((a) => /^-[A-Za-z]*c[A-Za-z]*$/.test(a))
   if (c >= 0) return args.slice(c + 1, c + 2)
   const readsStdin = args.includes("-s") || args.every((a, i) => /^[-+]/.test(a) || /^[-+]o$/.test(args[i - 1] ?? ""))
-  return readsStdin ? stages.flatMap((w) => trace.docs.get(w) ?? []) : []
+  return readsStdin ? stages.flatMap((w) => (trace.input.get(w) ?? []).map((i) => i.text)) : []
 }
 
 // The first command of `line` that kills processes by name, as text; undefined when none does.
 export function killByName(line: string, depth = 0): string | undefined {
   if (!/kill/.test(line)) return undefined
-  const trace: Trace = { fed: new Map(), up: new Map(), docs: new Map() }
+  const trace: Trace = { fed: new Map(), up: new Map(), input: new Map(), closers: new Map() }
   const tainted = new Set<string>() // variables that hold PIDs found by name
   const usesTainted = (args: string[]) => args.some((a) => [...a.matchAll(/\$\{?([A-Za-z_]\w*)/g)].some((m) => tainted.has(m[1])))
+  // a here-string or an unquoted heredoc that names a tainted variable
+  const readsTainted = (w: string[]) => (trace.input.get(w) ?? []).some((i) => i.expand && usesTainted([i.text]))
+  // whether these commands hand on PIDs found by name
+  const carriesPids = (commands: string[][]) => searchesByName(commands) || commands.some((w) => usesTainted(w) || readsTainted(w))
   for (const raw of commandsOf(line, depth, trace)) {
     if (raw[0] === "command" && /^-[vV]$/.test(raw[1] ?? "")) continue // a lookup, not a run
-    const fed = searchesByName(trace.fed.get(raw) ?? [])
+    // what feeds a command: its substitutions and input, its pipeline, and the input of the loop or group around it
+    const fed = carriesPids(trace.fed.get(raw) ?? []) || readsTainted(raw)
     const stages = trace.up.get(raw) ?? []
-    const piped = searchesByName(stages) || stages.some((w) => searchesByName(trace.fed.get(w) ?? []) || usesTainted(w))
+    const piped = carriesPids(stages) || stages.some((w) => carriesPids(trace.fed.get(w) ?? []))
+    const around = (trace.closers.get(raw) ?? []).some((c) => carriesPids(trace.fed.get(c) ?? []) || readsTainted(c))
     for (const word of raw) {
       const assigned = /^([A-Za-z_]\w*)=/.exec(word)
       if (assigned && fed) tainted.add(assigned[1])
@@ -459,19 +497,20 @@ export function killByName(line: string, depth = 0): string | undefined {
     const [name, ...args] = w
     if (name === undefined) continue
     const found = w.join(" ").trim()
-    if (name === "for" && fed && args[0]) tainted.add(args[0])
-    else if (name === "read" && piped) for (const a of args) tainted.add(a)
+    if (name === "for" && (fed || usesTainted(args.slice(1))) && args[0]) tainted.add(args[0])
+    else if ((name === "read" || name === "mapfile" || name === "readarray") && (piped || fed || around)) for (const a of args) tainted.add(a)
     else if ((name === "pkill" || name === "killall") && !harmlessNameKill(name, args)) return found
     else if (name === "kill" && !args.some((a) => a === "-0" || a === "-l" || a === "-L") && (fed || usesTainted(args))) return found
     else if (name === "xargs") {
       const targets = args.map(base)
       if (targets.includes("pkill") || targets.includes("killall")) return found
-      if ((piped || fed) && args.some((a) => /(^|[\s/;])kill(\s|$)/.test(a))) return found
+      if ((piped || fed || around) && args.some((a) => /(^|[\s/;])kill(\s|$)/.test(a))) return found
     } else if (name === "find") {
       for (const [i, a] of args.entries()) {
         if (!/^-(exec|execdir|ok|okdir)$/.test(a)) continue
         const [run, ...rest] = bareCommand(args.slice(i + 1))
         if ((run === "pkill" || run === "killall") && !harmlessNameKill(run, rest)) return found
+        for (const script of scriptsOf(run ?? "", rest, [], trace)) if (killByName(script, depth + 1)) return found
       }
     } else if (depth < MAX_DEPTH) {
       for (const script of scriptsOf(name, args, [raw, ...stages], trace)) {

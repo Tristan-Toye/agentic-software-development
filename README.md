@@ -486,7 +486,8 @@ A runaway agent stops two ways:
   fails open.
 - **No kill by process name.** `shared/claude/bash-rules.ts` denies `pkill`,
   `killall` and a `kill` whose PIDs come from `pgrep`, `pidof` or `ps | grep`
-  (substitution, pipe, `xargs`, or a variable set on the same line): such a kill
+  (substitution, pipe, input redirection, `xargs`, or a variable set on the same
+  line): such a kill
   also stops the identical process of another worktree. `kill <pid>`, `kill $!`,
   a search by parent (`-P <pid>`), a PID file
   (`-F`), signal 0 and a lone `pgrep` pass. It applies
