@@ -9,7 +9,7 @@ const check = (name: string, ok: boolean) => { console.log((ok ? "PASS " : "FAIL
 
 const dir = mkdtempSync(join(tmpdir(), "slots-"))
 check("no file: null", slotsReading(dir, 1000) === null)
-writeFileSync(join(dir, "slots-cap.json"), JSON.stringify({ cap: 5, reason: "5 slots: main 18%", ts: 900, mode: "adaptive" }))
+writeFileSync(join(dir, "slots-cap.json"), JSON.stringify({ cap: 5, reason: "5 slots: main 18%", ts: 900 }))
 const r = slotsReading(dir, 1000)
 check("fresh record is read", r?.cap === 5 && r.reason.startsWith("5 slots"))
 check("a record older than 15 min is dropped", slotsReading(dir, 900 + 901) === null)
