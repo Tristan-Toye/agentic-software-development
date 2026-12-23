@@ -192,7 +192,7 @@ function serve(profile: object, calls: object[]): any[] {
   const msgs = [{ jsonrpc: "2.0", id: 1, method: "tools/list" }, ...calls.map((c, i) => ({ jsonrpc: "2.0", id: i + 2, method: "tools/call", params: c }))]
   const p = Bun.spawnSync(["bun", "--no-install", join(root, "shared", "claude", "mcp.ts")], {
     stdin: new TextEncoder().encode(msgs.map((m) => JSON.stringify(m)).join("\n") + "\n"),
-    env: { ...process.env, CLAUDE_PROJECT_DIR: dir, ASD_PROFILE: pf, CODE_NAV_TS: "off" },
+    env: { ...process.env, CLAUDE_PROJECT_DIR: dir, ASD_PROFILE: pf },
     stdout: "pipe",
     stderr: "pipe",
   })
@@ -231,7 +231,7 @@ check("nav.contract surface: structural modes answer", r[2].result.content[0].te
   const serveRaw = (env: Record<string, string>, msgs: object[]) => {
     const p = Bun.spawnSync(["bun", "--no-install", join(root, "shared", "claude", "mcp.ts")], {
       stdin: new TextEncoder().encode(msgs.map((m) => JSON.stringify(m)).join("\n") + "\n"),
-      env: { ...process.env, CLAUDE_PROJECT_DIR: dir, CODE_NAV_TS: "off", ...env },
+      env: { ...process.env, CLAUDE_PROJECT_DIR: dir, ...env },
       stdout: "pipe",
       stderr: "pipe",
     })
@@ -266,7 +266,7 @@ check("nav.contract surface: structural modes answer", r[2].result.content[0].te
     stdin: "pipe",
     stdout: "pipe",
     stderr: "pipe",
-    env: { ...process.env, CLAUDE_PROJECT_DIR: dir, CODE_NAV_TS: "off" },
+    env: { ...process.env, CLAUDE_PROJECT_DIR: dir },
   })
   server.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "code_grep", arguments: { pattern: "x", path: fifo2 } } }) + "\n")
   const grepOn = (f: string) => Bun.spawnSync(["ps", "-axo", "command"]).stdout.toString().split("\n").filter((l) => l.includes(f) && !l.includes("ps -axo"))
