@@ -3786,6 +3786,7 @@ def selftest() -> int:
         plan_gates_ok = selftest_plan_gate_wiring() and plan_gates.selftest() == 0
         envoy_adr_ok = selftest_envoy_adr()
         owner_grammar_ok = selftest_owner_grammar()
+        pr_gate_ok = selftest_pr_gate_dossier()
         return (
             rc
             if (
@@ -3814,6 +3815,7 @@ def selftest() -> int:
                 and proofs_ok
                 and envoy_adr_ok
                 and owner_grammar_ok
+                and pr_gate_ok
             )
             else 1
         )
@@ -7011,18 +7013,82 @@ def selftest_diagram_gate() -> bool:
     return not fails
 
 
+def selftest_pr_gate_dossier() -> bool:
+    """--pr-gate from a build worktree with no `.discovery/`: an ID resolves in the main checkout, a path is read as
+    given. The MOVED-CRITERION line with no URL is the proof of which file the gate read."""
+    print("\n--- selftest: the PR gate finds its dossier ---")
+    if not shutil.which("git"):
+        print("SKIP  git not found; the PR gate scenario was not run")
+        return True
+    ok = True
+
+    def case(name: str, cond: bool, detail: str = "") -> None:
+        nonlocal ok
+        print(("PASS  " if cond else "FAIL  ") + "pr gate: " + name + ("" if cond else f"\n{detail}"))
+        ok = ok and cond
+
+    with tempfile.TemporaryDirectory() as tmp:
+        main_tree, wt = Path(tmp) / "main", Path(tmp) / "wt"
+        main_tree.mkdir()
+
+        def git(*a: str) -> None:
+            subprocess.run(["git", "-C", str(main_tree), "-c", "user.email=t@t", "-c", "user.name=t", *a],
+                           check=True, capture_output=True)
+
+        git("init", "-q", "-b", "main")
+        (main_tree / ".gitignore").write_text(".discovery/\n")
+        git("add", "-A")
+        git("commit", "-qm", "base")
+        git("worktree", "add", "-q", "-b", "work", str(wt))
+        dd = main_tree / ".discovery" / "dossiers"
+        dd.mkdir(parents=True)
+        dossier = dd / "W-014-flush.md"
+        dossier.write_text(GOOD_DOSSIER.replace("## Build log\n", "## Build log\n\n- MOVED-CRITERION: 3 → W-020\n", 1))
+        body = Path(tmp) / "pr.md"
+        body.write_text("A change.\n")
+
+        def gate(value: str) -> str:
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                try:
+                    main(["--root", str(wt), "--pr-gate", "--dossier", value, "--base", "main", "--pr-body", str(body)])
+                except Exception as exc:  # a crash is a failed case, not a failed selftest run
+                    print(f"CRASH {type(exc).__name__}: {exc}")
+            return buf.getvalue()
+
+        got = gate("W-014")
+        case("an ID resolves to the main checkout's dossier", "[moved-criterion]" in got or "MOVED-CRITERION" in got, got)
+        got = gate(str(dossier))
+        case("an absolute dossier path is read as given", "MOVED-CRITERION" in got and "CRASH" not in got, got)
+        got = gate(os.path.relpath(dossier))
+        case("a relative dossier path is read as given", "MOVED-CRITERION" in got, got)
+        got = gate(str(dd / "W-099-none.md"))
+        case("a path with no file is a defect that names it", "DEFECT" in got and "W-099-none.md" in got and "CRASH" not in got, got)
+        got = gate("W-099")
+        case("an unknown ID is a defect", "DEFECT" in got and "W-099" in got, got)
+    return ok
+
+
+def pr_gate_dossier(root: Path, value: str) -> Path:
+    """The dossier file `--pr-gate` reads. VALUE that names a file (absolute, or relative to the working directory)
+    is read as given; an ID resolves in the main checkout and in ROOT (`driver_common.resolve_dossier`): in local
+    mode a build worktree holds no `.discovery/`. Raises dc.Surprise."""
+    if value.endswith(".md") or os.sep in value:
+        if not os.path.isfile(value):
+            raise dc.Surprise(f"no dossier file at {value}")
+        return Path(value).resolve()
+    return Path(dc.resolve_dossier(dc.main_checkout(str(root)), value, also=(str(root),)))
+
+
 def run_pr_gate(root: Path, base: str, dossier_id: str, pr_body: str,
                 tests_head: str | None = None, tests_body: str | None = None) -> int:
     """Phase 9, before the PR is marked ready: the PR-time checks of plan_gates.py on the dossier and the description.
     It also records the size it measured in the build log (`SIZE: built ...`), a record and never a rule:
     `plan_gates.py size` reads it to tell a later plan what the estimates of this repository came to."""
     rep = Report()
-    found = sorted((root / ".discovery" / "dossiers").glob(f"{dossier_id}-*.md"))
-    if not found:
-        print(f"DEFECT  no dossier matches '{dossier_id}'")
-        return 1
     try:
-        dossier_text = found[0].read_text()
+        path = pr_gate_dossier(root, dossier_id)
+        dossier_text = path.read_text()
         fm, body, _ = split_front_matter(dossier_text)
         text = Path(pr_body).read_text()
         tests_text = Path(tests_body).read_text() if tests_body else None
@@ -7034,9 +7100,9 @@ def run_pr_gate(root: Path, base: str, dossier_id: str, pr_body: str,
         return 1
     if size:
         import dossier_edit
-        print(f"{size} ({dossier_edit.log_or_say(str(found[0]), [size])})")
+        print(f"{size} ({dossier_edit.log_or_say(str(path), [size])})")
     for msg in problems:
-        rep.defect(f"{dossier_id} PR", f"[pr-gate] {msg}")
+        rep.defect(f"{fm.get('id') or dossier_id} PR", f"[pr-gate] {msg}")
     return rep.emit()
 
 
@@ -7045,7 +7111,7 @@ def main(argv: list[str] | None = None) -> int:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     ap.add_argument("--root", default=".", help="repository root (default: .)")
-    ap.add_argument("--dossier", help="one dossier ID, e.g. W-014")
+    ap.add_argument("--dossier", help="one dossier ID, e.g. W-014 (--pr-gate also takes the dossier file path)")
     ap.add_argument("--adr", help="one ADR ID, e.g. ADR-0007")
     ap.add_argument("--all", action="store_true", help="every dossier and ADR")
     ap.add_argument(
