@@ -16,7 +16,10 @@ all stay with Opus. For each failing test it prints what a ruling reads:
 
 Steps:
     gates   run_gates.py over X with `--gates FILE` (it reuses a green receipt on
-            an unchanged tree); a failed gate prints its excerpt
+            an unchanged tree); a failed gate prints its excerpt. It is the round
+            check (`--round`, with `--affected-since REV` when given), the whole list
+            only under the profile's `tests.full_suite: every_round`; the `SUITE:`
+            build-log line too is written only then
     suite   run_tests.py with `--run-tests-arg` pass-throughs (`--vm=NAME`,
             `--workdir=DIR`, `--repeat=N` ...) and the suite command after `--`;
             the log is parsed with run_tests.parse_log, never read through grep
@@ -116,8 +119,17 @@ def run(d: dc.Driver, args) -> int:
     st = dc.worktree_state(wt)
     d.facts.update({"head": st["head"], "round": args.round})
 
+    import repo_profile
+    try:
+        every_round = repo_profile.load(wt)["tests"]["full_suite"] == "every_round"
+    except repo_profile.ProfileError as err:
+        raise dc.Surprise(f"profile error: {err}")
+
     if args.gates:
-        rc, out = dc.script("run_gates.py", args.gates, "--root", wt, cwd=wt, timeout=3600)
+        scope = [] if every_round else ["--round"]
+        if scope and args.affected_since:
+            scope += ["--affected-since", args.affected_since]
+        rc, out = dc.script("run_gates.py", args.gates, "--root", wt, *scope, cwd=wt, timeout=3600)
         d.facts["gates_tail"] = dc.cap(out, 6)
         if rc == 0:
             d.step("gates", "ok", "green" + (" (receipt reused)" if "REUSED" in out else ""))
@@ -132,7 +144,7 @@ def run(d: dc.Driver, args) -> int:
 
     logp = os.path.join(tempfile.mkdtemp(prefix="asd-round-"), "suite.log")
     extra = [a for a in args.run_tests_arg]
-    if args.log and not any(a.startswith("--repeat") for a in extra):
+    if every_round and args.log and not any(a.startswith("--repeat") for a in extra):
         extra += ["--build-log", args.log]
     rc, digest = dc.script("run_tests.py", "--cwd", wt, "--log", logp, *extra, "--", *cmd, cwd=wt, timeout=7200)
     logf = logp if os.path.isfile(logp) else (logp + ".run1" if os.path.isfile(logp + ".run1") else "")
@@ -196,6 +208,7 @@ def build_parser(ap) -> None:
     ap.add_argument("--worktree", help="X, the build worktree")
     ap.add_argument("--round", type=int, default=1, help="the arbitration round number (keys the repeat-site memory)")
     ap.add_argument("--gates", help="gates file for run_gates.py")
+    ap.add_argument("--affected-since", metavar="REV", help="the last round's head, for the round check (tests.full_suite once)")
     ap.add_argument("--run-tests-arg", action="append", default=[], metavar="ARG", help="a run_tests.py flag, with = for values: --run-tests-arg=--vm=nightwatch (repeatable)")
     ap.add_argument("--sites-file", help="the repeat-site memory (default .git/asd-drivers/driver-state/<ID>/sites.json)")
     ap.add_argument("command", nargs="*", help="the suite command, after --")
@@ -232,6 +245,23 @@ def selftest() -> int:
         c("the same file in round 2 is a REPEAT SITE", "REPEAT SITE" in out)
         rc, out = dc.run_self("test_round.py", *base, "--round", "3", "--", "sh", "-c", green, env=env)
         c("green suite exits 0", rc == 0 and "verdict=clean" in out)
+        gates = os.path.join(tmp, "gates.txt")
+        ran = os.path.join(tmp, "suite-gate-ran")
+        with open(gates, "w") as fh:
+            fh.write(f"suite: touch {ran} [kind: test]\n")
+        dossier = os.path.join(main, ".discovery/dossiers/W-1.md")
+        for mode, old in (("once", False), ("every_round", True)):
+            prof = os.path.join(tmp, f"{mode}.json")
+            with open(prof, "w") as fh:
+                json.dump({"tests": {"full_suite": mode}}, fh)
+            if os.path.exists(ran):
+                os.remove(ran)
+            before = open(dossier).read().count("\n- SUITE: local")
+            rc, out = dc.run_self("test_round.py", *base, "--round", "5", "--gates", gates, "--log", dossier, "--",
+                                  "sh", "-c", green, env={"ASD_PROFILE": prof})
+            c(f"tests.full_suite {mode}: whole gate list only under every_round", rc == 0 and os.path.exists(ran) is old)
+            c(f"tests.full_suite {mode}: a SUITE: line only for a full run",
+              (open(dossier).read().count("\n- SUITE: local") - before) == (1 if old else 0))
         rc, out = dc.run_self("test_round.py", *base, "--round", "4", "--", "sh", "-c", crash, env=env)
         c("an unknown crash output is a surprise, not green", rc == 2 and "no failure parsed" in out)
         # derived from the run context: no --worktree, and --dossier from the branch name

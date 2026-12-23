@@ -1012,7 +1012,7 @@ The prompt tells the orchestrator these rules:
   `sleep`/`pgrep`/`until` poll loop or repeated status turns; only an exit 6 (still running) earns another
   `--wait`; `--compile-lint-only` at the contract commit, `--round --affected-since REV` for the round check after each wave, fix or review round; the full list is CI's, and `/stub` alone runs it locally), never an ad-hoc
   script, so the timeline gets the suite and gate lines; and only the tests the step names (under SUITE-MODE `stub`, the
-  new and affected tests plus CI: the full suite belongs to `/stub`).
+  new and affected tests plus CI: the full suite belongs to `/stub`; the profile's `tests.*` keys say what a fix round tests and when the full suite runs).
 - Never end a stage while background work it started is still running;
   wait for its notification first (the runner holds an early end).
 - Each message re-reads the whole context: put tool calls that do not

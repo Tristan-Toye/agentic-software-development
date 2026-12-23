@@ -163,7 +163,7 @@ python3 "${PLUGIN_ROOT}/scripts/generate_open_work.py" \
  The merge is local, so the union drivers apply; finalize renumbers only
  what the landed branch's numbers displace; the PR button goes green
  again. A conflict on code here is the real signal — resolve it through
- `implementer` and re-run the suite if the blast radius moved, exactly as
+ `implementer` and re-run the affected tests if the blast radius moved, exactly as
  in step 1; a bookkeeping-only refresh re-runs nothing.
 
  **A cleanup never stashes another run's state.** This checkout is shared:

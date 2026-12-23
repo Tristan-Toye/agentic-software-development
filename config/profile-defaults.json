@@ -19,6 +19,11 @@
     "stress_test": false,
     "closeout_review": false
   },
+  "tests": {
+    "round_scope": "affected",
+    "full_suite": "once",
+    "flake_loop": "off"
+  },
   "adr": {
     "format": "asd",
     "dir": "docs/adr"

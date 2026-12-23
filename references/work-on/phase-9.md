@@ -56,8 +56,9 @@
    (through `implementer` for code, with the user for a judgement call),
    run `python3 ${PLUGIN_ROOT}/scripts/merge_guard.py` before committing the merge (it must
    exit 0; `/resolve-merge` Step 2 says how to read it), and
-   if the resolution touched a file of the review's shard plan, **get the
-   runner's verdict on the merged head and review the resolution** before you
+   if the resolution touched a file of the review's shard plan, **test the
+   merged head** (`phase-6`, "Which tests run", the base-merge rule; CI's run
+   under `ci`) **and review the resolution** before you
    go on: make the shard plan again from `origin/<target>` (`phase-7`, "Shard
    the scope, once per sweep"), then re-run the review passes on each shard
    that holds a file the resolution touched. A plan with another id owes the
@@ -155,8 +156,11 @@
     run URL and the counts read from its log; there is no local run beside
     it. Under `local`, use the recorded full `SUITE-COMMAND` when relevant
     inputs changed since the last green run, and keep the output and coverage
-    evidence as in Phase 6. Reuse that run when the relevant inputs are
-    unchanged; entering Phase 9 does not require a duplicate run. A
+    evidence as in Phase 6 (under the profile's `tests.full_suite: once` this
+    is the build's one full run; a red test is a Phase 6 failure: fix it with
+    that round's focused tests, then run the full command on the new final
+    head). Under `stub` there is no full run here. Reuse that run when the
+    relevant inputs are unchanged; entering Phase 9 does not require a duplicate run. A
     bookkeeping-only sync does not invalidate the earlier run: record the
     tested commit and final head with that explanation, run validators, and
     retain the existing suite evidence. **Name the configuration each check
@@ -179,6 +183,13 @@
     stands in for this run; a run in which every check was skipped is no
     verdict. A document committed after the run does not make it stale; a
     source file does.
+
+    **The flake loop, on this head.** Under the profile's `tests.flake_loop:
+    final_head`, run `flake_loop.py` on the build's marked test files
+    (`phase-6-conditional`, "Investigate flake risk before mutation checks and
+    review"). A flaky test is a row-6 arbitration; fix it before the PR. Off
+    (default): `FLAKE-LOOP: skipped — disabled by repo profile
+    (tests.flake_loop)`, already logged in Phase 6.
 
     **Write down every problem you know of, before the description.** Ask
     working memory: *what product-code issues are you aware of that this run

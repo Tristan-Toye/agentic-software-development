@@ -125,7 +125,10 @@ and, for the new or touched tests, `--round-tests NAME[,NAME]`, the names of tes
 `--round-kinds compile,lint` and `--affected-since`: compile, lint and the tests of its own paths. It runs:
 the gates of kind compile, lint, format and check (`[kind: check]` marks a cheap checker script);
 the gates `--affected-since` finds a changed path claims (self-tests and script gates run only
-when their own files changed); and the named test gates. Every other gate is reported
+when their own files changed); and the named test gates. Under the profile's `tests.round_scope:
+affected` (default) a test gate whose paths are inferred from its tool (`pytest`, `cargo test`) is the
+whole suite: a changed path does not claim it (`skipped — disabled by repo profile (tests.round_scope)`);
+it runs when named, or with `full`. A test gate with its own `[paths:]` is claimed either way. Every other gate is reported
 `skipped: not part of the round check`, a gate of unknown kind included. It never reads or writes
 the whole-list receipt. The full mode (no `--round`) stays for /stub.
 
@@ -616,17 +619,23 @@ def select_contract(gates: list[dict]) -> tuple[dict[str, str], list[str]]:
 
 
 def select_round(gates: list[dict], changed: list[str] | None, tests: set[str],
-                 kinds: tuple[str, ...] = ("compile", "lint", "format", "check")) -> tuple[dict[str, str], str]:
+                 kinds: tuple[str, ...] = ("compile", "lint", "format", "check"),
+                 scope: str = "affected") -> tuple[dict[str, str], str]:
     """The round check: ({gate name: skip reason}, note). Runs compile, lint, format and check gates, the named
-    test gates, and every gate a changed path claims. An unclaimed changed path never widens the round."""
+    test gates, and every gate a changed path claims. An unclaimed changed path never widens the round.
+    Under SCOPE `affected` a path claim inferred from a test tool (`pytest`, `cargo test`) claims the whole
+    suite, so such a test gate runs only when named; one with its own `[paths:]` is scoped by its author."""
     skips: dict[str, str] = {}
     for g in gates:
         kind = infer_kind(g)
         if kind in kinds or g["name"] in tests or g.get("deferred") == "strip":
             continue
-        if changed and g.get("paths") and any(path_matches(p, g["paths"]) for p in changed):
+        claimed = bool(changed and g.get("paths") and any(path_matches(p, g["paths"]) for p in changed))
+        whole_suite = scope == "affected" and kind == "test" and g.get("paths_src") == "inferred"
+        if claimed and not whole_suite:
             continue
-        skips[g["name"]] = "skipped: not part of the round check"
+        skips[g["name"]] = ("skipped — disabled by repo profile (tests.round_scope)" if claimed
+                            else "skipped: not part of the round check")
     note = f"{len(gates) - len(skips)} of {len(gates)} gates selected"
     if changed is not None:
         known = [g for g in gates if g.get("paths")]
@@ -635,6 +644,16 @@ def select_round(gates: list[dict], changed: list[str] | None, tests: set[str],
         if unclaimed:
             note += f"; {len(unclaimed)} changed path(s) map to no gate (CI covers them)"
     return skips, note
+
+
+def round_scope(root: str) -> str:
+    """`tests.round_scope` of the repository profile. A profile that does not load answers `full`: run more, not less."""
+    try:
+        import repo_profile
+        return repo_profile.load(root)["tests"]["round_scope"]
+    except Exception as err:  # noqa: BLE001 - the profile loader reports its own error elsewhere
+        print(f"run_gates: the profile does not load ({err}); the round check keeps every claimed test gate")
+        return "full"
 
 
 def gate_inputs_hash(gate: dict, fingerprint: tuple[str, str], entries: list[tuple[str, str]]) -> str:
@@ -1685,7 +1704,7 @@ def _run_selected(args: argparse.Namespace, gates: list[dict], gates_text: str, 
         if bad_kinds:
             print(f"run_gates: --round-kinds: unknown kind(s): {', '.join(bad_kinds)}", file=sys.stderr)
             return 2
-        r_skips, r_note = select_round(gates, r_changed, wanted_tests, r_kinds)
+        r_skips, r_note = select_round(gates, r_changed, wanted_tests, r_kinds, round_scope(os.path.abspath(args.root)))
         for name, why in r_skips.items():
             skip_reason.setdefault(name, why)
         print(f"run_gates: round check: {r_note}")
@@ -2487,6 +2506,30 @@ def selftest_cases() -> int:
               set(sk) == {"who"})
         sk, note = select_round(pg, ["README.md"], set())
         check("select_round: an unclaimed path never widens the round", "who" in sk and "map to no gate" in note)
+        tg = parse_gates("suite: pytest -q\nscoped: pytest pkg -q [paths: pkg/**]\n")
+        resolve_gate_paths(tg)
+        sk, _ = select_round(tg, ["a.py", "pkg/b.py"], set())
+        check("select_round: a whole-suite test gate is not claimed by a changed path, one with its own [paths:] is",
+              sk == {"suite": "skipped — disabled by repo profile (tests.round_scope)"})
+        sk, _ = select_round(tg, ["a.py"], {"suite"})
+        check("select_round: a named whole-suite gate runs", "suite" not in sk)
+        with tempfile.TemporaryDirectory() as std:
+            prof = os.path.join(std, "p.json")
+            tgates = os.path.join(std, "g.txt")
+            with open(tgates, "w", encoding="utf-8") as fh:
+                fh.write("suite: true [kind: test] [paths: *.py]\n")
+            saved = os.environ.get("ASD_PROFILE")
+            os.environ["ASD_PROFILE"] = prof
+            try:
+                for scope, want in (("affected", False), ("full", True)):
+                    with open(prof, "w", encoding="utf-8") as fh:
+                        json.dump({"tests": {"round_scope": scope}}, fh)
+                    check(f"tests.round_scope {scope}: path-claimed suite gates run: {want}", round_scope(std) == scope)
+            finally:
+                if saved is None:
+                    os.environ.pop("ASD_PROFILE")
+                else:
+                    os.environ["ASD_PROFILE"] = saved
 
         arepo = os.path.join(tmp, "arepo")
         os.makedirs(os.path.join(arepo, "src"))

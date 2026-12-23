@@ -190,6 +190,7 @@ SCHEMA = {
     "features": {k: bool for k in ("adr", "visual_review", "architecture_diagrams", "learned_rules",
                                    "product_model", "time_logging", "deferred", "product_summary", "proofs",
                                    "stress_test", "closeout_review")},
+    "tests": {"round_scope": ("affected", "full"), "full_suite": ("once", "every_round"), "flake_loop": ("off", "final_head")},
     "adr": {"format": ("asd", "envoy-bin-adr"), "dir": str},
     "product_model": {"path": str},
     "tracker": {"kind": ("jira", "linear", "none"), "via": ("api", "mcp"), "require_issue": bool, "team": _NULL_STR,
@@ -632,6 +633,10 @@ def selftest() -> int:
                   all(validate(_merge(defaults(), {"nav": {"subagents": v}})) == [] for v in ("off", "trial", "on")))
             check("nav.subagents rejects another value", validate(_merge(defaults(), {"nav": {"subagents": "half"}})) != [])
             check("get() dotted", get(repo, "tracker.kind") == "linear")
+            check("tests defaults: affected rounds, one full suite, no flake loop",
+                  defaults().get("tests") == {"round_scope": "affected", "full_suite": "once", "flake_loop": "off"})
+            check("the old test behaviour is reachable", validate(_merge(defaults(), {
+                "tests": {"round_scope": "full", "full_suite": "every_round", "flake_loop": "final_head"}})) == [])
             check("new switches default off", feature(repo, "stress_test") is False
                   and feature(repo, "closeout_review") is False and get(repo, "glossary") is None
                   and get(repo, "packs") == {"enable": [], "disable": [], "override": {}})
@@ -685,6 +690,9 @@ def selftest() -> int:
                     ({"packs": {"override": {"no-such-pack": ["x.md"]}}}, "no-such-pack"),
                     ({"features": {"closeout_review": True}}, "closeout_review.command"),
                     ({"auto_work": {"mode": "half"}}, "auto_work.mode"),
+                    ({"tests": {"round_scope": "some"}}, "tests.round_scope: 'some'"),
+                    ({"tests": {"full_suite": "never"}}, "tests.full_suite: 'never'"),
+                    ({"tests": {"flake_loop": True}}, "tests.flake_loop: True"),
                     ({"auto_work": {"plan_blocked": "yes"}}, "auto_work.plan_blocked"),
                     ({"auto_work": {"followups": "ask"}}, "auto_work.followups"),
                     ({"glossary": 3}, "glossary"),
@@ -739,6 +747,13 @@ def selftest() -> int:
                                capture_output=True, text=True, env=os.environ)
             check("CLI check on bad file exits 1", r.returncode == 1)
             os.environ.pop("ASD_PROFILE", None)
+            with open(inrepo, "w") as f:
+                json.dump({"tests": {"flake_loop": "final_head"}}, f)
+            r = subprocess.run([sys.executable, os.path.abspath(__file__), "show", "--root", repo],
+                               capture_output=True, text=True, env=os.environ)
+            check("CLI show prints the tests keys, the set one over the defaults", r.returncode == 0 and
+                  json.loads(r.stdout).get("tests") == {"round_scope": "affected", "full_suite": "once", "flake_loop": "final_head"})
+            check("summary names a changed tests key", "`tests.flake_loop`" in summary(repo))
             with open(inrepo, "w") as f:
                 json.dump({"auto_work": {"followups": "approve"}}, f)
             check("auto_work.followups: approve loads over the default auto",

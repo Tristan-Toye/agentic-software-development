@@ -389,6 +389,13 @@ This is the step everything else depends on.
     skip the live stack tests under `STACK-ENV: skipped — ...` and leave those
     criteria to the /stub full suite (runner.md, "A leftover compose project").
 
+   **The profile's `tests.full_suite` (default `once`) runs the full suite one
+   time per build.** `ci`: CI's run on the pushed head, no local full run.
+   `stub`: the `/stub` run. `local`: one run on the final head (Phase 9, step
+   2). So a repository whose CI runs the suite on every push takes `ci`, and a
+   PR into a stub or feature branch (`delivery.stub`) that `/stub` verifies
+   with a suite takes `stub`, not `local`.
+
    Record the exact full-suite command separately from implementers' focused
    `TEST_COMMAND`s, plus its required coverage, before the fan-out.
    `validate_pipeline.py --pre-fanout` requires the runner line:
@@ -401,7 +408,8 @@ This is the step everything else depends on.
    SUITE-COVERAGE: <required feature, service and host axes; expected opt-outs and where they are covered>
    ```
 
-   Run one full suite for a verdict on an integrated candidate. Reuse that
+   Run one full suite for a verdict on an integrated candidate (under
+   `tests.full_suite: every_round`, one per head that needs a verdict). Reuse that
    verdict until relevant code, tests, dependencies, deployment inputs or a
    target merge change; do not repeat the suite just to enter another phase.
    Focused implementation checks, the stub red-run, mutant runs, merge-base
@@ -440,7 +448,8 @@ This is the step everything else depends on.
    runs the ROUND CHECK, `--round --affected-since <sha of the last round's
    head>` (`--round-tests NAME,...` names the new or affected test gates): the
    compile, lint, format and `check` gates, the gates a changed path touches, and
-   those tests. The final head gets the same check over the whole change,
+   those tests. Under `tests.round_scope: affected` (default) a changed path does
+   not claim a whole-suite test gate; name focused test gates only. The final head gets the same check over the whole change,
    `--affected-since <baseline_commit>` (Phase 9, step 2): the PR gate reads
    the line that run logs and refuses a pull request without a green one. Every other gate prints `skipped: not part of the round check`;
    a gate already green on the same inputs prints `REUSED`. Mark a cheap checker
