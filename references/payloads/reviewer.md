@@ -67,7 +67,7 @@ SCOPE: |
 CONTRACT: |
   <the dossier's `## Contract` section, verbatim — the authority on what the code must do>
 RUN_EVIDENCE: |
-  <the full test run output; it is green>
+  <the newest test run's output; it is green>
 CRITERIA: |
   <the acceptance criteria, for context>
 STANDARDS: ${PLUGIN_ROOT}/skills/standards/engineering-standards.md

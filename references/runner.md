@@ -74,8 +74,9 @@ the recorded checkpoints.
       `vacuous`: every check was skipped (a workflow that triggers only for
       another base branch), so CI verified nothing. The session is told that
       this is not a green, to take the verdict from a local run of the full
-      gate list and its suite runner's tests, and not to wait on CI for that
-      head again. Exit 6 is
+      gate list and its suite runner's tests (for a build: the round check,
+      and one full `SUITE-COMMAND` on the final head, `phase-9`, step 2), and
+      not to wait on CI for that head again. Exit 6 is
       `never-started`: the PR head has no workflow run even after `wait_ci`
       re-triggered it once (`gh pr close` + `gh pr reopen`, once per head sha,
       never a force-push). It means CI did not run, not that it failed. The
@@ -1012,7 +1013,7 @@ The prompt tells the orchestrator these rules:
   `sleep`/`pgrep`/`until` poll loop or repeated status turns; only an exit 6 (still running) earns another
   `--wait`; `--compile-lint-only` at the contract commit, `--round --affected-since REV` for the round check after each wave, fix or review round; the full list is CI's, and `/stub` alone runs it locally), never an ad-hoc
   script, so the timeline gets the suite and gate lines; and only the tests the step names (under SUITE-MODE `stub`, the
-  new and affected tests plus CI: the full suite belongs to `/stub`).
+  new and affected tests plus CI: the full suite belongs to `/stub`; the profile's `tests.*` keys say what a fix round tests and when the full suite runs).
 - Never end a stage while background work it started is still running;
   wait for its notification first (the runner holds an early end).
 - Each message re-reads the whole context: put tool calls that do not

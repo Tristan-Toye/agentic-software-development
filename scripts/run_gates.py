@@ -125,7 +125,11 @@ and, for the new or touched tests, `--round-tests NAME[,NAME]`, the names of tes
 `--round-kinds compile,lint` and `--affected-since`: compile, lint and the tests of its own paths. It runs:
 the gates of kind compile, lint, format and check (`[kind: check]` marks a cheap checker script);
 the gates `--affected-since` finds a changed path claims (self-tests and script gates run only
-when their own files changed); and the named test gates. Every other gate is reported
+when their own files changed); and the named test gates. Under the profile's `tests.round_scope:
+affected` (default) a gate with no `[paths:]` of its own that is a test gate (`[kind: test]`, a test tool,
+a test name) or holds a test command (`cargo clippy && cargo test`) is the whole suite: it is held back
+(`skipped — disabled by repo profile (tests.round_scope)`, listed on a `held back` line) and runs when
+named, in a full run (no `--round`), or with `full`. A gate with its own `[paths:]` is claimed either way. Every other gate is reported
 `skipped: not part of the round check`, a gate of unknown kind included. It never reads or writes
 the whole-list receipt. The full mode (no `--round`) stays for /stub.
 
@@ -478,6 +482,18 @@ def infer_paths(command: str) -> list[str] | None:
     return out
 
 
+def runs_tests(command: str) -> bool:
+    """A segment of COMMAND is a test tool's own test command (`cargo clippy && cargo test`)."""
+    for words in map(_tool_words, _segments(command) or []):
+        tool = os.path.basename(words[0]) if words else ""
+        if tool in ("cargo", "go", "dotnet", "terraform", "tofu"):
+            if next((w for w in words[1:] if not w.startswith(("-", "+"))), "") in ("test", "nextest"):
+                return True
+        elif TOOL_KINDS.get(tool) == "test":
+            return True
+    return False
+
+
 def infer_kind(gate: dict) -> str | None:
     """compile / lint / format / test / check, from `[kind:]`, else the command's tool and subcommand, else the name."""
     if gate.get("kind"):
@@ -615,14 +631,26 @@ def select_contract(gates: list[dict]) -> tuple[dict[str, str], list[str]]:
     return skips, unknown
 
 
+HELD_BACK = "skipped — disabled by repo profile (tests.round_scope)"
+
+
 def select_round(gates: list[dict], changed: list[str] | None, tests: set[str],
-                 kinds: tuple[str, ...] = ("compile", "lint", "format", "check")) -> tuple[dict[str, str], str]:
+                 kinds: tuple[str, ...] = ("compile", "lint", "format", "check"),
+                 scope: str = "affected") -> tuple[dict[str, str], str]:
     """The round check: ({gate name: skip reason}, note). Runs compile, lint, format and check gates, the named
-    test gates, and every gate a changed path claims. An unclaimed changed path never widens the round."""
+    test gates, and every gate a changed path claims. An unclaimed changed path never widens the round.
+    Under SCOPE `affected` a gate with no `[paths:]` of its own whose kind is test, or whose command holds a
+    test command, is the whole suite: it runs only when named. One with `[paths:]` is scoped by its author."""
     skips: dict[str, str] = {}
     for g in gates:
         kind = infer_kind(g)
-        if kind in kinds or g["name"] in tests or g.get("deferred") == "strip":
+        if g["name"] in tests or g.get("deferred") == "strip":
+            continue
+        if (scope == "affected" and g.get("paths_src") != "declared" and (kind == "test" or runs_tests(g["command"]))
+                and not (kind == "test" and kind in kinds)):
+            skips[g["name"]] = HELD_BACK
+            continue
+        if kind in kinds:
             continue
         if changed and g.get("paths") and any(path_matches(p, g["paths"]) for p in changed):
             continue
@@ -635,6 +663,16 @@ def select_round(gates: list[dict], changed: list[str] | None, tests: set[str],
         if unclaimed:
             note += f"; {len(unclaimed)} changed path(s) map to no gate (CI covers them)"
     return skips, note
+
+
+def round_scope(root: str) -> str:
+    """`tests.round_scope` of the repository profile. A profile that does not load answers `full`: run more, not less."""
+    try:
+        import repo_profile
+        return repo_profile.load(root)["tests"]["round_scope"]
+    except Exception as err:  # noqa: BLE001 - the profile loader reports its own error elsewhere
+        print(f"run_gates: the profile does not load ({err}); the round check keeps every claimed test gate")
+        return "full"
 
 
 def gate_inputs_hash(gate: dict, fingerprint: tuple[str, str], entries: list[tuple[str, str]]) -> str:
@@ -1685,10 +1723,13 @@ def _run_selected(args: argparse.Namespace, gates: list[dict], gates_text: str, 
         if bad_kinds:
             print(f"run_gates: --round-kinds: unknown kind(s): {', '.join(bad_kinds)}", file=sys.stderr)
             return 2
-        r_skips, r_note = select_round(gates, r_changed, wanted_tests, r_kinds)
+        r_skips, r_note = select_round(gates, r_changed, wanted_tests, r_kinds, round_scope(os.path.abspath(args.root)))
         for name, why in r_skips.items():
             skip_reason.setdefault(name, why)
         print(f"run_gates: round check: {r_note}")
+        held = [n for n, why in r_skips.items() if why == HELD_BACK]
+        if held:
+            print(f"run_gates: held back for the full run (tests.round_scope): {', '.join(held)}")
     elif args.affected_since:
         changed = changed_paths(root, args.affected_since, fingerprint[0]) if fingerprint else None
         if changed is None:
@@ -2487,7 +2528,22 @@ def selftest_cases() -> int:
               set(sk) == {"who"})
         sk, note = select_round(pg, ["README.md"], set())
         check("select_round: an unclaimed path never widens the round", "who" in sk and "map to no gate" in note)
-
+        tg = parse_gates("suite: pytest -q\nscoped: pytest pkg -q [paths: pkg/**]\n")
+        resolve_gate_paths(tg)
+        sk, _ = select_round(tg, ["a.py", "pkg/b.py"], set())
+        check("select_round: a whole-suite test gate is not claimed by a changed path, one with its own [paths:] is",
+              sk == {"suite": "skipped — disabled by repo profile (tests.round_scope)"})
+        sk, _ = select_round(tg, ["a.py"], {"suite"})
+        check("select_round: a named whole-suite gate runs", "suite" not in sk)
+        cg = parse_gates("lt: cargo clippy && cargo test\nbt: cargo build && cargo test\n"
+                         "build-all: cargo build && cargo nextest run\n"
+                         "check-ci: pnpm check:ci [kind: test]\nlint: cargo clippy\nown: cargo test -p x [paths: x/**]\n")
+        resolve_gate_paths(cg)
+        sk, _ = select_round(cg, ["x/a.rs"], set())
+        check("select_round: a compound gate with a test command and a `[kind: test]` gate with no [paths:] are held back",
+              set(sk) == {"lt", "bt", "build-all", "check-ci"})
+        sk, _ = select_round(cg, ["x/a.rs"], set(), scope="full")
+        check("select_round: under full a claimed compound gate runs", not {"lt", "bt", "build-all"} & set(sk))
         arepo = os.path.join(tmp, "arepo")
         os.makedirs(os.path.join(arepo, "src"))
         os.makedirs(os.path.join(arepo, "app"))
@@ -2581,6 +2637,38 @@ def selftest_cases() -> int:
             check("round: --round-tests adds the named test gate", rc == 0 and n("tst") == 1)
             rc, out = arun("--round", "--round-kinds", "compile,lint", "--fresh")
             check("round: --round-kinds narrows the always-run kinds", rc == 0 and "SKIP fmt" in out and "SKIP chk" in out)
+            stub_bin = os.path.join(tmp, "stubbin")
+            os.makedirs(stub_bin)
+            suite_count = os.path.join(tmp, "cnt-suite")
+            with open(os.path.join(stub_bin, "pytest"), "w") as fh:
+                fh.write(f"#!/bin/sh\necho s >> {suite_count}\n")
+            os.chmod(os.path.join(stub_bin, "pytest"), 0o755)
+            sgates = os.path.join(tmp, "sgates.txt")
+            with open(sgates, "w", encoding="utf-8") as fh:
+                fh.write("suite: pytest -q\n")
+            sprof = os.path.join(tmp, "sprof.json")
+            saved_prof = os.environ.get("ASD_PROFILE")
+            os.environ["ASD_PROFILE"] = sprof
+            edit("app/b.py")
+            try:
+                def suite_runs(scope: str, *extra: str) -> tuple[int, str]:
+                    with open(sprof, "w", encoding="utf-8") as fh:
+                        json.dump({"tests": {"round_scope": scope}}, fh)
+                    if os.path.exists(suite_count):
+                        os.remove(suite_count)
+                    _, o = arun("--path-prepend", stub_bin, "--fresh", *extra, gates_file=sgates)
+                    return (1 if os.path.exists(suite_count) else 0), o
+                ran, o = suite_runs("affected", "--round", "--affected-since", "HEAD")
+                check("round under tests.round_scope affected: the whole-suite gate does not run and is named as held back",
+                      ran == 0 and "held back" in o and "suite" in o)
+                check("round under tests.round_scope full: the claimed test gate runs",
+                      suite_runs("full", "--round", "--affected-since", "HEAD")[0] == 1)
+                check("full run under affected: the held-back gate runs", suite_runs("affected")[0] == 1)
+            finally:
+                if saved_prof is None:
+                    os.environ.pop("ASD_PROFILE")
+                else:
+                    os.environ["ASD_PROFILE"] = saved_prof
             rc, out = arun("--round", "--round-tests", "nope")
             check("round: an unknown --round-tests name is refused", rc == 2)
             af_log = os.path.join(tmp, "cnt-af")

@@ -11,6 +11,10 @@ loaded with a burner, which squeezes the same timing windows a busy CI host
 does. A test that fails any repeat is a flaky or broken test and goes back to
 its author. The loop proves nothing about a test it never ran.
 
+The loop is off unless the repository profile sets `tests.flake_loop: final_head` (`/work-on` Phase 9 then
+runs it once, on the final head). Off, it prints and logs
+`FLAKE-LOOP: skipped — disabled by repo profile (tests.flake_loop)` and runs nothing.
+
 # Usage
 
     flake_loop.py --root X --test-cmd 'cargo test -p flush {test}' FILE ...
@@ -268,6 +272,15 @@ def kernel_name(args) -> str:
 
 
 def run(args) -> int:
+    import repo_profile
+
+    try:
+        mode_on = repo_profile.load(os.path.abspath(args.root))["tests"]["flake_loop"] != "off"
+    except repo_profile.ProfileError as e:
+        print(f"flake_loop: profile error: {e}", file=sys.stderr)
+        return 2
+    if not mode_on:
+        return finish("FLAKE-LOOP: skipped — disabled by repo profile (tests.flake_loop)", args, 0)
     if not args.test_cmd or not args.files:
         print("flake_loop: --test-cmd and at least one test file are required", file=sys.stderr)
         return 2
@@ -425,6 +438,11 @@ def selftest() -> int:
         a.no_exempt = False
         import io
         import contextlib
+        profile = os.path.join(tmp, "profile.json")
+        saved_profile = os.environ.get("ASD_PROFILE")
+        os.environ["ASD_PROFILE"] = profile
+        with open(profile, "w") as fh:
+            fh.write('{"tests": {"flake_loop": "final_head"}}')
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             rc = run(a)
@@ -438,6 +456,17 @@ def selftest() -> int:
                      'if [ "$n" -eq 3 ]; then echo "t.py::test_noisy FAILED"; exit 1; fi\n'
                      'echo "t.py::test_noisy PASSED"; exit 0\n')
         a.files, a.test_cmd, a.repeats = [noisy], f"sh {script}", 4
+        with open(profile, "w") as fh:
+            fh.write("{}")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = run(a)
+        check("tests.flake_loop off (the default): skipped, nothing runs", rc == 0 and not os.path.exists(counter)
+              and buf.getvalue().strip() == "FLAKE-LOOP: skipped — disabled by repo profile (tests.flake_loop)")
+        if os.path.exists(counter):
+            os.remove(counter)
+        with open(profile, "w") as fh:
+            fh.write('{"tests": {"flake_loop": "final_head"}}')
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             rc = run(a)
@@ -454,6 +483,10 @@ def selftest() -> int:
         with open(dossier) as fh:
             logged = fh.read()
         check("--log appends the line", rc == 0 and "FLAKE-LOOP: clean — 1 tests x 1 repeats; throttle " in logged)
+        if saved_profile is None:
+            os.environ.pop("ASD_PROFILE")
+        else:
+            os.environ["ASD_PROFILE"] = saved_profile
 
     # #818: --env-script and --path-prepend reach run_tests.py in both branches, and a local `nice` run resolves a prepended binary
     class B:

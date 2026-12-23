@@ -316,15 +316,20 @@ Detail: `ref_section` with `phase-7-conditional` and the heading "One fix spawn 
 - **Run the ROUND CHECK (Phase 2) on the fixed head before you push**:
   `run_gates.py --build-log <live dossier> --round --affected-since <sha of the
   last round's head>` (compile, lint, format, `[kind: check]` gates, the gates the
-  changed paths touch, and the tests the round changed), then the full tests of
-  the packages that round changed. A red gate is answered by a change, never
+  changed paths touch, and the tests the round changed). Under the profile's
+  `tests.round_scope: affected` (default) the tests are the red-proof tests of
+  this round's fixes and the affected tests of the files it touched
+  (`phase-6`, "Which tests run"); under `full`, run also the full tests of the
+  packages that round changed. A red gate is answered by a change, never
   by a line that explains it away. The gates run over the whole change once
   more on the final head (Phase 9, step 2), and the PR gate reads that run.
   Under `contract_docs: strip_before_push` the round check also runs every gate
   marked `[deferred: strip]` (#836): a lint rule that refuses prose comments
   checks the fix agents' work here, not first in CI.
-- Get the runner's verdict on the fixed head (Phase 6: under `ci`, push the
-  fix commit and read CI's run; under `local`, run it). Any test that turns
+- Under `ci`, run the round's tests locally, then push the fix commit and read
+  CI's run. Under `local`, the
+  round's tests are the proof; the full suite waits for Phase 9 (under
+  `tests.full_suite: every_round`, run it now). Any test that turns
   red means the fix was not behaviour-preserving: return it to the
   implementer, never patch the test.
 - **Check rounds append to the same ledger.** One line per answer:
@@ -349,7 +354,7 @@ that lens whole on its shard.
 | proof | 0–k | `unit-test-author`, one per `DEFECT` | a failing test, `--expect red`, before the fix |
 | amend | 0–k | `unit-test-author` or `integration-test-author`, one per amended contract surface | the tests of the amended contract, before the fix |
 | fix | 1 per package | `implementer MODE: fix` | the merged open CRs, the open measured facts, proven defects, amended contract members, any arbitration |
-| — | 0 | you | the runner's verdict on the fixed head; red means the fix was not behaviour-preserving |
+| — | 0 | you | the round's tests, and CI under `ci`, on the fixed head; red means the fix was not behaviour-preserving |
 | **2 — check** | **0–k**, concurrent | **only the passes with an open CR** | own CRs: resolved / not resolved |
 | fix | 1 per package | `implementer MODE: fix` | what is still open |
 | **3 — check** | **0–k**, concurrent | only the passes still open | same |
@@ -428,5 +433,5 @@ first, then triage it with the CR classes above; reject a speculative risk, an
 unrealistic edge case or style. One ledger line per finding:
 `- closeout: CL-<n> <issue> — <path:line> — <blocker|follow-up|escalate> |
 rejected (<one-line reason>)`. Blockers go to one fix round, as above, and
-the round check and the runner's verdict close it. Do not run the reviewer a
+the round check and that round's tests close it. Do not run the reviewer a
 second time.

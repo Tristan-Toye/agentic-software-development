@@ -234,7 +234,9 @@ sharper contract, and `/overview-dossiers` surfaces the count as a health signal
 
 ### Under local and stub, and the coverage check on every verdict
 
-Under `local`: run the full `SUITE-COMMAND` recorded in Phase 2 in `X`,
+Under `local`: run the full `SUITE-COMMAND` recorded in Phase 2 in `X` (under
+the profile's `tests.full_suite: once`, only on the final head, Phase 9 step 2;
+under `every_round`, at each verdict),
 through `python3 ${PLUGIN_ROOT}/scripts/run_tests.py --log <file> --build-log <live dossier>
 --suite-base <baseline sha> -- <full-suite command>` (add `--vm <name> --workdir <X> --env-script <file>`
 when the command itself does not manage its required VM). Under the runner, a VM
@@ -264,7 +266,7 @@ coverage and compare executed tiers with `SUITE-COVERAGE`. An aggregator's
 successful exit can include skipped required tiers. Record each omission
 and reason; missing required coverage leaves the verdict incomplete. A
 service-free tier's opt-outs are acceptable only when the required service
-and host tiers actually ran. Every later runner verdict means this same
+and host tiers actually ran. Every later full-suite verdict means this same
 coverage-complete run on the relevant inputs. Keep a green verdict while
 those inputs are unchanged; a new phase alone does not require another run.
 
@@ -285,6 +287,8 @@ target can move again; this is an early payment, not a replacement. Log it
 either way — `SYNC: target unmoved at <sha>` or `SYNC: merged
 <target>@<sha> mid-run, <N> conflicts`.
 
+After a merge, test what `phase-6`, "Which tests run", names for a base merge.
+
 ### Investigate flake risk before mutation checks and review
 
 **Investigate flake risk before mutation checks and review.** Run
@@ -304,7 +308,10 @@ reason to look. Route it as a weak line only when the library's health check
 or its statistics show the filter discarding most cases, or when the line's
 mutant survived (the mutation check below).
 
-When the scan reports markers and the new tests are green, run
+The profile's `tests.flake_loop` (default `off`) decides the loop. Off: log
+`FLAKE-LOOP: skipped — disabled by repo profile (tests.flake_loop)`. Under
+`final_head`, run it once, on the final head (Phase 9, step 2), not here and
+not after a round. When the scan reports markers, run
 `python3 ${PLUGIN_ROOT}/scripts/flake_loop.py --root <X> --test-cmd '<the suite command, with {test} or {file}>' --log <live dossier> <the marked test files>`
 (add `{seed}` where the runner shuffles order; `--tier stack` for stack tests;
 read `--help` for the throttle and VM flags). It repeats only the tests of
@@ -335,7 +342,9 @@ the Phase 7 tests lens. Resolve observed flakes before treating mutant kills
 as evidence.
 
 Set `status: review` once the runner's verdict on the current relevant inputs
-is green and the flake-risk scan, the flake loop and any required investigation are logged.
+is green (under `tests.full_suite: once` and `local` or `stub`: the Phase 6
+tests and the round check) and the flake-risk scan and any required
+investigation are logged.
 
 ### Mutation check: default on, scale it honestly
 

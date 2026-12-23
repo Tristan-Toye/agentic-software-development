@@ -1349,14 +1349,14 @@ def check_contract_fix_lessons(where: str, fm: dict, contract: str, repo_root: P
         )
 
 
-SYNC_LOG_RE = re.compile(r"^\W*(SYNC|CENSUS-SYNC|SUITE):(?P<rest>.*)$", re.M)
+SYNC_LOG_RE = re.compile(r"^\W*(SYNC|CENSUS-SYNC|SUITE|GATES(?=: run )):(?P<rest>.*)$", re.M)
 LIB_EVIDENCE_RE = re.compile(r"\blib=(\S+)")
 LIB_EVIDENCE_OK_RE = re.compile(r"^[^\s:@]+:\d+(?:-\d+)?@[^\s,;)]+$")
 
 
 def check_census_after_sync(where: str, rep: Report, log: str = "") -> None:
-    """A `SYNC: merged ...` line (a mid-build base sync that brought files in) followed by a `SUITE:` line
-    with no `CENSUS-SYNC:` between them is a WARNING (#647): the merged-in files were never searched for
+    """A `SYNC: merged ...` line (a mid-build base sync that brought files in) followed by a `SUITE:` or
+    `GATES: run` line with no `CENSUS-SYNC:` between them is a WARNING (#647): the merged-in files were never searched for
     the Phase 3 census pins. `SYNC: target unmoved` brought nothing in and needs none."""
     pending = False
     for m in SYNC_LOG_RE.finditer(log):
@@ -1368,7 +1368,7 @@ def check_census_after_sync(where: str, rep: Report, log: str = "") -> None:
         elif pending:
             rep.warn(
                 where,
-                "a `SYNC: merged` line is followed by a `SUITE:` line with no `CENSUS-SYNC:` between them; "
+                "a `SYNC: merged` line is followed by a `SUITE:` or `GATES: run` line with no `CENSUS-SYNC:` between them; "
                 "re-run the Phase 3 census over the merged-in files and log "
                 "`CENSUS-SYNC: <files> — <literal searched> — <hits and owner | none>`",
             )
@@ -5973,6 +5973,8 @@ def selftest_census_gates() -> bool:
         ("SYNC, CENSUS-SYNC, SUITE is silent", not warns(sync + census + suite)),
         ("an unmoved SYNC needs no census", not warns("- SYNC: target unmoved at abc1234\n" + suite)),
         ("a SUITE with no SYNC is silent", not warns(suite)),
+        ("SYNC then a round's GATES: run line with no CENSUS-SYNC warns",
+         len(warns(sync + "- GATES: run green on def5678 — 3 passed, 0 failed, 0 skipped; part of the list\n")) == 1),
         ("a row-3 lib=path:line@version is silent", not lib("- ARBITRATION: lifetime red, row 3 site=a.py::f lib=node_modules/oidc/src/t.js:88@5.1.0\n")),
         ("a row-3 lib= with no version warns", len(lib("- ARBITRATION: lifetime red, row 3 site=a.py::f lib=README\n")) == 1),
         ("a row-3 line with no lib= is silent", not lib("- ARBITRATION: flush red, row 3 site=a.py::f\n")),

@@ -44,6 +44,7 @@ export type Profile = {
   knowledge: string | null
   closeout_review: { command: string | null }
   plan: { max_test_ratio: number }
+  tests: { round_scope: "affected" | "full"; full_suite: "once" | "every_round"; flake_loop: "off" | "final_head" }
   review: {
     frame_reviewers: string[]
     depth: "standard" | "deep"
