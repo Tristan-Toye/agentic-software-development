@@ -91,6 +91,9 @@
    LENS=defects --set ROUND=<next round> --review-base origin/<target>
    --review-shard <delta file>:<n>` (its `DIFF` holds what each side had and
    what the merge kept), and send it and apply its returns as Phase 7 does.
+   As there, each delta shard is its own `phase7-review` call, its item
+   carrying `shard: <n>`, and every call goes in the same message: one call
+   refuses two items of a lens that name the same shard, or none.
    Done when `review_shards.py --coverage
    <live dossier> --root <X>` exits 0.
 

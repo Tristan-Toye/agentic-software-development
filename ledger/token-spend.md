@@ -1747,6 +1747,35 @@ measurable claim, how to verify, and the result.
   database or port where the target's package worktrees do not isolate them,
   as in Phase 4.
 
+### C-172 — A review pass whose SCOPE was staged counts for its shard
+
+- **Change**: `review_shards.payload_pass` reads the shard number and the
+  plan id of a reviewer payload from the staged file when `SCOPE` was too
+  large for the payload and `compose_payloads.py` moved it to a file. The
+  staged path is absolute whatever `--root` was given. `phase-9` says how the
+  workflow calls of the review after a merge are made: one call per delta
+  shard, its item carrying `shard`.
+- **Why**: A check of the sessions active in the hours after C-162 to C-171
+  went live found one run in which six returns of a review after a merge
+  wrote `REVIEW-LENS:` lines with no shard. Their payloads were large enough
+  for `SCOPE` to be staged, the line was built from the inline block only, and
+  `--coverage` did not count them: it read 2 of 10. The session rewrote lines
+  by hand and ran passes again, and reached 10 of 10 about 40 minutes after
+  the first check. The same run had one `phase7-review` call refused for two
+  items of one lens without a shard. Both code paths are older than C-162;
+  the large payloads of a delta review reach them (no staged `SCOPE` in the
+  three days before, at least three in the hours after). The same check found
+  no traceback of a changed script, no hook refusal that names a new field or
+  command, and no session that reported a text contradicting another.
+- **Hypothesis**: no return of a pass with a staged `SCOPE` is left out of the
+  coverage, and no pass runs twice for that reason.
+- **Verify**: selftests of `review_shards.py` and `compose_payloads.py` (the
+  real staging step, then the line). On a payload with a staged `SCOPE`,
+  `--lens-line` wrote `r4 defects` before and `r4 defects s3@<plan>` after.
+- **Result**: pending. Count the `REVIEW-LENS:` lines with no shard in rounds
+  whose plan has shards, and the passes run again on a shard that already had
+  a return.
+
 ## Next measurement
 
 The comparison is between two windows of

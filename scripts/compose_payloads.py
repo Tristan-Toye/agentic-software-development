@@ -505,7 +505,7 @@ def stage_oversized(fields: list, out_path: str, root: str, always: bool = False
 
     if not always and len(rendered().encode("utf-8")) <= READ_GUARD_BYTES - STAGE_MARGIN:
         return
-    staging = os.path.join(root, ".agent-staging", "contract-support")
+    staging = os.path.join(os.path.abspath(root), ".agent-staging", "contract-support")
     os.makedirs(staging, exist_ok=True)
     stem = re.sub(r"[^\w.-]+", "_", os.path.basename(out_path))
     staged = []
@@ -5806,7 +5806,16 @@ def selftest() -> int:
               rc == 0 and parsed_field(sh_text, "SCOPE").strip().startswith("Shard 1 (plan ab12cd) of the blast radius,")
               and shards_mod.payload_pass(sh_text)["plan"] == "ab12cd"
               and shards_mod.lens_line(sh_text, "PASS", 0, 2) == "REVIEW-LENS: r1 design s1@ab12cd — incomplete, 0 requests, 2 unreached", out)
-        style_rest = ["--set", "LENS=design", "--review-shard", planned_json + ":1", "--scope-rest", "--set", "SCOPE=src/b.py (new file)"]
+        # The same SCOPE once it is too large for the payload: it is staged, and its return still counts for its shard.
+        big_scope = Field("SCOPE", parsed_field(sh_text, "SCOPE") + "".join("\n  src/pad%d.py (new file)" % n for n in range(60)), block=True)
+        with contextlib.redirect_stdout(io.StringIO()):
+            stage_oversized([big_scope], os.path.join(tmp, "SH11-staged.md"), tmp, always=True)
+        staged_text = "LENS: design\nROUND: 1\n" + render_field(big_scope)
+        check("a staged SCOPE still names its shard and plan, so its return counts for that shard",
+              not big_scope.block and STAGE_NOTE in staged_text
+              and shards_mod.payload_pass(staged_text) == {"lens": "design", "round": 1, "shard": 1, "rest": False, "plan": "ab12cd"}
+              and shards_mod.lens_line(staged_text, "PASS", 0, 0) == "REVIEW-LENS: r1 design s1@ab12cd — PASS, 0 requests, 0 unreached", staged_text)
+        style_rest =["--set", "LENS=design", "--review-shard", planned_json + ":1", "--scope-rest", "--set", "SCOPE=src/b.py (new file)"]
         shard_log("REVIEW-LENS: r1 design s1@ffffff — incomplete, 0 requests, 2 unreached")
         rc, _t, out = run_shard("SH12.md", style_rest)
         check("a rest pass is refused when the part-read pass was of another plan",
