@@ -584,3 +584,5 @@ When a finding stays on a kept capture, capture without `--since`.
 # The ux and architecture evidence bars no longer ask for what the bar forbids returning (density, a harder future change)
 The set asks whether a user can tell what they can do and why a result appears
 **Each question set carries its own evidence bar** (`references/reviewer-lenses/`): performance
+# rewritten: restore_contract_docs.py now writes the comments back outside every commit
+never write it back into a file as a doc comment.
