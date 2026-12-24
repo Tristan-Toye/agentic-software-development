@@ -467,5 +467,13 @@ the **same scrutiny label** as the functional PR (`gh pr view N --json labels`, 
 # The terminal-write sentence now follows the sentence that runs `pr_review_label.py`
 The terminal write (`status`, `pr`, `adrs`, the closing build-log line) goes on the branch that ships
 
+# After a merge the review covers the merge's delta, never the sweep again (C-162): the Phase 9 re-review
+# sentences are replaced, and the Phase 6, 7 sentences beside them are reworded
+a conflict found here costs one
+**Checkpoint after each round.** When a round's CRs are ruled
+review_shards.py --coverage <live dossier>` exits 0: every pass due on a shard
+**and review the resolution** before you
+A plan with another id owes the whole sweep again
+
 # The fact gate also measures a copied block, an unused new export and a sibling name (reworded, not dropped)
 have to notice (a rule switched off, a value list or a function that now

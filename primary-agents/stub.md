@@ -256,7 +256,8 @@ turns auto-merge off and the pull request lands with `stub_own_merge.py <pr>` as
 with no owner question. After it landed, `stub_sync_pr.py --verify` must read `ANCESTRY: ok` (the base's head is an
 ancestor of the stub); on `missing` run `--repair`, as `/resolve-merge` Step 4 says. A conflicted
 sync is resolved as `/resolve-merge` Step 2 says, and `python3 ${PLUGIN_ROOT}/scripts/merge_guard.py`
-must exit 0 before the merge is committed.
+must exit 0 before the merge is committed. The sync owes no review pass: what it
+merges was reviewed where it was built, and the gates and the full run prove it.
 
 Kanban pull requests merged into development since the cut never passed a stack run. List them with
 `python3 ${PLUGIN_ROOT}/scripts/classify_delivery.py --landed --root <repo> --since $(git merge-base origin/development <stub>)`

@@ -29,6 +29,11 @@
   scripts given the dossier or `--review-base` move the base themselves;
   `stale_names.py` and a typed `git diff` need the `<sha>`.
 
+- **A merge or a fix round never owes a new sweep.** The coverage of the passes
+  already returned stands; a merge after them owes the review of its delta only
+  (`phase-9`, step 1), and other new work that of its commits (`--delta
+  <from>..<to>`; a fix round keeps its check round).
+
 **Spawning and workflows.** The rules for spawning an agent and for the two plugin
 workflows are in `phase-4-conditional.md`: `ref_section` with `phase-4-conditional` and the headings
 "Spawning under Claude Code" and "Under Claude Code — two workflows".
@@ -374,6 +379,8 @@ nothing — it has no question left to answer, and its one read is already spent
 
 **Checkpoint after each round.** When a round's CRs are ruled, its fixes have
 returned and been verified, and the round's ledger lines are written,
+first keep its
+documents (`python3 ${PLUGIN_ROOT}/scripts/remove_worktree.py --root <main checkout> <X> --keep-reviews`), then
 call `phase_checkpoint` with `Phase 7 — round <n>`, `dossier`, the ledger lines as `log`, the
 round's owner note as `note`, and the hand-off: the head
 SHA, the open CRs per pass with their ledger ids, the open objections with
@@ -385,8 +392,9 @@ CRs from the ledger, not from this round's transcript.
 
 - Every pass, and `tests` when it ran, is at zero open CRs. A follow-up or an escalation leaves the
   ledger with its `NOTICED:` line, which the fact gate then holds.
-- `python3 ${PLUGIN_ROOT}/scripts/review_shards.py --coverage <live dossier>`
-  exits 0: every pass due on a shard returned a verdict with nothing unread.
+- `python3 ${PLUGIN_ROOT}/scripts/review_shards.py --coverage <live dossier> --root <X>`
+  exits 0: every pass due on a shard returned a verdict with nothing unread,
+  and every merge since the sweep has its delta on record and reviewed.
   Each `OPEN` line names a spawn that is still due, never a line for you to
   write.
 - `fact_gate.py` (the command above) exits 0 on the head the last fix round

@@ -281,8 +281,8 @@ invalidate all three. So compare the target's tip against `baseline_commit`
 — in committed mode against the `FORK:` sha, the tip `X` already carries —
 here, and merge it in **before** you arbitrate anything: the tests are about
 to run anyway, no review has been spent, and a conflict found here costs one
-suite run where the same conflict at Phase 9 costs a suite run, a re-review
-of the blast radius, and possibly an ADR rewrite. Phase 9 still syncs — the
+suite run where the same conflict at Phase 9 costs a suite run, a delta review
+of the merge, and possibly an ADR rewrite. Phase 9 still syncs — the
 target can move again; this is an early payment, not a replacement. Log it
 either way — `SYNC: target unmoved at <sha>` or `SYNC: merged
 <target>@<sha> mid-run, <N> conflicts`.
