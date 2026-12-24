@@ -134,6 +134,9 @@ Do not patch around it.
 
 ## Step 3 — Prove it
 
+This command runs no review pass: the gates and tests below are its proof. When
+`/work-on` started it, `/work-on` reviews the merge's delta (`phase-9`, step 1).
+
 Run the round check on the touched paths (`run_gates.py --round
 --affected-since <head before the merge>`; never the full list, the PR's CI runs it) and the affected tests of the
 files the conflicts touched (`affected_literals.py importers`), plus the dossier's own new tests

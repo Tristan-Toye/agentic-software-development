@@ -549,12 +549,13 @@ def final_run_problems(root: str, base: str, head: str, log: str, body: str | No
     return out
 
 
-def review_problems(fm: dict, log: str) -> list[str]:
-    """What the build LOG does not show of the review: a lens pass the shard plan asks for with no complete return.
+def review_problems(fm: dict, log: str, root: str = "", head: str = "HEAD") -> list[str]:
+    """What the build LOG does not show of the review: a lens pass the shard plan asks for with no complete return,
+    or a merge in ROOT after the sweep with no delta review.
     A dossier created before REVIEW_SINCE with no review line was built before the shard plan existed, and passes."""
     import review_shards
     required = str(fm.get("created") or "") >= REVIEW_SINCE or bool(re.search(r"^\s*-?\s*REVIEW-LENS: ", log, re.M))
-    return review_shards.coverage_problems(log, required)
+    return review_shards.coverage_problems(log, required, root, head)
 
 
 def category_problems(root: str, fm: dict, dossier_text: str) -> list[str]:
@@ -577,7 +578,7 @@ def pr_problems(root: str, base: str, head: str, fm: dict, sec: dict, body: str,
         out += fact_problems(root, base, head, dossier_text, body)
         out += final_run_problems(root, base, tests_head or head, sec.get("## Build log", ""),
                                   body="\n".join(b for b in (body, tests_body) if b))
-        out += review_problems(fm, sec.get("## Build log", ""))
+        out += review_problems(fm, sec.get("## Build log", ""), root, head)
         out += category_problems(root, fm, dossier_text)
     if applies(fm):
         builtin = line_value(sec.get("## Approach", ""), "Built-in")

@@ -122,6 +122,10 @@ ROUND: 1
   `SIGNALS` mark only the shard's files. `CONTEXT_MAP` is one file for the
   whole change.
 - The `tests` lens takes no shard.
+- A shard of a delta file (`review_shards.py --delta`, after a merge or for new
+  commits) is composed the same way, for `LENS=defects` only. `SCOPE` names why
+  each file is in it, and `DIFF` holds what each side had and what the merge
+  kept, or what the new commits changed.
 - Without `--review-shard` (a fix with a hand-written `SCOPE`, a side
   command) the composer writes the sets of the pass that are due on every
   change, and `--set QUESTION_SETS='<sets>'` names others.
@@ -207,6 +211,10 @@ DATA_CHECK: block              # or `warn`, from proofs.data_check
 STANDARDS: ${PLUGIN_ROOT}/skills/standards/engineering-standards.md
 ROUND: 1
 ```
+
+In a `/fix-pr-comments` round over findings files, the `defects` pass also takes
+`--set FINDINGS=<list file>`: the path of the findings list, on which it returns
+one verdict for each row triaged `fix` (`reviewer-lenses/code.md`).
 
 On a re-review, add `PRIOR_CRS` with the **own** change requests of that pass
 from the previous round, never those of another pass. The reviewer answers
