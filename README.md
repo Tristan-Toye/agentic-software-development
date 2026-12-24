@@ -357,6 +357,12 @@ The server searches only the TypeScript projects it loaded, so files without an
 absent, fails, times out or goes over the cap, `code_callers` says why and
 answers by name search alone. `CODE_NAV_NO_TSLS=1` turns the server off.
 
+Language server sessions are limited across every process on the machine: one
+TypeScript session (`CODE_NAV_TSLS_SLOTS`) and two rust-analyzer sessions
+(`CODE_NAV_RA_SLOTS`) at once. A call that gets no slot within 10 s
+(`CODE_NAV_TSLS_SLOT_WAIT`, `CODE_NAV_RA_SLOT_WAIT`) says it is busy and
+answers by name search.
+
 The profile splits the tools into two groups:
 
 | Group | Tools | Key |

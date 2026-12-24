@@ -96,6 +96,12 @@ literals skipped; rows `inferred`: a same-named function elsewhere is listed too
 name search (through `ast`, so only real calls count), C# too. CODE_NAV_NO_RA=1 (or --no-ra) skips
 rust-analyzer. Its process group is killed over CODE_NAV_RA_MAX_MB of resident memory (default 4096).
 
+Language server sessions are limited machine-wide (per user, all processes): CODE_NAV_TSLS_SLOTS TypeScript
+ones (default 1) and CODE_NAV_RA_SLOTS rust-analyzer ones (default 2). A call that gets no slot within
+CODE_NAV_TSLS_SLOT_WAIT / CODE_NAV_RA_SLOT_WAIT seconds (default 10, counted against --timeout) says
+`busy: N sessions running` and answers by name search. The slot files are flocks under
+~/.cache/asd/code-nav-slots, so a holder that dies frees its slot.
+
 For TypeScript and JavaScript it starts `typescript-language-server --stdio` (CODE_NAV_TSLS_CMD replaces
 the command) in the repository root, one server per call: incoming calls of a function, references of a
 property, accessor or const (the declaration left out), rows `exact`. The whole attempt, project load
@@ -2077,6 +2083,9 @@ NO_TSLS_ENV = "CODE_NAV_NO_TSLS"  # set (non-empty): never start the TypeScript 
 TSLS_MAX_MB_ENV = "CODE_NAV_TSLS_MAX_MB"  # resident memory of the server and its tsserver, together
 TSLS_MAX_MB = 6144
 TSLS_TIMEOUT = 60.0
+TSLS_SLOTS_ENV = "CODE_NAV_TSLS_SLOTS"  # sessions at once on the machine
+TSLS_SLOTS = 1
+TSLS_SLOT_WAIT_ENV = "CODE_NAV_TSLS_SLOT_WAIT"  # seconds to wait for a slot, part of the call's deadline
 
 
 def _holds_git(path: str) -> bool:
@@ -2516,13 +2525,14 @@ def ts_callers(defs: list[tuple[str, Item, Source]], root: str, files, timeout: 
         return None, "typescript-language-server not found on PATH"
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     try:
-        from lsp_client import cap_mb
+        from lsp_client import SLOT_WAIT, cap_mb, env_seconds
         from ts_lsp import TsClient, TsError, nearest_typescript  # noqa: E402
     except ImportError as exc:
         return None, f"cannot import ts_lsp: {exc}"
     repo = repo_root_of(root)
     known = {os.path.realpath(fp): fp for fp in files}
-    client = TsClient(repo, cmd, timeout, max_rss_mb=cap_mb(TSLS_MAX_MB_ENV, TSLS_MAX_MB))
+    client = TsClient(repo, cmd, timeout, max_rss_mb=cap_mb(TSLS_MAX_MB_ENV, TSLS_MAX_MB),
+                      slots=cap_mb(TSLS_SLOTS_ENV, TSLS_SLOTS), slot_wait=env_seconds(TSLS_SLOT_WAIT_ENV, SLOT_WAIT))
     sites: set[tuple[str, int]] = set()
 
     def position(it: Item, S: Source) -> tuple[int, int]:
@@ -3622,6 +3632,7 @@ def selftest() -> int:
         return text.count("\n", 0, idx) + 1
 
     with tempfile.TemporaryDirectory() as tmp:
+        os.environ["CODE_NAV_SLOT_DIR"] = os.path.join(tmp, "slots")  # never contend with real sessions
         rs, py, md = (os.path.join(tmp, n) for n in ("a.rs", "b.py", "c.md"))
         for p, t in ((rs, RUST_FIXTURE), (py, PY_FIXTURE), (md, MD_FIXTURE)):
             with open(p, "w", encoding="utf-8") as fh:
@@ -4428,7 +4439,7 @@ def ts_server_selftest(check, run, L, tmp: str) -> None:
         with open(os.path.join(root, "src", n), "w", encoding="utf-8") as fh:
             fh.write(t)
     use_ts = os.path.join(root, "src", "use.ts")
-    saved = {k: os.environ.pop(k, None) for k in (NO_TSLS_ENV, TSLS_CMD_ENV, TSLS_MAX_MB_ENV)}
+    saved = {k: os.environ.pop(k, None) for k in (NO_TSLS_ENV, TSLS_CMD_ENV, TSLS_MAX_MB_ENV, TSLS_SLOTS_ENV, TSLS_SLOT_WAIT_ENV)}
 
     def fake(mode: str, *args: str):
         os.environ[TSLS_CMD_ENV] = shlex.join([sys.executable, os.path.join(here, "ts_lsp.py"), "--fake-server", mode])
@@ -4451,6 +4462,16 @@ def ts_server_selftest(check, run, L, tmp: str) -> None:
         check(code == 0 and "typescript-language-server unavailable (memory cap 80 MB)" in er and "run  [inferred]" in out,
               "callers ts: a server over the memory cap is killed and the name search answers")
         os.environ.pop(TSLS_MAX_MB_ENV)
+        from lsp_client import take_slot
+        held = take_slot("tsls", 1, 0)
+        os.environ[TSLS_SLOT_WAIT_ENV] = "0.3"
+        try:
+            code, out, er = fake("", "target")
+        finally:
+            os.close(held)
+            os.environ.pop(TSLS_SLOT_WAIT_ENV)
+        check(code == 0 and "typescript-language-server unavailable (busy: 1 sessions running): name search, rows marked inferred" in er
+              and "run  [inferred]" in out, "callers ts: a second session while the slot is held falls back")
         os.environ[TSLS_CMD_ENV] = os.path.join(tmp, "no-such-server")
         code, out, er = run("callers", "target", "--root", root)
         check(code == 0 and "typescript-language-server unavailable (cannot start" in er and "[inferred]" in out, "callers ts: a server that cannot start falls back")

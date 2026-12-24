@@ -5,7 +5,9 @@ Adapted from the D0 spike (research/d0/scripts/ra_calls.py), now with a hard
 deadline. The transport is lsp_client.LspClient: every wait is bounded by
 `timeout` seconds for the WHOLE session, and on expiry, or over
 CODE_NAV_RA_MAX_MB of resident memory (default 4096), the server's process
-group is killed and RaError is raised. Stdlib only. For whole-repo builds `outgoing_for_file(rel)` batches one file (documentSymbol, then the
+group is killed and RaError is raised. At most CODE_NAV_RA_SLOTS sessions
+(default 2) run on the machine; one that gets no slot within
+CODE_NAV_RA_SLOT_WAIT seconds (default 10) raises RaError `busy`. Stdlib only. For whole-repo builds `outgoing_for_file(rel)` batches one file (documentSymbol, then the
 outgoing calls of each fn), `set_deadline(s)` resets the clock per file, requests retry on "content modified"
 (-32801/-32802), and `options=FAST_OPTIONS` (build scripts, proc macros, check-on-save and cache priming off, verified in the
 rust-analyzer manual) keeps indexing to seconds; calls visible only in macro-expanded code are then missed. D0 measured 16 s to the first answer and 3 GB RSS on
@@ -36,7 +38,7 @@ import time
 from urllib.parse import urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from lsp_client import LspClient, LspError, cap_mb, path_of, uri_of  # noqa: E402
+from lsp_client import SLOT_DIR_ENV, SLOT_WAIT, LspClient, LspError, cap_mb, env_seconds, path_of, take_slot, uri_of  # noqa: E402
 
 
 # Initialization options for a whole-repo batch run (vr_refresh.py). Names are the rust-analyzer settings without
@@ -79,14 +81,19 @@ class RaError(LspError):
 
 RA_MAX_MB_ENV = "CODE_NAV_RA_MAX_MB"
 RA_MAX_MB_DEFAULT = 4096
+RA_SLOTS_ENV = "CODE_NAV_RA_SLOTS"
+RA_SLOTS_DEFAULT = 2
+RA_SLOT_WAIT_ENV = "CODE_NAV_RA_SLOT_WAIT"
 
 
 class RaClient(LspClient):
     name = "rust-analyzer"
     error_class = RaError
+    slot_set = "ra"
 
     def __init__(self, root: str, cmd=("rust-analyzer",), timeout: float = 120.0, options: dict | None = None):
-        super().__init__(root, cmd, timeout, max_rss_mb=cap_mb(RA_MAX_MB_ENV, RA_MAX_MB_DEFAULT))
+        super().__init__(root, cmd, timeout, max_rss_mb=cap_mb(RA_MAX_MB_ENV, RA_MAX_MB_DEFAULT),
+                         slots=cap_mb(RA_SLOTS_ENV, RA_SLOTS_DEFAULT), slot_wait=env_seconds(RA_SLOT_WAIT_ENV, SLOT_WAIT))
         self.options = options
         self.quiescent = False
         self.version = None
@@ -100,7 +107,11 @@ class RaClient(LspClient):
         env = None
         if self.options and self.cmd and self.cmd[0] == "rust-analyzer":
             env, self._home = _private_cargo_home()
-        self.spawn(env)
+        try:
+            self.spawn(env)
+        except RaError:
+            self.close()
+            raise
         uri = uri_of(self.root)
         r = self._request("initialize", {
             "processId": os.getpid(), "rootUri": uri, "initializationOptions": self.options or {},
@@ -396,6 +407,17 @@ def _selftest() -> int:
     fails = []
     me = os.path.abspath(__file__)
     with tempfile.TemporaryDirectory() as d:
+        os.environ[SLOT_DIR_ENV] = os.path.join(d, "slots")
+        os.environ[RA_SLOT_WAIT_ENV] = "0.3"
+        held = [take_slot("ra", RA_SLOTS_DEFAULT, 0) for _ in range(RA_SLOTS_DEFAULT)]
+        try:
+            RaClient(d, cmd=[sys.executable, me, "--fake-server"], timeout=10).start()
+            fails.append("started with every slot held")
+        except RaError as exc:
+            if "busy: 2 sessions running" not in str(exc):
+                fails.append("busy: %s" % exc)
+        for fd in held:
+            os.close(fd)
         os.makedirs(os.path.join(d, "crates/a/src"))
         with open(os.path.join(d, "crates/a/src/lib.rs"), "w") as fh:
             fh.write("\n" * 30)

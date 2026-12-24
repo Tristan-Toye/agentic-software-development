@@ -687,6 +687,7 @@ def _selftest() -> int:
     me = os.path.dirname(os.path.abspath(__file__))
     with tempfile.TemporaryDirectory() as d:
         d = os.path.realpath(d)
+        os.environ["CODE_NAV_SLOT_DIR"] = os.path.join(d, "slots")  # never contend with real sessions
         meta = _fake_workspace(d)
         log: list = []
         g1 = extract("rust", d, runner=make_runner(meta, log))

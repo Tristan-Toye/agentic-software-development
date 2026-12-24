@@ -4,15 +4,22 @@
 One `LspClient` is one server process for one short session. It gives: ONE deadline for the whole session, the server
 killed rather than asked to shut down on expiry; the server in its own process group, so its children (tsserver,
 proc-macro servers) die with it; a resident-memory cap on that group, polled while the session runs; and a guard
-process that kills the group when this process dies without closing it (a SIGKILLed caller). Stdlib only.
+process that kills the group when this process dies without closing it (a SIGKILLed caller).
+
+A client with `slots` also takes one of that many machine-wide (per user) slots of its `slot_set` before it starts its
+server: an flock on a file under ~/.cache/asd/code-nav-slots (CODE_NAV_SLOT_DIR replaces it), which the kernel releases
+when the holder exits, however it exits. No slot free within `slot_wait` seconds, a wait that counts against the
+session's deadline, raises `busy: N sessions running`. Stdlib only.
 
     lsp_client.py --selftest
 """
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
+import pwd
 import queue
 import re
 import signal
@@ -24,6 +31,9 @@ import time
 from urllib.parse import quote, unquote, urlparse
 
 POLL_SECONDS = 0.5
+SLOT_POLL_SECONDS = 0.2
+SLOT_DIR_ENV = "CODE_NAV_SLOT_DIR"
+SLOT_WAIT = 10.0
 # Reads the guard pipe: "done" means the owner killed the group itself; a bare EOF means the owner died.
 _GUARD = ("import os,signal,sys\n"
           "if sys.stdin.read()!='done':\n"
@@ -43,8 +53,44 @@ def path_of(uri: str) -> str:
     return unquote(urlparse(uri).path)
 
 
+def slot_dir() -> str:
+    """One directory per user, whatever HOME a sandboxed or per-account session sets."""
+    return os.environ.get(SLOT_DIR_ENV) or os.path.join(pwd.getpwuid(os.getuid()).pw_dir, ".cache", "asd", "code-nav-slots")
+
+
+def take_slot(slot_set: str, slots: int, wait: float) -> int | None:
+    """An open descriptor that holds one of the `slots` slot files of `slot_set` (close it to release), or None when
+    all stayed held for `wait` seconds."""
+    folder = slot_dir()
+    os.makedirs(folder, exist_ok=True)
+    until = time.time() + wait
+    while True:
+        for n in range(slots):
+            fd = os.open(os.path.join(folder, "%s-%d.lock" % (slot_set, n)), os.O_RDWR | os.O_CREAT, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return fd
+            except BlockingIOError:
+                os.close(fd)
+            except OSError:
+                os.close(fd)
+                raise
+        if time.time() >= until:
+            return None
+        time.sleep(SLOT_POLL_SECONDS)
+
+
+def env_seconds(env_name: str, default: float) -> float:
+    """Seconds from the environment, else `default`; 0 is a value (do not wait)."""
+    try:
+        value = float(os.environ.get(env_name, ""))
+    except ValueError:
+        return default
+    return value if value >= 0 else default
+
+
 def cap_mb(env_name: str, default: int) -> int:
-    """The memory cap from the environment, else `default`; anything that is not a positive number is the default."""
+    """A memory cap (or another positive count) from the environment, else `default`; anything that is not a positive number is the default."""
     try:
         value = int(os.environ.get(env_name, ""))
     except ValueError:
@@ -72,7 +118,13 @@ class LspClient:
     name = "language server"
     error_class = LspError
 
-    def __init__(self, root: str, cmd, timeout: float, max_rss_mb: int = 0, rss_reader=group_rss_mb):
+    slot_set = ""
+
+    def __init__(self, root: str, cmd, timeout: float, max_rss_mb: int = 0, rss_reader=group_rss_mb,
+                 slots: int = 0, slot_wait: float = SLOT_WAIT):
+        self.slots = slots
+        self.slot_wait = slot_wait
+        self._slot = None
         self.root = os.path.abspath(root)
         self.cmd = list(cmd)
         self.timeout = timeout
@@ -91,8 +143,16 @@ class LspClient:
 
     # -- process
     def spawn(self, env: dict | None = None) -> None:
-        """Start the server and its guard and watcher. The deadline of the session starts here."""
+        """Take a slot, then start the server and its guard and watcher. The deadline of the session starts here,
+        so the wait for a slot counts against it."""
         self._deadline = time.time() + self.timeout
+        if self.slots > 0 and self._slot is None:
+            try:
+                self._slot = take_slot(self.slot_set, self.slots, max(0.0, min(self.slot_wait, self.timeout)))
+            except OSError as exc:
+                raise self.error_class("cannot use the slot files: %s" % exc)
+            if self._slot is None:
+                raise self.error_class("busy: %d sessions running" % self.slots)
         self._stderr = tempfile.TemporaryFile()
         try:
             self._proc = subprocess.Popen(self.cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -157,6 +217,9 @@ class LspClient:
         if self._stderr:
             self._stderr.close()
             self._stderr = None
+        if self._slot is not None:  # last: the server is gone before the next session may start
+            os.close(self._slot)
+            self._slot = None
 
     # -- transport
     def _timeout_text(self) -> str:
@@ -274,6 +337,45 @@ def _selftest() -> int:
         return False
 
     with tempfile.TemporaryDirectory() as d:
+        os.environ[SLOT_DIR_ENV] = os.path.join(d, "slots")
+        idle = [sys.executable, "-c", "import time; time.sleep(60)"]
+
+        class Slotted(LspClient):
+            slot_set = "t"
+
+        first = Slotted(d, idle, timeout=30, slots=1, slot_wait=0.5)
+        second = Slotted(d, idle, timeout=30, slots=1, slot_wait=0.5)
+        try:
+            first.spawn()
+            t0 = time.time()
+            try:
+                second.spawn()
+                fails.append("a second session started while the slot was held")
+            except LspError as exc:
+                if "busy: 1 sessions running" not in str(exc) or not 0.4 <= time.time() - t0 < 5 or second._proc:
+                    fails.append("busy: %s after %.1fs" % (exc, time.time() - t0))
+            first.dispose()
+            second.spawn()
+        finally:
+            first.dispose()
+            second.dispose()
+
+        holder = subprocess.Popen([sys.executable, "-c",
+                                   "import sys,time; sys.path.insert(0,sys.argv[1]); from lsp_client import take_slot\n"
+                                   "take_slot('t',1,0); print('held',flush=True); time.sleep(60)", os.path.dirname(os.path.abspath(__file__))],
+                                  stdout=subprocess.PIPE)
+        holder.stdout.readline()
+        if take_slot("t", 1, 0) is not None:
+            fails.append("a slot held by another process was taken")
+        holder.kill()
+        holder.wait()
+        holder.stdout.close()
+        freed = take_slot("t", 1, 2)
+        if freed is None:
+            fails.append("a killed holder kept its slot")
+        else:
+            os.close(freed)
+
         pidfile = os.path.join(d, "child")
         client = LspClient(d, [sys.executable, "-c", hog, pidfile], timeout=30, max_rss_mb=80)
         t0 = time.time()

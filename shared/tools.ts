@@ -209,7 +209,7 @@ export const TOOLS: ToolDef[] = [
       "site, `path:line  enclosing_item  [exact|inferred]  — source line`, sorted by path and line. Rust asks " +
       "rust-analyzer first (incoming calls; references for a field, variant, const or static) and TypeScript/JavaScript the " +
       "TypeScript language server (incoming calls; references for a property, accessor or const): rows `exact`, hard time " +
-      "limit and memory cap, then falls back and says why. TypeScript files the server did not answer for (tests, other " +
+      "limit, memory cap and machine-wide limit on concurrent sessions, then falls back and says why. TypeScript files the server did not answer for (tests, other " +
       "packages) are still searched by name. Otherwise, and for Python and C#, " +
       "rows come from a name search (`inferred`: they may include same-named functions of other types; comments " +
       "and string literals are skipped). Skips target/, .git/, node_modules/, .venv/. Pass `path` (the defining " +

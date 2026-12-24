@@ -18,7 +18,7 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from lsp_client import LspClient, LspError, path_of, uri_of  # noqa: E402
+from lsp_client import SLOT_DIR_ENV, LspClient, LspError, path_of, uri_of  # noqa: E402
 
 LANGUAGE_ID = {".tsx": "typescriptreact", ".jsx": "javascriptreact", ".js": "javascript", ".mjs": "javascript", ".cjs": "javascript"}
 
@@ -44,6 +44,7 @@ def nearest_typescript(path: str, root: str) -> str | None:
 class TsClient(LspClient):
     name = "typescript-language-server"
     error_class = TsError
+    slot_set = "tsls"
 
     def start(self, tsserver_lib: str | None = None) -> "TsClient":
         self.spawn()
@@ -170,6 +171,7 @@ def _selftest() -> int:
     fails = []
     me = os.path.abspath(__file__)
     with tempfile.TemporaryDirectory() as d:
+        os.environ[SLOT_DIR_ENV] = os.path.join(d, "slots")
         os.makedirs(os.path.join(d, "src"))
         path = os.path.join(d, "src", "a.ts")
         with open(path, "w", encoding="utf-8") as fh:
