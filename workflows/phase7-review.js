@@ -1,6 +1,6 @@
 export const meta = {
   name: 'phase7-review',
-  description: 'One /work-on Phase 7 review round: the passes over product code (defects and design on each scope shard, or the four passes of the deep layout) and the tests lens when due run concurrently through the reviewer agent and return their change requests, defects and contract objections in a compact structured form, with each full document kept in a file and every noticed issue logged.',
+  description: 'One /work-on Phase 7 review round: the passes over product code (defects on each scope shard with reuse and journey over the whole change, or the four passes of the deep layout) and the tests lens when due run concurrently through the reviewer agent and return their change requests, defects and contract objections in a compact structured form, with each full document kept in a file and every noticed issue logged.',
   phases: [{ title: 'Review' }, { title: 'Keep' }],
 }
 
@@ -27,16 +27,16 @@ const AGENT_MODELS = {
 const modelFor = (agentType) => AGENT_MODELS[agentType] || { model: 'sonnet', effort: 'high' }
 
 // Claude Code only. The orchestrator composes and lints each reviewer payload as today and
-// calls this workflow once per round and scope shard (round 1: the passes the shard plan names, two by default and four in the
-// deep layout, and the tests lens when due; the proof lens is spawned beside this call, never through it; a check round: only
+// calls this workflow once per round and scope shard, and once for the passes over the whole change (round 1: the passes the
+// shard plan names and the tests lens when due; the proof lens is spawned beside this call, never through it; a check round: only
 // the passes with an open CR). It writes the CR ledger from the compact result; the full document is
 // read only when it composes the fix implementer's payload, which carries it byte for byte.
 //
 // args: a JSON value (a JSON-encoded string of it is parsed; one that does not parse is refused)
 //   [{ lens, label, payloadPath, payloadSha256, round, reportDir, agentType? }]
-//   lens        a pass over product code ('defects' | 'design', or 'architecture' | 'simplicity' | 'surface' in the deep
-//               layout: scripts/review_shards.py LAYOUTS) or 'tests'
-//   label       e.g. 'r1 design', or 'r1 design s2' for shard 2
+//   lens        a pass over product code ('defects', 'reuse', 'journey' or 'whole'; 'defects' | 'architecture' |
+//               'simplicity' | 'surface' in the deep layout: scripts/review_shards.py PASS_LENSES) or 'tests'
+//   label       e.g. 'r1 reuse', 'r1 defects s2' for shard 2, or 'r1 journey s3' for journey pass 3
 //   payloadPath   the linted reviewer final, absolute, under <X>/.agent-staging/
 //   payloadSha256 its hash; the reviewer reads the file itself, so args stay small and the
 //                 launch approvable. The plugin's spawn guard checks the file against it.
@@ -44,8 +44,8 @@ const modelFor = (agentType) => AGENT_MODELS[agentType] || { model: 'sonnet', ef
 //   reportDir   absolute directory, outside any repository's tracked files, where the
 //               verbatim document is kept (<X>/.agent-staging/reviews)
 //   agentType   default 'agentic-software-development:reviewer'
-//   shard       optional, 1..99: the shard of the scope this item reviews (scripts/review_shards.py). A lens runs once
-//               per shard, each shard in its own call. From shard 2 on the ledger ids carry the shard:
+//   shard       optional, 1..99: the shard of the scope this item reviews, or the number of its pass over the whole
+//               change (scripts/review_shards.py). A lens runs once per shard, each shard in its own call. From shard 2 on the ledger ids carry the shard:
 //               CR-<lens>-<shard * 100 + n>; shard 1 keeps CR-<lens>-<n>. DEFECT and OBJECTION ids are made the same way.
 //   rest        optional, true on the follow-up pass over the locations a lens did not reach (a payload composed with
 //               --scope-rest): its ledger ids start 50 higher, so they never repeat the first pass's.

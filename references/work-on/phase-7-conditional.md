@@ -93,8 +93,9 @@ you:
     author returns, repeat the affected test or reproducing group under the
     relevant conditions (Phase 6), recording command and outcomes. For a
     static finding, verify the mechanism and run the affected tests. Resolve
-    observed flips only after the reproduction passes every run; obtain the
-    integrated verdict when the fix changes its relevant inputs. A
+    observed flips only after the reproduction passes every run. That repeat
+    closes the CR, because reading the test again cannot show what it does
+    under load. A
     `PRODUCT-RACE:` note from the `tests` lens is not a CR: it is a Phase 6 row-6 arbitration, ruled
     on its mechanism before any CR is routed. A `FLAKE-EXEMPT:` note is neither
     of these. Add it as a row of the repo's `.flake-risk-exempt.md` (create the
@@ -152,32 +153,21 @@ mechanical and never replaces `CRS`, which stays the reviewer's bytes.
 **On a check round, honour one asymmetry:**
 
 - A check round asks one thing of a pass: is each of its own requests
-  resolved or not resolved. `tests` is always such a check: a change to how a
-  test observes cannot create new structure.
-- **The exception is a structural request.** Its fix added a type, a
-  function, a module or an interface, changed an algorithm, moved a boundary
-  or added a cache. That fix is code no reviewer has seen. Mark the request
-  structural in `PRIOR_CRS` and say what the fix added
-  (`references/payloads/reviewer.md`). The pass that filed it may then review
-  the new structure, inside that request's footprint only, **one level
-  deep**. A rename is never structural. Without this, a fix that trades one
-  problem for another ships unreviewed. Code written in a fix round is the
-  least reviewed code in a build, and code you write yourself in one has
-  been reviewed by nobody.
-- No pass may open a subject outside its own requests. That budget went on
-  the one read.
+  resolved. Beyond those verdicts it returns only a defect on lines the fix
+  changed, so say in `PRIOR_CRS` what the fix changed for each request
+  (`references/payloads/reviewer.md`). `tests` has no check round.
 
 ### Under Claude Code, send the round through the workflow, once
 
 **Under Claude Code, send the round through the workflow, once.** Compose and
 lint the round's payloads as above, then call the `Workflow` tool with
 `name: "agentic-software-development:phase7-review"` and `args`, an array with
-one object per pass. The sweep is one call per shard, all in the same
-message; a check round is one call.
+one object per pass. The sweep is one call per shard and one for the passes
+over the whole change, all in the same message; a check round is one call.
 
 ```
-{ "lens": "defects | design | architecture | simplicity | surface | tests",
-  "label": "r1 design s2",
+{ "lens": "defects | reuse | journey | whole | architecture | simplicity | surface | tests",
+  "label": "r1 defects s2",
   "payloadPath": "<the linted reviewer final, absolute, under <X>/.agent-staging/>",
   "payloadSha256": "<its hash>", "round": 1, "shard": 2,
   "reportDir": "<X>/.agent-staging/reviews", "pluginRoot": "<${PLUGIN_ROOT}, absolute>",
@@ -185,18 +175,19 @@ message; a check round is one call.
   "baseRoot": "<X>", "baseHead": "<git -C X rev-parse HEAD at the launch>", "baseBranch": "<X's branch>" }
 ```
 
-A call takes at most seven items: the passes of one shard, and `tests` in the
-call of shard 1. Never put the `proof` lens
+A call takes at most seven items: the passes of one shard or those over the
+whole change, and `tests` in the call of shard 1. Never put the `proof` lens
 in it: spawn that one beside the call (`phase-proofs`, "Phase 7 — the proof
 lens"). `baseRoot`, `baseHead` and `baseBranch` (with `pluginRoot`) record the
 base worktree at the launch; the round's script call checks it at the return,
 and a lens whose base worktree moved comes back `incomplete` with
 `base_moved: true`. Never move that checkout while the round runs.
 
-- **`shard` is the shard the payload was composed for.** It sets the ledger
+- **`shard` is the shard, or the pass number over the whole change, the
+  payload was composed for.** It sets the ledger
   ids: shard 1 keeps `CR-<lens>-<n>`, and from shard 2 on they are
   `CR-<lens>-<shard*100+n>`. The `tests` item has no `shard`. An objection's
-  id also names the round from round 2 on (`OBJECTION-design-r2-1`), so a
+  id also names the round from round 2 on (`OBJECTION-defects-r2-1`), so a
   later round never repeats an id that the gate already holds.
 - **`"rest": true` goes on a rest pass** (a payload composed with
   `--scope-rest`): its ledger ids start 50 higher, so they never repeat the
@@ -227,14 +218,14 @@ r<n> run <runId>`); the result arrives as the run's completion, one object per
 pass:
 
 ```
-{ "label": "r1 design s2", "lens": "design", "round": 1,
+{ "label": "r1 defects s2", "lens": "defects", "round": 1,
   "verdict": "PASS | CHANGES-REQUIRED | incomplete | unread | died",
-  "crs": [ { "id": "CR-1", "ledger_id": "CR-design-201",
+  "crs": [ { "id": "CR-1", "ledger_id": "CR-defects-201",
              "severity": "blocking | should-fix", "location": "path:line",
              "claim": "<the heading's one-line requirement>", "missing": [] } ],
-  "defects": [ { "id": "DEFECT-1", "ledger_id": "DEFECT-design-201",
+  "defects": [ { "id": "DEFECT-1", "ledger_id": "DEFECT-defects-201",
                  "location": "path:line", "input": "…", "missing": [] } ],
-  "objections": [ { "id": "OBJECTION-1", "ledger_id": "OBJECTION-design-201",
+  "objections": [ { "id": "OBJECTION-1", "ledger_id": "OBJECTION-defects-201",
                     "location": "path:line", "severity": "blocking | should-fix",
                     "claim": "…", "proposed": "…", "moves": "…", "missing": [],
                     "line": "<the build-log line>" } ],
@@ -290,37 +281,38 @@ back `PASS` with `unreached: []`; it gets the rest pass over those locations. A 
 workflow with only the lens passes that have an open CR, each payload carrying its
 `PRIOR_CRS`.
 
-1. `reviewer` `LENS: defects` — the sets `correctness` (does the change do
-   what the dossier asked, on every input) and, on the shards the plan names,
-   `security`: input at the trust boundary, authentication, authorisation and
-   tenancy, secrets, abuse limits, injection, data exposure, and whether a
-   failed check refuses. It answers every trigger category of its shard on
-   the record.
-2. `reviewer` `LENS: design` — the sets `architecture` (cohesion, coupling,
-   boundaries, dependency direction, duplicated knowledge, failure handling),
-   `simplicity` (what does not need to exist, or exists twice), `style`
-   (readability, naming, documentation that matches the contract),
-   `performance` (complexity, work amplification, allocation, blocking) and,
-   on the shards the plan names, `ux`. In the deep layout three reviewers
-   share these sets: `architecture`, `simplicity`, and `surface` (`style`,
-   `performance`, `ux`).
-3. `reviewer` `LENS: tests` — **only when it is due**: Phase 6 logged a
-   `FLAKY` test, or `FLAKE-RISK:` found a marker in a test file this build
-   added or changed. Its `SCOPE` is not the blast radius: it is those test
-   files, each with its marked lines and the names of any test that flipped,
-   and its `RUN_EVIDENCE` carries the `STABILITY:` line. It reviews whether
-   each test observes its promise reliably under load — never coverage, never
-   what is asserted. When it is not due, log `TESTS-LENS: not due —
-   FLAKE-RISK none, no observed flake`.
+1. `reviewer` `LENS: defects`, on each shard — the sets `correctness` (does
+   the change do what the dossier asked, on every input), `performance`
+   (complexity, work amplification, allocation, blocking) and, where the plan
+   names it, `security`: input at the trust boundary, authentication,
+   authorisation and tenancy, secrets, abuse limits, injection, data exposure,
+   and whether a failed check refuses. It answers every trigger category of its
+   shard on the record.
+2. `reviewer` `LENS: reuse` and `LENS: journey`, over the whole change, or
+   `LENS: whole` for both on a change of one shard — `reuse` asks
+   `architecture` (boundaries, dependency direction, duplicated knowledge) and
+   `simplicity` (what exists twice); `journey` asks `journey` (each step, each
+   route's permission, each boundary between layers) and, where the plan names
+   it, `ux`. In the deep layout `architecture`, `simplicity` and `surface`
+   (`style`, `performance`, `ux`) read each shard instead.
+3. `reviewer` `LENS: tests` — **in round 1 only, and only when it is due**:
+   the build added or changed a test file, and Phase 6 logged a `FLAKY` test or
+   `FLAKE-RISK:` found a marker there. Its `SCOPE` is those test files, each
+   with its marked lines and the names of any test that flipped, and its
+   `RUN_EVIDENCE` carries the `STABILITY:` line. It reviews whether each test
+   observes its promise reliably under load — never coverage, never what is
+   asserted. When it is not due, log `TESTS-LENS: not due — FLAKE-RISK none, no
+   observed flake`.
 
-**The `ux` set is due on a shard that holds a path of the profile's
+**The `ux` set is due where a shard holds a path of the profile's
 `proofs.gui.paths`.** In a repository whose profile names none, a criterion
-tagged `env: gui` makes it due on the shards that hold a screen's file
-(`.tsx`, `.jsx`, `.vue`, `.svelte`, `.html`, `.css`, `.scss`). When the proof
-phase took captures, pass the after bundle as `--set CAPTURES=<after
-bundle>/manifest.json` on the pass that holds the set, so it opens the
-screenshots. The set asks whether a user can tell what they can do and why a
-result appears, whether the screen overwhelms, and whether it adds a second
+tagged `env: gui` makes it due at a screen's file (`.tsx`, `.jsx`, `.vue`,
+`.svelte`, `.html`, `.css`, `.scss`). When the proof phase took captures, a
+`journey` or `whole` payload gets the saved page texts by itself
+(`PAGE_TEXTS`, matched on the journey id in each flow's name); pass the after
+bundle as `--set CAPTURES=<after bundle>/manifest.json` on the pass that holds
+`ux`, so it opens the screenshots. The set asks whether a user learns what
+happened, whether what the screen says is true, and whether it adds a second
 surface where one exists.
 
 ### Resolve RULES once, narrow it by question set, and the evidence bars
@@ -328,7 +320,8 @@ surface where one exists.
 **Resolve `RULES` once, then narrow it by question set.** Run
 `ocr delegate rule --format json <the files of the shard plan>` — it returns per-path
 review checklists, grouped so files sharing a rule appear once. A shard's
-payloads carry the groups that name one of its files. This is
+payloads carry the groups that name one of its files, and a pass over the whole
+change carries all of them. This is
 deterministic rule resolution, not a review: it calls no model, and the rules
 are keyed on file type alone, so they carry nothing about what changed and
 cost the reviewers no blindness.
@@ -354,7 +347,7 @@ aside for one of those says so in its notes.
 **Each question set carries its own evidence bar** (`references/reviewer-lenses/`): performance
 states the input scale that makes the cost matter, correctness states the
 broken promise and a concrete input, style states the observable
-reading cost, ux states the user question left unanswered, architecture states the concrete future change or misuse, security states the caller, the input and what that caller gets, simplicity states who pays for what need not exist. A CR
+reading cost, ux states what the screen says falsely or leaves unanswered, architecture states what goes wrong or the written rule broken, security states the caller, the input and what that caller gets, simplicity states both places of one fact. A CR
 without the evidence of its set is a note, not a change request — **a matched
 `RULES` item is not evidence and never substitutes for it.**
 

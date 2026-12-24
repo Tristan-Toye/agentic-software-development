@@ -139,10 +139,10 @@ This command runs no review pass: the gates and tests below are its proof. When
 `/work-on` started it, `/work-on` reviews the merge's delta (`phase-9`, step 1).
 
 Run the round check on the touched paths (`run_gates.py --round
---affected-since <head before the merge>`; never the full list, the PR's CI runs it) and the affected tests of the
-files the conflicts touched (`affected_literals.py importers`), plus the dossier's own new tests
-(`run_tests.py`; `--vm` where the repository needs it). Under the profile's
-`tests.round_scope: full`, run the tests of the whole packages instead. After merging the base
+--affected-since <head before the merge>`; never the full list, the PR's CI runs it) and the base-merge tests
+of `references/work-on/phase-7.md`, "A round after the first", for the files the
+conflicts touched, plus the dossier's own new tests (`run_tests.py`; `--vm` where
+the repository needs it). After merging the base
 in, also run the affected tests (under `full`: every package's tests) of what both the base and this stack
 changed since they split (`git diff --name-only <merge-base>..origin/<base>`
 against the same diff of the head). This applies even where no line

@@ -71,12 +71,8 @@ in one focused `run_tests.py` call without `--build-log`, and skips the rest of
 the suite: under `local` log `FULL-SUITE: skipped — disabled by repo profile
 (tests.full_suite); it runs on the final head, Phase 9`. Under `ci` these tests
 run locally before the push too; CI's run is the verdict and holds the full
-suite. A later round runs, under
-`tests.round_scope: affected` (default), the red-proof tests of its fixes and
-the affected tests of the files it touched; under `full` also the full tests of
-the packages it changed. A base merge (a mid-build sync, a stacked build taking
-newer work of the dossier below) follows the same rule for the files the merge
-touched. CI under `ci` still runs what it runs on each push.
+suite. A later round, and a base merge, runs the selection of `phase-7`, "A
+round after the first". CI under `ci` still runs what it runs on each push.
 
 **The verdict comes from the runner `SUITE-RUNNER:` names (Phase 2), once
 per head, never twice.** Under `local` with `tests.full_suite: once` there is
@@ -166,8 +162,7 @@ check]` gates, the feature-axis compiles, and the self-tests or script gates
 whose own files changed. Release the slot while it runs. The first time all new
 tests are green, run the mutation check, then review; under
 `tests.full_suite: every_round` run the full service-free test suite once before
-them. Later rounds run the round check plus the tests of "Which tests run"
-above. The push runs nothing extra. The final head gets the round check over
+them. Later rounds follow `phase-7`, "A round after the first". The push runs nothing extra. The final head gets the round check over
 the whole change (Phase 9, step 2).
 
 **A red gate is answered by a change, never by a sentence.** The PR gate reads

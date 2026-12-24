@@ -288,10 +288,8 @@ compile, lint and format, the `[kind: check]` gates, the feature-axis compiles
 and the gates whose own files changed. The full gates are never run here; the
 pull request's CI is the full verification. When every new test is green, run
 the mutation check, then review (under `tests.full_suite: every_round`, and not
-under `stub`, run the full service-free suite once first). Later rounds run the
-round check plus the red-proof tests of their fixes and the affected tests of
-the touched files (`affected_literals.py importers`); under `tests.round_scope:
-full` also the full tests of the packages that round changed. A red CI job is compared with the
+under `stub`, run the full service-free suite once first). Later rounds follow
+`references/work-on/phase-7.md`, "A round after the first". A red CI job is compared with the
 base's CI only when it is doubtful the change caused it; else run that one gate
 locally. Every test and gate
 run goes through these two scripts, never a script of your own: their result
@@ -309,16 +307,16 @@ Step 6 as `--to-dossier`, run the batch once more for the rest, and go on.
 
 Call `phase_checkpoint` for `Fix-deferred — Step 5 — Review`.
 
-Run one review round with the passes `defects` and `design`, scoped to
+Run one review round with the passes `defects` and `reuse`, scoped to
 this branch's diff (`<fork>..HEAD` of `<WT>`). A fix is new code: `defects`
-reads it against the contract and the criteria, `design` against the
-structure around it. Compose each pass's payload with
+reads it against the contract and the criteria, `reuse` against the code that
+exists. Compose each pass's payload with
 `compose_payloads.py --kind reviewer --set LENS=<pass> --review-base <fork>`
 (the same call /work-on's Phase 7 makes), then call the `phase7-review`
 workflow **once** with `args` an array of one object per pass, exactly:
 
 ```
-{ "lens": "defects | design", "label": "r1 design", "round": 1,
+{ "lens": "defects | reuse", "label": "r1 reuse", "round": 1,
   "payloadPath": "<the linted reviewer final, absolute, under <WT>/.agent-staging/>",
   "payloadSha256": "<its hash>", "reportDir": "<WT>/.agent-staging/reviews" }
 ```
@@ -350,12 +348,12 @@ the round:
    or, only when it truly needs one, an owner question or its own dossier
    (`--to-dossier` in Step 6). Never "later".
 3. All direct fixes of the round go back through Step 4 together: one wave,
-   one merge, test first, and after it the round check (`run_gates.py --round
-   --affected-since`) plus the round's tests (Step 4, "later rounds"),
-   never the full batch again.
+   one merge, test first, then the tests of a later round
+   (`references/work-on/phase-7.md`, "A round after the first").
 
-Then run the next review round (`"round": 2`, …) on the branch's whole diff. Repeat until a
-round returns no change request. A change request that a later round raises
+Then run the next review round (`"round": 2`, …) as `phase-7.md`, "A round
+after the first", says: check passes on the footprint of the requests fixed.
+Repeat until a round returns no change request. A change request that a later round raises
 again after its fix was merged did not converge: ask the owner about that one
 (Step 2's question form), and never loop on it. Each item fixed here goes to
 Step 6 like any direct item (`--fixed D-n=<sha>`), and the pull request body
