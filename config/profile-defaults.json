@@ -77,7 +77,8 @@
       "ready_timeout": 600,
       "register": null,
       "seed_source": null,
-      "allowed_dumps": []
+      "allowed_dumps": [],
+      "reset": null
     },
     "login": null,
     "integration_tests": null,

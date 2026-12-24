@@ -10,7 +10,9 @@
 // video, and every flow context starts from its storage state, so no capture shows the login link.
 // Before the capture, `warmup` URLs are visited once. A flow that fails after its page reloaded itself (a dev
 // server that compiles on first use does that, and the reload drops unsaved client state) runs again in a fresh
-// context, at most `reload_retries` times; the failed attempt's files are removed.
+// context, at most `reload_retries` times; the failed attempt's files are removed. With `reset` in the spec, the
+// driver first asks for a data reset: it writes {"need":"reset"} on stdout and reads one JSON line on stdin,
+// {ok, error, login_url}. A failed reset stops the retry, and the failed attempt is kept.
 //
 // Output: one JSON object on stdout, {files, errors, page_errors, console_errors, retries, warmup_log}. Exit 0 when the
 // driver ran (step failures are in `errors`), 2 when Playwright or a browser cannot start.
@@ -18,6 +20,7 @@
 import { createRequire } from "node:module"
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs"
 import { join, resolve, sep } from "node:path"
+import { createInterface } from "node:readline"
 
 let STEP_TIMEOUT = 30000
 const ACTIONS = new Set(["goto", "click", "fill", "press", "hover", "select", "check", "wait_for", "wait_for_url",
@@ -133,6 +136,35 @@ function plannedSteps(flow, vp, specPhase) {
   return flow.steps
 }
 
+// Ask scripts/proof_run.py for the data reset and wait for its one-line answer.
+function askReset() {
+  return new Promise((done) => {
+    const lines = createInterface({ input: process.stdin })
+    lines.once("line", (line) => {
+      done(JSON.parse(line))
+      lines.close()
+    })
+    lines.once("close", () => done({ ok: false, error: "the data reset was not answered" }))
+    process.stdout.write(JSON.stringify({ need: "reset" }) + "\n")
+  })
+}
+
+// The storage state of a one-use login, in a context with no video.
+async function logIn(browser, url, errors) {
+  const ctx = await browser.newContext({ ignoreHTTPSErrors: true })
+  const page = await ctx.newPage()
+  try {
+    await page.goto(url, { waitUntil: "load", timeout: 60000 })
+    await page.waitForLoadState("networkidle", { timeout: 15000 }).catch(() => {})
+    return await ctx.storageState()
+  } catch (e) {
+    // The message can carry the URL: keep only its first words.
+    errors.push({ flow: "login", viewport: "-", step: 0, message: "login failed: " + String(e.name || "error") })
+  } finally {
+    await ctx.close()
+  }
+}
+
 // One run of one flow at one viewport, in a fresh context. `reloads` counts the documents the page loaded by a
 // reload: no step action reloads (`goto`, a link and a form post are plain navigations), so each one is the
 // app's own. A failed attempt with a reload is thrown away while `mayRetry`.
@@ -169,7 +201,7 @@ async function runAttempt(browser, spec, storageState, specFlow, vp, steps, mayR
     if (m.type() === "error") consoleErrors.push({ flow: flow.name, viewport: vp.name, message: m.text().slice(0, 300) })
   })
   const ctx = { base: spec.base_url, out: spec.out, filesDir: spec.files_dir || ".", flow, vp, files, shots: 0 }
-  let index = 0, retry = null
+  let index = 0, failed = null
   try {
     for (const step of steps) {
       index += 1
@@ -183,18 +215,15 @@ async function runAttempt(browser, spec, storageState, specFlow, vp, steps, mayR
     // A round trip to the page, so that a reload report still on its way is counted.
     await page.waitForLoadState("load", { timeout: 10000 }).catch(() => {})
     await page.evaluate(() => 0).catch(() => {})
-    if (reloads > 0 && mayRetry) {
-      retry = { flow: flow.name, viewport: vp.name, step: index, reason: "page reload no step asked for", message }
-    } else {
-      errors.push({ flow: flow.name, viewport: vp.name, step: index, message })
-      const file = `${flow.name}-error-${vp.name}.png`
-      await page.screenshot({ path: join(spec.out, file), fullPage: true }).catch(() => {})
-      if (existsSync(join(spec.out, file))) files.push({ kind: "error-image", file, flow: flow.name, viewport: vp.name, width: vp.width })
-    }
+    failed = { flow: flow.name, viewport: vp.name, step: index, message }
+    errors.push(failed)
+    const file = `${flow.name}-error-${vp.name}.png`
+    await page.screenshot({ path: join(spec.out, file), fullPage: true }).catch(() => {})
+    if (existsSync(join(spec.out, file))) files.push({ kind: "error-image", file, flow: flow.name, viewport: vp.name, width: vp.width })
   }
   const video = flow.video ? page.video() : null
   await context.close()
-  if (video && !retry) {
+  if (video) {
     try {
       const file = `${flow.name}-${vp.name}.webm`
       renameSync(await video.path(), join(spec.out, file))
@@ -204,8 +233,18 @@ async function runAttempt(browser, spec, storageState, specFlow, vp, steps, mayR
     }
   }
   if (flow.video) rmSync(videoDir, { recursive: true, force: true })
-  if (retry) for (const f of files) rmSync(join(spec.out, f.file), { force: true })
-  return { retry, files, errors, pageErrors, consoleErrors }
+  // The context is closed first, so that the page cannot save data after the reset.
+  let retry = null, answer = null
+  if (failed && reloads > 0 && mayRetry) {
+    if (spec.reset) answer = await askReset()
+    if (answer && !answer.ok) {
+      errors.push({ flow: flow.name, viewport: vp.name, step: 0, message: answer.error })
+    } else {
+      retry = { ...failed, reason: "page reload no step asked for", data_reset: Boolean(spec.reset) }
+      for (const f of files) rmSync(join(spec.out, f.file), { force: true })
+    }
+  }
+  return { retry, loginUrl: answer && answer.login_url, files, errors, pageErrors, consoleErrors }
 }
 
 async function main() {
@@ -225,19 +264,7 @@ async function main() {
   const files = [], errors = [], pageErrors = [], consoleErrors = []
   let storageState
   const loginUrl = process.env.ASD_PROOF_LOGIN_URL
-  if (loginUrl && spec.login !== false) {
-    const ctx = await browser.newContext({ ignoreHTTPSErrors: true })
-    const page = await ctx.newPage()
-    try {
-      await page.goto(loginUrl, { waitUntil: "load", timeout: 60000 })
-      await page.waitForLoadState("networkidle", { timeout: 15000 }).catch(() => {})
-      storageState = await ctx.storageState()
-    } catch (e) {
-      // The message can carry the URL: keep only its first words.
-      errors.push({ flow: "login", viewport: "-", step: 0, message: "login failed: " + String(e.name || "error") })
-    }
-    await ctx.close()
-  }
+  if (loginUrl && spec.login !== false) storageState = await logIn(browser, loginUrl, errors)
   const warmupLog = []
   if (Array.isArray(spec.warmup) && spec.warmup.length && spec.viewports.length) {
     // Throwaway pass: a dev server compiles each route on its first request, which can outlast the step
@@ -275,6 +302,7 @@ async function main() {
         const run = await runAttempt(browser, spec, storageState, flow, vp, steps, attempt <= (spec.reload_retries || 0))
         if (run.retry) {
           retries.push(run.retry)
+          if (run.loginUrl) storageState = await logIn(browser, run.loginUrl, errors)
           continue
         }
         files.push(...run.files)
@@ -286,6 +314,8 @@ async function main() {
     }
   }
   await browser.close()
+  // An stdin pipe that was read once keeps node running: proof_run.py waits for this process to end.
+  process.stdin.destroy()
   process.stdout.write(JSON.stringify({ files, errors, page_errors: pageErrors, console_errors: consoleErrors, retries, warmup_log: warmupLog }) + "\n")
 }
 
