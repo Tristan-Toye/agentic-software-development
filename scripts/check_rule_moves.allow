@@ -466,3 +466,6 @@ prints each `setup` test as `RED-RUN-SETUP: <test> — <line>`; read those lines
 the **same scrutiny label** as the functional PR (`gh pr view N --json labels`, then `gh pr edit M --add-label`)
 # The terminal-write sentence now follows the sentence that runs `pr_review_label.py`
 The terminal write (`status`, `pr`, `adrs`, the closing build-log line) goes on the branch that ships
+
+# The fact gate also measures a copied block, an unused new export and a sibling name (reworded, not dropped)
+have to notice (a rule switched off, a value list or a function that now

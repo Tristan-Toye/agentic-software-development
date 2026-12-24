@@ -115,8 +115,11 @@ changed file and did not, a reason to look and never a verdict.
 --dossier <live dossier> --crs <X>/.agent-staging/reviews/r1_facts.md --log`.
 It measures, on the lines this change wrote, what a reviewer would otherwise
 have to notice (a rule switched off, a value list or a function that now
-exists twice, a dependency nothing imports, a dropped result, a function past
-the length limit of the profile's `review.function_lines`). It reads every
+exists twice, a copied block, an export nothing reads, a dependency nothing
+imports, a dropped result, a function past the length limit of the profile's
+`review.function_lines`, a new name that a sibling dossier's branch adds too).
+Run it before the first pass is composed; the context map lists its open measured
+facts as known items, so no pass spends its read on them. It reads every
 `NOTICED:` line that names a file of the change, every `OBJECTION:` line a
 review pass filed, and every ledger line whose triage set a request aside.
 It compares each member of `## Contract` with the code, because a signature
@@ -139,6 +142,9 @@ joins this round's fix spawn, never a late one. Exit 1 means an item is open:
   follow-up owns it. One line each: `FACT-RULED: <kind> <key> — <tag>:
   <reason>`. The script prints the key, and refuses a tag that is not for the
   kind or a reason that does not name what the tag needs.
+- **An open `sibling-name` item is yours to answer**, as no fix spawn sees
+  their branch: rename when the two are different things; when they are the
+  same, reuse theirs, ruled `follow-up` with their dossier id until it is in.
 - **An open `objection` item has its own answers** (below, "Answer every
   objection before the fix round").
 - **An open `set-aside` item is a request you classed `follow-up` or
