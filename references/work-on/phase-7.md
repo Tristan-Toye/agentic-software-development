@@ -29,6 +29,11 @@
   scripts given the dossier or `--review-base` move the base themselves;
   `stale_names.py` and a typed `git diff` need the `<sha>`.
 
+- **A merge or a fix round never owes a new sweep.** The coverage of the passes
+  already returned stands; a merge after them owes the review of its delta only
+  (`phase-9`, step 1), and other new work that of its commits (`--delta
+  <from>..<to>`; a fix round keeps its check round).
+
 **Spawning and workflows.** The rules for spawning an agent and for the two plugin
 workflows are in `phase-4-conditional.md`: `ref_section` with `phase-4-conditional` and the headings
 "Spawning under Claude Code" and "Under Claude Code — two workflows".
@@ -115,8 +120,11 @@ changed file and did not, a reason to look and never a verdict.
 --dossier <live dossier> --crs <X>/.agent-staging/reviews/r1_facts.md --log`.
 It measures, on the lines this change wrote, what a reviewer would otherwise
 have to notice (a rule switched off, a value list or a function that now
-exists twice, a dependency nothing imports, a dropped result, a function past
-the length limit of the profile's `review.function_lines`). It reads every
+exists twice, a copied block, an export nothing reads, a dependency nothing
+imports, a dropped result, a function past the length limit of the profile's
+`review.function_lines`, a new name that a sibling dossier's branch adds too).
+Run it before the first pass is composed; the context map lists its open measured
+facts as known items, so no pass spends its read on them. It reads every
 `NOTICED:` line that names a file of the change, every `OBJECTION:` line a
 review pass filed, and every ledger line whose triage set a request aside.
 It compares each member of `## Contract` with the code, because a signature
@@ -139,6 +147,9 @@ joins this round's fix spawn, never a late one. Exit 1 means an item is open:
   follow-up owns it. One line each: `FACT-RULED: <kind> <key> — <tag>:
   <reason>`. The script prints the key, and refuses a tag that is not for the
   kind or a reason that does not name what the tag needs.
+- **An open `sibling-name` item is yours to answer**, as no fix spawn sees
+  their branch: rename when the two are different things; when they are the
+  same, reuse theirs, ruled `follow-up` with their dossier id until it is in.
 - **An open `objection` item has its own answers** (below, "Answer every
   objection before the fix round").
 - **An open `set-aside` item is a request you classed `follow-up` or
@@ -368,6 +379,8 @@ nothing — it has no question left to answer, and its one read is already spent
 
 **Checkpoint after each round.** When a round's CRs are ruled, its fixes have
 returned and been verified, and the round's ledger lines are written,
+first keep its
+documents (`python3 ${PLUGIN_ROOT}/scripts/remove_worktree.py --root <main checkout> <X> --keep-reviews`), then
 call `phase_checkpoint` with `Phase 7 — round <n>`, `dossier`, the ledger lines as `log`, the
 round's owner note as `note`, and the hand-off: the head
 SHA, the open CRs per pass with their ledger ids, the open objections with
@@ -379,8 +392,9 @@ CRs from the ledger, not from this round's transcript.
 
 - Every pass, and `tests` when it ran, is at zero open CRs. A follow-up or an escalation leaves the
   ledger with its `NOTICED:` line, which the fact gate then holds.
-- `python3 ${PLUGIN_ROOT}/scripts/review_shards.py --coverage <live dossier>`
-  exits 0: every pass due on a shard returned a verdict with nothing unread.
+- `python3 ${PLUGIN_ROOT}/scripts/review_shards.py --coverage <live dossier> --root <X>`
+  exits 0: every pass due on a shard returned a verdict with nothing unread,
+  and every merge since the sweep has its delta on record and reviewed.
   Each `OPEN` line names a spawn that is still due, never a line for you to
   write.
 - `fact_gate.py` (the command above) exits 0 on the head the last fix round

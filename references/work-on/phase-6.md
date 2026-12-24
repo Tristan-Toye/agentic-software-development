@@ -208,6 +208,16 @@ covering all of it, and write every failing assertion into the `CORRECTION:`
 one a contract change broke, `whole_value_census.py` (Phase 2) names the
 assertions before the first run.
 
+**A fault of the test file itself is not an arbitration.** A failure caused by
+the file's own set-up (a fixture, mock, import, data builder or environment it
+builds), lint, types or format goes back to its author with the error, with at
+most one build-log line for each file: `TEST-FAULT: <test file> — <first error
+line>`. It gets no `ARBITRATION:` line and is never a referee question. Send it
+with the round's test-author correction; `check_test_return.py --root <X> --base
+<contract commit> --test-file <file> --gates <gates file>` shows its lint and
+type errors (no `--test-one`: the bodies are filled, and its output would show
+the author an implementation).
+
 **Rule on the whole round, then correct once per package.** Collect every
 failing test of the round before you rule on any; rule on each one by the
 table; then group the corrections by owning package (a failing test belongs
@@ -227,7 +237,7 @@ the referee is the dossier's `## Contract` section, not the files:
 | The test asserts something the contract does not promise | **the test** | Re-spawn the test author (once per package, carrying every test of the round it must correct) with a corrected payload by the Phase 4 mechanic: it reads the file, then rewrites it whole with one `Write`. Never edit the test yourself — you have read the implementation, so you are exactly the wrong party to fix a test. **A re-spawn of a pre-existing test's author** — its hoisted expected value is assertion-bearing, so you may not edit it — carries `FAILURES:` (the failing output, verbatim) and `CORRECTION:` (the ordered edits: read the whole file, then `Write` it back with exactly those changes, nothing else) instead of folding the fix into `DELIVERY_CHANGE` (`references/payloads/integration-test-author.md`). Compose it again with the script: `.agent-staging/sealed-paths.txt` is rewritten, and the integration author's hook keeps refusing the implementation files the merge filled. |
 | The implementation does not do what the contract promises | **the implementation** | Re-spawn the implementer for that package once in `MODE: fix`, with every failure of the round in that package, working in `X` directly — its own worktree is gone (Phase 5) and the tests are committed, so blindness no longer applies. The failure output travels as `FAILURES:` in the payload (`references/payloads/implementer.md`); `CRS:` carries any review change requests still open for it, or is omitted. Compose it with one line: `python3 "${PLUGIN_ROOT}/scripts/compose_payloads.py" --kind implementer --set MODE=fix --failures-from <log> --dossier <live dossier> --root <X> --host claude --out <X>/.agent-staging/payloads/<id>.md --test-command '<verified command>'`. A test-author correction uses the Phase 5 line. A bad call prints its own usage; never run `--help`. **It runs alone in `X`**: never concurrently with a test author editing uncommitted files there — commit the author's work first, or wait for it. The recorded fix implementer saw the test file change under its `TEST_COMMAND`, reverted it with `git checkout --`, and destroyed a whole uncommitted fix round. |
 | The contract is ambiguous enough to justify both readings | **you** | Before rewriting a sentence on a member that delegates to a third-party library, read the library at the pinned version and cite `lib=<path>:<line>@<version>` on the `ARBITRATION:` line; a rewrite with no library line is not a ruling. Fix the contract (and `PROMISE_CHECKLIST`, if a unit promise is involved) in the files and the dossier (after a strip: in the dossier only, never as a doc comment in a file), commit on `X`, re-spawn the affected test author onto its file (Phase 4), and re-spawn **both** sides. |
-| The test fails on harness noise — a compile error, a missing fixture, an import | nobody | Fix the harness yourself. It is mechanical. |
+| The test fails on harness noise outside its own file — shared support or configuration: a compile error, a missing fixture, an import | nobody | Fix the harness yourself. It is mechanical. |
 | The failure reproduces on the **target branch at the merge-base**, untouched by this build | nobody — **upstream** | Prove it first (below), then fix it on your branch to keep green, log `UPSTREAM:` with the proof, and say in the PR description that the fix belongs upstream independently of this change. |
 | The failure is **intermittent** — `FLAKY` in a repeat run, or a red that a rerun of the same head turns green | **unknown until the mechanism is found** | Find the race (below), then rule on the mechanism: rows 1–3, or row 5 with a repeated proof. Never "nobody", and never a rerun until green. |
 
@@ -242,9 +252,8 @@ unsound against its documentation (Vikram et al.).
 
 **Row 1 is two rulings with one action.** Name which on the line: **1a** — the test
 asserts beyond the contract (an exact type, the whole set, an extra order, a value the doc
-comment leaves open): a contract-quality signal, reported with row 3. **1h** — the test's
-fixture, environment or a stale expectation is wrong (a seam the repo refuses, a missing CI
-dependency, a literal the contract commit changed) and you may not edit it because it feeds
+comment leaves open): a contract-quality signal, reported with row 3. **1h** — the test holds a
+stale expectation (a literal the contract commit changed) and you may not edit it because it feeds
 an assertion: harness craft, not contract quality. Both re-spawn the test author, as the table
 says. A bare `row 1` is the old label; write 1a or 1h.
 

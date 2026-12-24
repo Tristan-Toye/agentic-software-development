@@ -13,3 +13,7 @@ HINT: |
   FlushQueue.flush and its drain loop — the orchestrator's prior belief,
   checked first, overridden by what the code actually shows
 ```
+
+After a merge (`phase-9`, step 1): `SHARD_FILE` is the delta's
+`.incoming.json`, `SHARD` one of its entries, `BASELINE` the `base` and `HEAD`
+the second of the `parents` in the delta file, `HINT: none`.

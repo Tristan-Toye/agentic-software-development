@@ -99,6 +99,13 @@ Always present; `n/a, because …` is a valid Choice.
   that holds every principal: several principals in ONE account isolated only
   by grants → CONFIRM, with the structural alternative named. The answer goes
   in a `### R-TRUST` subsection.
+  For each resource the change creates or newly exposes (a table or row kind, a
+  file, a report, a conversation), the row is not `n/a`, and the subsection
+  lists every route that reaches it, because a route that skips the page's
+  permission leaks the resource (page, API route, server action, chat or agent
+  tool, file or download route, export or report copy, CLI, background job), as
+  a table `| resource | route | read or write | permission |`. Phase 4 writes
+  one criterion for each row.
 - **R-FAILS** — for every guard, policy, allow-list or classifier: what
   happens on input it does not recognise (it must fail closed, or say why
   not), and is it keyed on syntax (names, first word, patterns) or on effect
@@ -206,29 +213,35 @@ compatibility or migration.
 **Your job is to produce one dossier.** One dossier is one branch is one PR, so
 the test for a split is narrow:
 
-> Split **only** when part B cannot start until part A has merged.
+> Split **only** when part B cannot start until part A has merged, or when the
+> change is above the size limit below.
 
 A hard merge-ordering dependency is the one thing a single dossier cannot
-express, because a dossier has one branch. Nothing else forces a split:
+express, because a dossier has one branch. Besides that and size, nothing forces
+a split:
 
 - **Several decisions?** One dossier. A feature makes a dozen small decisions
   and still ships as one PR.
 - **Many files, or parallel workstreams?** One dossier. That is what
   `## Work packages` is for — the fan-out runs them concurrently inside this
   one dossier.
-- **A large change?** One dossier, more packages. Size alone forces no split,
-  and no check reads a line count against a number. A reviewer reads a very
-  large PR badly, so say what size to expect. Estimate the production lines
-  of each package from the contract and the files it owns (tests and docs do
-  not count). Then run `python3 ${PLUGIN_ROOT}/scripts/plan_gates.py size
-  --root ${RUN_ROOT} --dossier <ID> --estimate <n>`: it multiplies the
-  estimate by what the finished changes of this repository came to against
-  their own estimates. Write both numbers in the `Size:` line of
-  `## Approach` (Phase 4). When the change is large and a first slice is
-  useful alone, offer that split to the owner as a `CONFIRM` row: its part on
-  the card gives the expected size, the split and what each slice delivers
-  alone. The owner decides. A split of this kind needs no merge-ordering
-  dependency.
+- **A large change?** Estimate the production lines of each package from the
+  contract and the files it owns (tests and docs do not count). Then run
+  `python3 ${PLUGIN_ROOT}/scripts/plan_gates.py size --root ${RUN_ROOT}
+  --dossier <ID> --estimate <n>`: it multiplies the estimate by what the
+  finished changes of this repository came to against their own estimates.
+  Write both numbers in the `Size:` line of `## Approach` (Phase 4).
+  When `<n>` is above the profile's `plan.split_lines` (`repo_profile.py get
+  plan.split_lines`; `null`: no limit), add a `CONFIRM` row whose Choice starts
+  `SPLIT:`, because a review misses more in a change that large. It names slices
+  along user journeys, each shippable on top of the one before, with what each
+  delivers; its trigger is the PR the build opens, its premise is `new`, and you
+  recommend the split. To keep one dossier the owner rules `keep whole —
+  <reason>`; ask for the reason if none came. On a split this dossier is the
+  first slice (`Size:`, contract and criteria cover it alone), and each later
+  slice is a `FOLLOW-UP-DOSSIER:` line in `## Build log` whose seed names the
+  slice it is `blocked_by`. The row counts toward the cap of 6, so with six
+  other `CONFIRM` rows the change is split.
 - **Paths that cannot be made disjoint?** One dossier. Sequence the packages
   with `Depends on` instead.
 

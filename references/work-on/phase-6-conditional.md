@@ -169,6 +169,8 @@ harness fix first, so no carve-out is needed; where one is unavoidable, the
 payload says which instruction wins, and the formatter is scoped to
 `OWNED_PATHS` in every case (`references/payloads/implementer.md`).
 
+Row 4 covers shared support and configuration only; a fault of the test file itself goes to its author (`phase-6.md`).
+
 **Row 4's boundary is mechanical, not a judgement call.** The fuzzy edge of
 "harness noise" is where silent test-editing hides, so settle it with
 `scripts/check_harness_edit.py`: before you class a failure as row 4 and fix
@@ -281,8 +283,8 @@ invalidate all three. So compare the target's tip against `baseline_commit`
 — in committed mode against the `FORK:` sha, the tip `X` already carries —
 here, and merge it in **before** you arbitrate anything: the tests are about
 to run anyway, no review has been spent, and a conflict found here costs one
-suite run where the same conflict at Phase 9 costs a suite run, a re-review
-of the blast radius, and possibly an ADR rewrite. Phase 9 still syncs — the
+suite run where the same conflict at Phase 9 costs a suite run, a delta review
+of the merge, and possibly an ADR rewrite. Phase 9 still syncs — the
 target can move again; this is an early payment, not a replacement. Log it
 either way — `SYNC: target unmoved at <sha>` or `SYNC: merged
 <target>@<sha> mid-run, <N> conflicts`.

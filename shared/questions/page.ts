@@ -903,7 +903,7 @@ const allOpen = () => S.q.filter(q => q.state === 'open').sort((a, b) => (a.repo
 const RUNNER_LIVE = ['running', 'testing', 'waiting', 'paused', 'queued'];
 const runnerActive = (rn) => !!rn && RUNNER_LIVE.includes(rn.state);
 /* What each runner command is doing, in the words of the blue chip: one map for every view. Mirrors COMMAND_LABEL in timeline.ts. */
-const CMD_DOING = { plan: 'planning', 'fix-deferred': 'fixing deferred items', 'resolve-merge': 'the agent is fixing the merge', 'after-merge': 'cleaning up after the merge', stub: 'integrating', 'product-summary': 'writing the product summary', 'merge-queue': 'merging the finished dossiers', 'quick-fix': 'making a quick fix' };
+const CMD_DOING = { plan: 'planning', 'fix-deferred': 'fixing deferred items', 'resolve-merge': 'the agent is fixing the merge', 'after-merge': 'cleaning up after the merge', stub: 'integrating', 'product-summary': 'writing the product summary', 'merge-queue': 'merging the finished dossiers', 'quick-fix': 'making a quick fix', 'fix-pr-comments': 'fixing review findings' };
 function stageText(r) {
   const live = runnerActive(r.runner);
   if (live && r.runner.command && r.runner.command !== 'work-on' && CMD_DOING[r.runner.command]) return CMD_DOING[r.runner.command].replace(/^./, c => c.toUpperCase());
@@ -2002,7 +2002,7 @@ function resultView(r, d) {
   if (c.canChat) {
     kids.push(h('textarea', { 'data-chat': key, placeholder: 'Ask the agent a question, or tell it what to do next', disabled: c.busy || st.busy ? true : null, 'data-k': 'ch:ta' }));
     kids.push(h('div', { class: 'ctl', 'data-k': 'ch:ctl' }, [h('button', { class: 'btn primary', type: 'button', 'data-act': 'chat', 'data-repo': r.repo, 'data-id': r.id, disabled: c.busy || st.busy ? true : null }, [st.busy ? 'Sending…' : 'Send']),
-      h('span', { class: 'small mut' }, ['Resumes the session that wrote this reply.'])]));
+      h('span', { class: 'small mut' }, ['Resumes the session that wrote this reply. A list of review findings goes to /fix-pr-comments with --findings.'])]));
   }
   if (st.err) kids.push(h('div', { class: 'err', 'data-k': 'ch:err' }, [st.err]));
   return h('section', { class: 'panel result', 'data-k': 'result' }, kids);
