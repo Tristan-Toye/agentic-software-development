@@ -956,6 +956,27 @@ the last `ASD_DISK_IDLE_MIN` minutes (default 60). One reclaim runs at a time
 clean what only it knows, such as build output inside a VM.
 `disk_guard.py status` lists what a reclaim would remove.
 
+**Early freeing, before the disk is low.** Build output of finished work is
+deleted at once, not after 60 idle minutes, with the same `ASD_DISK_BUILD_DIRS`
+list and only for a git worktree beside the main checkout
+(`disk_guard.py free --root <main> <worktree>…` or `--run <ID>`):
+
+- **A package merged.** `merge_packages.py` frees the build output of each
+  package worktree it merged (found from `--package-worktree`, `--wave-args` or
+  the worktree that has the branch checked out), before it removes the
+  worktree, so a refused removal no longer keeps 10–15 GB. Nothing builds there
+  again.
+- **A run ended.** The runner's `finish` frees the build output of the run's own
+  worktree and every sub-worktree left of it when a `/work-on` or `/fix-deferred`
+  run reaches `done`, `failed` or `stopped`. A queued, waiting, paused or parked
+  run keeps it (it resumes and would rebuild cold). `ASD_DISK_NO_RECLAIM` turns
+  this off together with the idle reclaim.
+- **Never in use.** A checkout where a live process has its working directory
+  keeps its build output (where processes cannot be listed, the idle rule
+  applies). The repo's `.agentic/reclaim.sh` runs for the checkouts freed.
+
+The idle reclaim above stays the fallback for anything else.
+
 **A VM's Docker disk.** A repository whose Docker runs in a Colima profile or a
 Lima instance has a disk the Mac's free space never shows. The podcast engine's
 Colima profile `podcast-engine` has 30 GB, and each test run rebuilds ~1.5 GB
