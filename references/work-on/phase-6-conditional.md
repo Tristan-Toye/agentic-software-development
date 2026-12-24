@@ -169,6 +169,8 @@ harness fix first, so no carve-out is needed; where one is unavoidable, the
 payload says which instruction wins, and the formatter is scoped to
 `OWNED_PATHS` in every case (`references/payloads/implementer.md`).
 
+Row 4 covers shared support and configuration only; a fault of the test file itself goes to its author (`phase-6.md`).
+
 **Row 4's boundary is mechanical, not a judgement call.** The fuzzy edge of
 "harness noise" is where silent test-editing hides, so settle it with
 `scripts/check_harness_edit.py`: before you class a failure as row 4 and fix
