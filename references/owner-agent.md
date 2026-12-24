@@ -26,18 +26,19 @@ Escalate to the user, and leave the question open, when it is one of these:
 State the decision, the options, your recommendation and what waits for it.
 Keep answering the other questions.
 
-## Interim upstream heads
+## Upstream heads
 
-A run that waits for an upstream head can wait for hours. In priority mode,
-name the current head instead, with `--text`:
+A run that depends on another builds on that branch's current head and does not
+wait for a final one (`/work-on` Phase 0). When a run asks all the same, or in
+priority mode when the upstream head moved, send the head with `--text` or a
+rulings file:
 
-> Interim head: merge `<branch>` at `<sha>` now as a normal merge commit,
-> resolve the conflicts and run the scoped checks. Then do all remaining work.
-> The final head follows; merging it is a delta. Open no pull request until the
-> final heads are merged.
+> Upstream head: merge `<branch>` at `<sha>` as a normal merge commit, resolve
+> the conflicts and run the scoped checks. Then finish the remaining work and
+> open the pull request; a later head comes in by another merge.
 
 Name a head only when its branch is pushed and builds. Record it in the
-hand-off, and send the final head to every run that got an interim one.
+hand-off.
 
 ## The owner review
 
@@ -153,6 +154,6 @@ verdict and head, so that a new owner session can continue from it alone:
 - the dossiers in their merge order, with PR and branch;
 - each dossier's state: last verdict, rulings file sent, heads;
 - questions held open, and what each waits for;
-- interim heads named, and who still needs the final one;
+- upstream heads named, and to which runs;
 - user rulings, quoted with their date;
 - open items for integration, and side branches not yet merged.

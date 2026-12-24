@@ -52,6 +52,11 @@
    `NOTICE` line about a dossier it left alone is informational, never a
    rewrite to chase.
 
+   When `<target>` is a blocker's branch, this merge brings its current head: log
+   `BLOCKER-HEAD: <id> <target>@<sha>` and go on, without waiting or asking for
+   that head to be final, since a later one arrives by the same merge and only
+   that merge's delta is reviewed (`review_shards.py --delta <merge sha>`).
+
    **Conflicts on code** → show the user the conflicted files, resolve them
    (through `implementer` for code, with the user for a judgement call),
    run `python3 ${PLUGIN_ROOT}/scripts/merge_guard.py` before committing the merge (it must
