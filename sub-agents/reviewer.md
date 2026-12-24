@@ -182,6 +182,9 @@ When your prompt is `PAYLOAD_FILE: <path>` (with `PAYLOAD_SHA256`), read that fi
   decisions instead of fighting them.
 - `PRIOR_CRS` — on a re-review, the change requests you filed last round. Answer
   only whether each one is resolved.
+- `FINDINGS` — a pass only, present in a `/fix-pr-comments` round: path to the
+  list of the owner's findings. Give each row triaged `fix` its verdict
+  (`reviewer-lenses/code.md`).
 - `ARBITRATIONS` — rulings the user already made. They bind you. Never file a CR
   that contradicts one; if you think a ruling now causes a problem, say so in
   your notes.

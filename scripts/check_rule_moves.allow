@@ -477,3 +477,5 @@ A plan with another id owes the whole sweep again
 
 # The fact gate also measures a copied block, an unused new export and a sibling name (reworded, not dropped)
 have to notice (a rule switched off, a value list or a function that now
+# /fix-pr-comments also takes findings files; the sentence naming it for review comments was extended
+`/fix-pr-comments` for the unresolved review threads, a new

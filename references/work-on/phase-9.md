@@ -471,7 +471,7 @@
    user's from here.
    **Do not wait for the merge and do not track it.** Review comments on the PR
    are new work, and they get a **fresh worktree** — `/fix-pr-comments` for the
-   unresolved review threads, a new `/work-on` run on this dossier, or a new
+   unresolved review threads and, with `--findings`, the owner's findings files, a new `/work-on` run on this dossier, or a new
    dossier. Never reopen the worktree that produced the PR.
 
    Detail: `ref_section` with `phase-9-conditional` and the heading "Post-merge cleanup, and the rule that a cleanup never stashes another run's state". (only when the user reports the merge and asks for it, or `/after-merge` starts it; never as part of this run.)

@@ -1429,6 +1429,37 @@ measurable claim, how to verify, and the result.
   owner reviews on the next finished changes against the 71 of the seven
   measured ones.
 
+### C-164 — The owner's findings are a fix round with a verdict per finding
+
+- **Change**: `/fix-pr-comments <ID> --findings <file>…` takes the owner's
+  findings files as a fix round. Each finding is one row and is built as
+  written, with a failing test first where it names a defect; a changed
+  contract member or criterion is amended in the same round
+  (`CONTRACT-AMEND:`). One `defects` review reads the fix diff with the
+  findings list and returns `closed`, `not closed` or `fix wrong` for each
+  finding; a bad verdict goes back once, then to the owner.
+  `findings_closure.py` checks the closure report (one row for each finding, a
+  test, a verdict) and copies it to the main checkout's untracked
+  `.discovery/reviews/<ID>/owner/`. The runner takes
+  `--command fix-pr-comments --findings`, and the dashboard chat on a finished
+  run points a work request to the command.
+- **Why**: findings of the owner's review went into the chat of the finished
+  run, which has a 30-minute limit and no review step. On one measured change
+  the owner's second look made 46 findings, of which 27 were fixes that were
+  wrong and 2 were regressions.
+- **Hypothesis**: the owner's second look at a change finds few wrong fixes,
+  because each fix had a test and a verdict before the owner saw it. The round
+  costs one review pass more than the chat did.
+- **Verify**: selftests of `findings_closure.py` (ids in several shapes, a
+  missing row, a row twice, a gap in the numbering, a bad verdict that a
+  ruling closes) and of the runner (the findings are stored with the run, a
+  resume passes the same files, a new round does not inherit an unfinished
+  one, a live runner refuses a second start). A normal review round returns
+  `findings: []` and behaves as before.
+- **Result**: pending. On the next changes that get an owner review, count the
+  findings of the second look that name a fix of the first: 29 of 46 on the
+  measured change.
+
 ## Next measurement
 
 The comparison is between two windows of
