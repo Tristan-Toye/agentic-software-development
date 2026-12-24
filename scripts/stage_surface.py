@@ -14,8 +14,7 @@ items; an author then returns GAP: for a shape past the cut). This script writes
       a `const` member (`export const X = z.strictObject({...})`, an `as const` table) is staged with its
       whole initializer, up to 200 lines (#871)
       in a TS/JS file, a declaration the module does not export (`type X = z.infer<typeof privateShape>`)
-      is staged too, with what it names in the same file, and its header says `module-private` (#929);
-      one that holds a function body and was not asked for gives an `UNRESOLVED:` line, not its source
+      is staged too, with what it names in the same file, and its header says `module-private` (#929)
   Imports of a TS/JS file are followed when relative, through tsconfig `paths` / `baseUrl`, or not at all
   (an `UNRESOLVED:` line for a name that should be in the repository).
   stage_surface.py check --root X FILE...
@@ -26,8 +25,8 @@ items; an author then returns GAP: for a shape past the cut). This script writes
 Each staged part is `<!-- stage_surface: PATH @ REF lines A-B of N -->` then the lines verbatim; a
 module-private part adds `(module-private: ...)` before the `-->`.
 
-`PATH#Type` in any other language stages no member body (a blind author must not read one): each body,
-and each value that is no literal, is replaced, and the part's header says `bodies elided`. `check`
+`PATH#Type` stages no member body in any language (a blind author must not read one): each body is
+replaced, outside TS/JS each value that is no literal too, and the part's header says `bodies elided`. `check`
 compares such a part with the source elided the same way. A file that cannot be read that way stages
 nothing. A `PATH` or `PATH:START-END` spec is always verbatim.
 """
@@ -403,6 +402,8 @@ def _python_spans(text: str) -> list[tuple[int, int, str]]:
 
 def body_spans(text: str, rel: str) -> list[tuple[int, int, str]]:
     """(start, end, replacement) for every member body and computed value in the types `text` declares."""
+    if language_of(rel) == "ts":
+        return _ts_spans(text)
     ext = os.path.splitext(rel)[1]
     if ext == ".py":
         return _python_spans(text)
@@ -517,13 +518,10 @@ def reach(seeds: list[str], pool: list[str]) -> tuple[set[str], set[str]]:
     return reached, {n for n in reached if n in index}
 
 
-def symbol_ranges(src: list[str], symbols: list[str], path: str = "",
-                  unresolved: list[str] | None = None) -> list[tuple[int, int, bool]]:
+def symbol_ranges(src: list[str], symbols: list[str], path: str = "") -> list[tuple[int, int, bool]]:
     """1-based line ranges of the declarations of `symbols` and the same-file declarations they reach,
     each widened upward over its doc comment and attribute lines, merged and sorted. The third item is
-    True for a declaration a TS/JS module does not export (#929). A staged part is source bytes, so a
-    TS/JS declaration that holds a function body and was not asked for by name is left out and named in
-    `unresolved`."""
+    True for a declaration a TS/JS module does not export (#929)."""
     text = "".join(src)
     starts = [0]
     for line in src:
@@ -541,7 +539,7 @@ def symbol_ranges(src: list[str], symbols: list[str], path: str = "",
                                  keep_roots=True)]
     else:
         decls = type_ranges(text, path)
-    hidden = [] if ts else body_spans(text, path)
+    hidden = body_spans(text, path)
     want: set[str] = set()
     spans: list[tuple[int, int, bool]] = []
     while todo:
@@ -549,10 +547,6 @@ def symbol_ranges(src: list[str], symbols: list[str], path: str = "",
         if name in want or name not in decls:
             continue
         want.add(name)
-        if ts and top[name]["body"] and name not in symbols:
-            if unresolved is not None:
-                unresolved.append("UNRESOLVED: %s — %s holds a function body, so its source is not staged" % (name, path))
-            continue
         private = name in top and not top[name]["exported"]
         for a, b in decls[name]:
             todo.extend(code_names(elided(text, hidden, a, b)))  # a name only a body holds is not followed
@@ -678,6 +672,16 @@ def elide_bodies(snippet: str) -> str | None:
     """`snippet` (one declaration) with every function body replaced by `{ ... }`: arrows (block or
     expression), function expressions, functions, methods, getters and static blocks. A function type in
     an annotation stays. None when the scanner cannot read it: then nothing of it may be shown."""
+    cuts = _body_cuts(snippet)
+    if cuts is None:
+        return None
+    for a, b, mark in reversed(cuts):
+        snippet = snippet[:a] + mark + snippet[b:]
+    return snippet
+
+
+def _body_cuts(snippet: str) -> list[tuple[int, int, str]] | None:
+    """(start, end, replacement) of each function body of `snippet`, in order. None when unreadable."""
     try:
         parser = cn.TsParser(snippet)
         code, pairs = parser.code, parser.pairs
@@ -730,9 +734,31 @@ def elide_bodies(snippet: str) -> str | None:
                 done = close + 1
     except (cn.ParseError, KeyError, IndexError):
         return None
-    for a, b, mark in reversed(cuts):
-        snippet = snippet[:a] + mark + snippet[b:]
-    return snippet
+    return cuts
+
+
+def _ts_spans(text: str) -> list[tuple[int, int, str]]:
+    """Each function body of each TS/JS declaration that is no type. A function type inside a `type`,
+    `interface` or `enum` stays, a namespace's included."""
+    try:
+        parser = cn.TsParser(text)
+        items = parser.parse(0, len(text), "")
+        for it in items:  # grows while it is read, as in `ts_module`
+            if it.kind == "namespace":
+                items.extend(it.children)
+    except (cn.ParseError, KeyError, IndexError) as exc:
+        raise Unreadable(str(exc) or type(exc).__name__)
+    shapes = [(it.head, it.end) for it in items if it.kind in TYPE_KINDS]
+    out: list[tuple[int, int, str]] = []
+    for it in items:
+        if it.kind in TYPE_KINDS or it.kind == "re-export":
+            continue
+        cuts = _body_cuts(text[it.head:it.end])
+        if cuts is None:
+            raise Unreadable("no body can be found in the declaration of %s" % it.qname)
+        out.extend((it.head + a, it.head + b, mark) for a, b, mark in cuts
+                   if not any(x <= it.head + a < y for x, y in shapes))
+    return out
 
 
 def ts_module(text: str, only: str | None = None) -> dict:
@@ -1291,7 +1317,7 @@ def parts_of(text: str) -> list[tuple[dict, list[str]]]:
         m = HEADER.match(line.rstrip("\n"))
         if m:
             parts.append((m.groupdict(), []))
-        elif parts and not line.startswith("<!-- UNRESOLVED: "):
+        elif parts:
             parts[-1][1].append(line)
     return parts
 
@@ -1302,20 +1328,17 @@ def stage(root: str, ref: str, name: str, specs: list[str]) -> str:
         if "#" in spec:
             path, _, names = spec.partition("#")
             src = show(root, ref, path)
-            missing: list[str] = []
             try:
-                ranges = symbol_ranges(src, [n for n in names.split(",") if n], path, missing)
-                spans = [] if language_of(path) == "ts" else body_spans("".join(src), path)
+                ranges = symbol_ranges(src, [n for n in names.split(",") if n], path)
+                spans = body_spans("".join(src), path)
                 slices = [(a, b, private, part_of(src, spans, a, b)) for a, b, private in ranges]
             except Unreadable as exc:
                 raise SystemExit("stage_surface: %s cannot be read without its bodies (%s); nothing staged" % (path, exc))
             if not ranges:
                 raise SystemExit("stage_surface: no declaration of %s in %s" % (names, path))
-            out.extend("<!-- %s -->\n" % line for line in missing)  # before the header: not a staged slice
             for a, b, private, part in slices:
-                mark = " (%s)" % PRIVATE_MARK if private else ""
-                if part != "".join(src[a - 1:b]):
-                    mark = " (%s)" % BODY_MARK
+                marks = [PRIVATE_MARK] * private + [BODY_MARK] * (part != "".join(src[a - 1:b]))
+                mark = " (%s)" % "; ".join(marks) if marks else ""
                 out.append("<!-- stage_surface: %s @ %s lines %d-%d of %d%s -->\n" % (path, ref, a, b, len(src), mark))
                 out.append(part)
                 if not out[-1].endswith("\n"):
@@ -1604,9 +1627,35 @@ def selftest() -> int:
         git("commit", "-qm", "r")
         target = stage(tmp, "HEAD", "rev", ["r.ts#D"])
         rs = open(target).read()
-        ok("#929: a staged slice holds the whole const, no body, and says what it left out",
-           "b: inner," in rs and "SECRET" not in rs and "UNRESOLVED: inner " in rs, rs)
+        ok("#929: a staged slice holds the whole const and each function it reaches, with no body",
+           "b: inner," in rs and "const inner = memo(() => { ... })" in rs and "SECRET" not in rs
+           and "%s; %s" % (PRIVATE_MARK, BODY_MARK) in rs, rs)
         ok("#929: that surface checks clean", check(tmp, target) == [], check(tmp, target))
+        # --- a TS/JS class that is staged by name holds no body either ---
+        klass = ("export interface KeepShape { map: (v: string) => string }\n\n"
+                 "/** doc */\nexport class Svc {\n  static { SECRET() }\n  constructor(private readonly n: number) {\n"
+                 "    SECRET()\n  }\n  run<T>(x: T): { n: number } {\n    return new Hidden.Thing(SECRET)\n  }\n"
+                 "  get size(): number {\n    return SECRET\n  }\n  set size(v: number) { SECRET(v) }\n"
+                 "  map = (v: string): string => v + SECRET\n  old = function () { return SECRET }\n"
+                 "  keep: KeepShape\n}\n\n"
+                 "export namespace N {\n  export type F = () => Out\n  export function g() { return SECRET }\n}\n\n"
+                 "export interface Both { a: number }\nexport class Both { f() { return SECRET } }\n")
+        for ext in ("ts", "js"):
+            with open(os.path.join(tmp, "k." + ext), "w") as fh:
+                fh.write(klass)
+            git("add", "k." + ext)
+            git("commit", "-qm", "k")
+            target = stage(tmp, "HEAD", "klass", ["k.%s#Svc,N,Both" % ext])
+            ks = open(target).read()
+            ok("a named .%s class is staged with no body" % ext, "SECRET" not in ks and BODY_MARK in ks, ks)
+            ok("a named .%s class keeps its members" % ext,
+               all(k in ks for k in ("constructor(private readonly n: number) { ... }", "run<T>(x: T): { n: number } { ... }",
+                                     "get size(): number { ... }", "map = (v: string): string => { ... }", "keep: KeepShape",
+                                     "/** doc */", "map: (v: string) => string", "type F = () => Out")), ks)
+            ok("a .%s surface with elided bodies checks clean" % ext, check(tmp, target) == [], check(tmp, target))
+            with open(target, "w") as fh:
+                fh.write(ks.replace("keep: KeepShape", "keep: Other"))
+            ok("a doctored .%s elided surface is reported" % ext, any("differ" in b for b in check(tmp, target)), check(tmp, target))
         # --- #857: the imports of a contract file and the signatures they bring in ---
         ts_src = ("import { fetchOrder, type Row, save as persist } from \"./repo\"\n"
                   "import { z } from \"zod\"\n"

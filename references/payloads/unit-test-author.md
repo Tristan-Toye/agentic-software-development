@@ -284,11 +284,11 @@ staged contract can never leak into a commit.
   slice, not a whole file: `stage_surface.py stage --root X --ref <sha>
   --name <n> PATH#Type[,Type2]` writes only those declarations and the
   same-file declarations they reach, with their doc comments.
-- **A `PATH#Type` part holds no member body.** In all languages but
-  TypeScript and JavaScript, `stage_surface.py` replaces each body in the
-  type, and each value that is not a literal. The header of the part then
-  says `bodies elided`, and `check` accepts it. If the script cannot read the
-  file, it stages nothing. A `PATH:A-B` part is always verbatim, so do not
+- **A `PATH#Type` part holds no member body.** `stage_surface.py` replaces
+  each body in a staged declaration, also in one that you name. In all
+  languages but TypeScript and JavaScript, it also replaces each value that
+  is not a literal. The header of the part then says `bodies elided`, and
+  `check` accepts it. If the script cannot read the file, it stages nothing. A `PATH:A-B` part is always verbatim, so do not
   stage a range that holds a body.
 - **`SUPPORT` stages a module-private declaration that a staged type reaches
   (#929).** In TypeScript and JavaScript, `export type X = z.infer<typeof
@@ -304,8 +304,7 @@ staged contract can never leak into a commit.
   the composer cannot follow (an alias with no file, a `typeof` with no declaration)
   gives an `# UNRESOLVED: <name> — <why>` line. `stage_surface.py stage ...
   PATH#X` stages the private declarations of that one file and marks their
-  headers the same way. It stages source bytes, so it does not stage a
-  declaration that holds a body unless you name it.
+  headers the same way. It elides the bodies there too.
 - **`SUPPORT` stages the signature of every collaborator the unit must mock
   (#857).** `compose_payloads.py` reads the imports of each contract file at the
   contract commit (TS/JS named imports and re-exports, Python from-imports), and for each
