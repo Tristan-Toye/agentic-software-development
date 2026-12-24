@@ -1487,6 +1487,41 @@ measurable claim, how to verify, and the result.
 - **Result**: pending. Classify the `ARBITRATION` lines of the next runs the
   way the 281 were classified.
 
+### C-166 — /plan searches for helpers to reuse, lists access routes, proposes a split and writes a proof scenario
+
+- **Change**: four additions to `/plan`. (1) A reuse search for small shared
+  helpers (formatters, label maps, filter and pager shapes, error builders,
+  permission checks, test data builders) in the repository and on the
+  branches of sibling dossiers in flight; the result is a `REUSE:` line, and a
+  new helper needs `none found`. (2) Under R-TRUST, each resource the change
+  creates or exposes lists every route that reaches it (page, API route,
+  server action, chat or agent tool, file route, export, CLI, background job),
+  and each route gets a criterion that names the permission. (3) A size
+  estimate above the profile's `plan.split_lines` (default 6000, `null` off)
+  needs a `SPLIT:` row that proposes a split along user journeys; the owner
+  may rule `keep whole` with a reason. (4) `## Proof scenario` for a change
+  whose criteria a screen shows: the demo data, the values every screen must
+  show for each entity, the journeys, the states and the phone-width screens.
+  The plan lens checks all four, and `plan_gates.py` checks the size rule and
+  the scenario for dossiers created from 2026-12-27 on.
+- **Why**: of 309 owner findings on seven finished changes, 37% needed code
+  outside the diff and 15% needed the product intent. Their families:
+  duplication of an existing helper (45), a resource reachable through a
+  second route without its permission check, screens whose figures disagree
+  (32), and one change of 46 review passes whose fix round took four hours.
+  None of these can be repaired cheaply after the build; all are decided at
+  plan time.
+- **Hypothesis**: owner reviews find fewer duplicated helpers, access gaps and
+  screens that disagree, and no single change needs more than about ten
+  review shards. `/plan` costs a few more turns for each dossier.
+- **Verify**: selftests of `plan_gates.py` (a size above and below the limit,
+  `null`, a `keep whole` ruling, a missing scenario for a package that owns a
+  screen file, a dossier older than the cut-over date), `repo_profile.py` and
+  `validate_pipeline.py`. On 125 existing dossiers the validator gives the
+  same output as before, line for line.
+- **Result**: pending. Compare the size of dossiers planned from 2026-12-27 on
+  and the families of their owner findings with the seven measured changes.
+
 ## Next measurement
 
 The comparison is between two windows of
