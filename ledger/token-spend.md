@@ -1460,6 +1460,33 @@ measurable claim, how to verify, and the result.
   findings of the second look that name a fix of the first: 29 of 46 on the
   measured change.
 
+### C-165 — A test file's own faults go back to its author before the tests meet the code
+
+- **Change**: `check_test_return.py` checks a test author's return in Phase 4,
+  against the stubs. It runs the compile, lint and format gates on the
+  author's files and each new test once. A load error, a time-out, a missing
+  fixture or a test that passes against a stub goes back to the author with
+  the error text; a failure on the stub's placeholder or on an assertion is
+  the wanted red. Such a fault is no arbitration: no referee, no ruling line,
+  one `TEST-FAULT:` line after two returns. The `phase4-wave` workflow passes
+  single-file gates for each item. A changed contract member lists the test
+  files that name it, and their authors get the amendment in one batch. The
+  author stays blind: the tree holds stubs only when the check runs.
+- **Why**: of 281 test failures that Phase 6 arbitrated over 65 dossiers, 33%
+  were faults of the test's own set-up (fixtures, mocks, imports, data
+  builders), and 53 more ruling lines were test files that failed lint, types
+  or format. Each cost an arbitration turn after the merge, when the author's
+  context was gone.
+- **Hypothesis**: the share of Phase 6 arbitrations that are test set-up
+  faults falls well below a third, and Phase 6 active time falls with it (a
+  median of 60 minutes a run in the window from 2026-12-21).
+- **Verify**: the selftest covers 26 cases: a stub failure, an import error, a
+  missing fixture, a pass against a stub, a skip, parametrised tests, a test
+  whose name is a prefix of another, a time-out and a run that did not start.
+  One manual run against a real pytest project behaved the same way.
+- **Result**: pending. Classify the `ARBITRATION` lines of the next runs the
+  way the 281 were classified.
+
 ## Next measurement
 
 The comparison is between two windows of
