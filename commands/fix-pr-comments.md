@@ -152,7 +152,10 @@ sha as `<fork>`.
    away: fill the field it misses.
 3. Compose one implementer fix payload per owning package:
    `python3 <S>/compose_payloads.py --kind implementer --set MODE=fix --dossier <DOSSIER> --root <WT> --out <WT>/.agent-staging/payloads/pr-wave.json --crs <CRS file> --group-conflicts --package-worktrees`.
-   An `UNROUTED:` line needs your ruling and a re-run with `--assign`.
+   An `UNROUTED:` line needs your ruling and a re-run with `--assign`. Two or
+   more packages with no path in common get one worktree each and run
+   concurrently; one package works in `<WT>`, and a `SEQUENTIAL:` line says
+   why more than one does.
 4. Call the `phase4-wave` workflow once with that args file: one implementer
    per package takes all of its threads and findings. Each implementer writes a
    failing test where a comment or finding names a defect, fixes it, and makes
@@ -161,7 +164,9 @@ sha as `<fork>`.
    `python3 <S>/merge_packages.py --dossier <ID> --worktree <WT> --wave-args <WT>/.agent-staging/payloads/pr-wave.json`.
 6. Prove the batch once:
    `python3 <S>/run_gates.py <gates file> --root <WT> --round --affected-since <fork>`,
-   plus one `run_tests.py` call over the proving tests.
+   plus one `run_tests.py` call over the proving tests. A failure that no
+   package showed alone is two fixes meeting: a change request, back through
+   step 3.
 7. Two review passes read the diff `<fork>..HEAD`: compose one payload for
    `defects` and one for `design` with
    `compose_payloads.py --kind reviewer --set LENS=<pass> --review-base <fork>`,

@@ -491,3 +491,10 @@ It gets the captures and the criteria, never the code or the diff
 **Write the proof script**, `.discovery/proofs/<ID>/steps.json`, one flow per GUI criterion (format below)
 # The three options are for a blocker the build cannot stack on; with a `stack:` line it builds without asking
 On `built, not merged` start nothing — no worktree, no agent — and report it with the three options:
+
+# A fix wave of two or more disjoint packages now runs in package worktrees and is merged; the compose line
+# gained the two flags, and the sentences about sharing X are restated for both shapes
+--test-command <cmd> --hooks <text>` routes each CR to the work pac
+The fix packages stay disjoint, as Phase 4's are: a path two fix packages
+Fix implementers that share `X` run one after another inside the workflow
+Every fix implementer works in `X` directly

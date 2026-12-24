@@ -201,8 +201,8 @@ same file became one package.
 Call `phase_checkpoint` for `Fix-deferred — Step 4 — Fix, test first`.
 
 This is /work-on's Phase 4 to 6 machinery without its contract and blind test
-authors: one worktree per fix package, the implementers running concurrently,
-the packages merged mechanically, and the merged batch proved once. No phase
+authors: two or more fix packages run concurrently in a worktree each and are
+merged mechanically, and the merged batch proved once. No phase
 file is read:
 
 1. `check_crs.py` on the document: `fix_deferred_prep.py` ran it and printed the
@@ -216,15 +216,16 @@ file is read:
    its CRs name and every proving-test path** (each CR's `Tests:` line), across
    projects. Packages whose CRs name the same file are **grouped into one
    package** (a `GROUPED:` line says which); nothing for you to merge by hand. A
-   CR no package owns is an `UNROUTED:` line (above). Each package has its own
-   worktree `<WT>-<PKG>` on its own branch (`fix/<ID>-deferred-<pkg>`), forked
-   from `<WT>`'s head; its payload's `TEST_COMMAND` is cheap: the proving test
+   CR no package owns is an `UNROUTED:` line (above). Two or more packages get a
+   worktree `<WT>-<PKG>` each on its own branch (`fix/<ID>-deferred-<pkg>`), forked
+   from `<WT>`'s head; one package works in `<WT>`, and a `SEQUENTIAL:` line says
+   why more than one does. A payload's `TEST_COMMAND` is cheap: the proving test
    plus compile, lint and the tests of its own package
    (`run_gates.py --round --round-kinds compile,lint --affected-since <fork>`), never
    the full gates. The fix payload is never composed or edited by hand, and never
    passes through your prompt.
 3. Call the `phase4-wave` workflow **once**, with the array in that JSON file as
-   `args`. The packages run concurrently, one implementer per worktree; the
+   `args`: one implementer per package; the
    spawn guard checks every payload before the launch and `verify_return.py`
    checks every return, so there is nothing to verify by hand. A returned
    implementer's `TOUCHED_BEYOND` path is ruled on by you: never another
@@ -250,7 +251,8 @@ file is read:
 
    It merges each package branch into `<WT>`'s branch, checking each diff
    against the package's owned paths first (the wave file carries them,
-   including the proving-test paths), and removes the package worktrees. A path
+   including the proving-test paths), and removes the package worktrees; it has
+   nothing to merge when every implementer worked in `<WT>`. A path
    outside the owned ones or a conflict stops with exit 2: you take over (read
    the printed paths, rule, never widen a package silently). A second wave (a
    held-back item, a ruling `B`) is a new `fix_deferred_prep.py` call, a new
