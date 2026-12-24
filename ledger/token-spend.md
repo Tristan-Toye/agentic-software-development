@@ -1522,6 +1522,37 @@ measurable claim, how to verify, and the result.
 - **Result**: pending. Compare the size of dossiers planned from 2026-12-27 on
   and the families of their owner findings with the seven measured changes.
 
+### C-167 — The captures are checked as a set, and a later round retakes only the affected flows
+
+- **Change**: the proof driver saves the page text beside each screenshot, and
+  `proof_checks.py` reads the whole set: a flow's `expect` and `forbid` texts
+  and the profile's `proofs.forbid_text` (held), an after image identical to
+  its before unless the flow says `unchanged` (held), two flows with the same
+  image and disagreement with the dossier's `## Proof scenario` (warnings).
+  `capture --since [REV]` retakes only the flows whose screens the commits
+  since REV touched; a changed shared screen file that matches no flow, a
+  changed file under `proofs.stack.seed_paths` or `--retake-all` retakes
+  everything. A capture keeps the integration-test record of the same head.
+  The proof lens gets the scenario and reads the set against it, with a
+  finding kind `inconsistent`. A bundle written before this change gets none
+  of the new checks.
+- **Why**: 24% of 309 owner findings needed the running application, and the
+  largest family there was screens that contradict each other or show debris:
+  one order with two totals, an internal id as visible text, a before image
+  equal to its after. Each capture was judged alone, so nothing compared
+  them. Every fix round retook every flow.
+- **Hypothesis**: owner reviews find fewer inconsistent screens, and a fix
+  round that touches one screen retakes one flow. No token number is claimed.
+- **Verify**: selftests of `proof_checks.py` and `proof_run.py` (each check
+  with a hit and a healthy page: a column header, `1.234,50`, a list of
+  several entities; an old bundle; `--since` with a shared file, a newer REV,
+  a missing head, a capture that fails half-way), also with the real
+  Playwright driver against a static page. No capture of a real application
+  was run.
+- **Result**: pending. Count the `proof-inconsistency` findings of the next
+  owner reviews against 32 in the measured ones, and the flows retaken in
+  each later round.
+
 ## Next measurement
 
 The comparison is between two windows of
