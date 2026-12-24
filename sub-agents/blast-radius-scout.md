@@ -67,6 +67,12 @@ When your prompt is `PAYLOAD_FILE: <path>` (with `PAYLOAD_SHA256`), read that fi
    plan is the one file list of the review. Never add a file to it and never
    drop one; a changed file you believe is missing from every shard goes on
    your `NOTICED:` line.
+   **A file with `own_files`** (`<name>.incoming.json`) lists what a merge
+   brought in: its `files[]` are the merged-in side's, `BASELINE` and `HEAD`
+   are that side's range. List the direct callers **and callees** of their
+   changed members that sit in an `own_files` path, and no other location; mark
+   each `(caller)` or `(callee)`. Find a callee by reading the changed member
+   and locating what it calls with `code_find`.
 2. `git diff BASELINE..HEAD -- <the paths of your shard>` read only to name
    the changed members per file; record `path :: member` pairs. Never
    reproduce the hunks.

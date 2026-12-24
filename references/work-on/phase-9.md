@@ -58,14 +58,36 @@
    exit 0; `/resolve-merge` Step 2 says how to read it), and
    if the resolution touched a file of the review's shard plan, **test the
    merged head** (`phase-6`, "Which tests run", the base-merge rule; CI's run
-   under `ci`) **and review the resolution** before you
-   go on: make the shard plan again from `origin/<target>` (`phase-7`, "Shard
-   the scope, once per sweep"), then re-run the review passes on each shard
-   that holds a file the resolution touched. A plan with another id owes the
-   whole sweep again, and `review_shards.py --coverage` names the passes.
+   under `ci`) before you go on.
    **Bookkeeping-only merges re-run nothing**: when the sync (merge plus finalize) touched only `docs/adr/**`
    and `docs/learned-rules*.md`, the suite and review evidence already in the
    dossier stands — run the validators, not the tests.
+
+   **After a merge, review its delta, never the whole sweep again.** The sweep's
+   coverage stands, because the merged-in code was reviewed where it was built.
+   After every merge of the base, the target or an upstream change's head,
+   conflicted or not, once it is committed, make no new shard plan and run:
+
+   ```bash
+   python3 "${PLUGIN_ROOT}/scripts/review_shards.py" --root <X> --delta <merge sha> \
+     --out <X>/.agent-staging/reviews/delta-<merge sha>.json --log <live dossier>
+   ```
+
+   The delta is (a) the conflicted files, (b) the files both sides changed since
+   the merge base to different content, (c) the direct callers and callees,
+   one hop, of the members the merged-in side changed, in this change's own
+   files, and (d) the files edited by hand in the merge commit. The script finds
+   (a), (b) and (d); give it the sweep's `--add` globs. For (c), spawn `blast-radius-scout` on the `.incoming.json` beside `--out` (five
+   files or fewer in all: do it yourself, `code_callers` for the callers of
+   their changed members, `code_find` for what those call), then run the command
+   again with one `--hop '<path:line> (caller|callee)'` per location. When that
+   leaves `none`, no review is owed. Else one `defects` reviewer
+   reads each delta shard, with no `design` pass: compose with `--set
+   LENS=defects --set ROUND=<next round> --review-base origin/<target>
+   --review-shard <delta file>:<n>` (its `DIFF` holds what each side had and
+   what the merge kept), and send it and apply its returns as Phase 7 does; its
+   fix round owes no new sweep either. Done when `review_shards.py --coverage
+   <live dossier> --root <X>` exits 0.
 
    **Git's silence at this merge is not agreement — three checks before the
    merge commit.** Compile the merged tree once per gated configuration
