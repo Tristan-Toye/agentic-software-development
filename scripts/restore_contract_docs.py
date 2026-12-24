@@ -135,15 +135,27 @@ def tag_run(lines: list[str], k: int) -> int:
     return n
 
 
-def without_tags(text: str) -> str:
-    lines = text.split("\n")
-    out, k = [], 0
+def own_tags(lines: list[str], comments: set[tuple[str, str]], lang: str) -> set[int]:
+    """The lines of the `// @invariant` / `// @external-contract` tags whose words a contract comment holds or held.
+    Any other tag line is the file's own: restore leaves it where it is."""
+    out: set[int] = set()
+    k = 0
     while k < len(lines):
-        n = tag_run(lines, k)
-        if not n:
-            out.append(lines[k])
+        n = 0
+        if TAG_LINE.match(lines[k]):
+            n = 1
+            while k + n < len(lines) and TAG_MORE.match(lines[k + n]) and not TAG_LINE.match(lines[k + n]):
+                n += 1
+            if any(f" {norm(lines[k:k + n], lang)} " in f" {words} " for _kind, words in comments):
+                out.update(range(k, k + n))
         k += n or 1
-    return "\n".join(out)
+    return out
+
+
+def without_tags(text: str, comments: set[tuple[str, str]], lang: str) -> str:
+    lines = text.split("\n")
+    drop = own_tags(lines, comments, lang)
+    return "\n".join(line for k, line in enumerate(lines) if k not in drop)
 
 
 # ------------------------------------------------------------------------------------- the stripped form
@@ -248,7 +260,10 @@ JS_BEFORE_A_VALUE = {"return", "typeof", "instanceof", "in", "of", "new", "delet
                      "else", "yield", "await", "default", "extends"}
 JS_STRING = {q: re.compile(rf"{q}(?:\\\r\n|\\.|[^{q}\\\n])*{q}", re.S) for q in "\"'"}
 JS_REGEX = re.compile(r"/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\[\n])+/")
-JS_GENERIC = re.compile(r"<\s*[\w$]+\s*(?:,|=|extends\b)")
+JS_GENERIC = re.compile(r"<\s*(?:const\s+)?[\w$]+\s*(?:,|=|extends\b)")
+JS_TAG_NAME = re.compile(r"<[\w$.:-]+\s*")
+JS_TYPE_TOKEN = re.compile(r""""(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|=>|/[/*]|[<>"'`]""")
+JS_CONDITION = {"if", "while", "for", "with"}
 RUST_OPEN = re.compile(r'(?:br|cr|r)(#*)"')
 WORD = re.compile(r"\w+")
 
@@ -262,13 +277,28 @@ def _nested_end(text: str, i: int) -> int | None:
     return None
 
 
+def _type_arguments_end(text: str, i: int) -> int | None:
+    """The offset after the `<...>` that starts at `i`, None when it holds a comment or a template."""
+    depth = 0
+    for m in JS_TYPE_TOKEN.finditer(text, i):
+        if m.group() in ("<", ">"):
+            depth += 1 if m.group() == "<" else -1
+            if not depth:
+                return m.end()
+        elif m.group() in ("//", "/*", '"', "'", "`"):
+            return None
+    return None
+
+
 def js_comments(text: str, jsx: bool) -> list[tuple[int, int]] | None:
     """The offsets of every comment of a JavaScript or TypeScript file, or None when they are not certain."""
     if "\u2028" in text or "\u2029" in text:
         return None
     out: list[tuple[int, int]] = []
-    stack: list[list] = [["code", 0]]  # ["code", brace depth], ["template"], ["tag", closing], ["children"]
-    prev = "start"  # start, punct (a value may follow), value, close
+    stack: list[list] = [["code", 0]]  # ["code", brace depth], ["template"], ["tag", closing, start], ["children"]
+    prev = "start"  # start, punct (a value or a regex may follow), value, close (a `}`: either)
+    parens: list[bool] = []  # for each open `(`: it holds the condition of an `if` or a loop
+    word = ""  # the last word, "" once anything else but `(` follows it
     n = len(text)
     i = (text.find("\n") + 1 or n) if text.startswith("#!") else 0
     while i < n:
@@ -293,7 +323,7 @@ def js_comments(text: str, jsx: bool) -> list[tuple[int, int]] | None:
                 prev = "punct"
             elif c == "<":
                 closing = text.startswith("</", i)
-                stack.append(["tag", closing])
+                stack.append(["tag", closing, i])
                 i += closing
             i += 1
             continue
@@ -328,7 +358,10 @@ def js_comments(text: str, jsx: bool) -> list[tuple[int, int]] | None:
                     return None
                 prev, i = "value", i + 1
             elif c == "<":
-                return None
+                j = _type_arguments_end(text, i) if JS_TAG_NAME.fullmatch(text[frame[2]:i]) else None
+                if j is None:
+                    return None
+                i = j
             else:
                 i += 1
             continue
@@ -365,20 +398,30 @@ def js_comments(text: str, jsx: bool) -> list[tuple[int, int]] | None:
             prev, i = "close", i + 1
         elif c == "<" and jsx and prev in ("start", "punct") and re.match(r"<[>A-Za-z_$]", text[i:i + 2]) \
                 and not JS_GENERIC.match(text, i):
-            stack.append(["tag", False])
+            stack.append(["tag", False, i])
             i += 1
         else:
             m = JS_TOKEN.match(text, i)
             i = m.end()
             if m.lastgroup == "word":
-                prev = "punct" if m.group() in JS_BEFORE_A_VALUE and text[m.start() - 1:m.start()] != "." else "value"
+                member = text[m.start() - 1:m.start()] == "."
+                prev = "punct" if m.group() in JS_BEFORE_A_VALUE and not member else "value"
+                if not (word == "for" and m.group() == "await"):
+                    word = "" if member else m.group()
             elif m.lastgroup == "number":
                 prev = "value"
             elif m.lastgroup == "other":
-                if c in ")]":
-                    prev = "close"
+                if c == "(":
+                    parens.append(word in JS_CONDITION)
+                    prev, word = "punct", ""
+                elif c == ")":
+                    if not parens:
+                        return None
+                    prev, word = "punct" if parens.pop() else "value", ""
+                elif c == "]":
+                    prev, word = "value", ""
                 elif not (c == "!" and prev in ("value", "close") and text[i:i + 1] != "="):
-                    prev = "punct"
+                    prev, word = "punct", ""
     return out if stack == [["code", 0]] else None
 
 
@@ -711,7 +754,7 @@ def locate(root: str, base: str, member: dict, texts: dict[str, str], renames: d
         seen.add(name)
 
 
-def insertions(text: str, member: dict, name: str) -> list[str]:
+def insertions(text: str, member: dict, name: str, comments: set[tuple[str, str]]) -> list[str]:
     """The texts that could be `text` with the member's comment above (in Python: inside) its declaration."""
     lines = text.split("\n")
     d = find_decl(lines, dict(member, name=name))
@@ -722,6 +765,12 @@ def insertions(text: str, member: dict, name: str) -> list[str]:
 
     def shifted(indent: str) -> list[str]:
         return [(indent + x if x.strip() else "") + cr for x in member["body"]]
+
+    own = own_tags(lines, comments, lang)
+
+    def placed(at: int, indent: str, stop: int) -> list[str]:
+        """The comment at `at`, in place of the contract's tag lines from there to `stop`."""
+        return lines[:at] + shifted(indent) + [lines[k] for k in range(at, stop) if k not in own] + lines[stop:]
 
     if member["kind"] == "docstring":
         end = d
@@ -734,9 +783,9 @@ def insertions(text: str, member: dict, name: str) -> list[str]:
         indent = re.match(r"[ \t]*", body).group()
         if len(indent) <= scd._indent(lines[d]):
             indent = re.match(r"[ \t]*", lines[d]).group() + "    "
-        cut = tag_run(lines, k)  # the block's own tag lines, which the docstring holds again
-        at = k if cut else end + 1
-        out = [lines[:at] + shifted(indent) + lines[at + cut:]]
+        stop = k + tag_run(lines, k)  # the tag lines at the head of the body; the docstring holds the contract's again
+        at = next((x for x in range(k, stop) if x in own), end + 1)
+        out = [placed(at, indent, max(at, stop))]
         rest = at + len(member["body"])
         if rest < len(out[0]) and out[0][rest].strip() == "pass":  # the strip wrote it into an emptied body
             out.append(out[0][:rest] + out[0][rest + 1:])
@@ -745,11 +794,9 @@ def insertions(text: str, member: dict, name: str) -> list[str]:
     while top_of_run > 0 and (scd._skippable(lines[top_of_run - 1], lang)
                               or lines[top_of_run - 1].lstrip().startswith(scd.TAG_PREFIX[lang])):
         top_of_run -= 1
-    at = next((k for k in range(top_of_run, d) if TAG_LINE.match(lines[k])), None)
-    cut = tag_run(lines, at) if at is not None else 0
-    at = top_of_run if at is None else at
+    at = next((k for k in range(top_of_run, d) if k in own), top_of_run)
     indent = re.match(r"[ \t]*", lines[d]).group()
-    return ["\n".join(lines[:at] + shifted(indent) + lines[at + cut:])]
+    return ["\n".join(placed(at, indent, d))]
 
 
 def has_own_comment(stripper: Stripper, rel: str, text: str, member: dict, name: str) -> bool:
@@ -772,9 +819,10 @@ def with_comments(stripper: Stripper, texts: dict[str, str],
             missing.append(f"NOT-RESTORED {rel} {name} — the member has a comment of its own, left as it is; "
                            f"read the contract in the dossier's `## Contract`")
             continue
-        want = without_tags(stripper.clean(rel, out[rel]))  # an amended tag line may change
-        for candidate in insertions(out[rel], member, name):
-            if without_tags(stripper.clean(rel, candidate)) == want:
+        lang, held_words = member["lang"], stripper.comments
+        want = without_tags(stripper.clean(rel, out[rel]), held_words, lang)  # an amended tag line may change
+        for candidate in insertions(out[rel], member, name, held_words):
+            if without_tags(stripper.clean(rel, candidate), held_words, lang) == want:
                 out[rel] = candidate
                 break
         else:
@@ -1436,11 +1484,35 @@ def selftest() -> int:
             check("an amended tag changes only the tag line of the commit",
                   g("diff", "--numstat").split()[:2] == ["1", "1"], g("diff"))
             selftest_bytes(check, repo, dossier)
+            selftest_tags(check, repo, dossier)
         finally:
             os.environ.clear()
             os.environ.update(saved)
     print("selftest: " + ("FAIL" if bad else "ok"))
     return 1 if bad else 0
+
+
+def selftest_tags(check, repo: str, dossier: str) -> None:
+    """A committed tag line the contract comment does not hold is neither replaced nor dropped."""
+    g = functools.partial(git, repo)
+    remove(repo)
+    g("reset", "-q", "--hard")
+    write(dossier, read(dossier).replace("@invariant the result is finite", "@invariant the result is never NaN"))
+    other, mine = "// @invariant callers hold the lock\n", "    # @external-contract api: ids are stable\n"
+    ts, py = os.path.join(repo, "src/a.ts"), os.path.join(repo, "app/moved.py")
+    write(ts, read(ts).replace("export function sum(", other + "export function sum(")
+          .replace("export class Box {\n", "export class Box {\n  // @invariant never negative\n"))
+    write(py, read(py).replace("def g():\n", "def g():\n" + mine))
+    g("add", "src/a.ts", "app/moved.py")
+    g("commit", "-q", "--no-gpg-sign", "-m", "tags of the file's own")
+    said = restore(repo, dossier)
+    a, b = read(ts), read(py)
+    check("restore keeps a tag line the contract does not hold",
+          other in a and "never negative" in a and "ids are stable" in b and "Adds two numbers." in a
+          and "Only a stub." in b and g("status", "--porcelain") == "", (said, a, b, g("status", "--porcelain")))
+    remove(repo)
+    check("remove gives the committed file back", g("status", "--porcelain") == "", g("diff"))
+    g("reset", "-q", "--hard", "HEAD~1")
 
 
 def selftest_bytes(check, repo: str, dossier: str) -> None:
@@ -1465,6 +1537,7 @@ def selftest_bytes(check, repo: str, dossier: str) -> None:
         "s/l.rs": f'const S: &str = r#"\n{gone}"#;\nconst C: &CStr = cr"\\";\nconst D: &str = "\n{gone}";\n/* a /* b */\n{gone}*/\n',
         "s/l.cs": 'var s = @"\n/// Never there again.\n";\nvar r = """\n/// Never there again.\n""";\n',
         "s/v.cs": 'var q = @"""";\nvar s = @"\n/// Never there again.\n""";\n',
+        "s/control.ts": f"if (a) /`/.test(s)\nfor await (const b of c) /'/.test(b)\nconst t = `\n{gone}`\n",
         "s/latin.py": 'def h():\n    """Caf\udce9."""\n',
     }
     changed = {
@@ -1475,6 +1548,12 @@ def selftest_bytes(check, repo: str, dossier: str) -> None:
         "s/bad.ts": ("\udcc3(\n" + gone + "x\n", "\udcc3(\nx\n"),
         "s/- \"q' é.ts": (gone + "x\n", "x\n"),
         "s/stub.py": ('def g():\n    """Only a stub."""\n', "def g():\n    pass\n"),
+        "s/divide.tsx": ('const a = f((b - c) / d) + "x" // e\nconst g = h[0] / 2 + `${i}`\n' + gone + "x\n",
+                         'const a = f((b - c) / d) + "x" // e\nconst g = h[0] / 2 + `${i}`\nx\n'),
+        "s/typed.tsx": ('const g = <Grid<Row, "a>" | (() => void)> rows={r}>\n  a ` b\n</Grid>\n' + gone + "x\n",
+                        'const g = <Grid<Row, "a>" | (() => void)> rows={r}>\n  a ` b\n</Grid>\nx\n'),
+        "s/generic.tsx": ("const f = <const T extends string>(a: T) => a\n" + gone + "x\n",
+                          "const f = <const T extends string>(a: T) => a\nx\n"),
         "s/swallow.ts": ("const s = `\n/**\n`\n" + gone, "const s = `\n/**\n`\n"),
     }
     wanted = {**{rel: (text, text) for rel, text in same.items()}, **changed}
