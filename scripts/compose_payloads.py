@@ -373,6 +373,8 @@ def contract_bytes(paths: list[str], root: str, ref: str | None = None) -> str:
             if rc != 0:
                 absent.append(rel)
                 continue
+            import restore_contract_docs   # a later round: the stub with the comments as the contract has them now
+            body = restore_contract_docs.view(root, rel, body)
             texts.append(pwh.contract_file_text(path, raw, root, body))
             continue
         if not os.path.isfile(path):
@@ -3525,6 +3527,7 @@ def package_worktree(root: str, code: str, branch: str, base: str) -> tuple[str,
         if left:
             raise Refusal("%s holds uncommitted work (%s)" % (path, ", ".join(left[:3])))
         at_base(path, pkg_branch, base)
+        restored(root, path)  # the fast-forward wrote files as they are committed, without the comments
         return path, pkg_branch
     if os.path.exists(path):
         raise Refusal("%s exists and is not a worktree of this repository" % path)
@@ -3543,7 +3546,20 @@ def package_worktree(root: str, code: str, branch: str, base: str) -> tuple[str,
     setup = os.path.join(root, ".worktree-setup.sh")
     if os.access(setup, os.X_OK):
         subprocess.run([setup, root, path], capture_output=True, text=True, check=False)
+    restored(root, path)
     return path, pkg_branch
+
+
+def restored(root: str, path: str) -> None:
+    """PATH's working tree holds the contract comments that ROOT's holds, a no-op where ROOT has none; else Refusal."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import restore_contract_docs
+    try:
+        restore_contract_docs.restore_like(root, path)
+    except Exception as e:
+        raise Refusal("%s: the contract comments could not be restored: %s" % (path, e))
 
 
 def at_base(path: str, branch: str, base: str) -> None:

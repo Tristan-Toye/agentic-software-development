@@ -1670,8 +1670,14 @@ def main(argv: list[str]) -> int:
 
     root = os.path.abspath(args.root)
     gates_sha = hashlib.sha256(gates_text.encode("utf-8")).hexdigest()
-    deferred = {} if args.receipt else contract_docs_deferral(root, args.contract_docs, gates)
-    return _run_selected(args, gates, gates_text, gates_sha, root, deferred)
+    import restore_contract_docs
+    try:
+        with restore_contract_docs.suspended(root):  # lint and receipts see what a commit holds
+            deferred = {} if args.receipt else contract_docs_deferral(root, args.contract_docs, gates)
+            return _run_selected(args, gates, gates_text, gates_sha, root, deferred)
+    except restore_contract_docs.SetupError as err:
+        print(f"run_gates: FAILED — the restored contract comments: {err}", file=sys.stderr)
+        return 2
 
 
 def _run_selected(args: argparse.Namespace, gates: list[dict], gates_text: str, gates_sha: str, root: str,

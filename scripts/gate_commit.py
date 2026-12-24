@@ -284,7 +284,8 @@ def snapshot(root: str, paths: list[str]) -> dict[str, bytes]:
                     out[f] = fh.read()
             except OSError:
                 pass
-    return out
+    import restore_contract_docs
+    return restore_contract_docs.committed_bytes(root, out)
 
 
 def hook_rewrites(root: str, before: dict[str, bytes]) -> dict[str, list[tuple[str, str]]]:

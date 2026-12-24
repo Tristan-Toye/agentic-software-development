@@ -618,6 +618,137 @@ def known_rows(res: dict) -> list[str]:
             if i["state"] == "open" and i["kind"] in measured_kinds]
 
 
+# ------------------------------------------------------------------------------------- known-items.md
+# What the run already raised, for the owner's review: `remove_worktree.py --keep-reviews` writes it beside the
+# kept review documents. One row per item, from the build log, the review documents and the open measured facts.
+
+ITEM_ID = re.compile(r"\b((?:CR|DEFECT)-[a-z]+-\d+|CL-\d+)\b")
+ITEM_LINE = re.compile(r"^\s*-?\s*(?:r\d+(?: [a-z]+)?|closeout):\s+((?:CR|DEFECT)-[a-z]+-\d+|CL-\d+)\b\s*(.*)$")
+SHA = re.compile(r"\b(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b")
+DOC_SECTION = re.compile(r"^## ((?:CR|DEFECT)-[\w-]*\d)(?: follow-up)?:\s*(.*?)\s*$")
+DOC_PLACE = re.compile(r"^\s*-\s*Location:\s*`?([^\s`]+)")
+
+
+def _same_place(a: str, b: str) -> bool:
+    one, two = LOCATION.match(a or ""), LOCATION.match(b or "")
+    if not one or not two or one.group(1) != two.group(1):
+        return False
+    if not one.group(2) or not two.group(2):
+        return not one.group(2) and not two.group(2)
+    return abs(int(one.group(2)) - int(two.group(2))) <= NEAR
+
+
+def _ledger_items(log: str, fix_commit) -> list[dict]:
+    rows: dict[str, dict] = {}
+    for line in log.splitlines():
+        m = ITEM_LINE.match(line)
+        if not m:
+            continue
+        ident, rest = m.group(1), m.group(2)
+        row = rows.setdefault(ident, {"id": ident, "kind": "change request", "place": "", "text": "", "state": "open"})
+        place = ANCHOR.search(rest)
+        head = re.split(r"\s+" + DASH + r"\s+", rest, maxsplit=1)
+        if place and not row["place"]:
+            row["place"], row["text"] = place.group(0), head[0]
+        row["text"] = row["text"] or rest
+        fixed = re.search(r"(?<!not )\b(?:resolved|fixed)\b(.*)$", rest)
+        if re.search(r"\bnot resolved\b", rest):
+            row["state"] = "open"
+        elif re.search(r"\b(?:demoted|not proven|rejected)\b", rest):
+            row["state"] = "dropped"
+        elif fixed and not place:
+            sha = SHA.search(fixed.group(1))
+            found = sha.group(0) if sha else fix_commit(ident)
+            row["state"] = "fixed " + (found or "(no commit logged)")
+    return list(rows.values())
+
+
+def known_items(log: str, documents: list[tuple[str, str]], measured_rows: list[str], fix_commit=lambda ident: None) -> str:
+    """The Markdown of `known-items.md`. DOCUMENTS are (name, text) of the kept review documents, MEASURED_ROWS
+    the open measured facts (`known_rows`), FIX_COMMIT gives the commit whose message names an id, or None."""
+    rows = _ledger_items(log, fix_commit)
+    ruled = [(m.group(1), squeeze(m.group(2)), "ruled: %s — %s" % (m.group(3), m.group(4)))
+             for m in (RULED.match(line) for line in log.splitlines()) if m]
+    fixes = [(squeeze(m.group(1).split(" (")[0]), m.group(2))
+             for m in (FIXED.match(line) for line in log.splitlines()) if m]
+
+    def answered(kind: str, key: str) -> str:
+        for k, other, state in ruled:
+            if k == kind and (other == key or _same_place(other, key)):
+                return state
+        return "open"
+
+    own, outside = noticed_items(log, set())
+    for n, item in enumerate(own + outside, 1):
+        state = next(("fixed " + sha for where, sha in fixes if where == item["key"] or _same_place(where, item["key"])),
+                     None) or answered("noticed", item["key"])
+        named = [r for r in rows if re.search(r"\b%s\b" % re.escape(r["id"]), item["text"])]
+        for row in named:  # a follow-up request is tracked by its NOTICED line: one item, its state
+            if row["state"] == "open":
+                row["state"] = state
+        if not named:
+            rows.append({"id": "N-%d" % n, "kind": "noticed issue", "place": item["key"], "text": item["text"], "state": state})
+    amended = {m.group(1): m.group(2) for m in (AMENDED.match(line) for line in log.splitlines()) if m}
+    for m in (OBJECTION.match(line) for line in log.splitlines()):
+        if m and not any(r["id"] == m.group(1) for r in rows):
+            state = "fixed " + amended[m.group(1)] if m.group(1) in amended else answered("objection", m.group(1))
+            rows.append({"id": m.group(1), "kind": "objection", "place": m.group(2), "text": m.group(4), "state": state})
+    measured_kinds = KINDS[:KINDS.index("noticed")]
+    facts = [(k, key, state) for k, key, state in ruled if k in measured_kinds]
+    facts += [(p[0], p[1], "open") for p in (row.split("  ", 2) for row in measured_rows)
+              if len(p) == 3 and answered(p[0], p[1]) == "open"]
+    for n, (kind, key, state) in enumerate(facts, 1):
+        text = next((r.split("  ", 2)[2] for r in measured_rows if r.startswith("%s  %s  " % (kind, key))), kind)
+        rows.append({"id": "F-%d" % n, "kind": "measured fact", "place": key, "text": "%s: %s" % (kind, text), "state": state})
+    for name, text in documents:
+        section = None
+        for line in text.splitlines():
+            head, place = DOC_SECTION.match(line), DOC_PLACE.match(line)
+            if line.startswith("## "):
+                section = head
+            if section and place:
+                where = place.group(1).rstrip(",;")
+                if not any(_same_place(r["place"], where) or r["id"] == section.group(1) for r in rows):
+                    rows.append({"id": "%s#%s" % (name, section.group(1)), "kind": "change request", "place": where,
+                                 "text": section.group(2), "state": "open"})
+                section = None
+
+    def cell(value: str) -> str:
+        return squeeze(value).replace("|", "\\|")[:200]
+
+    out = ["# Known items: what this run already raised", "", "| id | kind | place | what it says | state |",
+           "|---|---|---|---|---|"]
+    out += ["| %s |" % " | ".join(cell(r[k]) for k in ("id", "kind", "place", "text", "state")) for r in rows]
+    return "\n".join(out) + "\n"
+
+
+def write_known_items(dossier: str, tree: str, folder: str) -> str:
+    """Write FOLDER/known-items.md for the run of the worktree TREE; its path. FOLDER holds the review documents."""
+    with open(dossier, encoding="utf-8") as fh:
+        log = dossier_edit.build_log_text(dossier_edit.split_front_matter(fh.read())[1])
+    documents = []
+    for base, _dirs, names in sorted(os.walk(folder)):
+        for name in sorted(names):
+            if name.endswith(".md") and name != "known-items.md":
+                with open(os.path.join(base, name), encoding="utf-8", errors="replace") as fh:
+                    documents.append((name[:-3], fh.read()))
+    cache = known_file(tree, dossier)
+    measured_rows: list[str] = []
+    if os.path.isfile(cache):
+        with open(cache, encoding="utf-8") as fh:
+            measured_rows = json.load(fh)["rows"]
+
+    def fix_commit(ident: str) -> str | None:
+        p = subprocess.run(["git", "-C", tree, "log", "-n", "1", "--format=%h", "-E", "--grep", ident + "([^0-9]|$)"],
+                           capture_output=True, text=True)
+        return p.stdout.strip() or None
+
+    path = os.path.join(folder, "known-items.md")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(known_items(log, documents, measured_rows, fix_commit))
+    return path
+
+
 def known_file(root: str, dossier: str) -> str:
     m = re.match(r"[A-Za-z]+-\d+", os.path.basename(dossier))
     return os.path.join(root, ".agent-staging", "review-context", (m.group(0) if m else "change") + ".known.json")
@@ -1506,6 +1637,27 @@ def selftest() -> int:
         check("SIGTERM during a run ends the producers and what they started, and leaves no temporary folder",
               rc == 143 and len(pids()) == 2 and not any(alive(p) for p in pids()) and not os.listdir(temp),
               (rc, pids(), [alive(p) for p in pids()], os.listdir(temp)))
+    log = "\n".join([
+        "- r1 design: CR-design-1 split the loader — src/a.ts:10 [cat: size] — accepted blocker",
+        "- r2 design: CR-design-1 resolved (abc1234)",
+        "- r1 design: CR-design-2 name the flag — src/a.ts:40 — accepted follow-up",
+        "- NOTICED: src/a.ts:40 — naming — CR-design-2 flag name",
+        "- r1 defects: CR-defects-1 guess — src/a.ts:90 — demoted (no trigger)",
+        "- NOTICED: src/b.ts:5 — bug — off by one",
+        "- NOTICED-FIXED: src/b.ts:6 — def5678 bounds",
+        "- NOTICED: src/c.ts:5 — bug — stale cache",
+        "- FACT-RULED: noticed src/c.ts:5 — not-a-defect: the caller clears it",
+        "- OBJECTION: OBJECTION-design-1 — src/d.ts:3 — should-fix — two readings (r1 design s1)",
+        "- FACT-RULED: twin src/e.ts:2 — kept: two owners",
+    ])
+    docs = [("r1_design_s1", "## CR-1: split the loader\n- Location: src/a.ts:10\n## CR-2: dead branch\n- Location: `src/f.ts:7`\n")]
+    table = known_items(log, docs, ["new-clone  src/g.ts:1  copied from h"])
+    states = {line.split(" | ")[2]: line.split(" | ")[-1].rstrip(" |") for line in table.splitlines()[4:]}
+    check("known-items: one row per raised item, each with its state",
+          states == {"src/a.ts:10": "fixed abc1234", "src/a.ts:40": "open", "src/a.ts:90": "dropped",
+                     "src/b.ts:5": "fixed def5678", "src/c.ts:5": "ruled: not-a-defect — the caller clears it",
+                     "src/d.ts:3": "open", "src/e.ts:2": "ruled: kept — two owners", "src/g.ts:1": "open",
+                     "src/f.ts:7": "open"} and len(table.splitlines()) == 4 + len(states), table)
     print(f"selftest: {len(failures)} failure(s)")
     return 1 if failures else 0
 

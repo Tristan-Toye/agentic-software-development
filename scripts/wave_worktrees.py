@@ -56,6 +56,11 @@ def add_worktree(root: str, path: str, branch: str, base: str) -> tuple[bool, st
         return False, last_line(str(e))
     except Exception as e:   # a profile that does not load
         return False, last_line(str(e))
+    import restore_contract_docs
+    try:
+        restore_contract_docs.restore_like(root, got)
+    except Exception as e:
+        return False, "the contract comments could not be restored: %s" % last_line(str(e))
     return True, "created" if os.path.realpath(got) == os.path.realpath(path) else "created at %s (the repository's worktree.create chose it)" % got
 
 

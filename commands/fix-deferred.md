@@ -200,6 +200,8 @@ same file became one package.
 
 Call `phase_checkpoint` for `Fix-deferred — Step 4 — Fix, test first`.
 
+First run `python3 <S>/restore_contract_docs.py --root <WT> --dossier <ID>`, and again with each package worktree `<WT>-<PKG>` as `--root`, so its agents read each contract in the code; a non-zero exit stops the round.
+
 This is /work-on's Phase 4 to 6 machinery without its contract and blind test
 authors: two or more fix packages run concurrently in a worktree each and are
 merged mechanically, and the merged batch proved once. No phase
