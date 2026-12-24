@@ -292,6 +292,9 @@ before the return, so never move it while a wave runs):
   "reportDir": "<X>/.agent-staging/reports", "pluginRoot": "<${PLUGIN_ROOT}, absolute>" }
 ```
 
+When the file-level gates file exists (`phase-4.md`, "Check every return with one call"), add
+`"fileGates": "<X>/.agent-staging/file-gates.txt"` to every item: the verification then runs those gates.
+
 `contractHash` and `contractFiles` go together or not at all — the hash alone
 makes `verify_return.py` exit 2 (a usage error) for every return in the wave,
 and every result comes back flagged with an empty verifier line — and

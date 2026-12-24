@@ -80,6 +80,10 @@ def _positive_int(v):
     return None if isinstance(v, int) and not isinstance(v, bool) and v > 0 else "is a positive integer"
 
 
+def _positive_int_or_null(v):
+    return None if v is None or _positive_int(v) is None else "is a positive integer or null"
+
+
 def _positive_number(v):
     return None if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 else "is a positive number"
 
@@ -102,6 +106,19 @@ def _viewports(v):
 def _waivers(v):
     ok = isinstance(v, list) and all(isinstance(x, dict) and set(x) == {"match", "reason"} and all(isinstance(x[k], str) and x[k].strip() for k in x) for x in v)
     return None if ok else "is a list of {\"match\": str, \"reason\": str} (both non-empty)"
+
+
+def _text_patterns(v):
+    """Plain strings, or `/.../` regular expressions."""
+    if _str_list_or_empty(v):
+        return _str_list_or_empty(v)
+    for x in v:
+        if len(x) > 2 and x.startswith("/") and x.endswith("/"):
+            try:
+                re.compile(x[1:-1])
+            except re.error as err:
+                return f"has a /pattern/ that is not a regular expression ({err})"
+    return None
 
 
 def _layer_rules(v):
@@ -214,12 +231,13 @@ SCHEMA = {
     "guardrails": {"blocked_commands": _str_list},
     "proofs": {
         "stack": {"up": _NULL_STR, "url": _NULL_STR, "down": _NULL_STR, "ready_timeout": _positive_int, "register": _NULL_STR,
-                  "seed_source": _NULL_STR, "allowed_dumps": _str_list_or_empty},
+                  "seed_source": _NULL_STR, "allowed_dumps": _str_list_or_empty, "seed_paths": _str_list_or_empty},
         "login": _NULL_STR,
         "integration_tests": _NULL_STR,
         "gui": {"paths": _str_list_or_empty, "viewports": _viewports, "playwright_from": str},
         "data_check": ("block", "warn"),
         "waived_page_errors": _waivers,
+        "forbid_text": _text_patterns,
         "attach": _attach,
         "vrt": {"local_check": _NULL_STR, "ci_check": _NULL_STR, "comment_marker": _NULL_STR},
     },
@@ -232,7 +250,7 @@ SCHEMA = {
     "knowledge": _NULL_STR,
     "closeout_review": {"command": _NULL_STR},
     "contract_lint": {"tag_shape": _regex_or_null, "layer_rules": _layer_rules},
-    "plan": {"max_test_ratio": _positive_number},
+    "plan": {"max_test_ratio": _positive_number, "split_lines": _positive_int_or_null},
     "review": {"frame_reviewers": _str_list, "depth": ("standard", "deep"), "shard_lines": _positive_int, "shard_files": _positive_int,
                "function_lines": _positive_int, "judged": _judged},
     "auto_work": {"mode": ("full", "handoff"), "plan_blocked": bool, "followups": ("auto", "approve")},
@@ -701,6 +719,7 @@ def selftest() -> int:
                     ({"contract_lint": {"layer_rules": [{"paths": "a", "forbid": "(", "rule": "r"}]}}, "contract_lint.layer_rules"),
                     ({"contract_lint": {"tag_shape": "("}}, "contract_lint.tag_shape"),
                     ({"plan": {"max_test_ratio": "1.5"}}, "plan.max_test_ratio"),
+                    ({"plan": {"split_lines": 0}}, "plan.split_lines"),
                     ({"review": {"frame_reviewers": "alice"}}, "review.frame_reviewers"),
                     ({"review": {"depth": "thorough"}}, "review.depth"),
                     ({"knowledge": ["docs"]}, "knowledge"),
@@ -716,7 +735,9 @@ def selftest() -> int:
                     ({"proofs": {"stack": {"ready_timeout": True}}}, "proofs.stack.ready_timeout"),
                     ({"proofs": {"stack": {"register": 5}}}, "proofs.stack.register"),
                     ({"proofs": {"waived_page_errors": [{"match": "x"}]}}, "proofs.waived_page_errors"),
-                    ({"proofs": {"stack": {"allowed_dumps": "envoy-demo"}}}, "proofs.stack.allowed_dumps")):
+                    ({"proofs": {"stack": {"allowed_dumps": "demo-dump"}}}, "proofs.stack.allowed_dumps"),
+                    ({"proofs": {"forbid_text": ["/(/"]}}, "proofs.forbid_text"),
+                    ({"proofs": {"stack": {"seed_paths": "seed/*"}}}, "proofs.stack.seed_paths")):
                 with open(inrepo, "w") as f:
                     json.dump(bad_doc, f)
                 try:

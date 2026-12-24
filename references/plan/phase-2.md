@@ -185,6 +185,22 @@ row in Phase 3. Log `SPIKE: <question> — <result>` in the findings file.
     whether the model is the fix, and a patch over it is a row that says why
     the model stays.
 
+    **Search for each small shared thing the change needs** too (formatters for
+    money, numbers and dates; label and status maps; filter, sort and pager
+    shapes with their URL form; error-message builders; permission checks; test
+    data builders), because a second copy drifts from the first. Search the tree
+    and each sibling dossier in flight (same `batch:` or `parent:`, or with
+    neither, every other with no `batch:`; `status:` `ready` to `pr`, or `done`
+    with its PR open): after a fetch, `git grep <pattern> <ref> -- <paths>`, the
+    ref being `origin/<its branch:>`, or the local branch when it was never
+    pushed; no branch yet → read its `## Contract`. A dossier that uses what only
+    a sibling holds lists that sibling in `blocked_by`.
+
+    ```
+    REUSE: <need> — <path:line of what exists, with its ref when it is a sibling's> — use | extend
+    REUSE: <need> — none found — searched <patterns> in <refs>
+    ```
+
 11. **Inventory the state sources when the change touches a state.** When
     the change adds or changes a status, stage, mode or other user-visible
     state of an entity, write `touches_state: true` in the dossier's front
@@ -224,7 +240,7 @@ order, and nothing else:
 - `## Unknown` — each `UNKNOWN`, with who or what answers it.
 - `## Spike` — each `SPIKE:` result, or `none`.
 - `## Standard` — each `STANDARD:` line (step 7), or `none — <why>`.
-- `## Census` — each `EXISTS:` line (step 10).
+- `## Census` — each `EXISTS:` and `REUSE:` line (step 10).
 - `## State sources` — the inventory of step 11, or `none — no state touched`.
 - `## Pins` — the `adr: none` lines from the pin scan.
 - `## Constraints` — the ADRs that bind the plan, the product-model contradictions

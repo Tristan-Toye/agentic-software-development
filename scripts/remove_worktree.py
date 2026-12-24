@@ -20,9 +20,17 @@ owner. This script makes the call safe enough to allow outright:
 - `--branch` also deletes the worktree's branch, only when it is merged into
   HEAD of `--root` or already on its remote (`git branch -d`, never `-D`).
 
+The review documents of a tree (`.agent-staging/reviews/`) are copied to
+`<main checkout>/.discovery/reviews/<ID>/` before it is removed: `r<k>_*` into
+`round-<k>/`, the rest into `shared/`, a later copy over an earlier one. The
+folder is kept out of git through `.git/info/exclude`. A copy that fails stops
+the removal, unless `--force` is given. `--keep-reviews` copies and removes
+nothing (Phase 7 runs it at the end of each round).
+
 # Usage
 
-    remove_worktree.py --root /abs/main/checkout PATH [PATH ...] [--save | --copy-to DIR] [--branch]
+    remove_worktree.py --root /abs/main/checkout PATH [PATH ...] [--save | --copy-to DIR] [--branch] [--force]
+    remove_worktree.py --root /abs/main/checkout PATH --keep-reviews
     remove_worktree.py --selftest
 
 Exit 0: every PATH removed (a PATH that is already gone counts, after a
@@ -31,8 +39,10 @@ prune). Exit 2: a PATH refused, with the reason; nothing of it was touched.
 from __future__ import annotations
 
 import argparse
+import glob
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -48,6 +58,7 @@ def git(cwd: str, *a: str, check: bool = True) -> str:
 
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import dossier_edit  # noqa: E402
 import worktree_cmd  # noqa: E402
 
 
@@ -128,7 +139,42 @@ def save(path: str, dest: str, diff: str, untracked: list[str], direct: bool = F
     return out
 
 
-def remove(root: str, path: str, copy_to: str | None, branch: bool, save_default: bool = False) -> tuple[bool, str]:
+def dossier_id(path: str) -> tuple[str, str]:
+    """(the dossier of the tree at PATH, "") from its reviewer copy of the dossier or its branch, else (its folder
+    name, a remark that says so)."""
+    copies = glob.glob(os.path.join(glob.escape(path), ".agent-staging", "*.review-copy.md"))
+    if len(copies) == 1:
+        return os.path.basename(copies[0])[:-len(".review-copy.md")], ""
+    found = re.search(r"\bW-\d{3,}\b", git(path, "branch", "--show-current", check=False))
+    if found:
+        return found.group(0), ""
+    return os.path.basename(path), " (no dossier id found: the folder's name stands for it)"
+
+
+def keep_reviews(root: str, path: str) -> str:
+    """Copy PATH's review documents into the main checkout; the line that says so, "" when PATH holds none.
+    OSError when a document could not be copied."""
+    source = os.path.join(path, ".agent-staging", "reviews")
+    if not os.path.isdir(source):
+        return ""
+    main = os.path.realpath(worktrees(root)[0]["worktree"])
+    ident, remark = dossier_id(path)
+    dest = os.path.join(main, ".discovery", "reviews", ident)
+    dossier_edit._exclude(main, ".discovery/reviews/")
+    for name in sorted(os.listdir(source)):
+        rnd = re.match(r"r(\d+)_", name)
+        folder = os.path.join(dest, f"round-{rnd.group(1)}" if rnd else "shared")
+        os.makedirs(folder, exist_ok=True)
+        item = os.path.join(source, name)
+        if os.path.isdir(item):
+            shutil.copytree(item, os.path.join(folder, name), dirs_exist_ok=True)
+        else:
+            shutil.copyfile(item, os.path.join(folder, name))
+    return f"review documents copied to {dest}{remark}"
+
+
+def remove(root: str, path: str, copy_to: str | None, branch: bool, save_default: bool = False,
+           force: bool = False) -> tuple[bool, str]:
     real = os.path.realpath(path)
     if not os.path.exists(real):
         git(root, "worktree", "prune")
@@ -155,6 +201,14 @@ def remove(root: str, path: str, copy_to: str | None, branch: bool, save_default
             if inside_a_checkout(root, dest):
                 return False, f"REFUSED {path}: the leftovers directory {dest} lies inside a checkout of this repository"
             note = f"; uncommitted work saved to {save(real, dest, diff, untracked, direct=True)}"
+    try:
+        kept = keep_reviews(root, real)
+    except OSError as e:   # shutil.Error too
+        if not force:
+            return False, (f"REFUSED {path}: the review documents could not be copied and would be lost ({str(e)[:200]}); "
+                           f"fix that, or pass --force{note}")
+        kept = f"review documents NOT copied, removed all the same ({str(e)[:200]})"
+    note += f"; {kept}" if kept else ""
     head = next((t for t in worktrees(root) if os.path.realpath(t["worktree"]) == real), {})
     br = str(head.get("branch", "")).removeprefix("refs/heads/")
     if own_command(root):   # the repository's worktree.remove: it also tears down what its create set up (a DB, ports)
@@ -239,6 +293,54 @@ def selftest() -> int:
         git(wt3, "add", "."); git(wt3, "commit", "-qm", "w3 work")
         ok, msg = remove(root, wt3, None, True)
         check("a clean tree is removed; an unmerged branch is kept", ok and not os.path.exists(wt3) and "kept" in msg)
+        def put(base: str, rel: str, text: str) -> None:
+            os.makedirs(os.path.dirname(os.path.join(base, rel)), exist_ok=True)
+            with open(os.path.join(base, rel), "w") as fh:
+                fh.write(text)
+
+        def read(base: str, rel: str) -> str:
+            full = os.path.join(base, rel)
+            return open(full).read() if os.path.isfile(full) else ""
+
+        with open(os.path.join(root, ".git", "info", "exclude"), "a") as fh:
+            fh.write(".agent-staging/\n")
+        wt7 = os.path.join(t, "repo-W-007")
+        git(root, "worktree", "add", "-q", "-b", "feat/W-007-x", wt7)
+        reviews = os.path.join(wt7, ".agent-staging", "reviews")
+        put(reviews, "r1_facts.md", "one")
+        put(reviews, "r2_defects_s1.md", "two")
+        put(reviews, "shards.json", "{}")
+        put(reviews, "fix/a.md", "fix")
+        kept_dir = os.path.join(root, ".discovery", "reviews", "W-007")
+        put(kept_dir, "round-1/older.md", "stays")
+        first = keep_reviews(root, wt7)
+        put(reviews, "r1_facts.md", "again")
+        keep_reviews(root, wt7)
+        check("review documents: r<k>_ files go to round-<k>/, the rest to shared/, and the tree keeps them",
+              "W-007" in first and read(kept_dir, "round-2/r2_defects_s1.md") == "two" and read(kept_dir, "shared/shards.json") == "{}"
+              and read(kept_dir, "shared/fix/a.md") == "fix" and read(reviews, "r2_defects_s1.md") == "two")
+        check("review documents: a second copy overwrites, and nothing else there is touched",
+              read(kept_dir, "round-1/r1_facts.md") == "again" and read(kept_dir, "round-1/older.md") == "stays")
+        check("review documents: git sees none of them", "reviews" not in git(root, "status", "--porcelain", "-uall"))
+        ok, msg = remove(root, wt7, None, False)
+        check("review documents are copied before the removal",
+              ok and not os.path.exists(wt7) and "review documents copied" in msg)
+        check("a tree with no review documents copies nothing", keep_reviews(root, root) == "")
+        wt8 = os.path.join(t, "repo-scratch")
+        git(root, "worktree", "add", "-q", "-b", "w8", wt8)
+        put(wt8, ".agent-staging/W-008.review-copy.md", "d")
+        check("review documents: the id comes from the reviewer copy of the dossier", dossier_id(wt8) == ("W-008", ""))
+        os.remove(os.path.join(wt8, ".agent-staging", "W-008.review-copy.md"))
+        put(wt8, ".agent-staging/reviews/r1_x.md", "x")
+        check("review documents: with no id the folder's name stands for it, and the line says so",
+              dossier_id(wt8)[0] == "repo-scratch" and "folder's name" in dossier_id(wt8)[1])
+        blocker = os.path.join(root, ".discovery", "reviews", "repo-scratch")
+        put(os.path.dirname(blocker), "repo-scratch", "a file where the folder goes")
+        ok, msg = remove(root, wt8, None, False)
+        check("a copy that fails stops the removal", not ok and os.path.isdir(wt8) and "could not be copied" in msg)
+        ok, msg = remove(root, wt8, None, False, force=True)
+        check("with --force the removal goes on and says the documents were not copied",
+              ok and not os.path.exists(wt8) and "NOT copied" in msg)
         # A repository profile with its own worktree commands: the tree lives in ../worktrees/, its remove command runs.
         prof = os.path.join(t, "profiles")
         os.makedirs(prof)
@@ -251,9 +353,12 @@ def selftest() -> int:
                                                                   "git worktree remove --force {path};; *) exit 3;; esac"}}, fh)
             wt4 = os.path.join(t, "worktrees", "repo-W-4")
             git(root, "worktree", "add", "-q", "-b", "w4", wt4)
+            put(wt4, ".agent-staging/reviews/r1_x.md", "x")
             ok, msg = remove(root, wt4, None, False)
             check("profile: a tree outside the sibling place is removed through worktree.remove",
                   ok and not os.path.exists(wt4) and os.path.isfile(os.path.join(t, "removed-repo-W-4")))
+            check("profile: the review documents are copied before worktree.remove runs",
+                  "review documents copied" in msg and read(root, ".discovery/reviews/repo-W-4/round-1/r1_x.md") == "x")
             wt5 = os.path.join(t, "worktrees", "other-W-5")
             git(root, "worktree", "add", "-q", "-b", "w5", wt5)
             ok, msg = remove(root, wt5, None, False)
@@ -278,6 +383,8 @@ def main() -> int:
     ap.add_argument("--save", action="store_true",
                     help="save uncommitted work under ~/.agentic/leftovers/<repo>/<worktree>-<stamp>/ (ASD_LEFTOVERS_DIR overrides)")
     ap.add_argument("--branch", action="store_true", help="also delete the worktree's branch when merged")
+    ap.add_argument("--force", action="store_true", help="remove even when the review documents could not be copied")
+    ap.add_argument("--keep-reviews", action="store_true", help="copy the review documents of each PATH; remove nothing")
     ap.add_argument("--selftest", action="store_true")
     a = ap.parse_args()
     if a.selftest:
@@ -287,8 +394,11 @@ def main() -> int:
     bad = False
     for p in a.paths:
         try:
-            ok, msg = remove(a.root, p, a.copy_to, a.branch, a.save)
-        except RuntimeError as e:
+            if a.keep_reviews:
+                ok, msg = True, keep_reviews(a.root, os.path.realpath(p)) or f"no review documents in {p}"
+            else:
+                ok, msg = remove(a.root, p, a.copy_to, a.branch, a.save, a.force)
+        except (RuntimeError, OSError) as e:
             ok, msg = False, f"REFUSED {p}: {e}"
         print(msg)
         bad |= not ok

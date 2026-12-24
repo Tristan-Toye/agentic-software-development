@@ -301,8 +301,10 @@ FIELDS: dict[str, dict[str, set[str]]] = {
             "CONTEXT_DOCS", "ARBITRATIONS", "PRIOR_CRS", "RULES", "SIGNALS",
             # a pass over product code: the question sets it must answer, its context map and its diff file
             "QUESTION_SETS", "CONTEXT_MAP", "DIFF",
+            # a /fix-pr-comments round: the list of the owner's findings the pass gives a verdict on
+            "FINDINGS",
             # LENS: proof (and ux, optionally) — the captures, the base captures and the customer-data level
-            "CAPTURES", "BEFORE", "DATA_CHECK",
+            "CAPTURES", "BEFORE", "DATA_CHECK", "SCENARIO",
             # LENS: plan, the /plan Phase 7 product-coherence review
             "PRODUCT_MODEL", "ADR_INDEX", "RELATED_DOSSIERS", "READER",
             # layers 2 and 3 of the standards, and the profile's glossary (a pass that asks the style set)
@@ -2650,6 +2652,8 @@ def _selftest_cases() -> int:
     case("#159: a pass over product code requires SIGNALS in round 1",
          design, "reviewer", True, "SIGNALS", host="claude")
     case("a pass with its signals lints clean", design + signals, "reviewer", False, host="claude")
+    case("a findings round: the pass takes FINDINGS",
+         design + signals + "FINDINGS: {REAL}/scripts/check.py\n", "reviewer", False, host="claude")
     case("#159: a check round with PRIOR_CRS needs no SIGNALS",
          design.replace("ROUND: 1", "ROUND: 2") + "PRIOR_CRS: |\n  CR-1: x\n",
          "reviewer", False, host="claude")

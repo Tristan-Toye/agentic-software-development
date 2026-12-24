@@ -467,5 +467,27 @@ the **same scrutiny label** as the functional PR (`gh pr view N --json labels`, 
 # The terminal-write sentence now follows the sentence that runs `pr_review_label.py`
 The terminal write (`status`, `pr`, `adrs`, the closing build-log line) goes on the branch that ships
 
+# After a merge the review covers the merge's delta, never the sweep again (C-162): the Phase 9 re-review
+# sentences are replaced, and the Phase 6, 7 sentences beside them are reworded
+a conflict found here costs one
+**Checkpoint after each round.** When a round's CRs are ruled
+review_shards.py --coverage <live dossier>` exits 0: every pass due on a shard
+**and review the resolution** before you
+A plan with another id owes the whole sweep again
+
+# The fact gate also measures a copied block, an unused new export and a sibling name (reworded, not dropped)
+have to notice (a rule switched off, a value list or a function that now
+# /fix-pr-comments also takes findings files; the sentence naming it for review comments was extended
+`/fix-pr-comments` for the unresolved review threads, a new
+# A fault of a test file itself goes back to its author (check_test_return.py, TEST-FAULT:): these sentences
+# gave that noise to the orchestrator or to row 1h
+Fix pure harness noise
+fix the import or collection error (harness noise) and call again
+| The test fails on harness noise — a compile error, a missing fixture, an import | nobody
+**1h** — the test's fixture, environment or a stale expectation is wrong
+# The proof lens now also gets page texts and the proof scenario, and routes the `inconsistent` kind
+It gets the captures and the criteria, never the code or the diff
+| `wrong-behaviour`, `regression`, `broken-ui`, `error-overlay` | The implementation
+**Write the proof script**, `.discovery/proofs/<ID>/steps.json`, one flow per GUI criterion (format below)
 # The three options are for a blocker the build cannot stack on; with a `stack:` line it builds without asking
 On `built, not merged` start nothing — no worktree, no agent — and report it with the three options:

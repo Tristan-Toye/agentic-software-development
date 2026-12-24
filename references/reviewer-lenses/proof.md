@@ -1,8 +1,8 @@
 ## LENS: proof
 
-Do the captures prove the criteria, and is each one safe to publish? You get
-the screenshots and videos of the proof phase
-(`references/work-on/phase-proofs.md`) and the acceptance criteria. You do not
+Do the captures prove the criteria, do they agree as a set, and is each one
+safe to publish? You get the screenshots, videos and page texts of the proof
+phase (`references/work-on/phase-proofs.md`) and the acceptance criteria. You do not
 get the code, the contract, the scope or the change, and you do not open
 them: you judge what a person sees on the screen, as the owner and the ticket
 reader will see it.
@@ -10,14 +10,17 @@ reader will see it.
 **Your inputs.**
 
 - `CAPTURES` is the `manifest.json` of the after bundle. Its `files` list
-  names each capture (`file`, `kind`, `flow`, `shot`, `viewport`, `criterion`)
-  relative to the manifest's directory. Its `errors`, `page_errors` and
+  names each capture (`file`, `kind`, `flow`, `shot`, `viewport`, `criterion`,
+  and `text`, the file with the page's visible text) relative to the manifest's
+  directory. Its `errors`, `page_errors` and
   `console_errors` lists are what the driver saw, and `itest` is the
   integration-test run.
 - `BEFORE`, when present, is the `manifest.json` of the before bundle: the
   same flows on the base, before the change.
 - `CRITERIA` is the dossier's acceptance criteria. A flow's `criterion` names
   the one it proves.
+- `SCENARIO`, when present, is the dossier's planned data and journeys: what
+  every screen that shows an entity must show.
 - `DATA_CHECK` is `block` or `warn`: the severity of a customer-data finding.
 
 Read every image with `Read` (it shows you the picture). A video you cannot
@@ -46,6 +49,19 @@ your notes.
    finding. When you are not sure, it is a finding: a ticket and a PR are
    read by people who must not see customer data.
 
+**Then judge the set, once.** Read every `text` file together (text is cheap;
+open an image again only to settle a finding, or an entry of the `warnings`
+list in `verify.json` beside the manifest):
+
+- No capture contradicts another or `SCENARIO`: figures, names, counts, states.
+- The success path of every journey (with no `SCENARIO`, of the change's main
+  path) is shown from its start to its end.
+- No screen shows a state that no criterion asks for: an error badge, a
+  skeleton, an empty list where data is expected.
+- The same thing has the same wording on every screen.
+
+A set finding names every capture it involves.
+
 **Your output.** `PASS`, then at most three one-line notes, when every check
 holds. Otherwise `CHANGES-REQUIRED` as the first line, then one section per
 finding:
@@ -56,7 +72,7 @@ finding:
 - Criterion: {{the criterion number, or `none`}}
 - Observed: {{what the image shows}}
 - Expected: {{what the criterion or the before image says}}
-- Kind: missing-proof | wrong-behaviour | regression | broken-ui | error-overlay | customer-data | capture-defect
+- Kind: missing-proof | wrong-behaviour | regression | broken-ui | error-overlay | inconsistent | customer-data | capture-defect
 - Severity: blocking | warn
 ```
 

@@ -1884,6 +1884,9 @@ def validate_dossier(path: Path, repo_root: Path, anchor_root: Path | None = Non
     if kanban and "## Decisions" not in heading_order(body):
         # K5: a kanban dossier is sized to the change; `## Decisions` is optional (none to record).
         expected = DOSSIER_SECTIONS
+    if "## Proof scenario" in heading_order(body):
+        # Optional: only a change that a screen shows has one (plan_gates.scenario_problems asks for it).
+        expected = expected[:-1] + ["## Proof scenario", expected[-1]]
     check_headings(where, body, expected, rep)
     check_anchors(where, fm, anchor_root or repo_root, rep, body, str(status), resolve_anchors)
     check_pr_field(where, path.read_text(), rep)
@@ -1903,7 +1906,9 @@ def validate_dossier(path: Path, repo_root: Path, anchor_root: Path | None = Non
         # plan_gates.py: the plan rules, for a dossier created on or after plan_gates.SINCE;
         # `ready` (plan_mechanics.py ready, --ready) adds the checks that need the owner's and the reviewer's answers.
         reviewers = plan_gates.frame_reviewers(str(repo_root))
-        for msg in plan_gates.plan_problems(fm, sec, ready=ready or status == "ready", reviewers=reviewers):
+        for msg in plan_gates.plan_problems(fm, sec, ready=ready or status == "ready", reviewers=reviewers,
+                                            split_lines=plan_gates.split_limit(str(repo_root)),
+                                            gui_paths=plan_gates.gui_paths(str(repo_root))):
             rep.defect(f"{where} ## Approach", f"[plan-gate] {msg}")
         for msg in plan_gates.plan_warnings(fm, sec):
             rep.warn(f"{where} ## Contract", msg)
@@ -5939,9 +5944,23 @@ def selftest_plan_gate_wiring() -> bool:
             case("frame reviewers listed: --ready needs frame_review", any("frame_review" in d for d in defects(full, ready=True)))
             ready_ok = full.replace("touches_state: false\n", "touches_state: false\nframe_review: not-needed\nframe_review_reason: a bug fix\n", 1)
             case("frame_review: not-needed with a reason passes --ready", not defects(ready_ok, ready=True))
-            case("an estimate of any size is no defect: size is a record, never a rule",
+            case("an estimate of any size is no defect: this dossier predates the split rule",
                  not defects(full.replace("Size: ~40 production lines (P1 40)", "Size: ~9000 production lines (P1 9000)", 1)))
             case("a plan with no estimate is no defect", not defects(full.replace("Size: ~40 production lines (P1 40)\n", "", 1)))
+            prof.write_text(json.dumps({}))
+            later = full.replace("created: " + plan_gates.SINCE, "created: " + plan_gates.SHAPE_SINCE, 1)
+            big = later.replace("~40 production lines (P1 40)", "~9000 production lines (P1 9000)", 1)
+            case("a new estimate above the split limit needs the SPLIT row", any("plan.split_lines" in d for d in defects(big)))
+            prof.write_text(json.dumps({"plan": {"split_lines": None}}))
+            case("plan.split_lines null turns the split rule off", not defects(big))
+            prof.write_text(json.dumps({}))
+            gui = later.replace("env: local", "env: gui", 1)
+            case("a gui criterion with no proof scenario is refused", any("Proof scenario" in d for d in defects(gui)))
+            path.write_text(gui.replace("## Build log", "## Proof scenario\n\nData: demo\n\n## Build log", 1))
+            case("the proof scenario section is accepted before the build log",
+                 not any("section" in d for d in validate_dossier(path, root).defects))
+            prof.write_text(json.dumps({"proofs": {"gui": {"paths": ["**/*.py"]}}}))
+            case("an owned path in proofs.gui.paths needs the proof scenario", any("screen file" in d for d in defects(later)))
             prof.write_text(json.dumps({}))
             moved = full.replace("status: planned", "status: review", 1).replace("## Build log\n", "## Build log\n\n- MOVED-CRITERION: 3 → W-020\n", 1)
             case("a MOVED-CRITERION line with no URL is refused at review", any("moved-criterion" in d for d in defects(moved)))

@@ -34,8 +34,9 @@ Check, in this order:
    That is a blocking CR: promote it to `FACT`, or move it to a stated risk.
 6. **Scope.** One dossier is one branch is one PR. A dossier that bundles two
    changes with no shared contract is a CR — but a split is justified **only**
-   by a hard merge-ordering dependency, never by size or tidiness. Judge by
-   the rule in `/plan` Phase 3, not by "one decision per document".
+   by a hard merge-ordering dependency or the size limit (13), never by
+   tidiness. Judge by the rule in `/plan` Phase 3, not by "one decision per
+   document".
 7. **Alternatives.** Does `## Approach` record at least one rejected option
    with the reason it lost? An approach with no rejected option usually means
    no choice was made.
@@ -97,9 +98,9 @@ Check, in this order:
 
 13. **Size.** Read `Size:` in `## Approach`. Sum the production lines that the
     packages' owned paths and the contract imply. An estimate far below that
-    sum is a P5: name the packages the estimate leaves out. A first slice
-    that is useful alone, in a large change the plan keeps whole, is a P5
-    too. Size alone is never BLOCKING.
+    sum is a P5: name the packages the estimate leaves out. A sum or estimate
+    above the profile's `plan.split_lines` (6000 unless set; `null`: no limit)
+    with no `SPLIT:` row ruled `keep whole — <reason>` is BLOCKING.
 
 14. **Documentation budget.** For each work package that writes a document
     into the repository (knowledge, product model, guide, rules file): does it
@@ -133,6 +134,15 @@ Check, in this order:
     sibling's identifier. A file that holds every member of the kind as one
     entry of a list or a map, and that no work package and no contract-commit
     item owns, is BLOCKING: name the file.
+19. **Reuse.** A new helper in `## Contract` (formatter, label or status map,
+    filter or pager shape, error builder, permission check, test data builder)
+    with no `REUSE: <need> — none found` line, or beside an existing one that
+    fits (search the tree for it), is BLOCKING: name the helper.
+20. **Access routes.** For each resource the change creates or newly exposes,
+    search for every route to it beyond those `### R-TRUST` lists. A route with
+    no criterion that names its permission is BLOCKING: name the route.
+21. **Proof scenario.** A screen shows a criterion and there is no
+    `## Proof scenario`, or a journey has no success path: BLOCKING.
 
 ### Product coherence — when `PRODUCT_MODEL` is in your payload
 

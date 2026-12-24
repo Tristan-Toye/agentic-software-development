@@ -55,6 +55,7 @@ the `result` event ends a turn and the turn's RUNNER: line decides:
 
     run_dossier.py --root R --dossier ID [--command work-on|stub]
                    [--model M] [--permission-mode auto] [--max-stages N]
+    run_dossier.py ID --command fix-pr-comments [--findings FILE...]
     run_dossier.py status [--root R --dossier ID]
     run_dossier.py stop --root R --dossier ID
     run_dossier.py priority --root R --dossier ID [--on [--reason TEXT] | --off]
@@ -692,6 +693,39 @@ def run_key(root: str, dossier: str, command: str = "work-on", items: str = "") 
         return key_of(root, dossier) + ".quick-fix" + (f"-{items}" if items else "")
     return key_of(root, dossier) + (f".plan-{items}" if command == "plan" and items else "") + (
         f".resolve-{items.replace(',', '-')}" if command == "resolve-merge" and items else "")
+
+
+def findings_dir(key: str, round_id: str) -> str:
+    return os.path.join(runs_dir(), key + ".findings", round_id)
+
+
+def findings_files(key: str, round_id: str) -> list[str]:
+    folder = findings_dir(key, round_id)
+    try:
+        return [os.path.join(folder, n) for n in sorted(os.listdir(folder))]
+    except OSError:
+        return []
+
+
+def store_findings(key: str, sources: list[str]) -> tuple[str, str]:
+    """Copy the owner's findings files beside the run's records, where a restart finds them again (the originals may sit
+    in a worktree that goes). (round id `r<n>`, "") when stored, else ("", why not)."""
+    for src in sources:
+        if not os.path.isfile(src) or not os.path.getsize(src):
+            return "", f"the findings file {src} is missing or empty"
+    sources = list({os.path.realpath(s): s for s in sources}.values())   # a file named twice is one file
+    n = 1
+    while os.path.exists(findings_dir(key, f"r{n}")):
+        n += 1
+    folder = findings_dir(key, f"r{n}")
+    try:
+        os.makedirs(folder)
+        for i, src in enumerate(sources, 1):
+            shutil.copyfile(src, os.path.join(folder, f"{i:02d}-" + re.sub(r"[^\w.-]+", "-", os.path.basename(src))))
+    except OSError as e:
+        shutil.rmtree(folder, ignore_errors=True)
+        return "", f"the findings files could not be stored: {e}"
+    return f"r{n}", ""
 
 
 def brief_path(key: str) -> str:
@@ -2067,6 +2101,9 @@ class Runner:
             return f"/{PLUGIN}:work-on {self.dossier} plan-branch={self.plan_branch}"
         if self.seed:
             return f"/{PLUGIN}:plan the description in {self.seed} (read that file first: it is the whole brief, a free-form description, not a dossier)"
+        if self.command == "fix-pr-comments":
+            files = findings_files(self.key, self.items) if self.items else []
+            return f"/{PLUGIN}:fix-pr-comments {self.dossier}" + (" --findings " + " ".join(map(shlex.quote, files)) if files else "")
         if self.command == "quick-fix":
             return (f"/{PLUGIN}:quick-fix the gate brief in {brief_path(self.key)} (read that file first: /plan's quick-fix gate "
                     "passed and wrote it; it holds the input, the gate's reading and its evidence)")
@@ -3989,7 +4026,11 @@ class Runner:
             os.remove(self.stop_marker)
         except OSError:
             pass
-        if prev.get("state") == "done" or (prev.get("command") and prev.get("command") != self.command):
+        # A new findings round over an unfinished one: the old round's checkpoints and session are not its own.
+        other_round = self.command == "fix-pr-comments" and prev.get("command") == self.command and str(prev.get("items") or "") != self.items
+        if other_round:
+            prev = {**prev, "session": ""}
+        if prev.get("state") == "done" or other_round or (prev.get("command") and prev.get("command") != self.command):
             # A finished run, or one of another command (a /plan after a /work-on sent back): its checkpoints are not
             # this run's hand-off.
             self.checkpoints = []
@@ -4761,7 +4802,7 @@ def unknown_dossier(root: str, dossier: str, command: str) -> str:
     `selftest`. "" when it may start."""
     if dossier == "selftest":
         return "`selftest` is not a dossier id: did you mean --selftest?"
-    if command not in ("work-on", "fix-deferred") or os.environ.get("ASD_ALLOW_UNKNOWN_DOSSIER") == "1":   # the env is the selftest fixtures' (fake ids, no files)
+    if command not in ("work-on", "fix-deferred", "fix-pr-comments") or os.environ.get("ASD_ALLOW_UNKNOWN_DOSSIER") == "1":   # the env is the selftest fixtures' (fake ids, no files)
         return ""
     folder = os.path.join(root, ".discovery", "dossiers")
     try:
@@ -4843,6 +4884,13 @@ The run is finished and the owner is talking to you from the dashboard; nobody r
 in plain sentences, for a person reading on a phone; markdown bullets and small tables are welcome. Answer questions
 from what you know and what you can read. Change code, branches, pull requests or the dossier only when the message
 asks you to, and say exactly what you changed. Do not end with a RUNNER: line.
+A message that asks for more than one small code change, or for a change that needs a test, is not done here: this chat
+has a time limit, and it neither reviews a fix nor records it. Write the message's findings to
+`.agent-staging/findings/{id}-<yyyymmdd-hhmm>.md` in the repository root, each with an id, a `path:line` or a screen
+name, what is wrong and what is expected. Change no code, and answer with the command that starts the round,
+`/fix-pr-comments {id} --findings <that file, absolute>` (on the runner:
+`python3 {runner} {id} --root {root} --command fix-pr-comments --findings <that file>`), and why: a round has no time
+limit and checks each fix.
 """
 
 
@@ -4943,9 +4991,13 @@ def cmd_chat(a: argparse.Namespace) -> int:
         return 0
     write_json(cp, {**read_json(cp, {}), "state": "thinking", "pid": os.getpid(), "account": acct})
     root = st.get("root") or a.root
+    import dossier_edit  # noqa: PLC0415 (scripts/ is on sys.path)
+    why = dossier_edit._exclude(root, ".agent-staging/findings/")   # CHAT_RULES: the session may write findings there
+    if why and os.path.exists(os.path.join(root, ".git")):
+        chat_line(key, "runner", f"A findings file in .agent-staging/findings/ would show in git status: {why}")
     cmd = shlex.split(os.environ.get("ASD_CLAUDE_BIN") or "claude")
     cmd += ["-p", "--resume", sid, "--output-format", "json", "--model", runner_model(st.get("stage_model") or None), "--permission-mode", st.get("permission_mode") or "auto",
-            "--append-system-prompt", CHAT_RULES]
+            "--append-system-prompt", CHAT_RULES.format(id=a.dossier, root=shlex.quote(root), runner=shlex.quote(os.path.abspath(__file__)))]
     env = dict(os.environ, ASD_RUN_UPDATES="0")
     env.pop("ASD_RUN_KEY", None)
     acc = next((x for x in load_accounts() if x.get("name") == acct), None)
@@ -4972,7 +5024,8 @@ def cmd_chat(a: argparse.Namespace) -> int:
             chat_line(key, "agent", reply, session=new_sid)
     except subprocess.TimeoutExpired:
         state = "failed"
-        chat_line(key, "runner", "The agent did not answer within the time limit.")
+        chat_line(key, "runner", "The agent did not answer within the time limit. For a round of fixes, start "
+                  f"`/fix-pr-comments {a.dossier} --findings <file>`, which has none.")
     except OSError as e:
         state = "failed"
         chat_line(key, "runner", f"The agent could not be started: {e}")
@@ -5690,6 +5743,12 @@ def selftest() -> int:
         subprocess.run([sys.executable, me, "chat", "W-1", "--root", root, "--text", "and B?", "--foreground"], env=cenv, capture_output=True, text=True)
         check("chat: the next message resumes the chat's own session",
               [x["text"] for x in lines_of(os.path.join(rdir, "repo.W-1.jsonl")) if x.get("kind") == "chat"][-1] == "re: and B? @chat-1")
+        groot = os.path.join(tmp, "gitco", "repo")
+        subprocess.run(["git", "init", "-q", groot], check=True)
+        write_json(os.path.join(rdir, "repo.W-82.runner.json"), {"state": "done", "root": groot, "result_session": "sess-82"})
+        subprocess.run([sys.executable, me, "chat", "W-82", "--root", groot, "--text", "fix these", "--foreground"], env=cenv, capture_output=True, text=True)
+        check("chat: the findings folder the session may write is kept out of git",
+              ".agent-staging/findings/" in open(os.path.join(groot, ".git", "info", "exclude")).read().split())
         bad = subprocess.run([sys.executable, me, "--root", root, "--dossier", "W-1", "--items", "D-1"], env=env, capture_output=True, text=True)
         check("--items only with fix-deferred", bad.returncode == 2)
         out1 = open(os.path.join(tmp, "out.W-1.txt")).read()
@@ -6386,6 +6445,38 @@ def selftest() -> int:
         env.pop("ASD_GH_BIN")
         rd = open(os.path.join(fdir, "ready.txt")).read() if os.path.exists(os.path.join(fdir, "ready.txt")) else ""
         check("fix-deferred: a finished run marks its PR ready; no other command does", "pr ready fix/W-75-deferred" in rd and "W-76" not in rd)
+        found = os.path.join(tmp, "own review.md")
+        with open(found, "w") as fh:
+            fh.write("D1 src/a.py:4 drops the second row\n")
+        kept = os.path.join(rdir, "repo.W-81.findings", "r1", "01-own-review.md")
+        first = f"/{PLUGIN}:fix-pr-comments W-81 --findings {kept}"
+        scenario([{"turns": [[{"final": "RUNNER: DONE"}]]}])
+        start("W-81", "--command", "fix-pr-comments", "--findings", found).wait(timeout=60)
+        check("findings: the command gets the stored copies, and the run records the round",
+              msgs(1)[0] == first and open(kept).read().startswith("D1") and state_of("W-81").get("items") == "r1")
+        os.remove(found)
+        scenario([{"turns": [[{"final": "RUNNER: DONE"}]]}])
+        start("W-81", "--command", "fix-pr-comments", "--items", "r1").wait(timeout=60)
+        check("findings: a restart with the round id hands over the same files", msgs(1)[0] == first)
+        write_json(os.path.join(rdir, "repo.W-81.runner.json"), {"command": "fix-pr-comments", "state": "stopped", "items": "r1"})
+        write_json(os.path.join(rdir, "repo.W-81.checkpoints.json"), [{"name": "old round", "summary": "NEXT: old"}])
+        with open(found, "w") as fh:
+            fh.write("D2 src/a.py:9 loses the last row\n")
+        scenario([{"turns": [[{"final": "RUNNER: DONE"}]]}])
+        start("W-81", "--command", "fix-pr-comments", "--findings", found, found).wait(timeout=60)
+        check("findings: a new round takes no old checkpoint, and a file named twice is stored once",
+              msgs(1)[0] == first.replace(os.sep + "r1" + os.sep, os.sep + "r2" + os.sep))
+        os.remove(found)
+        with open(os.path.join(fdir, "found2.md"), "w") as fh:
+            fh.write("D3\n")
+        held = in_env(lambda: try_lock("repo.W-81"))
+        busy = start("W-81", "--command", "fix-pr-comments", "--findings", os.path.join(fdir, "found2.md")).wait(timeout=60)
+        held.close()
+        check("findings: a live runner of the dossier refuses a new round and stores none",
+              busy == 2 and not os.path.exists(os.path.join(rdir, "repo.W-81.findings", "r3")))
+        gone = start("W-81", "--command", "fix-pr-comments", "--findings", found).wait(timeout=60)
+        check("findings: a missing file is refused and leaves no round",
+              gone == 2 and not os.path.exists(os.path.join(rdir, "repo.W-81.findings", "r3")))
         with open(os.path.join(fdir, "gh_prs.py"), "w") as fh:
             fh.write("import json\nprint(json.dumps([{'number': 427, 'headRefName': 'feat/W-78-x'}, {'number': 9, 'headRefName': 'plan/W-79-y'}]))\n")
         env["ASD_GH_BIN"] = f"{sys.executable} {os.path.join(fdir, 'gh_prs.py')}"
@@ -8498,7 +8589,7 @@ def main() -> int:
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("--root", help="repository root (default: the repository of the current directory)")
     ap.add_argument("--dossier", help="same as the positional id")
-    ap.add_argument("--command", choices=["work-on", "stub", "fix-deferred", "after-merge", "plan", "resolve-merge", "quick-fix"], default="work-on")
+    ap.add_argument("--command", choices=["work-on", "stub", "fix-deferred", "after-merge", "plan", "resolve-merge", "quick-fix", "fix-pr-comments"], default="work-on")
     ap.add_argument("--model")
     ap.add_argument("--phase-models", default="", help="the model of single phases of this run, `4=claude-sonnet-5-5,9=claude-sonnet-5-5` (`*` = every phase); default: ASD_RUNNER_PHASE_MODELS, whose entries name the command (`work-on:4=...`)")
     ap.add_argument("--permission-mode", default="auto")
@@ -8507,6 +8598,8 @@ def main() -> int:
     ap.add_argument("--seed", default="", metavar="FILE", help="plan: a free-form /plan from this description file; the id is a slug "
                     "seed-<words> (no dossier exists yet). The file is copied beside the run's records, so restarts find it")
     ap.add_argument("--items", default="", help="fix-deferred: the D-ids to fix, e.g. D-1,D-3 (default: every open item); after-merge: the merged PR numbers, e.g. 429,430")
+    ap.add_argument("--findings", nargs="+", default=[], metavar="FILE", help="fix-pr-comments: the owner's findings files; they are "
+                    "copied beside the run's records, so restarts find them")
     ap.add_argument("--detach", action="store_true", help="the default: run in the background; output to <key>.runner.log")
     ap.add_argument("--foreground", action="store_true", help="run in this terminal instead of the background")
     a = ap.parse_args(argv)
@@ -8519,9 +8612,11 @@ def main() -> int:
     if items and not ((a.command == "fix-deferred" and re.fullmatch(r"D-\d+(?:,D-\d+)*", items))
                       or (a.command in ("after-merge", "resolve-merge") and re.fullmatch(r"\d+(?:,\d+)*", items))
                       or (a.command in ("plan", "quick-fix") and re.fullmatch(r"D-\d+", items))
-                      or (a.command == "stub" and branches.stub_branch_ok(a.root, items))):
+                      or (a.command == "stub" and branches.stub_branch_ok(a.root, items))
+                      or (a.command == "fix-pr-comments" and re.fullmatch(r"r\d+", items)
+                          and findings_files(run_key(a.root, a.dossier, a.command), items))):
         print("run_dossier.py: --items takes D-ids (D-1,D-3) with --command fix-deferred, PR numbers (429,430) with --command after-merge, "
-              "one D-id with --command plan or quick-fix, or the stub branch (stub/<name>, release/<name> or the profile's batch prefix) with --command stub",
+              "one D-id with --command plan or quick-fix, a stored findings round (r1) with --command fix-pr-comments, or the stub branch (stub/<name>, release/<name> or the profile's batch prefix) with --command stub",
               file=sys.stderr)
         return 2
     if SEED_RE.fullmatch(a.dossier) and (a.command not in ("plan", "quick-fix") or items):
@@ -8552,6 +8647,9 @@ def main() -> int:
     if why:
         print(f"run_dossier.py: {why}", file=sys.stderr)
         return 2
+    if a.findings and (a.command != "fix-pr-comments" or items):
+        print("run_dossier.py: --findings takes --command fix-pr-comments, without --items", file=sys.stderr)
+        return 2
     runner_model(a.model)  # refuses a forbidden model before anything starts
     phase_models(a.phase_models, a.command, flag=True)   # and a forbidden or malformed phase model
     phase_models(os.environ.get("ASD_RUNNER_PHASE_MODELS"), a.command)
@@ -8572,6 +8670,21 @@ def main() -> int:
     except NoAccount as e:
         print(f"run_dossier.py: not starting /{a.command}: {e}", file=sys.stderr)
         return 2
+    if a.findings:   # stored last, so a refused start leaves no round behind
+        fkey = run_key(a.root, a.dossier, a.command)
+        if lock_held(fkey):   # the new runner would only exit, and the round would be lost unseen
+            print(f"run_dossier.py: {fkey} has a live runner; start the findings round when it has ended", file=sys.stderr)
+            return 2
+        items, why = store_findings(fkey, a.findings)
+        if why:
+            print(f"run_dossier.py: {why}", file=sys.stderr)
+            return 2
+        kept, skipping = [], False
+        for x in argv:
+            skipping = x == "--findings" or x.startswith("--findings=") or (skipping and not x.startswith("-"))
+            if not skipping:
+                kept.append(x)
+        argv = kept + ["--items", items]
     if not a.foreground:
         return detach(argv + ([] if "--root" in argv else ["--root", a.root]), a.root, a.dossier, run_key(a.root, a.dossier, a.command, items))
     return Runner(a.root, a.dossier, a.command, a.model, a.permission_mode, a.max_stages, items, a.plan_branch, a.phase_models).run()
