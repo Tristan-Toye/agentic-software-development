@@ -80,6 +80,10 @@ def _positive_int(v):
     return None if isinstance(v, int) and not isinstance(v, bool) and v > 0 else "is a positive integer"
 
 
+def _positive_int_or_null(v):
+    return None if v is None or _positive_int(v) is None else "is a positive integer or null"
+
+
 def _positive_number(v):
     return None if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 else "is a positive number"
 
@@ -232,7 +236,7 @@ SCHEMA = {
     "knowledge": _NULL_STR,
     "closeout_review": {"command": _NULL_STR},
     "contract_lint": {"tag_shape": _regex_or_null, "layer_rules": _layer_rules},
-    "plan": {"max_test_ratio": _positive_number},
+    "plan": {"max_test_ratio": _positive_number, "split_lines": _positive_int_or_null},
     "review": {"frame_reviewers": _str_list, "depth": ("standard", "deep"), "shard_lines": _positive_int, "shard_files": _positive_int,
                "function_lines": _positive_int, "judged": _judged},
     "auto_work": {"mode": ("full", "handoff"), "plan_blocked": bool, "followups": ("auto", "approve")},
@@ -701,6 +705,7 @@ def selftest() -> int:
                     ({"contract_lint": {"layer_rules": [{"paths": "a", "forbid": "(", "rule": "r"}]}}, "contract_lint.layer_rules"),
                     ({"contract_lint": {"tag_shape": "("}}, "contract_lint.tag_shape"),
                     ({"plan": {"max_test_ratio": "1.5"}}, "plan.max_test_ratio"),
+                    ({"plan": {"split_lines": 0}}, "plan.split_lines"),
                     ({"review": {"frame_reviewers": "alice"}}, "review.frame_reviewers"),
                     ({"review": {"depth": "thorough"}}, "review.depth"),
                     ({"knowledge": ["docs"]}, "knowledge"),
