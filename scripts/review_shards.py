@@ -819,8 +819,13 @@ SCOPE_REST = "The rest of shard %d%s, the locations its first pass did not reach
 # The same for a pass over the whole change, numbered within its pass name.
 SCOPE_ACROSS = "Pass %d%s over the whole change, a location list, never the diff:"
 SCOPE_ACROSS_REST = "The rest of pass %d%s over the whole change, the locations it did not reach, a location list, never the diff:"
-SCOPE_HEAD = re.compile(r"^SCOPE: \|\n[ \t]+(?:(?:Shard|Pass) (\d+)(?: \(plan ([0-9a-f]+)\))? (?:of the blast radius|over the whole change)"
-                        r"|(The rest of (?:shard|pass)) (\d+)(?: \(plan ([0-9a-f]+)\))?(?: over the whole change)?),", re.M)
+HEAD_FORM = (r"(?:(?:Shard|Pass) (\d+)(?: \(plan ([0-9a-f]+)\))? (?:of the blast radius|over the whole change)"
+             r"|(The rest of (?:shard|pass)) (\d+)(?: \(plan ([0-9a-f]+)\))?(?: over the whole change)?),")
+SCOPE_HEAD = re.compile(r"^SCOPE: \|\n[ \t]+" + HEAD_FORM, re.M)
+# A SCOPE too large for the payload is staged (`compose_payloads.py` `stage_oversized`): the field then holds the path
+# of the file with its text, and the first line is read there.
+SCOPE_STAGED = re.compile(r"^SCOPE: (?!\|)(\S.*?) \(staged — ", re.M)
+STAGED_HEAD = re.compile(r"\s*" + HEAD_FORM)
 
 
 def scope_header(shard: int, rest: bool = False, plan: str = "", across: bool = False) -> str:
@@ -833,10 +838,17 @@ def scope_header(shard: int, rest: bool = False, plan: str = "", across: bool = 
 def payload_pass(text: str) -> dict:
     """What a reviewer payload covers: {lens, round, shard, rest, plan}. `shard` is 0 for a payload that was not
     composed for one shard (a check round, the tests lens, a scoped follow-up); `plan` is the id of the shard plan
-    it was composed from."""
+    it was composed from. A staged SCOPE is read from its file; a file that cannot be read names no shard."""
     lens = re.search(r"^LENS: ([a-z]+)\s*$", text, re.M)
     rnd = re.search(r"^ROUND: (\d+)\s*$", text, re.M)
     head = SCOPE_HEAD.search(text)
+    staged = None if head else SCOPE_STAGED.search(text)
+    if staged:
+        try:
+            with open(staged.group(1), encoding="utf-8") as fh:
+                head = STAGED_HEAD.match(fh.read(400))
+        except (OSError, UnicodeDecodeError):
+            head = None
     return {"lens": lens.group(1) if lens else "", "round": int(rnd.group(1)) if rnd else 0,
             "shard": int(head.group(1) or head.group(4)) if head else 0, "rest": bool(head and head.group(3)),
             "plan": (head.group(2) or head.group(5) or "") if head else ""}
@@ -1219,6 +1231,23 @@ def selftest() -> int:
           payload_pass(payload(scope_header(12, rest=True), "security")) == {"lens": "security", "round": 1, "shard": 12, "rest": True, "plan": ""})
     check("a payload with a hand-written SCOPE names no shard",
           payload_pass(payload("src/a.ts :: f (changed)", rnd=2)) == {"lens": "style", "round": 2, "shard": 0, "rest": False, "plan": ""})
+    with tempfile.TemporaryDirectory() as staging:
+        def staged(scope_first: str, name: str = "scope.md", write: bool = True) -> str:
+            path = os.path.join(staging, name)
+            if write:
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write("%s\n  src/a.ts (new file)\nChange requests must stay inside it.\n" % scope_first)
+            return "MODE: review\nLENS: defects\nSCOPE: %s (staged — read it whole)\nROUND: 3\nPAYLOAD-END: x 1\n" % path
+
+        check("a staged SCOPE names its shard and plan from the staged file",
+              payload_pass(staged(scope_header(4, plan="ab12cd"))) == {"lens": "defects", "round": 3, "shard": 4, "rest": False, "plan": "ab12cd"}
+              and lens_line(staged(scope_header(4, plan="ab12cd")), "PASS", 0, 0) == "REVIEW-LENS: r3 defects s4@ab12cd — PASS, 0 requests, 0 unreached")
+        check("a staged SCOPE of a rest pass and of a pass over the whole change are read the same way",
+              payload_pass(staged(scope_header(2, rest=True)))["rest"] is True
+              and payload_pass(staged(scope_header(3, plan="aa11", across=True))) == {"lens": "defects", "round": 3, "shard": 3, "rest": False, "plan": "aa11"})
+        check("a staged SCOPE that was written by hand, or whose file is gone, names no shard",
+              payload_pass(staged("src/a.ts :: f (changed)"))["shard"] == 0
+              and payload_pass(staged(scope_header(4), "gone.md", write=False))["shard"] == 0)
     check("the lens line of a shard pass", lens_line(payload(scope_header(2)), "PASS", 0, 0) == "REVIEW-LENS: r1 style s2 — PASS, 0 requests, 0 unreached")
     check("the lens line of a rest pass", lens_line(payload(scope_header(2, rest=True)), "CHANGES-REQUIRED", 2, 0) == "REVIEW-LENS: r1 style s2 rest — CHANGES-REQUIRED, 2 requests, 0 unreached")
     check("the lens line of a check round names no shard, whatever the caller says",
