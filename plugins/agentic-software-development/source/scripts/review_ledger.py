@@ -58,9 +58,9 @@ from typing import Any
 
 # The passes of today (`review_shards.LAYOUTS`), then the lenses of the dossiers built before them.
 # `facts` is not a lens: it is the ledger name of the requests `fact_gate.py --crs` writes.
-LENSES = ("defects", "design", "simplicity", "surface",
+LENSES = ("defects", "reuse", "journey", "whole", "design", "simplicity", "surface",
           "style", "architecture", "performance", "correctness", "security", "tests", "ux", "facts")
-LENS_ALIAS = {"defects": "defects", "design": "design", "simplicity": "simplicity", "surface": "surface",
+LENS_ALIAS = {"defects": "defects", "reuse": "reuse", "journey": "journey", "whole": "whole", "design": "design", "simplicity": "simplicity", "surface": "surface",
               "style": "style", "architecture": "architecture", "arch": "architecture",
               "performance": "performance", "perf": "performance", "correctness": "correctness",
               "security": "security", "sec": "security", "tests": "tests", "test": "tests", "ux": "ux",
