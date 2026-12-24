@@ -1363,6 +1363,103 @@ measurable claim, how to verify, and the result.
   | 8 | 57 | 2.00 | 47 (36) | 85 | 2.13 | 47 (46) |
   | 9 | 57 | 3.17 | 67 (64) | | | |
 
+### C-162 — After a merge the review covers the delta, and the review documents are kept
+
+- **Change**: after a merge of the base, the target or an upstream change's
+  head, the review covers the delta of the merge only: the conflicted files,
+  the files both sides changed since the merge base to different content, and
+  the direct callers and callees of the merged-in side's changed members in the change's own
+  files, and the files edited by hand in the merge commit.
+  `review_shards.py --delta <merge>` finds all but the callers and callees, takes
+  those as `--hop` locations, splits the delta by the shard limits and writes
+  `REVIEW-DELTA:`. One `defects` pass reads each shard, with each side's diff
+  and what the merge kept. `--delta A..B` scopes new work after the sweep the
+  same way. The sweep is not planned again: `--coverage` holds
+  it as it is, asks the delta's passes, and with `--root` (the PR gate passes
+  it) names a merge that has no delta line. `remove_worktree.py` copies
+  `.agent-staging/reviews/` to the main checkout's untracked
+  `.discovery/reviews/<ID>/` before it removes a tree, and `--keep-reviews`
+  does the same at the end of each review round.
+- **Why**: a merge changes the diff, so the shard plan got another id and the
+  whole sweep was owed again, although the merged-in code had been reviewed
+  where it was built. In one measured run a finished review was repeated in
+  full after a merge: 46 passes over 279 files in 2h10, then a fix round of 4
+  hours. The review documents were lost with the worktree, so nobody could
+  learn from them.
+- **Hypothesis**: a run that merges an upstream head after its sweep spends a
+  few `defects` passes on the merge in place of a second sweep. No token
+  number is claimed.
+- **Verify**: the selftests build a repository with a conflicted file, a file
+  both sides changed, a file of each side alone, a squash-landed stacked
+  upstream and a commit range, and check the delta, the
+  coverage with and without the delta's return, an empty delta, the refused
+  second plan, and the copy of the documents.
+- **Result**: pending. Over the next runs that merge an upstream head after
+  the sweep, count the review passes after the merge (`REVIEW-LENS:` lines)
+  and the active time of Phase 9, against the runs that did so before this
+  change.
+
+### C-163 — Copied blocks and unused exports are held before the review
+
+- **Change**: the fact gate runs three more measured facts before the review
+  sweep. `new-clone` is a block of 8 or more normalised lines that the change
+  wrote and that another file holds (`rf_duplicates.py`, moved blocks and
+  declarative lists left out). `unused-export` is a new export that no other
+  file reads (`rf_exports.py`; entry files, barrels and what the dead-export
+  configuration keeps are not reported). `sibling-name` is a new export whose
+  name the branch of an in-flight sibling dossier adds too. The context map
+  lists the open items as `Known items`, and the reviewer does not report them
+  again. `FACT-KINDS:` marks the kinds a run's first gate knew, so a run in
+  review at the deploy is not held for the new ones.
+- **Why**: of 309 findings that owner reviews made on seven finished changes,
+  41% could have been found by a script. The largest groups were copies of
+  code that already exists (22) and exports nothing uses (15). A reviewer
+  reads one slice of the diff, so a copy in another slice or outside the diff
+  is invisible to it.
+- **Hypothesis**: the owner's review of a finished change finds fewer copies
+  and dead exports, and reviewer passes return fewer requests about them. No
+  token number is claimed.
+- **Verify**: selftests for each kind (a hit, a near miss below the threshold,
+  an excluded file, a ruling, a code change, a moved block, a run in flight).
+  Against 60 merged commits of a large TypeScript repository the clone check
+  raised 10 items, all judged real by a reader, and the export check raised
+  none after its fixes. The uncached gate takes 21 to 35 s on such a
+  repository, against 12 to 27 s before.
+- **Result**: pending. Count the `duplication` and `dead-code` findings of the
+  owner reviews on the next finished changes against the 71 of the seven
+  measured ones.
+
+### C-164 — The owner's findings are a fix round with a verdict per finding
+
+- **Change**: `/fix-pr-comments <ID> --findings <file>…` takes the owner's
+  findings files as a fix round. Each finding is one row and is built as
+  written, with a failing test first where it names a defect; a changed
+  contract member or criterion is amended in the same round
+  (`CONTRACT-AMEND:`). One `defects` review reads the fix diff with the
+  findings list and returns `closed`, `not closed` or `fix wrong` for each
+  finding; a bad verdict goes back once, then to the owner.
+  `findings_closure.py` checks the closure report (one row for each finding, a
+  test, a verdict) and copies it to the main checkout's untracked
+  `.discovery/reviews/<ID>/owner/`. The runner takes
+  `--command fix-pr-comments --findings`, and the dashboard chat on a finished
+  run points a work request to the command.
+- **Why**: findings of the owner's review went into the chat of the finished
+  run, which has a 30-minute limit and no review step. On one measured change
+  the owner's second look made 46 findings, of which 27 were fixes that were
+  wrong and 2 were regressions.
+- **Hypothesis**: the owner's second look at a change finds few wrong fixes,
+  because each fix had a test and a verdict before the owner saw it. The round
+  costs one review pass more than the chat did.
+- **Verify**: selftests of `findings_closure.py` (ids in several shapes, a
+  missing row, a row twice, a gap in the numbering, a bad verdict that a
+  ruling closes) and of the runner (the findings are stored with the run, a
+  resume passes the same files, a new round does not inherit an unfinished
+  one, a live runner refuses a second start). A normal review round returns
+  `findings: []` and behaves as before.
+- **Result**: pending. On the next changes that get an owner review, count the
+  findings of the second look that name a fix of the first: 29 of 46 on the
+  measured change.
+
 ## Next measurement
 
 The comparison is between two windows of

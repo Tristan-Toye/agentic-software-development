@@ -652,6 +652,12 @@ the recorded checkpoints.
   (`from: agent`, or `from: runner` with why there is none). Refused while
   the last message is still being answered. A new run's reply starts a new
   chat.
+  A round of fixes does not go through chat: the session writes the findings
+  to `.agent-staging/findings/` and answers with the `/fix-pr-comments` command.
+- **A findings round:** `run_dossier.py ID --command fix-pr-comments
+  [--findings FILE...]` runs `/fix-pr-comments` as a run of the dossier's key.
+  The files are copied to `<key>.findings/r<n>/` and the round id is the run's
+  `--items`, so a revive or Resume hands the command the same files.
 - **A message to a live run** (the same `chat` command, the dossier page's
   "Message the running agent" box): appended to `<key>.inbox.jsonl` and to the
   updates as an `owner-message` line. The runner sends it into the live

@@ -302,6 +302,7 @@ const fakeReview = (prompt: string, opts: Opts) => {
       notes: "UNREACHED: none. NOTICED: src/poll.ts:74 - race - two pollers pass the gate\n" }
     if (prompt.includes("rv-notedbullets.md")) return { verdict: "CHANGES-REQUIRED", crs: [{ id: "CR-2", severity: "should-fix", location: "src/a.rs:10", claim: "split it" }], unreached: [], payload_last: "END",
       answers: [{ id: "CR-1", status: "resolved" }],
+      findings: [{ id: "D1", verdict: "not closed", detail: "src/a.rs:10 still drops it" }],
       document: "# Change requests\n\n## CR-2: split it\n- Location: src/a.rs:10\n\nNOTICED:\n- `src/b.ts:9` — the retry has no bound\n- a remark with no place\n- none\n" }
     // The reviewer's own list is short of the document on purpose (no CR-3), lists a defect that is not a CR, and
     // names a CR-9 the document does not hold.
@@ -383,7 +384,7 @@ const fakeReview = (prompt: string, opts: Opts) => {
   }
   check("review: a dead lens is 'died', never PASS", by("performance").verdict === "died" && by("performance").crs.length === 0)
   check("review: the compact result holds no document text", !JSON.stringify(result).includes("# Change requests"))
-  check("review: result shape", result.every((r: any) => ["label", "lens", "round", "verdict", "crs", "defects", "objections", "objections_logged", "sets", "answers", "unreached", "notes", "document_path", "noticed", "noticed_logged", "lens_logged", "lens_command"].every((k) => k in r)))
+  check("review: result shape", result.every((r: any) => ["label", "lens", "round", "verdict", "crs", "defects", "objections", "objections_logged", "sets", "answers", "findings", "unreached", "notes", "document_path", "noticed", "noticed_logged", "lens_logged", "lens_command"].every((k) => k in r)))
   check("review: without a dossier no script can write the lens line, and no command is offered", result.every((r: any) => r.lens_logged === false && r.lens_command === ""))
   check("review: a lens that noticed nothing has an empty list", by("style").noticed.length === 0 && by("style").noticed_logged === false && nby("sameline").noticed.length === 0)
   {
@@ -485,6 +486,7 @@ const fakeReview = (prompt: string, opts: Opts) => {
       return r.result[0].crs[0].ledger_id === "CR-notedbullets-252" && r.result[1].crs[0].ledger_id === "CR-architecture-51" && r.result[1].document_path === "/x/.agent-staging/reviews/r1_architecture_s1_rest.md" })())
     check("review: a bad shard is refused", (await run(review, [{ ...lens("style"), shard: 0 }], () => null)).result[0].verdict === "died" && (await run(review, [{ ...lens("style"), shard: "2" }], () => null)).result[0].notes.includes("shard is a whole number"))
     check("review: one pass twice in a call is refused", await (async () => { const r = await run(review, [lens("style"), lens("style")], () => null); return r.result[0].verdict === "died" && r.result[0].notes.includes("two items for the lens style") && r.calls.length === 0 })())
+    check("review: the findings verdicts come through, empty without them", await (async () => { const r = await run(review, [lens("notedbullets"), lens("noted")], fakeReview); return r.result[0].findings[0].verdict === "not closed" && r.result[1].findings.length === 0 })())
     check("review: without a shard the ids are as before, answers included", await (async () => { const r = await run(review, [lens("notedbullets")], fakeReview); return r.result[0].crs[0].ledger_id === "CR-notedbullets-2" && r.result[0].answers[0].ledger_id === "CR-notedbullets-1" })())
   }
   check("review: spawns carry the payload pointer", calls.some((c) => c.opts.agentType && c.prompt.includes("PAYLOAD_FILE: /x/.agent-staging/payloads/rv-architecture.md\nPAYLOAD_SHA256: sha-architecture")))
