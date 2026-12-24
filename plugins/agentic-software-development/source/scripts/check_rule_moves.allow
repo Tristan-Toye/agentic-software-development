@@ -489,3 +489,5 @@ fix the import or collection error (harness noise) and call again
 It gets the captures and the criteria, never the code or the diff
 | `wrong-behaviour`, `regression`, `broken-ui`, `error-overlay` | The implementation
 **Write the proof script**, `.discovery/proofs/<ID>/steps.json`, one flow per GUI criterion (format below)
+# The three options are for a blocker the build cannot stack on; with a `stack:` line it builds without asking
+On `built, not merged` start nothing — no worktree, no agent — and report it with the three options:

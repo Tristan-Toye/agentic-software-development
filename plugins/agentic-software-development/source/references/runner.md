@@ -377,7 +377,15 @@ the recorded checkpoints.
   either. The runner records `paused` with `resumes_at`, posts `paused:
   network error (…); retry n of stage N at <time>`, waits (30 s, 1, 2, 5, 10,
   then 15 min; `ASD_RUNNER_NET_WAIT` overrides), and runs the same stage again
-  from its checkpoints, for as long as the outage lasts. Setting
+  from its checkpoints, for as long as the outage lasts. While it waits, it
+  probes the API host with a bare TCP connect every `ASD_RUNNER_NET_PROBE`
+  seconds (30), sending nothing: the host of `HTTPS_PROXY`, else of
+  `ANTHROPIC_BASE_URL`, else `api.anthropic.com` (`ASD_RUNNER_PROBE_BIN <host>
+  <port>` replaces the connect, exit 0 = reachable). The pause ends early only
+  when a probe failed during it and a later one succeeds; a host that answers
+  throughout (the API itself errors) leaves the wait as it is. There is no probe
+  when the endpoint is a cloud provider's, when a settings file sets one of
+  these variables or cannot be read, or when the URL names no host. Setting
   `ASD_RUNNER_NET_RETRIES` makes it a failure the owner rules on after that many
   in a row ("network errors on 8 retries in a row: …"); the default, 0, never
   does. A stage that ends well resets the count.
@@ -550,14 +558,14 @@ the recorded checkpoints.
   sends `PR RESULT <pr>: merged into <base>` or `PR RESULT <pr>: closed without
   merging` into the same session. Closed unmerged is the owner's decision, so
   the agent asks then. Under `delivery.flows.branched_work` the agent first runs
-  `stub_target.py --blockers`: when the blockers can be stacked on (or could be,
-  by dropping one blocker that only shares files), it asks the owner whether to
-  stack instead of waiting (`primary-agents/plan.md`). The line carries
+  `stub_target.py --blockers`: when the blockers can be stacked on, it stacks
+  instead of waiting, without asking; when they could be by dropping one blocker
+  that only shares files, it asks the owner (`primary-agents/plan.md`). The line carries
   `dossier:<ID>` (`RUNNER: WAITING merged:<pr> dossier:<ID>`; a seed run's key
   names no dossier). With it, every merged PR (the `<repo>.merged.wake` stamp)
   re-runs `stub_target.py`'s stack check for that dossier. When its blockers now
   sit on one branch not offered before, the wait ends with `STACK READY <branch>: ..`
-  and the agent asks the owner whether to stack. A branch is offered once per run
+  and the agent stacks on it. A branch is sent once per run
   (`stack_offered` in the run record). A blocker that only affects the build stays in
   `blocked_by`: no wait, no question.
 - **The CI breakpoint, `RUNNER: WAITING ci:<pr>`:** a headless agent never
@@ -741,8 +749,9 @@ then pays for the whole context again. So, for a run in state `waiting` or
   cold: pinging that session stops (`keepalive stopped: ...`).
 - No ping when the run is paused for usage (its account is limit-marked), when
   the account's five-hour window is at 80% or more, after the wait has lasted
-  `ASD_KEEPALIVE_MAX_H` hours (default 24), or with `ASD_KEEPALIVE=0`. A skipped
-  ping that was due is logged once per reason: `keepalive skipped a ping for
+  `ASD_KEEPALIVE_MAX_H` hours (default 16: past that the pings cost more than
+  one cache write), or with `ASD_KEEPALIVE=0`. A skipped ping that was due is
+  logged once per reason: `keepalive skipped a ping for
   <run>: <reason>`.
 - A run in state `running` or `testing` is pinged too when its turn has ended
   (the session waits on a background task, from the stage's read loop) and its
@@ -750,7 +759,7 @@ then pays for the whole context again. So, for a run in state `waiting` or
   blocked in a tool call) cannot take a ping: that skip is logged.
 
 Knobs: `ASD_KEEPALIVE` (`0` = off), `ASD_KEEPALIVE_AFTER` (3000 s),
-`ASD_KEEPALIVE_MAX_H` (24), `ASD_KEEPALIVE_POLL` (check interval, 5 s) and
+`ASD_KEEPALIVE_MAX_H` (16), `ASD_KEEPALIVE_POLL` (check interval, 5 s) and
 `ASD_KEEPALIVE_TIMEOUT` (180 s). The agent's side: see `RUNNER KEEPALIVE` in the
 runner-mode rules below.
 

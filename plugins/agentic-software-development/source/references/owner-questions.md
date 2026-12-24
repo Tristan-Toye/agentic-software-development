@@ -123,6 +123,10 @@ system or team consumes; a cost, security or data-retention choice), with no
 dossier sentence deciding it, goes to the owner. Never ask the owner to
 confirm a list of readings already ruled.
 
+**A moving upstream head is no question.** Never ask whether a blocker's branch
+is green or final, or whether to hold for it: build on its current head, log it
+and finish (`/work-on` Phase 0).
+
 **Merge conflicts:** resolve them, keeping both sides' intent, and prove the
 result with the tests and gates, as `/resolve-merge` does. Ask only when the
 two intents conflict at product level.

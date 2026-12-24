@@ -91,6 +91,18 @@ from `origin/<branch>` and open this build's PR into `<branch>`, not into the ba
 --dossier <ID>` returns the same branch. Without a common branch it prints `stack: none` and exits 4: wait until
 the blockers are merged into one branch.
 
+**The head you fork from need not be final.** When it prints `stack: <branch>`,
+do not wait for that branch to stop moving and do not ask the owner about it:
+log one line per blocker taken, `BLOCKER-HEAD: <id> <branch>@<sha>` (the sha from
+`git rev-parse origin/<branch>`), build, and open the pull request. A later head
+arrives by the delivery update path: Phase 9's sync merges this branch again,
+`/resolve-merge` merges it on a conflict, and the restack after the blocker
+merges brings its final head.
+
+**Where a question about an upstream is still asked** (it failed, was dropped or
+its PR was closed unmerged) and its branch is still on origin, the first,
+recommended option is to continue on its current head, named `<branch>@<sha>`.
+
 A `blocked_by` entry `PR-<n>` is a pull request of this repository (`gh pr view <n>`): `met` when merged into
 the base, `built, not merged (<head>)` when open (its head is a stack candidate exactly like a done dossier's open PR; merged into
 a branch that is not merged yet: that branch), `closed, not merged` when closed unmerged (never met, exit 4: tell the owner),
@@ -102,7 +114,8 @@ with `git merge-base --is-ancestor <head> <base>` (for a dossier with `batch: X`
 the base is `feature/X`, so a blocker of the same batch is met once its head is
 in that branch; a deleted branch reads as
 merged; a squash-merged blocker whose head is not in the base needs its PR state
-checked by hand). On `built, not merged` start nothing — no worktree, no agent —
+checked by hand). On `built, not merged` with no `stack:` line start nothing — no
+worktree, no agent —
 and report it with the three options: **wait** for the blocker's PR to merge,
 **merge its branch** into the build (the build's PR then carries the blocker's
 commits until the blocker's own PR merges), or **re-plan without the

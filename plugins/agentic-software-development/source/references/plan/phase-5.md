@@ -52,9 +52,9 @@ Write it as the dossier's `branch:`. It is the dossier's final build branch:
 `/work-on` builds on it under this name, so nothing is renamed later.
 
 Before you stop here to wait for a blocker's pull request under
-`delivery.flows.branched_work`, ask whether to stack instead
-(`primary-agents/plan.md`, "Under branched work, a dossier that could stack asks
-before it waits"). With `stack_on:` written, `--contract-base` gives the fork.
+`delivery.flows.branched_work`, check whether you can stack on it instead
+(`primary-agents/plan.md`, "Under branched work, a dossier that can stack does
+not wait"). With `stack_on:` written, `--contract-base` gives the fork.
 
 Make a short-lived worktree for it, forked from the commit the plan is
 anchored to (committed mode: `origin/<base>`, the plan worktree's fork point;
