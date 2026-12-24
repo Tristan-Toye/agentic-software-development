@@ -12,7 +12,8 @@
 // server that compiles on first use does that, and the reload drops unsaved client state) runs again in a fresh
 // context, at most `reload_retries` times; the failed attempt's files are removed. With `reset` in the spec, the
 // driver first asks for a data reset: it writes {"need":"reset"} on stdout and reads one JSON line on stdin,
-// {ok, error, login_url}. A failed reset stops the retry, and the failed attempt is kept.
+// {ok, error, login_url}. A failed reset stops the retry, and the failed attempt is kept; no later flow or
+// viewport runs, because the data can be half reset, and each one it skips is an error.
 //
 // Output: one JSON object on stdout, {files, errors, page_errors, console_errors, retries, warmup_log}. Exit 0 when the
 // driver ran (step failures are in `errors`), 2 when Playwright or a browser cannot start.
@@ -234,17 +235,19 @@ async function runAttempt(browser, spec, storageState, specFlow, vp, steps, mayR
   }
   if (flow.video) rmSync(videoDir, { recursive: true, force: true })
   // The context is closed first, so that the page cannot save data after the reset.
-  let retry = null, answer = null
+  let retry = null, answer = null, stop = false
   if (failed && reloads > 0 && mayRetry) {
     if (spec.reset) answer = await askReset()
     if (answer && !answer.ok) {
+      // The data can be half reset: no later flow runs on it.
       errors.push({ flow: flow.name, viewport: vp.name, step: 0, message: answer.error })
+      stop = true
     } else {
       retry = { ...failed, reason: "page reload no step asked for", data_reset: Boolean(spec.reset) }
       for (const f of files) rmSync(join(spec.out, f.file), { force: true })
     }
   }
-  return { retry, loginUrl: answer && answer.login_url, files, errors, pageErrors, consoleErrors }
+  return { retry, stop, loginUrl: answer && answer.login_url, files, errors, pageErrors, consoleErrors }
 }
 
 async function main() {
@@ -294,10 +297,16 @@ async function main() {
     await wctx.close().catch(() => {})
   }
   const retries = []
+  let stopped = null
   for (const flow of spec.flows) {
     for (const vp of spec.viewports) {
       const steps = plannedSteps(flow, vp, spec.phase)
       if (!steps) continue
+      if (stopped) {
+        errors.push({ flow: flow.name, viewport: vp.name, step: 0,
+                      message: `not run: the data reset after ${stopped} failed, so the data can be half reset` })
+        continue
+      }
       for (let attempt = 1; ; attempt++) {
         const run = await runAttempt(browser, spec, storageState, flow, vp, steps, attempt <= (spec.reload_retries || 0))
         if (run.retry) {
@@ -309,6 +318,7 @@ async function main() {
         errors.push(...run.errors)
         pageErrors.push(...run.pageErrors)
         consoleErrors.push(...run.consoleErrors)
+        if (run.stop) stopped = `${flow.name} ${vp.name}`
         break
       }
     }

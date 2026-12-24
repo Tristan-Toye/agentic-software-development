@@ -127,6 +127,8 @@ stubbed member shows an error instead of the base.
    new run. It also does the `allowed_dumps` check again, and it takes a new
    login URL. If the command fails, the driver does not run the flow again. The
    bundle keeps the failed run, and an error names the command and the exit code.
+   The data can then be half reset, so no later flow or viewport runs. An error
+   names each one that did not run.
    Each retry in `retries` has `data_reset`.
 
    With no `proofs.stack.reset`, the flow runs again on the saved data. So a flow

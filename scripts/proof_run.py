@@ -1854,12 +1854,15 @@ def _reset_smoke(repo: str, home: str, td: str, prof_path: str, profile_doc: dic
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Data)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{srv.server_address[1]}"
-    write_json(os.path.join(home, "steps.json"), {"flows": [{
-        "name": "add", "criterion": 1, "viewports": ["desktop"], "steps": [
-            {"goto": base + "/data"}, {"wait_for": "main >> #a"}, {"click": "#a"}, {"wait_for": "main >> #panel"},
-            {"screenshot": "done"}]}]})
 
-    def run(reset: str | None) -> dict:
+    flows = [{"name": "add", "criterion": 1, "viewports": ["desktop"], "steps": [
+        {"goto": base + "/data"}, {"wait_for": "main >> #a"}, {"click": "#a"}, {"wait_for": "main >> #panel"},
+        {"screenshot": "done"}]}]
+    later = {"name": "later", "criterion": 1, "viewports": ["desktop"], "steps": [
+        {"goto": base + "/login"}, {"wait_for": "main >> h1"}, {"screenshot": "in"}]}
+
+    def run(reset: str | None, more: list | None = None) -> dict:
+        write_json(os.path.join(home, "steps.json"), {"flows": flows + (more or [])})
         compiled.clear()
         for path in (data, sessions, resets):
             if os.path.exists(path):
@@ -1889,12 +1892,15 @@ def _reset_smoke(repo: str, home: str, td: str, prof_path: str, profile_doc: dic
         check("reset: with none set the rerun meets the saved record and the line says the data was not reset",
               [r.get("data_reset") for r in res["retries"]] == [False] and [e["step"] for e in res["errors"]] == [4]
               and "add desktop x1 (data not reset: set proofs.stack.reset)" in line, line + json.dumps(res)[:300])
-        res = run("echo boom >&2; exit 3")
+        res = run("echo boom >&2; exit 3", [later])
         said = " ".join(e["message"] for e in res["errors"])
         check("reset: a failing reset stops the retry, keeps the failed run and names the command and exit code",
-              res["retries"] == [] and [e["step"] for e in res["errors"]] == [4, 0]
+              res["retries"] == [] and [e["step"] for e in res["errors"]][:2] == [4, 0]
               and "proofs.stack.reset" in said and "echo boom >&2; exit 3" in said and "exit 3" in said
               and names(res) == ["add-error-desktop.png"], json.dumps(res)[:500])
+        check("reset: after a failing reset no later flow runs, and each one it skips is an error",
+              [(e["flow"], e["step"]) for e in res["errors"]][2:] == [("later", 0)]
+              and "half reset" in res["errors"][-1]["message"], json.dumps(res["errors"])[:500])
         try:
             run(f"echo customer-prod > {shlex.quote(seed)}")
             check("reset: data outside allowed_dumps after a reset is refused", False)
