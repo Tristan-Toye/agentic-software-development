@@ -54,7 +54,7 @@ export function navTimeoutMs(): number {
 
 // `bounded: false` for a call that writes a file (code_replace): stopping it halfway could leave the file half written.
 // The script runs in its own process group, so a stop also ends what it started (grep, the TypeScript helper,
-// rust-analyzer), not only Python.
+// rust-analyzer), not only Python. A language server runs in a group of its own; a guard kills it when the script dies.
 // Every running lookup's process group. A detached group no longer dies with the server, so when the server is
 // stopped (a signal, or its own exit) it ends each group itself.
 const liveGroups = new Set<number>()
@@ -207,8 +207,10 @@ export const TOOLS: ToolDef[] = [
       "or every USE of a field, enum variant, const, static, property, getter or event (no call parentheses; the declaration is " +
       "not listed): one row per " +
       "site, `path:line  enclosing_item  [exact|inferred]  — source line`, sorted by path and line. Rust asks " +
-      "rust-analyzer first (incoming calls; references for a field, variant, const or static; rows `exact`, hard time limit, " +
-      "then falls back); otherwise, and for TypeScript, JavaScript, Python and C#, " +
+      "rust-analyzer first (incoming calls; references for a field, variant, const or static) and TypeScript/JavaScript the " +
+      "TypeScript language server (incoming calls; references for a property, accessor or const): rows `exact`, hard time " +
+      "limit, memory cap and machine-wide limit on concurrent sessions, then falls back and says why. TypeScript files the server did not answer for (tests, other " +
+      "packages) are still searched by name. Otherwise, and for Python and C#, " +
       "rows come from a name search (`inferred`: they may include same-named functions of other types; comments " +
       "and string literals are skipped). Skips target/, .git/, node_modules/, .venv/. Pass `path` (the defining " +
       "file) when the name is ambiguous.",
