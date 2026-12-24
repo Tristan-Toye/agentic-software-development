@@ -2,9 +2,10 @@
 """Visual review layer 4: a rust-analyzer call hierarchy over LSP stdio.
 
 Adapted from the D0 spike (research/d0/scripts/ra_calls.py), now with a hard
-deadline: a reader thread feeds a queue, every wait is bounded by `timeout`
-seconds for the WHOLE session, and on expiry the server is killed and RaError
-is raised. Stdlib only. For whole-repo builds `outgoing_for_file(rel)` batches one file (documentSymbol, then the
+deadline. The transport is lsp_client.LspClient: every wait is bounded by
+`timeout` seconds for the WHOLE session, and on expiry, or over
+CODE_NAV_RA_MAX_MB of resident memory (default 4096), the server's process
+group is killed and RaError is raised. Stdlib only. For whole-repo builds `outgoing_for_file(rel)` batches one file (documentSymbol, then the
 outgoing calls of each fn), `set_deadline(s)` resets the clock per file, requests retry on "content modified"
 (-32801/-32802), and `options=FAST_OPTIONS` (build scripts, proc macros, check-on-save and cache priming off, verified in the
 rust-analyzer manual) keeps indexing to seconds; calls visible only in macro-expanded code are then missed. D0 measured 16 s to the first answer and 3 GB RSS on
@@ -20,21 +21,22 @@ Items are {"name","path","line","col","detail"}; `path` is absolute, `line` and
 range starts at the doc comment, the selection range at the name).
 
     vr_ra.py --selftest        (starts a fake LSP server from this same file)
-    vr_ra.py --fake-server [hang]   (used by the selftest)
+    vr_ra.py --fake-server [hang|hog|modified]   (used by the selftest)
 """
 
 from __future__ import annotations
 
 import json
 import os
-import queue
 import re
 import shutil
 import subprocess
 import sys
-import threading
 import time
-from urllib.parse import quote, unquote, urlparse
+from urllib.parse import urlparse
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from lsp_client import LspClient, LspError, cap_mb, path_of, uri_of  # noqa: E402
 
 
 # Initialization options for a whole-repo batch run (vr_refresh.py). Names are the rust-analyzer settings without
@@ -71,117 +73,35 @@ def _private_cargo_home():
     return env, tmp
 
 
-class RaError(Exception):
-    """The language server died, timed out or answered with an error."""
+class RaError(LspError):
+    """The language server died, timed out, grew over its memory cap or answered with an error."""
 
 
-def _uri(path: str) -> str:
-    return "file://" + quote(path)
+RA_MAX_MB_ENV = "CODE_NAV_RA_MAX_MB"
+RA_MAX_MB_DEFAULT = 4096
 
 
-def _path(uri: str) -> str:
-    return unquote(urlparse(uri).path)
+class RaClient(LspClient):
+    name = "rust-analyzer"
+    error_class = RaError
 
-
-class RaClient:
     def __init__(self, root: str, cmd=("rust-analyzer",), timeout: float = 120.0, options: dict | None = None):
+        super().__init__(root, cmd, timeout, max_rss_mb=cap_mb(RA_MAX_MB_ENV, RA_MAX_MB_DEFAULT))
         self.options = options
         self.quiescent = False
-        self.root = os.path.abspath(root)
-        self.cmd = list(cmd)
-        self.timeout = timeout
-        self._deadline = 0.0
-        self._next_id = 0
-        self._q: queue.Queue = queue.Queue()
-        self._proc = None
         self.version = None
 
-    # -- transport
-    def _send(self, msg: dict) -> None:
-        body = json.dumps(msg).encode()
-        stdin = self._proc.stdin if self._proc else None
-        if stdin is None:
-            raise RaError("language server is not running")
-        try:
-            stdin.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
-            stdin.flush()
-        except (BrokenPipeError, OSError) as exc:
-            raise RaError("language server closed its input: %s" % exc)
-
-    def _reader(self) -> None:
-        out = self._proc.stdout if self._proc else None
-        if out is None:
-            self._q.put(None)
-            return
-        while True:
-            headers = {}
-            while True:
-                line = out.readline()
-                if not line:
-                    self._q.put(None)
-                    return
-                if line == b"\r\n":
-                    break
-                k, _, v = line.decode().partition(":")
-                headers[k.lower()] = v.strip()
-            try:
-                self._q.put(json.loads(out.read(int(headers["content-length"]))))
-            except (KeyError, ValueError):
-                self._q.put(None)
-                return
-
-    def _recv(self):
-        left = self._deadline - time.time()
-        if left <= 0:
-            self.kill()
-            raise RaError("rust-analyzer timed out after %.0f s" % self.timeout)
-        try:
-            msg = self._q.get(timeout=left)
-        except queue.Empty:
-            self.kill()
-            raise RaError("rust-analyzer timed out after %.0f s" % self.timeout)
-        if msg is None:
-            raise RaError("rust-analyzer exited")
+    def _on_message(self, msg: dict) -> None:
         if msg.get("method") == "experimental/serverStatus" and "id" not in msg:
             self.quiescent = bool((msg.get("params") or {}).get("quiescent"))
-        return msg
-
-    def _request(self, method: str, params: dict) -> dict:
-        self._next_id += 1
-        rid = self._next_id
-        self._send({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
-        retries = 0
-        while True:
-            m = self._recv()
-            if "method" in m and "id" in m:  # server -> client request: acknowledge
-                self._send({"jsonrpc": "2.0", "id": m["id"], "result": None})
-                continue
-            if m.get("id") == rid:
-                if "error" in m and m["error"].get("code") in (-32801, -32802) and retries < 20:
-                    # ContentModified / ServerCancelled: the server reloaded the workspace under the request. Ask again.
-                    retries += 1
-                    time.sleep(1)
-                    self._next_id += 1
-                    rid = self._next_id
-                    self._send({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
-                    continue
-                if "error" in m:
-                    raise RaError("%s: %s" % (method, m["error"].get("message", m["error"])))
-                return m
 
     # -- lifecycle
     def start(self) -> "RaClient":
-        self._deadline = time.time() + self.timeout
         env = None
         if self.options and self.cmd and self.cmd[0] == "rust-analyzer":
             env, self._home = _private_cargo_home()
-        try:
-            self._proc = subprocess.Popen(self.cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                          stderr=subprocess.DEVNULL, cwd=self.root, env=env)
-        except OSError as exc:
-            raise RaError("cannot start %s: %s" % (self.cmd[0], exc))
-        threading.Thread(target=self._reader, daemon=True).start()
-        uri = _uri(self.root)
+        self.spawn(env)
+        uri = uri_of(self.root)
         r = self._request("initialize", {
             "processId": os.getpid(), "rootUri": uri, "initializationOptions": self.options or {},
             "capabilities": {"experimental": {"serverStatusNotification": True},
@@ -193,14 +113,11 @@ class RaClient:
         self._send({"jsonrpc": "2.0", "method": "initialized", "params": {}})
         return self
 
-    def kill(self) -> None:
-        if self._proc and self._proc.poll() is None:
-            self._proc.kill()
-
     def close(self) -> None:
         try:
             self._close()
         finally:
+            self.dispose()
             home = getattr(self, "_home", None)
             if home:
                 shutil.rmtree(home, ignore_errors=True)
@@ -227,7 +144,7 @@ class RaClient:
     @staticmethod
     def _item(it: dict) -> dict:
         sel = it.get("selectionRange") or it.get("range") or {"start": {"line": 0, "character": 0}}
-        return {"name": it["name"], "path": _path(it["uri"]), "line": sel["start"]["line"] + 1,
+        return {"name": it["name"], "path": path_of(it["uri"]), "line": sel["start"]["line"] + 1,
                 "col": sel["start"]["character"] + 1, "detail": it.get("detail") or ""}
 
     def call_hierarchy(self, rel_path: str, line: int, col: int) -> dict:
@@ -239,8 +156,8 @@ class RaClient:
         with open(full, encoding="utf-8") as fh:
             text = fh.read()
         self._send({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {
-            "textDocument": {"uri": _uri(full), "languageId": "rust", "version": 1, "text": text}}})
-        pos = {"textDocument": {"uri": _uri(full)}, "position": {"line": line - 1, "character": col - 1}}
+            "textDocument": {"uri": uri_of(full), "languageId": "rust", "version": 1, "text": text}}})
+        pos = {"textDocument": {"uri": uri_of(full)}, "position": {"line": line - 1, "character": col - 1}}
         item = None
         while item is None:
             res = self._request("textDocument/prepareCallHierarchy", pos).get("result") or []
@@ -269,7 +186,7 @@ class RaClient:
         full = os.path.join(self.root, rel_path)
         with open(full, encoding="utf-8") as fh:
             text = fh.read()
-        uri = _uri(full)
+        uri = uri_of(full)
         self._send({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {
             "textDocument": {"uri": uri, "languageId": "rust", "version": 1, "text": text}}})
         params = {"textDocument": {"uri": uri}, "position": {"line": line - 1, "character": col - 1},
@@ -287,7 +204,7 @@ class RaClient:
             a, b = loc["range"]["start"], loc["range"]["end"]
             if loc["uri"] == uri and a["line"] == line - 1 and a["character"] <= col - 1 <= max(b["character"], a["character"]) and a["line"] == b["line"]:
                 continue  # the declaration itself
-            out.append({"path": _path(loc["uri"]), "line": a["line"] + 1, "col": a["character"] + 1})
+            out.append({"path": path_of(loc["uri"]), "line": a["line"] + 1, "col": a["character"] + 1})
         return out
 
     def set_deadline(self, seconds: float) -> None:
@@ -308,7 +225,7 @@ class RaClient:
         full = os.path.join(self.root, rel_path)
         with open(full, encoding="utf-8", errors="replace") as fh:
             text = fh.read()
-        uri = _uri(full)
+        uri = uri_of(full)
         self.last_provisional = False
         patient = tries
         # `_resolved`: the server has resolved a call hierarchy item before (its semantic index answers), not only symbols
@@ -419,6 +336,9 @@ def fake_server(mode: str = "") -> None:
         elif meth == "textDocument/prepareCallHierarchy":
             if mode == "hang":
                 continue
+            if mode == "hog":
+                state["hog"] = bytearray(b"x") * (200 * 1024 * 1024)
+                continue
             state["prepared"] += 1
             if state["prepared"] == 1:
                 send({"jsonrpc": "2.0", "id": rid, "result": None})
@@ -515,6 +435,16 @@ def _selftest() -> int:
         except RaError as exc:
             if time.time() - t0 > 8 or "timed out" not in str(exc) and "timeout" not in str(exc):
                 fails.append("timeout error: %s after %.1fs" % (exc, time.time() - t0))
+        os.environ[RA_MAX_MB_ENV] = "80"
+        try:
+            with RaClient(d, cmd=[sys.executable, me, "--fake-server", "hog"], timeout=30) as ra:
+                ra.call_hierarchy("crates/a/src/lib.rs", 7, 8)
+            fails.append("memory cap not enforced")
+        except RaError as exc:
+            if "memory cap 80 MB" not in str(exc):
+                fails.append("memory cap: %s" % exc)
+        finally:
+            del os.environ[RA_MAX_MB_ENV]
         try:
             RaClient(d, cmd=["/nonexistent-ra"], timeout=2).start()
             fails.append("missing binary accepted")
@@ -529,7 +459,7 @@ def _selftest() -> int:
 
 if __name__ == "__main__":
     if "--fake-server" in sys.argv:
-        fake_server("hang" if "hang" in sys.argv else "modified" if "modified" in sys.argv else "")
+        fake_server("hang" if "hang" in sys.argv else "hog" if "hog" in sys.argv else "modified" if "modified" in sys.argv else "")
     elif "--selftest" in sys.argv:
         sys.exit(_selftest())
     else:

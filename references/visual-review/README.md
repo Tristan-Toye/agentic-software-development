@@ -15,7 +15,7 @@ The model behind the visual review of a change (feature VR-01). Language-neutral
 | `../../scripts/vr_map.py` | The living product map (view `map`): build, staleness check, recall, plan check, repo diagram list (VR-06). |
 | `../../scripts/vr_metrics.py` | The tool-quality counters log (VR-06). |
 | `../../scripts/flow_coverage.py` | Flow coverage: lists the runtime entry points with no sequence diagram (see Flow coverage below). |
-| `../../scripts/vr_ra.py` | rust-analyzer call hierarchy client, used by the extractor's `--calls`. |
+| `../../scripts/vr_ra.py` | rust-analyzer call hierarchy client (transport, deadline and memory cap: `lsp_client.py`), used by the extractor's `--calls`. |
 
 VR-03 renderer: `../../shared/questions/vrlayout.ts` lays a graph out with ELK on the dashboard server (vendored elkjs 0.12.1 in `shared/questions/vendor/elk/`); `GET /api/visual-review?dossier=ID[&repo=R]` reads `.discovery/visual-review/<ID>/l0|l1|l2.json` and returns graph, boxes and edge points per view; the run page draws them above the questions.
 

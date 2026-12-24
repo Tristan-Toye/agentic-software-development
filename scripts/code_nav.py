@@ -47,7 +47,7 @@ exits 3 with a message that says what to read instead.
     code_nav.py item FILE SYMBOL [--mode M]         one item; M = full|contract|doc|signature
     code_nav.py find SYMBOL [--root DIR] [--kind K] [--limit 40]
                                                     where SYMBOL is defined, across .rs, .py, .cs and TypeScript/JavaScript
-    code_nav.py callers SYMBOL [--root DIR] [--path FILE] [--limit 40] [--timeout 20] [--no-ra]
+    code_nav.py callers SYMBOL [--root DIR] [--path FILE] [--limit 40] [--timeout S] [--no-ra] [--no-tsls]
                                                     the call sites of a function, or every use of a field, variant, constant,
                                                     property or accessor: path:line, enclosing item, exact|inferred
     code_nav.py search "KEYWORDS" [--root DIR] [--kind K] [--limit 40]
@@ -92,10 +92,25 @@ still parse, and is written atomically (tempfile + os.replace).
 For Rust it asks rust-analyzer first (rows `exact`, hard time limit --timeout for the whole attempt,
 server start included); when it is absent, fails or times out it says so on stderr and falls back
 to a name search over the tree (`name(`, `.name(`, `::name(`, `name::<`; comments and string
-literals skipped; rows `inferred`: a same-named function elsewhere is listed too). TypeScript and
-Python always use the name search (Python through `ast`, so only real calls count). Exact TypeScript
-callers will come back through an LSP-based lookup (follow-up). The environment
-variable CODE_NAV_NO_RA=1 (or --no-ra) skips rust-analyzer.
+literals skipped; rows `inferred`: a same-named function elsewhere is listed too). Python always uses the
+name search (through `ast`, so only real calls count), C# too. CODE_NAV_NO_RA=1 (or --no-ra) skips
+rust-analyzer. Its process group is killed over CODE_NAV_RA_MAX_MB of resident memory (default 4096).
+
+For TypeScript and JavaScript it starts `typescript-language-server --stdio` (CODE_NAV_TSLS_CMD replaces
+the command) in the repository root, one server per call: incoming calls of a function, references of a
+property, accessor or const (the declaration left out), rows `exact`. The whole attempt, project load
+included, is bounded by --timeout (default 60) and the server's process group, tsserver included, by
+CODE_NAV_TSLS_MAX_MB of resident memory (default 6144; tsserver's heap is the cap less 1024 MB); the group
+is killed at the end of every call. The server only searches the TypeScript projects it has loaded (the one
+of the defining file and what that reaches; for incoming calls that one only), so the name search still
+runs and adds `inferred` rows for every file without an `exact` row: tests, stories and other packages are
+not lost. When the server is absent, fails, times out or goes over the cap, it says so on stderr and all
+rows come from the name search. CODE_NAV_NO_TSLS=1 (or --no-tsls) skips it.
+
+Measured on a pnpm monorepo (2026-12, Apple silicon, 24 GB), wall time of the whole call and peak RSS: a
+function of the web app's project, 13-19 s and 3.2 GB; a widely used const of it, 30-36 s and 5.4 GB
+(tsserver ran out of heap under smaller caps); a function of a small package, 13 s and 0.9 GB. Hence the
+defaults of 60 s and 6144 MB.
 
 A member that is used without call parentheses lists every use, in every language: a C# property or
 event; a Rust struct or union field, enum variant (and the fields of a struct-like variant), `const`
@@ -132,6 +147,7 @@ import os
 import re
 import shlex
 import shutil
+import subprocess
 import sys
 import tempfile
 import textwrap
@@ -2055,6 +2071,12 @@ LANG_OF_EXT = {".rs": "rust", ".py": "python", ".cs": "csharp", **{e: "typescrip
 ROW_TEXT_MAX = 160
 RA_CMD_ENV = "CODE_NAV_RA_CMD"  # a command line replacing `rust-analyzer` (the selftest points it at a fake server)
 NO_RA_ENV = "CODE_NAV_NO_RA"  # set (non-empty): never start rust-analyzer, same as --no-ra
+RA_TIMEOUT = 20.0
+TSLS_CMD_ENV = "CODE_NAV_TSLS_CMD"  # a command line replacing `typescript-language-server --stdio`
+NO_TSLS_ENV = "CODE_NAV_NO_TSLS"  # set (non-empty): never start the TypeScript language server, same as --no-tsls
+TSLS_MAX_MB_ENV = "CODE_NAV_TSLS_MAX_MB"  # resident memory of the server and its tsserver, together
+TSLS_MAX_MB = 6144
+TSLS_TIMEOUT = 60.0
 
 
 def _holds_git(path: str) -> bool:
@@ -2469,6 +2491,68 @@ def ra_callers(defs: list[tuple[str, Item, Source]], root: str, timeout: float, 
     return sites, ""
 
 
+def repo_root_of(path: str) -> str:
+    """The checkout that holds `path` (the closest directory with a `.git`), else `path` itself."""
+    probe = os.path.abspath(path)
+    while not _holds_git(probe):
+        up = os.path.dirname(probe)
+        if up == probe:
+            return os.path.abspath(path)
+        probe = up
+    return probe
+
+
+def ts_callers(defs: list[tuple[str, Item, Source]], root: str, files, timeout: float, no_tsls: bool) -> tuple[list[tuple[str, int]] | None, str]:
+    """Use sites (path, line) from the TypeScript language server, or (None, reason): the incoming calls of a function,
+    the references (the declarations left out) of a property, accessor or const. Only sites in `files` are returned.
+
+    One server per call, started in the repository root (a version manager picks the pinned node there). The whole
+    call is bounded by `timeout` seconds and by the memory cap; the server's process group is killed at the end."""
+    if no_tsls or os.environ.get(NO_TSLS_ENV):
+        return None, "disabled by --no-tsls"
+    override = os.environ.get(TSLS_CMD_ENV)
+    cmd = shlex.split(override) if override else ["typescript-language-server", "--stdio"]
+    if not override and not shutil.which(cmd[0]):
+        return None, "typescript-language-server not found on PATH"
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    try:
+        from lsp_client import cap_mb
+        from ts_lsp import TsClient, TsError, nearest_typescript  # noqa: E402
+    except ImportError as exc:
+        return None, f"cannot import ts_lsp: {exc}"
+    repo = repo_root_of(root)
+    known = {os.path.realpath(fp): fp for fp in files}
+    client = TsClient(repo, cmd, timeout, max_rss_mb=cap_mb(TSLS_MAX_MB_ENV, TSLS_MAX_MB))
+    sites: set[tuple[str, int]] = set()
+
+    def position(it: Item, S: Source) -> tuple[int, int]:
+        """1-based line and 0-based UTF-16 column of the name in the definition."""
+        m = re.search(r"(?<![A-Za-z0-9_$])" + re.escape(it.name.split(":")[0]) + r"(?![A-Za-z0-9_$])", S.text[it.sig_start:it.sig_end])
+        off = it.sig_start + (m.start() if m else 0)
+        return S.line(off), len(S.text[S.line_start(off):off].encode("utf-16-le")) // 2
+
+    try:
+        client.start(nearest_typescript(defs[0][0], repo))
+        opened: set[str] = set()
+        for fp, _, S in defs:
+            if fp not in opened:
+                client.open(fp, S.text)
+                opened.add(fp)
+        declared = {(os.path.realpath(fp), *position(it, S)) for fp, it, S in defs}
+        for fp, it, S in defs:
+            line, col = position(it, S)
+            if is_member(it):
+                found = [(p, ln) for p, ln, c in client.references(fp, line, col) if (os.path.realpath(p), ln, c) not in declared]
+            else:
+                found = client.incoming(fp, line, col)
+            sites.update((known[os.path.realpath(p)], ln) for p, ln in found if os.path.realpath(p) in known)
+    except (TsError, OSError, KeyError, ValueError) as exc:
+        return None, str(exc)
+    finally:
+        client.dispose()
+    return sorted(sites), ""
+
+
 def cmd_callers(a: argparse.Namespace) -> int:
     if not os.path.isdir(a.root):
         err(f"--root {a.root} is not a directory")
@@ -2492,20 +2576,31 @@ def cmd_callers(a: argparse.Namespace) -> int:
             member_kinds.setdefault(it.lang, set()).add(it.kind)
     langs = {LANG_OF_EXT[os.path.splitext(fp)[1].lower()] for fp, _, _ in defs} or set(LANG_OF_EXT.values())
     found: dict[tuple[str, int], tuple[str, str]] = {}  # (path, line) -> (enclosing, exact|inferred)
+    ts_answered: set[str] = set()  # files with an exact TypeScript row: the server has read them
     rust_defs = [d for d in defs if os.path.splitext(d[0])[1].lower() == ".rs"]
     if rust_defs:
-        exact, reason = ra_callers(rust_defs, a.root, a.timeout, a.no_ra)
+        exact, reason = ra_callers(rust_defs, a.root, a.timeout or RA_TIMEOUT, a.no_ra)
         if exact is None:
             err(f"rust-analyzer unavailable ({reason}): name search, rows marked inferred")
         else:
             for fp, ln in exact:
                 found[(fp, ln)] = ("", "exact")
             langs.discard("rust")
+    ts_defs = [d for d in defs if os.path.splitext(d[0])[1].lower() in TS_EXTS]
+    if ts_defs:
+        exact, reason = ts_callers(ts_defs, a.root, files, a.timeout or TSLS_TIMEOUT, a.no_tsls)
+        if exact is None:
+            err(f"typescript-language-server unavailable ({reason}): name search, rows marked inferred")
+        else:
+            for fp, ln in exact:
+                found[(fp, ln)] = ("", "exact")
+                ts_answered.add(fp)
     sites, skipped = name_search(files, last, langs, member_kinds)
     if skipped:
         err(f"skipped {skipped} unreadable or unparsable file(s)")
     for key, who in sites.items():
-        found.setdefault(key, (who, "inferred"))
+        if key[0] not in ts_answered:
+            found.setdefault(key, (who, "inferred"))
     if not found:
         err(f"no caller of {a.symbol!r} found under {a.root}")
         return 1
@@ -4205,6 +4300,7 @@ def ts_selftest(check, run, L, tmp: str) -> None:
     gates."""
     root = os.path.join(tmp, "ts-nav")
     shutil.copytree(TS_FIXTURE, root)
+    os.environ[NO_TSLS_ENV] = "1"  # the name search first; the language server has its own checks below
     math_ts = os.path.join(root, "src", "lib", "math.ts")
     text = open(math_ts, encoding="utf-8").read()
 
@@ -4250,7 +4346,7 @@ def ts_selftest(check, run, L, tmp: str) -> None:
     use_ts = open(os.path.join(root, "src", "use.ts"), encoding="utf-8").read()
     rows = [x for x in out.splitlines() if "[inferred]" in x]
     check(code == 0 and len(rows) == 4 and f"use.ts:{L(use_ts, 'return add(2, 3)')}  useIt  [inferred]" in out
-          and "Button.tsx:9  Button  [inferred]" in out and not er,
+          and "Button.tsx:9  Button  [inferred]" in out and "disabled by --no-tsls" in er,
           "ts callers by name search: overload signatures, comment and string left out")
     # non-function members: property access and destructuring, without call parentheses
     mem = os.path.join(tmp, "ts-members")
@@ -4271,6 +4367,8 @@ def ts_selftest(check, run, L, tmp: str) -> None:
     check(ts_rows("Box.label") == at(MEMBERS_TS, "return b.size"), "ts getter: property access")
     check(ts_rows("LIMIT") == at(MEMBERS_TS, "export const cap"), "ts const: the use, not the declaration")
     check(ts_rows("Cfg.port") == at(MEMBERS_JS, "const { port }", "return port"), "js getter: destructuring")
+    os.environ.pop(NO_TSLS_ENV)
+    ts_server_selftest(check, run, L, tmp)
     repl = os.path.join(tmp, "dbl.txt")
     with open(repl, "w", encoding="utf-8") as fh:
         fh.write("export const double = (n: number): number => n + n")
@@ -4318,6 +4416,67 @@ def ts_selftest(check, run, L, tmp: str) -> None:
         os.environ.pop("ASD_PROFILE", None)
 
 
+def ts_server_selftest(check, run, L, tmp: str) -> None:
+    """The TypeScript language server path of `callers`: a fake server (ts_lsp.py), then the real one when it runs."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    root = os.path.join(tmp, "tsls")
+    os.makedirs(os.path.join(root, "src"))
+    os.makedirs(os.path.join(root, ".git"))
+    lib = "export function target() {}\nexport const LIMIT = 3\n"
+    use = "import { LIMIT, target } from './lib'\nexport function run() {\n  target()\n  return LIMIT\n}\n"
+    for n, t in (("lib.ts", lib), ("use.ts", use)):
+        with open(os.path.join(root, "src", n), "w", encoding="utf-8") as fh:
+            fh.write(t)
+    use_ts = os.path.join(root, "src", "use.ts")
+    saved = {k: os.environ.pop(k, None) for k in (NO_TSLS_ENV, TSLS_CMD_ENV, TSLS_MAX_MB_ENV)}
+
+    def fake(mode: str, *args: str):
+        os.environ[TSLS_CMD_ENV] = shlex.join([sys.executable, os.path.join(here, "ts_lsp.py"), "--fake-server", mode])
+        return run("callers", *args, "--root", root)
+
+    try:
+        code, out, er = fake("", "target")
+        check(code == 0 and out.splitlines() == [f"{use_ts}:3  run  [exact]  — target()"] and not er, "callers ts: a function has exact rows (incoming calls)")
+        code, out, er = fake("", "LIMIT")
+        check(code == 0 and out.splitlines() == [f"{use_ts}:1  <module>  [exact]  — import {{ LIMIT, target }} from './lib'",
+                                                 f"{use_ts}:4  run  [exact]  — return LIMIT"] and not er,
+              "callers ts: a const has exact rows (references), the declaration left out")
+        for mode, reason, extra, label in (("hang", "timed out after 2 s", ["--timeout", "2"], "a hung server"),
+                                           ("crash", "no node pinned here", [], "a server that exits at start")):
+            code, out, er = fake(mode, "target", *extra)
+            check(code == 0 and "typescript-language-server unavailable (" in er and reason in er and "run  [inferred]" in out,
+                  f"callers ts: {label} falls back to the name search")
+        os.environ[TSLS_MAX_MB_ENV] = "80"
+        code, out, er = fake("hog", "target")
+        check(code == 0 and "typescript-language-server unavailable (memory cap 80 MB)" in er and "run  [inferred]" in out,
+              "callers ts: a server over the memory cap is killed and the name search answers")
+        os.environ.pop(TSLS_MAX_MB_ENV)
+        os.environ[TSLS_CMD_ENV] = os.path.join(tmp, "no-such-server")
+        code, out, er = run("callers", "target", "--root", root)
+        check(code == 0 and "typescript-language-server unavailable (cannot start" in er and "[inferred]" in out, "callers ts: a server that cannot start falls back")
+
+        # the real server, only when it runs from this directory (a version manager's shim may refuse outside a pinned repo)
+        os.environ.pop(TSLS_CMD_ENV)
+        real = os.path.join(tmp, "tsls-real")
+        shutil.copytree(TS_FIXTURE, real)
+        try:
+            runs = subprocess.run(["typescript-language-server", "--version"], capture_output=True, cwd=real, timeout=30).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            runs = False
+        if runs:
+            code, out, er = run("callers", "add", "--root", real, "--path", os.path.join(real, "src", "lib", "math.ts"))
+            text = open(os.path.join(real, "src", "use.ts"), encoding="utf-8").read()
+            check(code == 0 and f"use.ts:{L(text, 'return add(2, 3)')}  useIt  [exact]" in out and "Button.tsx:9  Button  [exact]" in out
+                  and "[inferred]" not in out and not er, f"callers ts: the real server answers on the fixture ({er.strip()})")
+        else:
+            print("skipped: typescript-language-server does not run here")
+    finally:
+        for k, v in saved.items():
+            os.environ.pop(k, None)
+            if v is not None:
+                os.environ[k] = v
+
+
 # ---------------------------------------------------------------- main
 
 
@@ -4343,8 +4502,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--root", default=".")
     p.add_argument("--path", help="the file that defines it, when the name is ambiguous")
     p.add_argument("--limit", type=int, default=40)
-    p.add_argument("--timeout", type=float, default=20.0, help="seconds for the whole rust-analyzer attempt, server start included")
-    p.add_argument("--no-ra", action="store_true", help="skip rust-analyzer: name search only")
+    p.add_argument("--timeout", type=float, help=f"seconds for one whole language server attempt, start included (rust-analyzer {RA_TIMEOUT:.0f}, TypeScript {TSLS_TIMEOUT:.0f})")
+    p.add_argument("--no-ra", action="store_true", help="skip rust-analyzer: name search for Rust")
+    p.add_argument("--no-tsls", action="store_true", help="skip the TypeScript language server: name search for TypeScript")
     p = sub.add_parser("search", parents=[common], help="keywords in item names and doc comments")
     p.add_argument("keywords")
     p.add_argument("--root", default=".")
