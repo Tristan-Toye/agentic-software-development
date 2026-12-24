@@ -107,7 +107,9 @@ nothing is written. A CR's `- Tests:` entries (the proving test's file or projec
 `--group-conflicts` turns such a CONFLICT into one package (`GROUPED: P2 into P1 ...`). `--package-worktrees`
 gives each fix package its own worktree `<X>-<CODE>` on branch `<branch>-<code>` (the /work-on shape; the wave
 args carry that root and branch, so phase4-wave runs the packages concurrently) and merge_packages.py
-`--wave-args` merges them back. Fix payloads' TEST_COMMAND runs `run_gates.py --affected-since <base>` only;
+`--wave-args` merges them back. It does so for two or more packages when no path is owned by two of them and X
+holds no uncommitted work they need; otherwise, and for a package whose worktree is not created or cannot be
+brought to X's head, the implementer works in X and a `SEQUENTIAL:` line says why. Fix payloads' TEST_COMMAND runs `run_gates.py --affected-since <base>` only;
 `{tests}` in `--test-command` becomes the package's `Tests:` paths.
 Exit 0 written and every payload linted clean; 1 unrouted, refused or a lint failure.
 
@@ -3475,15 +3477,57 @@ def group_conflicting(routed: dict[str, list[tuple[str, str]]], packages: list[l
         notes.append("GROUPED: %s into %s (both own %s)" % (b.split()[0], a.split()[0], m.group(1)))
 
 
+# the pipeline's own working folders: untracked files there are no package's code
+PIPELINE_DIRS = (".agent-staging/", ".discovery/")
+
+
+def uncommitted(tree: str, owned: list[str] | None = None) -> list[str]:
+    """The paths of TREE with uncommitted work outside PIPELINE_DIRS. An untracked one counts only under OWNED,
+    when that is given."""
+    rc, shown = git_out(tree, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all")
+    if rc != 0:
+        raise Refusal("git status fails in %s" % tree)
+    found = []
+    for entry in filter(None, shown.split("\0")):
+        state, path = entry[:2], entry[3:]
+        if path.startswith(PIPELINE_DIRS):
+            continue
+        if state == "??" and owned is not None and not any(_owns(o, path) for o in owned):
+            continue
+        found.append(path)
+    return found
+
+
+def shared_path(rows: dict[str, list[str]]) -> str:
+    """The first path two packages of ROWS {package: owned entries} both own, as `A and B both own P`, else ""."""
+    pkgs = sorted(rows)
+    for i, a in enumerate(pkgs):
+        for b in pkgs[i + 1:]:
+            for mine in rows[a]:
+                for theirs in rows[b]:
+                    if _owns(mine, theirs) or _owns(theirs, mine):
+                        return "%s and %s both own %s" % (a.split()[0], b.split()[0], theirs)
+    return ""
+
+
 def package_worktree(root: str, code: str, branch: str, base: str) -> tuple[str, str]:
     """(path, branch) of one fix package's own worktree, `<root>-<CODE>` on `<branch>-<code>` forked
     from BASE, exactly as /work-on's Phase 4 forks `<X>-P1`. An existing worktree is reused, never
-    recreated. The repository's executable `.worktree-setup.sh <root> <path>` runs for a new one."""
+    recreated: it is refused when it holds uncommitted work and fast-forwarded to BASE when it is older
+    (Phase 4 forks the same names). A registration whose directory is gone is dropped first. The repository's
+    executable `.worktree-setup.sh <root> <path>` runs for a new one."""
     path = root.rstrip("/") + "-" + code.upper()
     pkg_branch = "%s-%s" % (branch, code.lower())
     rc, listing = git_out(root, "worktree", "list", "--porcelain")
     known = {os.path.realpath(l[9:]) for l in listing.splitlines() if l.startswith("worktree ")} if rc == 0 else set()
-    if os.path.realpath(path) in known:
+    if os.path.realpath(path) in known and not os.path.isdir(path):
+        git_out(root, "worktree", "remove", "--force", path)  # the directory is gone: only the registration is left
+    elif os.path.realpath(path) in known:
+        left = uncommitted(path)
+        if left:
+            raise Refusal("%s holds uncommitted work (%s)" % (path, ", ".join(left[:3])))
+        at_base(path, pkg_branch, base)
+        restored(root, path)  # the fast-forward wrote files as they are committed, without the comments
         return path, pkg_branch
     if os.path.exists(path):
         raise Refusal("%s exists and is not a worktree of this repository" % path)
@@ -3494,15 +3538,40 @@ def package_worktree(root: str, code: str, branch: str, base: str) -> tuple[str,
         path = worktree_cmd.add(root, path, pkg_branch, None if have else base, kind="package")
     except worktree_cmd.WorktreeError as e:
         raise Refusal("%s: %s" % (path, e))
+    try:
+        at_base(path, pkg_branch, base)
+    except Refusal:
+        git_out(root, "worktree", "remove", path)  # just added, so nothing is in it
+        raise
     setup = os.path.join(root, ".worktree-setup.sh")
     if os.access(setup, os.X_OK):
         subprocess.run([setup, root, path], capture_output=True, text=True, check=False)
+    restored(root, path)
+    return path, pkg_branch
+
+
+def restored(root: str, path: str) -> None:
+    """PATH's working tree holds the contract comments that ROOT's holds, a no-op where ROOT has none; else Refusal."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
     import restore_contract_docs
     try:
         restore_contract_docs.restore_like(root, path)
     except Exception as e:
         raise Refusal("%s: the contract comments could not be restored: %s" % (path, e))
-    return path, pkg_branch
+
+
+def at_base(path: str, branch: str, base: str) -> None:
+    """PATH has BRANCH checked out and BRANCH contains BASE, fast-forwarding a clean older one; else Refusal."""
+    rc, shown = git_out(path, "branch", "--show-current")
+    if rc != 0 or shown.strip() != branch:
+        raise Refusal("%s does not have %s checked out" % (path, branch))
+    if git_out(path, "merge-base", "--is-ancestor", base, "HEAD")[0] == 0:
+        return
+    dirty = git_out(path, "status", "--porcelain", "--untracked-files=no")[1].strip()
+    if dirty or git_out(path, "merge", "--ff-only", base)[0] != 0:
+        raise Refusal("%s does not contain %s and cannot fast-forward to it" % (path, base))
 
 
 def route_main(args: argparse.Namespace) -> int:
@@ -3556,6 +3625,19 @@ def route_main(args: argparse.Namespace) -> int:
             branch = shown.strip() if rc == 0 else ""
             if not branch:
                 raise Refusal("the dossier has no `branch:` and `git branch --show-current` names none in %s" % root)
+        own_trees, head = False, ""
+        if args.package_worktrees and len(routed) > 1:
+            listed = {c[0]: [e.strip().strip("`") for e in c[1].split(",") if e.strip()] for c in work_packages(dossier_text)}
+            rows = {p: listed.get(p, []) + added.get(p, []) for p in routed}
+            why = shared_path(rows)
+            if not why:
+                # a package worktree forks from X's head, so work X holds uncommitted would be missing from it
+                left = uncommitted(root, [o for r in rows.values() for o in r])
+                why = "%s has uncommitted work (%s)" % (root, ", ".join(left[:3])) if left else ""
+            if why:
+                grouped.append("SEQUENTIAL: %s; the implementers run one after another in %s" % (why, root))
+            else:
+                own_trees, head = True, git_out(root, "rev-parse", "HEAD")[1].strip()
         outdir = os.path.dirname(os.path.abspath(args.out))
         titles = {stem: text[:cc.sections(text)[0][1]] if cc.sections(text) else "" for stem, text in docs}
         items, lines = [], []
@@ -3571,12 +3653,19 @@ def route_main(args: argparse.Namespace) -> int:
             ns.package = pkg
             ns.out = os.path.join(outdir, "fix-%s-%s.md" % (fm.get("id", "run"), code))
             pkg_root, pkg_branch = root, branch
-            if args.package_worktrees:
-                pkg_root, pkg_branch = package_worktree(root, code, checked_out_branch(root) or branch, base)
+            if own_trees:
+                try:
+                    pkg_root, pkg_branch = package_worktree(root, code, checked_out_branch(root) or branch, head)
+                except Exception as err:  # a Refusal, or a profile that does not load: the package still runs
+                    grouped.append("SEQUENTIAL: %s — no package worktree (%s); its implementer runs in %s"
+                                   % (code, " ".join(str(err).split())[:200], root))
             ns.base, ns.pkg_root = base, pkg_root if pkg_root != root else ""
             ns.set = list(args.set) + ["MODE=fix", "CRS=" + crs]
             if pkg_root != root:
                 ns.set += ["WORKTREE_DIR=" + pkg_root, "BRANCH=" + pkg_branch]
+                if ns.test_command:
+                    # a command that names X runs in the package's worktree instead
+                    ns.test_command = re.sub(re.escape(root) + r"(?![\w.-])", lambda _m: pkg_root, ns.test_command)
             if ns.test_command and "{tests}" in ns.test_command:
                 # the package's own proving tests, so the implementer runs only those
                 tests = [t for _stem, body in routed[pkg] for t in cr_test_paths(body)]
@@ -3824,8 +3913,9 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--group-conflicts", action="store_true",
                         help="--crs: fix packages that would own the same path become one package, not a CONFLICT")
     parser.add_argument("--package-worktrees", action="store_true",
-                        help="--crs: one worktree per fix package (<root>-<CODE>, branch <branch>-<code>), "
-                             "so the fix implementers run concurrently; merge with merge_packages.py --wave-args")
+                        help="--crs: two or more fix packages with no path in common get one worktree each "
+                             "(<root>-<CODE>, branch <branch>-<code>), so the implementers run concurrently; "
+                             "merge with merge_packages.py --wave-args")
     parser.add_argument("--base", metavar="SHA", help="--crs: the sha the fix round forks from (default HEAD of --root)")
     parser.add_argument("--no-stub-hints", action="store_true", help="leave the `# stub locations` aid out of OWNED_PATHS")
     parser.add_argument("--emit-prompt", metavar="PAYLOAD",
@@ -6120,32 +6210,152 @@ def selftest() -> int:
         head = git_out(root, "rev-parse", "HEAD")[1].strip()
         if os.path.isdir(root + "-P1") and not os.listdir(root + "-P1"):
             os.rmdir(root + "-P1")
+        # --- a fix wave takes package worktrees from two disjoint packages on ---
         gates_file = os.path.join(root, ".discovery", "analysis", "gates-W-014.txt")
         os.makedirs(os.path.dirname(gates_file), exist_ok=True)
         with open(gates_file, "w", encoding="utf-8") as fh:
             fh.write("lint: true\n")
-        wt_json = os.path.join(root, ".agent-staging", "fixwt", "wave.json")
-        out_io = io.StringIO()
-        wt_argv = [a for a in grp_argv if a != "abc1234"]
-        wt_argv[wt_argv.index("--base") + 1:wt_argv.index("--base") + 1] = [head]
-        wt_argv[wt_argv.index("--out") + 1] = wt_json
-        with contextlib.redirect_stdout(out_io), contextlib.redirect_stderr(out_io):
-            rc = main(wt_argv + ["--group-conflicts", "--package-worktrees"])
-        wt_items = json.load(open(wt_json, encoding="utf-8")) if rc == 0 else []
-        wt_text = read_text(wt_items[0]["payloadPath"]) if wt_items else ""
-        check("--package-worktrees: the package runs in its own worktree, on its own branch, forked from the base",
-              rc == 0 and wt_items[0]["root"] == root + "-P1" and wt_items[0]["branch"].endswith("-p1")
-              and os.path.isdir(root + "-P1") and git_out(root + "-P1", "rev-parse", "HEAD")[1].strip() == head
-              and ("WORKTREE_DIR: %s-P1" % root) in wt_text and wt_items[0]["base"] == head
-              and all(o.startswith(root + "-P1/") for o in wt_items[0]["owned"]), out_io.getvalue() + str(wt_items)[:300])
+
+        def git_run(where: str, *args: str) -> str:
+            return subprocess.run(["git", "-C", where, "-c", "user.email=t@t", "-c", "user.name=t", *args],
+                                  capture_output=True, text=True).stdout.strip()
+
+        def commit(msg: str) -> str:
+            git_run(root, "add", "-A", "--", "src", "lib")
+            git_run(root, "commit", "-q", "-m", msg, "--allow-empty", "--no-verify")
+            return git_run(root, "rev-parse", "HEAD")
+
+        def drop_trees(codes: tuple = ("P1", "P2", "P3")) -> None:
+            branch = git_run(root, "branch", "--show-current")
+            for code in codes:
+                git_run(root, "worktree", "remove", "--force", root + "-" + code)
+                shutil.rmtree(root + "-" + code, ignore_errors=True)
+                git_run(root, "worktree", "prune")
+                git_run(root, "branch", "-D", "%s-%s" % (branch, code.lower()))
+
+        three = os.path.join(root, "W-014-three.md")
+        with open(three, "w", encoding="utf-8") as fh:
+            fh.write(read_text(dossier_path).replace("| P2 reload guard | src/reload.py | P1 |",
+                                                     "| P2 reload guard | src/reload.py | P1 |\n| P3 names | lib/names.py | — |"))
+        crs3 = os.path.join(root, "three.md")
+        with open(crs3, "w", encoding="utf-8") as fh:
+            fh.write(crs_head + sec1 + sec2 + cr_section(5, "lib/names.py:1"))
+        two = os.path.join(root, "two.md")
+        with open(two, "w", encoding="utf-8") as fh:
+            fh.write(crs_head + sec1 + sec2)
+        one = os.path.join(root, "one.md")
+        with open(one, "w", encoding="utf-8") as fh:
+            fh.write(crs_head + sec1)
+
+        def wave_of(dossier: str, crs: str, tag: str, base: str, extra: list, test_command: bool = True) -> tuple:
+            out = os.path.join(root, ".agent-staging", tag, "wave.json")
+            shown = io.StringIO()
+            argv = ["--kind", "implementer", "--dossier", dossier, "--root", root, "--host", "claude",
+                    "--plugin-root", plugin_root, "--hooks", "none", "--base", base, "--crs", crs, "--out", out,
+                    "--package-worktrees"] + extra
+            if test_command:
+                argv += ["--test-command", "pytest -q %s/tests" % root]
+            with contextlib.redirect_stdout(shown), contextlib.redirect_stderr(shown):
+                rc = main(argv)
+            return rc, json.load(open(out, encoding="utf-8")) if rc == 0 else [], shown.getvalue()
+
+        def roots(got: list) -> list:
+            return [w["root"] for w in got]
+
+        in_trees = [root + "-P1", root + "-P2", root + "-P3"]
+        drop_trees()
+        os.makedirs(os.path.join(root, "lib"), exist_ok=True)
+        with open(os.path.join(root, "lib", "names.py"), "w", encoding="utf-8") as fh:
+            fh.write("NAMES = 1\n")
+        head = commit("round")
+        rc, got, shown = wave_of(three, two, "two", head, [], test_command=False)
+        wt_text = read_text(got[0]["payloadPath"]) if got else ""
+        check("--package-worktrees: two packages each run in their own worktree, on their own branch, forked from X's head",
+              rc == 0 and roots(got) == in_trees[:2] and got[0]["branch"].endswith("-p1") and "SEQUENTIAL" not in shown
+              and git_run(root + "-P1", "rev-parse", "HEAD") == head and ("WORKTREE_DIR: %s-P1" % root) in wt_text
+              and all(o.startswith(root + "-P1/") for o in got[0]["owned"]), shown + str(got)[:300])
         check("a fix payload's TEST_COMMAND runs the gates affected since the base, in the package's worktree",
               ("gates-W-014.txt --root %s-P1 --round --round-kinds compile,lint --affected-since %s" % (root, head)) in wt_text, wt_text[-900:])
         check("a fix payload's SELF_CHECK measures the package's worktree from the base of the round",
               ("fact_gate.py --self --root %s-P1 --base %s\n" % (root, head)) in wt_text, wt_text[-900:])
         check("a fix payload in the base worktree names the base too",
               "fact_gate.py --self --root %s --base abc1234\n" % root in t1, t1[-900:])
-        if os.path.isdir(root + "-P1"):
-            subprocess.run(["git", "-C", root, "worktree", "remove", "--force", root + "-P1"], capture_output=True)
+        rc, got, shown = wave_of(three, one, "one", head, [])
+        check("one fix package works in X, with nothing to say about it",
+              rc == 0 and roots(got) == [root] and "SEQUENTIAL" not in shown, shown)
+        rc, got, shown = wave_of(three, crs3, "three", head, [])
+        check("three disjoint fix packages get one worktree each", rc == 0 and roots(got) == in_trees, shown)
+        check("a --test-command that names X runs in the package's worktree",
+              bool(got) and ("%s-P2/tests" % root) in read_text(got[1]["payloadPath"]), shown)
+        newer = commit("next round")
+        rc, got, shown = wave_of(three, crs3, "again", head, [])
+        check("a worktree left by an earlier wave is fast-forwarded to X's head, not to an older --base",
+              rc == 0 and roots(got) == in_trees and git_run(root + "-P1", "rev-parse", "HEAD") == newer, shown)
+        with open(os.path.join(root + "-P1", "half.py"), "w", encoding="utf-8") as fh:
+            fh.write("half = 1\n")
+        rc, got, shown = wave_of(three, crs3, "dirty", newer, [])
+        check("a left worktree with uncommitted work is not reused",
+              rc == 0 and roots(got) == [root] + in_trees[1:] and "SEQUENTIAL: P1" in shown and "half.py" in shown, shown)
+        os.remove(os.path.join(root + "-P1", "half.py"))
+        shutil.rmtree(root + "-P2")
+        rc, got, shown = wave_of(three, crs3, "gone", newer, [])
+        check("a registration whose directory is gone is replaced by a worktree at X's head",
+              rc == 0 and roots(got) == in_trees and git_run(root + "-P2", "rev-parse", "HEAD") == newer, shown)
+        git_run(root + "-P2", "checkout", "-q", "-b", "elsewhere")
+        rc, got, shown = wave_of(three, crs3, "branch", newer, [])
+        check("a left worktree on another branch is not used",
+              rc == 0 and roots(got) == [in_trees[0], root, in_trees[2]] and "SEQUENTIAL: P2" in shown, shown)
+        drop_trees()
+        branch = git_run(root, "branch", "--show-current")
+        wave_of(three, crs3, "seed", newer, [])
+        git_run(root + "-P3", "commit", "-q", "--allow-empty", "-m", "left behind", "--no-verify")
+        newest = commit("moved on")
+        rc, got, shown = wave_of(three, crs3, "diverged", newest, [])
+        check("a diverged left worktree is not used",
+              rc == 0 and roots(got) == in_trees[:2] + [root] and "cannot fast-forward" in shown, shown)
+        drop_trees()
+        git_run(root, "branch", branch + "-p3", head)
+        git_run(root, "checkout", "-q", "-b", "side", head)
+        git_run(root, "commit", "-q", "--allow-empty", "-m", "side", "--no-verify")
+        git_run(root, "branch", "-f", branch + "-p3", "side")
+        git_run(root, "checkout", "-q", branch)
+        rc, got, shown = wave_of(three, crs3, "stalebranch", newest, [])
+        check("a diverged package branch with no worktree leaves none registered",
+              rc == 0 and roots(got) == in_trees[:2] + [root] and not os.path.exists(root + "-P3"), shown)
+        drop_trees()
+        os.makedirs(os.path.join(root + "-P3", "taken"))
+        rc, got, shown = wave_of(three, crs3, "fail", newest, [])
+        check("a package whose worktree is not created runs in X, and the wave says so",
+              rc == 0 and roots(got) == in_trees[:2] + [root] and "SEQUENTIAL: P3" in shown, shown)
+        drop_trees()
+        with open(os.path.join(root, "src", "reload.py"), "a", encoding="utf-8") as fh:
+            fh.write("# pending\n")
+        rc, got, shown = wave_of(three, crs3, "tracked", newest, [])
+        check("uncommitted tracked work in X keeps the wave in X",
+              rc == 0 and roots(got) == [root] * 3 and "has uncommitted work (src/reload.py)" in shown, shown)
+        git_run(root, "checkout", "-q", "--", "src/reload.py")
+        with open(os.path.join(root, "lib", "names.py.new"), "w", encoding="utf-8") as fh:
+            fh.write("x\n")
+        rc, got, shown = wave_of(three, crs3, "elsewhere", newest, [])
+        check("an untracked file no package owns does not keep the wave in X", rc == 0 and roots(got) == in_trees, shown)
+        drop_trees()
+        os.remove(os.path.join(root, "lib", "names.py.new"))
+        git_run(root, "rm", "-q", "--cached", "lib/names.py")
+        git_run(root, "commit", "-q", "-m", "drop", "--no-verify")
+        rc, got, shown = wave_of(three, crs3, "owned", git_run(root, "rev-parse", "HEAD"), [])
+        check("an untracked file a package owns keeps the wave in X",
+              rc == 0 and roots(got) == [root] * 3 and "has uncommitted work (lib/names.py)" in shown, shown)
+        commit("names back")
+        overlap = os.path.join(root, "W-014-overlap.md")
+        with open(overlap, "w", encoding="utf-8") as fh:
+            fh.write(read_text(three).replace("| P3 names | lib/names.py |", "| P3 names | lib/names.py, src/reload.py |"))
+        crs_o = os.path.join(root, "overlap.md")
+        with open(crs_o, "w", encoding="utf-8") as fh:
+            fh.write(crs_head + sec1 + sec2 + cr_section(5, "lib/names.py:1"))
+        rc, got, shown = wave_of(overlap, crs_o, "overlap", head, ["--assign", "CR-2=P2"])
+        check("rows that share a path keep the whole wave in X",
+              rc == 0 and roots(got) == [root] * 3 and "P2 and P3 both own" in shown, shown)
+        drop_trees()
         os.makedirs(root + "-P1", exist_ok=True)
 
         # --- #419: a TEST_PATHS directory entry keeps its trailing slash ---

@@ -27,10 +27,11 @@ Usage:
         [--package-worktree P1=/path/to/p1] [--expected-hook-output 'docs/**/anchors.json'] \\
         [--log DOSSIER_FILE]
 
-    --wave-args FILE   (/fix-deferred) the phase4-wave args file compose_payloads.py --crs wrote: each
+    --wave-args FILE   (a fix wave) the phase4-wave args file compose_payloads.py --crs wrote: each
         item `FIX-<PKG>` names the package, its branch, its worktree (removed after its merge) and its
         owned paths, which extend the package's row for the scope check (a fix package also owns the
-        paths its change requests name and its proving test). Replaces the --branch list.
+        paths its change requests name and its proving test). Replaces the --branch list. An item whose
+        root is X committed there already and is left out; a wave of such items alone has nothing to merge.
 
 Exit codes and the evidence file: see driver_common.py. The driver is part of the
 procedure, so it always runs.
@@ -156,12 +157,23 @@ def run(d: dc.Driver, args) -> int:
         with open(args.wave_args, encoding="utf-8") as fh:
             wave = json.load(fh)
         for it in (wave["items"] if isinstance(wave, dict) else wave):
+            if os.path.realpath(it["root"]) == os.path.realpath(wt):
+                continue  # its implementer committed in X: nothing to merge
             pid = str(it.get("label", "")).split("-", 1)[-1]
             args.branch.append(f"{pid}={it['branch']}")
-            if os.path.realpath(it["root"]) != os.path.realpath(wt):
-                args.package_worktree.append(f"{pid}={it['root']}")
+            args.package_worktree.append(f"{pid}={it['root']}")
+            # the merge takes the branch: commits on another one, or on a detached head, would go with the worktree
+            if os.path.isdir(it["root"]):
+                rc, shown = dc.git(it["root"], "branch", "--show-current")
+                if rc != 0 or shown.strip() != it["branch"]:
+                    raise dc.Surprise(f"{pid}: {it['root']} has {shown.strip() or 'no branch'} checked out, not {it['branch']}: "
+                                      "nothing is merged; move its commits to that branch and run the call again")
             extra_owned[pid] = [os.path.relpath(o, it["root"]) for o in it.get("owned") or []]
         d.facts["wave_args"] = args.wave_args
+        if not args.branch:
+            dc.require_clean(wt)
+            d.summary = "nothing to merge: every implementer of the wave committed in X"
+            return 0
     if not args.branch:
         # no --branch: the staged implementer payloads (.agent-staging/payloads/*.md) name each package's branch
         found, notes = dc.derive_branches(wt)
@@ -350,6 +362,19 @@ def selftest() -> int:
         c("--wave-args: both merge once the wave owns the path, and both worktrees are removed",
           rc == 0 and os.path.isfile(os.path.join(x3, "src", "reload.py"))
           and not os.path.exists(os.path.join(tmp, "main3-P1")) and not os.path.exists(os.path.join(tmp, "main3-P2")))
+        with open(wave_file, "w", encoding="utf-8") as fh:
+            json.dump([{"label": "FIX-P1", "branch": "fix/w-5-deferred", "root": x3, "owned": []}], fh)
+        rc, out = dc.run_self("merge_packages.py", *wa, env=env)
+        c("--wave-args: a wave that ran in X alone has nothing to merge", rc == 0 and "nothing to merge" in out)
+        w = os.path.join(tmp, "main3-P3")
+        dc.fixture_git(main3, "worktree", "add", "-q", "-b", "fix/w-5-deferred-p3", w, "fix/w-5-deferred")
+        dc.fixture_git(w, "checkout", "-q", "--detach")
+        dc.fixture_commit(w, "src/flush.py", "x = 2\n", "a fix on a detached head")
+        with open(wave_file, "w", encoding="utf-8") as fh:
+            json.dump([{"label": "FIX-P1", "branch": "fix/w-5-deferred-p3", "root": w, "owned": []}], fh)
+        rc, out = dc.run_self("merge_packages.py", *wa, env=env)
+        c("--wave-args: a package worktree off its branch stops the merge and stays, so its commits are not dropped",
+          rc == 2 and "no branch checked out" in out and os.path.isdir(w))
     return c.report()
 
 

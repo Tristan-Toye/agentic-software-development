@@ -44,9 +44,9 @@ What it does, in order (every step is safe to run again):
 6. Writes the change-request document `<worktree>/.agent-staging/fix-deferred/crs-<ID>.md`
    (one `## CR-n` per direct item, with a `- Tests:` line: the proving test's file or test project,
    which the fix package owns), runs check_crs.py on it and compose_payloads.py --crs
-   `--group-conflicts --package-worktrees`: packages that share a path become one, and each package
-   gets its own worktree `<worktree>-<PKG>` (branch `fix/<ID>-deferred-<pkg>`), so Step 4 runs them
-   concurrently and merges them with merge_packages.py `--wave-args`.
+   `--group-conflicts --package-worktrees`: packages that share a path become one, and two or more
+   packages get a worktree `<worktree>-<PKG>` each (branch `fix/<ID>-deferred-<pkg>`), so Step 4 runs them
+   concurrently and merges them with merge_packages.py `--wave-args`; one package works in `<worktree>`.
 7. Saves its facts in `R/.discovery/deferred/<ID>.fix.json` for fix_deferred_pr.py and prints:
 
        WORKTREE: <path>
@@ -758,7 +758,7 @@ def prepare(args) -> int:
             rc = 1
         else:
             files = [l.split(" -> ")[1].split(" sha ")[0] for l in comp.splitlines() if " -> " in l]
-            out += [l for l in comp.splitlines() if l.startswith("GROUPED")]
+            out += [l for l in comp.splitlines() if l.startswith(("GROUPED", "SEQUENTIAL"))]
             out.append(f"PAYLOADS: {wave} — " + ", ".join(files))
             st["crs"], st["wave"] = crs, wave
     with open(state_path(root, did), "w", encoding="utf-8") as fh:
