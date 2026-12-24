@@ -100,7 +100,8 @@ Language server sessions are limited machine-wide (per user, all processes): COD
 ones (default 1) and CODE_NAV_RA_SLOTS rust-analyzer ones (default 2). A call that gets no slot within
 CODE_NAV_TSLS_SLOT_WAIT / CODE_NAV_RA_SLOT_WAIT seconds (default 10, counted against --timeout) says
 `busy: N sessions running` and answers by name search. The slot files are flocks under
-~/.cache/asd/code-nav-slots, so a holder that dies frees its slot.
+~/.cache/asd/code-nav-slots (a per-user temp directory when that cannot be written), so a holder that dies
+frees its slot.
 
 For TypeScript and JavaScript it starts `typescript-language-server --stdio` (CODE_NAV_TSLS_CMD replaces
 the command) in the repository root, one server per call: incoming calls of a function, references of a

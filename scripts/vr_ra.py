@@ -7,7 +7,9 @@ deadline. The transport is lsp_client.LspClient: every wait is bounded by
 CODE_NAV_RA_MAX_MB of resident memory (default 4096), the server's process
 group is killed and RaError is raised. At most CODE_NAV_RA_SLOTS sessions
 (default 2) run on the machine; one that gets no slot within
-CODE_NAV_RA_SLOT_WAIT seconds (default 10) raises RaError `busy`. Stdlib only. For whole-repo builds `outgoing_for_file(rel)` batches one file (documentSymbol, then the
+CODE_NAV_RA_SLOT_WAIT seconds (default 10) raises RaError `busy`. Whole-repo
+builds pass `batch_limits()`: the same slots, a 600 s wait outside the deadline
+(VR_RA_SLOT_WAIT) and no memory cap unless VR_RA_MAX_MB sets one. Stdlib only. For whole-repo builds `outgoing_for_file(rel)` batches one file (documentSymbol, then the
 outgoing calls of each fn), `set_deadline(s)` resets the clock per file, requests retry on "content modified"
 (-32801/-32802), and `options=FAST_OPTIONS` (build scripts, proc macros, check-on-save and cache priming off, verified in the
 rust-analyzer manual) keeps indexing to seconds; calls visible only in macro-expanded code are then missed. D0 measured 16 s to the first answer and 3 GB RSS on
@@ -23,7 +25,7 @@ Items are {"name","path","line","col","detail"}; `path` is absolute, `line` and
 range starts at the doc comment, the selection range at the name).
 
     vr_ra.py --selftest        (starts a fake LSP server from this same file)
-    vr_ra.py --fake-server [hang|hog|modified]   (used by the selftest)
+    vr_ra.py --fake-server [hang|hog|modified|noinit]   (used by the selftest)
 """
 
 from __future__ import annotations
@@ -34,11 +36,12 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from urllib.parse import urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from lsp_client import SLOT_DIR_ENV, SLOT_WAIT, LspClient, LspError, cap_mb, env_seconds, path_of, take_slot, uri_of  # noqa: E402
+from lsp_client import SLOT_DIR_ENV, SLOT_WAIT, LspClient, LspError, cap_mb, env_seconds, path_of, read_message, take_slot, uri_of, write_message  # noqa: E402
 
 
 # Initialization options for a whole-repo batch run (vr_refresh.py). Names are the rust-analyzer settings without
@@ -84,6 +87,16 @@ RA_MAX_MB_DEFAULT = 4096
 RA_SLOTS_ENV = "CODE_NAV_RA_SLOTS"
 RA_SLOTS_DEFAULT = 2
 RA_SLOT_WAIT_ENV = "CODE_NAV_RA_SLOT_WAIT"
+BATCH_MAX_MB_ENV = "VR_RA_MAX_MB"  # 0 (the default): no cap
+BATCH_SLOT_WAIT_ENV = "VR_RA_SLOT_WAIT"
+BATCH_SLOT_WAIT = 600.0
+
+
+def batch_limits() -> dict:
+    """The limits of a whole-repo build (vr_extract, vr_refresh), for RaClient: no memory cap unless VR_RA_MAX_MB
+    sets one, and a long wait for one of the same machine-wide slots, outside the session's deadline."""
+    return {"max_rss_mb": cap_mb(BATCH_MAX_MB_ENV, 0), "slot_wait": env_seconds(BATCH_SLOT_WAIT_ENV, BATCH_SLOT_WAIT),
+            "wait_in_deadline": False}
 
 
 class RaClient(LspClient):
@@ -91,9 +104,14 @@ class RaClient(LspClient):
     error_class = RaError
     slot_set = "ra"
 
-    def __init__(self, root: str, cmd=("rust-analyzer",), timeout: float = 120.0, options: dict | None = None):
-        super().__init__(root, cmd, timeout, max_rss_mb=cap_mb(RA_MAX_MB_ENV, RA_MAX_MB_DEFAULT),
-                         slots=cap_mb(RA_SLOTS_ENV, RA_SLOTS_DEFAULT), slot_wait=env_seconds(RA_SLOT_WAIT_ENV, SLOT_WAIT))
+    def __init__(self, root: str, cmd=("rust-analyzer",), timeout: float = 120.0, options: dict | None = None,
+                 max_rss_mb: int | None = None, slot_wait: float | None = None, wait_in_deadline: bool = True):
+        """The limits left None are those of one interactive lookup; batch callers pass `batch_limits()`."""
+        super().__init__(root, cmd, timeout,
+                         max_rss_mb=cap_mb(RA_MAX_MB_ENV, RA_MAX_MB_DEFAULT) if max_rss_mb is None else max_rss_mb,
+                         slots=cap_mb(RA_SLOTS_ENV, RA_SLOTS_DEFAULT),
+                         slot_wait=env_seconds(RA_SLOT_WAIT_ENV, SLOT_WAIT) if slot_wait is None else slot_wait,
+                         wait_in_deadline=wait_in_deadline)
         self.options = options
         self.quiescent = False
         self.version = None
@@ -104,14 +122,19 @@ class RaClient(LspClient):
 
     # -- lifecycle
     def start(self) -> "RaClient":
+        try:
+            self._start()
+        except BaseException:  # a failed start leaves no server, no slot and no private cargo home
+            self.dispose()
+            self._drop_home()
+            raise
+        return self
+
+    def _start(self) -> None:
         env = None
         if self.options and self.cmd and self.cmd[0] == "rust-analyzer":
             env, self._home = _private_cargo_home()
-        try:
-            self.spawn(env)
-        except RaError:
-            self.close()
-            raise
+        self.spawn(env)
         uri = uri_of(self.root)
         r = self._request("initialize", {
             "processId": os.getpid(), "rootUri": uri, "initializationOptions": self.options or {},
@@ -121,18 +144,20 @@ class RaClient(LspClient):
                                               "documentSymbol": {"hierarchicalDocumentSymbolSupport": True}}},
             "workspaceFolders": [{"uri": uri, "name": "ws"}]})
         self.version = (r.get("result", {}).get("serverInfo") or {}).get("version")
-        self._send({"jsonrpc": "2.0", "method": "initialized", "params": {}})
-        return self
+        self.notify("initialized", {})
 
     def close(self) -> None:
         try:
             self._close()
         finally:
             self.dispose()
-            home = getattr(self, "_home", None)
-            if home:
-                shutil.rmtree(home, ignore_errors=True)
-                self._home = None
+            self._drop_home()
+
+    def _drop_home(self) -> None:
+        home = getattr(self, "_home", None)
+        if home:
+            shutil.rmtree(home, ignore_errors=True)
+            self._home = None
 
     def _close(self) -> None:
         if not self._proc or self._proc.poll() is not None:
@@ -140,7 +165,7 @@ class RaClient(LspClient):
         try:
             self._deadline = time.time() + 10
             self._request("shutdown", {})
-            self._send({"jsonrpc": "2.0", "method": "exit"})
+            self.notify("exit", {})
             self._proc.wait(timeout=10)
         except (RaError, subprocess.TimeoutExpired):
             self.kill()
@@ -166,8 +191,8 @@ class RaClient(LspClient):
         full = os.path.join(self.root, rel_path)
         with open(full, encoding="utf-8") as fh:
             text = fh.read()
-        self._send({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {
-            "textDocument": {"uri": uri_of(full), "languageId": "rust", "version": 1, "text": text}}})
+        self.notify("textDocument/didOpen", {
+            "textDocument": {"uri": uri_of(full), "languageId": "rust", "version": 1, "text": text}})
         pos = {"textDocument": {"uri": uri_of(full)}, "position": {"line": line - 1, "character": col - 1}}
         item = None
         while item is None:
@@ -198,8 +223,8 @@ class RaClient(LspClient):
         with open(full, encoding="utf-8") as fh:
             text = fh.read()
         uri = uri_of(full)
-        self._send({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {
-            "textDocument": {"uri": uri, "languageId": "rust", "version": 1, "text": text}}})
+        self.notify("textDocument/didOpen", {
+            "textDocument": {"uri": uri, "languageId": "rust", "version": 1, "text": text}})
         params = {"textDocument": {"uri": uri}, "position": {"line": line - 1, "character": col - 1},
                   "context": {"includeDeclaration": True}}
         while True:
@@ -243,8 +268,8 @@ class RaClient(LspClient):
         was_resolved = getattr(self, "_resolved", False)
         if getattr(self, "_proven", False):
             tries = min(tries, 2)   # the server has answered before: an empty answer is a real one (no 15-30 s stall)
-        self._send({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {
-            "textDocument": {"uri": uri, "languageId": "rust", "version": 1, "text": text}}})
+        self.notify("textDocument/didOpen", {
+            "textDocument": {"uri": uri, "languageId": "rust", "version": 1, "text": text}})
         try:
             syms = None
             for _ in range(tries):
@@ -298,7 +323,7 @@ class RaClient(LspClient):
             return res
         finally:
             try:
-                self._send({"jsonrpc": "2.0", "method": "textDocument/didClose", "params": {"textDocument": {"uri": uri}}})
+                self.notify("textDocument/didClose", {"textDocument": {"uri": uri}})
             except RaError:
                 pass
 
@@ -314,21 +339,10 @@ def fake_server(mode: str = "") -> None:
     state = {"root": "/", "prepared": 0}
 
     def read():
-        h = {}
-        while True:
-            line = inp.readline()
-            if not line:
-                return None
-            if line == b"\r\n":
-                break
-            k, _, v = line.decode().partition(":")
-            h[k.lower()] = v.strip()
-        return json.loads(inp.read(int(h["content-length"])))
+        return read_message(inp)
 
     def send(m):
-        b = json.dumps(m).encode()
-        out.write(b"Content-Length: %d\r\n\r\n" % len(b) + b)
-        out.flush()
+        write_message(out, m)
 
     def item(name, path, line):
         pos = {"line": line - 1, "character": 7}
@@ -341,7 +355,9 @@ def fake_server(mode: str = "") -> None:
         if m is None:
             return
         meth, rid = m.get("method"), m.get("id")
-        if meth == "initialize":
+        if meth == "initialize" and mode == "noinit":
+            send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32603, "message": "no workspace"}})
+        elif meth == "initialize":
             state["root"] = urlparse(m["params"]["rootUri"]).path
             send({"jsonrpc": "2.0", "id": rid, "result": {"capabilities": {}, "serverInfo": {"name": "fake-ra", "version": "0.0.fake"}}})
         elif meth == "textDocument/prepareCallHierarchy":
@@ -416,8 +432,34 @@ def _selftest() -> int:
         except RaError as exc:
             if "busy: 2 sessions running" not in str(exc):
                 fails.append("busy: %s" % exc)
-        for fd in held:
-            os.close(fd)
+        # a batch run waits for a slot outside its deadline and has no memory cap unless VR_RA_MAX_MB sets one
+        os.environ[RA_MAX_MB_ENV] = "1"
+        release = threading.Timer(1.5, lambda: [os.close(fd) for fd in held])
+        release.start()
+        try:
+            with RaClient(d, cmd=[sys.executable, me, "--fake-server"], timeout=1, **batch_limits()) as ra:
+                if ra.max_rss_mb != 0 or ra._deadline - time.time() < 0.2:
+                    fails.append("batch limits: cap %s, %.1f s left" % (ra.max_rss_mb, ra._deadline - time.time()))
+        except RaError as exc:
+            fails.append("batch run did not wait for a slot: %s" % exc)
+        finally:
+            release.join()
+            del os.environ[RA_MAX_MB_ENV]
+        os.environ[RA_SLOTS_ENV] = "1"
+        ra = RaClient(d, cmd=[sys.executable, me, "--fake-server", "noinit"], timeout=10)
+        try:
+            ra.start()
+            fails.append("a failed initialize was accepted")
+        except RaError:
+            pass
+        del os.environ[RA_SLOTS_ENV]
+        if ra._proc.poll() is None:
+            fails.append("a failed initialize left the server running")
+        freed = take_slot("ra", 1, 0)
+        if freed is None:
+            fails.append("a failed initialize kept the slot")
+        else:
+            os.close(freed)
         os.makedirs(os.path.join(d, "crates/a/src"))
         with open(os.path.join(d, "crates/a/src/lib.rs"), "w") as fh:
             fh.write("\n" * 30)
@@ -481,7 +523,7 @@ def _selftest() -> int:
 
 if __name__ == "__main__":
     if "--fake-server" in sys.argv:
-        fake_server("hang" if "hang" in sys.argv else "hog" if "hog" in sys.argv else "modified" if "modified" in sys.argv else "")
+        fake_server("noinit" if "noinit" in sys.argv else "hang" if "hang" in sys.argv else "hog" if "hog" in sys.argv else "modified" if "modified" in sys.argv else "")
     elif "--selftest" in sys.argv:
         sys.exit(_selftest())
     else:

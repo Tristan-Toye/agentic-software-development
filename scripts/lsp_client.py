@@ -53,16 +53,60 @@ def path_of(uri: str) -> str:
     return unquote(urlparse(uri).path)
 
 
+def write_message(stream, msg: dict) -> None:
+    """One JSON-RPC message with its Content-Length header, flushed."""
+    body = json.dumps(msg).encode()
+    stream.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
+    stream.flush()
+
+
+def read_message(stream) -> dict | None:
+    """The next message of `stream`, or None at its end. A broken header or body raises KeyError or ValueError."""
+    headers = {}
+    while True:
+        line = stream.readline()
+        if not line:
+            return None
+        if line == b"\r\n":
+            break
+        k, _, v = line.decode().partition(":")
+        headers[k.lower()] = v.strip()
+    return json.loads(stream.read(int(headers["content-length"])))
+
+
 def slot_dir() -> str:
     """One directory per user, whatever HOME a sandboxed or per-account session sets."""
-    return os.environ.get(SLOT_DIR_ENV) or os.path.join(pwd.getpwuid(os.getuid()).pw_dir, ".cache", "asd", "code-nav-slots")
+    if os.environ.get(SLOT_DIR_ENV):
+        return os.environ[SLOT_DIR_ENV]
+    try:
+        home = pwd.getpwuid(os.getuid()).pw_dir
+    except KeyError:  # a uid with no user entry (a container)
+        home = os.path.expanduser("~")
+    return os.path.join(home, ".cache", "asd", "code-nav-slots")
+
+
+def usable_slot_dir(slot_set: str) -> str:
+    """`slot_dir`, or a per-user directory under the temp dir when its slot files cannot be created or written (a
+    sandbox with a read-only home)."""
+    fallback = os.path.join(tempfile.gettempdir(), "asd-code-nav-slots-%d" % os.getuid())
+    folders = (slot_dir(), fallback)
+    for folder in folders:
+        try:
+            os.makedirs(folder, mode=0o700, exist_ok=True)
+            if folder == fallback and os.stat(folder).st_uid != os.getuid():
+                raise PermissionError("%s belongs to another user" % folder)
+            os.close(os.open(os.path.join(folder, "%s-0.lock" % slot_set), os.O_RDWR | os.O_CREAT, 0o600))
+            return folder
+        except OSError:
+            if folder == folders[-1]:
+                raise
+    return fallback
 
 
 def take_slot(slot_set: str, slots: int, wait: float) -> int | None:
     """An open descriptor that holds one of the `slots` slot files of `slot_set` (close it to release), or None when
     all stayed held for `wait` seconds."""
-    folder = slot_dir()
-    os.makedirs(folder, exist_ok=True)
+    folder = usable_slot_dir(slot_set)
     until = time.time() + wait
     while True:
         for n in range(slots):
@@ -121,7 +165,9 @@ class LspClient:
     slot_set = ""
 
     def __init__(self, root: str, cmd, timeout: float, max_rss_mb: int = 0, rss_reader=group_rss_mb,
-                 slots: int = 0, slot_wait: float = SLOT_WAIT):
+                 slots: int = 0, slot_wait: float = SLOT_WAIT, wait_in_deadline: bool = True):
+        self.wait_in_deadline = wait_in_deadline
+        self._reader_thread = None
         self.slots = slots
         self.slot_wait = slot_wait
         self._slot = None
@@ -144,15 +190,18 @@ class LspClient:
     # -- process
     def spawn(self, env: dict | None = None) -> None:
         """Take a slot, then start the server and its guard and watcher. The deadline of the session starts here,
-        so the wait for a slot counts against it."""
+        so the wait for a slot counts against it; with `wait_in_deadline` off (a batch run) it starts after the slot."""
         self._deadline = time.time() + self.timeout
         if self.slots > 0 and self._slot is None:
             try:
-                self._slot = take_slot(self.slot_set, self.slots, max(0.0, min(self.slot_wait, self.timeout)))
+                wait = min(self.slot_wait, self.timeout) if self.wait_in_deadline else self.slot_wait
+                self._slot = take_slot(self.slot_set, self.slots, max(0.0, wait))
             except OSError as exc:
                 raise self.error_class("cannot use the slot files: %s" % exc)
             if self._slot is None:
                 raise self.error_class("busy: %d sessions running" % self.slots)
+        if not self.wait_in_deadline:
+            self._deadline = time.time() + self.timeout
         self._stderr = tempfile.TemporaryFile()
         try:
             self._proc = subprocess.Popen(self.cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -166,7 +215,8 @@ class LspClient:
         except OSError as exc:
             self.kill()
             raise self.error_class("cannot start the guard of %s: %s" % (self.name, exc))
-        threading.Thread(target=self._reader, daemon=True).start()
+        self._reader_thread = threading.Thread(target=self._reader, daemon=True)
+        self._reader_thread.start()
         threading.Thread(target=self._watch, daemon=True).start()
 
     def _watch(self) -> None:
@@ -202,7 +252,11 @@ class LspClient:
                 self._proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 pass
-            for stream in (self._proc.stdin, self._proc.stdout):
+            if self._reader_thread:
+                self._reader_thread.join(timeout=5)
+            # closing stdout under a reader still blocked in it (a grandchild holds the pipe) would block here
+            reading = self._reader_thread is not None and self._reader_thread.is_alive()
+            for stream in (self._proc.stdin, None if reading else self._proc.stdout):
                 try:
                     if stream:
                         stream.close()
@@ -239,14 +293,12 @@ class LspClient:
         return "%s exited%s" % (self.name, ": " + last if last else "")
 
     def _send(self, msg: dict) -> None:
-        body = json.dumps(msg).encode()
         stdin = self._proc.stdin if self._proc else None
         if stdin is None:
             raise self.error_class("language server is not running")
         self._writing = True
         try:
-            stdin.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
-            stdin.flush()
+            write_message(stdin, msg)
         except (BrokenPipeError, OSError, ValueError) as exc:
             raise self.error_class(self._failure or "%s (%s)" % (self._exit_text(), exc))
         finally:
@@ -259,16 +311,10 @@ class LspClient:
         out = self._proc.stdout if self._proc else None
         try:
             while out is not None:
-                headers = {}
-                while True:
-                    line = out.readline()
-                    if not line:
-                        return
-                    if line == b"\r\n":
-                        break
-                    k, _, v = line.decode().partition(":")
-                    headers[k.lower()] = v.strip()
-                self._q.put(json.loads(out.read(int(headers["content-length"]))))
+                msg = read_message(out)
+                if msg is None:
+                    return
+                self._q.put(msg)
         except (KeyError, ValueError, OSError):
             return
         finally:
@@ -405,6 +451,14 @@ def _selftest() -> int:
         p.wait()
         if not (os.path.exists(pidfile) and gone(int(open(pidfile).read()))):
             fails.append("the server's group outlived a killed owner")
+
+        blocked = os.path.join(d, "not-a-dir")
+        open(blocked, "w").close()
+        os.environ[SLOT_DIR_ENV] = blocked
+        fallback = os.path.join(tempfile.gettempdir(), "asd-code-nav-slots-%d" % os.getuid())
+        if usable_slot_dir("selftest") != fallback:
+            fails.append("an unusable slot dir has no fallback")
+        os.environ[SLOT_DIR_ENV] = os.path.join(d, "slots")
 
         client = LspClient(d, [sys.executable, "-c", "import sys; sys.exit('no node here')"], timeout=10)
         try:

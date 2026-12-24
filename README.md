@@ -361,7 +361,9 @@ Language server sessions are limited across every process on the machine: one
 TypeScript session (`CODE_NAV_TSLS_SLOTS`) and two rust-analyzer sessions
 (`CODE_NAV_RA_SLOTS`) at once. A call that gets no slot within 10 s
 (`CODE_NAV_TSLS_SLOT_WAIT`, `CODE_NAV_RA_SLOT_WAIT`) says it is busy and
-answers by name search.
+answers by name search. The whole-repo builds (`vr_extract`, `vr_refresh`) take
+the same rust-analyzer slots but wait up to 600 s (`VR_RA_SLOT_WAIT`) and have
+no memory cap unless `VR_RA_MAX_MB` sets one.
 
 The profile splits the tools into two groups:
 

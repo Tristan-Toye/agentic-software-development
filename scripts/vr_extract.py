@@ -57,7 +57,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import vr_graph  # noqa: E402
-from vr_ra import RaClient, RaError  # noqa: E402
+from vr_ra import RaClient, RaError, batch_limits  # noqa: E402
 
 VERSION = "1.0.0"
 # The one source of truth for how cargo-modules is told what to read (VC-06, rules R1/R2 of vr_c3_agree.py: c3 reads every file, so
@@ -447,7 +447,7 @@ def layer_calls(specs, pkgs, root: str, ws_root: str, files: _Files, timeout: fl
     hits, missing = find_functions(specs, pkgs, ws_root, files)
     if not hits:
         return [], [], {"status": "skipped", "reason": "function(s) not found: " + ", ".join(missing)}, []
-    factory = ra_factory or (lambda r, t: RaClient(r, timeout=t))
+    factory = ra_factory or (lambda r, t: RaClient(r, timeout=t, **batch_limits()))
     nodes, edges, ids = {}, {}, {}
     try:
         with factory(ws_root, timeout) as ra:

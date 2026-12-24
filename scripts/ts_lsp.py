@@ -7,18 +7,17 @@ one tsserver, and keeps a request from being answered by the syntax server while
 --max-old-space-size) is the cap less 1024 MB, room for the rest of the process tree. Stdlib only.
 
     ts_lsp.py --selftest
-    ts_lsp.py --fake-server [hang|hog|crash]   (used by the selftests)
+    ts_lsp.py --fake-server [hang|hog|crash|noinit]   (used by the selftests)
 """
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from lsp_client import SLOT_DIR_ENV, LspClient, LspError, path_of, uri_of  # noqa: E402
+from lsp_client import SLOT_DIR_ENV, LspClient, LspError, path_of, read_message, take_slot, uri_of, write_message  # noqa: E402
 
 LANGUAGE_ID = {".tsx": "typescriptreact", ".jsx": "javascriptreact", ".js": "javascript", ".mjs": "javascript", ".cjs": "javascript"}
 
@@ -47,6 +46,14 @@ class TsClient(LspClient):
     slot_set = "tsls"
 
     def start(self, tsserver_lib: str | None = None) -> "TsClient":
+        try:
+            self._start(tsserver_lib)
+        except BaseException:  # a failed start leaves no server and no slot
+            self.dispose()
+            raise
+        return self
+
+    def _start(self, tsserver_lib: str | None) -> None:
         self.spawn()
         tsserver: dict = {"useSyntaxServer": "never"}
         if tsserver_lib:
@@ -59,7 +66,6 @@ class TsClient(LspClient):
                                       "preferences": {"disableSuggestions": True, "includeCompletionsForModuleExports": False}},
             "capabilities": {"textDocument": {"callHierarchy": {}, "references": {}}}})
         self.notify("initialized", {})
-        return self
 
     def open(self, path: str, text: str) -> None:
         self.notify("textDocument/didOpen", {"textDocument": {
@@ -105,21 +111,10 @@ def fake_server(mode: str = "") -> None:
     root, asked, hog = "/", None, None
 
     def read():
-        headers = {}
-        while True:
-            line = inp.readline()
-            if not line:
-                return None
-            if line == b"\r\n":
-                break
-            k, _, v = line.decode().partition(":")
-            headers[k.lower()] = v.strip()
-        return json.loads(inp.read(int(headers["content-length"])))
+        return read_message(inp)
 
     def send(m):
-        b = json.dumps(m).encode()
-        out.write(b"Content-Length: %d\r\n\r\n" % len(b) + b)
-        out.flush()
+        write_message(out, m)
 
     def rng(line, a, b):
         return {"start": {"line": line, "character": a}, "end": {"line": line, "character": b}}
@@ -142,7 +137,9 @@ def fake_server(mode: str = "") -> None:
         if m is None:
             return
         meth, rid, params = m.get("method"), m.get("id"), m.get("params") or {}
-        if meth == "initialize":
+        if meth == "initialize" and mode == "noinit":
+            send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32603, "message": "no project"}})
+        elif meth == "initialize":
             root = path_of(params["rootUri"])
             send({"jsonrpc": "2.0", "id": rid, "result": {"capabilities": {}}})
         elif meth in ("textDocument/prepareCallHierarchy", "textDocument/references"):
@@ -190,6 +187,17 @@ def _selftest() -> int:
                 fails.append("references: %r" % c.references(path, 1, 16))
         finally:
             c.dispose()
+        c = client("noinit", slots=1)
+        try:
+            c.start()
+            fails.append("a failed initialize was accepted")
+        except TsError:
+            pass
+        freed = take_slot("tsls", 1, 0)
+        if c._proc.poll() is None or freed is None:
+            fails.append("a failed initialize left the server running or kept the slot")
+        if freed is not None:
+            os.close(freed)
         for mode, want, kw in (("hang", "timed out after 2 s", {"timeout": 2}), ("hog", "memory cap 80 MB", {"max_rss_mb": 80}),
                                ("crash", "no node pinned here", {})):
             c = client(mode, **kw)
