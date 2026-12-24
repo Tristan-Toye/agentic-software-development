@@ -209,7 +209,7 @@ The life of the docs in one build:
 | Phase 2 to the end of Phase 5 | The contract commit, the fan-out, the merges. Every gate run (`run_gates.py`) skips the lint gates (`SKIP <gate> — deferred`) and prints `CONTRACT-DOCS: present`. Lint would only report the docs. | In the stubs and in the merged files. |
 | Before the first push | `strip_contract_docs.py --root X --dossier <ID>`, then the round check (`run_gates.py --round`), whose lint gates run for the first time (`CONTRACT-DOCS: none in the tree`), then a commit `strip contract docs` through the hooks, then the push. Log `CONTRACT-DOCS: stripped <N> comment(s) on <sha>`. | Removed from the tree, and the `promise:` citation lines of the build's test files with them. |
 | Every gate run after the strip | The lint gates run as written. A comment an implementer added anywhere fails them, as the repository's CI would. | None. |
-| After the strip | Arbitration, fix rounds, review, the PR. The contract comes from the dossier's `## Contract` section, and a ruling quotes it. Payloads take it as they already do after the merge: from that section, or a test author's from the contract commit (`compose_payloads.py --contract-ref`). A row-3 contract fix goes into the dossier and the payloads, never into a file. | Only in the dossier, and in the commits before the strip. |
+| After the strip | Arbitration, fix rounds, review, the PR. The contract comes from the dossier's `## Contract` section, and a ruling quotes it. Payloads take it as they already do after the merge: from that section, or a test author's from the contract commit (`compose_payloads.py --contract-ref`). A row-3 contract fix goes into the dossier and the payloads, never into a file by hand; `restore_contract_docs.py` then writes it into the working tree. | In the dossier, in the commits before the strip, and in restored working trees. |
 
 The first push is in Phase 6 under the `ci` and `stub` suite runners (the push
 that opens the draft PR), and in Phase 9 under `local`. Each later push is
@@ -221,11 +221,28 @@ guarded, so a fix that adds a doc comment again cannot ship it:
 - **`gate_commit.py --push`** and **`fix_deferred_pr.py`** refuse the push
   the same way, before they call git.
 - All three call `strip_contract_docs.push_refusal`, and all three fail open:
-  an error never blocks a push.
+  an error blocks a push only from a restored worktree.
 
 The other scripts that push (`merge_dossier.py`, `ci_recover.py`,
 `stub_sync_pr.py`, `map_refresh_pr.py`, `land_stub.py`) push merges or
 records of branches that were already guarded, so they are not changed.
+
+A later round has the comments in its working tree: `restore_contract_docs.py
+--root <worktree> --dossier <ID>` writes each one from `## Contract` above its
+member where it is now, and prints `NOT-RESTORED` for one it cannot place. It
+sets a required git filter that only restored worktrees run (local
+configuration, `info/attributes`, two files in the worktree's git directory; no
+tracked file), so `git add` stores a restored worktree's files without the
+contract comments, and `git status` stays quiet. Every other byte is stored as
+it is: an edited comment, another added doc comment or a `promise:` citation is
+for lint and `strip_contract_docs.py` to refuse. A file the filter cannot read
+with certainty is stored unchanged. When the plugin has moved,
+`git add` fails and names the restore command that repairs it. Run it again after a merge, a rebase or a contract
+amendment. `run_gates.py` takes the comments out while it runs; when a commit
+hook refuses them, run `strip_contract_docs.py`, commit, then restore again,
+and never bypass the hook. `--remove` takes the contract comments and the filter away (`LEFT` names a file
+that keeps another doc comment), and
+removing the last restored worktree with `remove_worktree.py` drops the filter.
 
 What the strip removes: a doc comment that the diff from the base adds, on a
 symbol of the contract surface (`contract_surface.py`, or the dossier's

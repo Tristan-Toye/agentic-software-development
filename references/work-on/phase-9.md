@@ -360,7 +360,10 @@
    but not on the runner, another OS), so a green local run does not prove
    the PR is green. Green: log `CI: green on <sha> (<run URL>)`. Red because
    of this change, its tests or its test helpers: treat it as a Phase 6
-   failure. Fix it on this branch, test first, through the implementer flow,
+   failure. Under `contract_docs: strip_before_push`, first run
+   `python3 ${PLUGIN_ROOT}/scripts/restore_contract_docs.py --root <X> --dossier <ID>`
+   (a non-zero exit stops the round), so its agents read the contract in the code.
+   Fix it on this branch, test first, through the implementer flow,
    then push and wait again. Never declare the run done on a red PR. A red
    check this branch does not touch (a network error, or a check that is red
    on the base too): never ask the owner. Re-run its failed jobs yourself

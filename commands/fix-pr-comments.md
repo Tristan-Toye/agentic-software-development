@@ -127,6 +127,7 @@ Never reopen the worktree that produced the PR. `git fetch origin
 <head branch>`, then `git worktree add ../<repo>-<ID>-pr<n> <head branch>`
 from `<R>`. One that an earlier start of this run left is reused. Record the head
 sha as `<fork>`.
+Then run `python3 <S>/restore_contract_docs.py --root <WT> --dossier <ID>`, so this round's agents read each contract in the code; it does nothing under `contract_docs: persistent`, and a non-zero exit stops the round.
 
 ## Step 4 — Fix the kept threads
 

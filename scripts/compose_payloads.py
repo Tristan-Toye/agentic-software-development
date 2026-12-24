@@ -371,6 +371,8 @@ def contract_bytes(paths: list[str], root: str, ref: str | None = None) -> str:
             if rc != 0:
                 absent.append(rel)
                 continue
+            import restore_contract_docs   # a later round: the stub with the comments as the contract has them now
+            body = restore_contract_docs.view(root, rel, body)
             texts.append(pwh.contract_file_text(path, raw, root, body))
             continue
         if not os.path.isfile(path):
@@ -3338,6 +3340,11 @@ def package_worktree(root: str, code: str, branch: str, base: str) -> tuple[str,
     setup = os.path.join(root, ".worktree-setup.sh")
     if os.access(setup, os.X_OK):
         subprocess.run([setup, root, path], capture_output=True, text=True, check=False)
+    import restore_contract_docs
+    try:
+        restore_contract_docs.restore_like(root, path)
+    except Exception as e:
+        raise Refusal("%s: the contract comments could not be restored: %s" % (path, e))
     return path, pkg_branch
 
 

@@ -342,8 +342,9 @@ disagreement between a list and a phase is a defect in the list.
   strip_before_push` it is pushed in the dossier only.** The doc comments
   exist from Phase 2 until the first push, and are stripped before it
   (`strip_contract_docs.py`; Phase 6 under `ci`, Phase 9 under `local`). After
-  the strip, read the contract from the dossier's `## Contract` section, and
-  never write it back into a file as a doc comment. (Phase 6, Phase 9)
+  the strip, the dossier's `## Contract` section is the contract, and only
+  `restore_contract_docs.py` writes it back into files, because what it writes
+  stays out of every commit. (Phase 6, Phase 9)
 - **Uncommitted agent work has no second copy.** No destructive git command
   over a path an agent may hold uncommitted; copy out before any revert or
   delete; an agent that died after staging is committed, never reset.

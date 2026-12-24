@@ -491,3 +491,5 @@ It gets the captures and the criteria, never the code or the diff
 **Write the proof script**, `.discovery/proofs/<ID>/steps.json`, one flow per GUI criterion (format below)
 # The three options are for a blocker the build cannot stack on; with a `stack:` line it builds without asking
 On `built, not merged` start nothing — no worktree, no agent — and report it with the three options:
+# rewritten: restore_contract_docs.py now writes the comments back outside every commit
+never write it back into a file as a doc comment.
