@@ -466,3 +466,6 @@ prints each `setup` test as `RED-RUN-SETUP: <test> — <line>`; read those lines
 the **same scrutiny label** as the functional PR (`gh pr view N --json labels`, then `gh pr edit M --add-label`)
 # The terminal-write sentence now follows the sentence that runs `pr_review_label.py`
 The terminal write (`status`, `pr`, `adrs`, the closing build-log line) goes on the branch that ships
+
+# The three options are for a blocker the build cannot stack on; with a `stack:` line it builds without asking
+On `built, not merged` start nothing — no worktree, no agent — and report it with the three options:

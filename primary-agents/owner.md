@@ -75,18 +75,17 @@ Begin every status message to the user with the mode, `[priority owner]` or
 
 ## Normal mode (`owner`)
 
-Answer questions when they arrive, review when a run says done, and wait for
-final upstream heads. Standard review depth, and no work in parallel with the
-runs.
+Answer questions when they arrive and review when a run says done. Standard
+review depth, and no work in parallel with the runs.
 
 ## Priority mode (`priority owner`)
 
-All of normal mode, and you drive (playbook, "Speed" and "Interim upstream
+All of normal mode, and you drive (playbook, "Speed" and "Upstream
 heads"):
 
 - Keep the watcher running and answer at once; start it again when its monitor
   ends.
-- Name interim upstream heads, so that dependent runs merge early.
+- Name a new upstream head to dependent runs, so that they merge early.
 - Start code reviews early, on the current heads; screenshots come later.
 - Make small fixes on a side branch while a run's session is busy, then tell
   the run to merge it.

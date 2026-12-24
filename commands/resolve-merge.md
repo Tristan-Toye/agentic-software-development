@@ -57,7 +57,7 @@ functional branch.
 
 ## Step 2 — Merge the base in, keep both sides
 
-For the bottom pull request: `before=$(git rev-parse HEAD)` (Step 4 needs it), then `git merge --no-ff origin/<base>` (the stub).
+For the bottom pull request: `before=$(git rev-parse HEAD)` (Step 4 needs it), then `git merge --no-ff origin/<base>` (the stub, or the blocker's branch the pull request is stacked on).
 For each one above it: merge its updated base (the head below it) the same
 way, after that one is pushed. Then resolve each conflict:
 

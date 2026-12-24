@@ -527,7 +527,8 @@ you keep one, check it for these:
 Append-only. One line per event, newest last. Record: each spawn and its
 outcome, each worktree merge, each test-versus-implementation arbitration and
 its ruling, each `CONTRACT-CHANGE:` decision, each review round and its change
-requests, the one-line summary of each structured record below, and anything
+requests, each blocker head the build took (`BLOCKER-HEAD: <id> <branch>@<sha>`),
+the one-line summary of each structured record below, and anything
 that surprised the orchestrator. This section replaces the changelog, the
 review files, and the anomaly log. It is a human view: no gate or tool depends
 on a line in it that a record below also holds.

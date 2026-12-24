@@ -27,7 +27,7 @@ the `result` event ends a turn and the turn's RUNNER: line decides:
                                 `PR RESULT <pr>: merged|closed ..` into the same live process; closed unmerged is the owner's call.
                                 Add `dossier:<ID>` (the dossier being planned) and, under branched_work, every merged PR makes the
                                 runner check whether that dossier's blockers can now be stacked on: once per branch it ends the wait
-                                with `STACK READY <branch>: ..` so the session asks the owner whether to stack or keep waiting
+                                with `STACK READY <branch>: ..` so the session stacks on that branch instead of waiting
     RUNNER: ENV <vm|stack|disk> <detail>
                                 a broken environment (the Lima VM down, a compose service unhealthy, the disk low),
                                 reported instead of asked about; with ASD_STACK_REPAIR=1 (or a /stub run) the runner repairs vm and
@@ -69,7 +69,9 @@ the option is given).
 $ASD_RUNS_DIR (default ~/.agentic/runs): `<key>.jsonl` (append-only updates,
 `runner` lines written here), `<key>.runner.json` {pid, started, state, stage,
 session, questions, claude_pid}, `<key>.checkpoints.json` [{name, summary}],
-`<key>.stderr.log`. $ASD_CLAUDE_BIN overrides the `claude` executable (it may
+`<key>.stderr.log`. A run paused on a network error probes the API host every $ASD_RUNNER_NET_PROBE seconds (default 30,
+a TCP connect; $ASD_RUNNER_PROBE_BIN <host> <port> replaces it, exit 0 = reachable) and ends the pause early when the host
+answers after it did not. $ASD_CLAUDE_BIN overrides the `claude` executable (it may
 carry arguments); $ASD_RUNNER_GRACE (seconds, default 1.5) is how long a stage
 that was handed a second message waits after its first result for another.
 
@@ -95,11 +97,13 @@ import re
 import shlex
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 
 CUT = 3500
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -139,7 +143,7 @@ You run under the dossier runner and nobody reads the terminal.
 - The owner's Start is standing authority (references/owner-questions.md, "What is worth asking"): pushing the dossier's own branch and opening or updating its draft PR into the base or the accepting stub is yes; so is a graduation issue in the plugin repository, and committing a repository rule from this build on the dossier's branch (the PR ratifies it). Carry out the readings, defaults and rulings the dossier already records; never ask to confirm them. Ask only technical, architectural or product design questions the dossier leaves open, issues you cannot resolve in scope, and actions outside that authority (a merge, except a /stub run's own pull requests into its stub, which it merges with scripts/stub_own_merge.py and never asks about; a push to a protected branch, a force-push, ticket writes (Jira or Linear), deleting what is not the run's own). Do the authorized ones, log them, and name them in your next update.
 - The plugin's references (`references/work-on/phase-*.md`, `formats/*`, `runner.md`) are long and the same in every stage: read only the section your step needs (`ref_section` with the document's short name, `phase-4` or `formats/dossier`, and a heading or `--list`), not whole files; the phase file you start a phase with is the one you read whole, and never the same section twice in one stage.
 - Each message you send re-reads the whole context, so send fewer messages: put tool calls that do not depend on each other (reads, lookups, script calls) in one message, and commands that must run in order in one Bash call joined with `&&`. A question about the repository that needs more than two reads goes to the `code-scout` agent.
-- Phase 2 takes its stub from `python3 scripts/stub_target.py --root R --dossier ID` (the plugin's scripts; a dossier with `batch: X` gets `feature/X` alone, and another batch's integration never makes it wait). Exit 3 (`wait <stub>`) means that stub is being integrated and no new one may be cut until it is in development: end the turn with the line `RUNNER: WAITING stub`; the runner waits without tokens and sends `STUB READY: <branch>` once the new stub is cut. Never cut a stub yourself. With `delivery.flows.branched_work` in the profile, a batch whose stub PR is open is joined (the script prints its branch; your PR goes into it), and a dossier stacked on a done blocker gets that blocker's branch as base and PR base; it never waits for a merge into the base.
+- Phase 2 takes its stub from `python3 scripts/stub_target.py --root R --dossier ID` (the plugin's scripts; a dossier with `batch: X` gets `feature/X` alone, and another batch's integration never makes it wait). Exit 3 (`wait <stub>`) means that stub is being integrated and no new one may be cut until it is in development: end the turn with the line `RUNNER: WAITING stub`; the runner waits without tokens and sends `STUB READY: <branch>` once the new stub is cut. Never cut a stub yourself. With `delivery.flows.branched_work` in the profile, a batch whose stub PR is open is joined (the script prints its branch; your PR goes into it), and a dossier stacked on a done blocker gets that blocker's branch as base and PR base; it never waits for that branch to be final or for a merge into the base.
 - A broken environment (the Lima VM stopped or unreachable, a shared docker compose service unhealthy, the disk low) is not an owner question: end the turn with the single line `RUNNER: ENV <vm|stack|disk> <short detail>` and nothing after it. The runner repairs vm and stack when the owner enabled that and answers `RUNNER ENV <kind>: repaired ...` (carry on) or `RUNNER ENV vm: not repaired ...` (then ask the owner as usual). For `stack` the runner never answers with an owner question: a bring-up that a foreign or leftover compose project refuses (`foreign_project_state owner=...`, `suite_window_active holder=...`) is reported as `RUNNER: ENV stack <the refusal line>`; the runner tears a leftover project down itself when it can prove it dead and answers `repaired`, otherwise it answers to skip your live stack tests, defer those criteria to the /stub full suite and head the PR note with `STACK-ENV: skipped — ...`. You never tear down, bring up or restart a shared stack project yourself (opmode-stack.sh, up.sh, compose) and never ask the owner about it. In a /stub run the runner never answers `stack` with an owner question either: it copies the stack's untracked settings into the stack checkout, hands a project the main checkout owns over to the stack checkout when that is safe, answers `repaired` only after proving the project owner and the env script's settings file, and otherwise ends the run itself with the status `STACK-ENV: stopped \u2014 <reason>`; a stack ownership or settings failure is never an owner question. A disk is never repaired automatically. A stale shared fake-llm fixture is the runner's: run tests through `run_tests.py --vm` (it rebuilds from the persistent checkout or skips the DB tests under `STACK-ENV: skipped`); never rebuild or restart a shared stack service from your worktree, and never ask the owner about it.
 - End each stage with its phase_checkpoint call and then, as the last line of your reply, `RUNNER: STAGE-DONE <stage name>`, and stop. The next stage starts in a new process from the run's resume block, which that checkpoint writes: its summary is the whole hand-off, so a checkpoint that closes a phase (or step) names the next one in its `NEXT:` line and holds what the next phase must not rediscover.
 - `RUNNER KEEPALIVE: ...` is the runner keeping the prompt cache warm while you wait: reply with exactly `OK` and do nothing else (no tool call, no RUNNER: line, no change to your plan).
@@ -175,6 +179,10 @@ AUTH_RETRIES = 16
 # Cloudflare block and not a failure of the run. A run that can start a fresh session moves to a signed-in account; one that
 # must resume its session waits for the owner to sign the account in again (see Runner.logged_out_wait).
 LOGGED_OUT_RE = re.compile(r"Not logged in|run /login|Invalid API key", re.I)
+# A run paused on a network error probes the API host every NET_PROBE_S seconds (ASD_RUNNER_NET_PROBE).
+NET_PROBE_S = 30
+# Past about 16 h the pings (about 50 min apart, cache-read price) cost more than one cache write on resume.
+KEEPALIVE_MAX_H = 16
 # Waits between network retries, seconds; the last one repeats for as long as the outage lasts (ASD_RUNNER_NET_RETRIES
 # sets a limit; the default, 0, is none).
 GIT_SSH_HARDENED = "ssh -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
@@ -236,6 +244,57 @@ def auth_outage(text: str) -> bool:
 def logged_out(text: str) -> bool:
     """Whether a failed turn says the account is signed out (the owner must run /login), not an outage or a limit."""
     return bool(LOGGED_OUT_RE.search(text or "")) and not usage_limit(text)
+
+
+# Settings under which the API endpoint is not the one the runner's own environment names.
+ENDPOINT_KEYS = ("ANTHROPIC_BASE_URL", "HTTPS_PROXY", "https_proxy")
+PROVIDER_RE = re.compile(r"CLAUDE_CODE_USE_(BEDROCK|VERTEX|FOUNDRY|MANTLE|ANTHROPIC_AWS)$")
+
+
+def settings_files(env, root: str) -> list[str]:
+    """The settings files a claude session started in `root` with `env` reads."""
+    cfg = env.get("CLAUDE_CONFIG_DIR") or os.path.join(env.get("HOME") or os.path.expanduser("~"), ".claude")
+    return [os.path.join(cfg, "settings.json"), os.path.join(root, ".claude", "settings.json"),
+            os.path.join(root, ".claude", "settings.local.json"),
+            "/Library/Application Support/ClaudeCode/managed-settings.json", "/etc/claude-code/managed-settings.json"]
+
+
+def api_endpoint(env, settings: list[str] | tuple = ()) -> tuple[str, int] | None:
+    """The host and port a claude session connects to: the HTTPS proxy when one is set, else ANTHROPIC_BASE_URL, else the
+    default API host. None when it cannot be determined: a cloud provider's endpoint, a settings file that sets one of
+    these or cannot be read, or a URL with no host."""
+    if any(PROVIDER_RE.match(k) and env[k] not in ("", "0", "false") for k in env):
+        return None
+    for path in settings:
+        try:
+            with open(path) as fh:
+                own = json.load(fh).get("env") or {}
+            if any(k in ENDPOINT_KEYS or PROVIDER_RE.match(k) for k in own):
+                return None
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except (OSError, ValueError, AttributeError, TypeError):
+            return None
+    url = env.get("HTTPS_PROXY") or env.get("https_proxy") or env.get("ANTHROPIC_BASE_URL") or ""
+    if not url:
+        return "api.anthropic.com", 443
+    try:
+        u = urllib.parse.urlsplit(url if "//" in url else "//" + url)
+        return (u.hostname, u.port or (80 if u.scheme == "http" else 443)) if u.hostname else None
+    except ValueError:
+        return None
+
+
+def api_reachable(host: str, port: int) -> bool:
+    """A bare TCP connect to the API host: nothing is sent. ASD_RUNNER_PROBE_BIN replaces it (the selftest never uses the network)."""
+    cmd = os.environ.get("ASD_RUNNER_PROBE_BIN")
+    try:
+        if cmd:
+            return subprocess.run(shlex.split(cmd) + [host, str(port)], stdin=subprocess.DEVNULL, capture_output=True, timeout=30).returncode == 0
+        socket.create_connection((host, port), timeout=10).close()
+        return True
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return False
 
 
 def usage_limit(text: str) -> bool:
@@ -2608,7 +2667,7 @@ class Runner:
         owner's answer can take longer. A `waiting` run and a `running`/`testing` one whose turn has ended (the session
         waits on a background task) are pinged; a run queued for a slot never is: the slot wait is not worth what a ping
         costs. When the session's last API call is ASD_KEEPALIVE_AFTER seconds old (3000) and the wait is under
-        ASD_KEEPALIVE_MAX_H hours (24), send one tiny ping. No ping while the run is paused for usage, when its
+        ASD_KEEPALIVE_MAX_H hours (KEEPALIVE_MAX_H, 16), send one tiny ping. No ping while the run is paused for usage, when its
         account's 5-hour window is at 80% or more, while a turn is open mid-stage (the session is working or blocked
         in a tool), or with ASD_KEEPALIVE=0; each skip of a due ping is logged with its reason. A ping takes no run
         slot and never changes the run's state."""
@@ -2635,7 +2694,7 @@ class Runner:
             self.ka_since = t
         if not sid or sid in self.ka_cold:
             return
-        if t - self.ka_since >= env_num("ASD_KEEPALIVE_MAX_H", 24) * 3600:
+        if t - self.ka_since >= env_num("ASD_KEEPALIVE_MAX_H", KEEPALIVE_MAX_H) * 3600:
             if sid + ":max" not in self.ka_said:
                 self.ka_said.add(sid + ":max")
                 self.log("keepalive stopped: waited longer than ASD_KEEPALIVE_MAX_H")
@@ -3195,7 +3254,7 @@ class Runner:
         the owner wrote to the run. A PR that cannot be read is retried; it never ends the wait.
         Under `delivery.flows.branched_work` with `dossier` known, every merged PR (the `<repo>.merged.wake` stamp) re-runs
         the stack check: when the dossier's blockers now sit on one branch not offered before, it returns ("stack", branch)
-        so the session asks the owner whether to stack instead of waiting. Each branch is offered once per run."""
+        so the session stacks on it instead of waiting. Each branch is sent once per run."""
         poll = env_num("ASD_PR_POLL", 120)
         self.save(state="waiting", questions=[], waiting_for="pr", merge_prs=prs)
         self.event("waiting for " + ", ".join(f"PR {n}" for n in prs) + " to merge", "waiting")
@@ -3742,19 +3801,19 @@ class Runner:
                     if not self.take_slot(first=True):
                         return "stopped", ""
                     tip = res[1]
-                    self.event(f"{stack_for} can now stack on {tip}: asking the owner", "running")
+                    self.event(f"{stack_for} can now stack on {tip}: the wait ends", "running")
                     self.send(f"STACK READY {tip}: while you waited for " + ", ".join(f"PR {i[7:]}" for i in mps) +
-                              f", the blockers of {stack_for} came to sit on one branch, {tip}. Ask the owner now whether to stack on it "
-                              "or keep waiting (primary-agents/plan.md, \"Under branched work, a dossier that could stack asks before it "
-                              "waits\"). On stack, write `stack_on:` and carry on; on wait, end the turn with the same RUNNER: WAITING "
-                              "line again (this branch is not offered again).")
+                              f", the blockers of {stack_for} came to sit on one branch, {tip}. Stack on it now, without asking the owner: "
+                              "write `stack_on:`, log `BLOCKER-HEAD:` and carry on (primary-agents/plan.md, \"Under branched work, a dossier that can stack "
+                              "does not wait\").")
                     continue
                 if not self.take_slot(first=True):
                     return "stopped", ""
                 self.event("PR result: " + ", ".join(f"#{n} {v}" for n, v, _ in res), "running")
                 self.send("\n".join(f"PR RESULT {n}: {v} {t}. " + (
                     "Carry on with the step you stopped at." if v == "merged" else
-                    "It was closed unmerged: this is a real decision, ask the owner how planning goes on.") for n, v, t in res))
+                    "It was closed unmerged: this is a real decision, ask the owner how planning goes on. If its head branch is still "
+                    "on origin, the first and recommended option is to continue on that head, and the options name it as <branch>@<sha>.") for n, v, t in res))
                 continue
             cis = [i for i in ids if CI_ID.match(i)]
             if cis:
@@ -3840,6 +3899,24 @@ class Runner:
                 self.end_process()
                 return "restart", why
             self.send("OWNER " + out)
+
+    def network_pause(self, until: float) -> None:
+        """Wait until `until`, the back-off ladder's time. Meanwhile probe the API host every ASD_RUNNER_NET_PROBE
+        seconds; a probe that succeeds after one that failed in this pause ends it early. A host that never stops
+        answering (the API itself errors) leaves the ladder as it is."""
+        env = self.child_env()
+        end = api_endpoint(env, settings_files(env, self.root))
+        every = env_num("ASD_RUNNER_NET_PROBE", NET_PROBE_S, float)
+        failed, probe_at = False, time.time() if end else until
+        while time.time() < until and not self.stopping:
+            if end and time.time() >= probe_at:
+                if not api_reachable(*end):
+                    failed = True
+                elif failed:
+                    self.event(f"{end[0]} answers again: ending the pause early", "paused")
+                    return
+                probe_at = time.time() + every
+            time.sleep(min(5.0, max(0.05, min(until, probe_at if end else until) - time.time())))
 
     def kill_context(self) -> str:
         """What the runner can still see after an outside kill, to name the sender next time: free disk, the claude
@@ -4054,7 +4131,8 @@ class Runner:
                 lo_n = 0
             if outcome == "network":
                 # A transient network or API-server error: pause, then run the same stage again from its checkpoints,
-                # backing off, however long it lasts: an outage says nothing about the work. Only with
+                # backing off, however long it lasts: an outage says nothing about the work. The pause ends early only
+                # when the API host was seen to be unreachable and answers again (network_pause). Only with
                 # ASD_RUNNER_NET_RETRIES set does it become a failure the owner rules on.
                 net_tries += 1
                 self.mark_resume()
@@ -4068,8 +4146,11 @@ class Runner:
                     self.save(state="paused", resumes_at=at)
                     what = "sign-in refused" if auth_outage(detail) else "network error"
                     self.event(f"paused: {what} ({detail[:160]}); retry {net_tries}{'/' + str(limit_n) if limit_n else ''} of stage {started} at {at}", "paused")
-                    while time.time() < until and not self.stopping:
-                        time.sleep(min(5.0, max(0.2, until - time.time())))
+                    if auth_outage(detail):   # the host answers while it refuses: nothing to probe
+                        while time.time() < until and not self.stopping:
+                            time.sleep(min(5.0, max(0.2, until - time.time())))
+                    else:
+                        self.network_pause(until)
                     if self.stopping:
                         return self.finish("stopped", "stopped", 3)
                     self.save(resumes_at=None)
@@ -5300,6 +5381,25 @@ def selftest() -> int:
     check("telemetry: ASD_OTEL=0 keeps it off, and the updates say so", exports == {} and said == ["running: telemetry: off (ASD_OTEL=0)"])
     exports, said = otel_probe(ASD_OTEL_PORT="1")
     check("telemetry: off without a receiver, and the updates say so", exports == {} and len(said) == 1 and "telemetry: off (no receiver on port 1" in said[0])
+
+    # No case touches the network: every runner of this test probes this stand-in instead of the API host.
+    os.environ["ASD_RUNNER_PROBE_BIN"] = f"{shlex.quote(sys.executable)} -c pass"
+    os.environ["ASD_RUNNER_NET_PROBE"] = "0.2"
+    for name in ("ANTHROPIC_BASE_URL", "HTTPS_PROXY", "https_proxy"):
+        os.environ.pop(name, None)
+    check("probe: the default API host, a base URL, and a proxy before it",
+          api_endpoint({}) == ("api.anthropic.com", 443)
+          and api_endpoint({"ANTHROPIC_BASE_URL": "https://gw.example.com/v1"}) == ("gw.example.com", 443)
+          and api_endpoint({"ANTHROPIC_BASE_URL": "http://localhost:4000"}) == ("localhost", 4000)
+          and api_endpoint({"HTTPS_PROXY": "proxy.example.com:3128", "ANTHROPIC_BASE_URL": "https://gw.example.com"}) == ("proxy.example.com", 3128))
+    with tempfile.TemporaryDirectory() as sdir:
+        moved, plain = os.path.join(sdir, "moved.json"), os.path.join(sdir, "plain.json")
+        write_json(moved, {"env": {"ANTHROPIC_BASE_URL": "https://gw.example.com"}})
+        write_json(plain, {"env": {"OTHER": "1"}})
+        check("probe: no host for a cloud provider, a base URL in a settings file, or a URL with no host",
+              api_endpoint({"CLAUDE_CODE_USE_BEDROCK": "1"}) is None and api_endpoint({}, [moved]) is None
+              and api_endpoint({"ANTHROPIC_BASE_URL": "http://"}) is None
+              and api_endpoint({}, [plain, os.path.join(sdir, "absent.json")]) == ("api.anthropic.com", 443))
 
     selftest_reserved(check)
     selftest_main_lock(check)
@@ -6548,13 +6648,51 @@ def selftest() -> int:
         check("auth outage: a Cloudflare 403 sign-in block retries like a network error, bounded; a usage limit and a plain 5xx are not auth",
               network_error(cf) and auth_outage(cf) and auth_outage("API Error: 401 authentication_error")
               and not auth_outage("API Error: 503 Service Unavailable") and not auth_outage("usage limit reached") and not network_error("TypeError: x is undefined"))
-        scenario([{"turns": [[{"error": net}]]}, {"turns": [[{"final": "RUNNER: DONE"}]]}])
-        env["ASD_RUNNER_NET_WAIT"] = "0.2"
-        p = start("W-32")
-        rc = p.wait(timeout=60)
-        t32 = texts("W-32")
+        probe = os.path.join(tmp, "probe.py")   # fails the first argv[1] calls, then answers; one line per call, with the session count then
+        probe_log = os.path.join(tmp, "probe.log")
+        open(probe, "w").write(
+            "import os, sys\n"
+            "d = os.path.dirname(os.path.abspath(__file__))\n"
+            "log = os.path.join(d, 'probe.log')\n"
+            "open(log, 'a').write(open(os.path.join(d, 'fake', 'count')).read() + ' ' + ' '.join(sys.argv[2:]) + '\\n')\n"
+            "sys.exit(0 if len(open(log).readlines()) > int(sys.argv[1]) else 1)\n")
+        home = os.path.join(tmp, "probe-home")   # an empty HOME: the user's own settings files do not decide these cases
+        os.makedirs(os.path.join(home, ".claude"))
+
+        def probed(dossier: str, fails: int, wait: str, procs: list[dict]) -> tuple[int, list[str], list[str], float]:
+            if os.path.exists(probe_log):
+                os.remove(probe_log)
+            scenario(procs)
+            saved = {key: env.get(key) for key in ("HOME", "ASD_RUNNER_PROBE_BIN", "ASD_RUNNER_NET_WAIT")}
+            env.update(HOME=home, ASD_RUNNER_NET_WAIT=wait,
+                       ASD_RUNNER_PROBE_BIN=f"{shlex.quote(sys.executable)} {shlex.quote(probe)} {fails}")
+            began = time.monotonic()
+            code = start(dossier).wait(timeout=90)
+            took = time.monotonic() - began
+            for key, value in saved.items():
+                env.pop(key, None) if value is None else env.__setitem__(key, value)
+            calls = open(probe_log).read().splitlines() if os.path.exists(probe_log) else []
+            return code, texts(dossier), calls, took
+
+        err, done = {"turns": [[{"error": net}]]}, {"turns": [[{"final": "RUNNER: DONE"}]]}
+        early = "answers again: ending the pause early"
+        rc, t32, probes, _ = probed("W-32", 3, "600", [err, done])
         check("network: paused, resumed and finished, with no question", rc == 0 and any(t.startswith("paused: network error") and "retry 1 of stage" in t for t in t32)
               and any(t.startswith("resumed after the network error") for t in t32) and not any("asked" in t for t in t32))
+        check("network: unreachable then reachable ends the pause at the first success, with no session start while probing",
+              probes == ["1 api.anthropic.com 443"] * 4 and any(early in t for t in t32) and open(os.path.join(fdir, "count")).read() == "2")
+        rc, t280, probes, took = probed("W-280", 0, "1.5", [err, err, done])
+        check("network: a reachable host with repeated server errors waits out the back-off each time",
+              rc == 0 and took >= 3.0 and len(probes) >= 6 and not any(early in t for t in t280)
+              and len([t for t in t280 if t.startswith("paused: network error")]) == 2)
+        open(os.path.join(home, ".claude", "settings.json"), "w").write('{"env": {"ANTHROPIC_BASE_URL": "https://gw.example.com"}}')
+        rc, t281, probes, _ = probed("W-281", 0, "0.5", [err, done])
+        check("network: with the endpoint set in a settings file there is no probe, only the back-off", rc == 0 and probes == [])
+        os.remove(os.path.join(home, ".claude", "settings.json"))
+        rc, t279, probes, _ = probed("W-279", 0, "0.2", [{"turns": [[{"error": cf}]]}, done])
+        check("sign-in refused: it keeps the timed ladder and never probes",
+              rc == 0 and probes == [] and any(t.startswith("paused: sign-in refused") for t in t279))
+        env["ASD_RUNNER_NET_WAIT"] = "0.2"
         scenario([{"turns": [[{"error": net}]]}, {"turns": [[{"error": net}]]}])
         env["ASD_RUNNER_NET_RETRIES"] = "1"
         p = start("W-33")
