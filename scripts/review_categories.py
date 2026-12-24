@@ -5,7 +5,8 @@ Phase 7 writes one ledger line per change request, and the line names the kind o
 `[cat: <slug>]` (`phase-7.md`). The line that answers an objection with a change,
 `OBJECTION-AMENDED:`, names it the same way. A kind that reviewers find in run after run is a check that
 nobody wrote: Phase 8c asks for that check. The ledger is the only durable record of a review
-round; the verbatim reviewer documents go with the worktree.
+round; the verbatim reviewer documents are kept apart, in the main checkout's untracked
+`.discovery/reviews/<ID>/` (`remove_worktree.py`).
 
 The slug is free text, and ledgers name one kind in many ways (`long-function` and
 `function-too-long`; eleven slugs for a copy). A count by slug therefore stays below every
