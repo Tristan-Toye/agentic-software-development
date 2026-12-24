@@ -542,6 +542,8 @@ contract shifts, with its owner, or `CENSUS: none — <what was grepped>`), and
 draft `PROMISE_CHECKLIST`, or `CHECKLIST-IDS: none — no coverage script`; a
 `parsed 0/` line is refused).
 
+Phase 4 (a file passed on after two returns) and Phase 6 add `TEST-FAULT: <test file> — <first error line>` for a fault of the test file itself, at most one line per file and never an `ARBITRATION:` line.
+
 Phase 6 adds `CENSUS-SYNC: <files> — <literal> — <hits and owner | none>` after a mid-build sync that merged a moved base, and a row-3 `ARBITRATION:` line on a member that delegates to a library carries `lib=<path>:<line>@<version>`.
 
 **Structured build records.** Facts a gate or a tool reads live in files next

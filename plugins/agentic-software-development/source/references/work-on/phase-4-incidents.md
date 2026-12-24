@@ -204,6 +204,12 @@ commit that holds the file.
   built against the old signature. Refuse it and say what to do instead. Record
   the ruling in `## Build log` either way. Never let an implementer change a
   signature quietly.
+  After an accepted change, or any other edit of a member's contract, list the
+  test files that name the member, since a signature search misses a stale
+  expectation: `git -C <X> grep --untracked -lwF -e '<member>' -- '*.test.*'
+  '*.spec.*' '*test_*.py' '*_test.*' '*Test.cs' '*Tests.cs' '*.tftest.hcl'
+  'test/*' 'tests/*' '*/test/*' '*/tests/*' '*__tests__/*'`. Their authors get
+  the amendment in one batch before the next test run.
 
 **Re-spawning `unit-test-author` onto a path it already wrote.** Every
 re-spawn onto an existing path is read-then-edit — corrective rounds,
