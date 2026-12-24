@@ -16,7 +16,8 @@ and it is the same on every run.
     review_shards.py --root DIR --base SHA [--head HEAD] [--add GLOB ...] --out FILE.json --log DOSSIER
     review_shards.py --root DIR --base SHA [--head HEAD] [--add GLOB ...] [--max-lines N] [--max-files N]
     review_shards.py --lens-line PAYLOAD --verdict V --requests N --unreached K [--base-moved] [--document FILE | --objections ID ...] --log DOSSIER
-    review_shards.py --coverage DOSSIER
+    review_shards.py --root DIR --delta MERGE|COMMIT|A..B [--hop LOCATION ...] [--add GLOB ...] --out FILE.json --log DOSSIER
+    review_shards.py --coverage DOSSIER [--root DIR [--head HEAD]]
     review_shards.py --selftest
 
 Prints one line per shard, then its files (left out with `--out`, which writes them as JSON:
@@ -25,7 +26,7 @@ Prints one line per shard, then its files (left out with `--out`, which writes t
     s1  34 files  2980 lines  apps/web/lib/media  — defects: correctness security | design: architecture simplicity style performance
       apps/web/lib/media/gate.ts  +310
     s2  19 files  1730 lines  apps/web/components/chat  — defects: correctness | design: architecture simplicity style performance ux
-    REVIEW-SHARDS: 2 shards (plan 3fa91c), 53 files, 4710 added lines (limit 25 files, 1500 lines); security s1; ux s2; passes defects design; not sharded: tests 31, docs 4
+    REVIEW-SHARDS: 2 shards (plan 3fa91c), 53 files, 4710 added lines (limit 25 files, 1500 lines); security s1; ux s2; passes defects design; not sharded: tests 31, docs 4; head 9a1f0c2b7d4e
 
 A left-out file that no other step reads (a document, a binary file, a generated file) is
 printed before the summary, one line each, and `--out` lists every left-out file under
@@ -38,13 +39,56 @@ printed before the summary, one line each, and `--out` lists every left-out file
 coverage check holds the build to. `--out` and `--log` go together, so the shard file a payload
 is composed from is always the plan the log holds. With `--log`, the range starts at that
 build log's newest `SYNC: merged <target>@<sha>` commit when one lies between `--base` and
-`--head` (`review_signals.change_base`), so the target's merged files are in no shard.
+`--head` (`review_signals.change_base`), so the target's merged files are in no shard. The line ends
+with the head it was made on (`head <sha>`). Once a pass of that plan has returned, `--log` refuses a new
+plan when a merge of another line came in after that head: the sweep stands and the merge owes a delta.
+It refuses one too once the log holds a `REVIEW-DELTA:` line: coverage would not read it.
+
+# After a merge: the delta, never a new sweep
+
+    review_shards.py --root DIR --delta MERGE [--hop LOCATION ...] [--add GLOB ...] --out FILE.json --log DOSSIER
+
+MERGE is the merge commit of the base, the target or an upstream change's head into the change's
+branch (first parent: the branch; second: the merged-in side). The delta is
+
+- the files that conflicted (`git merge-tree` of the two parents),
+- the files both sides changed since the merge base to different content, also where git merged them by
+  itself (identical on both sides, such as a stacked upstream that landed squashed: nothing to combine),
+- the files the merge commit holds differently from git's own merge of the two parents: edited, added or removed
+  by hand (not told apart before git 2.38),
+- the direct callers and callees of the members the merged-in side changed, in this change's own
+  files: one `--hop '<path:line> (caller|callee)'` each. A hop outside the change's own files is
+  dropped and printed. `<out>.incoming.json` is the `SHARD_FILE` of `blast-radius-scout` for this.
+
+A file only the merged-in side changed is not in it, and neither are the kinds no sweep shards
+(below; `--add` pulls one back in). The delta is split by the same limits; each shard is read by the
+`defects` pass alone, on `<out>.s<n>.diff`: what each side had and what the merge kept. `--log` writes
+
+    REVIEW-DELTA: 4be8d1a09c33 — 1 shard (plan 7c02de), 3 files (conflict 1, both sides 2, hand edit 0, hop 0); passes defects
+    REVIEW-DELTA: 4be8d1a09c33 — none (no file to review)
+
+The newest line of a merge counts. A log with no `REVIEW-SHARDS:` line gets none: the sweep to
+come reads the merge.
+
+# New work after the sweep: a range
+
+`--delta A..B` (or one commit that is no merge) is the delta of those commits: every file they changed,
+with the sweep's left-out kinds and `--add`, split the same way and read by the `defects` pass on what the
+commits changed. A merge of another line among them is left to its own delta. `--log` writes
+
+    REVIEW-DELTA: 9a1f0c2b7d4e..4be8d1a09c33 — 1 shard (plan 1d93aa), 2 files (range 2); passes defects
+
+Coverage owes its pass like a merge's. No commit demands a range: only merges are looked for.
 
 # Coverage: was every shard reviewed
 
-    review_shards.py --coverage DOSSIER
+    review_shards.py --coverage DOSSIER [--root DIR [--head HEAD]]
 
-Reads the dossier's Build log. The newest `REVIEW-SHARDS:` line says how many shards are due and
+Reads the dossier's Build log. The sweep is the newest `REVIEW-SHARDS:` line before the first
+`REVIEW-DELTA:` line: a plan logged after a merge never re-opens it. Each `REVIEW-DELTA:` line with
+shards owes its `defects` pass on each of them, counted by that line's plan id. With `--root`, a
+merge of another line made after the sweep's head (on HEAD's first-parent line, once a pass of the
+sweep has returned) with no `REVIEW-DELTA:` line is open too. The sweep's line says how many shards are due and
 which passes read each one (`passes defects design`). Each return wrote one line there by script (`verify_wave.py`, called by the
 `phase7-review` workflow; `--lens-line` writes the same line for a host with no workflow):
 
@@ -281,10 +325,11 @@ def layout(root: str, depth: str | None = None) -> dict[str, tuple[str, ...]]:
     return LAYOUTS.get(name or DEFAULT_DEPTH, LAYOUTS[DEFAULT_DEPTH])
 
 
-def plan_id(shards: list[dict]) -> str:
+def plan_id(shards: list[dict], salt: str = "") -> str:
     """Six hex digits that name a partition: the same shards with the same files give the same id. A lens return
-    counts for a plan only when the payload it read was composed from that plan."""
-    text = "\n".join("%d %s" % (s["n"], f["path"]) for s in shards for f in s["files"])
+    counts for a plan only when the payload it read was composed from that plan. SALT is the merge commit of a
+    delta, so a delta over the same files as a sweep shard never counts that shard's returns."""
+    text = salt + "\n".join("%d %s" % (s["n"], f["path"]) for s in shards for f in s["files"])
     return hashlib.sha1(text.encode("utf-8")).hexdigest()[:6]
 
 
@@ -337,7 +382,8 @@ def plan(root: str, base: str, head: str = "HEAD", max_lines: int | None = None,
     outside = sorted(p for p in sec_paths if p not in kept)
     return {"id": plan_id(shards), "passes": list(passes_of), "shards": shards, "left_out": dict(left), "left_out_files": left_files,
             "limits": {"lines": lim_lines, "files": lim_files},
-            "security_outside": outside, "changed": len(changed), "triggers": sorted(hits)}
+            "security_outside": outside, "changed": len(changed), "triggers": sorted(hits),
+            "head": rs.git(root, "rev-parse", head).strip()[:12]}
 
 
 def summary(res: dict) -> str:
@@ -361,6 +407,8 @@ def summary(res: dict) -> str:
             f"security {sec}; ux {on('ux')}; passes {' '.join(res['passes'])}")
     if res["left_out"]:
         line += "; not sharded: " + ", ".join(f"{k} {v}" for k, v in sorted(res["left_out"].items()))
+    if res.get("head"):
+        line += f"; head {res['head']}"
     return line
 
 
@@ -382,6 +430,246 @@ def render(res: dict, with_files: bool = True) -> list[str]:
     return out
 
 
+# ---------------------------------------------------------------- the delta of a merge
+
+def is_ancestor(root: str, older: str, newer: str) -> bool:
+    return subprocess.run(["git", "-C", root, "merge-base", "--is-ancestor", older, newer], capture_output=True).returncode == 0
+
+
+def foreign_merges(root: str, since: str, head: str = "HEAD") -> list[str]:
+    """The merges of another line that HEAD's first-parent line gained after SINCE, oldest first. A merged head that
+    holds SINCE is the change's own work. Empty when SINCE is not on that line: a branch cut later has its own sweep,
+    and git cannot tell there what this change merged."""
+    try:
+        since = rs.git(root, "rev-parse", "--verify", "--quiet", since + "^{commit}").strip()
+        rows = [line.split() for line in rs.git(root, "rev-list", "--first-parent", "--reverse", "--parents", f"{since}..{head}").splitlines()]
+    except ValueError:
+        return []
+    if not rows or len(rows[0]) < 2 or rows[0][1] != since:
+        return []
+    return [row[0] for row in rows if len(row) > 2 and not is_ancestor(root, since, row[2])]
+
+
+def side_changes(root: str, base: str, tip: str) -> dict[str, str]:
+    """What one side changed since BASE: {path at BASE (an added file: its path): path at TIP}. A rename keeps one key."""
+    fields = rs.git(root, "diff", "--name-status", "-M", "-z", base, tip).split("\0")
+    out: dict[str, str] = {}
+    i = 0
+    while i + 1 < len(fields):
+        status = fields[i]
+        if status[:1] in ("R", "C"):
+            old, new = fields[i + 1], fields[i + 2]
+            out[old if status[:1] == "R" else new] = new
+            i += 3
+        else:
+            out[fields[i + 1]] = fields[i + 1]
+            i += 2
+    return out
+
+
+def auto_merge(root: str, ours: str, theirs: str) -> tuple[str, set[str]] | None:
+    """(the tree, the conflicted files) of the two commits merged again in memory; None when git cannot (before 2.38)."""
+    res = subprocess.run(["git", "-C", root, "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", ours, theirs],
+                         capture_output=True, text=True)
+    if res.returncode not in (0, 1):
+        return None
+    tree, *names = res.stdout.split("\0")
+    return tree.strip(), {name for name in names if name}
+
+
+def exists(root: str, rev: str, path: str) -> bool:
+    return subprocess.run(["git", "-C", root, "cat-file", "-e", f"{rev}:{path}"], capture_output=True).returncode == 0
+
+
+def location_path(line: str) -> str:
+    return re.sub(r":\d+(?:-\d+)?$", "", line.split()[0].strip("`,;")) if line.split() else ""
+
+
+def blob(root: str, rev: str, path: str) -> str:
+    return subprocess.run(["git", "-C", root, "rev-parse", "--verify", "--quiet", f"{rev}:{path}"],
+                          capture_output=True, text=True).stdout.strip()
+
+
+def merge_scope(root: str, sha: str, ours_tip: str, theirs_tip: str, hops: list[str]) -> dict:
+    """Why each file of one merge's delta is in it, and what the plan of that delta carries besides its shards."""
+    base = rs.git(root, "merge-base", ours_tip, theirs_tip).strip()
+    ours, theirs = side_changes(root, base, ours_tip), side_changes(root, base, theirs_tip)
+    auto = auto_merge(root, ours_tip, theirs_tip)
+    why: dict[str, str] = {}
+    names: dict[str, set[str]] = {}
+    identical = set()   # changed on both sides to the same content: the merge had nothing to combine
+    for key in sorted(set(ours) & set(theirs)):
+        mine, other = blob(root, ours_tip, ours[key]), blob(root, theirs_tip, theirs[key])
+        if mine and mine == other:
+            identical.add(key)
+            continue
+        found = [p for p in (ours[key], theirs[key]) if exists(root, sha, p)]
+        path = found[0] if found else ours[key]
+        if not found and not exists(root, ours_tip, path) and not exists(root, theirs_tip, path):
+            continue   # both sides removed it: nothing was resolved
+        why[path] = "both"
+        names[path] = {key, ours[key], theirs[key]}
+    if auto:
+        tree, conflicts = auto
+        for path in sorted(conflicts):
+            why[path] = "conflict"
+        # What the merge commit holds that git alone would not: an edit, an added file or a removed one.
+        for path in rs.git(root, "diff", "--name-only", "--no-renames", "-z", tree, sha).split("\0"):
+            if path:
+                why.setdefault(path, "edit")
+    own = {path for key, path in ours.items() if key not in identical}
+    locations: dict[str, list[str]] = {}
+    dropped = []
+    for raw in hops:
+        line = raw.strip()
+        path = location_path(line)
+        if path not in own:
+            dropped.append(line)
+            continue
+        locations.setdefault(path, []).append(line)
+        why.setdefault(path, "hop")
+    incoming = [p for key, p in theirs.items() if key not in identical and not left_out_reason(p)]   # a removed file too: it may have callers
+    return {"key": sha[:12], "salt": sha, "merge": sha, "base": base, "tip": sha, "parents": [ours_tip, theirs_tip], "why": why,
+            "names": names, "locations": locations, "dropped_hops": dropped, "auto_tree": auto[0] if auto else "",
+            "conflicts_known": auto is not None,
+            "own_files": sorted(own), "incoming": incoming}
+
+
+def range_scope(root: str, start: str, end: str) -> dict:
+    """The same for new work, the commits START..END: every file they changed. A merge of another line among them
+    is left to its own delta, so what it merged in is not in this one."""
+    start = rs.git(root, "rev-parse", "--verify", start + "^{commit}").strip()
+    end = rs.git(root, "rev-parse", "--verify", end + "^{commit}").strip()
+    if not is_ancestor(root, start, end):
+        raise ValueError(f"{start[:12]} is not an ancestor of {end[:12]}")
+    rows = [line.split() for line in rs.git(root, "rev-list", "--first-parent", "--reverse", "--parents", f"{start}..{end}").splitlines()]
+    skipped = [r[0] for r in rows if len(r) > 2 and not is_ancestor(root, start, r[2])]
+    own = [(r[1], r[0]) for r in rows if r[0] not in skipped]
+    touched = {p for older, newer in own
+               for p in rs.git(root, "diff", "--name-only", "--no-renames", "-z", older, newer).split("\0") if p}
+    why = {p: "range" for p in sorted(numstat(root, start, end)) if p in touched}
+    return {"key": f"{start[:12]}..{end[:12]}", "salt": f"{start}..{end}", "merge": "", "base": start, "tip": end,
+            "spans": own if skipped else [(start, end)], "skipped_merges": skipped, "why": why, "names": {},
+            "locations": {}, "dropped_hops": [], "conflicts_known": True, "own_files": [], "incoming": []}
+
+
+def delta(root: str, spec: str, hops: list[str] | None = None, add: list[str] | None = None) -> dict:
+    """A review scope smaller than a sweep, as a plan of `defects` shards. SPEC is a merge commit (the merge's
+    delta), a range A..B, or another commit (the range of that commit alone)."""
+    if ".." in spec:
+        scope = range_scope(root, *spec.split("..", 1))
+    else:
+        sha = rs.git(root, "rev-parse", "--verify", spec + "^{commit}").strip()
+        parents = rs.git(root, "rev-list", "--parents", "-n", "1", sha).split()[1:]
+        if not parents:
+            raise ValueError(f"{spec} has no parent: name a range A..B")
+        if len(parents) > 2:   # the delta compares two sides; a third one would go unread without a word
+            raise ValueError(f"{spec} is an octopus merge of {len(parents)} heads: redo it as one merge per head")
+        scope = merge_scope(root, sha, parents[0], parents[1], hops or []) if len(parents) > 1 else range_scope(root, parents[0], sha)
+    if hops and not scope["merge"]:
+        raise ValueError("--hop goes with a merge commit")
+    base, tip, why = scope["base"], scope["tip"], scope.pop("why")
+    names, locations, salt = scope.pop("names"), scope.pop("locations"), scope.pop("salt")
+    added = numstat(root, base, tip)
+    kept: dict[str, int] = {}
+    left_files = []
+    for path in why:
+        reason = left_out_reason(path, added.get(path, 0))
+        if reason and not any(fnmatch.fnmatch(path, g) for g in add or []):
+            left_files.append({"path": path, "reason": reason, "added": max(added.get(path, 0), 0)})
+        else:
+            kept[path] = max(added.get(path, 0), 0)
+    lim_lines, lim_files = limits(root, None, None)
+    groups = partition(kept, lim_files, lim_lines)
+    if len(groups) > MAX_SHARDS:
+        raise ValueError(f"{len(groups)} shards (limit {MAX_SHARDS}): the delta is too large to review")
+    paths, markers, _scanned = rs.scan(root, base, tip)
+    secure = {rs.place_path(place) for places in rs.security_hits(root, paths, markers).values() for place in places}
+    sets = layout(root)["defects"]
+    shards = []
+    for n, group in enumerate(groups, 1):
+        due = [name for name in sets if name != "security" or secure.intersection(group)]
+        shards.append({"n": n, "dir": common_dir(group), "lines": sum(kept[p] for p in group),
+                       "files": [{"path": p, "added": kept[p], "gui": False, "why": why[p],
+                                  "names": sorted(names.get(p, {p}))} for p in group],
+                       "locations": [line for p in group for line in locations.get(p, [])],
+                       "lenses": ["defects"], "passes": {"defects": due}, "sets": due})
+    incoming = {p: 0 for p in scope.pop("incoming")}
+    return {**scope, "id": plan_id(shards, salt), "passes": ["defects"], "shards": shards, "left_out_files": left_files,
+            "limits": {"lines": lim_lines, "files": lim_files},
+            "incoming_shards": [{"n": n, "files": [{"path": p} for p in group]}
+                                for n, group in enumerate(partition(incoming, lim_files, lim_lines), 1)]}
+
+
+def delta_line(res: dict) -> str:
+    """The build-log line of one delta."""
+    head = f"REVIEW-DELTA: {res['key']} — "
+    tail = "" if res["conflicts_known"] else "; conflict files and hand edits not told apart (git before 2.38)"
+    shards = res["shards"]
+    if not shards:
+        return head + "none (no file to review)" + tail
+    got = Counter(f["why"] for s in shards for f in s["files"])
+    reasons = f"conflict {got['conflict']}, both sides {got['both']}, hand edit {got['edit']}, hop {got['hop']}" if res["merge"] else f"range {got['range']}"
+    return (head + f"{len(shards)} shard{'s' if len(shards) != 1 else ''} (plan {res['id']}), {sum(got.values())} files "
+            f"({reasons}); passes defects" + tail)
+
+
+def resolution_diff(root: str, res: dict, shard: dict) -> str:
+    """The file a delta pass reads. A merge: for each file of the shard, what each side had and what the merge
+    kept. A range: what its commits changed there."""
+    base, merge = res["base"], res["merge"]
+    if merge:
+        ours, theirs = res["parents"]
+        out = [f"# Merge {merge[:12]}: {theirs[:12]} (merged in) into {ours[:12]} (this change), merge base {base[:12]}.",
+               "# Review the resolution only; each side was reviewed where it was built. Report what the merge lost,",
+               "# duplicated or combined wrongly, and where one side's change breaks the other's."]
+    else:
+        out = [f"# Commits {res['key']}: new work since the last review. Review these changes."]
+    parts = []
+
+    def hunks(older: str, newer: str, names: list[str]) -> str:
+        return rs.git(root, "diff", "--no-color", "-M", older, newer, "--", *names).rstrip("\n")
+
+    for f in shard["files"]:
+        if not merge:
+            found = [h for h in (hunks(older, newer, f["names"]) for older, newer in res["spans"]) if h]
+            parts.append((f["path"], "\n".join([f"## {f['path']}", *found]) + "\n"))
+            continue
+        sides = [("This change (merge base -> this branch)", base, ours)]
+        if f["why"] != "hop":
+            sides += [("Merged in (merge base -> merged head)", base, theirs),
+                      ("What the merge kept (this branch -> merge commit)", ours, merge)]
+        text = [f"## {f['path']} — " + {"conflict": "conflicted", "both": "changed on both sides", "edit": "edited by hand in the merge",
+                                        "hop": "caller or callee"}[f["why"]]]
+        if f["why"] == "edit":
+            sides.append(("The hand edit (git's automatic merge -> merge commit)", res["auto_tree"], merge))
+        for title, older, newer in sides:
+            text += [f"### {title}", hunks(older, newer, f["names"]) or "(no change)"]
+        parts.append((f["path"], "\n".join(text) + "\n"))
+    at = len(out) + len(parts) + 1
+    for path, text in parts:
+        size = text.count("\n")
+        out.append(f"# {path}: lines {at + 1}-{at + size}")
+        at += size
+    return "\n".join(out) + "\n#\n" + "".join(text for _path, text in parts)
+
+
+def write_delta(root: str, res: dict, out: str) -> None:
+    """The delta plan as FILE.json and one `.s<n>.diff` per shard; for a merge also `.incoming.json` for the
+    blast-radius scout."""
+    stem = os.path.splitext(os.path.abspath(out))[0]
+    os.makedirs(os.path.dirname(stem), exist_ok=True)
+    for shard in res["shards"]:
+        shard["diff"] = f"{stem}.s{shard['n']}.diff"
+        with open(shard["diff"], "w", encoding="utf-8") as fh:
+            fh.write(resolution_diff(root, res, shard))
+    with open(out, "w", encoding="utf-8") as fh:
+        json.dump(res, fh, indent=1)
+    if res["merge"]:
+        with open(stem + ".incoming.json", "w", encoding="utf-8") as fh:
+            json.dump({"shards": res["incoming_shards"], "own_files": res["own_files"]}, fh, indent=1)
+
+
 # ---------------------------------------------------------------- coverage
 
 PASSES_NAMED = re.compile(r"; passes ([a-z][a-z ]*?)\s*(?:;|$)")
@@ -390,6 +678,8 @@ SHARDS_LINE = re.compile(r"^\s*-?\s*REVIEW-SHARDS: (?:(\d+) shards?\b(?: \(plan 
 OBJECTION_ID = r"OBJECTION-[a-z]+-(?:r\d+-)?\d+"
 LENS_LINE = re.compile(r"^\s*-?\s*REVIEW-LENS: (r\d+ ([a-z]+)(?: s(\d+)(?:@([0-9a-f]+))?( rest)?)?) — ([A-Za-z-]+), \d+ requests, (\d+) unreached"
                        r"(?:, objections ((?:%s)(?: %s)*))?\s*$" % (OBJECTION_ID, OBJECTION_ID))
+DELTA_LINE = re.compile(r"^\s*-?\s*REVIEW-DELTA: ([0-9a-f]{7,40}(?:\.\.[0-9a-f]{7,40})?) — (?:(\d+) shards? \(plan ([0-9a-f]+)\)|none\b)")
+PLAN_HEAD = re.compile(r"; head ([0-9a-f]{7,40})\b")
 VERDICTS = ("PASS", "CHANGES-REQUIRED")
 PARTIAL = ("incomplete", "CHANGES-REQUIRED")
 RETURNS = (*VERDICTS, "incomplete", "died", "unread", "base-moved")
@@ -468,22 +758,24 @@ def passes(log: str, plan: str = "") -> dict[tuple[str, int], dict]:
     return state
 
 
-def coverage(log: str) -> dict:
-    """What the build LOG shows of the review the newest `REVIEW-SHARDS:` line asks for:
-    {measured, plan, due: [(lens, shard)], open: [(lens, shard, why)]}."""
-    count, plan, tail = None, "", ""
+def sweep_state(log: str) -> dict:
+    """The sweep and the deltas LOG records: {count, plan, tail, head, started, deltas: {merge: (shards, plan)}}.
+    The sweep is the newest `REVIEW-SHARDS:` line before the first `REVIEW-DELTA:` line; COUNT is None without one."""
+    count, plan, tail, deltas = None, "", "", {}
     for raw in log.splitlines():
         m = SHARDS_LINE.match(raw)
-        if m:
+        if m and not deltas:
             count, plan, tail = int(m.group(1) or 0), m.group(2) or "", m.group(3) or ""
-    if count is None:
-        return {"measured": False, "plan": "", "due": [], "open": []}
+        d = DELTA_LINE.match(raw)
+        if d:
+            deltas[d.group(1)] = (int(d.group(2) or 0), d.group(3) or "")
+    head = PLAN_HEAD.search(tail)
+    return {"count": count, "plan": plan, "tail": tail, "head": head.group(1) if head else "",
+            "started": bool(passes(log, plan)), "deltas": deltas}
 
-    # Every pass the line names is due on every shard: each pass has a set that is due on any change.
-    named = PASSES_NAMED.search(tail)
-    lenses = named.group(1).split() if named else list(LAYOUTS[DEFAULT_DEPTH])
-    due = [(lens, n) for n in range(1, count + 1) for lens in lenses]
-    state = passes(log, plan)
+
+def open_passes(state: dict, due: list[tuple[str, int]]) -> list[tuple[str, int, str]]:
+    """The passes of DUE that STATE (`passes`) does not show complete, each with why."""
     opened = []
     for lens, n in due:
         cur = state.get((lens, n))
@@ -496,36 +788,75 @@ def coverage(log: str) -> dict:
         else:
             why = "the newest return is " + cur["last"]
         opened.append((lens, n, why))
-    return {"measured": True, "plan": plan, "due": due, "open": opened}
+    return opened
+
+
+def coverage(log: str, root: str = "", head: str = "HEAD") -> dict:
+    """What the build LOG shows of the review it asks for: {measured, plan, due: [(lens, shard)], open:
+    [(lens, shard, why)], delta_due: [(merge, shard)], delta_open: [(merge, shard, why)]}. With ROOT, a merge
+    since the sweep that has no delta line is open as shard 0."""
+    swept = sweep_state(log)
+    count, plan = swept["count"], swept["plan"]
+    if count is None:
+        return {"measured": False, "plan": "", "due": [], "open": [], "delta_due": [], "delta_open": []}
+
+    # Every pass the line names is due on every shard: each pass has a set that is due on any change.
+    named = PASSES_NAMED.search(swept["tail"])
+    lenses = named.group(1).split() if named else list(LAYOUTS[DEFAULT_DEPTH])
+    due = [(lens, n) for n in range(1, count + 1) for lens in lenses]
+    delta_due, delta_open = [], []
+    for merge, (shards, delta_plan) in swept["deltas"].items():
+        mine = [("defects", n) for n in range(1, shards + 1)]
+        delta_due += [(merge, n) for _lens, n in mine]
+        delta_open += [(merge, n, why) for _lens, n, why in open_passes(passes(log, delta_plan), mine)]
+    if root and swept["head"] and swept["started"]:
+        for merge in foreign_merges(root, swept["head"], head):
+            if not any(merge.startswith(known) for known in swept["deltas"]):
+                delta_due.append((merge[:12], 0))
+                delta_open.append((merge[:12], 0, "a merge with no delta on record: run `review_shards.py --root <X> --delta %s "
+                                   "--out <file> --log <dossier>`" % merge[:12]))
+    return {"measured": True, "plan": plan, "due": due, "open": open_passes(passes(log, plan), due),
+            "delta_due": delta_due, "delta_open": delta_open}
+
+
+def delta_name(merge: str, n: int) -> str:
+    return f"delta {merge} defects s{n}" if n else f"delta {merge}"
 
 
 def coverage_lines(res: dict) -> list[str]:
     """One `OPEN` line per pass that is not complete, then the `REVIEW-COVERAGE:` summary."""
     if not res["measured"]:
         return ["REVIEW-COVERAGE: not measured — the build log has no REVIEW-SHARDS line (run this script with --out and --log first)"]
-    out = [f"OPEN  {lens} s{n}  — {why}" for lens, n, why in res["open"]]
-    done = len(res["due"]) - len(res["open"])
-    if not res["due"]:
+    opened = [(f"{lens} s{n}", why) for lens, n, why in res["open"]]
+    opened += [(delta_name(merge, n), why) for merge, n, why in res["delta_open"]]
+    total = len(res["due"]) + len(res["delta_due"])
+    if not total:
         return ["REVIEW-COVERAGE: nothing to review (REVIEW-SHARDS: none)"]
     tail = ""
-    if res["open"]:
-        tail = "; open: " + ", ".join(f"{lens} s{n}" for lens, n, _ in res["open"][:8]) + (f", +{len(res['open']) - 8}" if len(res["open"]) > 8 else "")
-    return out + [f"REVIEW-COVERAGE: {done} of {len(res['due'])} passes complete{tail}"]
+    if opened:
+        tail = "; open: " + ", ".join(name for name, _ in opened[:8]) + (f", +{len(opened) - 8}" if len(opened) > 8 else "")
+    return [f"OPEN  {name}  — {why}" for name, why in opened] + [f"REVIEW-COVERAGE: {total - len(opened)} of {total} passes complete{tail}"]
 
 
-def coverage_problems(log: str, required: bool) -> list[str]:
+def coverage_problems(log: str, required: bool, root: str = "", head: str = "HEAD") -> list[str]:
     """The PR gate's view: what the review still owes. REQUIRED makes a build log with no shard plan a problem."""
-    res = coverage(log)
+    res = coverage(log, root, head)
     if not res["measured"]:
         return (["the build log has no `REVIEW-SHARDS:` line: Phase 7 did not shard the scope, so nothing shows that every changed "
                  "file was reviewed; run `review_shards.py --root <X> --base <baseline> --out <file> --log <dossier>` and the passes it names on each shard"]
                 if required else [])
-    if not res["open"]:
-        return []
-    shown = ", ".join(f"{lens} s{n} ({why})" for lens, n, why in res["open"][:6])
-    more = f", +{len(res['open']) - 6}" if len(res["open"]) > 6 else ""
-    return [f"{len(res['open'])} of the {len(res['due'])} review passes the shard plan asks for have no complete return: {shown}{more}. "
-            "Run each open pass with a payload composed with `--set LENS=<pass> --review-shard <file>:<n>` (the return writes its `REVIEW-LENS:` line)"]
+    out = []
+    if res["open"]:
+        shown = ", ".join(f"{lens} s{n} ({why})" for lens, n, why in res["open"][:6])
+        more = f", +{len(res['open']) - 6}" if len(res["open"]) > 6 else ""
+        out.append(f"{len(res['open'])} of the {len(res['due'])} review passes the shard plan asks for have no complete return: {shown}{more}. "
+                   "Run each open pass with a payload composed with `--set LENS=<pass> --review-shard <file>:<n>` (the return writes its `REVIEW-LENS:` line)")
+    if res["delta_open"]:
+        shown = ", ".join(f"{delta_name(merge, n)} ({why})" for merge, n, why in res["delta_open"][:6])
+        more = f", +{len(res['delta_open']) - 6}" if len(res["delta_open"]) > 6 else ""
+        out.append(f"{len(res['delta_open'])} delta review(s) after a merge are open: {shown}{more}. Run `--set LENS=defects "
+                   "--review-shard <delta file>:<n>` on each shard; the sweep stands, so plan no new one")
+    return out
 
 
 # ---------------------------------------------------------------- selftest
@@ -619,7 +950,8 @@ def selftest() -> int:
         line = summary(res)
         check("the summary line names the shards of each conditional question set, the passes and what was left out",
               line == "REVIEW-SHARDS: 2 shards (plan %s), 3 files, 150 added lines (limit 25 files, 100 lines); security s1; ux s2; "
-                      "passes defects design; not sharded: docs 1, lockfiles 1, tests 1" % res["id"] and res["id"] == plan_id(res["shards"]), line)
+                      "passes defects design; not sharded: docs 1, lockfiles 1, tests 1; head %s" % (res["id"], res["head"])
+              and res["id"] == plan_id(res["shards"]), line)
         check("a lockfile trigger is outside the shards", res["security_outside"] == ["pnpm-lock.yaml"], res["security_outside"])
         res_add = plan(repo, "HEAD~1", "HEAD", max_lines=1500, max_files=25, add=["docs/*"], gui=[])
         check("--add pulls a left-out path back in",
@@ -767,7 +1099,7 @@ def selftest() -> int:
     check("coverage: a change of one shard is held to one pass, and a line that names no shard does not count",
           not coverage(one + "- REVIEW-LENS: r1 defects s1 — PASS, 0 requests, 0 unreached\n")["open"]
           and len(coverage(one + "- REVIEW-LENS: r1 defects — PASS, 0 requests, 0 unreached\n")["open"]) == 1)
-    check("coverage: the newest shard plan is the one that counts",
+    check("coverage: before any delta, the newest shard plan is the one that counts",
           len(coverage(plan_line + one)["due"]) == 1 and len(coverage(one + plan_line)["due"]) == 3)
     # A lens line is bound to the plan its payload was composed from.
     named = "- REVIEW-SHARDS: 1 shard (plan aa11bb), 4 files, 151 added lines (limit 25 files, 1500 lines); security none; ux none; passes defects\n"
@@ -850,6 +1182,220 @@ def selftest() -> int:
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             rc = main(["--coverage", os.path.join(tmp, "none.md")])
         check("--coverage on a missing dossier is unusable input", rc == 2)
+    with tempfile.TemporaryDirectory() as repo:
+        def git_(*a):
+            return subprocess.run(["git", "-C", repo, "-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", *a],
+                                  capture_output=True, text=True)
+
+        def commit(files: dict, msg: str) -> None:
+            for rel, text in files.items():
+                os.makedirs(os.path.dirname(os.path.join(repo, rel)), exist_ok=True)
+                with open(os.path.join(repo, rel), "w", encoding="utf-8") as fh:
+                    fh.write(text)
+            git_("add", "-A")
+            git_("commit", "-q", "-m", msg)
+
+        def body(first: str, last: str) -> str:
+            return "".join([first + "\n", *("const x%d = %d\n" % (n, n) for n in range(20)), last + "\n"])
+
+        git_("init", "-q", "-b", "main")
+        commit({"src/clash.ts": "a\n", "src/both.ts": body("top", "end"), "src/own.ts": "o\n", "src/theirs.ts": "t\n"}, "base")
+        git_("checkout", "-q", "-b", "upstream")
+        git_("checkout", "-q", "-b", "change", "main")
+        commit({"src/clash.ts": "ours\n", "src/both.ts": body("top ours", "end"), "src/own.ts": "o2\n"}, "change")
+        start = git_("rev-parse", "HEAD").stdout.strip()
+        dos = os.path.join(repo, ".git", "W-1.md")   # outside the tree the merges commit
+
+        def cli(*argv: str) -> tuple[int, str]:
+            with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+                rc = main(["--root", repo, *argv])
+            return rc, out.getvalue() + err.getvalue()
+
+        def logged() -> str:
+            with open(dos, encoding="utf-8") as fh:
+                return fh.read()
+
+        def append(line: str) -> None:
+            with open(dos, "a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
+
+        with open(dos, "w", encoding="utf-8") as fh:
+            fh.write("---\nid: W-1\n---\n\n# T\n\n## Build log\n\n")
+        cli("--base", "main", "--out", os.path.join(repo, ".git", "shards.json"), "--log", dos)
+        swept = sweep_state(logged())
+        check("delta: the plan line records the head it was made on", swept["head"] == start[:12], swept)
+        for lens in ("defects", "design"):
+            append("- REVIEW-LENS: r1 %s s1@%s — PASS, 0 requests, 0 unreached" % (lens, swept["plan"]))
+        git_("checkout", "-q", "upstream")
+        commit({"src/clash.ts": "theirs\n", "src/both.ts": body("top", "end theirs"), "src/theirs.ts": "t2\n",
+                "src/new.ts": "n\n"}, "upstream")
+        git_("checkout", "-q", "change")
+        conflicted = git_("merge", "--no-ff", "upstream").returncode
+        commit({"src/clash.ts": "ours and theirs\n"}, "merge")
+        merge = git_("rev-parse", "HEAD").stdout.strip()
+
+        res = coverage(logged(), repo)
+        check("coverage: a merge with no delta on record is open, and names the delta, not the sweep",
+              not res["open"] and [(m, n) for m, n, _ in res["delta_open"]] == [(merge[:12], 0)]
+              and coverage_lines(res)[-1].endswith("open: delta %s" % merge[:12]) and "--delta" in coverage_problems(logged(), True, repo)[0],
+              coverage_lines(res))
+        rc, out = cli("--base", "main", "--out", os.path.join(repo, ".git", "again.json"), "--log", dos)
+        check("delta: a new plan after a merge is refused once the sweep has returns, and the message names both ways on",
+              rc == 2 and "the sweep stands" in out and "--delta <merge sha>" in out and "--delta %s..HEAD" % start[:12] in out
+              and logged().count("REVIEW-SHARDS:") == 1, out)
+        got = delta(repo, merge)
+        files = {f["path"]: f["why"] for s in got["shards"] for f in s["files"]}
+        check("delta: a conflicted file is in it", conflicted == 1 and files.get("src/clash.ts") == "conflict", files)
+        listed = [f["path"] for s in got["shards"] for f in s["files"]]
+        check("delta: a conflicted file is listed once, not again as a hand edit",
+              listed.count("src/clash.ts") == 1 and "hand edit 0" in delta_line(got), listed)
+        check("delta: a file both sides changed with no conflict is in it", files.get("src/both.ts") == "both", files)
+        check("delta: a file only the merged-in side or only this change touched is not",
+              sorted(files) == ["src/both.ts", "src/clash.ts"], files)
+        hopped = delta(repo, merge, ["src/own.ts:1 (caller)", "src/theirs.ts:1 (callee)"])
+        check("delta: a hop counts in the change's own files only",
+              {f["path"]: f["why"] for s in hopped["shards"] for f in s["files"]}.get("src/own.ts") == "hop"
+              and hopped["shards"][0]["locations"] == ["src/own.ts:1 (caller)"] and hopped["dropped_hops"] == ["src/theirs.ts:1 (callee)"],
+              hopped)
+        out_json = os.path.join(repo, ".git", "delta.json")
+        rc, out = cli("--delta", merge, "--out", out_json, "--log", dos)
+        plan_json = json.load(open(out_json))
+        seen = open(plan_json["shards"][0]["diff"], encoding="utf-8").read()
+        check("delta: the CLI logs the line and writes each side and what the merge kept",
+              rc == 0 and "- REVIEW-DELTA: %s — 1 shard (plan %s), 2 files (conflict 1, both sides 1, hand edit 0, hop 0); passes defects\n"
+              % (merge[:12], plan_json["id"]) in logged() and "+ours and theirs" in seen and "+theirs" in seen and "+ours" in seen
+              and plan_json["shards"][0]["passes"] == {"defects": ["correctness"]}, out + seen)
+        check("delta: its plan id is bound to the merge", plan_json["id"] != plan_id(plan_json["shards"]), plan_json["id"])
+        res = coverage(logged(), repo)
+        check("coverage: a recorded delta with no return is open, the sweep is not",
+              not res["open"] and [(m, n) for m, n, _ in res["delta_open"]] == [(merge[:12], 1)], res)
+        append("- REVIEW-SHARDS: 3 shards (plan cc22dd), 9 files, 90 added lines (limit 25 files, 1500 lines); security none; ux none; passes defects design")
+        append("- REVIEW-LENS: r2 defects s1@%s — PASS, 0 requests, 0 unreached" % plan_json["id"])
+        res = coverage(logged(), repo)
+        check("coverage: after a merge with its delta review returned, everything is complete, whatever a later plan line says",
+              not res["open"] and not res["delta_open"] and coverage_lines(res) == ["REVIEW-COVERAGE: 3 of 3 passes complete"]
+              and coverage_problems(logged(), True, repo) == [], coverage_lines(res))
+        git_("checkout", "-q", "upstream")
+        commit({"src/theirs.ts": "t3\n"}, "upstream again")
+        git_("checkout", "-q", "change")
+        git_("merge", "-q", "--no-ff", "-m", "merge 2", "upstream")
+        second = git_("rev-parse", "HEAD").stdout.strip()
+        rc, out = cli("--delta", second, "--out", out_json, "--log", dos)
+        res = coverage(logged(), repo)
+        check("delta: a merge with an empty delta is recorded as none and owes nothing",
+              rc == 0 and "- REVIEW-DELTA: %s — none (no file to review)\n" % second[:12] in logged() and not res["delta_open"]
+              and len(res["delta_due"]) == 1, out)
+        git_("checkout", "-q", "-b", "side")
+        commit({"src/side.ts": "s\n"}, "own side branch")
+        git_("checkout", "-q", "change")
+        git_("merge", "-q", "--no-ff", "-m", "own", "side")
+        check("coverage: a branch of the change's own work merged back is no merge to record",
+              not coverage(logged(), repo)["delta_open"])
+        git_("checkout", "-q", "main")
+        git_("merge", "-q", "--no-ff", "-m", "land", "change")
+        check("delta: on a branch whose first-parent line does not hold the sweep's head, no merge is read into it",
+              foreign_merges(repo, start[:12]) == [])
+        git_("checkout", "-q", "change")
+        old = "".join(l for l in logged().splitlines(True) if "REVIEW-DELTA" not in l and "plan cc22dd" not in l)
+        old = old.replace("; head %s" % start[:12], "")
+        res = coverage(old, repo)
+        check("coverage: a plan line with no head, from before deltas, is judged as before, a merge after it too",
+              res == coverage(old) and not res["open"] and not res["delta_due"]
+              and coverage_lines(res) == ["REVIEW-COVERAGE: 2 of 2 passes complete"] and coverage_problems(old, True, repo) == []
+              and [(lens, n) for lens, n, _ in coverage(old.replace("REVIEW-LENS: r1 design", "X"), repo)["open"]] == [("design", 1)], res)
+        before = git_("rev-parse", "HEAD").stdout.strip()
+        commit({"src/fix.ts": "f\n"}, "new work 1")
+        commit({"src/own.ts": "o3\n"}, "new work 2")
+        after = git_("rev-parse", "HEAD").stdout.strip()
+        key = "%s..%s" % (before[:12], after[:12])
+        rc, out = cli("--delta", "%s..%s" % (before, after), "--out", out_json, "--log", dos)
+        plan_json = json.load(open(out_json))
+        check("range: every file of its two commits is listed and logged",
+              rc == 0 and [f["path"] for f in plan_json["shards"][0]["files"]] == ["src/fix.ts", "src/own.ts"]
+              and "- REVIEW-DELTA: %s — 1 shard (plan %s), 2 files (range 2); passes defects\n" % (key, plan_json["id"]) in logged()
+              and "+o3" in open(plan_json["shards"][0]["diff"], encoding="utf-8").read(), out)
+        res = coverage(logged(), repo)
+        check("coverage: a range delta with no return is open and named",
+              [(m, n) for m, n, _ in res["delta_open"]] == [(key, 1)] and "delta %s defects s1" % key in coverage_lines(res)[-1],
+              coverage_lines(res))
+        append("- REVIEW-LENS: r3 defects s1@%s — PASS, 0 requests, 0 unreached" % plan_json["id"])
+        check("coverage: a range delta with its pass returned is complete", not coverage(logged(), repo)["delta_open"])
+        ranged = os.path.join(repo, ".git", "W-2.md")   # a sweep and a range delta, no merge after the sweep's head
+        with open(ranged, "w", encoding="utf-8") as fh:
+            fh.write("---\nid: W-2\n---\n\n## Build log\n\n- REVIEW-SHARDS: 1 shard (plan aa11bb), 1 files, 1 added lines; passes defects\n"
+                     "- REVIEW-DELTA: %s — 1 shard (plan %s), 2 files (range 2); passes defects\n" % (key, plan_json["id"]))
+        rc, out = cli("--base", "main", "--out", os.path.join(repo, ".git", "again.json"), "--log", ranged)
+        check("delta: after any delta line a new plan is refused, since coverage would not read it",
+              rc == 2 and "REVIEW-DELTA" in out and "REVIEW-SHARDS: 2" not in open(ranged, encoding="utf-8").read(), out)
+        commit({"src/fix.test.ts": "t\n"}, "tests only")
+        rc, out = cli("--delta", "HEAD", "--out", out_json, "--log", dos)
+        check("range: one commit of tests only is an empty delta",
+              rc == 0 and "none (no file to review)" in out and not coverage(logged(), repo)["delta_open"], out)
+        commit({"src/later.ts": "l\n"}, "no delta for this one")
+        check("coverage: a commit after the sweep with no range delta owes nothing", not coverage(logged(), repo)["delta_open"])
+        over = delta(repo, "%s..HEAD" % start)
+        check("range: a merge of another line in it is left to its own delta",
+              [f["path"] for s in over["shards"] for f in s["files"]] == ["src/fix.ts", "src/later.ts", "src/own.ts", "src/side.ts"]
+              and over["skipped_merges"] == [merge, second], over)
+    with tempfile.TemporaryDirectory() as repo:
+        git_("init", "-q", "-b", "main")
+        commit({"src/stacked.ts": body("top", "end")}, "base")
+        git_("checkout", "-q", "-b", "upstream")
+        commit({"src/stacked.ts": body("top up", "end"), "src/same.ts": "s\n"}, "upstream")
+        git_("checkout", "-q", "-b", "change")
+        commit({"src/stacked.ts": body("top up", "end change"), "src/own.ts": "o\n"}, "change")
+        git_("checkout", "-q", "main")
+        git_("merge", "-q", "--squash", "upstream")
+        git_("commit", "-q", "-m", "squash upstream")
+        git_("checkout", "-q", "change")
+        git_("merge", "-q", "--no-ff", "-m", "merge", "main")
+        got = delta(repo, git_("rev-parse", "HEAD").stdout.strip(), ["src/same.ts:1 (callee)"])
+        check("delta: a squash-landed upstream adds only the file this change took further, not the identical one",
+              {f["path"]: f["why"] for s in got["shards"] for f in s["files"]} == {"src/stacked.ts": "both"}
+              and got["dropped_hops"] == ["src/same.ts:1 (callee)"], got)
+    with tempfile.TemporaryDirectory() as repo:
+        git_("init", "-q", "-b", "main")
+        commit({"src/gone.ts": "g\n", "src/own.ts": "o\n"}, "base")
+        for name in ("one", "two"):
+            git_("checkout", "-q", "-b", name, "main")
+            commit({f"src/{name}.ts": name + "\n"}, name)
+        git_("checkout", "-q", "-b", "change", "main")
+        commit({"src/own.ts": "o2\n"}, "change")
+        git_("merge", "-q", "--no-ff", "-m", "octopus", "one", "two")
+        try:
+            refused = str(delta(repo, "HEAD"))
+        except ValueError as err:
+            refused = str(err)
+        check("delta: an octopus merge is refused, never read as two sides", "octopus merge of 3 heads" in refused, refused)
+        git_("checkout", "-q", "one")
+        git_("rm", "-q", "src/gone.ts")
+        git_("commit", "-q", "-m", "remove")
+        git_("checkout", "-q", "change")
+        git_("merge", "-q", "--no-ff", "-m", "merge", "one")
+        got = delta(repo, "HEAD")
+        check("delta: a file the merged-in side removed is in the scout's file list",
+              "src/gone.ts" in [f["path"] for s in got["incoming_shards"] for f in s["files"]], got["incoming_shards"])
+    with tempfile.TemporaryDirectory() as repo:
+        git_("init", "-q", "-b", "main")
+        commit({"src/untouched.ts": "u\n", "src/own.ts": "o\n", "src/theirs.ts": "t\n"}, "base")
+        git_("checkout", "-q", "-b", "upstream")
+        commit({"src/theirs.ts": "t2\n"}, "upstream")
+        git_("checkout", "-q", "-b", "change", "main")
+        commit({"src/own.ts": "o2\n"}, "change")
+        git_("merge", "-q", "--no-ff", "-m", "clean", "upstream")
+        got = delta(repo, "HEAD")
+        check("delta: a clean merge with no hand edit is empty", not got["shards"] and "none" in delta_line(got), got)
+        commit_at = os.path.join(repo, "src", "untouched.ts")
+        with open(commit_at, "w", encoding="utf-8") as fh:
+            fh.write("edited in the merge\n")
+        git_("add", "-A")
+        git_("commit", "-q", "--amend", "--no-edit")
+        got = delta(repo, "HEAD")
+        write_delta(repo, got, os.path.join(repo, ".git", "edit.json"))
+        check("delta: a hand edit in a file neither side touched is in a clean merge's delta",
+              {f["path"]: f["why"] for s in got["shards"] for f in s["files"]} == {"src/untouched.ts": "edit"}
+              and "hand edit 1" in delta_line(got)
+              and "+edited in the merge" in open(got["shards"][0]["diff"], encoding="utf-8").read(), got)
     huge = {f"d{i:03d}/f.ts": 10 for i in range(120)}
     check("more shards than a round can number is refused by plan(), the partition itself stays total",
           len(partition(huge, 1, 1500)) == 120)
@@ -876,6 +1422,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--objections", nargs="*", default=[], metavar="ID", help="with --lens-line: the ledger ids of the objections it filed")
     ap.add_argument("--document", metavar="FILE", help="with --lens-line: the return's review document; the OBJECTION line of each objection in it "
                                                        "is written before the lens line, which then names them (not with --objections)")
+    ap.add_argument("--delta", metavar="REV", help="with --root: the review scope of a merge commit, a commit or a range A..B, as `defects` shards")
+    ap.add_argument("--hop", action="append", default=[], metavar="LOCATION",
+                    help="with --delta: a caller or callee of a member the merged-in side changed, e.g. 'src/a.py:12 (caller)'")
     ap.add_argument("--selftest", action="store_true")
     args = ap.parse_args(argv)
     if args.selftest:
@@ -888,11 +1437,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.coverage:
         try:
             with open(args.coverage, encoding="utf-8") as fh:
-                res = coverage(fh.read())
+                res = coverage(fh.read(), args.root or "", args.head)
         except OSError as err:
             return unusable(str(err))
         print("\n".join(coverage_lines(res)))
-        return 1 if res["open"] or not res["measured"] else 0
+        return 1 if res["open"] or res["delta_open"] or not res["measured"] else 0
     if args.lens_line:
         if args.verdict is None or args.requests is None or args.unreached is None:
             return unusable("--lens-line needs --verdict, --requests and --unreached")
@@ -918,8 +1467,10 @@ def main(argv: list[str] | None = None) -> int:
             import dossier_edit
             print(dossier_edit.log_or_say(args.log, lines))
         return 0
-    if not args.root or not args.base:
-        return unusable("--root and --base are required")
+    if not args.root or not (args.base or args.delta):
+        return unusable("--root and --base (or --delta) are required")
+    if args.hop and not args.delta:
+        return unusable("--hop goes with --delta")
     if bool(args.out) != bool(args.log):
         return unusable("--out and --log go together: the shard file a payload is composed from is the plan the build log holds")
     if args.log and (args.max_lines or args.max_files):
@@ -929,6 +1480,43 @@ def main(argv: list[str] | None = None) -> int:
     if args.log and os.path.isfile(args.log):
         with open(args.log, encoding="utf-8") as fh:
             log = fh.read()
+    if args.delta:
+        root = os.path.abspath(args.root)
+        try:
+            res = delta(root, args.delta, args.hop, args.add)
+        except ValueError as err:
+            return unusable(str(err))
+        for s in res["shards"]:
+            print(f"s{s['n']}  {len(s['files'])} files  {s['dir']}  — defects: {' '.join(s['passes']['defects'])}")
+            for f in s["files"]:
+                print(f"  {f['why']}  {f['path']}")
+            for line in s["locations"]:
+                print(f"    {line}")
+        for f in res["left_out_files"]:
+            print(f"  not reviewed ({f['reason']}): {f['path']}")
+        for line in res["dropped_hops"]:
+            print(f"  hop dropped, not a file of this change: {line}")
+        for sha in res.get("skipped_merges", []):
+            print(f"  merge {sha[:12]} is not in this delta: it owes its own (--delta {sha[:12]})")
+        line = delta_line(res)
+        print(line)
+        if args.log:
+            write_delta(root, res, args.out)
+            if sweep_state(log)["count"] is None:
+                print("not logged: the build log has no sweep yet, and the sweep reads this merge")
+            else:
+                import dossier_edit
+                print(dossier_edit.log_or_say(args.log, [line]))
+        return 0
+    swept = sweep_state(log)
+    merged = foreign_merges(os.path.abspath(args.root), swept["head"], args.head) if swept["head"] and swept["started"] else []
+    if merged:
+        return unusable(f"a merge came in after the sweep ({', '.join(sha[:12] for sha in merged)}): the sweep stands and no new "
+                        "plan is made. Review each merge with --delta <merge sha>, and new work since the sweep's head with "
+                        f"--delta {swept['head']}..HEAD (<from>..<to>)")
+    if args.log and swept["deltas"]:
+        return unusable("the build log holds a REVIEW-DELTA line, so coverage no longer reads a new plan: the sweep stands. Review "
+                        "new work with --delta <from>..<to>, a merge with --delta <merge sha>")
     try:
         res = plan(os.path.abspath(args.root), args.base, args.head, args.max_lines, args.max_files, args.add, log=log)
     except ValueError as err:

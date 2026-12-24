@@ -1363,6 +1363,42 @@ measurable claim, how to verify, and the result.
   | 8 | 57 | 2.00 | 47 (36) | 85 | 2.13 | 47 (46) |
   | 9 | 57 | 3.17 | 67 (64) | | | |
 
+### C-162 — After a merge the review covers the delta, and the review documents are kept
+
+- **Change**: after a merge of the base, the target or an upstream change's
+  head, the review covers the delta of the merge only: the conflicted files,
+  the files both sides changed since the merge base to different content, and
+  the direct callers and callees of the merged-in side's changed members in the change's own
+  files, and the files edited by hand in the merge commit.
+  `review_shards.py --delta <merge>` finds all but the callers and callees, takes
+  those as `--hop` locations, splits the delta by the shard limits and writes
+  `REVIEW-DELTA:`. One `defects` pass reads each shard, with each side's diff
+  and what the merge kept. `--delta A..B` scopes new work after the sweep the
+  same way. The sweep is not planned again: `--coverage` holds
+  it as it is, asks the delta's passes, and with `--root` (the PR gate passes
+  it) names a merge that has no delta line. `remove_worktree.py` copies
+  `.agent-staging/reviews/` to the main checkout's untracked
+  `.discovery/reviews/<ID>/` before it removes a tree, and `--keep-reviews`
+  does the same at the end of each review round.
+- **Why**: a merge changes the diff, so the shard plan got another id and the
+  whole sweep was owed again, although the merged-in code had been reviewed
+  where it was built. In one measured run a finished review was repeated in
+  full after a merge: 46 passes over 279 files in 2h10, then a fix round of 4
+  hours. The review documents were lost with the worktree, so nobody could
+  learn from them.
+- **Hypothesis**: a run that merges an upstream head after its sweep spends a
+  few `defects` passes on the merge in place of a second sweep. No token
+  number is claimed.
+- **Verify**: the selftests build a repository with a conflicted file, a file
+  both sides changed, a file of each side alone, a squash-landed stacked
+  upstream and a commit range, and check the delta, the
+  coverage with and without the delta's return, an empty delta, the refused
+  second plan, and the copy of the documents.
+- **Result**: pending. Over the next runs that merge an upstream head after
+  the sweep, count the review passes after the merge (`REVIEW-LENS:` lines)
+  and the active time of Phase 9, against the runs that did so before this
+  change.
+
 ## Next measurement
 
 The comparison is between two windows of
