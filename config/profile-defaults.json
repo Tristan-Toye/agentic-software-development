@@ -130,7 +130,8 @@
     "layer_rules": []
   },
   "plan": {
-    "max_test_ratio": 1.5
+    "max_test_ratio": 1.5,
+    "split_lines": 6000
   },
   "review": {
     "frame_reviewers": [],
