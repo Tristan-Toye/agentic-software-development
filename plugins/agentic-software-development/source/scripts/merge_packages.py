@@ -193,6 +193,11 @@ def run(d: dc.Driver, args) -> int:
         branches[pid] = br
     d.facts["order"] = [r["id"] for r in order]
     do_merges(d, wt, order, branches, args)
+    import restore_contract_docs   # merged files come back without their comments
+    try:
+        restore_contract_docs.restore_like(wt, wt)
+    except Exception as e:
+        raise dc.Surprise(f"the contract comments could not be restored after the merge, commit nothing: {e}")
     removed = []
     for spec in args.package_worktree or []:
         pid, _, path = spec.partition("=")

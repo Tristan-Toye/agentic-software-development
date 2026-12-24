@@ -46,6 +46,7 @@ one above it. Work in one fresh worktree per
 head branch, `../<repo>-<ID>-merge`, made from `origin/<head>`
 (`.worktree-setup.sh` when the repository has one). Never reuse a worktree
 that holds uncommitted work.
+In each, run `python3 ${PLUGIN_ROOT}/scripts/restore_contract_docs.py --root <worktree> --dossier <ID>` before the merge and again right after `git merge`, before anyone reads a conflict, so conflicts are resolved with each contract in the code; a non-zero exit stops the round.
 
 A stack under the profile's `delivery.tests_pr: stacked` has the dossier's tests
 PR (`tests_pr:`) on top of its functional PR: the functional branch is below it,

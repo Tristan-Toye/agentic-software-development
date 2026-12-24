@@ -47,6 +47,13 @@ whole feature, not file shards: a shard cannot see access through a second
 surface, a helper that another branch already has, or figures that disagree
 between two screens.
 
+The review of a run starts when the run's own review has closed (its Phase 7 is
+done), never while it is still fixing, so that it does not find again what the
+run has in hand. First write the list of what the run raised, over any older one
+(`remove_worktree.py --root <repo> <worktree> --keep-reviews`), and give each
+sub-agent the path `<repo>/.discovery/reviews/<ID>/known-items.md`: it reports a
+listed item only when the state is `open`, or is `fixed` and the fix is wrong.
+
 Run one read-only sub-agent per area, all at the same time, each on a pinned
 SHA (`git -C <worktree> show <sha>:<path>`, never the working tree, which the
 run may still write). Give each its area's list below, the severity cap, the
@@ -131,8 +138,8 @@ A rulings file that replaces an earlier one says which items it replaces.
 ## Speed (priority mode)
 
 - Answer a question as soon as the watcher reports it.
-- Start the code reviews on the current heads, while the run still works. The
-  proof review starts when the screenshots exist.
+- Start the owner review as soon as the run's Phase 7 is done. The proof review
+  starts when the screenshots exist.
 - Tell a waiting run what it can do now: "Do not wait; do the rest now: the
   proofs of changed screens, the PR text, the gates."
 - Ask for one wave of independent fixes, small cleanups batched into it, and

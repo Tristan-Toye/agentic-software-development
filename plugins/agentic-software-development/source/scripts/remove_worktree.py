@@ -170,7 +170,21 @@ def keep_reviews(root: str, path: str) -> str:
             shutil.copytree(item, os.path.join(folder, name), dirs_exist_ok=True)
         else:
             shutil.copyfile(item, os.path.join(folder, name))
-    return f"review documents copied to {dest}{remark}"
+    return f"review documents copied to {dest}{remark}{known_items(main, path, ident, dest)}"
+
+
+def known_items(main: str, path: str, ident: str, dest: str) -> str:
+    """Write DEST/known-items.md from the run's dossier; what the line says about it. A failure is said, and does
+    not stop the copy: the documents are the thing a removal would lose."""
+    try:
+        import driver_common
+        import fact_gate
+        dossier = driver_common.resolve_dossier(main, ident, required=False, also=(path,))
+        if not dossier:
+            return f"; known-items.md not written: no dossier {ident}"
+        return f"; known items listed in {fact_gate.write_known_items(dossier, path, dest)}"
+    except Exception as e:  # noqa: BLE001
+        return f"; known-items.md NOT written ({type(e).__name__}: {str(e)[:160]})"
 
 
 def remove(root: str, path: str, copy_to: str | None, branch: bool, save_default: bool = False,
@@ -222,6 +236,11 @@ def remove(root: str, path: str, copy_to: str | None, branch: bool, save_default
     else:
         git(root, "worktree", "remove", "--force", real)
     git(root, "worktree", "prune")
+    try:
+        import restore_contract_docs
+        restore_contract_docs.cleanup(root)   # the last restored worktree takes the clean filter with it
+    except Exception as e:  # noqa: BLE001 - the tree is gone; the leftover filter passes files through
+        note += f"; the contract-docs filter was NOT removed ({str(e)[:160]})"
     if branch and br:
         r = subprocess.run(["git", "-C", root, "branch", "-d", br], capture_output=True, text=True)
         note += f"; branch {br} deleted" if r.returncode == 0 else f"; branch {br} kept (not merged: {r.stderr.strip()[:120]})"
@@ -313,7 +332,11 @@ def selftest() -> int:
         put(reviews, "fix/a.md", "fix")
         kept_dir = os.path.join(root, ".discovery", "reviews", "W-007")
         put(kept_dir, "round-1/older.md", "stays")
+        put(root, ".discovery/dossiers/W-007-x.md",
+            "---\nid: W-007\n---\n## Build log\n\n- NOTICED: a.txt:1 — bug — stale line\n")
         first = keep_reviews(root, wt7)
+        check("known-items.md lists what the run raised, beside the review documents",
+              "stale line" in read(kept_dir, "known-items.md") and "known-items.md" in first)
         put(reviews, "r1_facts.md", "again")
         keep_reviews(root, wt7)
         check("review documents: r<k>_ files go to round-<k>/, the rest to shared/, and the tree keeps them",
