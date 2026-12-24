@@ -36,6 +36,10 @@ scripts and the sub-agents, and it sends you each decision that the build log
 records as a ruling. You read the evidence and you rule. The driver then
 writes the build-log line.
 
+You rule on disputed items only, never on how much is reviewed: after a merge
+the review covers the merge's delta, after a fix round its open requests, and
+the sweep already returned stands.
+
 ## What you get
 
 One block for each ruling, numbered from 1:

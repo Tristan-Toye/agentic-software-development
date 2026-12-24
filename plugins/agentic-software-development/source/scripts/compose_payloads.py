@@ -2303,7 +2303,10 @@ def review_shard(spec: str) -> dict:
         shards = whole["shards"]
         found = [shard for shard in shards if shard["n"] == int(number)]
         for shard in found:
-            shard["files"] = [{"path": str(f["path"]), "gui": bool(f.get("gui"))} for f in shard["files"]]
+            shard["files"] = [{"path": str(f["path"]), "gui": bool(f.get("gui")), "why": str(f.get("why") or "")} for f in shard["files"]]
+            # Set by a delta plan only (`--delta`): its callers and callees, and its diff file.
+            shard["locations"] = [str(line) for line in shard.get("locations", [])]
+            shard["diff"] = str(shard.get("diff") or "")
             shard["sets"] = [str(name) for name in shard.get("sets", [])]
             shard["passes"] = {str(lens): [str(name) for name in names] for lens, names in shard.get("passes", {}).items()}
             # The id of the plan the shard is a part of: the payload's SCOPE names it, so the lens return counts
@@ -2313,6 +2316,8 @@ def review_shard(spec: str) -> dict:
         raise Refusal("--review-shard: %s is not a file review_shards.py --out wrote (%s)" % (path, err))
     if not found:
         raise Refusal("--review-shard: %s has no shard %s (it has %d)" % (path, number, len(shards)))
+    if found[0]["diff"] and not os.path.isfile(found[0]["diff"]):
+        raise Refusal("--review-shard: the diff file of this delta shard is gone (%s): run review_shards.py --delta again" % found[0]["diff"])
     return found[0]
 
 
@@ -2330,14 +2335,25 @@ def line_ranges(numbers: set[int], limit: int = 8) -> str:
 
 def shard_scope(root: str, base: str, shard: dict, paths: list[str], extra: list[str]) -> str:
     """The SCOPE of one shard: every one of PATHS with the lines the range wrote there, then the
-    EXTRA locations (direct callers the orchestrator adds). Locations only, never a hunk."""
+    EXTRA locations (direct callers the orchestrator adds). Locations only, never a hunk. A shard of a
+    delta names why each file is in it, and its own callers and callees."""
+    header = _load("review_shards").scope_header(shard["n"], plan=shard.get("plan", ""))
+    if shard.get("diff"):
+        why = {f["path"]: f["why"] for f in shard["files"]}
+        label = {"conflict": "conflicted in the merge", "both": "changed on both sides of the merge",
+                 "edit": "edited by hand in the merge",
+                 "range": "changed in the new commits"}
+        lines = [header, *("  %s (%s)" % (path, label[why[path]]) for path in paths if why[path] in label)]
+        lines.extend("  " + line.strip() for line in [*shard["locations"], *extra])
+        lines.append("Change requests must stay inside it.")
+        return "\n".join(lines)
     signals = _load("review_signals")
     try:
         _all, added = signals.added_lines(root, base, "HEAD")
         new = set(signals.git(root, "diff", "--name-only", "--no-renames", "--diff-filter=A", "%s..HEAD" % base).split("\n"))
     except ValueError as err:
         raise Refusal("review_signals: %s" % err)
-    lines = [_load("review_shards").scope_header(shard["n"], plan=shard.get("plan", ""))]
+    lines = [header]
     for path in paths:
         if path in new:
             lines.append("  %s (new file)" % path)
@@ -2614,7 +2630,9 @@ def compose_reviewer(ctx: dict) -> list[Field]:
             due = question_sets(sets.pop("QUESTION_SETS", None), shard, lens)
             fields["QUESTION_SETS"] = Field("QUESTION_SETS", " ".join(due))
             # The change of this part. The diff is a file, never payload text: it can be large.
-            if args.review_base:
+            if shard and shard.get("diff"):
+                fields["DIFF"] = Field("DIFF", shard["diff"])   # a delta: the resolution of a merge, or the new commits
+            elif args.review_base:
                 diff_path = os.path.join(staging, "%s.review%s.diff" % (dossier_id, ".s%d" % shard["n"] if shard else ""))
                 try:
                     text = review_diff(root, args.review_base, shard_all)
@@ -5439,6 +5457,24 @@ def selftest() -> int:
         check("a pass on a shard is handed that shard's hunks only",
               rc == 0 and parsed_field(sh_text, "DIFF").strip().endswith(".review.s1.diff") and "one review shard: 2 of the 3 changed files" in sh_diff
               and "+new 3" in sh_diff and "page.tsx" not in sh_diff, out + sh_diff[:400])
+        delta_json = os.path.join(tmp, "delta.json")
+        delta_diff = os.path.join(tmp, "delta.s1.diff")
+        with open(delta_diff, "w", encoding="utf-8") as fh:
+            fh.write("# Merge: the resolution\n")
+        with open(delta_json, "w", encoding="utf-8") as fh:
+            json.dump({"id": "ab12cd", "merge": "a" * 40, "shards": [
+                {"n": 1, "files": [{"path": "src/a.py", "why": "conflict"}, {"path": "src/b.py", "why": "hop"},
+                                 {"path": "src/c.py", "why": "range"}],
+                 "locations": ["src/b.py:1 (caller)"], "diff": delta_diff, "passes": {"defects": ["correctness"]}}]}, fh)
+        rc, dl_text, out = run_shard("DL1.md", ["--set", "LENS=defects", "--review-shard", delta_json + ":1"])
+        dl_scope = parsed_field(dl_text, "SCOPE")
+        check("a shard of a delta names why each file is in it, its callers, and reads the resolution file as DIFF",
+              rc == 0 and "(plan ab12cd)" in dl_scope and "src/a.py (conflicted in the merge)" in dl_scope
+              and "src/b.py:1 (caller)" in dl_scope and "src/b.py (" not in dl_scope and "src/c.py (changed in the new commits)" in dl_scope
+              and parsed_field(dl_text, "DIFF").strip() == delta_diff, out + dl_scope)
+        os.remove(delta_diff)
+        rc, _t, out = run_shard("DL2.md", ["--set", "LENS=defects", "--review-shard", delta_json + ":1"])
+        check("a delta shard whose diff file is gone is refused", rc == 1 and "diff file of this delta shard is gone" in out, out)
         rc, sh_text, out = run_shard("SH2.md", ["--set", "LENS=architecture", "--review-shard", shards_json + ":2"])
         sh_signals = parsed_field(sh_text, "SIGNALS")
         check("a shard's SIGNALS keeps the summary of the whole change and lists the marked lines of its own files only",
