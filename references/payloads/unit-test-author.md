@@ -285,9 +285,10 @@ staged contract can never leak into a commit.
   --name <n> PATH#Type[,Type2]` writes only those declarations and the
   same-file declarations they reach, with their doc comments.
 - **A `PATH#Type` part holds no member body.** `stage_surface.py` replaces
-  each body in a staged declaration, also in one that you name. In all
-  languages but TypeScript and JavaScript, it also replaces each value that
-  is not a literal. The header of the part then says `bodies elided`, and
+  each body in a staged declaration, also in one that you name. It also
+  replaces each value that is not a literal. In TypeScript and JavaScript,
+  this rule applies to class fields only. A `const` stays whole, and a
+  function type in an annotation stays. The header of the part then says `bodies elided`, and
   `check` accepts it. If the script cannot read the file, it stages nothing. A `PATH:A-B` part is always verbatim, so do not
   stage a range that holds a body.
 - **`SUPPORT` stages a module-private declaration that a staged type reaches

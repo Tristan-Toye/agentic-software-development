@@ -26,7 +26,8 @@ Each staged part is `<!-- stage_surface: PATH @ REF lines A-B of N -->` then the
 module-private part adds `(module-private: ...)` before the `-->`.
 
 `PATH#Type` stages no member body in any language (a blind author must not read one): each body is
-replaced, outside TS/JS each value that is no literal too, and the part's header says `bodies elided`. `check`
+replaced, and each value that is no literal (in TS/JS the value of a class field; a `const` stays whole,
+#871), and the part's header says `bodies elided`. `check`
 compares such a part with the source elided the same way. A file that cannot be read that way stages
 nothing. A `PATH` or `PATH:START-END` spec is always verbatim.
 """
@@ -623,25 +624,86 @@ def _type_spans(code: str, pairs: dict[int, int]) -> list[tuple[int, int]]:
     for m in re.finditer(r"\b(?:const|let|var)\s+[\w$]+\s*!?\s*:", code):
         spans.append((m.end(), _type_end(code, m.end(), "=;")))
     for open_, close in pairs.items():
-        if code[open_] != "(" or not re.match(r"\s*(?:=>|\{|:)", code[close + 1:close + 40]):
-            continue
-        i, ternary = open_ + 1, False
-        while i < close:
-            c = code[i]
-            if c in "([{":
-                i = pairs[i] + 1
-                continue
-            if c == ",":
-                ternary = False
-            elif c == "?" and not re.match(r"\s*[:,)]", code[i + 1:i + 40]):
-                ternary = True
-            elif c == ":" and not ternary and re.search(r"[\w$?}\]]\s*\Z", code[open_:i]):
-                end = _type_end(code, i + 1, "=,")
-                spans.append((i, end))
-                i = end
-                continue
-            i += 1
+        if code[open_] == "(" and re.match(r"\s*(?:=>|\{|:)", code[close + 1:close + 40]):
+            _param_types(code, pairs, open_, close, spans)
     return spans
+
+
+def _param_types(code: str, pairs: dict[int, int], open_: int, close: int, spans: list[tuple[int, int]]) -> None:
+    """Add the annotations of the parameter list between `open_` and `close` to `spans`."""
+    i, ternary = open_ + 1, False
+    while i < close:
+        c = code[i]
+        if c in "([{":
+            i = pairs[i] + 1
+            continue
+        if c == ",":
+            ternary = False
+        elif c == "?" and not re.match(r"\s*[:,)]", code[i + 1:i + 40]):
+            ternary = True
+        elif c == ":" and not ternary and re.search(r"[\w$?}\]]\s*\Z", code[open_:i]):
+            end = _type_end(code, i + 1, "=,")
+            spans.append((i, end))
+            i = end
+            continue
+        i += 1
+
+
+def _literal_value(raw: str, code: str) -> bool:
+    """True when the initializer (`raw` source, `code` masked) computes nothing: a number, string, boolean,
+    null, or an array or object of those, `as const` or not."""
+    if "${" in raw:
+        return False
+    rest = re.sub(r"\s+as\s+const\s*\Z", "", code)
+    rest = re.sub(r"\"[^\"]*\"|'[^']*'|`[^`]*`", "0", rest)
+    rest = re.sub(r"(?<=[{,])\s*[A-Za-z_$][\w$]*\s*(?=:)", "", rest)  # an object key
+    rest = re.sub(r"\b\d[\w.]*|\b(?:true|false|null|undefined)\b", "", rest)
+    return re.fullmatch(r"[\[\]{},:\s.\-]*", rest) is not None and "..." not in rest
+
+
+def _class_fields(snippet: str, parser: "cn.TsParser") -> tuple[list[tuple[int, int]], list[tuple[int, int, str]], set[int]]:
+    """(the type positions of the members of each class in `snippet`, a cut for each field initializer that
+    computes a value, the offset of each class body's `{`). An arrow or function initializer is left to the body cuts."""
+    code, pairs = parser.code, parser.pairs
+    types: list[tuple[int, int]] = []
+    cuts: list[tuple[int, int, str]] = []
+    bodies: set[int] = set()
+    for found in re.finditer(r"(?<![.\w$])class(?![\w$])(?!\s*[:(=,?])", code):
+        i, angle = found.end(), 0
+        while i < len(code) and (angle or code[i] != "{"):
+            if code[i] in "([{":
+                i = pairs[i]
+            elif code[i] == "<":
+                angle += 1
+            elif code[i] == ">" and code[i - 1] != "=" and angle:
+                angle -= 1
+            i += 1
+        if i >= len(code):
+            continue
+        bodies.add(i)
+        for member in parser.members(i + 1, pairs[i], ""):
+            j = member.sig_start
+            while j < member.end and code[j] not in ":=(<{;":
+                j = pairs[j] + 1 if code[j] == "[" else j + 1
+            if j < member.end and code[j] == "<":  # type parameters of a method
+                j = code.find("(", j, member.end)
+                j = member.end if j < 0 else j
+            if j < member.end and code[j] == "(":
+                _param_types(code, pairs, j, pairs[j], types)
+                colon = _next_code(code, pairs[j] + 1)
+                if member.open is None and code[colon:colon + 1] == ":":  # the return type of a bare signature
+                    types.append((colon, min(_type_end(code, colon + 1, "=;"), member.end)))
+                continue
+            if j < member.end and code[j] == ":":
+                end = min(_type_end(code, j + 1, "=;"), member.end)
+                types.append((j, end))
+                j = end
+            if member.kind == "property" and j < member.end and code[j] == "=":
+                a = _next_code(code, j + 1)
+                b = a + len(code[a:member.end].rstrip().rstrip(";").rstrip())
+                if b > a and not _literal_value(snippet[a:b], code[a:b]):
+                    cuts.append((a, b, "..."))
+    return types, cuts, bodies
 
 
 def _return_body(code: str, pairs: dict[int, int], i: int) -> int | None:
@@ -651,6 +713,9 @@ def _return_body(code: str, pairs: dict[int, int], i: int) -> int | None:
         c = code[i]
         if c in "([":
             i = pairs[i] + 1
+            continue
+        if code.startswith("=>", i):  # a function type as the return type
+            i += 2
             continue
         if c == "<":
             angle += 1
@@ -670,8 +735,8 @@ def _return_body(code: str, pairs: dict[int, int], i: int) -> int | None:
 
 def elide_bodies(snippet: str) -> str | None:
     """`snippet` (one declaration) with every function body replaced by `{ ... }`: arrows (block or
-    expression), function expressions, functions, methods, getters and static blocks. A function type in
-    an annotation stays. None when the scanner cannot read it: then nothing of it may be shown."""
+    expression), function expressions, functions, methods, getters and static blocks; and with each class
+    field value that is no literal replaced by `...`. A function type in an annotation stays. None when the scanner cannot read it: then nothing of it may be shown."""
     cuts = _body_cuts(snippet)
     if cuts is None:
         return None
@@ -681,11 +746,13 @@ def elide_bodies(snippet: str) -> str | None:
 
 
 def _body_cuts(snippet: str) -> list[tuple[int, int, str]] | None:
-    """(start, end, replacement) of each function body of `snippet`, in order. None when unreadable."""
+    """(start, end, replacement) of each function body and computed class field value of `snippet`, in
+    order. None when unreadable."""
     try:
         parser = cn.TsParser(snippet)
         code, pairs = parser.code, parser.pairs
-        types = _type_spans(code, pairs)
+        field_types, values, classes = _class_fields(snippet, parser)
+        types = _type_spans(code, pairs) + field_types
         cuts: list[tuple[int, int, str]] = []
         done = 0
 
@@ -698,7 +765,7 @@ def _body_cuts(snippet: str) -> list[tuple[int, int, str]] | None:
             return any(a <= at < b for a, b in types)
 
         for i, c in enumerate(code):
-            if i < done:
+            if i < done or any(a <= i < b for a, b, _ in values):
                 continue
             if code.startswith("=>", i) and not typed(i):
                 body = _next_code(code, i + 2)
@@ -720,7 +787,7 @@ def _body_cuts(snippet: str) -> list[tuple[int, int, str]] | None:
                     j += 1
                 done = parser.rtrim(j)
                 cuts.append((body, done, "{ ... }"))
-            elif c == "{" and re.search(r"(?:\)|\bstatic)\s*\Z", code[max(0, i - 40):i]):
+            elif c == "{" and i not in classes and re.search(r"(?:\)|\bstatic)\s*\Z", code[max(0, i - 40):i]):
                 block(i)
             elif c == ")" and not typed(i) and code[_next_code(code, i + 1):_next_code(code, i + 1) + 1] == ":":
                 body = _return_body(code, pairs, _next_code(code, i + 1) + 1)
@@ -734,7 +801,8 @@ def _body_cuts(snippet: str) -> list[tuple[int, int, str]] | None:
                 done = close + 1
     except (cn.ParseError, KeyError, IndexError):
         return None
-    return cuts
+    # a class inside a function body goes with that body: no two cuts may overlap
+    return sorted(cuts + [v for v in values if not any(a <= v[0] < b for a, b, _ in cuts)])
 
 
 def _ts_spans(text: str) -> list[tuple[int, int, str]]:
@@ -1656,6 +1724,40 @@ def selftest() -> int:
             with open(target, "w") as fh:
                 fh.write(ks.replace("keep: KeepShape", "keep: Other"))
             ok("a doctored .%s elided surface is reported" % ext, any("differ" in b for b in check(tmp, target)), check(tmp, target))
+        # --- class fields: a computed value is elided, a literal and a function type stay ---
+        fields = ("export abstract class F {\n  n = compute(SECRET)\n  static m = new Map<string, () => void>([[SECRET, 1]]);\n"
+                  "  o = { run: SECRET }\n  t = `a${SECRET}`\n  u: Out = wrap(() => SECRET, 2)\n"
+                  "  one = 1\n  neg = -2.5;\n  s = \"text\"\n  b = false\n  z = null\n  e = [\"a\", \"b\"] as const\n"
+                  "  c = { a: 1, 'b': [true] } as const\n  k = \"x\" as const\n"
+                  "  cb: () => void;\n  handler?: (e: E) => Promise<void>\n  [key: string]: unknown;\n"
+                  "  both: (x: X) => Y = (x) => SECRET\n  lazy: () => Z = make(SECRET)\n"
+                  "  constructor(private readonly on?: (e: E) => Promise<void>, d: () => D = () => SECRET) { SECRET }\n"
+                  "  abstract sub(f: (v: V) => void): () => void;\n  declared(g: () => G): void\n  over(h: () => H);\n"
+                  "  ret(): () => R { return SECRET }\n}\n"
+                  "export const Anon = class { q = compute(SECRET) }\n")
+        with open(os.path.join(tmp, "f.ts"), "w") as fh:
+            fh.write(fields)
+        git("add", "f.ts")
+        git("commit", "-qm", "f")
+        target = stage(tmp, "HEAD", "fields", ["f.ts#F,Anon"])
+        ts_fields = open(target).read()
+        ok("a computed class field value is elided", "SECRET" not in ts_fields
+           and all(k in ts_fields for k in ("n = ...", "static m = ...;", "o = ...", "t = ...", "u: Out = ...", "lazy: () => Z = ...",
+                                            "class { q = ... }")), ts_fields)
+        ok("a literal class field value stays",
+           all(k in ts_fields for k in ("one = 1", "neg = -2.5;", 's = "text"', "b = false", "z = null",
+                                        'e = ["a", "b"] as const', "c = { a: 1, 'b': [true] } as const", 'k = "x" as const')), ts_fields)
+        ok("a function type on a field or a parameter stays",
+           all(k in ts_fields for k in ("cb: () => void;", "handler?: (e: E) => Promise<void>\n", "[key: string]: unknown;",
+                                        "both: (x: X) => Y = (x) => { ... }", "on?: (e: E) => Promise<void>, d: () => D = () => { ... }",
+                                        "sub(f: (v: V) => void): () => void;", "declared(g: () => G): void",
+                                        "over(h: () => H);", "ret(): () => R { ... }")), ts_fields)
+        ok("a surface with elided field values checks clean", check(tmp, target) == [], check(tmp, target))
+        got = elide_bodies("class M extends mix(Base, { a: 1 }) {\n  n = SECRET\n  keep: () => void\n  run() { SECRET }\n}")
+        ok("the body of a class after a call in its `extends` is no function body",
+           got == "class M extends mix(Base, { a: 1 }) {\n  n = ...\n  keep: () => void\n  run() { ... }\n}", got)
+        got = elide_bodies("function f() {\n  class L { x = SECRET; run() { SECRET } }\n  return new L()\n}\nconst after = 12345")
+        ok("a class inside a function body goes with the body", got == "function f() { ... }\nconst after = 12345", got)
         # --- #857: the imports of a contract file and the signatures they bring in ---
         ts_src = ("import { fetchOrder, type Row, save as persist } from \"./repo\"\n"
                   "import { z } from \"zod\"\n"
