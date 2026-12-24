@@ -7,7 +7,8 @@
 Write `${RUN_ROOT}/.discovery/dossiers/W-NNN-<slug>.md` with the ID claimed at the
 frame's go (Phase 1, or Phase 3 for a batched frame), the front matter, `flow: 2`, and the seven sections in order:
 `## Problem`, `## Approach`, `## Decisions`, `## Contract`, `## Work packages`,
-`## Acceptance criteria`, `## Build log`. **Every section is mandatory for
+`## Acceptance criteria`, `## Build log`, with `## Proof scenario` before the
+log when a screen shows a criterion (below). **All seven are mandatory for
 every plan**, whatever its size (a kanban dossier omits `## Decisions` when it has no choice to record). A provisional number is settled at Phase 8,
 which re-checks it against the base tip before the push.
 
@@ -38,6 +39,9 @@ surface that sits beside a similar one is a rejected option's twin: the
 alternative "extend the existing one" is written down and loses on a stated
 cost.
 
+Under that line, copy the findings file's `REUSE:` lines. A new helper in
+`## Contract` of a kind Phase 2 searches for has its `none found` line there.
+
 Say what the built-in option is in one `Built-in:` line, from the `STANDARD:`
 lines of the findings file: `Built-in: <capability> — default: <what the
 library or framework provides>; gap: <what is missing, with the evidence>`, or
@@ -48,8 +52,8 @@ library or framework provides>; gap: <what is missing, with the evidence>`, or
 State the size next to the census: `Size: ~<n> production lines (<per
 package>); expect ~<m>`. `<n>` is your estimate. `<m>` is the number that
 `plan_gates.py size --estimate <n>` prints for it (Phase 3, "Scope"). The line
-is a record for the reader and for later plans. No check reads it against a
-number.
+is a record for the reader and for later plans; `<n>` above `plan.split_lines`
+needs the Phase 3 `SPLIT:` row.
 
 Write `touches_state: true|false` in the front matter. When `true`, copy the
 findings file's `## State sources` into `## Approach` as `### State sources`
@@ -264,7 +268,11 @@ packages `Depends on` nothing: the libraries compile at that commit.
 Numbered, and each one names the observation that would prove it false. Write
 the concrete numbers. Every criterion must be reachable from the contract — a
 criterion the contract cannot express is a gap in the contract, so fix the
-contract. Two shapes help (`formats/dossier.md` § "Criterion shapes"); no
+contract. Each route row of `### R-TRUST` becomes a criterion that names its
+permission; for a route backed by the database it asks for a test that the call
+is refused without that permission.
+
+Two shapes help (`formats/dossier.md` § "Criterion shapes"); no
 check reads the shape:
 
 - **EARS**, for behaviour — `The <system> shall <response>.` (always),
@@ -306,5 +314,11 @@ criterion**: the documented command that runs it elsewhere (a VM, a
 container), or the deploy-check it defers to. An environment-gated criterion with no
 substitute is not a criterion; it is a future arbitration that no amount of
 code will settle, and the plan reviewer treats it as a defect.
+
+### `## Proof scenario` — what the screenshots show
+
+When a screen shows a criterion (`env: gui`, or a package owns a screen's
+file), write this section after the criteria, in the shape and by the rules of
+`formats/dossier.md` § "## Proof scenario".
 
 Leave `## Build log` empty. Set `status: planned`.

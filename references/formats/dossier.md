@@ -113,12 +113,13 @@ whole documents never land in the dossier, only their outcomes as lines.
 | # | Heading | Content | Writer |
 |---|---|---|---|
 | 1 | `## Problem` | What is wrong or missing, with evidence labels. | `/plan` |
-| 2 | `## Approach` | One sentence, then the reasons. Then an `Existing surfaces:` line (what the change extends and what it adds beside something similar, each with its reason, or `none — <what was searched>`), then a `Size: ~<n> production lines (<per package>); expect ~<m>` line (the planner's estimate, and what `plan_gates.py size` says an estimate of that size comes to in this repository; a record, no check reads it against a number), a `Built-in: <capability> — default: <what it provides>; gap: <what is missing>` line (or `Built-in: none — <reason>`), then the rejected options (a line that starts `Rejected` or `Alternatives`). No script asks for the `Existing surfaces:`, `Built-in:` and rejected-options lines: the plan reviewer reads them and opens the code (`reviewer-lenses/plan.md`). Last lines: `Diagrams affected: <file stems of docs/architecture/, comma-separated>` or `Diagrams affected: none — <why>`. Then `Diagrams new: <proposed stem> — <one line: the flow>` (comma-separated for several) or `Diagrams new: none — <why>` (the reason is mandatory; an older dossier's bare `none` is still accepted and the stage-3 author supplies it): a diagram the change must add (a flow across crates, processes or containers that no existing sequence diagram shows, or a new external system). | `/plan` |
+| 2 | `## Approach` | One sentence, then the reasons. Then an `Existing surfaces:` line (what the change extends and what it adds beside something similar, each with its reason, or `none — <what was searched>`), the `REUSE:` lines (`plan/phase-2.md` step 10), then a `Size: ~<n> production lines (<per package>); expect ~<m>` line (the planner's estimate, and what `plan_gates.py size` says an estimate of that size comes to in this repository; `<n>` above the profile's `plan.split_lines` needs the `SPLIT:` decision row), a `Built-in: <capability> — default: <what it provides>; gap: <what is missing>` line (or `Built-in: none — <reason>`), then the rejected options (a line that starts `Rejected` or `Alternatives`). No script asks for the `Existing surfaces:`, `REUSE:`, `Built-in:` and rejected-options lines: the plan reviewer reads them and opens the code (`reviewer-lenses/plan.md`). Last lines: `Diagrams affected: <file stems of docs/architecture/, comma-separated>` or `Diagrams affected: none — <why>`. Then `Diagrams new: <proposed stem> — <one line: the flow>` (comma-separated for several) or `Diagrams new: none — <why>` (the reason is mandatory; an older dossier's bare `none` is still accepted and the stage-3 author supplies it): a diagram the change must add (a flow across crates, processes or containers that no existing sequence diagram shows, or a new external system). | `/plan` |
 | 3 | `## Decisions` | The decision register: one row per choice the plan makes (`flow: 2` only). | `/plan`; the owner's rulings land in its `Ruling` column |
 | 4 | `## Contract` | Signatures and documentation comments. No bodies. | `/plan`, then `/work-on` until the fan-out |
 | 5 | `## Work packages` | Table: package, owned paths, depends on. | `/plan`, then `/work-on` until the fan-out |
 | 6 | `## Acceptance criteria` | Numbered. Each one falsifiable. | `/plan` |
-| 7 | `## Build log` | Append-only: spawns, merges, arbitrations, rounds, SHAs. | `/work-on` |
+| 7 | `## Proof scenario` | Only when a screen shows a criterion: the data, figures and journeys the screenshots show (below). | `/plan` |
+| 8 | `## Build log` | Append-only: spawns, merges, arbitrations, rounds, SHAs. | `/work-on` |
 
 A dossier without `flow: 2` (planned before the v9 flow) has no `## Decisions`
 section; the validator accepts both layouts and keys the check on `flow`.
@@ -160,6 +161,11 @@ it:
   before the owner was asked; `new` (nothing exists yet) needs none.
 - While the product model says `launch: pre-launch`, no `CONFIRM` row rests on
   a compatibility or migration trigger; such a choice is `DECIDE`.
+- `### R-TRUST` also holds the access routes of each new or newly exposed
+  resource (`/plan` Phase 3).
+- A row whose `Choice` starts `SPLIT:` answers the size limit
+  (`plan.split_lines`); its `Ruling` records `keep whole — <reason>` when the
+  owner keeps one dossier.
 
 ### Who owns the contract and the work packages, and when
 
@@ -521,6 +527,24 @@ you keep one, check it for these:
   attempt header, a status endpoint), however well the contract documents it:
   assert on a channel the subject does not author. Where that is the only
   channel, say so and add a bound a dead or constant value fails.
+
+### `## Proof scenario`
+
+```markdown
+Data: <the demo data set the captures run on>
+| Entity | What every screen that shows it must show |
+|---|---|
+| Invoice INV-001 | Total: €1,200.00; Status: Paid |
+Journeys:
+- J1 pay an invoice: invoice list → invoice page → paid receipt
+States: invoice list: empty
+Phone width: invoice page; J1
+```
+
+One entity row for each thing the screens show, so that two screens cannot show
+different figures for it. Each journey is its success path. `States:` names only
+the empty, error and loading states a criterion names. `Phone width:` names the
+screens whose layout the change alters, and J1.
 
 ### `## Build log`
 
