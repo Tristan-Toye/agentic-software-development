@@ -495,6 +495,21 @@ const fakeReview = (prompt: string, opts: Opts) => {
   check("review: a JSON-encoded string of the array runs as the parsed value", await (async () => { const r = await run(review, JSON.stringify([lens("style")]), fakeReview); return r.calls.some((c) => c.opts.agentType) && r.result[0].verdict === "PASS" })())
   check("review: an unparseable args string is refused with the args-shape message, not a field error", await (async () => { const r = await run(review, "[{lens:", () => null); return r.result[0].verdict === "died" && r.result[0].notes.includes("args is a string; pass the object") && !r.result[0].notes.includes("lacks") && r.calls.length === 0 })())
   check("review: a string that parses to the wrong shape is refused with the args-shape message", await (async () => { const r = await run(review, JSON.stringify({ lenses: [lens("style")] }), () => null); return r.result[0].verdict === "died" && r.result[0].notes.includes("args is a string; pass the object") && r.calls.length === 0 })())
+  {
+    // The passes over the whole change go in one call: `reuse` and one item per `journey` pass, numbered by `shard`.
+    const logging = (name: string, shard: number) => ({ ...lens(name), label: `r1 ${name} s${shard}`, shard, pluginRoot: "/plugin", dossier: "/x/.discovery/dossiers/W-1-x.md" })
+    let running = 0, most = 0
+    const wc = await run(review, [logging("reuse", 1), logging("journey", 1), logging("journey", 2)], async (p, o) => {
+      if (!o.agentType) return { written: [] }
+      most = Math.max(most, ++running)
+      await new Promise((done) => setTimeout(done, 5))
+      running--
+      return fakeReview(p, o)
+    })
+    check("review: the whole-change passes run concurrently, one per lens and number", most === 3 && wc.result.map((r: any) => r.label).join("|") === "r1 reuse s1|r1 journey s1|r1 journey s2")
+    check("review: the ids of a second journey pass carry its number", wc.result[2].objections[0].ledger_id === "OBJECTION-journey-201" && wc.result[2].crs[0].ledger_id === "CR-journey-201" && wc.result[1].crs[0].ledger_id === "CR-journey-1")
+    check("review: the same journey pass twice is refused", (await run(review, [logging("journey", 2), logging("journey", 2)], () => null)).result[0].notes.includes("two items for the lens journey"))
+  }
   check("review: bad args refused", (await run(review, [{ lens: "style" }], () => null)).result[0].verdict === "died")
   check("review: seven items run in one call", await (async () => { const r = await run(review, ["style", "architecture", "performance", "correctness", "security", "tests", "ux"].map(lens), fakeReview); return r.result.length === 7 && r.result.some((x: any) => x.lens === "security" && x.verdict === "CHANGES-REQUIRED") })())
   check("review: eight items refused", await (async () => { const r = await run(review, ["style", "architecture", "performance", "correctness", "security", "tests", "ux", "plan"].map(lens), () => null); return r.result[0].verdict === "died" && r.result[0].notes.includes("at most seven passes") && r.calls.length === 0 })())

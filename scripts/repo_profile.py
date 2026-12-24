@@ -37,11 +37,12 @@ DEFAULTS_FILE = os.path.join(PLUGIN_ROOT, "config", "profile-defaults.json")
 
 LANGUAGES = ("rust", "python", "csharp", "typescript")
 # `reviewer:<name>` names a question set of the review (`style`, `simplicity`, ...) or a whole pass (`defects`,
-# `design`, `surface`): `review_shards.LAYOUTS` holds both, and its selftest holds this list to it.
+# `journey`, `surface`): `review_shards.PASS_LENSES` holds both, and its selftest holds this list to it.
 ROLES = ("orchestrator", "plan", "implementer", "unit-test-author", "integration-test-author", "reviewer",
          "reviewer:plan", "reviewer:style", "reviewer:architecture", "reviewer:simplicity", "reviewer:performance",
          "reviewer:correctness", "reviewer:security", "reviewer:tests", "reviewer:ux",
-         "reviewer:defects", "reviewer:design", "reviewer:surface", "document-drafter")
+         "reviewer:defects", "reviewer:design", "reviewer:surface",
+         "reviewer:journey", "reviewer:reuse", "reviewer:whole", "document-drafter")
 
 # Every key a profile may set, with its check. A dict value is a nested section; a tuple is an enum;
 # a type is an isinstance check; a callable returns an error text or None.

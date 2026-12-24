@@ -91,9 +91,9 @@ names: `<category>: <what you checked> — clean | CR-n | DEFECT-n | NOTICED`.
 A trigger without its clause was not reviewed.
 
 Material means a caller named above gets, changes or uses up something the
-contract does not give them, through an input they can send. Defence in depth
-on a path that already holds its boundary, and a hardening with no misuse, are
-notes.
+contract does not give them, through an input they can send: an access or
+security problem, or a defect of the bar. Defence in depth on a path that already holds its
+boundary, and a hardening with no misuse, are notes.
 
 **Measured facts.** `CONTEXT_MAP` lists, tagged `security`: the suppressions
 and ignore entries this change added, and the dependencies it added with

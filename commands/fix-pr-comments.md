@@ -163,12 +163,13 @@ sha as `<fork>`.
    `python3 <S>/run_gates.py <gates file> --root <WT> --round --affected-since <fork>`,
    plus one `run_tests.py` call over the proving tests.
 7. Two review passes read the diff `<fork>..HEAD`: compose one payload for
-   `defects` and one for `design` with
+   `defects` and one for `reuse` with
    `compose_payloads.py --kind reviewer --set LENS=<pass> --review-base <fork>`,
    then call the `phase7-review` workflow once. A fix is new code: `defects`
-   reads it against the contract and the criteria, `design` against the
-   structure around it. A change request goes back through this step; one
-   that returns after its fix is an escalation, never a loop. An
+   reads it against the contract and the criteria, `reuse` against the code that
+   exists. A change request goes back through this step, its later
+   rounds as `references/work-on/phase-7.md`, "A round after the first", says;
+   one that returns after its fix is an escalation, never a loop. An
    `OBJECTION-n` is answered as Phase 7 answers one.
 
    With findings, the `defects` payload also takes
