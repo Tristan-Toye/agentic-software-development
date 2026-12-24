@@ -221,11 +221,12 @@ def notes_for(path: str) -> str | None:
     return cand if os.path.basename(os.path.dirname(real)) == "dossiers" and os.path.isfile(cand) else None
 
 
-def _exclude(top: str, line: str) -> None:
-    """Add LINE to the repository's .git/info/exclude once (local, never a tracked change)."""
+def _exclude(top: str, line: str) -> str:
+    """Add LINE to the repository's .git/info/exclude once (local, never a tracked change).
+    "" when it is there, else why not."""
     common = _git(top, "rev-parse", "--path-format=absolute", "--git-common-dir")
     if not common:
-        return
+        return f"{top} is not a git repository"
     ex = os.path.join(common, "info", "exclude")
     try:
         have = open(ex, encoding="utf-8").read() if os.path.exists(ex) else ""
@@ -233,8 +234,9 @@ def _exclude(top: str, line: str) -> None:
             os.makedirs(os.path.dirname(ex), exist_ok=True)
             with open(ex, "a", encoding="utf-8") as fh:
                 fh.write(("" if not have or have.endswith("\n") else "\n") + line + "\n")
-    except OSError:
-        pass
+    except OSError as e:
+        return f"cannot write {ex}: {e}"
+    return ""
 
 
 def live_branches(top: str, did: "re.Pattern[str]") -> list[str]:
