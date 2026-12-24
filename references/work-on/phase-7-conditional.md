@@ -368,7 +368,7 @@ The fix round is mechanical, never composed by
 hand: `check_crs.py <document> --drop <ids> --out <fix doc>` per return, then
 `compose_payloads.py --kind implementer --dossier <live> --root <X> --host claude
 --crs <fix doc>[,<fix doc>...] --out <X>/.agent-staging/payloads/fix-wave.json
---test-command <cmd> --hooks <text>` routes each CR to the work package owning
+--test-command <cmd> --hooks <text> --group-conflicts --package-worktrees` routes each CR to the work package owning
 its `Location`, writes and lints one `MODE: fix` payload per package carrying
 exactly its CRs, and writes the `phase4-wave` args. A CR no package owns, or
 two own, prints `UNROUTED: <id> <path> — <why>` and nothing is written: rule
@@ -378,23 +378,44 @@ package owns every path its CRs name**, across projects: its row's
 implementer never has to return half a CR as unowned. A `Siblings` entry is a
 search note, never ownership (#490, #620), and neither is a path named in the
 remedy prose; `check_payload.py` refuses a glob in `OWNED_PATHS`. The
-fix packages stay disjoint, as Phase 4's are: a path two fix packages
-would both own prints `CONFLICT: <path> is named by CRs routed to <A> and
-<B>` and nothing is written — merge the two packages' CRs into one with
-`--assign`, or re-route the CR. Then call
+fix packages stay disjoint, as Phase 4's are: packages whose CRs name one
+path are joined into one (a `GROUPED:` line says which). Commit any
+uncommitted work in `X` before this call, since a package worktree forks
+from `X`'s head. Then call
 `phase4-wave` **once** with that JSON file's array as `args`. The spawn guard
 checks every file before the launch and `verify_return.py` checks every return,
 so a fix payload never passes through the prompt. A fix return flagged `facts`
 or `facts-kept` wrote a new measured fact: answer it as Phase 4 does, with a
-CORRECTION or a `FACT-RULED:` line, before the check round. Fix implementers that share
-`X` run one after another inside the workflow. A workflow-spawned fix
+CORRECTION or a `FACT-RULED:` line, before the check round. A workflow-spawned fix
 implementer has no ID to resume, so a second fix round routes its CRs the
-same way and calls `phase4-wave` again. Every fix implementer works in `X` directly — the tests exist now, so blindness has done its job and
-keeping them green is the point — **and alone**: never while a test author
-is editing uncommitted files in `X` (a CR routed to an author runs before
-or after the fix implementer, never beside it), and never over an
-uncommitted harness fix of your own — commit that first (Phase 6), so the
-payload needs no carve-out. `VERIFY_EMBEDDED` applies in fix mode
+same way and calls `phase4-wave` again.
+
+Two or more fix packages with no path in common get one worktree each and run
+concurrently, since the wave then lasts as long as its longest agent.
+Otherwise they work in `X`, one after another inside the workflow; a
+`SEQUENTIAL:` line of the composer says why, and it goes into the build log.
+A fix implementer sees the tests, since
+blindness has done its job and keeping them green is the point. Nothing else
+edits `X` while one works there: a CR routed to a test author runs before or
+after the wave, never beside it, and your own harness fix is committed first
+(Phase 6), so the payload needs no carve-out. After the wave, merge, before
+anything reads the fixed head:
+
+```bash
+python3 "${PLUGIN_ROOT}/scripts/merge_packages.py" --worktree <X> --dossier <ID> \
+  --wave-args <X>/.agent-staging/payloads/fix-wave.json --log <live dossier>
+```
+
+It merges each package worktree's branch with the Phase 5 scope check, removes
+that worktree, and has nothing to merge when every implementer worked in `X`;
+exit 2 is ruled as at Phase 5. The round's tests and gates then run once, on
+the merged head. A failure that no package showed alone is two fixes meeting:
+fix it in `X` with one more `MODE: fix` implementer, composed as Phase 6 does
+(`--failures-from <log>`). A session that resumes before the merge composes the
+wave again: a package worktree is reused when it is clean and can take `X`'s
+head, and otherwise stays as it is while its package runs in `X`.
+
+`VERIFY_EMBEDDED` applies in fix mode
 exactly as at the fan-out: a CR that touches an embedded program still gets
 the extract-and-parse line in the payload — `bash -n` stayed green through
 the recorded escape. Its `TOUCHED_BEYOND` section applies in fix

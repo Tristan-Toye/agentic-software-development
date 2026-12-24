@@ -1,0 +1,2073 @@
+{
+ "commands": {
+  "fix-deferred": {
+   "by_model": {},
+   "by_role": {
+    "orchestrator": {
+     "dollars": 0.0,
+     "responses": 0,
+     "tokens": {
+      "cache_read": 0,
+      "cache_write_1h": 0,
+      "cache_write_5m": 0,
+      "input": 0,
+      "output": 0
+     }
+    },
+    "sub-agents": {
+     "dollars": 0.0,
+     "responses": 0,
+     "tokens": {
+      "cache_read": 0,
+      "cache_write_1h": 0,
+      "cache_write_5m": 0,
+      "input": 0,
+      "output": 0
+     }
+    }
+   },
+   "complete_runs": {
+    "dollars": {
+     "mean": null,
+     "median": null,
+     "p25": null,
+     "p75": null
+    },
+    "n": 0,
+    "orchestrator_dollars": {
+     "mean": null,
+     "median": null,
+     "p25": null,
+     "p75": null
+    },
+    "responses": {
+     "mean": null,
+     "median": null,
+     "p25": null,
+     "p75": null
+    },
+    "sub_agent_dollars": {
+     "mean": null,
+     "median": null,
+     "p25": null,
+     "p75": null
+    }
+   },
+   "cut_dollars": 0,
+   "cut_phase_runs": 0,
+   "dollars": 0.0,
+   "dossiers": 0,
+   "last_phase": "7",
+   "phase_runs": 0,
+   "phases": {},
+   "responses": 0,
+   "tokens": {
+    "cache_read": 0,
+    "cache_write_1h": 0,
+    "cache_write_5m": 0,
+    "input": 0,
+    "output": 0
+   },
+   "undated_responses": 0,
+   "unpriced_responses": 0
+  },
+  "plan": {
+   "by_model": {
+    "claude-haiku-5-5": {
+     "dollars": 3.245,
+     "responses": 1855,
+     "tokens": {
+      "cache_read": 106661212,
+      "cache_write_1h": 0,
+      "cache_write_5m": 8642825,
+      "input": 3742,
+      "output": 2195252
+     }
+    },
+    "claude-opus-5-5": {
+     "dollars": 134.1829,
+     "responses": 2368,
+     "tokens": {
+      "cache_read": 187156817,
+      "cache_write_1h": 5169407,
+      "cache_write_5m": 3479220,
+      "input": 4894,
+      "output": 1899031
+     }
+    },
+    "claude-opus-5-6": {
+     "dollars": 287.747,
+     "responses": 1886,
+     "tokens": {
+      "cache_read": 181958617,
+      "cache_write_1h": 15661396,
+      "cache_write_5m": 11774152,
+      "input": 3962,
+      "output": 3358874
+     }
+    },
+    "claude-sonnet-5-5": {
+     "dollars": 159.869,
+     "responses": 4299,
+     "tokens": {
+      "cache_read": 432104380,
+      "cache_write_1h": 8335849,
+      "cache_write_5m": 12545107,
+      "input": 8911,
+      "output": 5193459
+     }
+    },
+    "claude-sonnet-5-6": {
+     "dollars": 213.4967,
+     "responses": 5183,
+     "tokens": {
+      "cache_read": 575622908,
+      "cache_write_1h": 11256277,
+      "cache_write_5m": 17507066,
+      "input": 10866,
+      "output": 6711991
+     }
+    }
+   },
+   "by_role": {
+    "orchestrator": {
+     "dollars": 485.1302,
+     "responses": 8551,
+     "tokens": {
+      "cache_read": 878410703,
+      "cache_write_1h": 40422929,
+      "cache_write_5m": 0,
+      "input": 18006,
+      "output": 8553347
+     }
+    },
+    "sub-agents": {
+     "dollars": 313.4103,
+     "responses": 7040,
+     "tokens": {
+      "cache_read": 605093231,
+      "cache_write_1h": 0,
+      "cache_write_5m": 53948370,
+      "input": 14369,
+      "output": 10805260
+     }
+    }
+   },
+   "complete_runs": {
+    "dollars": {
+     "mean": 27.8878,
+     "median": 23.5704,
+     "p25": 20.048,
+     "p75": 36.3556
+    },
+    "n": 25,
+    "orchestrator_dollars": {
+     "mean": 17.0618,
+     "median": 15.3623,
+     "p25": 12.9942,
+     "p75": 21.3388
+    },
+    "responses": {
+     "mean": 526.84,
+     "median": 512,
+     "p25": 412.0,
+     "p75": 588.0
+    },
+    "sub_agent_dollars": {
+     "mean": 10.826,
+     "median": 10.5778,
+     "p25": 6.1421,
+     "p75": 15.0175
+    }
+   },
+   "cut_dollars": 11.4707,
+   "cut_phase_runs": 9,
+   "dollars": 798.5406,
+   "dossiers": 40,
+   "last_phase": "8",
+   "phase_runs": 264,
+   "phases": {
+    "0": {
+     "by_role": {
+      "orchestrator": {
+       "dollars": 15.0918,
+       "responses": 212,
+       "tokens": {
+        "cache_read": 10045441,
+        "cache_write_1h": 1429982,
+        "cache_write_5m": 0,
+        "input": 434,
+        "output": 100103
+       }
+      },
+      "sub-agents": {
+       "dollars": 0.0,
+       "responses": 0,
+       "tokens": {
+        "cache_read": 0,
+        "cache_write_1h": 0,
+        "cache_write_5m": 0,
+        "input": 0,
+        "output": 0
+       }
+      }
+     },
+     "dollars": 15.0918,
+     "per_run": {
+      "dollars": {
+       "mean": 0.4868,
+       "median": 0.4506,
+       "p25": 0.3842,
+       "p75": 0.5389
+      },
+      "orchestrator_dollars": {
+       "mean": 0.4868,
+       "median": 0.4506,
+       "p25": 0.3842,
+       "p75": 0.5389
+      },
+      "orchestrator_responses": {
+       "mean": 6.8387,
+       "median": 6,
+       "p25": 5.5,
+       "p75": 8.0
+      },
+      "responses": {
+       "mean": 6.8387,
+       "median": 6,
+       "p25": 5.5,
+       "p75": 8.0
+      },
+      "sub_agent_dollars": {
+       "mean": 0.0,
+       "median": 0.0,
+       "p25": 0.0,
+       "p75": 0.0
+      }
+     },
+     "responses": 212,
+     "runs": 31
+    },
+    "1": {
+     "by_role": {
+      "orchestrator": {
+       "dollars": 27.1303,
+       "responses": 371,
+       "tokens": {
+        "cache_read": 28184031,
+        "cache_write_1h": 2010595,
+        "cache_write_5m": 0,
+        "input": 830,
+        "output": 310182
+       }
+      },
+      "sub-agents": {
+       "dollars": 0.0,
+       "responses": 0,
+       "tokens": {
+        "cache_read": 0,
+        "cache_write_1h": 0,
+        "cache_write_5m": 0,
+        "input": 0,
+        "output": 0
+       }
+      }
+     },
+     "dollars": 27.1303,
+     "per_run": {
+      "dollars": {
+       "mean": 0.9689,
+       "median": 0.8689,
+       "p25": 0.4377,
+       "p75": 1.5324
+      },
+      "orchestrator_dollars": {
+       "mean": 0.9689,
+       "median": 0.8689,
+       "p25": 0.4377,
+       "p75": 1.5324
+      },
+      "orchestrator_responses": {
+       "mean": 13.25,
+       "median": 14.0,
+       "p25": 10.75,
+       "p75": 15.25
+      },
+      "responses": {
+       "mean": 13.25,
+       "median": 14.0,
+       "p25": 10.75,
+       "p75": 15.25
+      },
+      "sub_agent_dollars": {
+       "mean": 0.0,
+       "median": 0.0,
+       "p25": 0.0,
+       "p75": 0.0
+      }
+     },
+     "responses": 371,
+     "runs": 28
+    },
+    "2": {
+     "by_role": {
+      "orchestrator": {
+       "dollars": 74.0636,
+       "responses": 872,
+       "tokens": {
+        "cache_read": 85723464,
+        "cache_write_1h": 5104427,
+        "cache_write_5m": 0,
+        "input": 1822,
+        "output": 915630
+       }
+      },
+      "sub-agents": {
+       "dollars": 1.2635,
+       "responses": 789,
+       "tokens": {
+        "cache_read": 30156642,
+        "cache_write_1h": 0,
+        "cache_write_5m": 4566654,
+        "input": 1594,
+        "output": 781857
+       }
+      }
+     },
+     "dollars": 75.3271,
+     "per_run": {
+      "dollars": {
+       "mean": 2.6903,
+       "median": 2.4566,
+       "p25": 1.8127,
+       "p75": 3.2481
+      },
+      "orchestrator_dollars": {
+       "mean": 2.6451,
+       "median": 2.4227,
+       "p25": 1.7869,
+       "p75": 3.2154
+      },
+      "orchestrator_responses": {
+       "mean": 31.1429,
+       "median": 26.0,
+       "p25": 21.0,
+       "p75": 35.75
+      },
+      "responses": {
+       "mean": 59.3214,
+       "median": 54.5,
+       "p25": 23.75,
+       "p75": 85.25
+      },
+      "sub_agent_dollars": {
+       "mean": 0.0451,
+       "median": 0.0323,
+       "p25": 0.0,
+       "p75": 0.0697
+      }
+     },
+     "responses": 1661,
+     "runs": 28
+    },
+    "3": {
+     "by_role": {
+      "orchestrator": {
+       "dollars": 43.9194,
+       "responses": 508,
+       "tokens": {
+        "cache_read": 45363597,
+        "cache_write_1h": 2972487,
+        "cache_write_5m": 0,
+        "input": 1101,
+        "output": 649352
+       }
+      },
+      "sub-agents": {
+       "dollars": 0.015,
+       "responses": 13,
+       "tokens": {
+        "cache_read": 309717,
+        "cache_write_1h": 0,
+        "cache_write_5m": 52893,
+        "input": 26,
+        "output": 10585
+       }
+      }
+     },
+     "dollars": 43.9344,
+     "per_run": {
+      "dollars": {
+       "mean": 1.6898,
+       "median": 1.4381,
+       "p25": 1.1162,
+       "p75": 2.0248
+      },
+      "orchestrator_dollars": {
+       "mean": 1.6892,
+       "median": 1.4381,
+       "p25": 1.1162,
+       "p75": 2.0248
+      },
+      "orchestrator_responses": {
+       "mean": 19.5385,
+       "median": 16.0,
+       "p25": 14.0,
+       "p75": 19.0
+      },
+      "responses": {
+       "mean": 20.0385,
+       "median": 16.5,
+       "p25": 14.0,
+       "p75": 19.0
+      },
+      "sub_agent_dollars": {
+       "mean": 0.0006,
+       "median": 0.0,
+       "p25": 0.0,
+       "p75": 0.0
+      }
+     },
+     "responses": 521,
+     "runs": 26
+    },
+    "4": {
+     "by_role": {
+      "orchestrator": {
+       "dollars": 123.4124,
+       "responses": 916,
+       "tokens": {
+        "cache_read": 102872734,
+        "cache_write_1h": 8663039,
+        "cache_write_5m": 0,
+        "input": 1837,
+        "output": 1748955
+       }
+      },
+      "sub-agents": {
+       "dollars": 0.077,
+       "responses": 53,
+       "tokens": {
+        "cache_read": 1894677,
+        "cache_write_1h": 0,
+        "cache_write_5m": 256741,
+        "input": 106,
+        "output": 52000
+       }
+      }
+     },
+     "dollars": 123.4895,
+     "per_run": {
+      "dollars": {
+       "mean": 4.7496,
+       "median": 4.475,
+       "p25": 2.886,
+       "p75": 6.0858
+      },
+      "orchestrator_dollars": {
+       "mean": 4.7466,
+       "median": 4.475,
+       "p25": 2.886,
+       "p75": 6.0752
+      },
+      "orchestrator_responses": {
+       "mean": 35.2308,
+       "median": 32.0,
+       "p25": 22.75,
+       "p75": 45.5
+      },
+      "responses": {
+       "mean": 37.2692,
+       "median": 32.0,
+       "p25": 22.75,
+       "p75": 48.25
+      },
+      "sub_agent_dollars": {
+       "mean": 0.003,
+       "median": 0.0,
+       "p25": 0.0,
+       "p75": 0.0
+      }
+     },
+     "responses": 969,
+     "runs": 26
+    },
+    "5": {
+     "by_role": {
+      "orchestrator": {
+       "dollars": 39.8723,
+       "responses": 1363,
+       "tokens": {
+        "cache_read": 149545465,
+        "cache_write_1h": 3868781,
+        "cache_write_5m": 0,
+        "input": 2887,
+        "output": 917118
+       }
+      },
+      "sub-agents": {
+       "dollars": 1.8734,
+       "responses": 872,
+       "tokens": {
+        "cache_read": 64785926,
+        "cache_write_1h": 0,
+        "cache_write_5m": 3213879,
+        "input": 1758,
+        "output": 1202705
+       }
+      }
+     },
+     "dollars": 41.7457,
+     "per_run": {
+      "dollars": {
+       "mean": 1.5461,
+       "median": 1.3173,
+       "p25": 0.9548,
+       "p75": 2.1059
+      },
+      "orchestrator_dollars": {
+       "mean": 1.4768,
+       "median": 1.2268,
+       "p25": 0.9012,
+       "p75": 2.0405
+      },
+      "orchestrator_responses": {
+       "mean": 50.4815,
+       "median": 42,
+       "p25": 30.5,
+       "p75": 63.5
+      },
+      "responses": {
+       "mean": 82.7778,
+       "median": 74,
+       "p25": 43.5,
+       "p75": 91.5
+      },
+      "sub_agent_dollars": {
+       "mean": 0.0694,
+       "median": 0.026,
+       "p25": 0.0,
+       "p75": 0.0996
+      }
+     },
+     "responses": 2235,
+     "runs": 27
+    },
+    "6": {
+     "by_role": {
+      "orchestrator": {
+       "dollars": 37.6773,
+       "responses": 971,
+       "tokens": {
+        "cache_read": 103102261,
+        "cache_write_1h": 4074122,
+        "cache_write_5m": 0,
+        "input": 2070,
+        "output": 995675
+       }
+      },
+      "sub-agents": {
+       "dollars": 83.0619,
+       "responses": 816,
+       "tokens": {
+        "cache_read": 52530489,
+        "cache_write_1h": 0,
+        "cache_write_5m": 10017282,
+        "input": 1673,
+        "output": 2602201
+       }
+      }
+     },
+     "dollars": 120.7392,
+     "per_run": {
+      "dollars": {
+       "mean": 4.6438,
+       "median": 4.3064,
+       "p25": 2.9987,
+       "p75": 5.8641
+      },
+      "orchestrator_dollars": {
+       "mean": 1.4491,
+       "median": 1.2336,
+       "p25": 1.0191,
+       "p75": 1.7372
+      },
+      "orchestrator_responses": {
+       "mean": 37.3462,
+       "median": 33.0,
+       "p25": 27.0,
+       "p75": 42.0
+      },
+      "responses": {
+       "mean": 68.7308,
+       "median": 60.5,
+       "p25": 45.5,
+       "p75": 70.5
+      },
+      "sub_agent_dollars": {
+       "mean": 3.1947,
+       "median": 3.0497,
+       "p25": 1.8671,
+       "p75": 4.1045
+      }
+     },
+     "responses": 1787,
+     "runs": 26
+    },
+    "7": {
+     "by_role": {
+      "orchestrator": {
+       "dollars": 85.9518,
+       "responses": 2303,
+       "tokens": {
+        "cache_read": 261082318,
+        "cache_write_1h": 8254310,
+        "cache_write_5m": 0,
+        "input": 4835,
+        "output": 2239847
+       }
+      },
+      "sub-agents": {
+       "dollars": 211.7353,
+       "responses": 4327,
+       "tokens": {
+        "cache_read": 447220035,
+        "cache_write_1h": 0,
+        "cache_write_5m": 33545785,
+        "input": 8866,
+        "output": 5720468
+       }
+      }
+     },
+     "dollars": 297.6871,
+     "per_run": {
+      "dollars": {
+       "mean": 9.9229,
+       "median": 10.3008,
+       "p25": 6.1344,
+       "p75": 12.3649
+      },
+      "orchestrator_dollars": {
+       "mean": 2.8651,
+       "median": 2.6734,
+       "p25": 1.6425,
+       "p75": 3.5516
+      },
+      "orchestrator_responses": {
+       "mean": 76.7667,
+       "median": 72.5,
+       "p25": 47.75,
+       "p75": 97.75
+      },
+      "responses": {
+       "mean": 221.0,
+       "median": 216.0,
+       "p25": 179.5,
+       "p75": 267.75
+      },
+      "sub_agent_dollars": {
+       "mean": 7.0578,
+       "median": 7.2616,
+       "p25": 3.3673,
+       "p75": 9.1491
+      }
+     },
+     "responses": 6630,
+     "runs": 30
+    },
+    "8": {
+     "by_role": {
+      "orchestrator": {
+       "dollars": 26.9614,
+       "responses": 875,
+       "tokens": {
+        "cache_read": 78121005,
+        "cache_write_1h": 3002995,
+        "cache_write_5m": 0,
+        "input": 1826,
+        "output": 552188
+       }
+      },
+      "sub-agents": {
+       "dollars": 8.2328,
+       "responses": 128,
+       "tokens": {
+        "cache_read": 6017937,
+        "cache_write_1h": 0,
+        "cache_write_5m": 1170153,
+        "input": 256,
+        "output": 259106
+       }
+      }
+     },
+     "dollars": 35.1942,
+     "per_run": {
+      "dollars": {
+       "mean": 1.1353,
+       "median": 0.6051,
+       "p25": 0.4109,
+       "p75": 1.0023
+      },
+      "orchestrator_dollars": {
+       "mean": 0.8697,
+       "median": 0.5731,
+       "p25": 0.4109,
+       "p75": 0.8292
+      },
+      "orchestrator_responses": {
+       "mean": 28.2258,
+       "median": 23,
+       "p25": 17.0,
+       "p75": 31.0
+      },
+      "responses": {
+       "mean": 32.3548,
+       "median": 23,
+       "p25": 17.0,
+       "p75": 34.5
+      },
+      "sub_agent_dollars": {
+       "mean": 0.2656,
+       "median": 0.0,
+       "p25": 0.0,
+       "p75": 0.0
+      }
+     },
+     "responses": 1003,
+     "runs": 31
+    },
+    "open": {
+     "by_role": {
+      "orchestrator": {
+       "dollars": 11.0499,
+       "responses": 160,
+       "tokens": {
+        "cache_read": 14370387,
+        "cache_write_1h": 1042191,
+        "cache_write_5m": 0,
+        "input": 364,
+        "output": 124297
+       }
+      },
+      "sub-agents": {
+       "dollars": 7.1515,
+       "responses": 42,
+       "tokens": {
+        "cache_read": 2177808,
+        "cache_write_1h": 0,
+        "cache_write_5m": 1124983,
+        "input": 90,
+        "output": 176338
+       }
+      }
+     },
+     "dollars": 18.2014,
+     "per_run": {
+      "dollars": {
+       "mean": 1.6547,
+       "median": 0.4751,
+       "p25": 0.2971,
+       "p75": 2.5582
+      },
+      "orchestrator_dollars": {
+       "mean": 1.0045,
+       "median": 0.4751,
+       "p25": 0.2971,
+       "p75": 1.1429
+      },
+      "orchestrator_responses": {
+       "mean": 14.5455,
+       "median": 6,
+       "p25": 5.0,
+       "p75": 19.0
+      },
+      "responses": {
+       "mean": 18.3636,
+       "median": 6,
+       "p25": 5.0,
+       "p75": 22.0
+      },
+      "sub_agent_dollars": {
+       "mean": 0.6501,
+       "median": 0.0,
+       "p25": 0.0,
+       "p75": 0.0
+      }
+     },
+     "responses": 202,
+     "runs": 11
+    }
+   },
+   "responses": 15591,
+   "tokens": {
+    "cache_read": 1483503934,
+    "cache_write_1h": 40422929,
+    "cache_write_5m": 53948370,
+    "input": 32375,
+    "output": 19358607
+   },
+   "undated_responses": 0,
+   "unpriced_responses": 0
+  },
+  "stub": {
+   "by_model": {
+    "claude-haiku-5-5": {
+     "dollars": 0.0067,
+     "responses": 3,
+     "tokens": {
+      "cache_read": 29190,
+      "cache_write_1h": 0,
+      "cache_write_5m": 42162,
+      "input": 6,
+      "output": 2339
+     }
+    },
+    "claude-opus-5-5": {
+     "dollars": 0.4939,
+     "responses": 8,
+     "tokens": {
+      "cache_read": 410696,
+      "cache_write_1h": 41569,
+      "cache_write_5m": 0,
+      "input": 16,
+      "output": 3958
+     }
+    },
+    "claude-opus-5-6": {
+     "dollars": 39.1952,
+     "responses": 372,
+     "tokens": {
+      "cache_read": 51651066,
+      "cache_write_1h": 2586399,
+      "cache_write_5m": 0,
+      "input": 801,
+      "output": 408532
+     }
+    },
+    "claude-sonnet-5-6": {
+     "dollars": 6.5487,
+     "responses": 147,
+     "tokens": {
+      "cache_read": 11053445,
+      "cache_write_1h": 0,
+      "cache_write_5m": 1292072,
+      "input": 298,
+      "output": 221261
+     }
+    }
+   },
+   "by_role": {
+    "orchestrator": {
+     "dollars": 39.6892,
+     "responses": 380,
+     "tokens": {
+      "cache_read": 52061762,
+      "cache_write_1h": 2627968,
+      "cache_write_5m": 0,
+      "input": 817,
+      "output": 412490
+     }
+    },
+    "sub-agents": {
+     "dollars": 6.5555,
+     "responses": 150,
+     "tokens": {
+      "cache_read": 11082635,
+      "cache_write_1h": 0,
+      "cache_write_5m": 1334234,
+      "input": 304,
+      "output": 223600
+     }
+    }
+   },
+   "complete_runs": {
+    "dollars": {
+     "mean": 22.8754,
+     "median": 22.8754,
+     "p25": 20.5444,
+     "p75": 25.2063
+    },
+    "n": 2,
+    "orchestrator_dollars": {
+     "mean": 19.5976,
+     "median": 19.5976,
+     "p25": 16.6847,
+     "p75": 22.5106
+    },
+    "responses": {
+     "mean": 261.0,
+     "median": 261.0,
+     "p25": 243.0,
+     "p75": 279.0
+    },
+    "sub_agent_dollars": {
+     "mean": 3.2777,
+     "median": 3.2777,
+     "p25": 2.6957,
+     "p75": 3.8598
+    }
+   },
+   "cut_dollars": 0,
+   "cut_phase_runs": 0,
+   "dollars": 46.2446,
+   "dossiers": 3,
+   "last_phase": "9",
+   "phase_runs": 10,
+   "phases": {
+    "1": {
+     "by_role": {
+      "orchestrator": {
+       "dollars": 0.0482,
+       "responses": 2,
+       "tokens": {
+        "cache_read": 118590,
+        "cache_write_1h": 981,
+        "cache_write_5m": 0,
+        "input": 4,
+        "output": 831
+       }
+      },
+      "sub-agents": {
+       "dollars": 0.0,
+       "responses": 0,
+       "tokens": {
+        "cache_read": 0,
+        "cache_write_1h": 0,
+        "cache_write_5m": 0,
+        "input": 0,
+        "output": 0
+       }
+      }
+     },
+     "dollars": 0.0482,
+     "per_run": {
+      "dollars": {
+       "mean": 0.0482,
+       "median": 0.0482,
+       "p25": 0.0482,
+       "p75": 0.0482
+      },
+      "orchestrator_dollars": {
+       "mean": 0.0482,
+       "median": 0.0482,
+       "p25": 0.0482,
+       "p75": 0.0482
+      },
+      "orchestrator_responses": {
+       "mean": 2.0,
+       "median": 2,
+       "p25": 2,
+       "p75": 2
+      },
+      "responses": {
+       "mean": 2.0,
+       "median": 2,
+       "p25": 2,
+       "p75": 2
+      },
+      "sub_agent_dollars": {
+       "mean": 0.0,
+       "median": 0.0,
+       "p25": 0.0,
+       "p75": 0.0
+      }
+     },
+     "responses": 2,
+     "runs": 1
+    },
+    "7": {
+     "by_role": {
+      "orchestrator": {
+       "dollars": 0.1289,
+       "responses": 1,
+       "tokens": {
+        "cache_read": 119503,
+        "cache_write_1h": 3940,
+        "cache_write_5m": 0,
+        "input": 2,
+        "output": 3672
+       }
+      },
+      "sub-agents": {
+       "dollars": 0.0,
+       "responses": 0,
+       "tokens": {
+        "cache_read": 0,
+        "cache_write_1h": 0,
+        "cache_write_5m": 0,
+        "input": 0,
+        "output": 0
+       }
+      }
+     },
+     "dollars": 0.1289,
+     "per_run": {
+      "dollars": {
+       "mean": 0.1289,
+       "median": 0.1289,
+       "p25": 0.1289,
+       "p75": 0.1289
+      },
+      "orchestrator_dollars": {
+       "mean": 0.1289,
+       "median": 0.1289,
+       "p25": 0.1289,
+       "p75": 0.1289
+      },
+      "orchestrator_responses": {
+       "mean": 1.0,
+       "median": 1,
+       "p25": 1,
+       "p75": 1
+      },
+      "responses": {
+       "mean": 1.0,
+       "median": 1,
+       "p25": 1,
+       "p75": 1
+      },
+      "sub_agent_dollars": {
+       "mean": 0.0,
+       "median": 0.0,
+       "p25": 0.0,
+       "p75": 0.0
+      }
+     },
+     "responses": 1,
+     "runs": 1
+    },
+    "8": {
+     "by_role": {
+      "orchestrator": {
+       "dollars": 2.2058,
+       "responses": 34,
+       "tokens": {
+        "cache_read": 5458272,
+        "cache_write_1h": 69918,
+        "cache_write_5m": 0,
+        "input": 76,
+        "output": 27724
+       }
+      },
+      "sub-agents": {
+       "dollars": 0.0,
+       "responses": 0,
+       "tokens": {
+        "cache_read": 0,
+        "cache_write_1h": 0,
+        "cache_write_5m": 0,
+        "input": 0,
+        "output": 0
+       }
+      }
+     },
+     "dollars": 2.2058,
+     "per_run": {
+      "dollars": {
+       "mean": 2.2058,
+       "median": 2.2058,
+       "p25": 2.2058,
+       "p75": 2.2058
+      },
+      "orchestrator_dollars": {
+       "mean": 2.2058,
+       "median": 2.2058,
+       "p25": 2.2058,
+       "p75": 2.2058
+      },
+      "orchestrator_responses": {
+       "mean": 34.0,
+       "median": 34,
+       "p25": 34,
+       "p75": 34
+      },
+      "responses": {
+       "mean": 34.0,
+       "median": 34,
+       "p25": 34,
+       "p75": 34
+      },
+      "sub_agent_dollars": {
+       "mean": 0.0,
+       "median": 0.0,
+       "p25": 0.0,
+       "p75": 0.0
+      }
+     },
+     "responses": 34,
+     "runs": 1
+    },
+    "9": {
+     "by_role": {
+      "orchestrator": {
+       "dollars": 5.6699,
+       "responses": 49,
+       "tokens": {
+        "cache_read": 7734210,
+        "cache_write_1h": 413512,
+        "cache_write_5m": 0,
+        "input": 118,
+        "output": 40722
+       }
+      },
+      "sub-agents": {
+       "dollars": 0.0,
+       "responses": 0,
+       "tokens": {
+        "cache_read": 0,
+        "cache_write_1h": 0,
+        "cache_write_5m": 0,
+        "input": 0,
+        "output": 0
+       }
+      }
+     },
+     "dollars": 5.6699,
+     "per_run": {
+      "dollars": {
+       "mean": 2.8349,
+       "median": 2.8349,
+       "p25": 1.4402,
+       "p75": 4.2297
+      },
+      "orchestrator_dollars": {
+       "mean": 2.8349,
+       "median": 2.8349,
+       "p25": 1.4402,
+       "p75": 4.2297
+      },
+      "orchestrator_responses": {
+       "mean": 24.5,
+       "median": 24.5,
+       "p25": 12.75,
+       "p75": 36.25
+      },
+      "responses": {
+       "mean": 24.5,
+       "median": 24.5,
+       "p25": 12.75,
+       "p75": 36.25
+      },
+      "sub_agent_dollars": {
+       "mean": 0.0,
+       "median": 0.0,
+       "p25": 0.0,
+       "p75": 0.0
+      }
+     },
+     "responses": 49,
+     "runs": 2
+    },
+    "open": {
+     "by_role": {
+      "orchestrator": {
+       "dollars": 1.3318,
+       "responses": 13,
+       "tokens": {
+        "cache_read": 860537,
+        "cache_write_1h": 121170,
+        "cache_write_5m": 0,
+        "input": 26,
+        "output": 9511
+       }
+      },
+      "sub-agents": {
+       "dollars": 0.0,
+       "responses": 0,
+       "tokens": {
+        "cache_read": 0,
+        "cache_write_1h": 0,
+        "cache_write_5m": 0,
+        "input": 0,
+        "output": 0
+       }
+      }
+     },
+     "dollars": 1.3318,
+     "per_run": {
+      "dollars": {
+       "mean": 0.6659,
+       "median": 0.6659,
+       "p25": 0.6462,
+       "p75": 0.6856
+      },
+      "orchestrator_dollars": {
+       "mean": 0.6659,
+       "median": 0.6659,
+       "p25": 0.6462,
+       "p75": 0.6856
+      },
+      "orchestrator_responses": {
+       "mean": 6.5,
+       "median": 6.5,
+       "p25": 5.75,
+       "p75": 7.25
+      },
+      "responses": {
+       "mean": 6.5,
+       "median": 6.5,
+       "p25": 5.75,
+       "p75": 7.25
+      },
+      "sub_agent_dollars": {
+       "mean": 0.0,
+       "median": 0.0,
+       "p25": 0.0,
+       "p75": 0.0
+      }
+     },
+     "responses": 13,
+     "runs": 2
+    },
+    "other": {
+     "by_role": {
+      "orchestrator": {
+       "dollars": 30.3047,
+       "responses": 281,
+       "tokens": {
+        "cache_read": 37770650,
+        "cache_write_1h": 2018447,
+        "cache_write_5m": 0,
+        "input": 591,
+        "output": 330030
+       }
+      },
+      "sub-agents": {
+       "dollars": 6.5555,
+       "responses": 150,
+       "tokens": {
+        "cache_read": 11082635,
+        "cache_write_1h": 0,
+        "cache_write_5m": 1334234,
+        "input": 304,
+        "output": 223600
+       }
+      }
+     },
+     "dollars": 36.8601,
+     "per_run": {
+      "dollars": {
+       "mean": 12.2867,
+       "median": 17.4628,
+       "p25": 8.9543,
+       "p75": 18.2072
+      },
+      "orchestrator_dollars": {
+       "mean": 10.1016,
+       "median": 13.0211,
+       "p25": 6.7334,
+       "p75": 14.9295
+      },
+      "orchestrator_responses": {
+       "mean": 93.6667,
+       "median": 115,
+       "p25": 60.5,
+       "p75": 137.5
+      },
+      "responses": {
+       "mean": 143.6667,
+       "median": 209,
+       "p25": 107.5,
+       "p75": 212.5
+      },
+      "sub_agent_dollars": {
+       "mean": 2.1852,
+       "median": 2.1137,
+       "p25": 1.0568,
+       "p75": 3.2777
+      }
+     },
+     "responses": 431,
+     "runs": 3
+    }
+   },
+   "responses": 530,
+   "tokens": {
+    "cache_read": 63144397,
+    "cache_write_1h": 2627968,
+    "cache_write_5m": 1334234,
+    "input": 1121,
+    "output": 636090
+   },
+   "undated_responses": 0,
+   "unpriced_responses": 0
+  },
+  "work-on": {
+   "by_model": {
+    "claude-haiku-5-5": {
+     "dollars": 4.5632,
+     "responses": 1574,
+     "tokens": {
+      "cache_read": 36279029,
+      "cache_write_1h": 0,
+      "cache_write_5m": 20157726,
+      "input": 3150,
+      "output": 3360663
+     }
+    },
+    "claude-opus-5-5": {
+     "dollars": 129.5773,
+     "responses": 2558,
+     "tokens": {
+      "cache_read": 239095173,
+      "cache_write_1h": 4044805,
+      "cache_write_5m": 3794180,
+      "input": 5317,
+      "output": 1520382
+     }
+    },
+    "claude-opus-5-6": {
+     "dollars": 131.4178,
+     "responses": 942,
+     "tokens": {
+      "cache_read": 53378891,
+      "cache_write_1h": 0,
+      "cache_write_5m": 19032707,
+      "input": 1912,
+      "output": 1278541
+     }
+    },
+    "claude-sonnet-5-5": {
+     "dollars": 552.378,
+     "responses": 17355,
+     "tokens": {
+      "cache_read": 1720343132,
+      "cache_write_1h": 19744763,
+      "cache_write_5m": 67460074,
+      "input": 35895,
+      "output": 13264269
+     }
+    },
+    "claude-sonnet-5-6": {
+     "dollars": 1318.7873,
+     "responses": 32804,
+     "tokens": {
+      "cache_read": 3705658222,
+      "cache_write_1h": 34889644,
+      "cache_write_5m": 182845757,
+      "input": 67123,
+      "output": 35141430
+     }
+    }
+   },
+   "by_role": {
+    "orchestrator": {
+     "dollars": 626.5257,
+     "responses": 17820,
+     "tokens": {
+      "cache_read": 2225515550,
+      "cache_write_1h": 58679212,
+      "cache_write_5m": 0,
+      "input": 38321,
+      "output": 12261705
+     }
+    },
+    "sub-agents": {
+     "dollars": 1510.1979,
+     "responses": 37413,
+     "tokens": {
+      "cache_read": 3529238897,
+      "cache_write_1h": 0,
+      "cache_write_5m": 293290444,
+      "input": 75076,
+      "output": 42303580
+     }
+    }
+   },
+   "complete_runs": {
+    "dollars": {
+     "mean": 66.1619,
+     "median": 47.1659,
+     "p25": 33.4669,
+     "p75": 81.1991
+    },
+    "n": 19,
+    "orchestrator_dollars": {
+     "mean": 21.5663,
+     "median": 18.2942,
+     "p25": 14.127,
+     "p75": 27.6693
+    },
+    "responses": {
+     "mean": 1774.1053,
+     "median": 1262,
+     "p25": 925.0,
+     "p75": 2033.0
+    },
+    "sub_agent_dollars": {
+     "mean": 44.5955,
+     "median": 28.8717,
+     "p25": 17.3192,
+     "p75": 48.9344
+    }
+   },
+   "cut_dollars": 350.4142,
+   "cut_phase_runs": 10,
+   "dollars": 2136.7236,
+   "dossiers": 29,
+   "last_phase": "9",
+   "phase_runs": 235,
+   "phases": {
+    "1": {
+     "by_role": {
+      "orchestrator": {
+       "dollars": 10.2251,
+       "responses": 337,
+       "tokens": {
+        "cache_read": 21528604,
+        "cache_write_1h": 1527834,
+        "cache_write_5m": 0,
+        "input": 718,
+        "output": 162173
+       }
+      },
+      "sub-agents": {
+       "dollars": 1.001,
+       "responses": 6,
+       "tokens": {
+        "cache_read": 456232,
+        "cache_write_1h": 0,
+        "cache_write_5m": 155140,
+        "input": 12,
+        "output": 6700
+       }
+      }
+     },
+     "dollars": 11.2261,
+     "per_run": {
+      "dollars": {
+       "mean": 0.4881,
+       "median": 0.4204,
+       "p25": 0.406,
+       "p75": 0.4801
+      },
+      "orchestrator_dollars": {
+       "mean": 0.4446,
+       "median": 0.4204,
+       "p25": 0.406,
+       "p75": 0.4801
+      },
+      "orchestrator_responses": {
+       "mean": 14.6522,
+       "median": 13,
+       "p25": 12.5,
+       "p75": 15.0
+      },
+      "responses": {
+       "mean": 14.913,
+       "median": 13,
+       "p25": 12.5,
+       "p75": 15.0
+      },
+      "sub_agent_dollars": {
+       "mean": 0.0435,
+       "median": 0.0,
+       "p25": 0.0,
+       "p75": 0.0
+      }
+     },
+     "responses": 343,
+     "runs": 23
+    },
+    "2": {
+     "by_role": {
+      "orchestrator": {
+       "dollars": 25.7926,
+       "responses": 815,
+       "tokens": {
+        "cache_read": 105188046,
+        "cache_write_1h": 2259110,
+        "cache_write_5m": 0,
+        "input": 1666,
+        "output": 524995
+       }
+      },
+      "sub-agents": {
+       "dollars": 2.9014,
+       "responses": 70,
+       "tokens": {
+        "cache_read": 1977883,
+        "cache_write_1h": 0,
+        "cache_write_5m": 404721,
+        "input": 140,
+        "output": 46335
+       }
+      }
+     },
+     "dollars": 28.694,
+     "per_run": {
+      "dollars": {
+       "mean": 1.3043,
+       "median": 1.0945,
+       "p25": 0.6566,
+       "p75": 1.7811
+      },
+      "orchestrator_dollars": {
+       "mean": 1.1724,
+       "median": 0.9714,
+       "p25": 0.6566,
+       "p75": 1.4758
+      },
+      "orchestrator_responses": {
+       "mean": 37.0455,
+       "median": 34.5,
+       "p25": 23.25,
+       "p75": 47.0
+      },
+      "responses": {
+       "mean": 40.2273,
+       "median": 34.5,
+       "p25": 23.25,
+       "p75": 50.0
+      },
+      "sub_agent_dollars": {
+       "mean": 0.1319,
+       "median": 0.0,
+       "p25": 0.0,
+       "p75": 0.0
+      }
+     },
+     "responses": 885,
+     "runs": 22
+    },
+    "3": {
+     "by_role": {
+      "orchestrator": {
+       "dollars": 31.5658,
+       "responses": 797,
+       "tokens": {
+        "cache_read": 93273067,
+        "cache_write_1h": 3313972,
+        "cache_write_5m": 0,
+        "input": 1676,
+        "output": 688340
+       }
+      },
+      "sub-agents": {
+       "dollars": 20.5503,
+       "responses": 349,
+       "tokens": {
+        "cache_read": 17854822,
+        "cache_write_1h": 0,
+        "cache_write_5m": 2642528,
+        "input": 710,
+        "output": 587758
+       }
+      }
+     },
+     "dollars": 52.1162,
+     "per_run": {
+      "dollars": {
+       "mean": 2.2659,
+       "median": 1.813,
+       "p25": 1.0299,
+       "p75": 3.0668
+      },
+      "orchestrator_dollars": {
+       "mean": 1.3724,
+       "median": 1.1735,
+       "p25": 0.8643,
+       "p75": 1.7812
+      },
+      "orchestrator_responses": {
+       "mean": 34.6522,
+       "median": 30,
+       "p25": 21.0,
+       "p75": 41.5
+      },
+      "responses": {
+       "mean": 49.8261,
+       "median": 33,
+       "p25": 23.5,
+       "p75": 61.5
+      },
+      "sub_agent_dollars": {
+       "mean": 0.8935,
+       "median": 0.5431,
+       "p25": 0.187,
+       "p75": 1.2939
+      }
+     },
+     "responses": 1146,
+     "runs": 23
+    },
+    "4": {
+     "by_role": {
+      "orchestrator": {
+       "dollars": 84.6188,
+       "responses": 2282,
+       "tokens": {
+        "cache_read": 290130732,
+        "cache_write_1h": 8289239,
+        "cache_write_5m": 0,
+        "input": 4835,
+        "output": 1751456
+       }
+      },
+      "sub-agents": {
+       "dollars": 413.8918,
+       "responses": 10734,
+       "tokens": {
+        "cache_read": 1099481455,
+        "cache_write_1h": 0,
+        "cache_write_5m": 69283082,
+        "input": 21482,
+        "output": 14155086
+       }
+      }
+     },
+     "dollars": 498.5106,
+     "per_run": {
+      "dollars": {
+       "mean": 21.6744,
+       "median": 17.7978,
+       "p25": 12.2117,
+       "p75": 28.2573
+      },
+      "orchestrator_dollars": {
+       "mean": 3.6791,
+       "median": 3.0734,
+       "p25": 2.3488,
+       "p75": 4.0564
+      },
+      "orchestrator_responses": {
+       "mean": 99.2174,
+       "median": 86,
+       "p25": 66.0,
+       "p75": 116.5
+      },
+      "responses": {
+       "mean": 565.913,
+       "median": 555,
+       "p25": 293.5,
+       "p75": 745.5
+      },
+      "sub_agent_dollars": {
+       "mean": 17.9953,
+       "median": 15.0072,
+       "p25": 9.5241,
+       "p75": 24.1989
+      }
+     },
+     "responses": 13016,
+     "runs": 23
+    },
+    "5": {
+     "by_role": {
+      "orchestrator": {
+       "dollars": 28.2977,
+       "responses": 876,
+       "tokens": {
+        "cache_read": 95164304,
+        "cache_write_1h": 2829994,
+        "cache_write_5m": 0,
+        "input": 1804,
+        "output": 556726
+       }
+      },
+      "sub-agents": {
+       "dollars": 25.5246,
+       "responses": 640,
+       "tokens": {
+        "cache_read": 64872285,
+        "cache_write_1h": 0,
+        "cache_write_5m": 4684423,
+        "input": 1282,
+        "output": 879576
+       }
+      }
+     },
+     "dollars": 53.8223,
+     "per_run": {
+      "dollars": {
+       "mean": 2.2426,
+       "median": 0.9923,
+       "p25": 0.7272,
+       "p75": 1.8674
+      },
+      "orchestrator_dollars": {
+       "mean": 1.1791,
+       "median": 0.9397,
+       "p25": 0.7272,
+       "p75": 1.1547
+      },
+      "orchestrator_responses": {
+       "mean": 36.5,
+       "median": 29.0,
+       "p25": 23.5,
+       "p75": 40.25
+      },
+      "responses": {
+       "mean": 63.1667,
+       "median": 34.0,
+       "p25": 23.5,
+       "p75": 56.0
+      },
+      "sub_agent_dollars": {
+       "mean": 1.0635,
+       "median": 0.0,
+       "p25": 0.0,
+       "p75": 0.4662
+      }
+     },
+     "responses": 1516,
+     "runs": 24
+    },
+    "6": {
+     "by_role": {
+      "orchestrator": {
+       "dollars": 126.8321,
+       "responses": 3929,
+       "tokens": {
+        "cache_read": 496965627,
+        "cache_write_1h": 11631773,
+        "cache_write_5m": 0,
+        "input": 8374,
+        "output": 2632110
+       }
+      },
+      "sub-agents": {
+       "dollars": 150.994,
+       "responses": 3379,
+       "tokens": {
+        "cache_read": 284937293,
+        "cache_write_1h": 0,
+        "cache_write_5m": 26917941,
+        "input": 6800,
+        "output": 3237690
+       }
+      }
+     },
+     "dollars": 277.8261,
+     "per_run": {
+      "dollars": {
+       "mean": 11.113,
+       "median": 6.0182,
+       "p25": 3.5084,
+       "p75": 11.934
+      },
+      "orchestrator_dollars": {
+       "mean": 5.0733,
+       "median": 4.1982,
+       "p25": 2.4287,
+       "p75": 7.8048
+      },
+      "orchestrator_responses": {
+       "mean": 157.16,
+       "median": 123,
+       "p25": 82.0,
+       "p75": 192.0
+      },
+      "responses": {
+       "mean": 292.32,
+       "median": 172,
+       "p25": 121.0,
+       "p75": 368.0
+      },
+      "sub_agent_dollars": {
+       "mean": 6.0398,
+       "median": 2.132,
+       "p25": 1.213,
+       "p75": 5.7939
+      }
+     },
+     "responses": 7308,
+     "runs": 25
+    },
+    "7": {
+     "by_role": {
+      "orchestrator": {
+       "dollars": 219.2206,
+       "responses": 6075,
+       "tokens": {
+        "cache_read": 799785702,
+        "cache_write_1h": 19168868,
+        "cache_write_5m": 0,
+        "input": 13494,
+        "output": 4187980
+       }
+      },
+      "sub-agents": {
+       "dollars": 782.412,
+       "responses": 19451,
+       "tokens": {
+        "cache_read": 1768077200,
+        "cache_write_1h": 0,
+        "cache_write_5m": 169752307,
+        "input": 39034,
+        "output": 20413693
+       }
+      }
+     },
+     "dollars": 1001.6325,
+     "per_run": {
+      "dollars": {
+       "mean": 37.0975,
+       "median": 23.6272,
+       "p25": 10.782,
+       "p75": 52.2575
+      },
+      "orchestrator_dollars": {
+       "mean": 8.1193,
+       "median": 7.0655,
+       "p25": 4.0201,
+       "p75": 10.5773
+      },
+      "orchestrator_responses": {
+       "mean": 225.0,
+       "median": 248,
+       "p25": 125.0,
+       "p75": 287.0
+      },
+      "responses": {
+       "mean": 945.4074,
+       "median": 641,
+       "p25": 367.5,
+       "p75": 1276.0
+      },
+      "sub_agent_dollars": {
+       "mean": 28.9782,
+       "median": 15.4828,
+       "p25": 6.1274,
+       "p75": 41.8122
+      }
+     },
+     "responses": 25526,
+     "runs": 27
+    },
+    "8": {
+     "by_role": {
+      "orchestrator": {
+       "dollars": 19.2047,
+       "responses": 431,
+       "tokens": {
+        "cache_read": 43211499,
+        "cache_write_1h": 2387919,
+        "cache_write_5m": 0,
+        "input": 906,
+        "output": 330596
+       }
+      },
+      "sub-agents": {
+       "dollars": 4.0422,
+       "responses": 73,
+       "tokens": {
+        "cache_read": 5922787,
+        "cache_write_1h": 0,
+        "cache_write_5m": 703628,
+        "input": 150,
+        "output": 72179
+       }
+      }
+     },
+     "dollars": 23.2469,
+     "per_run": {
+      "dollars": {
+       "mean": 0.8302,
+       "median": 0.5966,
+       "p25": 0.4381,
+       "p75": 0.8252
+      },
+      "orchestrator_dollars": {
+       "mean": 0.6859,
+       "median": 0.5966,
+       "p25": 0.4381,
+       "p75": 0.7832
+      },
+      "orchestrator_responses": {
+       "mean": 15.3929,
+       "median": 14.0,
+       "p25": 7.75,
+       "p75": 20.0
+      },
+      "responses": {
+       "mean": 18.0,
+       "median": 14.0,
+       "p25": 7.75,
+       "p75": 20.0
+      },
+      "sub_agent_dollars": {
+       "mean": 0.1444,
+       "median": 0.0,
+       "p25": 0.0,
+       "p75": 0.0
+      }
+     },
+     "responses": 504,
+     "runs": 28
+    },
+    "9": {
+     "by_role": {
+      "orchestrator": {
+       "dollars": 63.4959,
+       "responses": 1799,
+       "tokens": {
+        "cache_read": 226821289,
+        "cache_write_1h": 5248053,
+        "cache_write_5m": 0,
+        "input": 3818,
+        "output": 1108907
+       }
+      },
+      "sub-agents": {
+       "dollars": 91.4406,
+       "responses": 2328,
+       "tokens": {
+        "cache_read": 246331172,
+        "cache_write_1h": 0,
+        "cache_write_5m": 15969651,
+        "input": 4696,
+        "output": 2481913
+       }
+      }
+     },
+     "dollars": 154.9365,
+     "per_run": {
+      "dollars": {
+       "mean": 6.1975,
+       "median": 2.08,
+       "p25": 1.3299,
+       "p75": 3.3338
+      },
+      "orchestrator_dollars": {
+       "mean": 2.5398,
+       "median": 1.6473,
+       "p25": 1.3299,
+       "p75": 2.7913
+      },
+      "orchestrator_responses": {
+       "mean": 71.96,
+       "median": 59,
+       "p25": 43.0,
+       "p75": 86.0
+      },
+      "responses": {
+       "mean": 165.08,
+       "median": 68,
+       "p25": 43.0,
+       "p75": 112.0
+      },
+      "sub_agent_dollars": {
+       "mean": 3.6576,
+       "median": 0.1256,
+       "p25": 0.0,
+       "p75": 0.4863
+      }
+     },
+     "responses": 4127,
+     "runs": 25
+    },
+    "open": {
+     "by_role": {
+      "orchestrator": {
+       "dollars": 17.2725,
+       "responses": 479,
+       "tokens": {
+        "cache_read": 53446680,
+        "cache_write_1h": 2022450,
+        "cache_write_5m": 0,
+        "input": 1030,
+        "output": 318422
+       }
+      },
+      "sub-agents": {
+       "dollars": 17.44,
+       "responses": 383,
+       "tokens": {
+        "cache_read": 39327768,
+        "cache_write_1h": 0,
+        "cache_write_5m": 2777023,
+        "input": 770,
+        "output": 422650
+       }
+      }
+     },
+     "dollars": 34.7125,
+     "per_run": {
+      "dollars": {
+       "mean": 2.3142,
+       "median": 0.5261,
+       "p25": 0.236,
+       "p75": 2.9366
+      },
+      "orchestrator_dollars": {
+       "mean": 1.1515,
+       "median": 0.5261,
+       "p25": 0.236,
+       "p75": 1.5194
+      },
+      "orchestrator_responses": {
+       "mean": 31.9333,
+       "median": 8,
+       "p25": 4.5,
+       "p75": 52.5
+      },
+      "responses": {
+       "mean": 57.4667,
+       "median": 8,
+       "p25": 4.5,
+       "p75": 75.0
+      },
+      "sub_agent_dollars": {
+       "mean": 1.1627,
+       "median": 0.0,
+       "p25": 0.0,
+       "p75": 1.1871
+      }
+     },
+     "responses": 862,
+     "runs": 15
+    }
+   },
+   "responses": 55233,
+   "tokens": {
+    "cache_read": 5754754447,
+    "cache_write_1h": 58679212,
+    "cache_write_5m": 293290444,
+    "input": 113397,
+    "output": 54565285
+   },
+   "undated_responses": 0,
+   "unpriced_responses": 0
+  }
+ },
+ "prices_per_million": {
+  "fable": [
+   8,
+   40,
+   0.2,
+   10,
+   16
+  ],
+  "haiku": [
+   0.1,
+   0.5,
+   0.01,
+   0.125,
+   0.2
+  ],
+  "opus": [
+   4,
+   20,
+   0.2,
+   5,
+   8
+  ],
+  "sonnet": [
+   2,
+   10,
+   0.1,
+   2.5,
+   4
+  ]
+ },
+ "tool": "phase_model_cost.py",
+ "window": {
+  "lookback_days": 14.0,
+  "rule": "a phase run counts when every dated response of it is inside the window",
+  "since": "2026-12-21",
+  "since_time": "2026-12-21T00:00:00+01:00",
+  "until": "2026-12-24T12:04:07+01:00",
+  "until_time": "2026-12-24T12:04:07+01:00"
+ }
+}

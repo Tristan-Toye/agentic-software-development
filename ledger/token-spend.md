@@ -1698,6 +1698,55 @@ measurable claim, how to verify, and the result.
   and in an owner's review count the findings that repeat a row of
   `known-items.md`.
 
+### C-171 — Fix agents of one wave run concurrently, and the fact gate runs its producers at once
+
+- **Change**: (1) A fix wave with two or more packages whose files are
+  disjoint gives each package its own package worktree, forked from the head
+  of the build worktree, runs the implementers concurrently and merges them
+  with the Phase 4 merge step (`merge_packages.py --wave-args`, `--no-ff`, so
+  each fix commit keeps its hash); the round's tests and gates then run once
+  on the merged head, and a failure that no package showed alone gets one more
+  fix implementer there. The wave stays sequential in the build worktree, with
+  a `SEQUENTIAL:` line that says why, for one package, for uncommitted work in
+  the build worktree, and for a package worktree that cannot be created or
+  reused safely (uncommitted work, a diverged or other branch, a detached
+  head). Used by the Phase 7 fix rounds and `/fix-pr-comments`;
+  `/fix-deferred` keeps its own package worktrees. (2) `fact_gate.py` starts
+  its independent producers as concurrent processes, seven at most and never
+  more than the CPU count, and collects their results in the fixed order. Its
+  output files and its cache are written atomically, and a signal ends the
+  producers and what they started.
+- **Why**: Inside Phases 6, 7 and 9 of the five longest runs since
+  2026-12-21, 44% of the measured time was waiting for sub-agents and 18% was
+  fix and test-author waves: the fix implementers of a wave ran one after
+  another because they shared one worktree. In 16 waves with 89 implementers
+  the time beyond each wave's longest agent was 1,042 minutes, 11.5% of the
+  measured time and the upper bound of what concurrency saves. The fact gate
+  took 291 minutes in those runs, a median of 2 minutes a call, with its
+  producers in sequence. The same measurement did not support four other
+  cuts, which are not built: the mutation check (2.4%, and it never ran again
+  after Phase 6), bookkeeping turns (0.7%), reruns of green tests with no
+  write between (0.4%), and end-of-run extras (already after the pull
+  request).
+- **Hypothesis**: a fix wave lasts about as long as its longest agent, and a
+  fact-gate call takes less than half the time.
+- **Verify**: selftests of the gate, the composer and the merge step. Fact
+  gate on scratch clones of real diffs: the same exit code, stdout, stderr,
+  `--out` file and dossier lines as a sequential run; 103 to 118 seconds
+  before, 41 to 42 after, and 55 to 149 before against 16 to 59 after on a
+  busier machine; Ctrl-C, SIGTERM and SIGHUP leave no process and no
+  temporary file. Fix waves on scratch repositories through the real scripts:
+  an edit outside a package's files stops the merge with exit 2 and names the
+  path; a reused worktree with uncommitted work, a diverged branch, a
+  detached head, a registration without its directory and uncommitted work in
+  the build worktree each end in the sequential path or a clean worktree,
+  never in a fix on an older base.
+- **Result**: pending. Per run, compare the wall time of each fix wave with
+  its longest agent, count the `SEQUENTIAL:` lines by reason, and time the
+  fact-gate calls. Open: two package worktrees can run tests against one
+  database or port where the target's package worktrees do not isolate them,
+  as in Phase 4.
+
 ## Next measurement
 
 The comparison is between two windows of
@@ -1708,13 +1757,25 @@ midnight.
 |---|---|---|---|
 | Before | 2026-12-08 | 2026-12-19T17:50:43+01:00 | The pipeline before C-139. Saved: `ledger/metrics/2026-12-20_checkpoint-before-c139.json` |
 | Transition | 2026-12-19T17:50:43+01:00 | 2026-12-21 | Ten pulls of the checkout that the sessions load: nine on 2026-12-19 (C-139 to C-159) and one on 2026-12-20 (C-160, C-161). In neither window |
-| After | 2026-12-21 | open | C-139 to C-161 live |
+| After C-161 | 2026-12-21 | 2026-12-24T12:04:07+01:00 | C-139 to C-161 live. Saved: `ledger/metrics/2026-12-24_checkpoint-before-c162.json` |
+| Transition | 2026-12-24T12:04:07+01:00 | 2026-12-25 | The pulls of C-162 to C-171 on 2026-12-24. In neither window |
+| After C-171 | 2026-12-25 | open | C-162 to C-171 live |
 
 ```bash
-python3 ledger/optimisations/scripts/phase_model_cost.py --since 2026-12-21 --no-dossiers \
-  --summary ledger/metrics/<date>_after-c161.json \
-  --compare ledger/metrics/2026-12-20_checkpoint-before-c139.json
+python3 ledger/optimisations/scripts/phase_model_cost.py --since 2026-12-25 --no-dossiers \
+  --summary ledger/metrics/<date>_after-c171.json \
+  --compare ledger/metrics/2026-12-24_checkpoint-before-c162.json
 ```
+
+The saved file of 2026-12-24 is the baseline for C-162 to C-171, and the saved
+file of 2026-12-20 stays the baseline for C-139 to C-161 (compare the two
+saved files for those). The window of the 2026-12-24 file is 3.5 days long, so
+its complete runs are the ones that ended quickly: compare the phases, and
+Phase 7 first, since C-162 to C-171 act on the review, its fix rounds and the
+rounds after it. The time numbers of those entries (active minutes per phase,
+review rounds, requests per round, the wall time of a fix wave) are not in
+this tool's output: each entry's **Result** names the count to take from the
+run records.
 
 Run it when the after window holds 20 complete runs of a command or more:
 about a week at the rate of the baseline. The tool marks a line with fewer
@@ -1746,7 +1807,7 @@ than 5 runs. Read these rules with the output:
 - Quality is not in these numbers. Add `--root <repository>` and leave out
   `--no-dossiers` for the rework lines of each build log.
 
-Fill the **Result** of C-139 to C-160 from that output.
+Fill the **Result** of C-139 to C-160 from the comparison of the two saved files, and of C-162 to C-171 from the new window.
 
 ### Earlier note (opencode host, October 2026)
 

@@ -153,10 +153,15 @@ import importlib
 import io
 import json
 import os
+import pickle
 import re
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 
 import dossier_edit
 import review_shards
@@ -350,20 +355,130 @@ def kept_in(report: str) -> dict[tuple[str, str], str]:
     return out
 
 
+JOBS = 0  # producer processes at once; 0 is the CPU count, 1 runs them one after another in this process
+
+
+def stopped(signum: int, _frame: object) -> None:
+    """A SIGTERM or SIGHUP unwinds, so that `finally` blocks end the processes and remove the temporary files."""
+    raise SystemExit(128 + signum)
+
+
+def write_whole(path: str, text: str) -> None:
+    """Write PATH in one step: a run that is killed, or a second run beside it, never leaves half a file."""
+    if os.path.exists(path) and not os.path.isfile(path):  # a pipe or a device: nothing to replace
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        return
+    target = os.path.realpath(path)
+    part = "%s.%d.tmp" % (target, os.getpid())
+    try:
+        with open(part, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(part, target)
+    finally:
+        if os.path.exists(part):
+            os.remove(part)
+
+
+def produce(name: str, root: str, base: str, head: str, out: str) -> int:
+    """Run one producer in its own process and write its outcome to OUT."""
+    signal.signal(signal.SIGTERM, stopped)  # so that subprocess.run ends the git it is waiting for
+    mod = importlib.import_module(name)  # outside the try: the parent runs a module that does not import, and fails as it would
+    try:
+        got = ("items", mod.gated(root, base, head))
+    except ValueError as err:
+        try:
+            pickle.loads(pickle.dumps(err))
+        except Exception:
+            err = ValueError(str(err))
+        got = ("refused", err)
+    except Exception as err:
+        got = ("failed", (type(err).__name__, str(err)))
+    with open(out, "wb") as fh:
+        pickle.dump(got, fh)
+    return 0
+
+
+def in_processes(names: list[str], root: str, base: str, head: str, jobs: int) -> dict[str, tuple]:
+    """{name: (kind, value, stdout, stderr)} of the producers, at most JOBS processes at once. A producer whose
+    process left no outcome is absent: the caller runs it itself. The processes are ended with this one."""
+    done: dict[str, tuple] = {}
+    waiting, running = list(names), []
+    caught = {}
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            if threading.current_thread() is threading.main_thread():
+                for sig in (signal.SIGTERM, signal.SIGHUP):
+                    if signal.getsignal(sig) == signal.SIG_DFL:  # an ignored SIGHUP stays ignored
+                        caught[sig] = signal.signal(sig, stopped)
+            while waiting or running:
+                while waiting and len(running) < jobs:
+                    name = waiting.pop(0)
+                    out = os.path.join(tmp, name)
+                    try:
+                        with open(out + ".out", "wb") as stdout, open(out + ".err", "wb") as stderr:
+                            running.append((name, out, subprocess.Popen(
+                                [sys.executable, os.path.abspath(__file__), "--produce", name, root, base, head, out],
+                                stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr)))
+                    except OSError:
+                        pass
+                for entry in [e for e in running if e[2].poll() is not None]:
+                    name, out, proc = entry
+                    running.remove(entry)
+                    if proc.returncode == 0 and os.path.isfile(out):
+                        with open(out, "rb") as fh:
+                            kind, value = pickle.load(fh)
+                        said = []
+                        for stream in (".out", ".err"):
+                            with open(out + stream, encoding="utf-8", errors="replace") as fh:
+                                said.append(fh.read())
+                        done[name] = (kind, value, *said)
+                if running:
+                    time.sleep(0.02)
+        finally:
+            for _name, _out, proc in running:
+                proc.terminate()
+            for _name, _out, proc in running:
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+            for sig, was in caught.items():
+                signal.signal(sig, was)
+    return done
+
+
 def measured(root: str, base: str, head: str, producers: tuple = SELF_PRODUCERS) -> tuple[list[dict], list[str]]:
-    """(the gated items of every producer, one note per producer that could not measure)."""
+    """(the gated items of every producer, one note per producer that could not measure). The producers only read
+    the tree, and only one of them keeps a file between runs, so they run at the same time; their outcomes are
+    taken in the order of PRODUCERS."""
     items: list[dict] = []
     notes: list[str] = []
+    named = [p for p in producers if isinstance(p, str)]
+    jobs = min(JOBS or os.cpu_count() or 1, len(named))
+    ran = in_processes(named, root, base, head, jobs) if jobs > 1 else {}
     for name in producers:
-        mod = importlib.import_module(name) if isinstance(name, str) else name
-        label = getattr(mod, "__name__", str(name))
-        try:
-            got = mod.gated(root, base, head)
-        except ValueError:
-            raise
-        except Exception as err:  # a producer that breaks must not open the gate silently
-            notes.append(f"{label}: not measured — {type(err).__name__}: {err}")
-            continue
+        outcome = ran.get(name) if isinstance(name, str) else None
+        if outcome is None:
+            mod = importlib.import_module(name) if isinstance(name, str) else name
+            label = getattr(mod, "__name__", str(name))
+            try:
+                got = mod.gated(root, base, head)
+            except ValueError:
+                raise
+            except Exception as err:  # a producer that breaks must not open the gate silently
+                notes.append(f"{label}: not measured — {type(err).__name__}: {err}")
+                continue
+        else:
+            kind, got, stdout, stderr = outcome
+            sys.stdout.write(stdout)
+            sys.stderr.write(stderr)
+            if kind == "refused":
+                raise got
+            if kind == "failed":
+                notes.append(f"{name}: not measured — {got[0]}: {got[1]}")
+                continue
         items += got
     return without_twice(items), notes
 
@@ -648,8 +763,7 @@ def save_known(root: str, dossier: str, head: str, res: dict) -> None:
     try:
         sha = rs.git(root, "rev-parse", head).strip()
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8") as fh:
-            json.dump({"head": sha, "rows": known_rows(res)}, fh)
+        write_whole(path, json.dumps({"head": sha, "rows": known_rows(res)}))
     except (OSError, ValueError):
         pass  # a cache: without it the context map measures again
 
@@ -1416,6 +1530,113 @@ def selftest() -> int:
         check("--log writes the kinds once, before the run's first gate line, and keeps the rows for the context map",
               logged.count(KINDS_LINE) == 1 and logged.index(KINDS_LINE) < logged.index("FACT-GATE:")
               and len(json.load(open(known_file(tmp, dos)))["rows"]) == 3, logged)
+
+        def whole_run(jobs: int) -> tuple:
+            """Everything one gate run writes: exit code, both streams, the JSON, the dossier and the kept files."""
+            global JOBS
+            write("W-1.md", mine)
+            shutil.rmtree(os.path.join(tmp, ".agent-staging"))
+            os.makedirs(os.path.join(tmp, ".agent-staging"))
+            was, JOBS = JOBS, jobs
+            out_json, shown, errors = os.path.join(tmp, "items.json"), io.StringIO(), io.StringIO()
+            try:
+                with contextlib.redirect_stdout(shown), contextlib.redirect_stderr(errors):
+                    code = main(["--root", tmp, "--base", start, "--dossier", dos, "--out", out_json, "--log"])
+            finally:
+                JOBS = was
+            kept = {}
+            for name in sorted(os.listdir(os.path.join(tmp, ".agent-staging", "review-context")) + ["clone-lines"]):
+                path = os.path.join(tmp, ".agent-staging", "clone-lines.marshal" if name == "clone-lines" else os.path.join("review-context", name))
+                kept[name] = open(path, "rb").read() if os.path.isfile(path) else None
+            return code, shown.getvalue(), errors.getvalue(), open(out_json, "rb").read(), open(dos, "rb").read(), kept
+
+        one, many = whole_run(1), whole_run(8)
+        check("producers run at once write what producers run one after another write, byte for byte",
+              one == many and one[0] == 1 and one[5]["clone-lines"], [k for k, (a, b) in enumerate(zip(one, many)) if a != b])
+
+        mods = os.path.join(tmp, "producers")
+        os.makedirs(mods)
+        for name, body in (("fg_breaks", "raise RuntimeError('no parser')"), ("fg_refuses", "raise ValueError('no such revision')"),
+                           ("fg_dies", "if '--produce' in sys.argv:\n        os._exit(9)\n    return []"),
+                           ("fg_says", "print('a warning', file=sys.stderr)\n    return [{'kind': 'unused-dep', 'key': 'k', 'where': 'w', 'text': 't'}]")):
+            with open(os.path.join(mods, name + ".py"), "w", encoding="utf-8") as fh:
+                fh.write("import os\nimport sys\n\n\ndef gated(root, base, head):\n    %s\n" % body)
+
+        def both(names: tuple) -> list:
+            global JOBS
+            got = []
+            for jobs in (1, 8):
+                was, JOBS = JOBS, jobs
+                errors = io.StringIO()
+                try:
+                    with contextlib.redirect_stderr(errors):
+                        got.append((measured(tmp, start, "HEAD", names), errors.getvalue()))
+                except ValueError as err:
+                    got.append(("refused", str(err)))
+                finally:
+                    JOBS = was
+            return got
+
+        sys.path.insert(0, mods)
+        had = os.environ.get("PYTHONPATH")
+        os.environ["PYTHONPATH"] = mods
+        try:
+            one, many = both(("fg_breaks", "fg_says", "fg_dies"))
+            check("a producer that fails, one that writes to stderr and one whose process dies are reported alike",
+                  one == many and one[0][1] == ["fg_breaks: not measured — RuntimeError: no parser"] and len(one[0][0]) == 1
+                  and one[1] == "a warning\n", (one, many))
+            one, many = both(("fg_says", "fg_refuses", "fg_breaks"))
+            check("a producer's ValueError refuses the run either way", one[0] == "refused" and many == one, (one, many))
+        finally:
+            sys.path.remove(mods)
+            os.environ.pop("PYTHONPATH") if had is None else os.environ.update(PYTHONPATH=had)
+
+        kept_file = os.path.join(tmp, "whole.json")
+        write_whole(kept_file, "old")
+        try:
+            write_whole(kept_file, "new\udcff")  # a lone surrogate does not encode: the write fails half way
+        except UnicodeError:
+            pass
+        with open(kept_file, encoding="utf-8") as fh:
+            left = fh.read()
+        check("a write that fails leaves the file as it was, and no part file",
+              left == "old" and not [n for n in os.listdir(tmp) if n.endswith(".tmp")], left)
+
+        pid_file = os.path.join(mods, "pid")
+        sleeper = "import os, sys, time; open(sys.argv[1], 'a').write(str(os.getpid()) + ' '); time.sleep(60)"
+        for name in ("fg_sleeps", "fg_naps"):
+            with open(os.path.join(mods, name + ".py"), "w", encoding="utf-8") as fh:
+                fh.write("import subprocess\nimport sys\n\n\ndef gated(root, base, head):\n"
+                         "    subprocess.run([sys.executable, '-c', %r, %r])\n    return []\n" % (sleeper, pid_file))
+        here = os.path.dirname(os.path.abspath(__file__))
+        temp = os.path.join(mods, "temp")
+        os.makedirs(temp)
+        parent = subprocess.Popen([sys.executable, "-c", "import sys, fact_gate; fact_gate.JOBS = 2; "
+                                   "fact_gate.measured('.', 'x', 'HEAD', ('fg_sleeps', 'fg_naps'))"],
+                                  env=dict(os.environ, PYTHONPATH=os.pathsep.join((mods, here)), TMPDIR=temp))
+
+        def pids() -> list:
+            if not os.path.isfile(pid_file):
+                return []
+            with open(pid_file, encoding="utf-8") as fh:
+                return [int(word) for word in fh.read().split()]
+
+        def alive(pid: int) -> bool:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return False
+            return True
+
+        deadline = time.time() + 30
+        while len(pids()) < 2 and time.time() < deadline:
+            time.sleep(0.05)
+        parent.terminate()
+        rc = parent.wait(timeout=30)
+        time.sleep(0.2)
+        check("SIGTERM during a run ends the producers and what they started, and leaves no temporary folder",
+              rc == 143 and len(pids()) == 2 and not any(alive(p) for p in pids()) and not os.listdir(temp),
+              (rc, pids(), [alive(p) for p in pids()], os.listdir(temp)))
     log = "\n".join([
         "- r1 design: CR-design-1 split the loader — src/a.ts:10 [cat: size] — accepted blocker",
         "- r2 design: CR-design-1 resolved (abc1234)",
@@ -1482,8 +1703,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"fact_gate: {err}", file=sys.stderr)
         return 2
     if args.out:
-        with open(args.out, "w", encoding="utf-8") as fh:
-            json.dump(res, fh, indent=1)
+        write_whole(args.out, json.dumps(res, indent=1))
     if args.pr_section:
         sys.stdout.write(pr_section(res))
         return 1 if is_open(res) else 0
@@ -1503,8 +1723,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.crs:
         doc, ledger = crs_document(res, args.round, to_fix)
         if doc:
-            with open(args.crs, "w", encoding="utf-8") as fh:
-                fh.write(doc)
+            write_whole(args.crs, doc)
             print("FACT-CRS: %d change request(s) written to %s" % (len(ledger), args.crs))
             to_log += ledger
         else:
@@ -1515,4 +1734,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(produce(*sys.argv[2:]) if sys.argv[1:2] == ["--produce"] else main())
