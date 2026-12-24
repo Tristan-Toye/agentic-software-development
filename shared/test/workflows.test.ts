@@ -241,6 +241,11 @@ const fakeWave = (prompt: string, opts: Opts) => {
     const v = (l: string) => r.calls.find((c) => !c.opts.agentType && c.prompt.includes("--agent '" + l + "'"))!.prompt
     return v("P1").includes(" --facts") && !v("U1").includes(" --facts")
   })())
+  check("wave: fileGates reaches the verifier as --file-gates, and only when the item carries it", await (async () => {
+    const r = await run(wave, [item("P1", { fileGates: "/wt/X/.agent-staging/file-gates.txt" }), item("P2")], (p, o) => (o.agentType ? "ok" : { verdict: "clean", flags: [], returned_line: "r" }))
+    const v = (l: string) => r.calls.find((c) => !c.opts.agentType && c.prompt.includes("--agent '" + l + "'"))!.prompt
+    return v("P1").includes("--file-gates '/wt/X/.agent-staging/file-gates.txt'") && !v("P2").includes("--file-gates")
+  })())
   check("wave: authors in separate worktrees get no --shared-tree", await (async () => {
     const r = await run(wave, [item("P1"), item("P2")], (p, o) => (o.agentType ? "ok" : { verdict: "clean", flags: [], returned_line: "r" }))
     return r.calls.every((c) => c.opts.agentType || !c.prompt.includes("--shared-tree"))
