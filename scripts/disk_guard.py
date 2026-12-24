@@ -32,6 +32,13 @@ fails every command with an Input/output error. This script is the one place tha
   (`{"engines": [{"kind": "colima", "name": "podcast-engine", "context": "colima-podcast-engine"}]}`), else detected
   from the repo's scripts. `ASD_DISK_VM_GUARD=0` turns the VM guard off.
 
+- **Early, for work that is over.** Waiting for the disk to fill wastes the gigabytes of finished work, so `free`
+  deletes build output at once, with the same build-dir list and only for a git worktree beside the main checkout:
+  a package's sub-worktree when merge_packages.py has merged its branch (nothing builds there again), and every worktree
+  of a run that ended (done, failed or stopped; run_dossier.py `finish`). Never for a live run, a parked one included
+  (it resumes and would rebuild cold), and never where a live process has its working directory. The idle reclaim
+  above stays the fallback for everything else.
+
 The runner refuses to start a stage below `ASD_DISK_FLOOR_GIB` (default 30) GiB free: it queues, starts a reclaim,
 and goes on once the disk has room (run_dossier.py `take_slot`). The dashboard checks every 5 minutes, reclaims
 below the reclaim threshold, and shows a banner below the floor (references/runner.md, "Disk space").
@@ -42,6 +49,8 @@ below the reclaim threshold, and shows a banner below the floor (references/runn
     disk_guard.py reclaim [--dry-run]      reclaim until the target is free, and prune a low VM engine (one at a time)
     disk_guard.py engines [--root R]       JSON: the Docker engines (of repo R, or every active repo) and their free space
     disk_guard.py sweep                    run each repo's .agentic/reclaim.sh with its finished runs' idle worktrees
+    disk_guard.py free --root MAIN CHECKOUT…   delete those worktrees' build output now (their work is merged)
+    disk_guard.py free --root MAIN --run ID    delete the build output of every worktree of an ended run
     disk_guard.py --selftest
 """
 from __future__ import annotations
@@ -456,6 +465,66 @@ def reclaim(dry: bool = False, log=print) -> int:
     return 0
 
 
+def cwd_inside(wt: str) -> bool | None:
+    """Whether a live process has its working directory in `wt` (a cargo or a test run does); None when it cannot be read."""
+    try:
+        out = subprocess.run(["lsof", "-w", "-a", "-d", "cwd", "-Fn"], capture_output=True, text=True, timeout=30).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if not out:
+        return None
+    prefix = wt.rstrip("/") + "/"
+    return any((l[1:] + "/").startswith(prefix) for l in out.splitlines() if l.startswith("n"))
+
+
+def free_build_dirs(main: str, checkouts: list[str], log=print, now: float | None = None) -> list[str]:
+    """Delete the build directories (`ASD_DISK_BUILD_DIRS`) of the given checkouts at once, for work that is over: a
+    package whose branch is merged into its run's worktree (nothing builds there again), or a run that ended.
+    Refuses a path that is not a worktree of `main`'s repository, a sibling of it named `<repo>-…`, and the main
+    checkout; keeps a build directory a live process works in (its working directory is inside the checkout), and,
+    when processes cannot be listed, one written in the last `ASD_DISK_IDLE_MIN` minutes. Then runs the repository's
+    `.agentic/reclaim.sh` for the checkouts whose build output went. Returns the checkouts freed."""
+    now = now or time.time()
+    main = os.path.realpath(main)
+    repo, known = os.path.basename(main), set(worktrees(main))
+    freed = []
+    for co in checkouts:
+        co = os.path.realpath(co)
+        if co == main or co not in known or os.path.dirname(co) != os.path.dirname(main) or not os.path.basename(co).startswith(repo + "-"):
+            log(f"free: {co} is not a worktree of {main} beside it, left alone")
+            continue
+        dirs = [os.path.join(co, b) for b in build_dirs() if os.path.isdir(os.path.join(co, b))]
+        if not dirs:
+            continue
+        busy = cwd_inside(co)
+        if busy or (busy is None and any((now - last_write(d)) / 60 < idle_min() for d in dirs)):
+            log(f"free: {co} is in use, build output kept")
+            continue
+        for d in dirs:
+            log(f"free: removing {d}")
+            shutil.rmtree(d, ignore_errors=True)
+        freed.append(co)
+    if freed:
+        run_hook(main, freed, log)
+    return freed
+
+
+def free_run(main: str, did: str, log=print) -> list[str]:
+    """A run is over: free the build output of its own worktree and of every sub-worktree left of it. Refuses while
+    the run is live (running, testing, waiting, paused, queued: a parked run resumes and would rebuild cold)."""
+    main = os.path.realpath(main)
+    repo = os.path.basename(main)
+    if f"{repo}.{did}" in mains_and_live()[1]:
+        log(f"free: run {did} is live, build output kept")
+        return []
+    mine = []
+    for wt in worktrees(main):
+        m = ID.match(os.path.basename(wt)[len(repo) + 1:]) if os.path.basename(wt).startswith(repo + "-") else None
+        if wt != main and m and m.group(1) == did:
+            mine.append(wt)
+    return free_build_dirs(main, mine, log)
+
+
 def selftest() -> int:
     fails = []
     def check(name: str, ok: bool) -> None:
@@ -516,6 +585,35 @@ def selftest() -> int:
         check("sweep runs the repo's hook even with no checkout (orphans and trim)", os.path.exists(mark))
         st = status()
         check("status reports free space and thresholds", st["freeGiB"] > 0 and st["floorGiB"] == 30 and "reclaimable" in st)
+        fr = os.path.join(t, "free"); os.makedirs(fr)
+        h = lambda *a, cwd=fr: subprocess.run(["git", *a], cwd=cwd, capture_output=True, check=True)
+        h("init", "-q"); h("-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q", "--allow-empty", "-m", "x")
+        for wt in ("W-5", "W-5-P1", "W-5-P2", "W-6"):
+            h("worktree", "add", "-q", "-b", wt, os.path.join(t, f"free-{wt}"))
+            os.makedirs(os.path.join(t, f"free-{wt}", "target", "debug"))
+        os.makedirs(os.path.join(fr, "target")); os.makedirs(os.path.join(t, "stray", "target"))
+        os.environ["ASD_DISK_IDLE_MIN"] = "0"
+        mute = lambda _m: None
+        got = free_build_dirs(fr, [os.path.join(t, "free-W-5-P1"), fr, os.path.join(t, "stray")], mute)
+        has = lambda w: os.path.isdir(os.path.join(t, w, "target"))
+        check("free removes a merged package's build output at once, even if just written", got == [os.path.realpath(os.path.join(t, "free-W-5-P1"))] and not has("free-W-5-P1"))
+        check("free never touches the main checkout or a path that is not its worktree", os.path.isdir(os.path.join(fr, "target")) and has("stray"))
+        check("free keeps the worktree itself", os.path.exists(os.path.join(t, "free-W-5-P1", ".git")))
+        sleeper = subprocess.Popen(["sleep", "30"], cwd=os.path.join(t, "free-W-5-P2"))
+        time.sleep(0.3)
+        try:
+            if cwd_inside(os.path.join(t, "free-W-5-P2")) is None:
+                print("SKIP free keeps a checkout a live process works in (lsof unavailable)")
+            else:
+                free_build_dirs(fr, [os.path.join(t, "free-W-5-P2")], mute)
+                check("free keeps a checkout a live process works in", has("free-W-5-P2"))
+        finally:
+            sleeper.kill(); sleeper.wait()
+        json.dump({"pid": os.getpid(), "root": fr, "state": "paused"}, open(os.path.join(rd, "free.W-5.runner.json"), "w"))
+        check("free_run keeps a parked run's build output", free_run(fr, "W-5", mute) == [] and has("free-W-5-P2"))
+        json.dump({"pid": os.getpid(), "root": fr, "state": "done"}, open(os.path.join(rd, "free.W-5.runner.json"), "w"))
+        got = free_run(fr, "W-5", mute)
+        check("free_run frees every worktree of the ended run, none of another run", not has("free-W-5") and not has("free-W-5-P2") and has("free-W-6") and len(got) == 2)
     fails += selftest_engines()
     print("FAIL" if fails else "PASS (all cases)")
     return 1 if fails else 0
@@ -638,8 +736,10 @@ def selftest_engines() -> list[str]:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
-    ap.add_argument("cmd", nargs="?", choices=["status", "reclaim", "sweep", "engines"], default="status")
-    ap.add_argument("--root", help="engines: only this repository's engines")
+    ap.add_argument("cmd", nargs="?", choices=["status", "reclaim", "sweep", "engines", "free"], default="status")
+    ap.add_argument("--root", help="engines: only this repository's engines; free: the main checkout")
+    ap.add_argument("--run", help="free: the dossier ID of a run that ended (its worktrees' build output goes)")
+    ap.add_argument("checkouts", nargs="*", help="free: worktrees whose work is merged (their build output goes)")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--selftest", action="store_true")
@@ -648,6 +748,13 @@ def main() -> int:
         return selftest()
     if a.cmd == "sweep":
         return sweep()
+    if a.cmd == "free":
+        if not a.root or not (a.run or a.checkouts):
+            ap.error("free wants --root MAIN and --run ID or CHECKOUT…")
+        free_build_dirs(a.root, a.checkouts) if a.checkouts else None
+        if a.run:
+            free_run(a.root, a.run)
+        return 0
     if a.cmd == "engines":
         print(json.dumps(engines_status([os.path.realpath(a.root)] if a.root else None)))
         return 0
