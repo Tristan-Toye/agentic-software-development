@@ -474,3 +474,6 @@ a conflict found here costs one
 review_shards.py --coverage <live dossier>` exits 0: every pass due on a shard
 **and review the resolution** before you
 A plan with another id owes the whole sweep again
+
+# The fact gate also measures a copied block, an unused new export and a sibling name (reworded, not dropped)
+have to notice (a rule switched off, a value list or a function that now
