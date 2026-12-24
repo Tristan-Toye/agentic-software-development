@@ -1399,6 +1399,36 @@ measurable claim, how to verify, and the result.
   and the active time of Phase 9, against the runs that did so before this
   change.
 
+### C-163 — Copied blocks and unused exports are held before the review
+
+- **Change**: the fact gate runs three more measured facts before the review
+  sweep. `new-clone` is a block of 8 or more normalised lines that the change
+  wrote and that another file holds (`rf_duplicates.py`, moved blocks and
+  declarative lists left out). `unused-export` is a new export that no other
+  file reads (`rf_exports.py`; entry files, barrels and what the dead-export
+  configuration keeps are not reported). `sibling-name` is a new export whose
+  name the branch of an in-flight sibling dossier adds too. The context map
+  lists the open items as `Known items`, and the reviewer does not report them
+  again. `FACT-KINDS:` marks the kinds a run's first gate knew, so a run in
+  review at the deploy is not held for the new ones.
+- **Why**: of 309 findings that owner reviews made on seven finished changes,
+  41% could have been found by a script. The largest groups were copies of
+  code that already exists (22) and exports nothing uses (15). A reviewer
+  reads one slice of the diff, so a copy in another slice or outside the diff
+  is invisible to it.
+- **Hypothesis**: the owner's review of a finished change finds fewer copies
+  and dead exports, and reviewer passes return fewer requests about them. No
+  token number is claimed.
+- **Verify**: selftests for each kind (a hit, a near miss below the threshold,
+  an excluded file, a ruling, a code change, a moved block, a run in flight).
+  Against 60 merged commits of a large TypeScript repository the clone check
+  raised 10 items, all judged real by a reader, and the export check raised
+  none after its fixes. The uncached gate takes 21 to 35 s on such a
+  repository, against 12 to 27 s before.
+- **Result**: pending. Count the `duplication` and `dead-code` findings of the
+  owner reviews on the next finished changes against the 71 of the seven
+  measured ones.
+
 ## Next measurement
 
 The comparison is between two windows of
