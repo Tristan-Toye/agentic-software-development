@@ -492,6 +492,98 @@ It gets the captures and the criteria, never the code or the diff
 # The three options are for a blocker the build cannot stack on; with a `stack:` line it builds without asking
 On `built, not merged` start nothing — no worktree, no agent — and report it with the three options:
 
+# A check round returns verdicts and only a defect on lines the fix changed; the structural follow-up is gone
+`tests` is always such a check: a change to how a test observes cannot create new structur
+**The exception is a structural request.** Its fix added a type, a function, a module or a
+That fix is code no reviewer has seen.
+Mark the request structural in `PRIOR_CRS` and say what the fix added (`references/payload
+The pass that filed it may then review the new structure, inside that request's footprint
+A rename is never structural.
+Without this, a fix that trades one problem for another ships unreviewed.
+Code written in a fix round is the least reviewed code in a build, and code you write your
+No pass may open a subject outside its own requests.
+A structural follow-up CR gets a fresh ledger line, like round 1.
+**A pass with every CR resolved and no structural follow-up is done, and you never re-spaw
+
+# Whole-change passes replace the per-shard design pass: the sentence is reworded for the new pass list
+The sweep is one call per shard, all in the same message; a check round is one call.
+"defects | design | architecture | simplicity | surface | tests", "label":
+"r1 design s2", "payloadPath":
+A call takes at most seven items: the passes of one shard, and `tests` in the call of shar
+**`shard` is the shard the payload was composed for.** It sets the ledger ids: shard 1 kee
+An objection's id also names the round from round 2 on (`OBJECTION-design-r2-1`), so a lat
+"design", "round": 1, "verdict":
+"CR-design-201", "severity":
+"DEFECT-design-201", "location":
+"OBJECTION-design-201", "location":
+`reviewer` `LENS: defects` — the sets `correctness` (does the change do what the dossier a
+`reviewer` `LENS: design` — the sets `architecture` (cohesion, coupling, boundaries, depen
+In the deep layout three reviewers share these sets:
+`architecture`, `simplicity`, and `surface` (`style`, `performance`, `ux`).
+**The `ux` set is due on a shard that holds a path of the profile's `proofs.gui.paths`.**
+When the proof phase took captures, pass the after bundle as `--set CAPTURES=<after bundle
+A shard's payloads carry the groups that name one of its files.
+`standard`, the default, is two passes per shard:
+`defects` (the sets `correctness` and `security`) and `design` (`architecture`, `simplicit
+`deep` splits `design` into `architecture`, `simplicity` and `surface`.
+The sets `security` and `ux` are asked only on the shards the plan names for them.
+The one table is `review_shards.LAYOUTS`: never name a pass or a set that it does not hold
+Every pass also gets the change of its shard as a file (`DIFF`) and a copy of the dossier
+`--review-base` writes both.
+A reviewer that does not see what the change wrote, and what it is for, cannot say what sh
+**Build the context map, once per sweep.** `compose_payloads.py --review-base <baseline>`
+**The passes of the `REVIEW-SHARDS:` line on every shard**:
+`defects` and `design`, or the four passes of the deep layout.
+Compose each one with `compose_payloads.py --set LENS=<pass> --review-base <baseline> --re
+The composer writes the question sets of the pass into the payload (`QUESTION_SETS`), with
+Under Claude Code each shard is one `phase7-review` workflow call with that shard's passes
+| **1 — sweep** | **2 per shard** (4 with `review.depth: deep`), **+1** `tests` when due,
+| rest | 0–k, concurrent | a pass that left locations of its shard unread | those location
+`python3 ${PLUGIN_ROOT}/scripts/review_shards.py --coverage <live dossier> --root <X>` exi
+Else one `defects` reviewer reads each delta shard, with no `design` pass: compose with `-
+**Write the proof script**, `.discovery/proofs/<ID>/steps.json`, one flow per GUI criterio
+It is a separate spawn, never an item of the `phase7-review` workflow call: that call take
+So round 1 of a change with one shard has the two passes, `tests` when due, and the proof
+
+# Triage follows the bar: a kept request is fixed, unless it needs the owner
+**blocker**: this change breaks the invariant the CR names, inside this dossier's packages
+**escalate**: the fix cannot keep the contract (a new public member, a changed promise, a
+A reviewer that expects another sweep holds back marginal findings, and there is no sweep
+
+# One section rules every later round (phase-7, "A round after the first"), the tests lens runs in round 1 only,
+# and the replaced pass and check-round sentences are shortened
+A later round runs, under `tests.round_scope: affected` (default), the red-proof tests of
+A base merge (a mid-build sync, a stacked build taking newer work of the dossier below) fo
+Later rounds run the round check plus the tests of "Which tests run" above.
+Resolve observed flips only after the reproduction passes every run; obtain the integrated
+A check round asks one thing of a pass: is each of its own requests resolved or not resolv
+That budget went on the one read.
+`reviewer` `LENS: tests` — **only when it is due**:
+Phase 6 logged a `FLAKY` test, or `FLAKE-RISK:` found a marker in a test file this build a
+Its `SCOPE` is not the blast radius: it is those test files, each with its marked lines an
+**A merge or a fix round never owes a new sweep.** The coverage of the passes already retu
+**A pass is one reviewer with a focus.** The focus is a list of question sets.
+A reviewer must answer the sets of its focus, and it reports what it sees outside them too
+**Run the ROUND CHECK (Phase 2) on the fixed head before you push**:
+`run_gates.py --build-log <live dossier> --round --affected-since <sha of the last round's
+Under the profile's `tests.round_scope: affected` (default) the tests are the red-proof te
+The gates run over the whole change once more on the final head (Phase 9, step 2), and the
+Under `ci`, run the round's tests locally, then push the fix commit and read CI's run.
+Under `local`, the round's tests are the proof; the full suite waits for Phase 9 (under `t
+| **2 — check** | **0–k**, concurrent | **only the passes with an open CR** | own CRs: res
+Every pass, and `tests` when it ran, is at zero open CRs.
+Run it after every fix round with `--round <k>` and `--crs <X>/.agent-staging/reviews/r<k>
+CR-<lens>-<n> retriaged <blocker|follow-up|escalate> — <why>`.
+Check each finding against the real code first, then triage it with the CR classes above;
+`/resolve-merge` Step 2 says how to read it), and if the resolution touched a file of the
+A flaky test is a row-6 arbitration; fix it before the PR, with a Phase 7 check round on t
+After a fix round, a merge or an owner round, capture again with `proof_run.py capture --r
+Add `--retake-all` when the round changed the demo data or the seed.
+When a finding stays on a kept capture, capture without `--since`.
+
+# The ux and architecture evidence bars no longer ask for what the bar forbids returning (density, a harder future change)
+The set asks whether a user can tell what they can do and why a result appears
+**Each question set carries its own evidence bar** (`references/reviewer-lenses/`): performance
 # A fix wave of two or more disjoint packages now runs in package worktrees and is merged; the compose line
 # gained the two flags, and the sentences about sharing X are restated for both shapes
 --test-command <cmd> --hooks <text>` routes each CR to the work pac

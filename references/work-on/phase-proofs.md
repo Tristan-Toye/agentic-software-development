@@ -75,7 +75,8 @@ stubbed member shows an error instead of the base.
 
 1. **Write the proof script**, `.discovery/proofs/<ID>/steps.json`, one flow
    per GUI criterion and one per journey of `## Proof scenario` (each names the
-   criterion it walks through; format below). A flow walks the path a person takes to
+   criterion it walks through; format below; a journey's flow name holds the
+   journey id, `j1-pay-invoice`, so the review finds its page texts). A flow walks the path a person takes to
    see the criterion. At the base the new element does not exist, so the flow
    names its `before` shot: the before run stops there. A flow for a page the
    change adds takes `"phases": ["after"]`.
@@ -260,8 +261,9 @@ Checkpoint as `Phase 6 — proofs after`.
 In the first review round, spawn the `proof` lens beside the review passes, in
 the same message, when the after bundle has a capture. It is a separate spawn,
 never an item of the `phase7-review` workflow call: that call takes the passes
-of one scope shard, and `tests` when it is due. So round 1 of a change with
-one shard has the two passes, `tests` when due, and the proof lens:
+of one scope shard or those over the whole change, and `tests` when it is due.
+So round 1 of a change with one shard has `defects`, `whole`, `tests` when due,
+and the proof lens:
 
 ```
 python3 ${PLUGIN_ROOT}/scripts/compose_payloads.py --kind reviewer --dossier <live dossier> --root <X> \
@@ -284,13 +286,14 @@ Route each blocking finding:
 | `missing-proof`, `capture-defect` | You: fix the step list, capture and check again. |
 | `customer-data` | Nothing is uploaded. Find where the data came from (the seed, a fixture), remove it, capture and check again. |
 
-After a fix round, a merge or an owner round, capture again with
-`proof_run.py capture --root <X> --dossier <ID> --phase after --since`: it
+After a fix round, a merge or an owner round, capture by `phase-7`, "A round
+after the first" (`capture --since`): it
 retakes only the flows the change since the last capture can affect (by `paths`;
 all of them when a file of `proofs.stack.seed_paths` changed, or a GUI file that
-no flow's `paths` names) and marks the others `kept`. Add `--retake-all` when the round changed the demo data or the
-seed. `verify` still checks the whole set. When a finding stays on a kept
-capture, capture without `--since`. A capture keeps the integration-test record
+no flow's `paths` names) and marks the others `kept`. A round that changed the demo data affects every flow: where
+`seed_paths` does not name the file, add `--retake-all`. `verify` still checks the whole set. A finding that stays on a kept capture means
+that flow's `paths` misses a file: add it and capture with `--since <the sha
+before the fix>`. A capture keeps the integration-test record
 of its own head only, so after a new commit run `itest` again.
 
 A re-capture of the base state for this lens uses a throwaway worktree, never

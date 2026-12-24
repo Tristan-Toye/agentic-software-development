@@ -62,7 +62,7 @@
    run `python3 ${PLUGIN_ROOT}/scripts/merge_guard.py` before committing the merge (it must
    exit 0; `/resolve-merge` Step 2 says how to read it), and
    if the resolution touched a file of the review's shard plan, **test the
-   merged head** (`phase-6`, "Which tests run", the base-merge rule; CI's run
+   merged head** (`phase-7`, "A round after the first"; CI's run
    under `ci`) before you go on.
    **Bookkeeping-only merges re-run nothing**: when the sync (merge plus finalize) touched only `docs/adr/**`
    and `docs/learned-rules*.md`, the suite and review evidence already in the
@@ -87,11 +87,11 @@
    their changed members, `code_find` for what those call), then run the command
    again with one `--hop '<path:line> (caller|callee)'` per location. When that
    leaves `none`, no review is owed. Else one `defects` reviewer
-   reads each delta shard, with no `design` pass: compose with `--set
+   reads each delta shard, with no pass over the whole change: compose with `--set
    LENS=defects --set ROUND=<next round> --review-base origin/<target>
    --review-shard <delta file>:<n>` (its `DIFF` holds what each side had and
-   what the merge kept), and send it and apply its returns as Phase 7 does; its
-   fix round owes no new sweep either. Done when `review_shards.py --coverage
+   what the merge kept), and send it and apply its returns as Phase 7 does.
+   Done when `review_shards.py --coverage
    <live dossier> --root <X>` exits 0.
 
    **Git's silence at this merge is not agreement — three checks before the
@@ -222,8 +222,8 @@
     **The flake loop, on this head.** Under the profile's `tests.flake_loop:
     final_head`, run `flake_loop.py` on the build's marked test files
     (`phase-6-conditional`, "Investigate flake risk before mutation checks and
-    review"). A flaky test is a row-6 arbitration; fix it before the PR, with a
-    Phase 7 check round on the fix. Off
+    review"). A flaky test is a row-6 arbitration; fix it before the PR and run
+    the loop again on the new head. Off
     (default): `FLAKE-LOOP: skipped — disabled by repo profile
     (tests.flake_loop)`, already logged in Phase 6.
 

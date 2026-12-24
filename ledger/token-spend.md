@@ -1588,6 +1588,65 @@ measurable claim, how to verify, and the result.
   upstream head and the `waiting` time behind them, and the `paused` time per
   run (a median of 0 and a p75 of 1.6 hours in the window from 2026-12-21).
 
+### C-169 — Whole-change review passes, and one bar for what a reviewer returns
+
+- **Change**: (1) In the standard layout each shard keeps one pass,
+  `defects` (correctness, security, performance, and the repository's written
+  rules that were addressed to style). The per-shard `design` pass and the
+  `style` set leave the layout. Two kinds of pass read the whole change: one
+  `reuse` pass (architecture, simplicity; it gets the dossier's `REUSE:` lines,
+  the known items and a bounded diff of sibling branches) and one `journey`
+  pass for each journey of the dossier's proof scenario, four at most, grouped
+  beyond that (it follows one journey through every layer and gets the access
+  routes, the scenario and the saved page texts of its captures). A dossier
+  without a scenario gets one pass over its acceptance criteria; a one-shard
+  change gets `defects` and one `whole` pass. The deep layout is unchanged. A
+  plan line of the old shape is judged by the passes it names. (2) Every code
+  pass gets a bounded feature brief (`BRIEF`: problem, approach, journeys), and
+  the context map lists the whole change: shard, file, added lines, changed
+  members. (3) One bar says what a pass may return: a defect with the input or
+  state named (a screen that says something false or gives no feedback is
+  one), a gap against the contract or a criterion, an access or security
+  problem with the route or the attacker's step named, a breach of a rule the
+  repository wrote down with file and sentence cited, or a copy of existing
+  code with both places named. Nothing else is filed. A check round returns
+  its verdicts and defects on the lines a fix changed. Phase 7 fixes a request
+  that meets the bar in the round's one fix wave and drops one that does not
+  with a `demoted (below the bar: …)` line; `follow-up` remains for unchanged
+  code only. (4) The tests lens runs in round 1 only, when the build added or
+  changed a test file and a flake marker exists. (5) One section, "A round
+  after the first", states what a later round may touch (the affected tests,
+  `capture --since`, check passes on the footprint of the requests fixed, the
+  fact gate on the changed files, one full test run before the pull request),
+  and the phase and command texts point to it.
+- **Why**: Round 1 raised 537 change requests, 396 of them from the `design`
+  pass; reviewers rated about 93% of their own requests as should-fix and
+  nearly all were fixed, at up to four hours a fix round, and 21% of what an
+  owner's review found afterwards were fixes that were wrong. That owner's
+  review still found 309 items on seven finished changes, and what a checker
+  needed to find them was code outside the diff (37%), the running application
+  (24%) and the product intent (15%); the diff alone was enough for 22%. A
+  pass that sees one slice under one angle cannot find a second route to a
+  resource, a helper that exists elsewhere or two screens that disagree.
+- **Hypothesis**: round-1 requests fall by more than half, a change needs at
+  most two review rounds, and the owner's findings of the kinds "existing
+  code written again", "reached without its check" and "screens disagree"
+  fall. Passes: 2 to 2 for one shard, 10 to 9 for five shards with three
+  journeys, 46 to 27 for 23 shards.
+- **Verify**: selftests of the shard planner, the payload composer and the
+  payload lint. Driven end to end through the real scripts without spawning a
+  reviewer: one shard, five shards with three journeys, 23 shards with six,
+  no scenario, no `REUSE:` lines, a check round, a delta review, the deep
+  layout and a findings round all compose, lint and pass coverage, and a
+  missing whole-change pass fails coverage. Old and new coverage agree on
+  20,000 synthetic logs of the old shape and at four points of a round in
+  flight. `BRIEF` is about 7,300 characters, the change map 10,000 to 19,000,
+  `REUSE` at most 20,000 and the sibling diff at most 200,000.
+- **Result**: pending. Per run, count the round-1 requests by pass, the
+  `demoted (below the bar` lines, the review rounds, and Phase 7 active time
+  (a median of 178 minutes in the window from 2026-12-21); in the owner's
+  review of a finished change, count the findings by what a checker needed.
+
 ## Next measurement
 
 The comparison is between two windows of
