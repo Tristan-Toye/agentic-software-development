@@ -67,6 +67,22 @@ of a set your payload does not name.
 When your steps run out before the files do, stop and name the files you did
 not read in `UNREACHED`.
 
+### Findings of the owner's review
+
+When the payload carries `FINDINGS`, read that list whole. `DIFF` holds the
+fixes for its rows triaged `fix`, and you give each of those rows one verdict,
+judged on the code as it now stands:
+
+- `closed` — what the row expects now holds, for every input the row names;
+- `not closed` — the fault the row describes can still occur;
+- `fix wrong` — the change answers the row with something else than it asks.
+
+A `not closed` or `fix wrong` names the place and what is still wrong. A test
+that passes is no proof that the row is closed: compare the code with the row's
+words. Return one `findings` entry per row; in text, one line per row,
+`FINDING <id>: <verdict> — <path:line and why>`. A defect the fixes introduced
+is filed as any other finding, and `PASS` still carries every verdict.
+
 ### One finding, one section
 
 - File a problem once, under the set whose evidence you can give. When two

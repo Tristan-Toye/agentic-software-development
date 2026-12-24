@@ -1,6 +1,6 @@
 ---
 name: fix-pr-comments
-description: "Address the unresolved review threads on a dossier's open pull request: triage each thread, bot findings (Aikido, code scanning) included (fix, reply with a reason, or escalate to the owner), fix the kept threads through the implementer and reviewer flow with one commit per thread, reply on each thread with the commit, and resolve it. Never resolves a thread it did not fix or answer, never force-pushes, never merges."
+description: "Address the unresolved review threads on a dossier's open pull request, and the owner's findings files (`--findings`): triage each one, bot findings included (fix, reply with a reason, or escalate), fix the kept ones through the implementer and reviewer flow, reply and resolve on each thread, and close each finding in a report. Never resolves a thread it did not fix or answer, never force-pushes, never merges."
 ---
 
 Read and follow `../../source/commands/fix-pr-comments.md` relative to this SKILL.md.

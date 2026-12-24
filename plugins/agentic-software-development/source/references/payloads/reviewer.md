@@ -212,6 +212,10 @@ STANDARDS: ${PLUGIN_ROOT}/skills/standards/engineering-standards.md
 ROUND: 1
 ```
 
+In a `/fix-pr-comments` round over findings files, the `defects` pass also takes
+`--set FINDINGS=<list file>`: the path of the findings list, on which it returns
+one verdict for each row triaged `fix` (`reviewer-lenses/code.md`).
+
 On a re-review, add `PRIOR_CRS` with the **own** change requests of that pass
 from the previous round, never those of another pass. The reviewer answers
 `CR-n: resolved` or `CR-n: not resolved — <what is still wrong>`, and opens no
