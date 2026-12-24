@@ -2523,6 +2523,8 @@ def compose_reviewer(ctx: dict) -> list[Field]:
         fields["CRITERIA"] = Field("CRITERIA", section_body(dossier_text, "## Acceptance criteria"), block=True)
         fields["CAPTURES"] = Field("CAPTURES", sets.get("CAPTURES") or placeholder(
             "CAPTURES", "the after bundle's manifest.json (proof_run.py capture --phase after)"))
+        if re.search(r"^## Proof scenario\s*$", dossier_text, re.M):
+            fields["SCENARIO"] = Field("SCENARIO", section_body(dossier_text, "## Proof scenario"), block=True)
         if sets.get("BEFORE"):
             fields["BEFORE"] = Field("BEFORE", sets["BEFORE"])
         level = sets.get("DATA_CHECK")
@@ -2661,10 +2663,10 @@ def compose_reviewer(ctx: dict) -> list[Field]:
     add_standards(ctx, fields, "reviewer:%s" % lens, staged=False)
     apply_overrides(fields, sets, blocks={
         "DOSSIER", "CRITERIA", "SCOPE", "CONTRACT", "RUN_EVIDENCE", "RULES",
-        "ARBITRATIONS", "PRIOR_CRS", "SIGNALS", "PACKS", "REPO_STANDARDS", "REPO_KNOWLEDGE",
+        "ARBITRATIONS", "PRIOR_CRS", "SIGNALS", "PACKS", "REPO_STANDARDS", "REPO_KNOWLEDGE", "SCENARIO",
     })
     order = ["LENS", "LENS_DOC", "QUESTION_SETS", "DOSSIER", "DIFF", "WORKTREE_DIR", "SCOPE", "CONTRACT", "RUN_EVIDENCE",
-             "CRITERIA", "STANDARDS", "PACKS", "REPO_STANDARDS", "REPO_KNOWLEDGE", "VOCABULARY", "RULES", "SIGNALS", "CONTEXT_MAP", "CAPTURES", "CONTEXT_DOCS",
+             "CRITERIA", "STANDARDS", "PACKS", "REPO_STANDARDS", "REPO_KNOWLEDGE", "VOCABULARY", "RULES", "SIGNALS", "CONTEXT_MAP", "CAPTURES", "SCENARIO", "CONTEXT_DOCS",
              "PRODUCT_MODEL", "ADR_INDEX", "RELATED_DOSSIERS", "READER", "ARBITRATIONS",
              "PRIOR_CRS", "ROUND"]
     return ordered(fields, order)
@@ -5221,7 +5223,17 @@ def selftest() -> int:
         check("the proof lens gets criteria and captures, never the contract, the scope or a diff",
               rc == 0 and parsed_field(rvp_text, "DATA_CHECK").strip() == "warn"
               and "@@FILL" in parsed_field(rvp_text, "CAPTURES")
-              and all(f not in rvp_text for f in ("DIFF:", "SCOPE:", "CONTRACT:")), out)
+              and all(f not in rvp_text for f in ("DIFF:", "SCOPE:", "CONTRACT:", "SCENARIO:")), out)
+        with open(dossier2_path, encoding="utf-8") as fh:
+            plain = fh.read()
+        with open(dossier2_path, "w", encoding="utf-8") as fh:
+            fh.write(plain + "\n## Proof scenario\n\n| Entity | Shows |\n|---|---|\n| INV-7 | Total: 120 |\n")
+        rc, rvn_path, out = run_with(dossier2_path, "RVn.md", ["reviewer", "--host", "claude", "--set", "LENS=proof",
+                                                               "--set", "DATA_CHECK=warn"])
+        with open(dossier2_path, "w", encoding="utf-8") as fh:
+            fh.write(plain)
+        check("the proof lens gets the dossier's proof scenario",
+              rc == 0 and "| INV-7 | Total: 120 |" in read_text(rvn_path), out)
         rc, rvu_path, out = run_with(dossier2_path, "RVu.md", ["reviewer", "--host", "claude", "--set", "LENS=surface",
                                                                "--set", "QUESTION_SETS=ux, style", "--set", "CAPTURES=/x/manifest.json"])
         rvu_text = read_text(rvu_path) if rc == 0 else ""

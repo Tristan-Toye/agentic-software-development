@@ -466,3 +466,8 @@ prints each `setup` test as `RED-RUN-SETUP: <test> — <line>`; read those lines
 the **same scrutiny label** as the functional PR (`gh pr view N --json labels`, then `gh pr edit M --add-label`)
 # The terminal-write sentence now follows the sentence that runs `pr_review_label.py`
 The terminal write (`status`, `pr`, `adrs`, the closing build-log line) goes on the branch that ships
+
+# The proof lens now also gets page texts and the proof scenario, and routes the `inconsistent` kind
+It gets the captures and the criteria, never the code or the diff
+| `wrong-behaviour`, `regression`, `broken-ui`, `error-overlay` | The implementation
+**Write the proof script**, `.discovery/proofs/<ID>/steps.json`, one flow per GUI criterion (format below)

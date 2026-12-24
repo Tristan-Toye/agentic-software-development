@@ -104,6 +104,19 @@ def _waivers(v):
     return None if ok else "is a list of {\"match\": str, \"reason\": str} (both non-empty)"
 
 
+def _text_patterns(v):
+    """Plain strings, or `/.../` regular expressions."""
+    if _str_list_or_empty(v):
+        return _str_list_or_empty(v)
+    for x in v:
+        if len(x) > 2 and x.startswith("/") and x.endswith("/"):
+            try:
+                re.compile(x[1:-1])
+            except re.error as err:
+                return f"has a /pattern/ that is not a regular expression ({err})"
+    return None
+
+
 def _layer_rules(v):
     ok = isinstance(v, list) and all(
         isinstance(x, dict) and set(x) == {"paths", "forbid", "rule"} and all(isinstance(x[k], str) and x[k].strip() for k in x)
@@ -214,12 +227,13 @@ SCHEMA = {
     "guardrails": {"blocked_commands": _str_list},
     "proofs": {
         "stack": {"up": _NULL_STR, "url": _NULL_STR, "down": _NULL_STR, "ready_timeout": _positive_int, "register": _NULL_STR,
-                  "seed_source": _NULL_STR, "allowed_dumps": _str_list_or_empty},
+                  "seed_source": _NULL_STR, "allowed_dumps": _str_list_or_empty, "seed_paths": _str_list_or_empty},
         "login": _NULL_STR,
         "integration_tests": _NULL_STR,
         "gui": {"paths": _str_list_or_empty, "viewports": _viewports, "playwright_from": str},
         "data_check": ("block", "warn"),
         "waived_page_errors": _waivers,
+        "forbid_text": _text_patterns,
         "attach": _attach,
         "vrt": {"local_check": _NULL_STR, "ci_check": _NULL_STR, "comment_marker": _NULL_STR},
     },
@@ -716,7 +730,9 @@ def selftest() -> int:
                     ({"proofs": {"stack": {"ready_timeout": True}}}, "proofs.stack.ready_timeout"),
                     ({"proofs": {"stack": {"register": 5}}}, "proofs.stack.register"),
                     ({"proofs": {"waived_page_errors": [{"match": "x"}]}}, "proofs.waived_page_errors"),
-                    ({"proofs": {"stack": {"allowed_dumps": "envoy-demo"}}}, "proofs.stack.allowed_dumps")):
+                    ({"proofs": {"stack": {"allowed_dumps": "demo-dump"}}}, "proofs.stack.allowed_dumps"),
+                    ({"proofs": {"forbid_text": ["/(/"]}}, "proofs.forbid_text"),
+                    ({"proofs": {"stack": {"seed_paths": "seed/*"}}}, "proofs.stack.seed_paths")):
                 with open(inrepo, "w") as f:
                     json.dump(bad_doc, f)
                 try:

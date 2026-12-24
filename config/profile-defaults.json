@@ -82,7 +82,8 @@
       "ready_timeout": 600,
       "register": null,
       "seed_source": null,
-      "allowed_dumps": []
+      "allowed_dumps": [],
+      "seed_paths": []
     },
     "login": null,
     "integration_tests": null,
@@ -104,6 +105,7 @@
     },
     "data_check": "block",
     "waived_page_errors": [],
+    "forbid_text": [],
     "attach": "pr-inline",
     "vrt": {
       "local_check": null,

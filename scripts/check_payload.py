@@ -302,7 +302,7 @@ FIELDS: dict[str, dict[str, set[str]]] = {
             # a pass over product code: the question sets it must answer, its context map and its diff file
             "QUESTION_SETS", "CONTEXT_MAP", "DIFF",
             # LENS: proof (and ux, optionally) — the captures, the base captures and the customer-data level
-            "CAPTURES", "BEFORE", "DATA_CHECK",
+            "CAPTURES", "BEFORE", "DATA_CHECK", "SCENARIO",
             # LENS: plan, the /plan Phase 7 product-coherence review
             "PRODUCT_MODEL", "ADR_INDEX", "RELATED_DOSSIERS", "READER",
             # layers 2 and 3 of the standards, and the profile's glossary (a pass that asks the style set)
