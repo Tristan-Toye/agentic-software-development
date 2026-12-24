@@ -147,7 +147,8 @@ When your prompt is `PAYLOAD_FILE: <path>` (with `PAYLOAD_SHA256`), read that fi
   (`doc_section`, `arch_find`, `code_item`). A pointer is a place to look,
   never a finding, and an earlier ruling it lists binds you like an
   arbitration: do not refile what was demoted or overruled without new
-  evidence.
+  evidence. Do not report what its `Known items` section lists: scripts found
+  it and the build answers it.
 - `PRODUCT_MODEL`, `ADR_INDEX`, `RELATED_DOSSIERS`, `READER` — `plan` lens
   only: the repository's product model (`docs/product/model.md`, or `none`),
   the ADR index, the dossiers that overlap this one, and whether you are the
