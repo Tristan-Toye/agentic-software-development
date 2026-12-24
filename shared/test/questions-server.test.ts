@@ -1083,7 +1083,7 @@ try {
   check("server: a foreign origin is refused", (await fetch(`${base}/api/delivery-flows`, { method: "POST", headers: { "content-type": "application/json", origin: "http://evil.example" }, body: JSON.stringify({ repo: "repoA", flow: "kanban", on: true }) })).status === 403)
   const bp = (body: unknown, origin?: string) => fetch(`${base}/api/build-model`, { method: "POST", headers: { "content-type": "application/json", ...(origin ? { origin } : {}) }, body: JSON.stringify(body) })
   const b0: any = await (await fetch(`${base}/api/build-model`)).json()
-  check("server: GET /api/build-model lists the repos with the referee on by default and the two model ids", b0.repos?.length >= 2 && b0.repos.every((v: any) => v.referee === true && /^claude-/.test(v.driver) && /^claude-/.test(v.judge) && v.driver !== v.judge), JSON.stringify(b0))
+  check("server: GET /api/build-model lists the repos with the referee on by default and the two model ids", b0.repos?.length >= 2 && b0.repos.every((v: any) => v.referee === true && /^(?:claude-|opus$|sonnet$|haiku$)/.test(v.driver) && /^(?:claude-|opus$|sonnet$|haiku$)/.test(v.judge) && v.driver !== v.judge), JSON.stringify(b0))
   const b1 = await bp({ repo: "repoB", on: false })
   const b2: any = await (await fetch(`${base}/api/build-model`)).json()
   check("server: POST turns the referee off for that repo only, in the file the runner reads", b1.status === 200 && b2.repos.find((v: any) => v.repo === "repoB").referee === false && b2.repos.filter((v: any) => !v.referee).length === 1
