@@ -1647,6 +1647,57 @@ measurable claim, how to verify, and the result.
   (a median of 178 minutes in the window from 2026-12-21); in the owner's
   review of a finished change, count the findings by what a checker needed.
 
+### C-170 — Contract comments in the working tree of every later round, and a list of known items for the owner's review
+
+- **Change**: (1) Under `contract_docs: strip_before_push`,
+  `restore_contract_docs.py` writes each contract comment back above its
+  member in the working tree, from the dossier's `## Contract` (the one copy
+  that holds later amendments), and installs a git clean filter for that
+  worktree only (`includeIf gitdir:`, one long-running filter process). What
+  `git add` stores is the file without its contract comments, so the comments
+  are in no commit, `git status` stays clean, and the repository's other
+  worktrees are untouched. The filter removes a comment only when its form and
+  its words are the contract's; any other text is stored byte for byte. The
+  gates run on the committed form, and the push guard
+  (`strip_contract_docs.py --check`) still refuses a head that holds a
+  contract comment. The restore runs after the strip in `/work-on`, at the
+  start of `/fix-pr-comments`, `/resolve-merge` and `/fix-deferred`, and in
+  each package worktree; `remove_worktree.py` takes the filter away. Nothing
+  changes under `contract_docs: persistent`. (2) `remove_worktree.py
+  --keep-reviews` writes `known-items.md` beside the kept review documents: one
+  row for each item the run raised (change request, noticed issue, measured
+  fact, objection) with its place and its state (`fixed <sha>`, `ruled:
+  <reason>`, `dropped`, `open`). The owner's review of a run starts when the
+  run's own review has closed, and each of its reviewers reads that list and
+  reports a listed item only when it is open or its fix is wrong.
+- **Why**: (1) After the strip, the test author of a later round, the fix
+  implementer and the reviewer had no contract in the code, and the
+  navigation tools answered nothing for a member's contract. Over 65 dossiers
+  about 1,000 ruling lines argued about what a contract meant, and a third of
+  the arbitrated test failures were disagreements the contract comment
+  settles. (2) 27% of what an owner's review found on finished changes were
+  items the run had already raised and not yet fixed: the review ran while
+  the run was still fixing, and it had no list of what was known.
+- **Hypothesis**: fewer rulings about the meaning of a contract in later
+  rounds, no contract comment in any pushed commit, and no owner finding that
+  repeats a listed item.
+- **Verify**: selftests on scratch repositories: the working tree holds the
+  comments and `git status` is clean; commits made by `add -A`, `commit -a`, a
+  path commit, stash and pop, a merge with and without conflict, a rebase, a
+  cherry-pick, a branch switch, a second worktree, a new file and a renamed
+  file hold no contract comment; a second restore changes nothing; removal
+  leaves the tree and the configuration as they were; a missing filter script
+  fails `git add` with the repair named. A byte-exactness test of 103 cases
+  (0 bytes to 60 MB, CRLF, byte-order mark, NUL bytes, invalid UTF-8, binary
+  files with a source extension, strings and templates that hold comment
+  markers, 500 generated files, 3,000 files in one add, the filter killed
+  mid-stream) stores exactly the input minus the contract comments. Adding
+  2,000 changed files takes 0.30 s with the filter on against 0.25 s.
+- **Result**: pending. Count the `RULING:` lines about a contract's meaning
+  per later round, run `strip_contract_docs.py --check` on the pushed heads,
+  and in an owner's review count the findings that repeat a row of
+  `known-items.md`.
+
 ## Next measurement
 
 The comparison is between two windows of
