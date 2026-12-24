@@ -1553,6 +1553,41 @@ measurable claim, how to verify, and the result.
   owner reviews against 32 in the measured ones, and the flows retaken in
   each later round.
 
+### C-168 — No wait on a moving upstream head, and an early resume after an outage
+
+- **Change**: (1) A dependent change does not ask or wait for an upstream's
+  head to be final. It uses the upstream's current pushed head, logs
+  `BLOCKER-HEAD: <id> <branch>@<sha>`, finishes and opens its pull request; a
+  later change of the upstream is merged by the existing update path and only
+  the delta of that merge is reviewed (C-162). Where a question about an
+  upstream is still asked (it failed, was dropped or was closed unmerged), the
+  first option is to continue on its current head. When a dependent may start
+  is unchanged. (2) During a pause for a network error the runner probes the
+  API host with a TCP connect every 30 seconds (`ASD_RUNNER_NET_PROBE`). The
+  back-off ladder stays the schedule; the pause ends early only when the probe
+  failed and then succeeds. No probe for a cloud provider's endpoint, a base
+  URL from a settings file or a refused sign-in. (3) The keep-alive turn of a
+  waiting run stops after 16 hours, not 24.
+- **Why**: (1) Three dependent runs each asked the owner whether the upstream
+  was final and waited 6 to 12 hours, 28 hours in all, while the upstream's
+  branch kept moving through the owner's review rounds. No text asked that
+  question; the sessions made it up, so a rule now forbids it. (2) Outages
+  cost about 10 hours in four days: after a long outage the ladder's last
+  step resumes a run up to 15 minutes late. (3) A keep-alive turn reads the
+  cached context at a tenth of the input price; without it the resuming turn
+  writes the context again at twice the input price, the cost of about
+  nineteen keep-alive turns, which is sixteen hours of them.
+- **Hypothesis**: no run waits on a question about an upstream's head, and a
+  run resumes within a minute of the network's return.
+- **Verify**: selftests of the runner: a reachable host with repeated server
+  errors follows the ladder, an unreachable then reachable host resumes at the
+  first success, the retry limit still ends the run, a refused sign-in is
+  unchanged, and the keep-alive stops at the cap. No run changes state when
+  this lands.
+- **Result**: pending. In the run records, count the owner questions about an
+  upstream head and the `waiting` time behind them, and the `paused` time per
+  run (a median of 0 and a p75 of 1.6 hours in the window from 2026-12-21).
+
 ## Next measurement
 
 The comparison is between two windows of
