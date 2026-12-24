@@ -27,6 +27,9 @@ function is churn. A pure rename with no structural change is a note. Brace
 placement and formatter territory are never a CR. Every extraction you request
 must be behaviour-preserving, and you must name the new method.
 
+A reading cost is returned only when it breaks a rule the repository wrote down:
+cite the file and the sentence.
+
 **Every style CR must state, or it is a note and not a CR:**
 
 1. The location, at `path:line`.

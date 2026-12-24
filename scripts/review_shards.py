@@ -5,11 +5,12 @@ A Phase 7 reviewer has one pass and a fixed number of steps. On a change of a fe
 that is enough. On a change of several thousand lines the same reviewer reads a part, reports
 the rest as `UNREACHED` or, worse, reports nothing, and the review looks complete. This script
 makes the review grow with the change: it partitions the changed files into shards of bounded
-size, and a small fixed number of reviewers read each shard once, with that shard's diff. Each
-reviewer has a focus (a pass: `defects`, `design`) and answers the question sets of that focus.
-The cost of a review is the number of passes times the number of shards: two per shard in the
-`standard` layout. The partition is by directory, so a shard holds files that belong together,
-and it is the same on every run.
+size, one reviewer reads each shard once for faults, with that shard's diff, and a few more read
+the whole change for what no single shard shows. A pass is one reviewer with a focus: the question
+sets it must answer. The `standard` layout costs one pass per shard plus the passes over the whole
+change (`reuse`, and up to four `journey` passes; `whole` in their place on one shard). The
+partition is by directory, so a shard holds files that belong together, and it is the same on every
+run.
 
 # Usage
 
@@ -23,10 +24,12 @@ and it is the same on every run.
 Prints one line per shard, then its files (left out with `--out`, which writes them as JSON:
 `shards[].files[]` with `path`, `added` and `gui`), then one summary line:
 
-    s1  34 files  2980 lines  apps/web/lib/media  — defects: correctness security | design: architecture simplicity style performance
+    s1  24 files  1480 lines  apps/web/lib/media  — defects: correctness security performance
       apps/web/lib/media/gate.ts  +310
-    s2  19 files  1730 lines  apps/web/components/chat  — defects: correctness | design: architecture simplicity style performance ux
-    REVIEW-SHARDS: 2 shards (plan 3fa91c), 53 files, 4710 added lines (limit 25 files, 1500 lines); security s1; ux s2; passes defects design; not sharded: tests 31, docs 4; head 9a1f0c2b7d4e
+    s2  19 files  1230 lines  apps/web/components/chat  — defects: correctness performance
+    reuse s1  — architecture simplicity
+    journey s1  — journey ux (J1 pay an invoice: invoice list → invoice page → paid receipt)
+    REVIEW-SHARDS: 2 shards (plan 3fa91c), 43 files, 2710 added lines (limit 25 files, 1500 lines); security s1; ux s2; passes defects; across reuse journey:1; not sharded: tests 31, docs 4; head 9a1f0c2b7d4e
 
 A left-out file that no other step reads (a document, a binary file, a generated file) is
 printed before the summary, one line each, and `--out` lists every left-out file under
@@ -88,15 +91,16 @@ Reads the dossier's Build log. The sweep is the newest `REVIEW-SHARDS:` line bef
 `REVIEW-DELTA:` line: a plan logged after a merge never re-opens it. Each `REVIEW-DELTA:` line with
 shards owes its `defects` pass on each of them, counted by that line's plan id. With `--root`, a
 merge of another line made after the sweep's head (on HEAD's first-parent line, once a pass of the
-sweep has returned) with no `REVIEW-DELTA:` line is open too. The sweep's line says how many shards are due and
-which passes read each one (`passes defects design`). Each return wrote one line there by script (`verify_wave.py`, called by the
+sweep has returned) with no `REVIEW-DELTA:` line is open too. The sweep's line says how many shards are due,
+which passes read each one (`passes defects`) and which read the whole change (`across reuse journey:3`, the
+number being how many passes of that name). A line owes the passes it names and no other. Each return wrote one line there by script (`verify_wave.py`, called by the
 `phase7-review` workflow; `--lens-line` writes the same line for a host with no workflow):
 
     REVIEW-LENS: r1 defects s2@3fa91c — PASS, 0 requests, 0 unreached
-    REVIEW-LENS: r1 design s3@3fa91c — incomplete, 0 requests, 4 unreached
-    REVIEW-LENS: r1 design s1@3fa91c — CHANGES-REQUIRED, 3 requests, 0 unreached, objections OBJECTION-design-1
-    REVIEW-LENS: r1 design s3@3fa91c rest — PASS, 0 requests, 0 unreached
-    REVIEW-LENS: r2 design — PASS, 0 requests, 0 unreached
+    REVIEW-LENS: r1 journey s2@3fa91c — incomplete, 0 requests, 4 unreached
+    REVIEW-LENS: r1 reuse s1@3fa91c — CHANGES-REQUIRED, 3 requests, 0 unreached, objections OBJECTION-reuse-101
+    REVIEW-LENS: r1 journey s2@3fa91c rest — PASS, 0 requests, 0 unreached
+    REVIEW-LENS: r2 reuse — PASS, 0 requests, 0 unreached
 
 A line names the objections its return filed (`objections <ids>`). `--document FILE` reads them
 from the return's review document and writes the `OBJECTION:` line of each before the lens line.
@@ -117,7 +121,7 @@ nothing. A pass on a shard is complete when
 
 A lens that died wrote no line; `unread` (it did not read its payload) and `base-moved` (the
 base worktree changed under it) are returns that reviewed nothing. Prints one `OPEN` line per
-pass that is not complete, then `REVIEW-COVERAGE: 3 of 4 passes complete; open: design s2`,
+pass that is not complete, then `REVIEW-COVERAGE: 3 of 4 passes complete; open: journey s2`,
 and exits 1 while one is open. The PR gate (`plan_gates.py`) runs the
 same check, so a review that skipped a shard cannot end in a pull request.
 
@@ -147,19 +151,24 @@ shards is refused: the plan was too large to review as one change.
 
 # The passes and their question sets
 
-A shard is read by the passes of the layout the profile's `review.depth` names (`LAYOUTS`):
-`standard` is `defects` (the sets `correctness` and `security`) and `design` (`architecture`,
-`simplicity`, `style`, `performance`, `ux`); `deep` splits `design` into `architecture`,
-`simplicity` and `surface`. A pass is one reviewer with a focus. It must answer its sets, and it
-may report what it sees outside them. `security` is due on a shard that holds a place
-`SECURITY-TRIGGERS` names (`review_signals.security_hits`). `ux` is due on a shard that holds a
-path of the profile's `proofs.gui.paths`. When the profile names no such path and the dossier
-(`--log`) has a criterion tagged `env: gui`, a screen's file is told by its extension
-(`UI_FILES`). `shards[].passes` of the `--out` file names the sets of each pass, and
-`compose_payloads.py --set LENS=<pass> --review-shard` writes them into the payload as
-`QUESTION_SETS`. The `REVIEW-SHARDS:` line names the passes, and `--coverage` holds the build to
-every one of them on every shard. The `tests` and `proof` lenses are not per shard: Phase 7 says
-when each is due.
+The profile's `review.depth` names the layout (`LAYOUTS`). `standard` reads each shard once, with
+`defects` (the sets `correctness`, `security` and `performance`), and the whole change with the
+passes of `ACROSS`: one `reuse` pass (`architecture`, `simplicity`) and one `journey` pass for each
+journey that `## Proof scenario` of the dossier (`--log`) lists under `Journeys:` (the sets
+`journey` and `ux`), at most four, more journeys grouped evenly, and one pass over the acceptance
+criteria when none is listed. A plan with one shard has one `whole` pass in place of both, with all
+four sets. `deep` reads each shard four times (`defects`, `architecture`, `simplicity`, `surface`)
+and has no pass over the whole change. A pass must answer its sets, and it may report what it sees
+outside them. `security` is due on a shard that holds a place `SECURITY-TRIGGERS` names
+(`review_signals.security_hits`). `ux` is due on a shard that holds a path of the profile's
+`proofs.gui.paths`; a pass over the whole change asks it when any shard does. When the profile
+names no such path and the dossier has a criterion tagged `env: gui`, a screen's file is told by
+its extension (`UI_FILES`). `shards[].passes` and `across[]` of the `--out` file name the sets of
+each pass, and `compose_payloads.py --set LENS=<pass> --review-shard FILE.json:<n>` writes them into
+the payload as `QUESTION_SETS`. The `REVIEW-SHARDS:` line names the passes, and `--coverage` holds
+the build to every one of them. A build log whose plan line names the `design` pass keeps that
+line's passes when the plan is made again. The `tests` and `proof` lenses are not per shard:
+Phase 7 says when each is due.
 
 Exit codes: 0 the partition printed, the line written, or the coverage is complete; 1 `--coverage`
 found an open lens pass or no shard plan; 2 unusable input (not a git repository, an unknown
@@ -188,23 +197,47 @@ import review_signals as rs
 
 # Who reads a shard. A layout names the passes. A pass is one reviewer with a focus: the question
 # sets it must answer. `security` and `ux` are due only where the shard calls for them (`plan`).
-# A reviewer may report outside its focus (references/reviewer-lenses/code.md), so the split
-# decides where each one looks first, never who may say what. The profile's `review.depth` chooses
-# the layout. Measured on one shard of 1,425 added lines in 24 files: one pass with every set found 3 to 6 problems,
-# the two `standard` passes 8 to 11, the four `deep` passes 15.
+# `ACROSS` holds the passes over the whole change of the layouts in `ACROSS_LAYOUTS`; `whole` is the
+# one such pass of a one-shard plan, in place of `reuse` and `journey`. `EARLIER` holds the passes a
+# build log or a shard file may name that no layout writes: composed and counted as the plan says.
+# These tables are the one place that says who asks what: a measured comparison of layouts is a
+# change here and nowhere else.
 LAYOUTS = {
-    "standard": {"defects": ("correctness", "security"),
-                 "design": ("architecture", "simplicity", "style", "performance", "ux")},
+    "standard": {"defects": ("correctness", "security", "performance")},
     "deep": {"defects": ("correctness", "security"),
              "architecture": ("architecture",),
              "simplicity": ("simplicity",),
              "surface": ("style", "performance", "ux")},
 }
+ACROSS = {"reuse": ("architecture", "simplicity"),
+          "journey": ("journey", "ux"),
+          "whole": ("architecture", "simplicity", "journey", "ux")}
+ACROSS_LAYOUTS = ("standard",)
+EARLIER = {"defects": ("correctness", "security"),
+           "design": ("architecture", "simplicity", "style", "performance", "ux")}
+MAX_JOURNEY_PASSES = 4
 DEFAULT_DEPTH = "standard"
 CONDITIONAL_SETS = ("security", "ux")
-# Every pass name and every question set, once each, in the order the layouts name them.
-PASS_LENSES = tuple(dict.fromkeys(name for passes_ in LAYOUTS.values() for name in passes_))
-ALL_SETS = tuple(dict.fromkeys(name for sets in LAYOUTS[DEFAULT_DEPTH].values() for name in sets))
+# Every pass name and every question set, once each.
+PASS_LENSES = tuple(dict.fromkeys(name for table in (*LAYOUTS.values(), ACROSS, EARLIER) for name in table))
+ALL_SETS = ("correctness", "security", "architecture", "simplicity", "style", "performance", "journey", "ux")
+
+
+def pass_sets(lens: str | None) -> tuple[str, ...]:
+    """Every question set the pass LENS can be asked, in the order of `ALL_SETS`; empty when LENS is no pass."""
+    return tuple(name for name in ALL_SETS
+                 if any(name in table.get(lens, ()) for table in (*LAYOUTS.values(), ACROSS, EARLIER)))
+
+
+# The sets whose written repository rules a pass also holds: `defects` reads every line of its standard shard.
+RULE_SETS = {"standard": {"defects": ("style",)}}
+
+
+def rule_sets(lens: str | None, depth: str | None = None) -> tuple[str, ...]:
+    """The question sets whose standards, knowledge and packs reach the pass LENS at the review depth DEPTH."""
+    return pass_sets(lens) + RULE_SETS.get(depth if depth in LAYOUTS else DEFAULT_DEPTH, {}).get(lens, ())
+
+
 LOCKFILES = {"pnpm-lock.yaml", "package-lock.json", "yarn.lock", "bun.lock", "bun.lockb", "Cargo.lock",
              "poetry.lock", "uv.lock", "go.sum", "Gemfile.lock", "composer.lock", "packages.lock.json"}
 MAX_SHARDS = 99
@@ -313,8 +346,82 @@ def limits(root: str, max_lines: int | None, max_files: int | None) -> tuple[int
     return max_lines or lines, max_files or files
 
 
-def layout(root: str, depth: str | None = None) -> dict[str, tuple[str, ...]]:
-    """The passes of one shard and the question sets of each: DEPTH, else the profile's `review.depth`."""
+def journeys(dossier: str) -> list[str]:
+    """The journeys `## Proof scenario` lists under `Journeys:`, one string each, in order."""
+    section = re.search(r"^## Proof scenario[ \t]*$(.*?)(?=^## |\Z)", dossier, re.M | re.S)
+    found: list[str] = []
+    inside = False
+    for line in section.group(1).splitlines() if section else []:
+        if re.match(r"^\**Journeys\b[^:]*:\**\s*$", line.strip()):
+            inside = True
+        elif not inside or not line.strip():
+            continue
+        elif re.match(r"^ ?(?:[-*]|\d+[.)])\s+\S", line):
+            found.append(re.sub(r"^(?:[-*]|\d+[.)])\s+", "", line.strip()))
+        elif line[0].isspace() and found:
+            found[-1] += " " + line.strip()
+        else:
+            break
+    return found
+
+
+def grouped(items: list[str], most: int = MAX_JOURNEY_PASSES) -> list[list[str]]:
+    """ITEMS in at most MOST runs whose sizes differ by one at most; one empty run for no item."""
+    if not items:
+        return [[]]
+    count = min(most, len(items))
+    size, extra = divmod(len(items), count)
+    out, at = [], 0
+    for n in range(count):
+        end = at + size + (1 if n < extra else 0)
+        out.append(items[at:end])
+        at = end
+    return out
+
+
+def across_passes(shards: int, listed: list[str], due: set[str]) -> list[dict]:
+    """The passes over the whole change for a plan of SHARDS shards: {lens, n, sets, journeys}."""
+    if not shards:
+        return []
+    if shards == 1:
+        spec = [("whole", 1, listed)]
+    else:
+        spec = [("reuse", 1, [])] + [("journey", n, group) for n, group in enumerate(grouped(listed), 1)]
+    return [{"lens": lens, "n": n, "sets": [name for name in ACROSS[lens] if name in due], "journeys": items}
+            for lens, n, items in spec]
+
+
+def names_earlier_passes(log: str, pid: str) -> bool:
+    """True when the newest line LOG holds for the plan PID names a pass no layout writes."""
+    found = False
+    for raw in log.splitlines():
+        m = SHARDS_LINE.match(raw)
+        named = m and m.group(2) == pid and PASSES_NAMED.search(m.group(3) or "")
+        if named:
+            found = "design" in named.group(1).split()
+    return found
+
+
+def unsharded_sets(lens: str, log: str, depth: str) -> tuple[str, ...]:
+    """The sets of LENS for a payload composed without a shard (a check round, a hand-written SCOPE), by the layout
+    the run uses: the one the newest `REVIEW-SHARDS:` line of LOG names, else the one of DEPTH."""
+    named: list[str] = []
+    for raw in log.splitlines():
+        m = SHARDS_LINE.match(raw)
+        found = m and PASSES_NAMED.search(m.group(3) or "")
+        if found:
+            named = found.group(1).split()
+    if "design" in named:
+        tables = (EARLIER,)
+    else:
+        name = depth if not named else ("deep" if "architecture" in named else "standard")
+        tables = (LAYOUTS[name], ACROSS)
+    held = next((table[lens] for table in tables if lens in table), pass_sets(lens))
+    return tuple(n for n in ALL_SETS if n in held and n not in CONDITIONAL_SETS)
+
+
+def layout_name(root: str, depth: str | None = None) -> str:
+    """DEPTH, else the profile's `review.depth`, else the default."""
     name = depth
     if not name:
         try:
@@ -322,7 +429,12 @@ def layout(root: str, depth: str | None = None) -> dict[str, tuple[str, ...]]:
             name = repo_profile.load(root)["review"].get("depth")
         except Exception:
             name = None
-    return LAYOUTS.get(name or DEFAULT_DEPTH, LAYOUTS[DEFAULT_DEPTH])
+    return name if name in LAYOUTS else DEFAULT_DEPTH
+
+
+def layout(root: str, depth: str | None = None) -> dict[str, tuple[str, ...]]:
+    """The passes of one shard and the question sets of each (`layout_name`)."""
+    return LAYOUTS[layout_name(root, depth)]
 
 
 def plan_id(shards: list[dict], salt: str = "") -> str:
@@ -335,10 +447,10 @@ def plan_id(shards: list[dict], salt: str = "") -> str:
 
 def plan(root: str, base: str, head: str = "HEAD", max_lines: int | None = None, max_files: int | None = None,
          add: list[str] | None = None, gui: list[str] | None = None, log: str = "", depth: str | None = None) -> dict:
-    """{id, passes, shards: [{n, dir, lines, files: [{path, added, gui}], lenses, passes: {lens: [set]}, sets}], left_out,
-    left_out_files: [{path, reason, added}], limits, security_outside, changed}.
-    LOG is the build log: after a mid-run sync the change is measured from the sync commit."""
-    passes_of = layout(root, depth)
+    """{id, passes, shards: [{n, dir, lines, files: [{path, added, gui}], lenses, passes: {lens: [set]}, sets}],
+    across: [{lens, n, sets, journeys}], left_out, left_out_files: [{path, reason, added}], limits, security_outside,
+    changed}. LOG is the dossier text: after a mid-run sync the change is measured from the sync commit, and its
+    journeys name the passes over the whole change."""
     base = rs.change_base(root, base, head, log)
     lim_lines, lim_files = limits(root, max_lines, max_files)
     changed = numstat(root, base, head)
@@ -366,21 +478,32 @@ def plan(root: str, base: str, head: str = "HEAD", max_lines: int | None = None,
     if patterns:
         import proof_run
         gui_hit = lambda p: proof_run.glob_hit(p, patterns)  # noqa: E731
-    shards = []
-    for n, group in enumerate(groups, 1):
+    pid = plan_id([{"n": n, "files": [{"path": p} for p in group]} for n, group in enumerate(groups, 1)])
+    chosen = layout_name(root, depth)
+    earlier = names_earlier_passes(log, pid)
+    passes_of = EARLIER if earlier else LAYOUTS[chosen]
+    dues = []
+    for group in groups:
         cats = sorted({c for p in group for c in sec_paths.get(p, ())})
         due = {name for name in ALL_SETS if name not in CONDITIONAL_SETS}
         if cats:
             due.add("security")
         if any(gui_hit(p) for p in group):
             due.add("ux")
+        dues.append((cats, due))
+    across = [] if earlier or chosen not in ACROSS_LAYOUTS else across_passes(
+        len(groups), journeys(log), set().union(*(due for _cats, due in dues)))
+    shards = []
+    for n, (group, (cats, due)) in enumerate(zip(groups, dues), 1):
         mine = {lens: [name for name in sets if name in due] for lens, sets in passes_of.items()}
         mine = {lens: sets for lens, sets in mine.items() if sets}
+        asked = {name for sets in (*mine.values(), *(p["sets"] for p in across)) for name in sets}
         shards.append({"n": n, "dir": common_dir(group), "lines": sum(kept[p] for p in group),
                        "files": [{"path": p, "added": kept[p], "gui": bool(gui_hit(p))} for p in group],
-                       "lenses": list(mine), "passes": mine, "sets": [name for name in ALL_SETS if name in due], "security": cats})
+                       "lenses": list(mine), "passes": mine, "sets": [name for name in ALL_SETS if name in due and name in asked],
+                       "security": cats})
     outside = sorted(p for p in sec_paths if p not in kept)
-    return {"id": plan_id(shards), "passes": list(passes_of), "shards": shards, "left_out": dict(left), "left_out_files": left_files,
+    return {"id": pid, "passes": list(passes_of), "shards": shards, "across": across, "left_out": dict(left), "left_out_files": left_files,
             "limits": {"lines": lim_lines, "files": lim_files},
             "security_outside": outside, "changed": len(changed), "triggers": sorted(hits),
             "head": rs.git(root, "rev-parse", head).strip()[:12]}
@@ -405,6 +528,9 @@ def summary(res: dict) -> str:
     line = (f"REVIEW-SHARDS: {n} shard{'s' if n != 1 else ''}{name}, {sum(len(s['files']) for s in shards)} files, "
             f"{sum(s['lines'] for s in shards)} added lines (limit {res['limits']['files']} files, {res['limits']['lines']} lines); "
             f"security {sec}; ux {on('ux')}; passes {' '.join(res['passes'])}")
+    if res.get("across"):
+        counts = Counter(p["lens"] for p in res["across"])
+        line += "; across " + " ".join(f"{lens}:{k}" if lens == "journey" else lens for lens, k in counts.items())
     if res["left_out"]:
         line += "; not sharded: " + ", ".join(f"{k} {v}" for k, v in sorted(res["left_out"].items()))
     if res.get("head"):
@@ -420,6 +546,9 @@ def render(res: dict, with_files: bool = True) -> list[str]:
         out.append(f"s{s['n']}  {len(s['files'])} files  {s['lines']} lines  {s['dir']}  — {who}{over}")
         if with_files:
             out.extend(f"  {f['path']}  +{f['added']}" for f in s["files"])
+    for p in res.get("across", []):
+        what = "; ".join(p["journeys"]) or ("" if p["lens"] == "reuse" else "acceptance criteria")
+        out.append(f"{p['lens']} s{p['n']}  — {' '.join(p['sets'])}" + (f" ({what[:100]})" if what else ""))
     unowned = [f for f in res.get("left_out_files", []) if f["reason"] not in OWNED_ELSEWHERE]
     if unowned:
         out.append("not sharded, and no other step reads them (a product file comes back with --add GLOB):")
@@ -673,6 +802,7 @@ def write_delta(root: str, res: dict, out: str) -> None:
 # ---------------------------------------------------------------- coverage
 
 PASSES_NAMED = re.compile(r"; passes ([a-z][a-z ]*?)\s*(?:;|$)")
+ACROSS_NAMED = re.compile(r"; across ([a-z]+(?::\d+)?(?: [a-z]+(?::\d+)?)*)\s*(?:;|$)")
 SHARDS_LINE = re.compile(r"^\s*-?\s*REVIEW-SHARDS: (?:(\d+) shards?\b(?: \(plan ([0-9a-f]+)\))?(.*)|none\b.*)$")
 # The ledger id of one objection: the pass, the round when it is not the first, the number (shard offset included).
 OBJECTION_ID = r"OBJECTION-[a-z]+-(?:r\d+-)?\d+"
@@ -686,13 +816,18 @@ RETURNS = (*VERDICTS, "incomplete", "died", "unread", "base-moved")
 # The first line of a shard payload's SCOPE. `compose_payloads.py` writes it, `payload_pass` reads it.
 SCOPE_SHARD = "Shard %d%s of the blast radius, a location list, never the diff:"
 SCOPE_REST = "The rest of shard %d%s, the locations its first pass did not reach, a location list, never the diff:"
-SCOPE_HEAD = re.compile(r"^SCOPE: \|\n[ \t]+(?:Shard (\d+)(?: \(plan ([0-9a-f]+)\))? of the blast radius"
-                        r"|(The rest of shard) (\d+)(?: \(plan ([0-9a-f]+)\))?),", re.M)
+# The same for a pass over the whole change, numbered within its pass name.
+SCOPE_ACROSS = "Pass %d%s over the whole change, a location list, never the diff:"
+SCOPE_ACROSS_REST = "The rest of pass %d%s over the whole change, the locations it did not reach, a location list, never the diff:"
+SCOPE_HEAD = re.compile(r"^SCOPE: \|\n[ \t]+(?:(?:Shard|Pass) (\d+)(?: \(plan ([0-9a-f]+)\))? (?:of the blast radius|over the whole change)"
+                        r"|(The rest of (?:shard|pass)) (\d+)(?: \(plan ([0-9a-f]+)\))?(?: over the whole change)?),", re.M)
 
 
-def scope_header(shard: int, rest: bool = False, plan: str = "") -> str:
-    """The first line of the SCOPE of a payload composed for one shard of the plan PLAN (`plan_id`)."""
-    return (SCOPE_REST if rest else SCOPE_SHARD) % (shard, " (plan %s)" % plan if plan else "")
+def scope_header(shard: int, rest: bool = False, plan: str = "", across: bool = False) -> str:
+    """The first line of the SCOPE of a payload composed for one shard, or one pass over the whole change, of the
+    plan PLAN (`plan_id`)."""
+    form = (SCOPE_ACROSS_REST if rest else SCOPE_ACROSS) if across else (SCOPE_REST if rest else SCOPE_SHARD)
+    return form % (shard, " (plan %s)" % plan if plan else "")
 
 
 def payload_pass(text: str) -> dict:
@@ -802,8 +937,12 @@ def coverage(log: str, root: str = "", head: str = "HEAD") -> dict:
 
     # Every pass the line names is due on every shard: each pass has a set that is due on any change.
     named = PASSES_NAMED.search(swept["tail"])
-    lenses = named.group(1).split() if named else list(LAYOUTS[DEFAULT_DEPTH])
+    lenses = named.group(1).split() if named else list(EARLIER)
     due = [(lens, n) for n in range(1, count + 1) for lens in lenses]
+    across = ACROSS_NAMED.search(swept["tail"])
+    for item in across.group(1).split() if across and count else []:
+        lens, _, times = item.partition(":")
+        due += [(lens, n) for n in range(1, int(times or 1) + 1)]
     delta_due, delta_open = [], []
     for merge, (shards, delta_plan) in swept["deltas"].items():
         mine = [("defects", n) for n in range(1, shards + 1)]
@@ -843,7 +982,7 @@ def coverage_problems(log: str, required: bool, root: str = "", head: str = "HEA
     res = coverage(log, root, head)
     if not res["measured"]:
         return (["the build log has no `REVIEW-SHARDS:` line: Phase 7 did not shard the scope, so nothing shows that every changed "
-                 "file was reviewed; run `review_shards.py --root <X> --base <baseline> --out <file> --log <dossier>` and the passes it names on each shard"]
+                 "file was reviewed; run `review_shards.py --root <X> --base <baseline> --out <file> --log <dossier>` and the passes it names"]
                 if required else [])
     out = []
     if res["open"]:
@@ -924,18 +1063,67 @@ def selftest() -> int:
         res = plan(repo, "HEAD~1", "HEAD", max_lines=100, max_files=25, gui=["web/components/**/*.tsx"])
         dirs = [(s["dir"], s["lenses"], s["sets"]) for s in res["shards"]]
         base_sets = [name for name in ALL_SETS if name not in CONDITIONAL_SETS]
-        check("a range: two shards, the two standard passes on each; the security set on the auth path, the ux set where the GUI path is",
-              dirs == [("api/auth", ["defects", "design"], [name for name in ALL_SETS if name in (*base_sets, "security")]),
-                       (".", ["defects", "design"], [name for name in ALL_SETS if name in (*base_sets, "ux")])]
-              and res["shards"][0]["passes"] == {"defects": ["correctness", "security"], "design": ["architecture", "simplicity", "style", "performance"]}
-              and res["shards"][1]["passes"] == {"defects": ["correctness"], "design": ["architecture", "simplicity", "style", "performance", "ux"]}, dirs)
+        base_sets = [name for name in base_sets if name != "style"]
+        check("a range: two shards, one standard pass on each; the security set on the auth path, the ux set where the GUI path is",
+              dirs == [("api/auth", ["defects"], [name for name in ALL_SETS if name in (*base_sets, "security")]),
+                       (".", ["defects"], [name for name in ALL_SETS if name in (*base_sets, "ux")])]
+              and res["shards"][0]["passes"] == {"defects": ["correctness", "security", "performance"]}
+              and res["shards"][1]["passes"] == {"defects": ["correctness", "performance"]}, dirs)
+        check("two shards owe one reuse pass and one journey pass over the acceptance criteria, ux where a screen changed",
+              res["across"] == [{"lens": "reuse", "n": 1, "sets": ["architecture", "simplicity"], "journeys": []},
+                                {"lens": "journey", "n": 1, "sets": ["journey", "ux"], "journeys": []}], res["across"])
         deep = plan(repo, "HEAD~1", "HEAD", max_lines=100, max_files=25, gui=["web/components/**/*.tsx"], depth="deep")
         check("the deep layout: four passes on each shard, and the line names them",
               [s["lenses"] for s in deep["shards"]] == [["defects", "architecture", "simplicity", "surface"]] * 2
               and deep["shards"][1]["passes"]["surface"] == ["style", "performance", "ux"]
-              and "; passes defects architecture simplicity surface" in summary(deep) and "; passes defects design" in summary(res), summary(deep))
-        check("every layout asks every question set once",
-              all(sorted(name for sets in passes_.values() for name in sets) == sorted(ALL_SETS) for passes_ in LAYOUTS.values()), LAYOUTS)
+              and "; passes defects architecture simplicity surface" in summary(deep) and "; across" not in summary(deep)
+              and deep["across"] == [] and "; passes defects; across reuse journey:1" in summary(res), summary(deep))
+
+        def asked(*tables):
+            return sorted(name for table in tables for sets in table.values() for name in sets)
+
+        check("no layout asks a question set twice: standard leaves out style, deep has no journey set",
+              asked(LAYOUTS["standard"], {k: ACROSS[k] for k in ("reuse", "journey")})
+              == asked(LAYOUTS["standard"], {"whole": ACROSS["whole"]}) == sorted(set(ALL_SETS) - {"style"})
+              and asked(LAYOUTS["deep"]) == sorted(set(ALL_SETS) - {"journey"}), LAYOUTS)
+        scenario = "## Proof scenario\n\nData: seeded\n\nJourneys:\n%s\n\nStates:\n- empty list\n\n## Build log\n\n"
+        six = scenario % "\n".join("- J%d step: list\n  to page" % n for n in range(1, 7))
+        check("the journeys are the items under `Journeys:`, a wrapped item joined, the next label left out",
+              journeys(six) == ["J%d step: list to page" % n for n in range(1, 7)] and journeys("## Problem\n\n- J1 x\n") == [],
+              journeys(six))
+        check("a numbered journey list is read like a bulleted one",
+              journeys(scenario % "1. J1 pay: list\n   to receipt\n2) J2 refund") == ["J1 pay: list to receipt", "J2 refund"],
+              journeys(scenario % "1. J1 pay: list\n   to receipt\n2) J2 refund"))
+        line = "- REVIEW-SHARDS: 2 shards (plan aa11bb), 30 files; passes %s; head abc1234\n"
+        check("a payload without a shard takes the sets of the layout the run's plan line names",
+              unsharded_sets("defects", line % "defects design", "standard") == ("correctness",)
+              and unsharded_sets("design", line % "defects design", "standard") == ("architecture", "simplicity", "style", "performance")
+              and unsharded_sets("defects", line % "defects architecture simplicity surface", "standard") == ("correctness",)
+              and unsharded_sets("defects", line % "defects; across reuse journey:1", "deep") == ("correctness", "performance")
+              and unsharded_sets("reuse", line % "defects; across reuse journey:1", "standard") == ("architecture", "simplicity")
+              and unsharded_sets("defects", "", "deep") == ("correctness",)
+              and unsharded_sets("defects", "", "standard") == ("correctness", "performance"))
+        check("more than four journeys are grouped evenly into four",
+              [len(g) for g in grouped(journeys(six))] == [2, 2, 1, 1] and [len(g) for g in grouped(["a", "b", "c"])] == [1, 1, 1]
+              and grouped([]) == [[]], grouped(journeys(six)))
+        flows = plan(repo, "HEAD~1", "HEAD", max_lines=100, max_files=25, gui=[], log=six)
+        check("the plan names one journey pass per group, and the line says how many",
+              [(p["lens"], p["n"], len(p["journeys"])) for p in flows["across"]] == [("reuse", 1, 0), ("journey", 1, 2), ("journey", 2, 2),
+                                                                                    ("journey", 3, 1), ("journey", 4, 1)]
+              and "; passes defects; across reuse journey:4;" in summary(flows) and flows["across"][1]["sets"] == ["journey"]
+              and coverage(summary(flows))["due"] == [("defects", 1), ("defects", 2), ("reuse", 1)] + [("journey", n) for n in range(1, 5)],
+              summary(flows))
+        single = plan(repo, "HEAD~1", "HEAD", gui=[], log=six)
+        check("a plan of one shard owes two passes: defects, and one over the whole change with every journey",
+              [(p["lens"], p["sets"], len(p["journeys"])) for p in single["across"]] == [("whole", ["architecture", "simplicity", "journey"], 6)]
+              and coverage(summary(single))["due"] == [("defects", 1), ("whole", 1)], summary(single))
+        old_line = "- REVIEW-SHARDS: 2 shards (plan %s), 3 files; passes defects design; head x\n" % res["id"]
+        again = plan(repo, "HEAD~1", "HEAD", max_lines=100, max_files=25, gui=[], log=old_line)
+        check("a build log whose plan line names `design` keeps its passes when the plan is made again",
+              again["passes"] == ["defects", "design"] and again["across"] == []
+              and again["shards"][0]["passes"] == {"defects": ["correctness", "security"],
+                                                   "design": ["architecture", "simplicity", "style", "performance"]}
+              and coverage(summary(again))["due"] == coverage(old_line)["due"], summary(again))
         listed = render(res)
         check("a left-out document is printed, a test and a lockfile are not (another step reads those)",
               "  docs  docs/voice.md  +1" in listed and not any("call.spec.tsx" in l or "pnpm-lock" in l for l in listed)
@@ -950,7 +1138,7 @@ def selftest() -> int:
         line = summary(res)
         check("the summary line names the shards of each conditional question set, the passes and what was left out",
               line == "REVIEW-SHARDS: 2 shards (plan %s), 3 files, 150 added lines (limit 25 files, 100 lines); security s1; ux s2; "
-                      "passes defects design; not sharded: docs 1, lockfiles 1, tests 1; head %s" % (res["id"], res["head"])
+                      "passes defects; across reuse journey:1; not sharded: docs 1, lockfiles 1, tests 1; head %s" % (res["id"], res["head"])
               and res["id"] == plan_id(res["shards"]), line)
         check("a lockfile trigger is outside the shards", res["security_outside"] == ["pnpm-lock.yaml"], res["security_outside"])
         res_add = plan(repo, "HEAD~1", "HEAD", max_lines=1500, max_files=25, add=["docs/*"], gui=[])
@@ -961,11 +1149,12 @@ def selftest() -> int:
         check("one shard reads as one shard", one.startswith("REVIEW-SHARDS: 1 shard (plan %s), 4 files, 151 added lines" % res_add["id"]), one)
         lines_ = render(res, with_files=True)
         check("render: a header per shard, its files, the summary last",
-              lines_[0].startswith("s1  1 files  60 lines  api/auth  — defects: correctness security | design: architecture simplicity style performance")
+              lines_[0] == "s1  1 files  60 lines  api/auth  — defects: correctness security performance"
               and lines_[1] == "  api/auth/session.ts  +60" and lines_[-1] == line, lines_)
         bare = render(res, with_files=False)
-        check("render without files is the headers, the left-out files no step reads, and the summary",
-              [l.split("  ")[0] for l in bare[:2]] == ["s1", "s2"] and bare[3] == "  docs  docs/voice.md  +1" and len(bare) == 5, bare)
+        check("render without files is the headers, the passes over the whole change, the left-out files no step reads, and the summary",
+              [l.split("  ")[0] for l in bare[:4]] == ["s1", "s2", "reuse s1", "journey s1"] and bare[5] == "  docs  docs/voice.md  +1"
+              and len(bare) == 7, bare)
         gui_dossier = "# T\n\n## Acceptance criteria\n\n1. The call button shows the state (owner: itest; env: gui)\n\n## Build log\n\n"
         check("a criterion tagged env: gui is read from the dossier", gui_criterion(gui_dossier) and not gui_criterion(gui_dossier.replace("env: gui", "env: cli"))
               and not gui_criterion("the text says env: gui outside any criterion"))
@@ -1134,8 +1323,20 @@ def selftest() -> int:
     check("coverage: every pass the plan line names is due on every shard",
           coverage(half)["due"] == [("defects", 1), ("design", 1), ("defects", 2), ("design", 2)]
           and [(lens, n) for lens, n, _ in coverage(half)["open"]] == [("design", 2)], coverage(half))
-    check("coverage: a plan line that names no pass is held to the standard layout",
+    check("coverage: a plan line that names no pass is held to `defects` and `design`",
           coverage(two.replace("; passes defects design", ""))["due"] == coverage(two)["due"])
+    across = two.replace("passes defects design", "passes defects; across reuse journey:2")
+    done = across + "".join("- REVIEW-LENS: r1 %s — PASS, 0 requests, 0 unreached\n" % name
+                            for name in ("defects s1", "defects s2", "reuse s1", "journey s1", "journey s2 rest"))
+    check("coverage: every pass over the whole change the line names is due, and no other",
+          coverage(across)["due"] == [("defects", 1), ("defects", 2), ("reuse", 1), ("journey", 1), ("journey", 2)]
+          and [(lens, n) for lens, n, _ in coverage(done)["open"]] == [("journey", 2)], coverage(done))
+    body = "LENS: journey\nROUND: 1\nSCOPE: |\n  %s\n"
+    check("a payload of a pass over the whole change names its number, and so does its rest pass",
+          payload_pass(body % scope_header(3, plan="ab12cd", across=True))
+          == {"lens": "journey", "round": 1, "shard": 3, "rest": False, "plan": "ab12cd"}
+          and payload_pass(body % scope_header(2, rest=True, across=True))
+          == {"lens": "journey", "round": 1, "shard": 2, "rest": True, "plan": ""})
     with tempfile.TemporaryDirectory() as tmp:
         dos = os.path.join(tmp, "W-1.md")
         with open(dos, "w", encoding="utf-8") as fh:
@@ -1224,7 +1425,7 @@ def selftest() -> int:
         cli("--base", "main", "--out", os.path.join(repo, ".git", "shards.json"), "--log", dos)
         swept = sweep_state(logged())
         check("delta: the plan line records the head it was made on", swept["head"] == start[:12], swept)
-        for lens in ("defects", "design"):
+        for lens in ("defects", "whole"):
             append("- REVIEW-LENS: r1 %s s1@%s — PASS, 0 requests, 0 unreached" % (lens, swept["plan"]))
         git_("checkout", "-q", "upstream")
         commit({"src/clash.ts": "theirs\n", "src/both.ts": body("top", "end theirs"), "src/theirs.ts": "t2\n",
@@ -1264,7 +1465,7 @@ def selftest() -> int:
         check("delta: the CLI logs the line and writes each side and what the merge kept",
               rc == 0 and "- REVIEW-DELTA: %s — 1 shard (plan %s), 2 files (conflict 1, both sides 1, hand edit 0, hop 0); passes defects\n"
               % (merge[:12], plan_json["id"]) in logged() and "+ours and theirs" in seen and "+theirs" in seen and "+ours" in seen
-              and plan_json["shards"][0]["passes"] == {"defects": ["correctness"]}, out + seen)
+              and plan_json["shards"][0]["passes"] == {"defects": ["correctness", "performance"]}, out + seen)
         check("delta: its plan id is bound to the merge", plan_json["id"] != plan_id(plan_json["shards"]), plan_json["id"])
         res = coverage(logged(), repo)
         check("coverage: a recorded delta with no return is open, the sweep is not",
@@ -1302,7 +1503,7 @@ def selftest() -> int:
         check("coverage: a plan line with no head, from before deltas, is judged as before, a merge after it too",
               res == coverage(old) and not res["open"] and not res["delta_due"]
               and coverage_lines(res) == ["REVIEW-COVERAGE: 2 of 2 passes complete"] and coverage_problems(old, True, repo) == []
-              and [(lens, n) for lens, n, _ in coverage(old.replace("REVIEW-LENS: r1 design", "X"), repo)["open"]] == [("design", 1)], res)
+              and [(lens, n) for lens, n, _ in coverage(old.replace("REVIEW-LENS: r1 whole", "X"), repo)["open"]] == [("whole", 1)], res)
         before = git_("rev-parse", "HEAD").stdout.strip()
         commit({"src/fix.ts": "f\n"}, "new work 1")
         commit({"src/own.ts": "o3\n"}, "new work 2")
