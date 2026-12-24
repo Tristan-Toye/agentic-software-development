@@ -1807,6 +1807,30 @@ def start_reclaim() -> None:
         pass
 
 
+FREE_ON_END = ("done", "failed", "stopped")
+
+
+def free_run_builds(root: str, dossier: str, command: str, key: str, state: str, wait: bool = False) -> bool:
+    """A run that ended (done, failed or stopped; never parked, queued, paused or waiting: it resumes and would rebuild
+    cold) has no use for its build output: `disk_guard.py free --run` deletes it for the run's own worktree and every
+    sub-worktree left of it, skipping any a live process works in. Only the run that owns the dossier's worktrees
+    (/work-on, /fix-deferred; never a plan, a stub, a resolve-merge or a plan-item run). Background unless `wait`;
+    `ASD_DISK_NO_RECLAIM` turns it off with the idle reclaim. True when it started."""
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "disk_guard.py")
+    if (state not in FREE_ON_END or command not in ("work-on", "fix-deferred") or key != key_of(root, dossier)
+            or os.environ.get("ASD_DISK_NO_RECLAIM") or not os.path.exists(script)):
+        return False
+    argv = [sys.executable, script, "free", "--root", root, "--run", dossier]
+    try:
+        if wait:
+            subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=600)
+        else:
+            subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return True
+
+
 # owner_wait's code for "the owner wrote to the run" (not an answer).
 MESSAGE_RC = 20
 # What follows an owner follow-up that woke a waiting run. The owner is reading the card now, so the turn starts at once and
@@ -4421,6 +4445,7 @@ class Runner:
             pass
         self.save(state=state, questions=[])
         self.event(text, state)
+        free_run_builds(self.root, self.dossier, self.command, self.key, state)
         return rc
 
 
@@ -5235,6 +5260,37 @@ def already_built_for_test(root: str, dossier: str, env: dict) -> str:
         os.environ.clear(); os.environ.update(saved)
 
 
+def selftest_free_builds(check) -> None:
+    with tempfile.TemporaryDirectory() as t:
+        repo = os.path.join(t, "rd")
+        os.makedirs(repo)
+        g = lambda *a: subprocess.run(["git", *a], cwd=repo, capture_output=True, check=True)
+        g("init", "-q"); g("-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q", "--allow-empty", "-m", "x")
+        for w in ("W-7", "W-7-P1"):
+            g("worktree", "add", "-q", "-b", w, os.path.join(t, f"rd-{w}"))
+            os.makedirs(os.path.join(t, f"rd-{w}", "target", "debug"))
+        rd = os.path.join(t, "runs"); os.makedirs(rd)
+        write_json(os.path.join(rd, "rd.W-7.runner.json"), {"pid": os.getpid(), "root": repo, "state": "done"})
+        keep = {k: os.environ.get(k) for k in ("ASD_RUNS_DIR", "ASD_DISK_IDLE_MIN", "ASD_DISK_NO_RECLAIM")}
+        os.environ.update(ASD_RUNS_DIR=rd, ASD_DISK_IDLE_MIN="0")
+        os.environ.pop("ASD_DISK_NO_RECLAIM", None)
+        has = lambda w: os.path.isdir(os.path.join(t, f"rd-{w}", "target"))
+        key = key_of(repo, "W-7")
+        for st in ("running", "queued", "waiting", "paused", "parked"):
+            check(f"free on end: a {st} run keeps its build output", not free_run_builds(repo, "W-7", "work-on", key, st, True) and has("W-7"))
+        check("free on end: a plan run frees nothing", not free_run_builds(repo, "W-7", "plan", key, "done", True) and has("W-7"))
+        check("free on end: a resolve-merge run frees nothing", not free_run_builds(repo, "W-7", "work-on", key + ".resolve-1", "done", True) and has("W-7"))
+        os.environ["ASD_DISK_NO_RECLAIM"] = "1"
+        check("free on end: ASD_DISK_NO_RECLAIM turns it off", not free_run_builds(repo, "W-7", "work-on", key, "done", True) and has("W-7"))
+        os.environ.pop("ASD_DISK_NO_RECLAIM")
+        check("free on end: a finished run frees its own and its sub-worktrees' build output",
+              free_run_builds(repo, "W-7", "work-on", key, "failed", True) and not has("W-7") and not has("W-7-P1")
+              and os.path.exists(os.path.join(t, "rd-W-7", ".git")))
+        for k, v in keep.items():
+            if v is None: os.environ.pop(k, None)
+            else: os.environ[k] = v
+
+
 def selftest_reserved(check) -> None:
     """One reserved slot per active repo: temp dirs only, never the owner's ~/.agentic."""
     tmp = tempfile.mkdtemp(prefix="asd-reserved-")
@@ -5455,6 +5511,7 @@ def selftest() -> int:
               and api_endpoint({}, [plain, os.path.join(sdir, "absent.json")]) == ("api.anthropic.com", 443))
 
     selftest_reserved(check)
+    selftest_free_builds(check)
     selftest_main_lock(check)
     selftest_initial_model(check)
 

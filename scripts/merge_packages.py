@@ -14,7 +14,10 @@ Per package, in order:
        conflicted paths are printed, the merge is aborted, exit 2. A conflict
        proves the package table was wrong; logging it and fixing
        `## Work packages` is Opus's.
-    3  with `--package-worktree PKG=PATH`, the merged package's worktree is
+    3  the merged package's build output (`target/`) is deleted at once (disk_guard.py `free_build_dirs`: nothing
+       builds in that worktree again, and a refused or failed removal below must not keep 10 to 15 GB). The package's
+       worktree is found from `--package-worktree PKG=PATH`, else from the worktree that has the branch checked out.
+    4  with `--package-worktree PKG=PATH`, the merged package's worktree is
        removed through remove_worktree.py.
 
 Packages with no `--branch` (the test rows the authors already committed) are
@@ -145,6 +148,23 @@ def do_merges(d: dc.Driver, wt: str, order: list[dict], branches: dict, args) ->
                   "; ".join(f"{k}: {', '.join(v[:3])}" for k, v in accepted_hook.items()))
 
 
+def branch_worktree(root: str, branch: str, x: str) -> str | None:
+    """The worktree of `root`'s repository that has `branch` checked out, never X or the main checkout."""
+    if not branch:
+        return None
+    rc, out = dc.git(root, "worktree", "list", "--porcelain")
+    if rc != 0:
+        return None
+    path = None
+    for line in out.splitlines():
+        if line.startswith("worktree "):
+            path = line[9:]
+        elif line == f"branch refs/heads/{branch}" and path:
+            if os.path.realpath(path) not in (os.path.realpath(x), os.path.realpath(root)):
+                return path
+    return None
+
+
 def run(d: dc.Driver, args) -> int:
     args.worktree = args.worktree or dc.toplevel(os.getcwd())   # run from X, the build worktree, it is the default
     if not args.worktree:
@@ -210,6 +230,15 @@ def run(d: dc.Driver, args) -> int:
         restore_contract_docs.restore_like(wt, wt)
     except Exception as e:
         raise dc.Surprise(f"the contract comments could not be restored after the merge, commit nothing: {e}")
+    import disk_guard
+    asked = dict(spec.split("=", 1) for spec in args.package_worktree or [] if "=" in spec)
+    freed = []
+    for pid in d.facts["merged"]:
+        path = asked.get(pid) or branch_worktree(args.root, branches.get(pid, ""), wt)
+        if path and os.path.isdir(path) and disk_guard.free_build_dirs(args.root, [path], lambda _m: None):
+            freed.append(pid)
+    if freed:
+        d.step("free build output", "ok", ", ".join(freed))
     removed = []
     for spec in args.package_worktree or []:
         pid, _, path = spec.partition("=")
@@ -309,17 +338,20 @@ def selftest() -> int:
         x2 = os.path.join(tmp, "x2")
         dc.fixture_git(main2, "worktree", "add", "-q", "-b", "feat/w-4", x2)
         dc.fixture_git(x2, "branch", "pkg-q1")
-        wq = os.path.join(tmp, "q1")
+        wq = os.path.join(tmp, "main2-W-4-P1")
         dc.fixture_git(main2, "worktree", "add", "-q", wq, "pkg-q1")
         dc.fixture_commit(wq, "src/flush.py", "x = 1\n", "q1")
+        os.makedirs(os.path.join(wq, "target", "debug"))
         dc.fixture_write(x2, ".discovery/dossiers/W-4-slug.md", "---\nid: W-4\n---\n" + table + "\n## Build log\n")
         dc.fixture_write(x2, ".agent-staging/payloads/p1.md", "WORKTREE_DIR: " + x2 + "\nBRANCH: pkg-q1\nMODE: build\nPACKAGE: P1 flush\nOWNED_PATHS: src/flush.py\n")
         dc.fixture_write(x2, ".agent-staging/payloads/ut.md", "WORKTREE_DIR: " + x2 + "\nTEST_PATHS: tests/test_a.py\n")
         dc.fixture_write(x2, ".agent-staging/payloads/p9.md", "BRANCH: gone-branch\nMODE: build\nPACKAGE: P9 zzz\n")
         found, notes = dc.derive_branches(x2)
         c("derive_branches keeps the existing branch, drops the missing one with a note", found == {"P1": "pkg-q1"} and any("gone-branch" in n for n in notes))
-        rc, out = dc.run_self("merge_packages.py", "--dossier", "W-4", "--root", main2, env=env, cwd=x2)
+        rc, out = dc.run_self("merge_packages.py", "--dossier", "W-4", "--root", main2, env={"ASD_DISK_IDLE_MIN": "0"}, cwd=x2)
         c("no --worktree, --branch or root dossier: all derived, merged", rc == 0 and os.path.isfile(os.path.join(x2, "src", "flush.py")))
+        c("a merged package's build output goes at once, its worktree stays when no removal was asked",
+          not os.path.isdir(os.path.join(wq, "target")) and os.path.isdir(wq))
         ev2 = os.path.join(main2, ".git", "asd-drivers", "driver-evidence", "W-4")
         import json
         data2 = json.load(open(os.path.join(ev2, os.listdir(ev2)[0])))
