@@ -430,11 +430,15 @@ def card_items(text):
     return items
 
 
+# The wording that makes a question a publish consent: the card writes it, publish checks the stored text for it.
+PUBLISH_CONSENT = "Option A also pushes"
+
+
 def publish_line(a):
     """The consent the final card carries when the plan is committed: option A also publishes."""
     plan = f"plan/{a.publish_key}" if a.publish_key else "plan/<KEY>"
     contract = f" and the contract branch `{a.publish_branch}`" if a.publish_branch else " and the contract branch"
-    return (f"Option A also pushes `{plan}`{contract} and opens the plan PR into `{a.publish_base}` "
+    return (f"{PUBLISH_CONSENT} `{plan}`{contract} and opens the plan PR into `{a.publish_base}` "
             "(merges nothing).")
 
 
@@ -449,11 +453,9 @@ def cmd_card(a):
     n = len(items)
     if items:
         q = ["Rule on these %d item%s as recommended?" % (n, "s" if n != 1 else ""),
-             f"**Recommendation:** A — {a.why}"]
+             f"**Recommendation:** A — {a.why}"] + ([f"Publish: {pub}"] if pub else [])
         for i, (h, b) in enumerate(items, 1):
             q.append(f"Q{i} ({h}): {b}" if h else f"Q{i}: {b}")
-        if pub:
-            q.append(f"Publish: {pub}")
         opt_a = f"A|All as recommended{' and publish' if pub else ''}|{a.why}{'; ' + pub if pub else ''}"
         opt_b = "B|Change some|answer per Q in the reply" + ("; nothing is published until you are asked again" if pub else "")
     else:
@@ -538,12 +540,18 @@ def body_for_pr(a):
     return "\n".join(out) + "\n"
 
 
-def owner_consent(qid, option):
-    """None when the owner's answer to question `qid` chose `option`, else the reason it does not."""
+def owner_consent(qid, option, dossier):
+    """None when the owner's answer to question `qid` chose `option` and the question is this dossier's publish
+    consent, else the reason it does not."""
     try:
         lines = ask_owner.read_lines(qid)
     except SystemExit:
         return f"no question {qid} in the store"
+    q = lines[0] if lines else {}
+    if q.get("dossier") != dossier:
+        return f"question {qid} belongs to dossier {q.get('dossier') or 'none'}, not {dossier}"
+    if PUBLISH_CONSENT not in (q.get("text") or ""):
+        return f"question {qid} does not carry the publish consent ({PUBLISH_CONSENT!r}...)"
     ans = ask_owner.final_answer(lines)
     if ans is None:
         return f"question {qid} has no owner answer yet"
@@ -559,7 +567,7 @@ def consent_gate(a):
                    "final card, or the short publish question, the owner answered) or --yes (an interactive "
                    "session where the owner said yes in chat)")
     if a.owner_answer:
-        why = owner_consent(a.owner_answer, a.consent_option)
+        why = owner_consent(a.owner_answer, a.consent_option, dossier_id(a))
         if why:
             raise Fail(f"publish refused: {why}; the owner's answer must choose {a.consent_option} "
                        "(ask the publish question first: `card --publish-base <base>`)")
@@ -953,11 +961,19 @@ def selftest():
             with open(os.path.join(qdir, name + ".jsonl"), "w") as f:
                 for ln in lines:
                     f.write(json.dumps(ln) + "\n")
-        ask = {"from": "agent", "kind": "question", "text": "Publish?"}
+        ask = {"from": "agent", "kind": "question", "dossier": "W-001",
+               "text": f"Publish the plan? {PUBLISH_CONSENT} `plan/K-1` and opens the PR."}
         qfile("r.W-001.Q1", ask)
         qfile("r.W-001.Q2", ask, {"from": "owner", "kind": "answer", "text": "change some", "option": "B"})
         qfile("r.W-001.Q3", ask, {"from": "owner", "kind": "answer", "text": "go", "option": "A"})
+        ans_a = {"from": "owner", "kind": "answer", "text": "go", "option": "A"}
+        qfile("r.W-002.Q1", dict(ask, dossier="W-002"), ans_a)
+        qfile("r.W-001.Q5", dict(ask, text="Rule on these 2 items as recommended?"), ans_a)
         n0 = len(calls())
+        rc, out = call(*pargs, "--owner-answer", "r.W-002.Q1")
+        check("publish refuses another dossier's key answered A", rc != 0 and "belongs to dossier W-002" in out)
+        rc, out = call(*pargs, "--owner-answer", "r.W-001.Q5")
+        check("publish refuses a question with no publish consent", rc != 0 and "does not carry the publish consent" in out)
         rc, out = call(*pargs, "--owner-answer", "r.W-001.Q1")
         check("publish refuses an unanswered question", rc != 0 and "no owner answer" in out)
         rc, out = call(*pargs, "--owner-answer", "r.W-001.Q2")
