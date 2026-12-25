@@ -228,6 +228,34 @@ Detail: `ref_section` with `phase-4-conditional` and the heading "A whole-file r
 
 Detail: `ref_section` with `phase-4-conditional` and the heading "Under Claude Code, send the wave through the workflow, once". (every wave under Claude Code.)
 
+### Check the test authors' files before you accept the wave
+
+**Check the test authors' files before you accept the wave.** A fault of a test
+file itself goes back to its author now, while the bodies are stubs, so it never
+reaches an arbitration. When the authors have returned, run from `X`:
+
+```bash
+python3 "${PLUGIN_ROOT}/scripts/check_test_return.py" --root <X> --base <contract commit> \
+  --test-file <every file the authors wrote, comma list> --gates <gates file> \
+  --test-one '<command that runs one file and prints one line per test, naming it {file}, {abs} or {stem}>' \
+  --log <live dossier>
+```
+
+The gates file is the round check's (Phase 2). Omit `--test-one` when the
+repository cannot run one file alone, and omit `--gates` under `GATES: none`.
+
+- `RETURN`: resume that author by its ID with "Read <message file> and fix your
+  test file". A workflow-spawned author is re-spawned with
+  `--set CORRECTION='fix the faults in FAILURES'`, the message file's text as
+  `FAILURES` and the contract commit as `BASELINE_COUNTS_FROM`. Then run the
+  call again. No `ARBITRATION:` line and no referee for these.
+- A test that may pass on the stubs (its member has no behaviour to implement,
+  or it guards behaviour the change preserves): pass
+  `--vacuous-ok '<test>=<reason>'` and log the reason.
+- A fault that names the environment and not the file (a service, a variable) is
+  yours: fix the environment and run the call again.
+- `passed on after 2 returns`: the script logged it; go on.
+
 ### Checkpoint after each wave
 
 **Checkpoint after each wave.** When every agent of a wave has returned and

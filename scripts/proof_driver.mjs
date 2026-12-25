@@ -19,7 +19,7 @@
 // driver ran (step failures are in `errors`), 2 when Playwright or a browser cannot start.
 // No dependency of its own: Playwright comes from the target repository's node_modules.
 import { createRequire } from "node:module"
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { join, resolve, sep } from "node:path"
 import { createInterface } from "node:readline"
 
@@ -114,8 +114,17 @@ async function runStep(page, step, ctx) {
       const fullPage = typeof arg === "object" && arg !== null && arg.full_page === false ? false : true
       const file = `${ctx.flow.name}-${name}-${ctx.vp.name}.png`
       await page.screenshot({ path: join(ctx.out, file), fullPage })
-      ctx.files.push({ kind: "image", file, flow: ctx.flow.name, shot: name, viewport: ctx.vp.name,
-        width: ctx.vp.width, criterion: ctx.flow.criterion ?? null })
+      // The visible text of the page, for the checks proof_checks.py runs on the whole set.
+      // A page whose text cannot be read keeps its screenshot: the checks warn about a capture without text.
+      let text = `${ctx.flow.name}-${name}-${ctx.vp.name}.txt`
+      try {
+        const visible = await page.evaluate(() => (document.body?.innerText || "").replace(/\s+/g, " ").trim())
+        writeFileSync(join(ctx.out, text), visible + "\n")
+      } catch {
+        text = undefined
+      }
+      ctx.files.push({ kind: "image", file, text, flow: ctx.flow.name, shot: name, viewport: ctx.vp.name,
+        width: ctx.vp.width, criterion: ctx.flow.criterion ?? null, ...(arg?.unchanged === true ? { unchanged: true } : {}) })
       ctx.shots += 1
       return
     }

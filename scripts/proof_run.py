@@ -5,6 +5,8 @@ check the proofs, and attach them to the PR and the ticket.
     proof_run.py applies --root R --dossier ID [--base REV]       does the proof phase apply; is it a GUI dossier
     proof_run.py stack up|down|url|status --root R                 the local stack, from the profile's commands
     proof_run.py capture --root R --dossier ID --phase before|after [--steps F] [--out DIR] [--keep-stack] [--no-warmup] [--no-preflight]
+                         [--since [REV]]      retake only the flows a change since the bundle's head (or REV) can affect
+                         [--retake-all]       with --since: retake every flow (the demo data or the seed changed)
     proof_run.py itest   --root R --dossier ID [--tests a,b] [--out DIR] [--with-stack]
     proof_run.py verify  --root R --dossier ID [--bundle DIR] [--log DOSSIER]
     proof_run.py vrt     --root R (--local | --pr URL) [--log DOSSIER]
@@ -22,7 +24,8 @@ script holds no repository's names. The phase is references/work-on/phase-proofs
 - `<main checkout>/.discovery/proofs/<ID>/` (`--proofs-dir` replaces it): `steps.json`, the saved proof
   script (a JSON step list the generic driver `scripts/proof_driver.mjs` runs with Playwright); `itest.json`,
   the integration tests the proof ran; and the bundles `before/` and `after/`, each a directory of PNG and
-  WebM files with `manifest.json` and, once checked, `verify.json`.
+  WebM files, each screenshot with its page text (`.txt`), with `manifest.json` and, once checked, `verify.json`.
+  `attached.json` records the last upload to the ticket.
 - `<root>/.agent-staging/proof-stack.json`: the stack this script started (process group, log), so `down`
   stops only what `up` started.
 
@@ -35,10 +38,12 @@ No third-party imports: Playwright is the target repository's, run through node.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime
 import fnmatch
 import hashlib
 import http.server
+import io
 import json
 import os
 import re
@@ -62,6 +67,7 @@ PLUGIN_ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import git_host  # noqa: E402  (the git host, GitHub or Bitbucket, comes from the repository profile)
 
+import proof_checks  # noqa: E402
 import repo_profile  # noqa: E402
 
 DRIVER = os.path.join(HERE, "proof_driver.mjs")
@@ -641,6 +647,10 @@ def steps_problems(spec) -> list[str]:
                 if problem:
                     out.append(f"flow {name} step {j}: {problem}")
         out += steps_lint(name, steps)
+        for key in ("expect", "forbid", "agreement_ok", "paths"):
+            value = flow.get(key, [])
+            if not isinstance(value, list) or not all(isinstance(v, str) and v.strip() for v in value):
+                out.append(f"flow {name}: `{key}` is a list of non-empty strings")
     return out
 
 
@@ -729,12 +739,15 @@ def stop(proc: subprocess.Popen | None) -> None:
             pass
 
 
-def fresh_bundle(out: str) -> None:
-    """An earlier bundle in `out` is replaced whole; a directory that is not a bundle is refused."""
+def fresh_bundle(out: str, keep: tuple[str, ...] = ()) -> None:
+    """An earlier bundle in `out` is replaced whole, but for the files `keep` names; a directory that is not a
+    bundle is refused."""
     if os.path.isdir(out) and os.listdir(out):
         if not os.path.isfile(os.path.join(out, "manifest.json")):
             raise BadInput(f"{out} holds files and no manifest.json: name an empty directory or a bundle")
         for name in os.listdir(out):
+            if name in keep:
+                continue
             p = os.path.join(out, name)
             if os.path.isdir(p):
                 shutil.rmtree(p)
@@ -911,98 +924,189 @@ def run_driver(argv: list[str], root: str, env: dict, on_reset) -> subprocess.Co
         return subprocess.CompletedProcess(argv, proc.returncode, last, err.read())
 
 
+def flow_record(flow: dict) -> dict:
+    """What the manifest keeps of a flow: its digest (a changed flow is retaken) and the rules `verify` checks."""
+    return {"sha": hashlib.sha256(json.dumps(flow, sort_keys=True).encode()).hexdigest(),
+            **{k: flow[k] for k in ("expect", "forbid", "agreement_ok") if flow.get(k)}}
+
+
+def affected(flows: list[dict], old: dict, bundle: str, changed: list[str], conf: dict) -> tuple[list[dict], str]:
+    """The flows `--since` takes again, and why when it is all of them. A flow is kept only when everything says its
+    captures still hold: it names `paths`, none of them changed, its definition and its files are as recorded, and
+    it had no error. A changed file of `proofs.stack.seed_paths` retakes all, and so does a changed file of
+    `proofs.gui.paths` that no flow's `paths` names."""
+    if any(glob_hit(c, conf["stack"]["seed_paths"]) for c in changed):
+        return flows, "the seed data changed"
+    if old.get("viewports") != conf["gui"]["viewports"]:
+        return flows, "the viewports changed"
+    claimed = [p for flow in flows for p in flow.get("paths") or []]
+    lost = next((c for c in changed if glob_hit(c, conf["gui"]["paths"]) and not glob_hit(c, claimed)), None)
+    if lost:
+        return flows, f"no flow's `paths` names the changed GUI file {lost}"
+    records = old.get("flows") or {}
+    failed = {e.get("flow") for e in old.get("errors", []) + old.get("page_errors", [])}
+    run = []
+    for flow in flows:
+        name = flow["name"]
+        entries = [f for f in old.get("files", []) if f.get("flow") == name]
+        complete = entries and all(f.get("kind") != "error-image" and all(
+            os.path.isfile(os.path.join(bundle, f[k])) for k in ("file", "text") if f.get(k)) for f in entries)
+        if (not flow.get("paths") or name in failed or not complete
+                or (records.get(name) or {}).get("sha") != flow_record(flow)["sha"]
+                or any(glob_hit(c, flow["paths"]) for c in changed)):
+            run.append(flow)
+    return run, ""
+
+
 def capture(root: str, did: str, phase: str, steps: str | None = None, out: str | None = None,
             keep_stack: bool = False, pdir: str | None = None, driver_env: dict | None = None,
-            warmup: bool = True, check_routes: bool = True) -> dict:
+            warmup: bool = True, check_routes: bool = True, since: str | None = None, retake_all: bool = False) -> dict:
     conf = proofs_conf(root)
     home = proofs_dir(root, did, pdir)
     steps = steps or os.path.join(home, "steps.json")
     spec = load_steps(steps)
     out = os.path.abspath(out or os.path.join(home, phase))
-    node = tool(root, "node")
-    if not node:
-        raise Failure("node is not found (PATH, `mise env` in the checkout, mise shims, Homebrew): "
-                      "the capture driver runs on node with the repository's Playwright")
-    ensure_playwright(root, os.path.join(os.path.abspath(root), conf["gui"]["playwright_from"]),
-                      any(f.get("video") for f in spec["flows"]))
-    fresh_bundle(out)
-    st = stack_up(root)
-    login_proc = None
-    try:
-        url = st.get("url") or base_url(root, conf)
-        ensure_route(root, conf, url)
-        env = dict(toolchain_env(root), **(driver_env or {}))
-        if check_routes:
-            # a login URL is one-use: the preflight takes its own, the driver's stays unspent
-            pre_url, pre_proc = login_process(root, conf) if spec.get("login", True) else (None, None)
-            try:
-                bad_routes = preflight(url, pre_url, spec["flows"], phase)
-            finally:
-                stop(pre_proc)
-            if bad_routes:
-                raise Failure("PROOF-PREFLIGHT: blocked before any screenshot; fix the route in steps.json, or raise "
-                              "the proof login's role in the worktree's own database for the capture (restore it "
-                              "afterwards, log it as a ruling):\n  " + "\n  ".join(bad_routes))
-        if spec.get("login", True):
-            login_url, login_proc = login_process(root, conf)
-            if login_url:
-                env["ASD_PROOF_LOGIN_URL"] = login_url
-        run_spec = {"base_url": url, "out": out, "viewports": conf["gui"]["viewports"],
-                    "playwright_from": os.path.join(os.path.abspath(root), conf["gui"]["playwright_from"]),
-                    "login": spec.get("login", True), "flows": spec["flows"], "phase": phase,
-                    "files_dir": os.path.dirname(os.path.abspath(steps)),
-                    "warmup": warmup_urls(spec["flows"], phase) if warmup else [],
-                    "warmup_budget_ms": WARMUP_BUDGET_MS, "warmup_url_timeout_ms": WARMUP_URL_TIMEOUT_MS,
-                    "step_timeout_ms": STEP_TIMEOUT_MS, "reload_retries": RELOAD_RETRIES,
-                    "reset": bool(conf["stack"]["reset"])}
-        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
-            json.dump(run_spec, f)
-            spec_file = f.name
-
-        def on_reset() -> dict:
-            """What the driver asks for between a failed run and its rerun."""
-            nonlocal login_proc
-            error = stack_reset(root, conf)
-            if error:
-                return {"ok": False, "error": error}
-            # The reset may have ended the session of the first login, and a login URL is one-use.
-            login_url = None
+    flows = [f for f in spec["flows"] if ("after" if phase == "replay" else phase) in f.get("phases", ["before", "after"])]
+    run, kept, old, why = flows, [], None, ""
+    if since is not None:
+        mpath = os.path.join(out, "manifest.json")
+        if phase != "after" or not os.path.isfile(mpath):
+            raise BadInput("--since retakes part of an earlier `after` bundle: capture without it")
+        old = read_json(mpath)
+        changed = git(root, "ls-files", "--others", "--exclude-standard").split("\n")
+        if since:
+            changed += git(root, "diff", "--name-only", "--no-renames", since).split("\n")
+        # always from the bundle's head too: a later REV must not keep a capture an earlier commit made stale
+        try:
+            if not old.get("head"):
+                raise Failure("no head")
+            changed += git(root, "diff", "--name-only", "--no-renames", old["head"]).split("\n")
+            run, why = affected(flows, old, out, [c for c in changed if c], conf)
+        except Failure:
+            run, why = flows, "the bundle's head is not in this checkout"
+        if retake_all:
+            run, why = flows, "--retake-all"
+        elif not conf["stack"]["seed_paths"]:
+            print("note: proofs.stack.seed_paths is not set, so --since cannot see a seed change; pass --retake-all "
+                  "when the demo data or the seed changed", file=sys.stderr)
+        keep = {f["name"] for f in flows} - {f["name"] for f in run}
+        kept = [dict(f, kept=f.get("kept") or old.get("head")) for f in old.get("files", []) if f.get("flow") in keep]
+    result: dict = {}
+    # `itest` writes into this bundle before the capture does: its record and log of this head stay
+    head = git(root, "rev-parse", "HEAD")
+    mpath = os.path.join(out, "manifest.json")
+    tested = read_json(mpath).get("itest") if os.path.isfile(mpath) else None
+    if tested and tested.get("head") != head:
+        tested = None
+    if old is None:
+        fresh_bundle(out, keep=("itest.log",) if tested else ())
+        if tested:  # written at once, so a capture that fails does not lose the record
+            write_json(mpath, {"version": 1, "dossier": did, "phase": phase, "head": head, "created": now(),
+                               "files": [], "page_errors": [], "console_errors": [], "itest": tested,
+                               "errors": [{"flow": "capture", "viewport": "-", "step": 0,
+                                           "message": "the capture did not finish"}]})
+    else:
+        # the old verdict no longer describes the bundle; the files of every flow taken again go
+        if os.path.isfile(os.path.join(out, "verify.json")):
+            os.remove(os.path.join(out, "verify.json"))
+        for entry in old.get("files", []):
+            if entry.get("flow") not in {f.get("flow") for f in kept}:
+                for name in (entry.get("file"), entry.get("text")):
+                    if name and os.path.isfile(os.path.join(out, name)):
+                        os.remove(os.path.join(out, name))
+    if run:
+        node = tool(root, "node")
+        if not node:
+            raise Failure("node is not found (PATH, `mise env` in the checkout, mise shims, Homebrew): "
+                          "the capture driver runs on node with the repository's Playwright")
+        ensure_playwright(root, os.path.join(os.path.abspath(root), conf["gui"]["playwright_from"]),
+                          any(f.get("video") for f in run))
+        st = stack_up(root)
+        login_proc = None
+        try:
+            url = st.get("url") or base_url(root, conf)
+            ensure_route(root, conf, url)
+            env = dict(toolchain_env(root), **(driver_env or {}))
+            if check_routes:
+                # a login URL is one-use: the preflight takes its own, the driver's stays unspent
+                pre_url, pre_proc = login_process(root, conf) if spec.get("login", True) else (None, None)
+                try:
+                    bad_routes = preflight(url, pre_url, run, phase)
+                finally:
+                    stop(pre_proc)
+                if bad_routes:
+                    raise Failure("PROOF-PREFLIGHT: blocked before any screenshot; fix the route in steps.json, or raise "
+                                  "the proof login's role in the worktree's own database for the capture (restore it "
+                                  "afterwards, log it as a ruling):\n  " + "\n  ".join(bad_routes))
             if spec.get("login", True):
-                stop(login_proc)
                 login_url, login_proc = login_process(root, conf)
-            return {"ok": True, "login_url": login_url}
+                if login_url:
+                    env["ASD_PROOF_LOGIN_URL"] = login_url
+            run_spec = {"base_url": url, "out": out, "viewports": conf["gui"]["viewports"],
+                        "playwright_from": os.path.join(os.path.abspath(root), conf["gui"]["playwright_from"]),
+                        "login": spec.get("login", True), "flows": run, "phase": phase,
+                        "files_dir": os.path.dirname(os.path.abspath(steps)),
+                        "warmup": warmup_urls(run, phase) if warmup else [],
+                        "warmup_budget_ms": WARMUP_BUDGET_MS, "warmup_url_timeout_ms": WARMUP_URL_TIMEOUT_MS,
+                        "step_timeout_ms": STEP_TIMEOUT_MS, "reload_retries": RELOAD_RETRIES,
+                        "reset": bool(conf["stack"]["reset"])}
+            with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+                json.dump(run_spec, f)
+                spec_file = f.name
 
-        try:
-            r = run_driver([node, DRIVER, "--spec", spec_file], root, env, on_reset)
+            def on_reset() -> dict:
+                """What the driver asks for between a failed run and its rerun."""
+                nonlocal login_proc
+                error = stack_reset(root, conf)
+                if error:
+                    return {"ok": False, "error": error}
+                # The reset may have ended the session of the first login, and a login URL is one-use.
+                login_url = None
+                if spec.get("login", True):
+                    stop(login_proc)
+                    login_url, login_proc = login_process(root, conf)
+                return {"ok": True, "login_url": login_url}
+
+            try:
+                r = run_driver([node, DRIVER, "--spec", spec_file], root, env, on_reset)
+            finally:
+                os.remove(spec_file)
+            try:
+                result = json.loads((r.stdout.strip().split("\n") or ["{}"])[-1])
+            except ValueError:
+                raise Failure(f"the driver printed no result (exit {r.returncode}): {r.stderr.strip()[:300]}")
+            if result.get("fatal"):
+                raise Failure(f"the driver did not run: {result['fatal']}")
+            for line in result.get("warmup_log", []):
+                print(f"warmup: {line}", file=sys.stderr)
+            for r in result.get("retries", []):
+                data = "data reset" if r.get("data_reset") else "data not reset"
+                print(f"retry: flow {r['flow']} ({r['viewport']}) step {r['step']}: {r['reason']}; {data}", file=sys.stderr)
         finally:
-            os.remove(spec_file)
-        try:
-            result = json.loads((r.stdout.strip().split("\n") or ["{}"])[-1])
-        except ValueError:
-            raise Failure(f"the driver printed no result (exit {r.returncode}): {r.stderr.strip()[:300]}")
-        if result.get("fatal"):
-            raise Failure(f"the driver did not run: {result['fatal']}")
-        for line in result.get("warmup_log", []):
-            print(f"warmup: {line}", file=sys.stderr)
-        for r in result.get("retries", []):
-            data = "data reset" if r.get("data_reset") else "data not reset"
-            print(f"retry: flow {r['flow']} ({r['viewport']}) step {r['step']}: {r['reason']}; {data}", file=sys.stderr)
-    finally:
-        stop(login_proc)
-        if st.get("started") and not keep_stack:
-            stack_down(root)
+            stop(login_proc)
+            if st.get("started") and not keep_stack:
+                stack_down(root)
     with open(steps, "rb") as f:
         steps_sha = hashlib.sha256(f.read()).hexdigest()
-    manifest = {"version": 1, "dossier": did, "phase": phase, "head": git(root, "rev-parse", "HEAD"),
+    manifest = {"version": 1, "dossier": did, "phase": phase, "head": head,
                 "created": now(), "steps_sha256": steps_sha, "viewports": conf["gui"]["viewports"],
-                "files": result.get("files", []), "errors": result.get("errors", []),
+                "flows": {f["name"]: flow_record(f) for f in flows},
+                "files": kept + result.get("files", []), "errors": result.get("errors", []),
                 "page_errors": result.get("page_errors", []), "console_errors": result.get("console_errors", []),
                 "retries": result.get("retries", [])}
-    old = os.path.join(out, "manifest.json")
-    write_json(old, manifest)
-    return {"bundle": out, "files": len(manifest["files"]), "errors": manifest["errors"],
-            "page_errors": len(manifest["page_errors"]), "retries": manifest["retries"],
-            "hints": reload_hints(manifest)}
+    if tested:
+        manifest["itest"] = tested
+    if old is not None:
+        names = {f.get("flow") for f in kept}
+        manifest["console_errors"] += [e for e in old.get("console_errors", []) if e.get("flow") in names]
+        manifest["retries"] += [r for r in old.get("retries", []) if r.get("flow") in names]
+    write_json(os.path.join(out, "manifest.json"), manifest)
+    res = {"bundle": out, "files": len(manifest["files"]), "errors": manifest["errors"],
+           "page_errors": len(manifest["page_errors"]), "retries": manifest["retries"],
+           "hints": reload_hints(manifest)}
+    if old is not None:
+        res.update(retaken=[f["name"] for f in run], kept=len(kept), **({"all_because": why} if why else {}))
+    return res
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -1043,7 +1147,7 @@ def itest(root: str, did: str, tests: list[str] | None = None, out: str | None =
     finally:
         if st.get("started"):
             stack_down(root)
-    record = {"command": command, "tests": tests, "exit": r.returncode, "log": "itest.log",
+    record = {"command": command, "tests": tests, "exit": r.returncode, "log": "itest.log", "head": git(root, "rev-parse", "HEAD"),
               "seconds": round(time.time() - started, 1), "summary": tail(log, 12)[-1500:]}
     mpath = os.path.join(out, "manifest.json")
     manifest = read_json(mpath) if os.path.isfile(mpath) else {
@@ -1150,6 +1254,12 @@ def verify(root: str, did: str, bundle: str | None = None, pdir: str | None = No
             warnings.append("no before bundle: the after captures have nothing to compare with")
     if not m.get("files") and it is None:
         problems.append("the bundle holds no capture and no integration-test run")
+    dossier = find_dossier(root, did)  # a quick fix has none
+    rows = proof_checks.scenario_rows(section(dossier_text(root, did), "## Proof scenario")) if dossier else []
+    set_bad, set_warn = proof_checks.set_problems(bundle, m, proofs_conf(root)["forbid_text"], rows,
+                                                  None if m.get("phase") == "before" else os.path.join(home, "before"))
+    problems += set_bad
+    warnings += set_warn
     result = {"ok": not problems, "bundle": bundle, "phase": m.get("phase"), "head": m.get("head"),
               "images": images, "videos": videos, "itest": None if it is None else ("green" if it.get("exit") == 0 else "red"),
               "problems": problems, "warnings": warnings, "waived": waived, "retries": m.get("retries", []), "hints": reload_hints(m), "checked": now()}
@@ -1357,6 +1467,8 @@ def section_markdown(bundles: list[tuple[str, dict, dict]], links: dict, method:
                     cells.append(f"![{alt}](./{ref})")
                 else:
                     cells.append(f"[{f['file']}]({link})" if link else f"`{f['file']}` (not uploaded)")
+                if f.get("kept"):
+                    cells[-1] += f" (kept from `{f['kept'][:10]}`)"
             out.append(f"| {crit} | {flow} | {shot} | {vp} | {cells[0]} | {cells[1]} |")
     return "\n".join(out) + "\n"
 
@@ -1383,7 +1495,11 @@ def attach_bundles(root: str, did: str, bundle: str, pdir: str | None, member: b
     m = read_json(os.path.join(bundle, "manifest.json"))
     if m.get("phase") == "after" and os.path.isfile(os.path.join(before, "manifest.json")) and before != bundle:
         bv = os.path.join(before, "verify.json")
-        bundles.append((before, read_json(os.path.join(before, "manifest.json")), read_json(bv) if os.path.isfile(bv) else {}))
+        base = read_json(os.path.join(before, "manifest.json"))
+        shown = proof_checks.forbidden_problems(proof_checks.shots(before, base), proofs_conf(root)["forbid_text"])[0]
+        if shown:
+            raise Failure("the before bundle is published too; fix it before anything is attached: " + "; ".join(shown[:3]))
+        bundles.append((before, base, read_json(bv) if os.path.isfile(bv) else {}))
     bundles.append((bundle, m, v))
     return bundle, bundles
 
@@ -1603,6 +1719,13 @@ def attach(root: str, did: str, bundle: str, pr: str | None = None, dry_run: boo
                 errors.append(f"git commit of the captures: {(r.stderr or r.stdout).strip()[:200]}")
     if fallback_note:
         ticket_note = (ticket_note + " " + fallback_note).strip()
+    # The tracker cannot remove an upload, so the new comment says which earlier ones are out of date.
+    record = os.path.join(proofs_dir(root, did, pdir), "attached.json")
+    created = bundles[-1][1].get("created")
+    prior = read_json(record) if os.path.isfile(record) else None
+    if uploads and prior and prior["created"] != created:
+        ticket_note = (f"{ticket_note} These replace the {prior['count']} captures uploaded {prior['at']} "
+                       f"(head `{(prior.get('head') or '')[:10]}`).").strip()
     body = section_markdown(bundles, links, method, ticket, ticket_note, vrt_text, did if member else None)
     result = {"method": method, "ticket": ticket, "uploads": uploads, "ticket_note": ticket_note, "errors": errors,
               "pr": pr, "section": body}
@@ -1663,6 +1786,8 @@ def attach(root: str, did: str, bundle: str, pr: str | None = None, dry_run: boo
         if rc not in (0, 3):
             errors.append(f"tracker comment: {out}")
     result["ok"] = not errors
+    if uploads and not dry_run and not errors:
+        write_json(record, {"created": created, "head": bundles[-1][1].get("head"), "at": now(), "count": len(uploads)})
     if not dry_run:
         write_json(os.path.join(bundle, "attach.json"), {k: v for k, v in result.items() if k != "section"})
     return result
@@ -2199,7 +2324,29 @@ if sys.argv[1] == "attach":
                   "(https://tracker/save-done-desktop.png) | [save-done-desktop.png](https://tracker/save-done-desktop.png) |" in body, body)
             check("attach: the ticket gets one comment", open(calls).read().count("comment --ticket ENG-12") == 1)
             check("attach: the build-log line", attach_line(res).startswith("PROOFS: attached — 4 files to ENG-12; PR"))
+            check("attach: a first upload replaces nothing", "replace the" not in body)
+            man["created"] = "2026-01-01T00:00:00Z"
+            write_json(os.path.join(after, "manifest.json"), man)
+            res = attach(repo, "W-901", os.path.join(home, "after"))
+            check("attach: after a re-capture the comment says which uploads it replaces",
+                  "These replace the 4 captures uploaded" in res["section"], res["section"])
             check("attach: the dossier id stays out of the PR body", "W-901" not in body and ".discovery" not in body)
+            pj = read_json(prof_path)
+            pj["proofs"]["forbid_text"] = ["jo@example.test"]
+            write_json(prof_path, pj)
+            base_path = os.path.join(home, "before", "manifest.json")
+            base_man = read_json(base_path)
+            base_man["files"][0]["text"] = "shown.txt"
+            write_json(base_path, base_man)
+            with open(os.path.join(home, "before", "shown.txt"), "w") as f:
+                f.write("Signed in as jo@example.test")
+            try:
+                attach(repo, "W-901", os.path.join(home, "after"), dry_run=True)
+                check("attach: a before capture that shows forbidden text is refused", False)
+            except Failure as e:
+                check("attach: a before capture that shows forbidden text is refused", "before bundle" in str(e), str(e))
+            del pj["proofs"]["forbid_text"]
+            write_json(prof_path, pj)
             with open(fake_tracker, "w") as f:
                 f.write("import sys\nprint('tracker kind none', file=sys.stderr)\nsys.exit(3)\n")
             res = attach(repo, "W-901", os.path.join(home, "after"), pr="https://github.com/o/r/pull/5")
@@ -2297,6 +2444,142 @@ esac
                 check("attach refuses a bundle that failed its checks", False)
             except Failure:
                 pass
+
+            # the set checks reach verify, and `--since` keeps what a change cannot affect
+            since_dir = os.path.join(home, "after")
+            flows = [{"name": "save", "criterion": 1, "paths": ["web/save/*"], "expect": ["Saved"], "steps": [{"goto": "/s"}]},
+                     {"name": "list", "criterion": 1, "paths": ["web/list/*"], "steps": [{"goto": "/l"}]},
+                     {"name": "any", "criterion": 1, "steps": [{"goto": "/a"}]}]
+            conf = proofs_conf(repo)
+            conf["stack"]["seed_paths"] = ["seed/*"]
+            old = {"viewports": conf["gui"]["viewports"], "flows": {f["name"]: flow_record(f) for f in flows},
+                   "files": [{"kind": "image", "file": "save-done-desktop.png", "flow": n} for n in ("save", "list", "any")]}
+
+            def retaken(changed, old=old, conf=conf, flows=flows):
+                return [f["name"] for f in affected(flows, old, since_dir, changed, conf)[0]]
+
+            check("since: the flows whose paths changed, and the flows without paths",
+                  retaken(["web/list/page.tsx"]) == ["list", "any"] and retaken(["docs/x.md"]) == ["any"])
+            check("since: changed seed data retakes all", retaken(["seed/demo.sql"]) == ["save", "list", "any"])
+            unset = {**conf, "stack": {**conf["stack"], "seed_paths": []}}
+            check("since: with no seed_paths only the affected flows are retaken",
+                  retaken(["web/list/page.tsx"], conf=unset) == ["list", "any"]
+                  and retaken(["seed/demo.sql"], conf=unset) == ["any"])
+            edited = [dict(flows[0], expect=["Stored"]), *flows[1:]]
+            check("since: a changed GUI file that no flow names retakes all",
+                  retaken(["web/layout.tsx"], conf={**conf, "gui": {**conf["gui"], "paths": ["web/*"]}})
+                  == ["save", "list", "any"])
+            check("since: a changed flow is retaken", retaken([], flows=edited) == ["save", "any"])
+            check("since: a flow that had an error is retaken",
+                  retaken([], old={**old, "page_errors": [{"flow": "list"}]}) == ["list", "any"])
+            check("steps: `paths` and `expect` are lists", any("`paths`" in p for p in steps_problems(
+                {"flows": [{"name": "a", "criterion": 1, "paths": "web/*", "steps": [{"goto": "/"}]}]})))
+
+            man = read_json(os.path.join(since_dir, "manifest.json"))
+            man["flows"] = {"save": {"expect": ["Saved"]}}
+            man["files"][0]["text"] = "save-done-desktop.txt"
+            with open(os.path.join(since_dir, "save-done-desktop.txt"), "w") as f:
+                f.write("Settings not stored")
+            write_json(os.path.join(since_dir, "manifest.json"), man)
+            _fake(os.path.join(bindir, "ffmpeg"), "exit 0\n")
+            bad_set = verify(repo, "W-901")
+            check("verify: the set checks fail the bundle",
+                  not bad_set["ok"] and any("expected `Saved`" in p for p in bad_set["problems"]), json.dumps(bad_set["problems"]))
+
+            # a --since run with nothing to retake needs no stack and no driver, and keeps every capture
+            profile_doc["proofs"]["stack"]["seed_paths"] = ["seed/*"]
+            with open(prof_path, "w") as f:
+                json.dump(profile_doc, f)
+            spec_flows = [{"name": "save", "criterion": 1, "paths": ["web/save/*"],
+                           "steps": [{"goto": "/s"}, {"wait_for": "main >> h1"}, {"screenshot": "done"}]}]
+            write_json(os.path.join(home, "steps.json"), {"flows": spec_flows})
+            man.update(phase="after", head=git(repo, "rev-parse", "HEAD"), flows={"save": flow_record(spec_flows[0])},
+                       viewports=proofs_conf(repo)["gui"]["viewports"], errors=[], page_errors=[])
+            man["files"] = man["files"][:1]
+            write_json(os.path.join(since_dir, "manifest.json"), man)
+            real_tool, globals()["tool"] = tool, lambda root, name: "/bin/false"
+            try:
+                res = capture(repo, "W-901", "after", since="")
+            finally:
+                globals()["tool"] = real_tool
+            kept = read_json(os.path.join(since_dir, "manifest.json"))
+            check("since: an unaffected capture is kept, marked, and its old verdict removed",
+                  res["retaken"] == [] and res["kept"] == 1 and kept["files"][0]["kept"] == man["head"]
+                  and os.path.isfile(os.path.join(since_dir, "save-done-desktop.txt"))
+                  and not os.path.exists(os.path.join(since_dir, "verify.json")), json.dumps(res))
+            profile_doc["proofs"]["stack"]["seed_paths"] = []
+            with open(prof_path, "w") as f:
+                json.dump(profile_doc, f)
+            note = io.StringIO()
+            with contextlib.redirect_stderr(note):
+                res = capture(repo, "W-901", "after", since="")
+            check("since: with no seed_paths the captures are kept and one note says a seed change cannot be seen",
+                  res["kept"] == 1 and note.getvalue().count("cannot see a seed change") == 1, note.getvalue())
+            conf_all = []
+            real_stack, globals()["stack_up"] = stack_up, lambda root: conf_all.append(1) or (_ for _ in ()).throw(Failure("stop"))
+            real_tool, globals()["tool"] = tool, lambda root, name: "/bin/false"
+            real_pw, globals()["ensure_playwright"] = ensure_playwright, lambda *a: {}
+            try:
+                capture(repo, "W-901", "after", since="", retake_all=True)
+            except Failure:
+                pass
+            finally:
+                globals()["stack_up"], globals()["tool"], globals()["ensure_playwright"] = real_stack, real_tool, real_pw
+            check("since: --retake-all takes an unaffected flow again",
+                  conf_all == [1] and not os.path.exists(os.path.join(since_dir, "save-done-desktop.txt")))
+            profile_doc["proofs"]["stack"]["seed_paths"] = ["seed/*"]
+            with open(prof_path, "w") as f:
+                json.dump(profile_doc, f)
+            check("the proof section marks a kept capture",
+                  "(kept from `" in section_markdown([(since_dir, kept, {})], {}, "ticket-links", None, "", None))
+            # the phase runs `itest` before the after capture: the capture keeps the record and log of this head
+            # (a flow of the base only, so neither capture needs the driver)
+            write_json(os.path.join(home, "steps.json"), {"flows": [dict(spec_flows[0], phases=["before"])]})
+            itest(repo, "W-901")
+            for since, how in ((None, "a full capture"), ("", "--since")):
+                capture(repo, "W-901", "after", since=since)
+                got = read_json(os.path.join(since_dir, "manifest.json")).get("itest")
+                check(f"itest: {how} keeps the record and the log of the same head",
+                      bool(got) and got["exit"] == 0 and os.path.isfile(os.path.join(since_dir, "itest.log")), repr(got))
+            def no_stack(root):
+                raise Failure("stop")
+
+            def stopped(since):
+                real = stack_up, tool, ensure_playwright
+                globals().update(stack_up=no_stack, tool=lambda root, name: "/bin/false", ensure_playwright=lambda *a: {})
+                try:
+                    capture(repo, "W-901", "after", since=since)
+                    return False
+                except Failure:
+                    return True
+                finally:
+                    globals().update(zip(("stack_up", "tool", "ensure_playwright"), real))
+
+            write_json(os.path.join(home, "steps.json"), {"flows": spec_flows})
+            itest(repo, "W-901")
+            stopped(None)
+            left = read_json(os.path.join(since_dir, "manifest.json"))
+            check("itest: a capture that fails keeps the record, and the bundle does not verify",
+                  "itest" in left and not verify(repo, "W-901")["ok"], json.dumps(left))
+            # a commit after the bundle, then `--since HEAD`: the bundle's own head still counts
+            left.update(errors=[], flows={"save": flow_record(spec_flows[0])}, viewports=proofs_conf(repo)["gui"]["viewports"],
+                        files=[{"kind": "image", "file": "itest.log", "flow": "save"}])
+            write_json(os.path.join(since_dir, "manifest.json"), left)
+            os.makedirs(os.path.join(repo, "web", "save"), exist_ok=True)
+            with open(os.path.join(repo, "web", "save", "page.tsx"), "w") as f:
+                f.write("x\n")
+            git(repo, "add", "web")
+            git(repo, "-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-qm", "page")
+            check("since: a later REV does not keep a capture an earlier commit changed", stopped("HEAD"))
+            write_json(os.path.join(home, "steps.json"), {"flows": [dict(spec_flows[0], phases=["before"])]})
+            stale = read_json(os.path.join(since_dir, "manifest.json"))
+            stale["itest"] = dict(stale.get("itest") or {}, head="0" * 40)
+            write_json(os.path.join(since_dir, "manifest.json"), stale)
+            capture(repo, "W-901", "after")
+            check("itest: a capture drops the record and the log of another head",
+                  "itest" not in read_json(os.path.join(since_dir, "manifest.json"))
+                  and not os.path.exists(os.path.join(since_dir, "itest.log")))
+            os.remove(os.path.join(home, "steps.json"))
 
             # steps validation and the capture without a driver
             check("steps: a flow with no criterion is refused", any("criterion" in p for p in steps_problems(
@@ -2445,6 +2728,30 @@ esac
                     "save-done-desktop.png", "save-done-mobile.png", "save-start-desktop.png", "save-start-mobile.png"],
                       json.dumps(m["errors"]) + str(shots))
                 check("playwright smoke: the stack is down again", not stack_status(repo)["up"])
+                texts = [t for _, t in proof_checks.shots(res["bundle"], m)]
+                check("playwright smoke: each shot has its page text", len(texts) == 4 and all(t and "Settings" in t for t in texts),
+                      repr(texts))
+                two = {"login": False, "flows": [{
+                    "name": n, "criterion": 1, "paths": [f"web/{n}/*"], "viewports": ["desktop"], "steps": [
+                        {"goto": "/index.html"}, {"wait_for": "main >> h1"},
+                        {"screenshot": {"name": "page", "unchanged": n == "two"}}]} for n in ("one", "two")]}
+                write_json(os.path.join(home, "steps.json"), two)
+                capture(repo, "W-901", "after")
+                os.makedirs(os.path.join(repo, "web", "one"))
+                with open(os.path.join(repo, "web", "one", "page.tsx"), "w") as f:
+                    f.write("x\n")
+                res = capture(repo, "W-901", "after", since="")
+                m = read_json(os.path.join(res["bundle"], "manifest.json"))
+                check("playwright smoke: --since retakes the affected flow and keeps the other",
+                      res["retaken"] == ["one"] and res["kept"] == 1 and not m["errors"]
+                      and sorted((f["flow"], bool(f.get("kept")), bool(f.get("unchanged"))) for f in m["files"])
+                      == [("one", False, False), ("two", True, True)]
+                      and verify(repo, "W-901", res["bundle"])["ok"], json.dumps(res) + json.dumps(m["files"]))
+                shutil.rmtree(os.path.join(repo, "web"))
+                write_json(os.path.join(home, "steps.json"), {"login": False, "flows": [{
+                    "name": "save", "criterion": 1, "before": "start", "steps": [
+                        {"goto": "/index.html"}, {"wait_for": "main >> h1"}, {"screenshot": "start"}, {"click": "#save"},
+                        {"wait_for": "main >> #msg:has-text('Saved')"}, {"screenshot": "done"}]}]})
                 rep = replay(repo, "W-901", os.path.join(td, "replay"))
                 check("replay: the saved steps and tests run into a new bundle",
                       read_json(os.path.join(td, "replay", "manifest.json"))["phase"] == "replay"
@@ -2580,6 +2887,11 @@ def main() -> int:
     p.add_argument("--steps")
     p.add_argument("--out")
     p.add_argument("--keep-stack", action="store_true")
+    p.add_argument("--since", nargs="?", const="", metavar="REV",
+                   help="after only: retake the flows whose `paths` match a file changed since the head of the bundle (or "
+                        "since REV, if earlier), and the flows without `paths`; keep the other captures")
+    p.add_argument("--retake-all", action="store_true",
+                   help="with --since: retake every flow, when the demo data or the seed changed")
     p.add_argument("--no-warmup", action="store_true", help="skip the throwaway pass that compiles dev-server routes")
     p.add_argument("--no-preflight", action="store_true",
                    help="skip the route check (each goto requested once under the proof login before any screenshot)")
@@ -2644,7 +2956,7 @@ def main() -> int:
                 print(json.dumps(stack_status(a.root)))
         elif a.cmd == "capture":
             res = capture(a.root, a.dossier, a.phase, a.steps, a.out, a.keep_stack, a.proofs_dir,
-                          warmup=not a.no_warmup, check_routes=not a.no_preflight)
+                          warmup=not a.no_warmup, check_routes=not a.no_preflight, since=a.since, retake_all=a.retake_all)
             print(json.dumps(res, indent=2))
             return 0 if not res["errors"] else 1
         elif a.cmd == "itest":

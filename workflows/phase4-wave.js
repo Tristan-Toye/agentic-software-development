@@ -61,6 +61,7 @@ const modelFor = (agentType) => AGENT_MODELS[agentType] || { model: 'sonnet', ef
 //                 an agent runs.
 //   kind          the agent kind, for verify_return.py --report. An implementer's return is also measured
 //                 (verify_return.py --facts): an open fact flags it `facts`.
+//   fileGates     optional: the file-level gates file (verify_return.py --file-gates, #489)
 //   mode          `fix` for an implementer in MODE: fix (compose_payloads.py --crs sets it): its report must carry SWEEP: lines
 //   contractHash, contractFiles   both together or neither, for the contract-hash check;
 //                 contractHash is the full 64-hex CONTRACT_HASH (a prefix is refused at
@@ -183,6 +184,7 @@ function verifyArgs(item, reportPath, report) {
   const shared = siblingsOwned(item)
   if (shared.length) cmd.push('--shared-tree', shared.join(','))
   if (item.preexisting) cmd.push('--preexisting', item.preexisting)
+  if (item.fileGates) cmd.push('--file-gates', item.fileGates)
   const orchestratorPaths = csv(item.orchestratorPaths)
   if (orchestratorPaths) cmd.push('--orchestrator-paths', orchestratorPaths)
   if (item.contractHash) cmd.push('--contract-hash', item.contractHash, '--contract-files', csv(item.contractFiles))

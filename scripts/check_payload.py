@@ -301,8 +301,13 @@ FIELDS: dict[str, dict[str, set[str]]] = {
             "CONTEXT_DOCS", "ARBITRATIONS", "PRIOR_CRS", "RULES", "SIGNALS",
             # a pass over product code: the question sets it must answer, its context map and its diff file
             "QUESTION_SETS", "CONTEXT_MAP", "DIFF",
+            # what the change is for; for a pass over the whole change its journeys, their page texts, the
+            # dossier's REUSE lines and the sibling branches' changes
+            "BRIEF", "JOURNEY", "PAGE_TEXTS", "REUSE", "SIBLINGS",
+            # a /fix-pr-comments round: the list of the owner's findings the pass gives a verdict on
+            "FINDINGS",
             # LENS: proof (and ux, optionally) — the captures, the base captures and the customer-data level
-            "CAPTURES", "BEFORE", "DATA_CHECK",
+            "CAPTURES", "BEFORE", "DATA_CHECK", "SCENARIO",
             # LENS: plan, the /plan Phase 7 product-coherence review
             "PRODUCT_MODEL", "ADR_INDEX", "RELATED_DOSSIERS", "READER",
             # layers 2 and 3 of the standards, and the profile's glossary (a pass that asks the style set)
@@ -571,7 +576,7 @@ def _load_script(name: str):
 
 # A pass over product code reads the change of its part: the diff, the dossier and the context map are its
 # subject matter, SIGNALS are the places the scripts marked, and QUESTION_SETS says what it must answer.
-# The passes are the rows of one table, review_shards.LAYOUTS; a pass added there is a lens here.
+# The passes are the rows of review_shards' tables; a pass added there is a lens here.
 PASS_FIELDS = frozenset({
     "SCOPE", "CONTRACT", "RUN_EVIDENCE", "CRITERIA", "CONTEXT_DOCS", "ARBITRATIONS", "RULES",
     "DOSSIER", "DIFF", "CONTEXT_MAP", "SIGNALS", "QUESTION_SETS",
@@ -688,7 +693,7 @@ ASSIGNMENT = re.compile(r"\b(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*[:=]\s*(?P<value>
 VERBATIM_FIELDS = (
     "CRITERIA", "CONTRACT", "DOSSIER-EXCERPTS", "STYLE_SAMPLE", "SUPPORT",
     "FAILURES", "CRS", "CR_EXCERPTS", "PRIOR_CRS", "RUN_EVIDENCE", "CHECKLIST_RULES", "FORMAT",
-    "PROBLEM", "APPROACH", "ERRORS", "BASE_LINES",
+    "PROBLEM", "APPROACH", "ERRORS", "BASE_LINES", "BRIEF", "JOURNEY", "SCENARIO", "REUSE",
 )
 # #362: the fields whose text is quoted material (verbatim contract text, evidence, excerpts):
 # neither the path-existence check nor the partial-read heuristic reads it as an instruction.
@@ -2760,11 +2765,16 @@ def _selftest_cases() -> int:
     case("#159: a pass over product code requires SIGNALS in round 1",
          design, "reviewer", True, "SIGNALS", host="claude")
     case("a pass with its signals lints clean", design + signals, "reviewer", False, host="claude")
+    case("a findings round: the pass takes FINDINGS",
+         design + signals + "FINDINGS: {REAL}/scripts/check.py\n", "reviewer", False, host="claude")
     case("#159: a check round with PRIOR_CRS needs no SIGNALS",
          design.replace("ROUND: 1", "ROUND: 2") + "PRIOR_CRS: |\n  CR-1: x\n",
          "reviewer", False, host="claude")
     case("#159: round 2 without PRIOR_CRS still requires SIGNALS",
          design.replace("ROUND: 1", "ROUND: 2"), "reviewer", True, "SIGNALS", host="claude")
+    case("a proof scenario may name routes and a shell variable: it is pasted dossier text",
+         design + signals + "SCENARIO: |\n  Open /invoices/new, post to /api/invoices/pay with ${TOKEN}.\n",
+         "reviewer", False, host="claude")
     for lens in PASS_LENSES:
         case("every pass of the layout table is a lens: %s" % lens,
              design.replace("LENS: design", "LENS: %s" % lens) + signals, "reviewer", False, host="claude")

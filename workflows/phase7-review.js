@@ -1,6 +1,6 @@
 export const meta = {
   name: 'phase7-review',
-  description: 'One /work-on Phase 7 review round: the passes over product code (defects and design on each scope shard, or the four passes of the deep layout) and the tests lens when due run concurrently through the reviewer agent and return their change requests, defects and contract objections in a compact structured form, with each full document kept in a file and every noticed issue logged.',
+  description: 'One /work-on Phase 7 review round: the passes over product code (defects on each scope shard with reuse and journey over the whole change, or the four passes of the deep layout) and the tests lens when due run concurrently through the reviewer agent and return their change requests, defects and contract objections in a compact structured form, with each full document kept in a file and every noticed issue logged.',
   phases: [{ title: 'Review' }, { title: 'Keep' }],
 }
 
@@ -27,16 +27,16 @@ const AGENT_MODELS = {
 const modelFor = (agentType) => AGENT_MODELS[agentType] || { model: 'sonnet', effort: 'high' }
 
 // Claude Code only. The orchestrator composes and lints each reviewer payload as today and
-// calls this workflow once per round and scope shard (round 1: the passes the shard plan names, two by default and four in the
-// deep layout, and the tests lens when due; the proof lens is spawned beside this call, never through it; a check round: only
+// calls this workflow once per round and scope shard, and once for the passes over the whole change (round 1: the passes the
+// shard plan names and the tests lens when due; the proof lens is spawned beside this call, never through it; a check round: only
 // the passes with an open CR). It writes the CR ledger from the compact result; the full document is
 // read only when it composes the fix implementer's payload, which carries it byte for byte.
 //
 // args: a JSON value (a JSON-encoded string of it is parsed; one that does not parse is refused)
 //   [{ lens, label, payloadPath, payloadSha256, round, reportDir, agentType? }]
-//   lens        a pass over product code ('defects' | 'design', or 'architecture' | 'simplicity' | 'surface' in the deep
-//               layout: scripts/review_shards.py LAYOUTS) or 'tests'
-//   label       e.g. 'r1 design', or 'r1 design s2' for shard 2
+//   lens        a pass over product code ('defects', 'reuse', 'journey' or 'whole'; 'defects' | 'architecture' |
+//               'simplicity' | 'surface' in the deep layout: scripts/review_shards.py PASS_LENSES) or 'tests'
+//   label       e.g. 'r1 reuse', 'r1 defects s2' for shard 2, or 'r1 journey s3' for journey pass 3
 //   payloadPath   the linted reviewer final, absolute, under <X>/.agent-staging/
 //   payloadSha256 its hash; the reviewer reads the file itself, so args stay small and the
 //                 launch approvable. The plugin's spawn guard checks the file against it.
@@ -44,8 +44,8 @@ const modelFor = (agentType) => AGENT_MODELS[agentType] || { model: 'sonnet', ef
 //   reportDir   absolute directory, outside any repository's tracked files, where the
 //               verbatim document is kept (<X>/.agent-staging/reviews)
 //   agentType   default 'agentic-software-development:reviewer'
-//   shard       optional, 1..99: the shard of the scope this item reviews (scripts/review_shards.py). A lens runs once
-//               per shard, each shard in its own call. From shard 2 on the ledger ids carry the shard:
+//   shard       optional, 1..99: the shard of the scope this item reviews, or the number of its pass over the whole
+//               change (scripts/review_shards.py). A lens runs once per shard, each shard in its own call. From shard 2 on the ledger ids carry the shard:
 //               CR-<lens>-<shard * 100 + n>; shard 1 keeps CR-<lens>-<n>. DEFECT and OBJECTION ids are made the same way.
 //   rest        optional, true on the follow-up pass over the locations a lens did not reach (a payload composed with
 //               --scope-rest): its ledger ids start 50 higher, so they never repeat the first pass's.
@@ -68,7 +68,7 @@ const modelFor = (agentType) => AGENT_MODELS[agentType] || { model: 'sonnet', ef
 //             defects: [{ id, ledger_id, location, input, missing }],
 //             objections: [{ id, ledger_id, severity, location, claim, proposed, moves, missing, line }], objections_logged,
 //             sets: [{ name, checked, result }],
-//             answers: [{ id, ledger_id, status, detail }], unreached, out_of_round, notes, document_path,
+//             answers: [{ id, ledger_id, status, detail }], findings: [{ id, verdict, detail }], unreached, out_of_round, notes, document_path,
 //             noticed: [{ location, kind, issue, line }], noticed_logged, lens_logged, lens_command }]
 // Each return writes one build-log line, `REVIEW-LENS: r<round> <lens>[ s<shard>@<plan>[ rest]] — <verdict>, <n> requests,
 // <k> unreached`. The script that writes it reads the shard and its plan from the payload the lens was given, never
@@ -83,6 +83,7 @@ const modelFor = (agentType) => AGENT_MODELS[agentType] || { model: 'sonnet', ef
 // `objections` are findings whose fix moves a contract member, a behaviour or a test. `line` is the build-log line of
 // each; the gate (scripts/fact_gate.py, kind `objection`) holds the change until the contract is amended or a ruling
 // answers it, so none is lost and none goes to the fix implementer as it stands. `sets` is the pass's answer per question set.
+// `findings` is the verdict per row of the payload's FINDINGS list (a /fix-pr-comments round), empty without that field.
 // A lens that died has reviewed nothing: verdict 'died', never 'PASS'. A lens that answered
 // PASS but lists SCOPE locations it did not reach is 'incomplete', never 'PASS'.
 
@@ -334,6 +335,18 @@ const REVIEW_SCHEMA = {
         },
       },
     },
+    findings: {
+      type: 'array',
+      items: {
+        type: 'object',
+        required: ['id', 'verdict'],
+        properties: {
+          id: { type: 'string' },
+          verdict: { type: 'string', enum: ['closed', 'not closed', 'fix wrong'] },
+          detail: { type: 'string' },
+        },
+      },
+    },
     unreached: { type: 'array', items: { type: 'string' } },
     sets: {
       type: 'array',
@@ -371,12 +384,12 @@ const KEEP_SCHEMA = {
 }
 
 const RETURN_FORM =
-  '\n\nReturn your result as the structured object. verdict: PASS or CHANGES-REQUIRED. crs: one entry per CR section of your document, with id (CR-1, CR-2, ...; a follow-up keeps its own heading id), severity (blocking or should-fix), location (path:line) and claim (the one-line requirement from its heading); the DEFECT and OBJECTION sections are read from the document, so do not list them here. sets: one entry per question set your payload names in QUESTION_SETS, with name, checked (what you checked, one clause; for security one clause per SECURITY-TRIGGERS category) and result (clean, the ids you filed, or NOTICED); empty when the payload names none and on a re-review. answers: on a re-review, one entry per prior CR with status resolved or not-resolved and a short detail; otherwise empty. unreached: every SCOPE location you did not read in full, exactly as your UNREACHED line names it; empty when that line says none. noticed: one entry per issue of your NOTICED lines, with location (path:line), kind and issue (one sentence: what is wrong and what it causes); empty when NOTICED says none. notes: your notes, at most three lines. document: the complete change-request document, exactly as your Output section specifies, character for character, and empty when you reply PASS.'
+  '\n\nReturn your result as the structured object. verdict: PASS or CHANGES-REQUIRED. crs: one entry per CR section of your document, with id (CR-1, CR-2, ...; a follow-up keeps its own heading id), severity (blocking or should-fix), location (path:line) and claim (the one-line requirement from its heading); the DEFECT and OBJECTION sections are read from the document, so do not list them here. sets: one entry per question set your payload names in QUESTION_SETS, with name, checked (what you checked, one clause; for security one clause per SECURITY-TRIGGERS category) and result (clean, the ids you filed, or NOTICED); empty when the payload names none and on a re-review. answers: on a re-review, one entry per prior CR with status resolved or not-resolved and a short detail; otherwise empty. findings: only when your payload carries FINDINGS, one entry per row of that list triaged fix, with its id, verdict (closed, not closed or fix wrong) and detail (path:line and why), also on PASS. unreached: every SCOPE location you did not read in full, exactly as your UNREACHED line names it; empty when that line says none. noticed: one entry per issue of your NOTICED lines, with location (path:line), kind and issue (one sentence: what is wrong and what it causes); empty when NOTICED says none. notes: your notes, at most three lines. document: the complete change-request document, exactly as your Output section specifies, character for character, and empty when you reply PASS.'
 
 const sq = (value) => "'" + String(value == null ? '' : value).replace(/'/g, "'\\''") + "'"
 const slug = (value) => String(value).replace(/[^\w.-]+/g, '_')
 
-const bad = (why) => [{ label: 'phase7-review', lens: '', round: 0, verdict: 'died', crs: [], defects: [], objections: [], objections_logged: false, sets: [], answers: [], unreached: [], out_of_round: [], notes: why, document_path: '', noticed: [], noticed_logged: false, lens_logged: false, lens_command: '' }]
+const bad = (why) => [{ label: 'phase7-review', lens: '', round: 0, verdict: 'died', crs: [], defects: [], objections: [], objections_logged: false, sets: [], answers: [], findings: [], unreached: [], out_of_round: [], notes: why, document_path: '', noticed: [], noticed_logged: false, lens_logged: false, lens_command: '' }]
 
 // A JSON-encoded string of the lens array runs as the parsed value. A string that does not parse,
 // or parses to something other than an array, is refused by naming the slip: an args-shape defect
@@ -616,6 +629,7 @@ function keep(reviewed, kept) {
     sets: setsOf(out, doc),
     payload_last: payloadLast,
     answers: out && Array.isArray(out.answers) ? out.answers.map((a) => Object.assign({}, a, { ledger_id: ledgerId(a && a.id) })) : [],
+    findings: out && Array.isArray(out.findings) ? out.findings : [],
     unreached,
     // #893: unreached rows outside the footprint of a check round: not part of the round, no rest pass.
     out_of_round: outOfRound,
@@ -636,7 +650,7 @@ for (const r of reviewedAll) if (r) r.assessed = assess(r)
 const kept = await writeAll(reviewedAll.filter((r) => r && (hasDoc(r) || scripted(r))))
 const results = reviewedAll.map((r) => (r ? keep(r, kept) : null))
 return args.map((item, i) => results[i] || {
-  label: item.label, lens: item.lens, round: item.round || 0, verdict: 'died', crs: [], defects: [], objections: [], sets: [], answers: [], unreached: [], out_of_round: [],
+  label: item.label, lens: item.lens, round: item.round || 0, verdict: 'died', crs: [], defects: [], objections: [], sets: [], answers: [], findings: [], unreached: [], out_of_round: [],
   notes: 'the lens died or was skipped: it reviewed nothing, resume it from its transcript or re-spawn it', document_path: '',
   objections_logged: false, noticed: [], noticed_logged: false, lens_logged: false, lens_command: '',
 })

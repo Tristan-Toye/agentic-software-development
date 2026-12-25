@@ -46,6 +46,7 @@ one above it. Work in one fresh worktree per
 head branch, `../<repo>-<ID>-merge`, made from `origin/<head>`
 (`.worktree-setup.sh` when the repository has one). Never reuse a worktree
 that holds uncommitted work.
+In each, run `python3 ${PLUGIN_ROOT}/scripts/restore_contract_docs.py --root <worktree> --dossier <ID>` before the merge and again right after `git merge`, before anyone reads a conflict, so conflicts are resolved with each contract in the code; a non-zero exit stops the round.
 
 A stack under the profile's `delivery.tests_pr: stacked` has the dossier's tests
 PR (`tests_pr:`) on top of its functional PR: the functional branch is below it,
@@ -57,7 +58,7 @@ functional branch.
 
 ## Step 2 — Merge the base in, keep both sides
 
-For the bottom pull request: `before=$(git rev-parse HEAD)` (Step 4 needs it), then `git merge --no-ff origin/<base>` (the stub).
+For the bottom pull request: `before=$(git rev-parse HEAD)` (Step 4 needs it), then `git merge --no-ff origin/<base>` (the stub, or the blocker's branch the pull request is stacked on).
 For each one above it: merge its updated base (the head below it) the same
 way, after that one is pushed. Then resolve each conflict:
 
@@ -134,11 +135,15 @@ Do not patch around it.
 
 ## Step 3 — Prove it
 
+This command runs no review pass: the gates and tests below are its proof. When
+`/work-on` started it, `/work-on` reviews the merge's delta (`phase-9`, step 1).
+
 Run the round check on the touched paths (`run_gates.py --round
---affected-since <head before the merge>`; never the full list, the PR's CI runs it) and the tests of the
-packages the conflicts touched, plus the dossier's own new tests
-(`run_tests.py`; `--vm` where the repository needs it). After merging the base
-in, also run the tests of every package that both the base and this stack
+--affected-since <head before the merge>`; never the full list, the PR's CI runs it) and the base-merge tests
+of `references/work-on/phase-7.md`, "A round after the first", for the files the
+conflicts touched, plus the dossier's own new tests (`run_tests.py`; `--vm` where
+the repository needs it). After merging the base
+in, also run the affected tests (under `full`: every package's tests) of what both the base and this stack
 changed since they split (`git diff --name-only <merge-base>..origin/<base>`
 against the same diff of the head). This applies even where no line
 conflicted, because the base's new code and tests meet this change there. A
@@ -171,7 +176,9 @@ way Step 2b fixes one, then pushed and waited for again. A check that is still
 pending at the timeout, or red for a cause the change did not make, goes into
 the note. Remove the worktrees. Post one note: which pull requests conflicted, in which
 files, how each was resolved, and the test and gate results. Under the runner,
-end with `RUNNER: DONE`; the merge queue merges next.
+end with `RUNNER: DONE`; the merge queue merges next. When another command of
+this session started this one (`/work-on` on a conflicting PR), do not: go back
+to that command's next step, which is not finished yet.
 
 ### The stub's own pull request
 

@@ -74,7 +74,9 @@ before the contract commit: the stubs fail loudly, so a page that calls a
 stubbed member shows an error instead of the base.
 
 1. **Write the proof script**, `.discovery/proofs/<ID>/steps.json`, one flow
-   per GUI criterion (format below). A flow walks the path a person takes to
+   per GUI criterion and one per journey of `## Proof scenario` (each names the
+   criterion it walks through; format below; a journey's flow name holds the
+   journey id, `j1-pay-invoice`, so the review finds its page texts). A flow walks the path a person takes to
    see the criterion. At the base the new element does not exist, so the flow
    names its `before` shot: the before run stops there. A flow for a page the
    change adds takes `"phases": ["after"]`.
@@ -99,7 +101,8 @@ stubbed member shows an error instead of the base.
    `proofs.login` when the profile names it, warms up (below), runs each flow at each viewport of
    `proofs.gui.viewports` (desktop 1440 and mobile 390 by default), writes
    `.discovery/proofs/<ID>/before/` with `manifest.json`, and stops the stack
-   it started.
+   it started. Each screenshot has its page text (`innerText`, so without the
+   values of form fields) in a `.txt` file beside it.
 
    **Warm-up.** A dev server compiles each route on its first request, which
    can outlast the step timeouts and mark the first capture errored. So
@@ -201,6 +204,30 @@ some viewports only, and `"video": true` for behaviour that depends on time
 flow. A flow with no `screenshot` step gets one at its end. Files are named
 `<flow>-<shot>-<viewport>.png` and `<flow>-<viewport>.webm`.
 
+A flow also takes four lists, which `verify` and `capture --since` use (they
+are read from the bundle, so capture again after editing one):
+
+- `expect` and `forbid`: text its last screen shows, and must not show. Take
+  them from the `## Proof scenario` table when the dossier has one (the figures
+  of each entity that screen shows), so every screen is checked against the one
+  planned set. Page text holds no form-field value and nothing drawn in an
+  image, canvas, iframe or shadow root, and it does hold the options of a closed
+  `<select>`: name only text these rules can find.
+- `paths`: globs of the source files its screens render, shared components
+  included, from the criterion's files, and of the server code whose data they
+  show. A flow without it is always retaken.
+- `agreement_ok`: `"<entity>: <label>"` for an agreement warning you looked at
+  in the capture and found right (a table whose labels are column headers), so
+  it is not listed again.
+
+A screenshot that is meant to equal another says so:
+`{"screenshot": {"name": "after-cancel", "unchanged": true}}`.
+
+**Widths.** Capture phone width for the flows the scenario's `Phone width:` line
+names; with no scenario, for the flows that change layout and for the main
+journey. Every other flow takes `"viewports": ["desktop"]`, because both widths
+for every screen doubles the captures a person has to read.
+
 The driver is `scripts/proof_driver.mjs`. It runs on node with the
 repository's own Playwright, resolved from `proofs.gui.playwright_from`; it
 needs no browser tool of the session, so a runner session (`claude -p`) takes
@@ -235,7 +262,13 @@ When the suite is first green (Phase 6), before the review:
    (Phase 2, step 2) runs here too: a route that answers 404 or sends the proof login to
    sign-in stops the capture before any screenshot.
 3. **Check.** `proof_run.py verify --root <X> --dossier <ID> --log <live dossier>`
-   writes `PROOF-VERIFY:`. Every problem it lists is fixed before the review:
+   writes `PROOF-VERIFY:`. It also checks the set: `proofs.forbid_text`, each
+   flow's `expect` and `forbid`, identical images (within a flow, and before
+   against after), and each `label: value` in the entity table of
+   `## Proof scenario` (entity in the first column) wherever a capture shows that
+   entity and label. Open the image for every agreement and same-image entry in
+   `warnings`; a real one is a problem like the others.
+   Every problem it lists is fixed before the review:
    a step that failed, a page error, a PNG of the wrong width, a video that
    ffprobe or ffmpeg refuses, a red integration run. A missing before capture
    is a warning, not a problem. A page error that the change did not cause
@@ -260,8 +293,9 @@ Checkpoint as `Phase 6 — proofs after`.
 In the first review round, spawn the `proof` lens beside the review passes, in
 the same message, when the after bundle has a capture. It is a separate spawn,
 never an item of the `phase7-review` workflow call: that call takes the passes
-of one scope shard, and `tests` when it is due. So round 1 of a change with
-one shard has the two passes, `tests` when due, and the proof lens:
+of one scope shard or those over the whole change, and `tests` when it is due.
+So round 1 of a change with one shard has `defects`, `whole`, `tests` when due,
+and the proof lens:
 
 ```
 python3 ${PLUGIN_ROOT}/scripts/compose_payloads.py --kind reviewer --dossier <live dossier> --root <X> \
@@ -272,16 +306,27 @@ python3 ${PLUGIN_ROOT}/scripts/compose_payloads.py --kind reviewer --dossier <li
 Lint it and paste it as the spawn prompt like every other lens
 (`compose_payloads.py --emit-prompt <final>`).
 
-It gets the captures and the criteria, never the code or the diff
-(`references/reviewer-lenses/proof.md`). Log one line per finding:
+It gets the captures with their page texts, the criteria and the proof
+scenario, never the code or the diff (`references/reviewer-lenses/proof.md`).
+Log one line per finding:
 `PROOF-REVIEW: PROOF-<n> <kind> — <capture> — <one line> — <blocking|warn>`.
 Route each blocking finding:
 
 | Kind | Who acts |
 |---|---|
-| `wrong-behaviour`, `regression`, `broken-ui`, `error-overlay` | The implementation: a Phase 7 fix round (`implementer MODE: fix`), the finding as its change request. Capture and check again after the fix. |
+| `wrong-behaviour`, `regression`, `broken-ui`, `error-overlay`, `inconsistent` | The implementation: a Phase 7 fix round (`implementer MODE: fix`), the finding as its change request; the seed instead when the data is what disagrees. Capture and check again after the fix. |
 | `missing-proof`, `capture-defect` | You: fix the step list, capture and check again. |
 | `customer-data` | Nothing is uploaded. Find where the data came from (the seed, a fixture), remove it, capture and check again. |
+
+After a fix round, a merge or an owner round, capture by `phase-7`, "A round
+after the first" (`capture --since`): it
+retakes only the flows the change since the last capture can affect (by `paths`;
+all of them when a file of `proofs.stack.seed_paths` changed, or a GUI file that
+no flow's `paths` names) and marks the others `kept`. A round that changed the demo data affects every flow: where
+`seed_paths` does not name the file, add `--retake-all`. `verify` still checks the whole set. A finding that stays on a kept capture means
+that flow's `paths` misses a file: add it and capture with `--since <the sha
+before the fix>`. A capture keeps the integration-test record
+of its own head only, so after a new commit run `itest` again.
 
 A re-capture of the base state for this lens uses a throwaway worktree, never
 `X`, while any lens runs (the rule above).
@@ -335,6 +380,9 @@ After the PR exists and its CI has run (Phase 9, step 4), before `status: pr`:
    - `commit:<dir>`: the captures are committed on the branch under
      `<dir>/<ticket>/before|after/`, and the section links them there. Push the
      commit with the branch.
+
+   The tracker cannot remove an upload, so after a re-capture the new comment
+   says which earlier captures it replaces.
 
    Under `tracker.via: mcp` a script cannot reach the tracker, so the session
    uploads. Do it in three turns, whatever the number of captures:

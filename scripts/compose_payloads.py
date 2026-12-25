@@ -108,7 +108,9 @@ nothing is written. A CR's `- Tests:` entries (the proving test's file or projec
 `--group-conflicts` turns such a CONFLICT into one package (`GROUPED: P2 into P1 ...`). `--package-worktrees`
 gives each fix package its own worktree `<X>-<CODE>` on branch `<branch>-<code>` (the /work-on shape; the wave
 args carry that root and branch, so phase4-wave runs the packages concurrently) and merge_packages.py
-`--wave-args` merges them back. Fix payloads' TEST_COMMAND runs `run_gates.py --affected-since <base>` only;
+`--wave-args` merges them back. It does so for two or more packages when no path is owned by two of them and X
+holds no uncommitted work they need; otherwise, and for a package whose worktree is not created or cannot be
+brought to X's head, the implementer works in X and a `SEQUENTIAL:` line says why. Fix payloads' TEST_COMMAND runs `run_gates.py --affected-since <base>` only;
 `{tests}` in `--test-command` becomes the package's `Tests:` paths.
 Exit 0 written and every payload linted clean; 1 unrouted, refused or a lint failure.
 
@@ -372,6 +374,8 @@ def contract_bytes(paths: list[str], root: str, ref: str | None = None) -> str:
             if rc != 0:
                 absent.append(rel)
                 continue
+            import restore_contract_docs   # a later round: the stub with the comments as the contract has them now
+            body = restore_contract_docs.view(root, rel, body)
             texts.append(pwh.contract_file_text(path, raw, root, body))
             continue
         if not os.path.isfile(path):
@@ -502,7 +506,7 @@ def stage_oversized(fields: list, out_path: str, root: str, always: bool = False
 
     if not always and len(rendered().encode("utf-8")) <= READ_GUARD_BYTES - STAGE_MARGIN:
         return
-    staging = os.path.join(root, ".agent-staging", "contract-support")
+    staging = os.path.join(os.path.abspath(root), ".agent-staging", "contract-support")
     os.makedirs(staging, exist_ok=True)
     stem = re.sub(r"[^\w.-]+", "_", os.path.basename(out_path))
     staged = []
@@ -959,20 +963,19 @@ def load_packs(plugin_root: str) -> list[dict]:
 
 
 def pass_sets(lens: str | None) -> tuple[str, ...]:
-    """Every question set the reviewer pass LENS can be asked, over all layouts of `review_shards.LAYOUTS` (the one
-    table of the passes); empty when LENS is not a pass over product code."""
-    shards = _load("review_shards")
-    return tuple(name for name in shards.ALL_SETS if any(name in passes.get(lens, ()) for passes in shards.LAYOUTS.values()))
+    """Every question set the reviewer pass LENS can be asked (`review_shards.pass_sets`, the one table of the
+    passes); empty when LENS is not a pass over product code."""
+    return _load("review_shards").pass_sets(lens)
 
 
-def role_takes(pack_roles: list[str], role: str) -> bool:
+def role_takes(pack_roles: list[str], role: str, depth: str | None = None) -> bool:
     """`reviewer` in a pack reaches every lens; `plan` also reaches the plan lens; `reviewer:<set>`
-    reaches the pass that answers that question set (`reviewer:style` reaches `design` and `surface`);
+    reaches the pass that answers that question set or holds its rules (`review_shards.rule_sets`);
     the orchestrator, who writes the contract, reads every pack that applies."""
     if role == "orchestrator":
         return True
     lens_of = role.split(":", 1)[1] if role.startswith("reviewer:") else None
-    mine = pass_sets(lens_of)
+    mine = _load("review_shards").rule_sets(lens_of, depth)
     for r in pack_roles:
         if r == role or (lens_of and r == "reviewer") or (lens_of == "plan" and r == "plan"):
             return True
@@ -1070,7 +1073,7 @@ def select_standards(root: str, plugin_root: str, role: str, scope: list[str], p
     chosen, repo_files, why = [], [], {}
     for pack in packs:
         name = pack["name"]
-        if name in disabled or not role_takes(pack["roles"], role):
+        if name in disabled or not role_takes(pack["roles"], role, profile.get("review", {}).get("depth")):
             continue
         if name not in enabled and name not in detected:
             continue
@@ -1087,7 +1090,8 @@ def select_standards(root: str, plugin_root: str, role: str, scope: list[str], p
     named = list(std.get(role, [])) + (list(std.get(lens_role, [])) if lens_role != role else [])
     if role.startswith("reviewer:"):
         # A pass reads what the profile names for each of its question sets.
-        named += [rel for name in pass_sets(role.split(":", 1)[1]) for rel in std.get("reviewer:" + name, [])]
+        sets = _load("review_shards").rule_sets(role.split(":", 1)[1], profile.get("review", {}).get("depth"))
+        named += [rel for name in sets for rel in std.get("reviewer:" + name, [])]
         named = list(dict.fromkeys(named))
     out_repo: list[str] = []
     for rel in named + repo_files:
@@ -1174,6 +1178,15 @@ def knowledge_dir(root: str, profile: dict) -> str | None:
     return path
 
 
+def glossary_path(root: str, profile: dict) -> str | None:
+    """The profile's glossary file, or None for no glossary. A `glossary` key whose file is absent from the build
+    tree (deleted or renamed there) never stops a build: one WARN line, no VOCABULARY from it."""
+    path, warning = rp.glossary_file(root, profile)
+    if warning:
+        warn_once("%s; composing with no VOCABULARY from it" % warning)
+    return path
+
+
 COMMENT_RULE_TEXT = (
     "This repository's lint refuses prose comments (knowledge area `%s`). Write no comment of your "
     "own: no citation comment, no criterion-number comment, no doc comment on a new helper. Say it in "
@@ -1221,7 +1234,7 @@ def select_knowledge(root: str, role: str, scope: list[str], profile: dict) -> l
             continue
         path = os.path.join(kdir, f)
         area = parse_knowledge(read_text(path), f[:-3])
-        if not role_takes(area["roles"], role):
+        if not role_takes(area["roles"], role, profile.get("review", {}).get("depth")):
             continue
         if area["paths"] is None:
             why = "every change"
@@ -1361,17 +1374,13 @@ def add_standards(ctx: dict, fields: dict, role: str, staged: bool) -> None:
     glossary = profile.get("glossary")
     wants_vocab = (role in TEST_AUTHOR_ROLES or role == "implementer"
                    or (role.startswith("reviewer:") and "style" in pass_sets(role.split(":", 1)[1])))
-    if wants_vocab and "VOCABULARY" not in sets:
-        gpath = os.path.join(root, glossary) if glossary else None
-        if not gpath or not os.path.isfile(gpath):
-            # #931: no glossary is a normal repository, never an open fill; the field stays
-            # out of a payload that has it only with a glossary
-            if glossary:
-                warn_once("repo profile: glossary %s does not exist under %s; composing with no glossary"
-                          % (glossary, root))
-            if "VOCABULARY" in fields:
-                fields["VOCABULARY"] = Field("VOCABULARY", "none")
-        elif staged:
+    gpath = glossary_path(root, profile) if glossary and wants_vocab and "VOCABULARY" not in sets else None
+    if wants_vocab and "VOCABULARY" not in sets and not gpath and "VOCABULARY" in fields:
+        # #931: no glossary, or one whose file is gone, is a normal repository, never an open fill; the
+        # field stays out of a payload that has it only with a glossary
+        fields["VOCABULARY"] = Field("VOCABULARY", "none")
+    if gpath:
+        if staged:
             gpath = stage_text(root, "glossary.md", read_text(gpath))
             fields["VOCABULARY"] = Field("VOCABULARY", "the terms of the project glossary, %s; a term it "
                                          "lacks takes the contract's own word" % gpath)
@@ -1390,8 +1399,9 @@ def standards_report(root: str, plugin_root: str, role: str, scope: list[str]) -
     lines += ["pack-replaced: %s — %s" % (n, w) for n, w in sel["why"].items() if "replaced" in w]
     lines += ["repo: %s" % p for p in sel["repo"]]
     lines += ["knowledge: %s — %s" % (k["path"], k["why"]) for k in select_knowledge(root, role, scope, profile)]
-    if profile.get("glossary"):
-        lines.append("glossary: %s" % os.path.join(root, profile["glossary"]))
+    glossary = glossary_path(root, profile)
+    if glossary:
+        lines.append("glossary: %s" % glossary)
     lines.append("precedence: " + PRECEDENCE_LINE)
     return "\n".join(lines) + "\n"
 
@@ -2232,7 +2242,7 @@ REVIEW_DIFF_SKIP = re.compile(
 REVIEW_DIFF_TEST = re.compile(r"(^|/)(tests?|__tests__|[^/]*Tests?)/|(^|/)test_[^/]*$|_tests?\.[a-z]+$|\.(test|spec)\.[a-z]+$")
 
 
-def review_diff(root: str, base: str, only: list[str] | None = None) -> str:
+def review_diff(root: str, base: str, only: list[str] | None = None, across: bool = False) -> str:
     """The change a review pass reads, as one file it can read in parts: source
     files first, then tests; lock files, snapshots, images and the pipeline's own records
     left out. It opens with an index (path, added and removed lines, the line range of that
@@ -2257,7 +2267,10 @@ def review_diff(root: str, base: str, only: list[str] | None = None) -> str:
         index.append("# %s  +%s -%s  lines %d-%d%s" % (path, added, removed, at, at + size - 1,
                                                       "  (test)" if REVIEW_DIFF_TEST.search(path) else ""))
         at += size
-    title = ("# Change %s..HEAD: %d files, source first, then tests. %d left out (lock files, snapshots, "
+    if across:
+        only_title = ("# Change %s..HEAD, the files of every shard: %d of the %d changed files. A test file is in no shard: "
+                      "open it in the worktree when a claim depends on it." % (base, len(kept), len(stat)))
+    title = only_title if across else ("# Change %s..HEAD: %d files, source first, then tests. %d left out (lock files, snapshots, "
              "images, pipeline records)." % (base, len(kept), left_out) if only is None else
              "# Change %s..HEAD, one review shard: %d of the %d changed files. The other files are another "
              "shard's. A test file is in no shard: open it in the worktree when a claim depends on it."
@@ -2266,8 +2279,9 @@ def review_diff(root: str, base: str, only: list[str] | None = None) -> str:
     return "\n".join(lines) + "\n" + "".join(parts)
 
 
-def review_shard(spec: str) -> dict:
-    """Shard N of the file `review_shards.py --out` wrote, from `FILE.json:N`."""
+def review_shard(spec: str, lens: str = "") -> dict:
+    """What `FILE.json:N` of the file `review_shards.py --out` wrote names for the pass LENS: shard N, or, when the
+    plan lists LENS under `across`, pass N of that name, which holds the files of every shard."""
     path, _, number = spec.rpartition(":")
     if not path or not number.isdigit():
         raise Refusal("--review-shard takes FILE.json:N: the file review_shards.py --out wrote, and the shard number")
@@ -2275,9 +2289,18 @@ def review_shard(spec: str) -> dict:
         with open(path, encoding="utf-8") as fh:
             whole = json.load(fh)
         shards = whole["shards"]
-        found = [shard for shard in shards if shard["n"] == int(number)]
+        across = [p for p in whole.get("across", []) if p["lens"] == lens]
+        if lens in _load("review_shards").ACROSS:
+            found = [{"n": p["n"], "across": True, "files": [f for shard in shards for f in shard["files"]],
+                      "sets": p["sets"], "passes": {lens: p["sets"]}, "journeys": [str(j) for j in p["journeys"]]}
+                     for p in across if p["n"] == int(number)]
+        else:
+            found = [shard for shard in shards if shard["n"] == int(number)]
         for shard in found:
-            shard["files"] = [{"path": str(f["path"]), "gui": bool(f.get("gui"))} for f in shard["files"]]
+            shard["files"] = [{"path": str(f["path"]), "gui": bool(f.get("gui")), "why": str(f.get("why") or "")} for f in shard["files"]]
+            # Set by a delta plan only (`--delta`): its callers and callees, and its diff file.
+            shard["locations"] = [str(line) for line in shard.get("locations", [])]
+            shard["diff"] = str(shard.get("diff") or "")
             shard["sets"] = [str(name) for name in shard.get("sets", [])]
             shard["passes"] = {str(lens): [str(name) for name in names] for lens, names in shard.get("passes", {}).items()}
             # The id of the plan the shard is a part of: the payload's SCOPE names it, so the lens return counts
@@ -2286,7 +2309,12 @@ def review_shard(spec: str) -> dict:
     except (OSError, ValueError, KeyError, TypeError) as err:
         raise Refusal("--review-shard: %s is not a file review_shards.py --out wrote (%s)" % (path, err))
     if not found:
+        if lens in _load("review_shards").ACROSS:
+            raise Refusal("--review-shard: %s has no `%s` pass %s over the whole change (its `across` list has %d of them)"
+                          % (path, lens, number, len(across)))
         raise Refusal("--review-shard: %s has no shard %s (it has %d)" % (path, number, len(shards)))
+    if found[0]["diff"] and not os.path.isfile(found[0]["diff"]):
+        raise Refusal("--review-shard: the diff file of this delta shard is gone (%s): run review_shards.py --delta again" % found[0]["diff"])
     return found[0]
 
 
@@ -2304,14 +2332,28 @@ def line_ranges(numbers: set[int], limit: int = 8) -> str:
 
 def shard_scope(root: str, base: str, shard: dict, paths: list[str], extra: list[str]) -> str:
     """The SCOPE of one shard: every one of PATHS with the lines the range wrote there, then the
-    EXTRA locations (direct callers the orchestrator adds). Locations only, never a hunk."""
+    EXTRA locations (direct callers the orchestrator adds). Locations only, never a hunk. A shard of a
+    delta names why each file is in it, and its own callers and callees."""
+    header = _load("review_shards").scope_header(shard["n"], plan=shard.get("plan", ""), across=bool(shard.get("across")))
+    if shard.get("across"):
+        return "\n".join([header, "  every file CONTEXT_MAP `## Scope files` lists under a shard, on the lines it names there",
+                          *("  " + line.strip() for line in extra), "Change requests must stay inside it."])
+    if shard.get("diff"):
+        why = {f["path"]: f["why"] for f in shard["files"]}
+        label = {"conflict": "conflicted in the merge", "both": "changed on both sides of the merge",
+                 "edit": "edited by hand in the merge",
+                 "range": "changed in the new commits"}
+        lines = [header, *("  %s (%s)" % (path, label[why[path]]) for path in paths if why[path] in label)]
+        lines.extend("  " + line.strip() for line in [*shard["locations"], *extra])
+        lines.append("Change requests must stay inside it.")
+        return "\n".join(lines)
     signals = _load("review_signals")
     try:
         _all, added = signals.added_lines(root, base, "HEAD")
         new = set(signals.git(root, "diff", "--name-only", "--no-renames", "--diff-filter=A", "%s..HEAD" % base).split("\n"))
     except ValueError as err:
         raise Refusal("review_signals: %s" % err)
-    lines = [_load("review_shards").scope_header(shard["n"], plan=shard.get("plan", ""))]
+    lines = [header]
     for path in paths:
         if path in new:
             lines.append("  %s (new file)" % path)
@@ -2348,21 +2390,21 @@ def rest_scope(root: str, shard: dict, lens: str, value: str, log: str) -> tuple
         files.append(token)
     if not lines:
         raise Refusal("--scope-rest needs the unreached locations in --set SCOPE, one per line")
-    return "\n".join([shards.scope_header(shard["n"], rest=True, plan=shard.get("plan", "")), *lines,
+    return "\n".join([shards.scope_header(shard["n"], rest=True, plan=shard.get("plan", ""), across=bool(shard.get("across"))), *lines,
                       "Change requests must stay inside it."]), list(dict.fromkeys(files))
 
 
 # Every lens of the reviewer. `plan`, `tests` and `proof` each have a file under references/reviewer-lenses/.
-# The passes over product code (`review_shards.PASS_LENSES`: `defects`, `design`, ...) share one, `code.md`:
+# The passes over product code (`review_shards.PASS_LENSES`: `defects`, `reuse`, ...) share one, `code.md`:
 # a pass is a reviewer with a focus, the question sets it must answer.
 PASS_LENSES = tuple(_load("review_shards").PASS_LENSES)
 REVIEW_LENSES = ("plan", *PASS_LENSES, "tests", "proof")
 
 
-def question_sets(value: str | None, shard: dict | None, lens: str) -> list[str]:
+def question_sets(value: str | None, shard: dict | None, lens: str, log: str = "", depth: str = "standard") -> list[str]:
     """The question sets of one pass over product code: `--set QUESTION_SETS=...` when given, else what the shard
-    plan names for this pass, else the sets of the pass that are due on every change (a check round, a fix with a
-    hand-written SCOPE). Refused on an unknown name, so a typed set is never silently skipped."""
+    plan names for this pass, else the sets of the pass that are due on every change, in the layout LOG's plan
+    line or DEPTH names (a check round, a fix with a hand-written SCOPE). Refused on an unknown name, so a typed set is never silently skipped."""
     shards = _load("review_shards")
     if value:
         names = value.replace(",", " ").split()
@@ -2372,11 +2414,130 @@ def question_sets(value: str | None, shard: dict | None, lens: str) -> list[str]
             raise Refusal("shard %d of the plan has no pass `%s` (its passes: %s): compose the pass the plan names"
                           % (shard["n"], lens, ", ".join(shard.get("passes", {})) or "none"))
     else:
-        names = [name for name in pass_sets(lens) if name not in shards.CONDITIONAL_SETS]
+        names = list(shards.unsharded_sets(lens, log, depth))
     bad = [n for n in names if n not in shards.ALL_SETS]
     if bad or not names:
         raise Refusal("QUESTION_SETS: %s; a set is one of %s" % (", ".join(bad) or "empty", ", ".join(shards.ALL_SETS)))
     return [n for n in shards.ALL_SETS if n in names]
+
+
+# The characters of `## Problem` and of `## Approach` a pass gets inline as `BRIEF`.
+BRIEF_BUDGET = 1200
+BRIEF_JOURNEYS = 16
+PAGE_TEXT_CAP = 40
+# The characters of one `REUSE:` line and of one journey a pass gets inline.
+REUSE_LINE_CAP = 500
+JOURNEY_CAP = 1000
+
+
+def optional_section(dossier: str, heading: str) -> str:
+    """The body of HEADING in DOSSIER, `` when it has no such section."""
+    title = heading.lstrip("#").strip().lower()
+    if not any(found.strip("`").lower() == title for _i, _level, found in de.headings(dossier.split("\n"))):
+        return ""
+    return section_body(dossier, heading)
+
+
+def first_paragraphs(text: str, budget: int = BRIEF_BUDGET) -> str:
+    """The first paragraphs of TEXT, whole ones up to BUDGET characters; the first is cut when it alone is longer.
+    Headings, tables, fenced blocks, comments and `REUSE:` lines are left out."""
+    text = re.sub(r"^```.*?^```[ \t]*$|<!--.*?-->", "", text, flags=re.M | re.S)
+    kept: list[str] = []
+    used = 0
+    for block in re.split(r"\n[ \t]*\n", text):
+        block = "\n".join(line for line in block.split("\n")
+                          if not line.lstrip().startswith(("#", "|")) and not re.match(r"\s*(?:[-*]\s+)?REUSE:", line)).strip()
+        if not block:
+            continue
+        if len(block) > budget - used:
+            if not kept:
+                kept.append(block[:budget].rsplit(" ", 1)[0] + " ...")
+            break
+        kept.append(block)
+        used += len(block)
+    return "\n\n".join(kept)
+
+
+def feature_brief(dossier: str) -> str:
+    """What the change is for, in the dossier's own words: the start of its problem and approach, and its journeys."""
+    parts = []
+    for title, heading in (("Problem", "## Problem"), ("Approach", "## Approach")):
+        body = first_paragraphs(optional_section(dossier, heading))
+        if body:
+            parts.append("%s:\n%s" % (title, body))
+    listed = _load("review_shards").journeys(dossier)
+    if listed:
+        rows = ["- " + j[:300] for j in listed[:BRIEF_JOURNEYS]]
+        if len(listed) > BRIEF_JOURNEYS:
+            rows.append("- and %d more in DOSSIER" % (len(listed) - BRIEF_JOURNEYS))
+        parts.append("Journeys:\n" + "\n".join(rows))
+    return "\n\n".join(parts) or "none: the dossier states no problem, approach or journey"
+
+
+def reuse_lines(dossier: str) -> str:
+    """The dossier's `REUSE:` lines: what planning found to use or extend, and what it searched for in vain."""
+    found = [line.strip().lstrip("-* ")[:REUSE_LINE_CAP] for line in dossier_minus_build_log(dossier).split("\n")
+             if re.match(r"\s*(?:[-*]\s+)?REUSE:", line)]
+    return "\n".join(found[:PAGE_TEXT_CAP]) or "none"
+
+
+def page_texts(root: str, dossier_id: str, journeys: list[str]) -> str:
+    """The saved page texts of the `after` captures for JOURNEYS: the flows whose name holds a journey's id
+    (`j1-...`), or every flow when a journey has none such or none is listed. `` without captures."""
+    import proof_run
+    bundle = os.path.join(proof_run.proofs_dir(root, dossier_id), "after")
+    try:
+        with open(os.path.join(bundle, "manifest.json"), encoding="utf-8") as fh:
+            files = json.load(fh)["files"]
+    except (OSError, ValueError, KeyError):
+        return ""
+    shots: dict[tuple, dict] = {}
+    for entry in files:
+        if entry.get("kind") == "image" and entry.get("text") and os.path.isfile(os.path.join(bundle, entry["text"])):
+            shots.setdefault((entry.get("flow"), entry.get("shot")), entry)
+    rows = list(shots.values())
+    ids = [m.group(1).lower() if m else "" for m in (re.match(r"[\W_]*([A-Za-z]+\d+)(?![A-Za-z0-9])", j) for j in journeys)]
+    mine = [[e for e in rows if ident in re.split(r"[-_]", str(e.get("flow")).lower())] for ident in ids]
+    if mine and all(mine):
+        rows = [e for e in rows if any(e in group for group in mine)]
+    out = ["flow %s, criterion %s: %s" % (e.get("flow"), e.get("criterion"), os.path.join(bundle, e["text"]))
+           for e in rows[:PAGE_TEXT_CAP]]
+    if len(rows) > PAGE_TEXT_CAP:
+        out.append("%d more in %s" % (len(rows) - PAGE_TEXT_CAP, os.path.join(bundle, "manifest.json")))
+    return "\n".join(out)
+
+
+# The characters of all sibling branches' changes a reuse question is handed, shared evenly, and of one diff line.
+SIBLING_BUDGET = 200_000
+SIBLING_LINE_CAP = 500
+
+
+def sibling_changes(root: str, dossier_text: str) -> str:
+    """What the in-flight sibling dossiers' branches add, as one diff to search: the product files each changed since
+    it forked from HEAD. `` when no sibling branch holds any."""
+    import rf_exports
+    shards = _load("review_shards")
+
+    def git(*argv: str) -> str:
+        done = subprocess.run(["git", "-C", root, *argv], capture_output=True, text=True, errors="replace")
+        return done.stdout if done.returncode == 0 else ""
+
+    parts = []
+    for other in sorted(rf_exports.sibling_dossiers(root, dossier_text), key=lambda d: d["id"]):
+        ref = rf_exports.resolve(root, other["branch"])
+        fork = git("merge-base", "HEAD", ref).strip() if ref else ""
+        if not fork or fork == ref:  # no such branch, or one HEAD already holds
+            continue
+        paths = [p for p in git("diff", "--name-only", "--diff-filter=d", "%s..%s" % (fork, ref)).splitlines()
+                 if not shards.left_out_reason(p)]
+        if not paths:
+            continue
+        lines = [line[:SIBLING_LINE_CAP]
+                 for line in git("diff", "--no-color", "%s..%s" % (fork, ref), "--", *paths).splitlines()]
+        parts.append("# %s, branch %s\n%s\n" % (other["id"], other["branch"], "\n".join(lines)))
+    share = SIBLING_BUDGET // max(len(parts), 1)
+    return "".join(p if len(p) <= share else "%s\n# cut after %d characters of %d\n" % (p[:share], share, len(p))
+                   for p in parts)
 
 
 def adr_index_path(root: str) -> str:
@@ -2459,7 +2620,7 @@ def compose_reviewer(ctx: dict) -> list[Field]:
     judgement — the blast radius, the green run's output, the resolved OCR
     rules, and which doc is relevant are all decisions only the
     orchestrator makes; @@FILL unless --set. A pass lens (LENS=defects,
-    LENS=design, ...) is one reviewer on one part of the change. QUESTION_SETS,
+    LENS=journey, ...) is one reviewer of the change with a focus. QUESTION_SETS,
     SCOPE, DIFF and SIGNALS are mechanical with --review-shard and
     --review-base."""
     root, dossier_text, args, sets = ctx["root"], ctx["dossier_text"], ctx["args"], ctx["sets"]
@@ -2497,6 +2658,8 @@ def compose_reviewer(ctx: dict) -> list[Field]:
         fields["CRITERIA"] = Field("CRITERIA", section_body(dossier_text, "## Acceptance criteria"), block=True)
         fields["CAPTURES"] = Field("CAPTURES", sets.get("CAPTURES") or placeholder(
             "CAPTURES", "the after bundle's manifest.json (proof_run.py capture --phase after)"))
+        if re.search(r"^## Proof scenario\s*$", dossier_text, re.M):
+            fields["SCENARIO"] = Field("SCENARIO", section_body(dossier_text, "## Proof scenario"), block=True)
         if sets.get("BEFORE"):
             fields["BEFORE"] = Field("BEFORE", sets["BEFORE"])
         level = sets.get("DATA_CHECK")
@@ -2524,7 +2687,7 @@ def compose_reviewer(ctx: dict) -> list[Field]:
         extra = list(getattr(args, "scope_add", None) or [])
         rest = bool(getattr(args, "scope_rest", False))
         if getattr(args, "review_shard", None):
-            shard = review_shard(args.review_shard)
+            shard = review_shard(args.review_shard, lens)
             if lens == "tests":
                 raise Refusal("--review-shard: the tests lens is not sharded; its SCOPE is the build's test files")
             if not args.review_base:
@@ -2568,13 +2731,32 @@ def compose_reviewer(ctx: dict) -> list[Field]:
         with open(copy_path, "w", encoding="utf-8") as fh:
             fh.write(dossier_for_review(dossier_text))
         fields["DOSSIER"] = Field("DOSSIER", copy_path)
+        across = bool(shard and shard.get("across"))
+        if lens in PASS_LENSES:
+            fields["BRIEF"] = Field("BRIEF", feature_brief(dossier_text), block=True)
+            sets_due = pass_sets(lens)
+            if across and "journey" in sets_due:
+                listed = shard["journeys"]
+                fields["JOURNEY"] = Field("JOURNEY", "\n".join(j[:JOURNEY_CAP] for j in listed) or "none listed: the acceptance criteria as a whole", block=True)
+                if optional_section(dossier_text, "## Proof scenario"):
+                    fields["SCENARIO"] = Field("SCENARIO", optional_section(dossier_text, "## Proof scenario"), block=True)
+                texts = page_texts(root, dossier_id, listed)
+                if texts:
+                    fields["PAGE_TEXTS"] = Field("PAGE_TEXTS", texts, block=True)
+            if across and "simplicity" in sets_due:
+                fields["REUSE"] = Field("REUSE", reuse_lines(dossier_text), block=True)
+                theirs = sibling_changes(root, dossier_text)
+                if theirs:
+                    fields["SIBLINGS"] = Field("SIBLINGS", stage_text(root, "%s.review.siblings.diff" % dossier_id, theirs))
         # Mechanical with --review-base: the context map (pointers to the diagrams, product
         # model sections, learned rules and earlier rulings on the scope files), written once
         # per sweep and reused by every pass and round while the scope files stay the same.
         if args.review_base:
             try:
+                plan_file = getattr(args, "review_shard", None)
                 map_path, _summary = _load("review_context").build(
-                    root, os.path.abspath(args.dossier), args.review_base, "HEAD", None, None)
+                    root, os.path.abspath(args.dossier), args.review_base, "HEAD", None, None,
+                    shards_file=plan_file.rpartition(":")[0] if plan_file else None)
             except (OSError, ValueError) as err:
                 raise Refusal("review_context: %s" % err)
             fields["CONTEXT_MAP"] = Field("CONTEXT_MAP", map_path)
@@ -2585,13 +2767,17 @@ def compose_reviewer(ctx: dict) -> list[Field]:
             if shard and "QUESTION_SETS" in sets:
                 raise Refusal("with --review-shard the shard plan names the question sets (review_shards.py: `passes` of shard %d); "
                               "drop --set QUESTION_SETS" % shard["n"])
-            due = question_sets(sets.pop("QUESTION_SETS", None), shard, lens)
+            due = question_sets(sets.pop("QUESTION_SETS", None), shard, lens,
+                                optional_section(dossier_text, "## Build log"), _load("review_shards").layout_name(root))
             fields["QUESTION_SETS"] = Field("QUESTION_SETS", " ".join(due))
             # The change of this part. The diff is a file, never payload text: it can be large.
-            if args.review_base:
-                diff_path = os.path.join(staging, "%s.review%s.diff" % (dossier_id, ".s%d" % shard["n"] if shard else ""))
+            if shard and shard.get("diff"):
+                fields["DIFF"] = Field("DIFF", shard["diff"])   # a delta: the resolution of a merge, or the new commits
+            elif args.review_base:
+                part = "" if not shard else (".%s%d" % (lens, shard["n"]) if across else ".s%d" % shard["n"])
+                diff_path = os.path.join(staging, "%s.review%s.diff" % (dossier_id, part))
                 try:
-                    text = review_diff(root, args.review_base, shard_all)
+                    text = review_diff(root, args.review_base, shard_all, across)
                 except ValueError as err:
                     raise Refusal(str(err))
                 with open(diff_path, "w", encoding="utf-8") as fh:
@@ -2635,10 +2821,11 @@ def compose_reviewer(ctx: dict) -> list[Field]:
     add_standards(ctx, fields, "reviewer:%s" % lens, staged=False)
     apply_overrides(fields, sets, blocks={
         "DOSSIER", "CRITERIA", "SCOPE", "CONTRACT", "RUN_EVIDENCE", "RULES",
-        "ARBITRATIONS", "PRIOR_CRS", "SIGNALS", "PACKS", "REPO_STANDARDS", "REPO_KNOWLEDGE",
+        "ARBITRATIONS", "PRIOR_CRS", "SIGNALS", "PACKS", "REPO_STANDARDS", "REPO_KNOWLEDGE", "SCENARIO",
+        "BRIEF", "JOURNEY", "PAGE_TEXTS", "REUSE",
     })
-    order = ["LENS", "LENS_DOC", "QUESTION_SETS", "DOSSIER", "DIFF", "WORKTREE_DIR", "SCOPE", "CONTRACT", "RUN_EVIDENCE",
-             "CRITERIA", "STANDARDS", "PACKS", "REPO_STANDARDS", "REPO_KNOWLEDGE", "VOCABULARY", "RULES", "SIGNALS", "CONTEXT_MAP", "CAPTURES", "CONTEXT_DOCS",
+    order = ["LENS", "LENS_DOC", "QUESTION_SETS", "BRIEF", "JOURNEY", "PAGE_TEXTS", "REUSE", "SIBLINGS", "DOSSIER", "DIFF", "FINDINGS", "WORKTREE_DIR", "SCOPE", "CONTRACT", "RUN_EVIDENCE",
+             "CRITERIA", "STANDARDS", "PACKS", "REPO_STANDARDS", "REPO_KNOWLEDGE", "VOCABULARY", "RULES", "SIGNALS", "CONTEXT_MAP", "CAPTURES", "SCENARIO", "CONTEXT_DOCS",
              "PRODUCT_MODEL", "ADR_INDEX", "RELATED_DOSSIERS", "READER", "ARBITRATIONS",
              "PRIOR_CRS", "ROUND"]
     return ordered(fields, order)
@@ -3316,15 +3503,57 @@ def group_conflicting(routed: dict[str, list[tuple[str, str]]], packages: list[l
         notes.append("GROUPED: %s into %s (both own %s)" % (b.split()[0], a.split()[0], m.group(1)))
 
 
+# the pipeline's own working folders: untracked files there are no package's code
+PIPELINE_DIRS = (".agent-staging/", ".discovery/")
+
+
+def uncommitted(tree: str, owned: list[str] | None = None) -> list[str]:
+    """The paths of TREE with uncommitted work outside PIPELINE_DIRS. An untracked one counts only under OWNED,
+    when that is given."""
+    rc, shown = git_out(tree, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all")
+    if rc != 0:
+        raise Refusal("git status fails in %s" % tree)
+    found = []
+    for entry in filter(None, shown.split("\0")):
+        state, path = entry[:2], entry[3:]
+        if path.startswith(PIPELINE_DIRS):
+            continue
+        if state == "??" and owned is not None and not any(_owns(o, path) for o in owned):
+            continue
+        found.append(path)
+    return found
+
+
+def shared_path(rows: dict[str, list[str]]) -> str:
+    """The first path two packages of ROWS {package: owned entries} both own, as `A and B both own P`, else ""."""
+    pkgs = sorted(rows)
+    for i, a in enumerate(pkgs):
+        for b in pkgs[i + 1:]:
+            for mine in rows[a]:
+                for theirs in rows[b]:
+                    if _owns(mine, theirs) or _owns(theirs, mine):
+                        return "%s and %s both own %s" % (a.split()[0], b.split()[0], theirs)
+    return ""
+
+
 def package_worktree(root: str, code: str, branch: str, base: str) -> tuple[str, str]:
     """(path, branch) of one fix package's own worktree, `<root>-<CODE>` on `<branch>-<code>` forked
     from BASE, exactly as /work-on's Phase 4 forks `<X>-P1`. An existing worktree is reused, never
-    recreated. The repository's executable `.worktree-setup.sh <root> <path>` runs for a new one."""
+    recreated: it is refused when it holds uncommitted work and fast-forwarded to BASE when it is older
+    (Phase 4 forks the same names). A registration whose directory is gone is dropped first. The repository's
+    executable `.worktree-setup.sh <root> <path>` runs for a new one."""
     path = root.rstrip("/") + "-" + code.upper()
     pkg_branch = "%s-%s" % (branch, code.lower())
     rc, listing = git_out(root, "worktree", "list", "--porcelain")
     known = {os.path.realpath(l[9:]) for l in listing.splitlines() if l.startswith("worktree ")} if rc == 0 else set()
-    if os.path.realpath(path) in known:
+    if os.path.realpath(path) in known and not os.path.isdir(path):
+        git_out(root, "worktree", "remove", "--force", path)  # the directory is gone: only the registration is left
+    elif os.path.realpath(path) in known:
+        left = uncommitted(path)
+        if left:
+            raise Refusal("%s holds uncommitted work (%s)" % (path, ", ".join(left[:3])))
+        at_base(path, pkg_branch, base)
+        restored(root, path)  # the fast-forward wrote files as they are committed, without the comments
         return path, pkg_branch
     if os.path.exists(path):
         raise Refusal("%s exists and is not a worktree of this repository" % path)
@@ -3335,10 +3564,40 @@ def package_worktree(root: str, code: str, branch: str, base: str) -> tuple[str,
         path = worktree_cmd.add(root, path, pkg_branch, None if have else base, kind="package")
     except worktree_cmd.WorktreeError as e:
         raise Refusal("%s: %s" % (path, e))
+    try:
+        at_base(path, pkg_branch, base)
+    except Refusal:
+        git_out(root, "worktree", "remove", path)  # just added, so nothing is in it
+        raise
     setup = os.path.join(root, ".worktree-setup.sh")
     if os.access(setup, os.X_OK):
         subprocess.run([setup, root, path], capture_output=True, text=True, check=False)
+    restored(root, path)
     return path, pkg_branch
+
+
+def restored(root: str, path: str) -> None:
+    """PATH's working tree holds the contract comments that ROOT's holds, a no-op where ROOT has none; else Refusal."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import restore_contract_docs
+    try:
+        restore_contract_docs.restore_like(root, path)
+    except Exception as e:
+        raise Refusal("%s: the contract comments could not be restored: %s" % (path, e))
+
+
+def at_base(path: str, branch: str, base: str) -> None:
+    """PATH has BRANCH checked out and BRANCH contains BASE, fast-forwarding a clean older one; else Refusal."""
+    rc, shown = git_out(path, "branch", "--show-current")
+    if rc != 0 or shown.strip() != branch:
+        raise Refusal("%s does not have %s checked out" % (path, branch))
+    if git_out(path, "merge-base", "--is-ancestor", base, "HEAD")[0] == 0:
+        return
+    dirty = git_out(path, "status", "--porcelain", "--untracked-files=no")[1].strip()
+    if dirty or git_out(path, "merge", "--ff-only", base)[0] != 0:
+        raise Refusal("%s does not contain %s and cannot fast-forward to it" % (path, base))
 
 
 def route_main(args: argparse.Namespace) -> int:
@@ -3392,6 +3651,19 @@ def route_main(args: argparse.Namespace) -> int:
             branch = shown.strip() if rc == 0 else ""
             if not branch:
                 raise Refusal("the dossier has no `branch:` and `git branch --show-current` names none in %s" % root)
+        own_trees, head = False, ""
+        if args.package_worktrees and len(routed) > 1:
+            listed = {c[0]: [e.strip().strip("`") for e in c[1].split(",") if e.strip()] for c in work_packages(dossier_text)}
+            rows = {p: listed.get(p, []) + added.get(p, []) for p in routed}
+            why = shared_path(rows)
+            if not why:
+                # a package worktree forks from X's head, so work X holds uncommitted would be missing from it
+                left = uncommitted(root, [o for r in rows.values() for o in r])
+                why = "%s has uncommitted work (%s)" % (root, ", ".join(left[:3])) if left else ""
+            if why:
+                grouped.append("SEQUENTIAL: %s; the implementers run one after another in %s" % (why, root))
+            else:
+                own_trees, head = True, git_out(root, "rev-parse", "HEAD")[1].strip()
         outdir = os.path.dirname(os.path.abspath(args.out))
         titles = {stem: text[:cc.sections(text)[0][1]] if cc.sections(text) else "" for stem, text in docs}
         items, lines = [], []
@@ -3407,12 +3679,19 @@ def route_main(args: argparse.Namespace) -> int:
             ns.package = pkg
             ns.out = os.path.join(outdir, "fix-%s-%s.md" % (fm.get("id", "run"), code))
             pkg_root, pkg_branch = root, branch
-            if args.package_worktrees:
-                pkg_root, pkg_branch = package_worktree(root, code, checked_out_branch(root) or branch, base)
+            if own_trees:
+                try:
+                    pkg_root, pkg_branch = package_worktree(root, code, checked_out_branch(root) or branch, head)
+                except Exception as err:  # a Refusal, or a profile that does not load: the package still runs
+                    grouped.append("SEQUENTIAL: %s — no package worktree (%s); its implementer runs in %s"
+                                   % (code, " ".join(str(err).split())[:200], root))
             ns.base, ns.pkg_root = base, pkg_root if pkg_root != root else ""
             ns.set = list(args.set) + ["MODE=fix", "CRS=" + crs]
             if pkg_root != root:
                 ns.set += ["WORKTREE_DIR=" + pkg_root, "BRANCH=" + pkg_branch]
+                if ns.test_command:
+                    # a command that names X runs in the package's worktree instead
+                    ns.test_command = re.sub(re.escape(root) + r"(?![\w.-])", lambda _m: pkg_root, ns.test_command)
             if ns.test_command and "{tests}" in ns.test_command:
                 # the package's own proving tests, so the implementer runs only those
                 tests = [t for _stem, body in routed[pkg] for t in cr_test_paths(body)]
@@ -3660,8 +3939,9 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--group-conflicts", action="store_true",
                         help="--crs: fix packages that would own the same path become one package, not a CONFLICT")
     parser.add_argument("--package-worktrees", action="store_true",
-                        help="--crs: one worktree per fix package (<root>-<CODE>, branch <branch>-<code>), "
-                             "so the fix implementers run concurrently; merge with merge_packages.py --wave-args")
+                        help="--crs: two or more fix packages with no path in common get one worktree each "
+                             "(<root>-<CODE>, branch <branch>-<code>), so the implementers run concurrently; "
+                             "merge with merge_packages.py --wave-args")
     parser.add_argument("--base", metavar="SHA", help="--crs: the sha the fix round forks from (default HEAD of --root)")
     parser.add_argument("--no-stub-hints", action="store_true", help="leave the `# stub locations` aid out of OWNED_PATHS")
     parser.add_argument("--emit-prompt", metavar="PAYLOAD",
@@ -4203,7 +4483,7 @@ def selftest_standards(failures: list[str]) -> None:
             check("roles: reviewer:style takes it", names(sel("reviewer:style", ["web/App.tsx"])) == ["uipack"])
             check("roles: a pack for one question set reaches the passes that ask it, and no other pass",
                   names(sel("reviewer:design", ["web/App.tsx"])) == ["uipack"] and names(sel("reviewer:surface", ["web/App.tsx"])) == ["uipack"]
-                  and names(sel("reviewer:defects", ["web/App.tsx"])) == [] and names(sel("reviewer:simplicity", ["web/App.tsx"])) == [])
+                  and names(sel("reviewer:defects", ["web/App.tsx"])) == ["uipack"] and names(sel("reviewer:simplicity", ["web/App.tsx"])) == [])
             check("not detected: the py pack stays out", names(sel("reviewer:architecture", ["src/flush.py"])) == [])
             with open(os.path.join(root, "requirements-dev.txt"), "w") as fh:
                 fh.write("sqlx==1\n")
@@ -4308,6 +4588,32 @@ def selftest_standards(failures: list[str]) -> None:
                                                         "src/flush.py", "--test-command", "pytest -q", "--hooks", "none"])
                 check("#931: %s leaves the implementer's optional VOCABULARY out" % label,
                       rc == 0 and "VOCABULARY" not in text, text)
+            # A glossary the repository deleted never stops a build: composed as with no glossary, one warning.
+            with_profile({"glossary": "docs/gone.md"})
+            for name, argv, role in (("gone-ut.md", ["--kind", "unit-test-author", "--contract-paths", "src/flush.py"], "unit author"),
+                                     ("gone-impl.md", ["--kind", "implementer", "--package", "P1", "--contract-paths",
+                                                       "src/flush.py", "--test-command", "pytest -q", "--hooks", "none"],
+                                      "implementer"),
+                                     ("gone-rv.md", ["--kind", "reviewer", "--set", "LENS=design"], "style pass")):
+                _WARNED.clear()
+                err_w = io.StringIO()
+                out_path = os.path.join(root, ".agent-staging", "payloads", name)
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err_w):
+                    rc = main(argv + ["--dossier", dossier, "--root", root, "--out", out_path,
+                                      "--plugin-root", plugin, "--force"])
+                text = read_text(out_path) if rc == 0 else ""
+                vocab = ("\nVOCABULARY: none\n" in text) if name == "gone-ut.md" else "VOCABULARY" not in text
+                check("a missing glossary composes the %s payload as with no glossary" % role,
+                      rc == 0 and vocab and "gone.md" not in text, err_w.getvalue() + text)
+                check("a missing glossary warns the %s, naming the profile key and the path" % role,
+                      "WARN:" in err_w.getvalue() and "`glossary`" in err_w.getvalue()
+                      and "docs/gone.md" in err_w.getvalue(), err_w.getvalue())
+            _WARNED.clear()
+            err_w = io.StringIO()
+            with contextlib.redirect_stderr(err_w):
+                report = standards_report(root, plugin, "implementer", [])
+            check("--standards-for lists no missing glossary and warns",
+                  "glossary:" not in report and "docs/gone.md" in err_w.getvalue(), report + err_w.getvalue())
             with open(prof_path, "w") as fh:
                 json.dump({"packs": {"enable": ["nope"]}}, fh)
             os.environ["ASD_PROFILE"] = prof_path
@@ -4337,6 +4643,14 @@ def selftest_standards(failures: list[str]) -> None:
             check("knowledge: roles slice it (`reviewer` reaches every lens, a lens only its own)",
                   [n for n, _ in kn("reviewer:architecture", ["web/App.tsx"])] == ["overview"]
                   and [n for n, _ in kn("reviewer:style", ["web/App.tsx"])] == ["overview", "web-ui"])
+            check("knowledge: style rules reach the standard defects pass, which reads every line of its shard",
+                  [n for n, _ in kn("reviewer:defects", ["web/App.tsx"])] == ["overview", "web-ui"])
+            styled = with_profile({"standards": {"reviewer:style": ["src/flush.py"]}})
+            deep_styled = with_profile({"standards": {"reviewer:style": ["src/flush.py"]}, "review": {"depth": "deep"}})
+            check("standards: the file named for reviewer:style reaches defects in the standard layout, surface in deep",
+                  [sel("reviewer:defects", [], styled)["repo"] != [], sel("reviewer:defects", [], deep_styled)["repo"] != [],
+                   sel("reviewer:surface", [], deep_styled)["repo"] != []] == [True, False, True])
+            kprof = with_profile({"knowledge": "docs/agent-knowledge"})
             check("knowledge: the integration author takes no file whose roles leave it out",
                   kn("integration-test-author", ["web/App.tsx"]) == [])
             rc, text = compose_to("impl-kn.md", ["--kind", "implementer", "--package", "P3", "--contract-paths",
@@ -5296,7 +5610,8 @@ def selftest() -> int:
               rc == 0 and copy.endswith(".review-copy.md") and "## Build log" not in read_text(copy)
               and "## Problem" in read_text(copy) and "@@FILL" in parsed_field(rvc_text, "DIFF")
               and "The contract is the `CONTRACT` field of your payload." in read_text(copy)
-              and parsed_field(rvc_text, "QUESTION_SETS").strip() == "correctness"
+              and parsed_field(rvc_text, "QUESTION_SETS").strip() == "correctness performance"
+              and "Problem:" in parsed_field(rvc_text, "BRIEF")
               and "@@FILL" in parsed_field(rvc_text, "CONTEXT_MAP"), out)
         whole = "## Problem\n\np\n\n## Contract\n\n```ts\nexport function f(): void\n```\n\n## Work packages\n\nw\n\n## Build log\n\n- x\n"
         check("the review copy keeps every section but the contract body and the build log",
@@ -5324,7 +5639,17 @@ def selftest() -> int:
         check("the proof lens gets criteria and captures, never the contract, the scope or a diff",
               rc == 0 and parsed_field(rvp_text, "DATA_CHECK").strip() == "warn"
               and "@@FILL" in parsed_field(rvp_text, "CAPTURES")
-              and all(f not in rvp_text for f in ("DIFF:", "SCOPE:", "CONTRACT:")), out)
+              and all(f not in rvp_text for f in ("DIFF:", "SCOPE:", "CONTRACT:", "SCENARIO:")), out)
+        with open(dossier2_path, encoding="utf-8") as fh:
+            plain = fh.read()
+        with open(dossier2_path, "w", encoding="utf-8") as fh:
+            fh.write(plain + "\n## Proof scenario\n\n| Entity | Shows |\n|---|---|\n| INV-7 | Total: 120 |\n")
+        rc, rvn_path, out = run_with(dossier2_path, "RVn.md", ["reviewer", "--host", "claude", "--set", "LENS=proof",
+                                                               "--set", "DATA_CHECK=warn"])
+        with open(dossier2_path, "w", encoding="utf-8") as fh:
+            fh.write(plain)
+        check("the proof lens gets the dossier's proof scenario",
+              rc == 0 and "| INV-7 | Total: 120 |" in read_text(rvn_path), out)
         rc, rvu_path, out = run_with(dossier2_path, "RVu.md", ["reviewer", "--host", "claude", "--set", "LENS=surface",
                                                                "--set", "QUESTION_SETS=ux, style", "--set", "CAPTURES=/x/manifest.json"])
         rvu_text = read_text(rvu_path) if rc == 0 else ""
@@ -5338,7 +5663,7 @@ def selftest() -> int:
         check("an unknown question set is refused", rc == 1 and "QUESTION_SETS: taste" in out, out)
         rc, _p, out = run_with(dossier2_path, "RVx.md", ["reviewer", "--host", "claude", "--set", "LENS=flaky"])
         check("an unknown lens is refused, and so is the lens name of an older plugin",
-              rc == 1 and "LENS=plan|defects|design|architecture|simplicity|surface|tests|proof" in out
+              rc == 1 and "LENS=plan|defects|architecture|simplicity|surface|reuse|journey|whole|design|tests|proof" in out
               and run_with(dossier2_path, "RVy.md", ["reviewer", "--host", "claude", "--set", "LENS=style"])[0] == 1, out)
         # --- a pass: RUN_EVIDENCE from a run log, ARBITRATIONS from the build log ---
         green_log = os.path.join(tmp, "green.log")
@@ -5542,6 +5867,24 @@ def selftest() -> int:
         check("a pass on a shard is handed that shard's hunks only",
               rc == 0 and parsed_field(sh_text, "DIFF").strip().endswith(".review.s1.diff") and "one review shard: 2 of the 3 changed files" in sh_diff
               and "+new 3" in sh_diff and "page.tsx" not in sh_diff, out + sh_diff[:400])
+        delta_json = os.path.join(tmp, "delta.json")
+        delta_diff = os.path.join(tmp, "delta.s1.diff")
+        with open(delta_diff, "w", encoding="utf-8") as fh:
+            fh.write("# Merge: the resolution\n")
+        with open(delta_json, "w", encoding="utf-8") as fh:
+            json.dump({"id": "ab12cd", "merge": "a" * 40, "shards": [
+                {"n": 1, "files": [{"path": "src/a.py", "why": "conflict"}, {"path": "src/b.py", "why": "hop"},
+                                 {"path": "src/c.py", "why": "range"}],
+                 "locations": ["src/b.py:1 (caller)"], "diff": delta_diff, "passes": {"defects": ["correctness"]}}]}, fh)
+        rc, dl_text, out = run_shard("DL1.md", ["--set", "LENS=defects", "--review-shard", delta_json + ":1"])
+        dl_scope = parsed_field(dl_text, "SCOPE")
+        check("a shard of a delta names why each file is in it, its callers, and reads the resolution file as DIFF",
+              rc == 0 and "(plan ab12cd)" in dl_scope and "src/a.py (conflicted in the merge)" in dl_scope
+              and "src/b.py:1 (caller)" in dl_scope and "src/b.py (" not in dl_scope and "src/c.py (changed in the new commits)" in dl_scope
+              and parsed_field(dl_text, "DIFF").strip() == delta_diff, out + dl_scope)
+        os.remove(delta_diff)
+        rc, _t, out = run_shard("DL2.md", ["--set", "LENS=defects", "--review-shard", delta_json + ":1"])
+        check("a delta shard whose diff file is gone is refused", rc == 1 and "diff file of this delta shard is gone" in out, out)
         rc, sh_text, out = run_shard("SH2.md", ["--set", "LENS=architecture", "--review-shard", shards_json + ":2"])
         sh_signals = parsed_field(sh_text, "SIGNALS")
         check("a shard's SIGNALS keeps the summary of the whole change and lists the marked lines of its own files only",
@@ -5598,7 +5941,16 @@ def selftest() -> int:
               rc == 0 and parsed_field(sh_text, "SCOPE").strip().startswith("Shard 1 (plan ab12cd) of the blast radius,")
               and shards_mod.payload_pass(sh_text)["plan"] == "ab12cd"
               and shards_mod.lens_line(sh_text, "PASS", 0, 2) == "REVIEW-LENS: r1 design s1@ab12cd — incomplete, 0 requests, 2 unreached", out)
-        style_rest = ["--set", "LENS=design", "--review-shard", planned_json + ":1", "--scope-rest", "--set", "SCOPE=src/b.py (new file)"]
+        # The same SCOPE once it is too large for the payload: it is staged, and its return still counts for its shard.
+        big_scope = Field("SCOPE", parsed_field(sh_text, "SCOPE") + "".join("\n  src/pad%d.py (new file)" % n for n in range(60)), block=True)
+        with contextlib.redirect_stdout(io.StringIO()):
+            stage_oversized([big_scope], os.path.join(tmp, "SH11-staged.md"), tmp, always=True)
+        staged_text = "LENS: design\nROUND: 1\n" + render_field(big_scope)
+        check("a staged SCOPE still names its shard and plan, so its return counts for that shard",
+              not big_scope.block and STAGE_NOTE in staged_text
+              and shards_mod.payload_pass(staged_text) == {"lens": "design", "round": 1, "shard": 1, "rest": False, "plan": "ab12cd"}
+              and shards_mod.lens_line(staged_text, "PASS", 0, 0) == "REVIEW-LENS: r1 design s1@ab12cd — PASS, 0 requests, 0 unreached", staged_text)
+        style_rest =["--set", "LENS=design", "--review-shard", planned_json + ":1", "--scope-rest", "--set", "SCOPE=src/b.py (new file)"]
         shard_log("REVIEW-LENS: r1 design s1@ffffff — incomplete, 0 requests, 2 unreached")
         rc, _t, out = run_shard("SH12.md", style_rest)
         check("a rest pass is refused when the part-read pass was of another plan",
@@ -5621,6 +5973,70 @@ def selftest() -> int:
         check("an unknown shard number is refused", rc == 1 and "has no shard 7 (it has 2)" in out, out)
         rc, _t, out = run_shard("SH10.md", ["--set", "LENS=design", "--scope-add", "src/c.py :: caller (direct caller, unchanged)"])
         check("--scope-add without a shard is refused", rc == 1 and "--scope-add needs --review-shard" in out, out)
+        # --- the passes over the whole change ---
+        across_json = os.path.join(tmp, "shards-across.json")
+        with open(shards_json, encoding="utf-8") as fh:
+            across_plan = json.load(fh)
+        across_plan["id"] = "ab12cd"
+        across_plan["across"] = [{"lens": "reuse", "n": 1, "sets": ["architecture", "simplicity"], "journeys": []},
+                                 {"lens": "journey", "n": 1, "sets": ["journey", "ux"], "journeys": ["J1 pay: list to receipt"]}]
+        with open(across_json, "w", encoding="utf-8") as fh:
+            json.dump(across_plan, fh)
+        rc, jn_text, out = run_shard("JN1.md", ["--set", "LENS=journey", "--review-shard", across_json + ":1"])
+        jn_diff = read_text(parsed_field(jn_text, "DIFF").strip()) if rc == 0 else ""
+        check("a journey pass is handed its journeys, every shard's files and its own diff file",
+              rc == 0 and parsed_field(jn_text, "QUESTION_SETS").strip() == "journey ux"
+              and parsed_field(jn_text, "JOURNEY").strip() == "J1 pay: list to receipt"
+              and parsed_field(jn_text, "SCOPE").strip().startswith("Pass 1 (plan ab12cd) over the whole change,")
+              and parsed_field(jn_text, "DIFF").strip().endswith(".review.journey1.diff")
+              and "+new 3" in jn_diff and "page.tsx" in jn_diff and "REUSE" not in jn_text
+              and shards_mod.lens_line(jn_text, "PASS", 0, 0) == "REVIEW-LENS: r1 journey s1@ab12cd — PASS, 0 requests, 0 unreached", out)
+        rc, ru_text, out = run_shard("RU1.md", ["--set", "LENS=reuse", "--review-shard", across_json + ":1"])
+        check("a reuse pass is handed the dossier's REUSE lines and the change map",
+              rc == 0 and parsed_field(ru_text, "REUSE").strip() and "JOURNEY" not in ru_text
+              and "- s2 web/page.tsx +1" in read_text(parsed_field(ru_text, "CONTEXT_MAP").strip()), out)
+        rc, _t, out = run_shard("JN2.md", ["--set", "LENS=journey", "--review-shard", across_json + ":2"])
+        check("a pass over the whole change the plan does not list is refused", rc == 1 and "no `journey` pass 2" in out, out)
+        brief = feature_brief("## Problem\n\n" + "word " * 150 + "\n\n" + "more " * 200 + "\n\n## Approach\n\n### Shape\n\nOne table.\n\n"
+                              "REUSE: ids — src/a.py:1 — use\n\n## Proof scenario\n\nJourneys:\n- J1 pay\n")
+        check("the brief holds whole first paragraphs within the budget, the journeys, and no REUSE line",
+              brief.startswith("Problem:\nword") and "more more" not in brief and "Approach:\nOne table." in brief
+              and brief.endswith("Journeys:\n- J1 pay") and "REUSE" not in brief, brief)
+        bundle = os.path.join(shard_root, ".discovery", "proofs", "W-014", "after")
+        os.makedirs(bundle)
+        with open(os.path.join(bundle, "manifest.json"), "w", encoding="utf-8") as fh:
+            json.dump({"files": [{"kind": "image", "flow": flow, "shot": "s", "criterion": 1, "text": flow + ".txt"}
+                                 for flow in ("j1-pay", "other", "j1-pay", "gone")]}, fh)
+        for flow in ("j1-pay", "other"):
+            open(os.path.join(bundle, flow + ".txt"), "w").close()
+        check("the page texts of a journey are those of the flows named for it, and every flow when one has none",
+              page_texts(shard_root, "W-014", ["J1 pay"]) == "flow j1-pay, criterion 1: %s" % os.path.join(os.path.realpath(bundle), "j1-pay.txt")
+              and len(page_texts(shard_root, "W-014", ["J1 pay", "J2 refund"]).split("\n")) == 2
+              and page_texts(shard_root, "W-999", []) == "", page_texts(shard_root, "W-014", ["J1 pay"]))
+        check("a journey's id is read through its punctuation, and a journey's first word without a digit is no id",
+              page_texts(shard_root, "W-014", ["**J1**, pay"]) == page_texts(shard_root, "W-014", ["[J1] pay"])
+              and len(page_texts(shard_root, "W-014", ["[J1] pay"]).split("\n")) == 1
+              and len(page_texts(shard_root, "W-014", ["other people pay"]).split("\n")) == 2, page_texts(shard_root, "W-014", ["[J1] pay"]))
+        check("a REUSE line is cut at its cap", len(reuse_lines("REUSE: " + "x" * 5000 + "\n")) == REUSE_LINE_CAP)
+        shard_git("checkout", "-q", "-b", "other", shard_base)
+        shard_file("src/theirs.py", "def shared_helper():\n    return 1\n")
+        shard_git("add", "src/theirs.py")
+        shard_git("commit", "-q", "-m", "sibling")
+        shard_git("checkout", "-q", "-")
+        os.makedirs(os.path.join(shard_root, ".discovery", "dossiers"))
+        shard_file(".discovery/dossiers/W-015-other.md", "---\nid: W-015\nstatus: building\nbranch: other\n---\n")
+        theirs = sibling_changes(shard_root, "---\nid: W-014\nbranch: mine\n---\n")
+        check("what a sibling dossier's branch adds is handed over as a diff to search",
+              theirs.startswith("# W-015, branch other\n") and "+def shared_helper():" in theirs, theirs)
+        shard_git("checkout", "-q", "other")
+        shard_file("src/theirs.py", "x" * 5000 + "\n" + "y = 1\n" * 60000)
+        shard_git("add", "src/theirs.py")
+        shard_git("commit", "-q", "-m", "large sibling")
+        shard_git("checkout", "-q", "-")
+        large = sibling_changes(shard_root, "---\nid: W-014\nbranch: mine\n---\n")
+        check("a sibling diff is cut to its character budget, and a long line to its cap",
+              len(large) < SIBLING_BUDGET + 100 and "# cut after %d characters" % SIBLING_BUDGET in large
+              and max(map(len, large.split("\n"))) <= SIBLING_LINE_CAP, len(large))
         check("line ranges join neighbours and cap the list",
               line_ranges({1, 2, 3, 9, 30}) == "1-3, 9, 30" and line_ranges({1, 5}) == "1-5"
               and line_ranges(set(range(1, 200, 10)), 3) == "1, 11, 21, +17 more", line_ranges(set(range(1, 200, 10)), 3))
@@ -5951,32 +6367,152 @@ def selftest() -> int:
         head = git_out(root, "rev-parse", "HEAD")[1].strip()
         if os.path.isdir(root + "-P1") and not os.listdir(root + "-P1"):
             os.rmdir(root + "-P1")
+        # --- a fix wave takes package worktrees from two disjoint packages on ---
         gates_file = os.path.join(root, ".discovery", "analysis", "gates-W-014.txt")
         os.makedirs(os.path.dirname(gates_file), exist_ok=True)
         with open(gates_file, "w", encoding="utf-8") as fh:
             fh.write("lint: true\n")
-        wt_json = os.path.join(root, ".agent-staging", "fixwt", "wave.json")
-        out_io = io.StringIO()
-        wt_argv = [a for a in grp_argv if a != "abc1234"]
-        wt_argv[wt_argv.index("--base") + 1:wt_argv.index("--base") + 1] = [head]
-        wt_argv[wt_argv.index("--out") + 1] = wt_json
-        with contextlib.redirect_stdout(out_io), contextlib.redirect_stderr(out_io):
-            rc = main(wt_argv + ["--group-conflicts", "--package-worktrees"])
-        wt_items = json.load(open(wt_json, encoding="utf-8")) if rc == 0 else []
-        wt_text = read_text(wt_items[0]["payloadPath"]) if wt_items else ""
-        check("--package-worktrees: the package runs in its own worktree, on its own branch, forked from the base",
-              rc == 0 and wt_items[0]["root"] == root + "-P1" and wt_items[0]["branch"].endswith("-p1")
-              and os.path.isdir(root + "-P1") and git_out(root + "-P1", "rev-parse", "HEAD")[1].strip() == head
-              and ("WORKTREE_DIR: %s-P1" % root) in wt_text and wt_items[0]["base"] == head
-              and all(o.startswith(root + "-P1/") for o in wt_items[0]["owned"]), out_io.getvalue() + str(wt_items)[:300])
+
+        def git_run(where: str, *args: str) -> str:
+            return subprocess.run(["git", "-C", where, "-c", "user.email=t@t", "-c", "user.name=t", *args],
+                                  capture_output=True, text=True).stdout.strip()
+
+        def commit(msg: str) -> str:
+            git_run(root, "add", "-A", "--", "src", "lib")
+            git_run(root, "commit", "-q", "-m", msg, "--allow-empty", "--no-verify")
+            return git_run(root, "rev-parse", "HEAD")
+
+        def drop_trees(codes: tuple = ("P1", "P2", "P3")) -> None:
+            branch = git_run(root, "branch", "--show-current")
+            for code in codes:
+                git_run(root, "worktree", "remove", "--force", root + "-" + code)
+                shutil.rmtree(root + "-" + code, ignore_errors=True)
+                git_run(root, "worktree", "prune")
+                git_run(root, "branch", "-D", "%s-%s" % (branch, code.lower()))
+
+        three = os.path.join(root, "W-014-three.md")
+        with open(three, "w", encoding="utf-8") as fh:
+            fh.write(read_text(dossier_path).replace("| P2 reload guard | src/reload.py | P1 |",
+                                                     "| P2 reload guard | src/reload.py | P1 |\n| P3 names | lib/names.py | — |"))
+        crs3 = os.path.join(root, "three.md")
+        with open(crs3, "w", encoding="utf-8") as fh:
+            fh.write(crs_head + sec1 + sec2 + cr_section(5, "lib/names.py:1"))
+        two = os.path.join(root, "two.md")
+        with open(two, "w", encoding="utf-8") as fh:
+            fh.write(crs_head + sec1 + sec2)
+        one = os.path.join(root, "one.md")
+        with open(one, "w", encoding="utf-8") as fh:
+            fh.write(crs_head + sec1)
+
+        def wave_of(dossier: str, crs: str, tag: str, base: str, extra: list, test_command: bool = True) -> tuple:
+            out = os.path.join(root, ".agent-staging", tag, "wave.json")
+            shown = io.StringIO()
+            argv = ["--kind", "implementer", "--dossier", dossier, "--root", root, "--host", "claude",
+                    "--plugin-root", plugin_root, "--hooks", "none", "--base", base, "--crs", crs, "--out", out,
+                    "--package-worktrees"] + extra
+            if test_command:
+                argv += ["--test-command", "pytest -q %s/tests" % root]
+            with contextlib.redirect_stdout(shown), contextlib.redirect_stderr(shown):
+                rc = main(argv)
+            return rc, json.load(open(out, encoding="utf-8")) if rc == 0 else [], shown.getvalue()
+
+        def roots(got: list) -> list:
+            return [w["root"] for w in got]
+
+        in_trees = [root + "-P1", root + "-P2", root + "-P3"]
+        drop_trees()
+        os.makedirs(os.path.join(root, "lib"), exist_ok=True)
+        with open(os.path.join(root, "lib", "names.py"), "w", encoding="utf-8") as fh:
+            fh.write("NAMES = 1\n")
+        head = commit("round")
+        rc, got, shown = wave_of(three, two, "two", head, [], test_command=False)
+        wt_text = read_text(got[0]["payloadPath"]) if got else ""
+        check("--package-worktrees: two packages each run in their own worktree, on their own branch, forked from X's head",
+              rc == 0 and roots(got) == in_trees[:2] and got[0]["branch"].endswith("-p1") and "SEQUENTIAL" not in shown
+              and git_run(root + "-P1", "rev-parse", "HEAD") == head and ("WORKTREE_DIR: %s-P1" % root) in wt_text
+              and all(o.startswith(root + "-P1/") for o in got[0]["owned"]), shown + str(got)[:300])
         check("a fix payload's TEST_COMMAND runs the gates affected since the base, in the package's worktree",
               ("gates-W-014.txt --root %s-P1 --round --round-kinds compile,lint --affected-since %s" % (root, head)) in wt_text, wt_text[-900:])
         check("a fix payload's SELF_CHECK measures the package's worktree from the base of the round",
               ("fact_gate.py --self --root %s-P1 --base %s\n" % (root, head)) in wt_text, wt_text[-900:])
         check("a fix payload in the base worktree names the base too",
               "fact_gate.py --self --root %s --base abc1234\n" % root in t1, t1[-900:])
-        if os.path.isdir(root + "-P1"):
-            subprocess.run(["git", "-C", root, "worktree", "remove", "--force", root + "-P1"], capture_output=True)
+        rc, got, shown = wave_of(three, one, "one", head, [])
+        check("one fix package works in X, with nothing to say about it",
+              rc == 0 and roots(got) == [root] and "SEQUENTIAL" not in shown, shown)
+        rc, got, shown = wave_of(three, crs3, "three", head, [])
+        check("three disjoint fix packages get one worktree each", rc == 0 and roots(got) == in_trees, shown)
+        check("a --test-command that names X runs in the package's worktree",
+              bool(got) and ("%s-P2/tests" % root) in read_text(got[1]["payloadPath"]), shown)
+        newer = commit("next round")
+        rc, got, shown = wave_of(three, crs3, "again", head, [])
+        check("a worktree left by an earlier wave is fast-forwarded to X's head, not to an older --base",
+              rc == 0 and roots(got) == in_trees and git_run(root + "-P1", "rev-parse", "HEAD") == newer, shown)
+        with open(os.path.join(root + "-P1", "half.py"), "w", encoding="utf-8") as fh:
+            fh.write("half = 1\n")
+        rc, got, shown = wave_of(three, crs3, "dirty", newer, [])
+        check("a left worktree with uncommitted work is not reused",
+              rc == 0 and roots(got) == [root] + in_trees[1:] and "SEQUENTIAL: P1" in shown and "half.py" in shown, shown)
+        os.remove(os.path.join(root + "-P1", "half.py"))
+        shutil.rmtree(root + "-P2")
+        rc, got, shown = wave_of(three, crs3, "gone", newer, [])
+        check("a registration whose directory is gone is replaced by a worktree at X's head",
+              rc == 0 and roots(got) == in_trees and git_run(root + "-P2", "rev-parse", "HEAD") == newer, shown)
+        git_run(root + "-P2", "checkout", "-q", "-b", "elsewhere")
+        rc, got, shown = wave_of(three, crs3, "branch", newer, [])
+        check("a left worktree on another branch is not used",
+              rc == 0 and roots(got) == [in_trees[0], root, in_trees[2]] and "SEQUENTIAL: P2" in shown, shown)
+        drop_trees()
+        branch = git_run(root, "branch", "--show-current")
+        wave_of(three, crs3, "seed", newer, [])
+        git_run(root + "-P3", "commit", "-q", "--allow-empty", "-m", "left behind", "--no-verify")
+        newest = commit("moved on")
+        rc, got, shown = wave_of(three, crs3, "diverged", newest, [])
+        check("a diverged left worktree is not used",
+              rc == 0 and roots(got) == in_trees[:2] + [root] and "cannot fast-forward" in shown, shown)
+        drop_trees()
+        git_run(root, "branch", branch + "-p3", head)
+        git_run(root, "checkout", "-q", "-b", "side", head)
+        git_run(root, "commit", "-q", "--allow-empty", "-m", "side", "--no-verify")
+        git_run(root, "branch", "-f", branch + "-p3", "side")
+        git_run(root, "checkout", "-q", branch)
+        rc, got, shown = wave_of(three, crs3, "stalebranch", newest, [])
+        check("a diverged package branch with no worktree leaves none registered",
+              rc == 0 and roots(got) == in_trees[:2] + [root] and not os.path.exists(root + "-P3"), shown)
+        drop_trees()
+        os.makedirs(os.path.join(root + "-P3", "taken"))
+        rc, got, shown = wave_of(three, crs3, "fail", newest, [])
+        check("a package whose worktree is not created runs in X, and the wave says so",
+              rc == 0 and roots(got) == in_trees[:2] + [root] and "SEQUENTIAL: P3" in shown, shown)
+        drop_trees()
+        with open(os.path.join(root, "src", "reload.py"), "a", encoding="utf-8") as fh:
+            fh.write("# pending\n")
+        rc, got, shown = wave_of(three, crs3, "tracked", newest, [])
+        check("uncommitted tracked work in X keeps the wave in X",
+              rc == 0 and roots(got) == [root] * 3 and "has uncommitted work (src/reload.py)" in shown, shown)
+        git_run(root, "checkout", "-q", "--", "src/reload.py")
+        with open(os.path.join(root, "lib", "names.py.new"), "w", encoding="utf-8") as fh:
+            fh.write("x\n")
+        rc, got, shown = wave_of(three, crs3, "elsewhere", newest, [])
+        check("an untracked file no package owns does not keep the wave in X", rc == 0 and roots(got) == in_trees, shown)
+        drop_trees()
+        os.remove(os.path.join(root, "lib", "names.py.new"))
+        git_run(root, "rm", "-q", "--cached", "lib/names.py")
+        git_run(root, "commit", "-q", "-m", "drop", "--no-verify")
+        rc, got, shown = wave_of(three, crs3, "owned", git_run(root, "rev-parse", "HEAD"), [])
+        check("an untracked file a package owns keeps the wave in X",
+              rc == 0 and roots(got) == [root] * 3 and "has uncommitted work (lib/names.py)" in shown, shown)
+        commit("names back")
+        overlap = os.path.join(root, "W-014-overlap.md")
+        with open(overlap, "w", encoding="utf-8") as fh:
+            fh.write(read_text(three).replace("| P3 names | lib/names.py |", "| P3 names | lib/names.py, src/reload.py |"))
+        crs_o = os.path.join(root, "overlap.md")
+        with open(crs_o, "w", encoding="utf-8") as fh:
+            fh.write(crs_head + sec1 + sec2 + cr_section(5, "lib/names.py:1"))
+        rc, got, shown = wave_of(overlap, crs_o, "overlap", head, ["--assign", "CR-2=P2"])
+        check("rows that share a path keep the whole wave in X",
+              rc == 0 and roots(got) == [root] * 3 and "P2 and P3 both own" in shown, shown)
+        drop_trees()
         os.makedirs(root + "-P1", exist_ok=True)
 
         # --- #419: a TEST_PATHS directory entry keeps its trailing slash ---

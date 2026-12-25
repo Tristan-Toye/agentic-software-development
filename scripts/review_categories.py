@@ -5,7 +5,8 @@ Phase 7 writes one ledger line per change request, and the line names the kind o
 `[cat: <slug>]` (`phase-7.md`). The line that answers an objection with a change,
 `OBJECTION-AMENDED:`, names it the same way. A kind that reviewers find in run after run is a check that
 nobody wrote: Phase 8c asks for that check. The ledger is the only durable record of a review
-round; the verbatim reviewer documents go with the worktree.
+round; the verbatim reviewer documents are kept apart, in the main checkout's untracked
+`.discovery/reviews/<ID>/` (`remove_worktree.py`).
 
 The slug is free text, and ledgers name one kind in many ways (`long-function` and
 `function-too-long`; eleven slugs for a copy). A count by slug therefore stays below every
@@ -47,7 +48,7 @@ grows, so the line stays: write a valid route below it.
 - `JUDGED`: the owner ruled that no script can tell a violation (the profile's `review.judged`).
 - `GATED`: the requests that `fact_gate.py` wrote itself. Nothing is owed.
 
-**A family that a pipeline check holds** (`HELD`: a copy, a long function, a dropped result, a
+**A family that a pipeline check holds** (`HELD`: a copy, a long function, a
 suppression, a swallowed error) counts only the runs created since the check shipped. A finding of an older run is
 what the check was built for. A finding of a newer run is one that the check missed, and a family
 that recurs in those runs needs a route like any other.
@@ -113,8 +114,6 @@ HELD = {
                     "a type shape or a rule written in two forms has no producer: track one"),
     "long-function": ("2026-12-18", "a function past the profile's `review.function_lines`",
                       "lower `review.function_lines` to the length the reviewers ask for"),
-    "dropped-result": ("2026-12-18", "a call that drops the outcome its callee returns (discarded)",
-                       "the compiler pass reads TypeScript only: track the missing language"),
     "suppression": ("2026-12-18", "a rule that a change switches off (suppression)",
                     "name the comment form that the producer does not read"),
     "swallowed-error": ("2026-12-18", "a `catch` that drops the error it caught (swallowed-error)",

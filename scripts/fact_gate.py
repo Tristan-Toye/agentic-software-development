@@ -4,7 +4,8 @@
 A review finding that a script can measure must not depend on a reviewer who sees it and an
 orchestrator who acts on it. Some facts the `rf_*.py` producers measure are of that kind: a
 lint rule the change switched off, a list of values that now exists twice, a dependency nothing
-imports, a helper written a second time, a call that drops the outcome it was given. A second
+imports, a helper written a second time, a copied block, an export nothing reads, a name that a
+sibling branch adds too, a call that drops the outcome it was given. A second
 source is the build log itself: a `NOTICED:` line that names a file of this change is a problem
 the build saw in its own code, and an `OBJECTION:` line is a reviewer's finding that the
 contract, a behaviour or the approach must be different. A third is the contract: after the
@@ -27,7 +28,7 @@ Prints one line per item, open ones first, then one summary line:
     OPEN   objection    OBJECTION-design-1  — apps/api/mint.ts:40  should-fix — the mint returns expiresInSeconds, and no client reads it
     RULED  value-set    apps/api/kinds.ts [active,closed,+2]  — owner-accepted: DR-4 keeps the worker free of the API package
     FIXED  noticed      apps/api/poll.ts:74  — 1a2b3c4 the poller waits for the lock
-    BAD    FACT-RULED: discarded apps/api/bind.ts bindChat — follow-up: later  (the tag `follow-up` is not for a discarded outcome)
+    BAD    FACT-RULED: twin apps/api/bind.ts bindChat — later: in another change  (the tag `later` is not one of the tags)
     FACT-GATE: 9 items, 6 answered, 3 open | FACT-GATE: no item needs an answer
 
 `--pr-section` prints instead the Markdown that the PR description must carry, so that the
@@ -48,13 +49,18 @@ described needs its triage first, and this flag is how a triage of `blocker` rea
 round. A key that is not an open or pre-existing `noticed` item is refused
 with exit 2.
 
+A run that logged a `FACT-GATE:` line before `new-clone`, `unused-export` and `sibling-name` existed is
+not held for those three: `--log` writes `FACT-KINDS:` before a run's first gate line, and a log
+whose first gate line has none above it is such a run. `unused-export` is not held once the log has a
+`TESTS-SPLIT:` line. Every run keeps its open measured facts in
+`<root>/.agent-staging/review-context/<ID>.known.json` for `review_context.py`.
+
 `--self` is for the agent that writes the code, before it reports: the measured facts on the lines
-its branch wrote, each with what to change, and no dossier. The base is the commit the current
+its branch wrote, each with what to change, and no dossier (not `unused-export`: the reader of an
+export may be in another package's branch). The base is the commit the current
 branch started from (the oldest entry of its reflog) unless `--base` names one. It prints
 `FACT-SELF: <n> open` or `FACT-SELF: none` and exits 1 while a fact is open. `verify_return.py
 --facts` measures the same on the returned branch, so a fact the agent leaves comes back to it.
-Both leave out the compiler pass (`discarded`), which takes a minute or more: the run over the
-whole change measures it.
 
 # The items
 
@@ -64,9 +70,11 @@ whole change measures it.
 | `value-set` | `rf_value_sets.py`: a list of values that exists at a second place | `<path> [v1,v2,+n]` |
 | `unused-dep` | `rf_dependencies.py`: a new runtime dependency that nothing uses | `<manifest> <name>` |
 | `twin` | `rf_twins.py`: a new function whose body another function has | `<path> <name>` |
-| `discarded` | `rf_ts_semantics.py`: a call that drops the outcome its callee returns | `<path> <callee>` |
 | `swallowed-error` | `rf_error_paths.py`: a `catch` that drops the error it caught, in TypeScript and JavaScript (the `failure/swallow` markers of `review_signals.py`; a handler that only checks input is left out) | `<path> <function>` |
 | `long-function` | `rf_observables.py`: a function this change wrote, or made longer, past the profile's `review.function_lines` | `<path> <name>` |
+| `new-clone` | `rf_duplicates.py`: `GATE_LINES` or more lines of code this change wrote that another file also holds | `<path> <other path>` |
+| `unused-export` | `rf_exports.py`: a new export that no other file names and no dead-code configuration keeps | `<path> <name>` |
+| `sibling-name` | `rf_exports.py`: a new export whose name an in-flight sibling dossier's branch adds too | `<path> <name>` |
 | `noticed` | a build-log line `NOTICED: <path[:line]> — <kind> — <issue>` whose path is a tracked file that the change touched | `<path[:line]>` |
 | `objection` | a build-log line `OBJECTION: <id> — <path:line> — <severity> — <claim>`, which the review round's script writes for each `OBJECTION-n` section a reviewer filed | `<id>`, as `OBJECTION-design-1` (`OBJECTION-design-r2-1` from round 2) |
 | `set-aside` | a ledger line whose newest triage is `follow-up` or `escalate`, for a change request that no `NOTICED:` line names | the request's ledger id, as `CR-design-3` |
@@ -98,9 +106,9 @@ a directory, a list of paths) holds the change: nobody can tell whether the chan
 |---|---|---|---|
 | `not-a-defect` | the fact is correct and is no problem here | a `path:line` that shows it | |
 | `rule-misfit` | the rule or check does not fit this case, or a producer flagged a `noticed` item in error | why, in four words or more | `objection`, and a `noticed` defect on lines this change wrote |
-| `third-party` | generated or vendored code, or a library forces the form | which, in four words or more | `noticed`, `discarded` |
+| `third-party` | generated or vendored code, or a library forces the form | which, in four words or more | `noticed` |
 | `owner-accepted` | the owner decided to keep it | a `DR-<n>` of this dossier, or the id of an `OWNER-RULING` line | |
-| `follow-up` | real, and tracked outside this change | a tracker key, a dossier id, a deferred id or a URL | `suppression`, `discarded`, `swallowed-error`, a `long-function` this change wrote, a `noticed` defect on lines this change wrote, and a `blocking` objection |
+| `follow-up` | real, and tracked outside this change | a tracker key, a dossier id, a deferred id or a URL | `suppression`, `swallowed-error`, a `long-function` this change wrote, a `noticed` defect on lines this change wrote, and a `blocking` objection |
 
 For an `objection`, `not-a-defect` says that the present form is right: the reason names the
 place that shows it (the reader the reviewer did not find, the caller that needs the member).
@@ -162,21 +170,32 @@ import importlib
 import io
 import json
 import os
+import pickle
 import re
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 from collections import defaultdict
+import threading
+import time
 
 import dossier_edit
 import review_shards
 import review_signals as rs
 
-PRODUCERS = ("rf_suppressions", "rf_value_sets", "rf_dependencies", "rf_twins", "rf_ts_semantics", "rf_observables", "rf_error_paths")
-# What one agent's return is measured with: every producer but the compiler pass, which takes a minute or more.
-# The whole-change run (Phase 7, the PR gate) uses PRODUCERS.
-FAST_PRODUCERS = tuple(p for p in PRODUCERS if p != "rf_ts_semantics")
-KINDS = ("suppression", "value-set", "unused-dep", "twin", "discarded", "swallowed-error", "long-function", "noticed", "objection", "set-aside", "contract-drift")
+# What an agent's own branch can be held for (`--self`, `verify_return.py --facts`); the whole set needs the merged tree.
+SELF_PRODUCERS = ("rf_suppressions", "rf_value_sets", "rf_dependencies", "rf_twins", "rf_observables", "rf_error_paths", "rf_duplicates")
+PRODUCERS = SELF_PRODUCERS + ("rf_exports",)
+KINDS = ("suppression", "value-set", "unused-dep", "twin", "swallowed-error", "long-function", "new-clone", "unused-export", "sibling-name", "noticed", "objection", "set-aside", "contract-drift")
+# A run whose first `FACT-GATE:` line was logged before these kinds existed is mid-review: they are not held on it,
+# because its reviewers and fix rounds never heard of them. `--log` writes KINDS_LINE before a run's first such line.
+KINDS_LINE = "FACT-KINDS: new-clone unused-export sibling-name"
+LATE_PRODUCERS = ("rf_duplicates", "rf_exports")
+GATE_LINE = re.compile(r"^\s*[-*]?\s*FACT-(GATE|KINDS):", re.M)
+# Kinds no producer measures any more: a build log written before may still rule on one, and that line is no error.
+RETIRED_KINDS = ("discarded",)
 DASH = r"(?:—|–|--)"
 NOTICED = re.compile(r"^\s*-?\s*NOTICED:\s*(.+?)\s*$")
 RULED = re.compile(r"^\s*-?\s*FACT-RULED:\s*(\S+)\s+(.+?)\s+" + DASH + r"\s+([A-Za-z-]+):\s*(.*?)\s*$")
@@ -211,19 +230,20 @@ ISSUES_HEADING = "## Known issues"
 TAGS = {
     "not-a-defect": (("contract-drift",), "a `path:line` that shows it"),
     "rule-misfit": (("objection",), "why, in four words or more"),
-    "third-party": (("noticed", "discarded", "contract-drift"), "which code or library, in four words or more"),
+    "third-party": (("noticed", "contract-drift"), "which code or library, in four words or more"),
     "owner-accepted": (("contract-drift",), "a `DR-<n>` of this dossier or the id of an `OWNER-RULING` line"),
-    "follow-up": (("suppression", "discarded", "swallowed-error", "contract-drift"), "a tracker key, a dossier id, a deferred id or a URL"),
+    "follow-up": (("suppression", "swallowed-error", "contract-drift"), "a tracker key, a dossier id, a deferred id or a URL"),
 }
 MERGED = re.compile(r"^\s*[-*]?\s*MERGE\b", re.M)  # from this line on `dossier_edit.py sync-contract` refuses
 SPLIT = re.compile(r"^\s*[-*]?\s*TESTS-SPLIT:", re.M)
 HELP = """Answer each OPEN item. Change the code so that the fact is gone, or add one build-log line:
   FACT-RULED: <kind> <key> — <tag>: <reason>
-Tags: not-a-defect (name the path:line that shows it) | rule-misfit | third-party | owner-accepted (name the DR-<n> or the OWNER-RULING id) | follow-up (name the tracker key; never for a suppression, a discarded outcome, a swallowed error, a long function or a defect that this change wrote).
+Tags: not-a-defect (name the path:line that shows it) | rule-misfit | third-party | owner-accepted (name the DR-<n> or the OWNER-RULING id) | follow-up (name the tracker key; never for a suppression, a swallowed error, a long function or a defect that this change wrote).
 A NOTICED item that this change must fix: run again with `--crs FILE.md --fix-noticed <key>`, and the fix round takes the document.
 A fixed NOTICED item closes with: NOTICED-FIXED: <path[:line]> — <commit> <what changed>
 An OBJECTION item: amend the contract, write the tests first, change the code, then log OBJECTION-AMENDED: <id> — <commit> <what changed> [cat: <slug>].
 Or rule it: not-a-defect (name the path:line that shows the present form is right) | third-party | owner-accepted | follow-up (never for a blocking one).
+A SIBLING-NAME item: the same thing: reuse theirs, and until their branch is in, rule it `follow-up` with their dossier id. Different things: rename yours.
 A SET-ASIDE item: the triage classed the request `follow-up` or `escalate`. Log the NOTICED line that names its id, or fix it in this round.
 A CONTRACT-DRIFT item: when the code is right, run `rf_contract_drift.py --root <root> --dossier <dossier> --amend --log <dossier>`; when the contract is right, change the code back. The one tag is rule-misfit."""
 
@@ -245,10 +265,6 @@ FIX = {
     "twin": ("Use the existing function in place of the copy at {where}",
              "Call the function that already exists (export it from its module when needed) and delete the copy.",
              "Duplicated knowledge: two places that must change together"),
-    "discarded": ("Handle the outcome that the call at {where} drops",
-                  "Read the value the callee returns: return the failure to the caller, or act on it here when this code is "
-                  "the last that can. When that changes a signature or a promise of the contract, stop and return `CONTRACT-CHANGE:`.",
-                  "ASD 1: an expected failure is a return value that the caller must handle"),
     "swallowed-error": ("Handle the error that the handler at {where} drops",
                         "Name the error that the handler catches and carry it: return it in the failure value, log it with the "
                         "repository's logger, or throw with it as the `cause`. When the drop is right (a cleanup that must not "
@@ -261,6 +277,15 @@ FIX = {
                       "is one flat list with no steps (a table, one switch over a closed set), change nothing and say so in your "
                       "return: the orchestrator rules it.",
                       "One altitude per function: a body past the limit mixes the steps with their detail (profile `review.function_lines`)"),
+    "new-clone": ("Keep the block of code at {where} in one place",
+                  "Call the code that already exists, or move the block into a function that both places import, and delete "
+                  "the copy. When the two must change apart, change nothing and say so in your return: the orchestrator rules it.",
+                  "Duplicated knowledge: two places that must change together"),
+    "unused-export": ("Remove the export that nothing reads at {where}",
+                      "Drop the `export`, and delete the declaration when its own file does not use it either. When a contract "
+                      "member or a later change needs the export, change nothing and say so in your return: the orchestrator "
+                      "rules it or keeps it in the dead-export configuration.",
+                      "An export with no reader is surface that nobody needs and the dead-export gate refuses"),
 }
 
 
@@ -351,27 +376,145 @@ def kept_in(report: str) -> dict[tuple[str, str], str]:
     return out
 
 
-def measured(root: str, base: str, head: str, producers: tuple = PRODUCERS) -> tuple[list[dict], list[str]]:
-    """(the gated items of every producer, one note per producer that could not measure)."""
+JOBS = 0  # producer processes at once; 0 is the CPU count, 1 runs them one after another in this process
+
+
+def stopped(signum: int, _frame: object) -> None:
+    """A SIGTERM or SIGHUP unwinds, so that `finally` blocks end the processes and remove the temporary files."""
+    raise SystemExit(128 + signum)
+
+
+def write_whole(path: str, text: str) -> None:
+    """Write PATH in one step: a run that is killed, or a second run beside it, never leaves half a file."""
+    if os.path.exists(path) and not os.path.isfile(path):  # a pipe or a device: nothing to replace
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        return
+    target = os.path.realpath(path)
+    part = "%s.%d.tmp" % (target, os.getpid())
+    try:
+        with open(part, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(part, target)
+    finally:
+        if os.path.exists(part):
+            os.remove(part)
+
+
+def produce(name: str, root: str, base: str, head: str, out: str) -> int:
+    """Run one producer in its own process and write its outcome to OUT."""
+    signal.signal(signal.SIGTERM, stopped)  # so that subprocess.run ends the git it is waiting for
+    mod = importlib.import_module(name)  # outside the try: the parent runs a module that does not import, and fails as it would
+    try:
+        got = ("items", mod.gated(root, base, head))
+    except ValueError as err:
+        try:
+            pickle.loads(pickle.dumps(err))
+        except Exception:
+            err = ValueError(str(err))
+        got = ("refused", err)
+    except Exception as err:
+        got = ("failed", (type(err).__name__, str(err)))
+    with open(out, "wb") as fh:
+        pickle.dump(got, fh)
+    return 0
+
+
+def in_processes(names: list[str], root: str, base: str, head: str, jobs: int) -> dict[str, tuple]:
+    """{name: (kind, value, stdout, stderr)} of the producers, at most JOBS processes at once. A producer whose
+    process left no outcome is absent: the caller runs it itself. The processes are ended with this one."""
+    done: dict[str, tuple] = {}
+    waiting, running = list(names), []
+    caught = {}
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            if threading.current_thread() is threading.main_thread():
+                for sig in (signal.SIGTERM, signal.SIGHUP):
+                    if signal.getsignal(sig) == signal.SIG_DFL:  # an ignored SIGHUP stays ignored
+                        caught[sig] = signal.signal(sig, stopped)
+            while waiting or running:
+                while waiting and len(running) < jobs:
+                    name = waiting.pop(0)
+                    out = os.path.join(tmp, name)
+                    try:
+                        with open(out + ".out", "wb") as stdout, open(out + ".err", "wb") as stderr:
+                            running.append((name, out, subprocess.Popen(
+                                [sys.executable, os.path.abspath(__file__), "--produce", name, root, base, head, out],
+                                stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr)))
+                    except OSError:
+                        pass
+                for entry in [e for e in running if e[2].poll() is not None]:
+                    name, out, proc = entry
+                    running.remove(entry)
+                    if proc.returncode == 0 and os.path.isfile(out):
+                        with open(out, "rb") as fh:
+                            kind, value = pickle.load(fh)
+                        said = []
+                        for stream in (".out", ".err"):
+                            with open(out + stream, encoding="utf-8", errors="replace") as fh:
+                                said.append(fh.read())
+                        done[name] = (kind, value, *said)
+                if running:
+                    time.sleep(0.02)
+        finally:
+            for _name, _out, proc in running:
+                proc.terminate()
+            for _name, _out, proc in running:
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+            for sig, was in caught.items():
+                signal.signal(sig, was)
+    return done
+
+
+def measured(root: str, base: str, head: str, producers: tuple = SELF_PRODUCERS) -> tuple[list[dict], list[str]]:
+    """(the gated items of every producer, one note per producer that could not measure). The producers only read
+    the tree, and only one of them keeps a file between runs, so they run at the same time; their outcomes are
+    taken in the order of PRODUCERS."""
     items: list[dict] = []
     notes: list[str] = []
+    named = [p for p in producers if isinstance(p, str)]
+    jobs = min(JOBS or os.cpu_count() or 1, len(named))
+    ran = in_processes(named, root, base, head, jobs) if jobs > 1 else {}
     for name in producers:
-        mod = importlib.import_module(name) if isinstance(name, str) else name
-        label = getattr(mod, "__name__", str(name))
-        try:
-            if hasattr(mod, "gated_with_note"):
-                got, note = mod.gated_with_note(root, base, head)
-                if note:
-                    notes.append(f"{label}: not measured — {note}")
-            else:
+        outcome = ran.get(name) if isinstance(name, str) else None
+        if outcome is None:
+            mod = importlib.import_module(name) if isinstance(name, str) else name
+            label = getattr(mod, "__name__", str(name))
+            try:
                 got = mod.gated(root, base, head)
-        except ValueError:
-            raise
-        except Exception as err:  # a producer that breaks must not open the gate silently
-            notes.append(f"{label}: not measured — {type(err).__name__}: {err}")
-            continue
+            except ValueError:
+                raise
+            except Exception as err:  # a producer that breaks must not open the gate silently
+                notes.append(f"{label}: not measured — {type(err).__name__}: {err}")
+                continue
+        else:
+            kind, got, stdout, stderr = outcome
+            sys.stdout.write(stdout)
+            sys.stderr.write(stderr)
+            if kind == "refused":
+                raise got
+            if kind == "failed":
+                notes.append(f"{name}: not measured — {got[0]}: {got[1]}")
+                continue
         items += got
-    return items, notes
+    return without_twice(items), notes
+
+
+HEADER = 5  # a `twin` names the line of the signature, which can sit this far above the first copied line of the body
+
+
+def without_twice(items: list[dict]) -> list[dict]:
+    """A copied block that holds a `twin` or a `value-set` item is that item: one fact is answered once."""
+    named = [i["where"].rsplit(":", 1) for i in items if i["kind"] in ("twin", "value-set") and ":" in i["where"]]
+
+    def covered(item: dict) -> bool:
+        return all(any(path == item["path"] and a - HEADER <= int(n) <= b for path, n in named) for a, b in item["spans"])
+
+    return [i for i in items if i["kind"] != "new-clone" or not covered(i)]
 
 
 def hunk_lines(root: str, base: str, head: str) -> dict[str, set[int]]:
@@ -556,6 +699,178 @@ def contract_items(root: str, dossier_text: str, log: str) -> tuple[list[dict], 
     return [i for i in held if not (split and i["no_file"] and rs.TEST_PATH.search(i["path"]))], []
 
 
+def older_run(log: str) -> bool:
+    """True when the build log's first gate line was written by a version that did not know `KINDS_LINE`."""
+    m = GATE_LINE.search(log)
+    return bool(m) and m.group(1) == "GATE"
+
+
+def known_rows(res: dict) -> list[str]:
+    """The open measured facts, one row each: what the context map tells every pass not to report."""
+    measured_kinds = KINDS[:KINDS.index("noticed")]
+    return ["%s  %s  %s" % (i["kind"], i["where"], i["text"][:200]) for i in res["items"]
+            if i["state"] == "open" and i["kind"] in measured_kinds]
+
+
+# ------------------------------------------------------------------------------------- known-items.md
+# What the run already raised, for the owner's review: `remove_worktree.py --keep-reviews` writes it beside the
+# kept review documents. One row per item, from the build log, the review documents and the open measured facts.
+
+ITEM_ID = re.compile(r"\b((?:CR|DEFECT)-[a-z]+-\d+|CL-\d+)\b")
+ITEM_LINE = re.compile(r"^\s*-?\s*(?:r\d+(?: [a-z]+)?|closeout):\s+((?:CR|DEFECT)-[a-z]+-\d+|CL-\d+)\b\s*(.*)$")
+SHA = re.compile(r"\b(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b")
+DOC_SECTION = re.compile(r"^## ((?:CR|DEFECT)-[\w-]*\d)(?: follow-up)?:\s*(.*?)\s*$")
+DOC_PLACE = re.compile(r"^\s*-\s*Location:\s*`?([^\s`]+)")
+
+
+def _same_place(a: str, b: str) -> bool:
+    one, two = LOCATION.match(a or ""), LOCATION.match(b or "")
+    if not one or not two or one.group(1) != two.group(1):
+        return False
+    if not one.group(2) or not two.group(2):
+        return not one.group(2) and not two.group(2)
+    return abs(int(one.group(2)) - int(two.group(2))) <= NEAR
+
+
+def _ledger_items(log: str, fix_commit) -> list[dict]:
+    rows: dict[str, dict] = {}
+    for line in log.splitlines():
+        m = ITEM_LINE.match(line)
+        if not m:
+            continue
+        ident, rest = m.group(1), m.group(2)
+        row = rows.setdefault(ident, {"id": ident, "kind": "change request", "place": "", "text": "", "state": "open"})
+        place = ANCHOR.search(rest)
+        head = re.split(r"\s+" + DASH + r"\s+", rest, maxsplit=1)
+        if place and not row["place"]:
+            row["place"], row["text"] = place.group(0), head[0]
+        row["text"] = row["text"] or rest
+        fixed = re.search(r"(?<!not )\b(?:resolved|fixed)\b(.*)$", rest)
+        if re.search(r"\bnot resolved\b", rest):
+            row["state"] = "open"
+        elif re.search(r"\b(?:demoted|not proven|rejected)\b", rest):
+            row["state"] = "dropped"
+        elif fixed and not place:
+            sha = SHA.search(fixed.group(1))
+            found = sha.group(0) if sha else fix_commit(ident)
+            row["state"] = "fixed " + (found or "(no commit logged)")
+    return list(rows.values())
+
+
+def known_items(log: str, documents: list[tuple[str, str]], measured_rows: list[str], fix_commit=lambda ident: None) -> str:
+    """The Markdown of `known-items.md`. DOCUMENTS are (name, text) of the kept review documents, MEASURED_ROWS
+    the open measured facts (`known_rows`), FIX_COMMIT gives the commit whose message names an id, or None."""
+    rows = _ledger_items(log, fix_commit)
+    ruled = [(m.group(1), squeeze(m.group(2)), "ruled: %s — %s" % (m.group(3), m.group(4)))
+             for m in (RULED.match(line) for line in log.splitlines()) if m]
+    fixes = [(squeeze(m.group(1).split(" (")[0]), m.group(2))
+             for m in (FIXED.match(line) for line in log.splitlines()) if m]
+
+    def answered(kind: str, key: str) -> str:
+        for k, other, state in ruled:
+            if k == kind and (other == key or _same_place(other, key)):
+                return state
+        return "open"
+
+    own, outside, _notes = noticed_items(log, set())
+    for n, item in enumerate(own + outside, 1):
+        state = next(("fixed " + sha for where, sha in fixes if where == item["key"] or _same_place(where, item["key"])),
+                     None) or answered("noticed", item["key"])
+        named = [r for r in rows if re.search(r"\b%s\b" % re.escape(r["id"]), item["text"])]
+        for row in named:  # a follow-up request is tracked by its NOTICED line: one item, its state
+            if row["state"] == "open":
+                row["state"] = state
+        if not named:
+            rows.append({"id": "N-%d" % n, "kind": "noticed issue", "place": item["key"], "text": item["text"], "state": state})
+    amended = {m.group(1): m.group(2) for m in (AMENDED.match(line) for line in log.splitlines()) if m}
+    for m in (OBJECTION.match(line) for line in log.splitlines()):
+        if m and not any(r["id"] == m.group(1) for r in rows):
+            state = "fixed " + amended[m.group(1)] if m.group(1) in amended else answered("objection", m.group(1))
+            rows.append({"id": m.group(1), "kind": "objection", "place": m.group(2), "text": m.group(4), "state": state})
+    measured_kinds = KINDS[:KINDS.index("noticed")]
+    facts = [(k, key, state) for k, key, state in ruled if k in measured_kinds]
+    facts += [(p[0], p[1], "open") for p in (row.split("  ", 2) for row in measured_rows)
+              if len(p) == 3 and answered(p[0], p[1]) == "open"]
+    for n, (kind, key, state) in enumerate(facts, 1):
+        text = next((r.split("  ", 2)[2] for r in measured_rows if r.startswith("%s  %s  " % (kind, key))), kind)
+        rows.append({"id": "F-%d" % n, "kind": "measured fact", "place": key, "text": "%s: %s" % (kind, text), "state": state})
+    for name, text in documents:
+        section = None
+        for line in text.splitlines():
+            head, place = DOC_SECTION.match(line), DOC_PLACE.match(line)
+            if line.startswith("## "):
+                section = head
+            if section and place:
+                where = place.group(1).rstrip(",;")
+                if not any(_same_place(r["place"], where) or r["id"] == section.group(1) for r in rows):
+                    rows.append({"id": "%s#%s" % (name, section.group(1)), "kind": "change request", "place": where,
+                                 "text": section.group(2), "state": "open"})
+                section = None
+
+    def cell(value: str) -> str:
+        return squeeze(value).replace("|", "\\|")[:200]
+
+    out = ["# Known items: what this run already raised", "", "| id | kind | place | what it says | state |",
+           "|---|---|---|---|---|"]
+    out += ["| %s |" % " | ".join(cell(r[k]) for k in ("id", "kind", "place", "text", "state")) for r in rows]
+    return "\n".join(out) + "\n"
+
+
+def write_known_items(dossier: str, tree: str, folder: str) -> str:
+    """Write FOLDER/known-items.md for the run of the worktree TREE; its path. FOLDER holds the review documents."""
+    with open(dossier, encoding="utf-8") as fh:
+        log = dossier_edit.build_log_text(dossier_edit.split_front_matter(fh.read())[1])
+    documents = []
+    for base, _dirs, names in sorted(os.walk(folder)):
+        for name in sorted(names):
+            if name.endswith(".md") and name != "known-items.md":
+                with open(os.path.join(base, name), encoding="utf-8", errors="replace") as fh:
+                    documents.append((name[:-3], fh.read()))
+    cache = known_file(tree, dossier)
+    measured_rows: list[str] = []
+    if os.path.isfile(cache):
+        with open(cache, encoding="utf-8") as fh:
+            measured_rows = json.load(fh)["rows"]
+
+    def fix_commit(ident: str) -> str | None:
+        p = subprocess.run(["git", "-C", tree, "log", "-n", "1", "--format=%h", "-E", "--grep", ident + "([^0-9]|$)"],
+                           capture_output=True, text=True)
+        return p.stdout.strip() or None
+
+    path = os.path.join(folder, "known-items.md")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(known_items(log, documents, measured_rows, fix_commit))
+    return path
+
+
+def known_file(root: str, dossier: str) -> str:
+    m = re.match(r"[A-Za-z]+-\d+", os.path.basename(dossier))
+    return os.path.join(root, ".agent-staging", "review-context", (m.group(0) if m else "change") + ".known.json")
+
+
+def save_known(root: str, dossier: str, head: str, res: dict) -> None:
+    """Keep the rows of this run for `review_context.py`, under the commit they were measured on. Only in a
+    repository that has `.agent-staging`: elsewhere the file would be one more file of the tree."""
+    if not os.path.isdir(os.path.join(root, ".agent-staging")):
+        return
+    path = known_file(root, dossier)
+    try:
+        sha = rs.git(root, "rev-parse", head).strip()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        write_whole(path, json.dumps({"head": sha, "rows": known_rows(res)}))
+    except (OSError, ValueError):
+        pass  # a cache: without it the context map measures again
+
+
+def sibling_items(root: str, base: str, head: str, dossier_text: str) -> tuple[list[dict], list[str]]:
+    """(the new exports that a sibling dossier's branch adds too, a note when the comparison could not run)."""
+    try:
+        import rf_exports
+        return rf_exports.siblings(root, base, head, dossier_text), []
+    except Exception as err:  # a comparison that breaks must not open the gate silently
+        return [], ["rf_exports: siblings not measured — %s: %s" % (type(err).__name__, err)]
+
+
 def in_change(root: str, base: str, head: str, sha: str) -> bool:
     def ancestor(a: str, b: str) -> bool:
         return subprocess.run(["git", "-C", root, "merge-base", "--is-ancestor", a, b], capture_output=True).returncode == 0
@@ -653,13 +968,20 @@ def judge(root: str, base: str, head: str, dossier_text: str, producers: tuple =
     new_files = {p for p in rs.git(root, "diff", "--name-only", "--diff-filter=A", f"{base}..{head}").splitlines() if p}
     deleted = {p for p in rs.git(root, "diff", "--name-only", "--no-renames", "--diff-filter=D", f"{base}..{head}").splitlines() if p}
     files = frozenset(rs.git(root, "ls-tree", "-r", "--name-only", head).splitlines()) | deleted
+    if older_run(log):
+        producers = tuple(p for p in producers if p not in LATE_PRODUCERS)
+    # before the merge of a tests split: afterwards the readers that are tests are on the other branch
+    split = bool(SPLIT.search(log))
     items, notes = measured(root, base, head, producers)
+    if split:
+        items = [i for i in items if i["kind"] != "unused-export"]
     if base != given:
         notes.append("base: measured from %s, the sync commit or merge base, not from %s" % (base[:12], given[:24]))
     own, outside, remarks = noticed_items(log, set(paths) | deleted, written_lines(root, base, head), new_files | deleted, root, files)
     drifted, drift_notes = contract_items(root, dossier_text, log)
-    items += own + objection_items(log) + set_aside_items(log, {i["key"] for i in own + outside}) + drifted
-    notes += drift_notes
+    same_names, sibling_notes = sibling_items(root, base, head, dossier_text) if "rf_exports" in producers else ([], [])
+    items += own + objection_items(log) + set_aside_items(log, {i["key"] for i in own + outside}) + drifted + same_names
+    notes += drift_notes + sibling_notes
     rulings: dict[tuple[str, str], tuple[str, str, str]] = {}
     # A change that answers an item, per kind: `NOTICED-FIXED` for a noticed item, `OBJECTION-AMENDED` for an objection.
     fixes: dict[tuple[str, str], tuple[str, str, str]] = {}
@@ -713,7 +1035,7 @@ def judge(root: str, base: str, head: str, dossier_text: str, producers: tuple =
             if answer and line.startswith(answer[2]):
                 bad[n] = line + "  (the item is older than this change, and an answer that is not valid holds it open: correct the line or delete it)"
     for key, (_tag, _reason, line) in rulings.items():
-        if key not in used and key[0] not in KINDS:
+        if key not in used and key[0] not in KINDS + RETIRED_KINDS:
             bad.append("%s  (`%s` is not a kind: %s)" % (line, key[0], ", ".join(KINDS)))
     return {"items": items, "prior": prior, "outside": outside, "remarks": remarks, "bad": bad, "notes": notes}
 
@@ -751,12 +1073,18 @@ def branch_start(root: str) -> str:
     return shas[-1]
 
 
-def self_check(root: str, base: str, head: str = "HEAD", producers: tuple = FAST_PRODUCERS) -> tuple[list[str], int]:
+# What `--self` adds for an implementer, which works in one package.
+SELF_MORE = {"new-clone": " When the other place is in a file your package does not own and calling it needs a change there, do not "
+                          "edit that file and do not move the copy elsewhere: keep what you have and report "
+                          "`FACT-KEPT: new-clone <key> — <path:line of the existing code>`. The orchestrator rules it."}
+
+
+def self_check(root: str, base: str, head: str = "HEAD", producers: tuple = SELF_PRODUCERS) -> tuple[list[str], int]:
     """(the lines for the agent that wrote the code, the count of open measured facts): no dossier, no ruling."""
     items, notes = measured(root, base, head, producers)
     lines = []
     for i in sorted(items, key=lambda i: (KINDS.index(i["kind"]), i["key"])):
-        lines += ["OPEN   %-12s %s  — %s  %s" % (i["kind"], i["key"], i["where"], i["text"]), "       fix: " + fix_of(i)[1]]
+        lines += ["OPEN   %-12s %s  — %s  %s" % (i["kind"], i["key"], i["where"], i["text"]), "       fix: " + fix_of(i)[1] + SELF_MORE.get(i["kind"], "")]
     lines += ["NOTE   " + n for n in notes]
     lines.append("FACT-SELF: %d open on the lines this branch wrote. Fix each one and commit. For code that is right as it is, "
                  "put `FACT-KEPT: <kind> <key> — <path:line that shows why>` in your report." % len(items) if items else "FACT-SELF: none")
@@ -842,11 +1170,21 @@ id: W-1
 class Fake:
     """A producer with fixed gated items."""
 
-    def __init__(self, name: str, items: list[dict], note: str = "") -> None:
-        self.__name__, self.items, self.note = name, items, note
+    def __init__(self, name: str, items: list[dict]) -> None:
+        self.__name__, self.items = name, items
 
-    def gated_with_note(self, root: str, base: str, head: str) -> tuple[list[dict], str]:
-        return [dict(i) for i in self.items], self.note
+    def gated(self, root: str, base: str, head: str) -> list[dict]:
+        return [dict(i) for i in self.items]
+
+
+class Broken(Fake):
+    """A producer that cannot run."""
+
+    def __init__(self) -> None:
+        super().__init__("broken", [])
+
+    def gated(self, root: str, base: str, head: str) -> list[dict]:
+        raise RuntimeError("no parser")
 
 
 def selftest() -> int:
@@ -871,6 +1209,7 @@ def selftest() -> int:
         run("init", "-q")
         put("api/store.ts", "export const a = 1\n")
         put("ui/form.tsx", "export const f = 1\n")
+        put("ui/reader.ts", "use(a, b, c)\n")  # the change's new exports have a reader
         run("add", "-A")
         run("commit", "-q", "-m", "base")
         base = run("rev-parse", "HEAD").strip()
@@ -882,8 +1221,8 @@ def selftest() -> int:
         fakes = (importlib.import_module("rf_suppressions"),
                  Fake("values", [{"kind": "value-set", "key": "api/kinds.ts [active,closed,+2]", "where": "api/kinds.ts:3", "text": "[active, closed, done, open] (4 values) is also at web/kinds.ts:9"}]),
                  Fake("deps", [{"kind": "unused-dep", "key": "api/package.json left-pad", "where": "api/package.json", "text": "left-pad is new in dependencies and no import under api"}]),
-                 Fake("semantics", [{"kind": "discarded", "key": "api/bind.ts bindChat", "where": "api/bind.ts:50", "count": 2, "text": "the call drops the Promise<boolean> that bindChat() returns"}],
-                      note="no typescript with a JavaScript API"))
+                 Fake("copies", [{"kind": "twin", "key": "api/bind.ts bindChat", "where": "api/bind.ts:50", "count": 2, "text": "the body of bindChat() is also at api/chat.ts:9"}]),
+                 Broken())
 
         def judged(*log: str) -> dict:
             return judge(repo, base, "HEAD", DOSSIER + "".join("- %s\n" % l for l in log), fakes)
@@ -900,7 +1239,7 @@ def selftest() -> int:
               any(l.startswith("OPEN   suppression  api/store.ts acme/tenant-scope  — api/store.ts:2") for l in lines), lines)
         check("a NOTICED item in a file the change does not touch is listed apart, and never gated",
               [i["key"] for i in res["outside"]] == ["ui/form.tsx:37"] and not any("ui/form.tsx" in l for l in lines), res["outside"])
-        check("a producer that cannot measure is a note, never silence", "NOTE   semantics: not measured — no typescript with a JavaScript API" in lines, lines)
+        check("a producer that cannot measure is a note, never silence", "NOTE   broken: not measured — RuntimeError: no parser" in lines, lines)
 
         res = judged("NOTICED: ../repo-W-1 — leftover — a sibling worktree is still there",
                      "NOTICED: .agent-staging contract staging — tooling — the staging area holds old payloads",
@@ -922,7 +1261,7 @@ def selftest() -> int:
                      "FACT-RULED: suppression api/store.ts acme/tenant-scope — rule-misfit: the table has no tenant column before the bind",
                      "FACT-RULED: value-set api/kinds.ts [active,closed,+2] — owner-accepted: DR-4 keeps the worker free of the API package",
                      "FACT-RULED: unused-dep api/package.json left-pad — not-a-defect: the worker entry loads it at api/worker.mjs:12 by name",
-                     "FACT-RULED: discarded `api/bind.ts bindChat` — not-a-defect: the loser of the bind is handled at api/bind.ts:58 by the delete",
+                     "FACT-RULED: twin `api/bind.ts bindChat` — not-a-defect: the loser of the bind is handled at api/bind.ts:58 by the delete",
                      "NOTICED-FIXED: api/auth.ts:153 — %s the call is refused while the organisation is set up" % fix[:10],
                      "FACT-RULED: noticed api/store.ts:2-9 — follow-up: ENG-123 moves both compares to one helper")
         lines, summary = render(res)
@@ -931,7 +1270,7 @@ def selftest() -> int:
         section = pr_section(res)
         check("the PR section lists the kept facts with their rulings",
               section.startswith(EXCEPTIONS_HEADING) and "- **suppression** `api/store.ts acme/tenant-scope`, at `api/store.ts:2` — rule-misfit: the table has no tenant column before the bind" in section
-              and "- **discarded** `api/bind.ts bindChat` (2 places), at `api/bind.ts:50` — not-a-defect:" in section, section)
+              and "- **twin** `api/bind.ts bindChat` (2 places), at `api/bind.ts:50` — not-a-defect:" in section, section)
         check("the PR section lists the kept issue and the one outside the change, and not the fixed one",
               ISSUES_HEADING in section and "- `api/store.ts:2-9` — duplication — two compares do the same — follow-up: ENG-123" in section
               and "- `ui/form.tsx:37` — bug — the success message is blanked" in section and "api/auth.ts:153" not in section, section)
@@ -949,7 +1288,7 @@ def selftest() -> int:
                      "FACT-RULED: suppression api/store.ts acme/tenant-scope — follow-up: ENG-125 removes the comment later on",
                      "FACT-RULED: value-set api/kinds.ts [active,closed,+2] — owner-accepted: DR-9 says the copy stays here",
                      "FACT-RULED: unused-dep api/package.json left-pad — not-a-defect: it is used somewhere in the worker",
-                     "FACT-RULED: discarded api/bind.ts bindChat — third-party: the library wants it this way",
+                     "FACT-RULED: twin api/bind.ts bindChat — third-party: library",
                      "FACT-RULED: noticed api/store.ts:2-9 — later: we fix this in another change",
                      "FACT-RULED: smell api/x.ts y — not-a-defect: fine at api/x.ts:1 as it is")
         lines, summary = render(res)
@@ -959,11 +1298,12 @@ def selftest() -> int:
         check("a suppression cannot be a follow-up", "the tag `follow-up` is not for a suppression item" in bad, bad)
         check("owner-accepted needs a decision this dossier has", "the reason must name a `DR-<n>` of this dossier or the id of an `OWNER-RULING` line" in bad, bad)
         check("not-a-defect needs a path:line", "the reason must name a `path:line` that shows it" in bad, bad)
-        check("third-party is not for a discarded outcome", "the tag `third-party` is not for a discarded item" in bad, bad)
+        check("a short third-party reason is not valid", "FACT-RULED: twin api/bind.ts bindChat — third-party: library  (the reason is shorter than four words)" in bad, bad)
+        check("a ruling of a retired kind is no error", judged("FACT-RULED: discarded api/bind.ts bindChat — not-a-defect: handled at api/bind.ts:58")["bad"] == [])
         check("a swallowed error is a kind with a fix text, and never a follow-up",
               "swallowed-error" in KINDS and "swallowed-error" in FIX and "swallowed-error" in TAGS["follow-up"][0])
         check("every producer gives the gate its items",
-              all(hasattr(importlib.import_module(p), "gated") or hasattr(importlib.import_module(p), "gated_with_note") for p in PRODUCERS))
+              all(hasattr(importlib.import_module(p), "gated") for p in PRODUCERS))
         check("an unknown tag and an unknown kind are named", "the tag `later` is not one of" in bad and "`smell` is not a kind" in bad, bad)
         check("PR gate: open items stop the PR", pr_problems(res, "")[0] == "fact_gate.py: 6 open item(s) and 7 ruling(s) that are not valid: run it and answer each", pr_problems(res, ""))
 
@@ -1339,6 +1679,208 @@ def selftest() -> int:
         commit("a fix round adds a header")
         res = seen("NOTICED: src/api/a.ts:30 — bug — the new line crashes")
         check("a line that a later commit moved still holds the PR", states(res) == [("noticed", "src/api/a.ts", "open")] and not res["prior"], (res["items"], res["prior"]))
+    with tempfile.TemporaryDirectory() as tmp:
+        def git(*args: str) -> str:
+            return subprocess.run(["git", "-C", tmp, "-c", "user.email=t@t", "-c", "user.name=t", *args], capture_output=True, check=True, text=True).stdout
+
+        def write(rel: str, text: str) -> None:
+            os.makedirs(os.path.dirname(os.path.join(tmp, rel)), exist_ok=True)
+            with open(os.path.join(tmp, rel), "w", encoding="utf-8") as fh:
+                fh.write(text)
+
+        def commit(message: str) -> None:
+            git("add", "-A")
+            git("commit", "-q", "-m", message)
+
+        block = "".join("  const step%d = await run%d(input, step%d)\n" % (i, i, i) for i in range(10))
+        git("init", "-q", "-b", "trunk")
+        write("src/old.ts", "export async function old(input) {\n%s}\n" % block)
+        write("src/use.ts", "import { old } from './old'\nold(1)\n")
+        commit("base")
+        start = git("rev-parse", "HEAD").strip()
+        git("checkout", "-q", "-b", "feat/theirs")
+        write("src/theirs.ts", "export const total = 1\n")
+        commit("theirs")
+        git("checkout", "-q", "-b", "feat/mine", start)
+        write("src/copy.ts", "export async function fresh(input) {\n  begin(input)\n%s}\nexport const total = 2\n" % block)
+        write("src/use.ts", "import { old } from './old'\nimport { fresh } from './copy'\nold(fresh)\n")
+        commit("change")
+        write(".discovery/dossiers/W-2-theirs.md", "---\nid: W-2\nstatus: building\nbranch: feat/theirs\n---\n")
+        mine = DOSSIER.replace("id: W-1\n", "id: W-1\nstatus: building\nbranch: feat/mine\n")
+        real = ("rf_duplicates", "rf_exports")
+        none = {"deferred": None, "dossiers": {"W-2"}}
+
+        def gate(*log: str) -> dict:
+            return judge(tmp, start, "HEAD", mine + "".join("- %s\n" % l for l in log), real, none)
+
+        res = gate()
+        check("a copied block, an export nothing reads and a name a sibling branch adds are each one open item",
+              [(i["kind"], i["key"], i["state"]) for i in sorted(res["items"], key=lambda i: KINDS.index(i["kind"]))]
+              == [("new-clone", "src/copy.ts src/old.ts", "open"), ("unused-export", "src/copy.ts total", "open"), ("sibling-name", "src/copy.ts total", "open")], res)
+        doc, _ledger = crs_document(res)
+        check("the fix round gets the copy and the unused export, not the sibling name", doc.count("## CR-") == 2 and "sibling" not in doc.split("\n")[2], doc)
+        res = gate("FACT-RULED: new-clone src/copy.ts src/old.ts — rule-misfit: the two loaders change apart",
+                   "FACT-RULED: unused-export src/copy.ts total — not-a-defect: the loader reads it at src/use.ts:2 by name",
+                   "FACT-RULED: sibling-name src/copy.ts total — follow-up: W-2 lands first and this imports its total")
+        check("a ruling closes each of the three", not is_open(res) and [i["state"] for i in res["items"]] == ["ruled"] * 3, res)
+        check("a package branch is not held for an export whose reader another package writes",
+              {i["kind"] for i in measured(tmp, start, "HEAD")[0]} == {"new-clone"}, measured(tmp, start, "HEAD"))
+        twin = Fake("twins", [{"kind": "twin", "key": "src/copy.ts fresh", "where": "src/copy.ts:1", "text": "x"}])
+        check("a copied block that is also a twin item is answered once",
+              [i["kind"] for i in measured(tmp, start, "HEAD", ("rf_duplicates", twin))[0]] == ["twin"])
+        write("src/copy.ts", "import { old } from './old'\nexport async function fresh(input) {\n  return old(input)\n}\n")
+        commit("reuse")
+        res = gate()
+        check("a code change closes each of the three", res["items"] == [] and not res["notes"], res)
+        git("reset", "-q", "--hard", "HEAD~1")
+        write(".discovery/dossiers/W-2-theirs.md", "---\nid: W-2\nstatus: building\nbranch: feat/theirs\n---\n")
+        old_run = gate("FACT-GATE: no item needs an answer")
+        check("a run whose first gate line is older than the kinds is not held for them", old_run["items"] == [], old_run)
+        new_run = gate(KINDS_LINE, "FACT-GATE: no item needs an answer")
+        check("a run that logged the kinds first is held for them", len(new_run["items"]) == 3, new_run)
+        split_run = gate("TESTS-SPLIT: abc1234 moves 1 test files to feat/x-tests")
+        check("after a tests split no export is held: its reader may have left with the tests",
+              sorted(i["kind"] for i in split_run["items"]) == ["new-clone", "sibling-name"], split_run)
+        check("--self tells an implementer what to do with a copy of a file it does not own",
+              any("does not own" in l for l in self_check(tmp, start, "HEAD")[0]))
+        dos = os.path.join(tmp, "W-1.md")
+        write("W-1.md", mine)
+        os.makedirs(os.path.join(tmp, ".agent-staging"), exist_ok=True)
+        with contextlib.redirect_stdout(io.StringIO()):
+            main(["--root", tmp, "--base", start, "--dossier", dos, "--log"])
+            main(["--root", tmp, "--base", start, "--dossier", dos, "--log"])
+        logged = open(dos, encoding="utf-8").read()
+        check("--log writes the kinds once, before the run's first gate line, and keeps the rows for the context map",
+              logged.count(KINDS_LINE) == 1 and logged.index(KINDS_LINE) < logged.index("FACT-GATE:")
+              and len(json.load(open(known_file(tmp, dos)))["rows"]) == 3, logged)
+
+        def whole_run(jobs: int) -> tuple:
+            """Everything one gate run writes: exit code, both streams, the JSON, the dossier and the kept files."""
+            global JOBS
+            write("W-1.md", mine)
+            shutil.rmtree(os.path.join(tmp, ".agent-staging"))
+            os.makedirs(os.path.join(tmp, ".agent-staging"))
+            was, JOBS = JOBS, jobs
+            out_json, shown, errors = os.path.join(tmp, "items.json"), io.StringIO(), io.StringIO()
+            try:
+                with contextlib.redirect_stdout(shown), contextlib.redirect_stderr(errors):
+                    code = main(["--root", tmp, "--base", start, "--dossier", dos, "--out", out_json, "--log"])
+            finally:
+                JOBS = was
+            kept = {}
+            for name in sorted(os.listdir(os.path.join(tmp, ".agent-staging", "review-context")) + ["clone-lines"]):
+                path = os.path.join(tmp, ".agent-staging", "clone-lines.marshal" if name == "clone-lines" else os.path.join("review-context", name))
+                kept[name] = open(path, "rb").read() if os.path.isfile(path) else None
+            return code, shown.getvalue(), errors.getvalue(), open(out_json, "rb").read(), open(dos, "rb").read(), kept
+
+        one, many = whole_run(1), whole_run(8)
+        check("producers run at once write what producers run one after another write, byte for byte",
+              one == many and one[0] == 1 and one[5]["clone-lines"], [k for k, (a, b) in enumerate(zip(one, many)) if a != b])
+
+        mods = os.path.join(tmp, "producers")
+        os.makedirs(mods)
+        for name, body in (("fg_breaks", "raise RuntimeError('no parser')"), ("fg_refuses", "raise ValueError('no such revision')"),
+                           ("fg_dies", "if '--produce' in sys.argv:\n        os._exit(9)\n    return []"),
+                           ("fg_says", "print('a warning', file=sys.stderr)\n    return [{'kind': 'unused-dep', 'key': 'k', 'where': 'w', 'text': 't'}]")):
+            with open(os.path.join(mods, name + ".py"), "w", encoding="utf-8") as fh:
+                fh.write("import os\nimport sys\n\n\ndef gated(root, base, head):\n    %s\n" % body)
+
+        def both(names: tuple) -> list:
+            global JOBS
+            got = []
+            for jobs in (1, 8):
+                was, JOBS = JOBS, jobs
+                errors = io.StringIO()
+                try:
+                    with contextlib.redirect_stderr(errors):
+                        got.append((measured(tmp, start, "HEAD", names), errors.getvalue()))
+                except ValueError as err:
+                    got.append(("refused", str(err)))
+                finally:
+                    JOBS = was
+            return got
+
+        sys.path.insert(0, mods)
+        had = os.environ.get("PYTHONPATH")
+        os.environ["PYTHONPATH"] = mods
+        try:
+            one, many = both(("fg_breaks", "fg_says", "fg_dies"))
+            check("a producer that fails, one that writes to stderr and one whose process dies are reported alike",
+                  one == many and one[0][1] == ["fg_breaks: not measured — RuntimeError: no parser"] and len(one[0][0]) == 1
+                  and one[1] == "a warning\n", (one, many))
+            one, many = both(("fg_says", "fg_refuses", "fg_breaks"))
+            check("a producer's ValueError refuses the run either way", one[0] == "refused" and many == one, (one, many))
+        finally:
+            sys.path.remove(mods)
+            os.environ.pop("PYTHONPATH") if had is None else os.environ.update(PYTHONPATH=had)
+
+        kept_file = os.path.join(tmp, "whole.json")
+        write_whole(kept_file, "old")
+        try:
+            write_whole(kept_file, "new\udcff")  # a lone surrogate does not encode: the write fails half way
+        except UnicodeError:
+            pass
+        with open(kept_file, encoding="utf-8") as fh:
+            left = fh.read()
+        check("a write that fails leaves the file as it was, and no part file",
+              left == "old" and not [n for n in os.listdir(tmp) if n.endswith(".tmp")], left)
+
+        pid_file = os.path.join(mods, "pid")
+        sleeper = "import os, sys, time; open(sys.argv[1], 'a').write(str(os.getpid()) + ' '); time.sleep(60)"
+        for name in ("fg_sleeps", "fg_naps"):
+            with open(os.path.join(mods, name + ".py"), "w", encoding="utf-8") as fh:
+                fh.write("import subprocess\nimport sys\n\n\ndef gated(root, base, head):\n"
+                         "    subprocess.run([sys.executable, '-c', %r, %r])\n    return []\n" % (sleeper, pid_file))
+        here = os.path.dirname(os.path.abspath(__file__))
+        temp = os.path.join(mods, "temp")
+        os.makedirs(temp)
+        parent = subprocess.Popen([sys.executable, "-c", "import sys, fact_gate; fact_gate.JOBS = 2; "
+                                   "fact_gate.measured('.', 'x', 'HEAD', ('fg_sleeps', 'fg_naps'))"],
+                                  env=dict(os.environ, PYTHONPATH=os.pathsep.join((mods, here)), TMPDIR=temp))
+
+        def pids() -> list:
+            if not os.path.isfile(pid_file):
+                return []
+            with open(pid_file, encoding="utf-8") as fh:
+                return [int(word) for word in fh.read().split()]
+
+        def alive(pid: int) -> bool:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return False
+            return True
+
+        deadline = time.time() + 30
+        while len(pids()) < 2 and time.time() < deadline:
+            time.sleep(0.05)
+        parent.terminate()
+        rc = parent.wait(timeout=30)
+        time.sleep(0.2)
+        check("SIGTERM during a run ends the producers and what they started, and leaves no temporary folder",
+              rc == 143 and len(pids()) == 2 and not any(alive(p) for p in pids()) and not os.listdir(temp),
+              (rc, pids(), [alive(p) for p in pids()], os.listdir(temp)))
+    log = "\n".join([
+        "- r1 design: CR-design-1 split the loader — src/a.ts:10 [cat: size] — accepted blocker",
+        "- r2 design: CR-design-1 resolved (abc1234)",
+        "- r1 design: CR-design-2 name the flag — src/a.ts:40 — accepted follow-up",
+        "- NOTICED: src/a.ts:40 — naming — CR-design-2 flag name",
+        "- r1 defects: CR-defects-1 guess — src/a.ts:90 — demoted (no trigger)",
+        "- NOTICED: src/b.ts:5 — bug — off by one",
+        "- NOTICED-FIXED: src/b.ts:6 — def5678 bounds",
+        "- NOTICED: src/c.ts:5 — bug — stale cache",
+        "- FACT-RULED: noticed src/c.ts:5 — not-a-defect: the caller clears it",
+        "- OBJECTION: OBJECTION-design-1 — src/d.ts:3 — should-fix — two readings (r1 design s1)",
+        "- FACT-RULED: twin src/e.ts:2 — kept: two owners",
+    ])
+    docs = [("r1_design_s1", "## CR-1: split the loader\n- Location: src/a.ts:10\n## CR-2: dead branch\n- Location: `src/f.ts:7`\n")]
+    table = known_items(log, docs, ["new-clone  src/g.ts:1  copied from h"])
+    states = {line.split(" | ")[2]: line.split(" | ")[-1].rstrip(" |") for line in table.splitlines()[4:]}
+    check("known-items: one row per raised item, each with its state",
+          states == {"src/a.ts:10": "fixed abc1234", "src/a.ts:40": "open", "src/a.ts:90": "dropped",
+                     "src/b.ts:5": "fixed def5678", "src/c.ts:5": "ruled: not-a-defect — the caller clears it",
+                     "src/d.ts:3": "open", "src/e.ts:2": "ruled: kept — two owners", "src/g.ts:1": "open",
+                     "src/f.ts:7": "open"} and len(table.splitlines()) == 4 + len(states), table)
     print(f"selftest: {len(failures)} failure(s)")
     return 1 if failures else 0
 
@@ -1384,8 +1926,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"fact_gate: {err}", file=sys.stderr)
         return 2
     if args.out:
-        with open(args.out, "w", encoding="utf-8") as fh:
-            json.dump(res, fh, indent=1)
+        write_whole(args.out, json.dumps(res, indent=1))
     if args.pr_section:
         sys.stdout.write(pr_section(res))
         return 1 if is_open(res) else 0
@@ -1394,16 +1935,18 @@ def main(argv: list[str] | None = None) -> int:
         print("fact_gate: --fix-noticed %s names no open or pre-existing `noticed` item of this change. Open: %s"
               % (", ".join(unknown), ", ".join(i["key"] for i in open_noticed(res)) or "none"), file=sys.stderr)
         return 2
+    save_known(os.path.abspath(args.root), args.dossier, args.head, res)
     lines, summary = render(res)
     print("\n".join(lines + [summary]))
     if is_open(res):
         print(HELP)
-    to_log = [summary]
+    log_now = dossier_edit.build_log_text(dossier_edit.split_front_matter(text)[1])
+    to_log = ([] if GATE_LINE.search(log_now) else [KINDS_LINE]) + [summary]
+    n_fixed_lines = len(to_log)
     if args.crs:
         doc, ledger = crs_document(res, args.round, to_fix)
         if doc:
-            with open(args.crs, "w", encoding="utf-8") as fh:
-                fh.write(doc)
+            write_whole(args.crs, doc)
             print("FACT-CRS: %d change request(s) written to %s" % (len(ledger), args.crs))
             to_log += ledger
         else:
@@ -1414,4 +1957,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(produce(*sys.argv[2:]) if sys.argv[1:2] == ["--produce"] else main())

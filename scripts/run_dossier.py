@@ -27,13 +27,15 @@ the `result` event ends a turn and the turn's RUNNER: line decides:
                                 `PR RESULT <pr>: merged|closed ..` into the same live process; closed unmerged is the owner's call.
                                 Add `dossier:<ID>` (the dossier being planned) and, under branched_work, every merged PR makes the
                                 runner check whether that dossier's blockers can now be stacked on: once per branch it ends the wait
-                                with `STACK READY <branch>: ..` so the session asks the owner whether to stack or keep waiting
+                                with `STACK READY <branch>: ..` so the session stacks on that branch instead of waiting
     RUNNER: ENV <vm|stack|disk> <detail>
                                 a broken environment (the Lima VM down, a compose service unhealthy, the disk low),
                                 reported instead of asked about; with ASD_STACK_REPAIR=1 (or a /stub run) the runner repairs vm and
                                 stack (scripts/stack_repair.py) and answers `RUNNER ENV <kind>: repaired ..` or
                                 `.. not repaired ..`; the turn goes on, no stage ends
-    RUNNER: DONE                state done, exit 0
+    RUNNER: DONE                state done, exit 0; for /work-on only when the dossier reads
+                                `pr`, `done` or `dropped`, else the session is sent back once,
+                                and a second DONE ends the run stopped (needs attention), exit 4
     RUNNER: REPLAN <why>        an owner ruling (or the contract) sends the
                                 dossier back to /plan: the run ends done, the
                                 dossier is set to planned, and a /plan run of
@@ -53,6 +55,7 @@ the `result` event ends a turn and the turn's RUNNER: line decides:
 
     run_dossier.py --root R --dossier ID [--command work-on|stub]
                    [--model M] [--permission-mode auto] [--max-stages N]
+    run_dossier.py ID --command fix-pr-comments [--findings FILE...]
     run_dossier.py status [--root R --dossier ID]
     run_dossier.py stop --root R --dossier ID
     run_dossier.py priority --root R --dossier ID [--on [--reason TEXT] | --off]
@@ -67,7 +70,9 @@ the option is given).
 $ASD_RUNS_DIR (default ~/.agentic/runs): `<key>.jsonl` (append-only updates,
 `runner` lines written here), `<key>.runner.json` {pid, started, state, stage,
 session, questions, claude_pid}, `<key>.checkpoints.json` [{name, summary}],
-`<key>.stderr.log`. $ASD_CLAUDE_BIN overrides the `claude` executable (it may
+`<key>.stderr.log`. A run paused on a network error probes the API host every $ASD_RUNNER_NET_PROBE seconds (default 30,
+a TCP connect; $ASD_RUNNER_PROBE_BIN <host> <port> replaces it, exit 0 = reachable) and ends the pause early when the host
+answers after it did not. $ASD_CLAUDE_BIN overrides the `claude` executable (it may
 carry arguments); $ASD_RUNNER_GRACE (seconds, default 1.5) is how long a stage
 that was handed a second message waits after its first result for another.
 
@@ -93,11 +98,13 @@ import re
 import shlex
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 
 CUT = 3500
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -137,7 +144,7 @@ You run under the dossier runner and nobody reads the terminal.
 - The owner's Start is standing authority (references/owner-questions.md, "What is worth asking"): pushing the dossier's own branch and opening or updating its draft PR into the base or the accepting stub is yes; so is a graduation issue in the plugin repository, and committing a repository rule from this build on the dossier's branch (the PR ratifies it). Carry out the readings, defaults and rulings the dossier already records; never ask to confirm them. Ask only technical, architectural or product design questions the dossier leaves open, issues you cannot resolve in scope, and actions outside that authority (a merge, except a /stub run's own pull requests into its stub, which it merges with scripts/stub_own_merge.py and never asks about; a push to a protected branch, a force-push, ticket writes (Jira or Linear), deleting what is not the run's own). Do the authorized ones, log them, and name them in your next update.
 - The plugin's references (`references/work-on/phase-*.md`, `formats/*`, `runner.md`) are long and the same in every stage: read only the section your step needs (`ref_section` with the document's short name, `phase-4` or `formats/dossier`, and a heading or `--list`), not whole files; the phase file you start a phase with is the one you read whole, and never the same section twice in one stage.
 - Each message you send re-reads the whole context, so send fewer messages: put tool calls that do not depend on each other (reads, lookups, script calls) in one message, and commands that must run in order in one Bash call joined with `&&`. A question about the repository that needs more than two reads goes to the `code-scout` agent.
-- Phase 2 takes its stub from `python3 scripts/stub_target.py --root R --dossier ID` (the plugin's scripts; a dossier with `batch: X` gets `feature/X` alone, and another batch's integration never makes it wait). Exit 3 (`wait <stub>`) means that stub is being integrated and no new one may be cut until it is in development: end the turn with the line `RUNNER: WAITING stub`; the runner waits without tokens and sends `STUB READY: <branch>` once the new stub is cut. Never cut a stub yourself. With `delivery.flows.branched_work` in the profile, a batch whose stub PR is open is joined (the script prints its branch; your PR goes into it), and a dossier stacked on a done blocker gets that blocker's branch as base and PR base; it never waits for a merge into the base.
+- Phase 2 takes its stub from `python3 scripts/stub_target.py --root R --dossier ID` (the plugin's scripts; a dossier with `batch: X` gets `feature/X` alone, and another batch's integration never makes it wait). Exit 3 (`wait <stub>`) means that stub is being integrated and no new one may be cut until it is in development: end the turn with the line `RUNNER: WAITING stub`; the runner waits without tokens and sends `STUB READY: <branch>` once the new stub is cut. Never cut a stub yourself. With `delivery.flows.branched_work` in the profile, a batch whose stub PR is open is joined (the script prints its branch; your PR goes into it), and a dossier stacked on a done blocker gets that blocker's branch as base and PR base; it never waits for that branch to be final or for a merge into the base.
 - A broken environment (the Lima VM stopped or unreachable, a shared docker compose service unhealthy, the disk low) is not an owner question: end the turn with the single line `RUNNER: ENV <vm|stack|disk> <short detail>` and nothing after it. The runner repairs vm and stack when the owner enabled that and answers `RUNNER ENV <kind>: repaired ...` (carry on) or `RUNNER ENV vm: not repaired ...` (then ask the owner as usual). For `stack` the runner never answers with an owner question: a bring-up that a foreign or leftover compose project refuses (`foreign_project_state owner=...`, `suite_window_active holder=...`) is reported as `RUNNER: ENV stack <the refusal line>`; the runner tears a leftover project down itself when it can prove it dead and answers `repaired`, otherwise it answers to skip your live stack tests, defer those criteria to the /stub full suite and head the PR note with `STACK-ENV: skipped — ...`. You never tear down, bring up or restart a shared stack project yourself (opmode-stack.sh, up.sh, compose) and never ask the owner about it. In a /stub run the runner never answers `stack` with an owner question either: it copies the stack's untracked settings into the stack checkout, hands a project the main checkout owns over to the stack checkout when that is safe, answers `repaired` only after proving the project owner and the env script's settings file, and otherwise ends the run itself with the status `STACK-ENV: stopped \u2014 <reason>`; a stack ownership or settings failure is never an owner question. A disk is never repaired automatically. A stale shared fake-llm fixture is the runner's: run tests through `run_tests.py --vm` (it rebuilds from the persistent checkout or skips the DB tests under `STACK-ENV: skipped`); never rebuild or restart a shared stack service from your worktree, and never ask the owner about it.
 - End each stage with its phase_checkpoint call and then, as the last line of your reply, `RUNNER: STAGE-DONE <stage name>`, and stop. The next stage starts in a new process from the run's resume block, which that checkpoint writes: its summary is the whole hand-off, so a checkpoint that closes a phase (or step) names the next one in its `NEXT:` line and holds what the next phase must not rediscover.
 - `RUNNER KEEPALIVE: ...` is the runner keeping the prompt cache warm while you wait: reply with exactly `OK` and do nothing else (no tool call, no RUNNER: line, no change to your plan).
@@ -173,6 +180,10 @@ AUTH_RETRIES = 16
 # Cloudflare block and not a failure of the run. A run that can start a fresh session moves to a signed-in account; one that
 # must resume its session waits for the owner to sign the account in again (see Runner.logged_out_wait).
 LOGGED_OUT_RE = re.compile(r"Not logged in|run /login|Invalid API key", re.I)
+# A run paused on a network error probes the API host every NET_PROBE_S seconds (ASD_RUNNER_NET_PROBE).
+NET_PROBE_S = 30
+# Past about 16 h the pings (about 50 min apart, cache-read price) cost more than one cache write on resume.
+KEEPALIVE_MAX_H = 16
 # Waits between network retries, seconds; the last one repeats for as long as the outage lasts (ASD_RUNNER_NET_RETRIES
 # sets a limit; the default, 0, is none).
 GIT_SSH_HARDENED = "ssh -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
@@ -234,6 +245,57 @@ def auth_outage(text: str) -> bool:
 def logged_out(text: str) -> bool:
     """Whether a failed turn says the account is signed out (the owner must run /login), not an outage or a limit."""
     return bool(LOGGED_OUT_RE.search(text or "")) and not usage_limit(text)
+
+
+# Settings under which the API endpoint is not the one the runner's own environment names.
+ENDPOINT_KEYS = ("ANTHROPIC_BASE_URL", "HTTPS_PROXY", "https_proxy")
+PROVIDER_RE = re.compile(r"CLAUDE_CODE_USE_(BEDROCK|VERTEX|FOUNDRY|MANTLE|ANTHROPIC_AWS)$")
+
+
+def settings_files(env, root: str) -> list[str]:
+    """The settings files a claude session started in `root` with `env` reads."""
+    cfg = env.get("CLAUDE_CONFIG_DIR") or os.path.join(env.get("HOME") or os.path.expanduser("~"), ".claude")
+    return [os.path.join(cfg, "settings.json"), os.path.join(root, ".claude", "settings.json"),
+            os.path.join(root, ".claude", "settings.local.json"),
+            "/Library/Application Support/ClaudeCode/managed-settings.json", "/etc/claude-code/managed-settings.json"]
+
+
+def api_endpoint(env, settings: list[str] | tuple = ()) -> tuple[str, int] | None:
+    """The host and port a claude session connects to: the HTTPS proxy when one is set, else ANTHROPIC_BASE_URL, else the
+    default API host. None when it cannot be determined: a cloud provider's endpoint, a settings file that sets one of
+    these or cannot be read, or a URL with no host."""
+    if any(PROVIDER_RE.match(k) and env[k] not in ("", "0", "false") for k in env):
+        return None
+    for path in settings:
+        try:
+            with open(path) as fh:
+                own = json.load(fh).get("env") or {}
+            if any(k in ENDPOINT_KEYS or PROVIDER_RE.match(k) for k in own):
+                return None
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except (OSError, ValueError, AttributeError, TypeError):
+            return None
+    url = env.get("HTTPS_PROXY") or env.get("https_proxy") or env.get("ANTHROPIC_BASE_URL") or ""
+    if not url:
+        return "api.anthropic.com", 443
+    try:
+        u = urllib.parse.urlsplit(url if "//" in url else "//" + url)
+        return (u.hostname, u.port or (80 if u.scheme == "http" else 443)) if u.hostname else None
+    except ValueError:
+        return None
+
+
+def api_reachable(host: str, port: int) -> bool:
+    """A bare TCP connect to the API host: nothing is sent. ASD_RUNNER_PROBE_BIN replaces it (the selftest never uses the network)."""
+    cmd = os.environ.get("ASD_RUNNER_PROBE_BIN")
+    try:
+        if cmd:
+            return subprocess.run(shlex.split(cmd) + [host, str(port)], stdin=subprocess.DEVNULL, capture_output=True, timeout=30).returncode == 0
+        socket.create_connection((host, port), timeout=10).close()
+        return True
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return False
 
 
 def usage_limit(text: str) -> bool:
@@ -343,6 +405,15 @@ def mark_limited(name: str, until: float) -> None:
     write_json(ACCOUNT_STATE(), st)
 
 
+def account_limited(name: str, t: float | None = None) -> bool:
+    """Whether account `name` is limit-marked at `t` (a mark a later usage reading supersedes does not count)."""
+    t = time.time() if t is None else t
+    mark = account_state().get(name)
+    if not mark or limit_superseded(mark, read_json(os.path.join(USAGE_DIR(), name + ".json"), {})):
+        return False
+    return float(mark.get("limited_until") or 0) > t
+
+
 def pick_account(now_s: float | None = None, prefer: str = "", repo: str | None = None) -> tuple[dict, float]:
     """The account to run on and the time it is usable from: one that is not limited,
     `prefer` first, else the one whose limit resets first. With `repo`, only among the accounts that repo may use
@@ -361,16 +432,25 @@ def pick_account(now_s: float | None = None, prefer: str = "", repo: str | None 
     return a, free_at(a)
 
 
-def freed_account(cur: str, repo: str | None = None, now_s: float | None = None) -> dict | None:
-    """The account a run paused on `cur`'s usage limit can move to right now: another account of `repo` that is not
-    limited (one added to accounts.json while the run slept, or one whose limit ended first), else None. The pause
-    loop asks it about once a minute, so a run does not sleep until `cur` resets while a free account exists."""
+def freed_account(cur: str, repo: str | None = None, now_s: float | None = None, refresh=None) -> dict | None:
+    """The account a run paused on `cur`'s usage limit can move to right now: an account of `repo` that is not limited
+    (one added to accounts.json while the run slept, one whose limit ended first, or `cur` itself once a newer reading
+    shows its limit lifted early), else None. The pause loop asks it about once a minute, so a run does not sleep until
+    the recorded reset while a usable account exists. `refresh(acc, t)` (the loop passes `refresh_gate`) first takes a
+    fresh usage reading of each limit-marked account, limited to one per 15 minutes across runners: nothing else reads a limited account
+    (it would not be picked), so without it a limit that ended early is never seen."""
     now_s = time.time() if now_s is None else now_s
     try:
+        if refresh:
+            st = account_state()
+            for a in accounts_for(repo):
+                mark = st.get(a["name"])
+                if mark and float(mark.get("limited_until") or 0) > now_s and not limit_superseded(mark, read_json(os.path.join(USAGE_DIR(), a["name"] + ".json"), {})):
+                    refresh(a, now_s)
         nxt, usable = pick_account(now_s, prefer=cur, repo=repo)
     except NoAccount:
         return None
-    return nxt if nxt["name"] != cur and usable <= now_s else None
+    return nxt if usable <= now_s else None
 
 
 # ---- a signed-out account: `claude auth status` (its `loggedIn` only), cached ~60 s per account in runs_dir() ----
@@ -400,11 +480,6 @@ def auth_status(acc: dict, force: bool = False) -> bool:
         ok = not (m and m.group(1) == "false")
     except (OSError, subprocess.SubprocessError):
         pass
-    if ok != c.get("loggedIn", True):
-        try:   # the paced cap's rows follow the change at once
-            os.remove(os.path.join(runs_dir(), "slots-cap.json"))
-        except OSError:
-            pass
     try:
         write_json(path, {"loggedIn": ok, "ts": t})
         if ok:
@@ -459,7 +534,6 @@ def record_usage(account: str, info: dict) -> None:
         write_json(path, {"ts": now(), "status": info.get("status"), "windows": wins})
     except OSError:
         return
-    learn_burn(account, wins, now_s())
 
 
 MONTHS = {m: i for i, m in enumerate(["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], 1)}
@@ -494,6 +568,12 @@ KEEPALIVE_MSG = "RUNNER KEEPALIVE: reply with exactly OK and do nothing else."
 NUDGE = ("RUNNER: your last turn ended without a RUNNER: line and nothing has happened since. "
          "If you were waiting on a background command or workflow, check its result now and continue. "
          "Every turn must end with a RUNNER: line (STAGE-DONE, WAITING, DONE, REPLAN, QUICK-FIX or FAILED).")
+
+# A /work-on that says DONE before its dossier is finished is told so once per stage; a second DONE ends the run stopped.
+NOT_FINISHED = ("RUNNER: not done: the dossier reads `status: {status}`, so /work-on is not finished (a finished one reads `pr` or "
+                "`done`). A command you ran inside it (/resolve-merge, /fix-pr-comments) ending is not the end of /work-on. "
+                "Carry on with the remaining phases from that status. End the turn with RUNNER: DONE only once they are done, "
+                "with RUNNER: WAITING, STAGE-DONE or REPLAN as usual, or with RUNNER: FAILED <why> when you cannot go on.")
 
 # A question id from ask_owner.py: `<repo>.<ID>.Qn` (or a bare `Qn`).
 QUESTION_ID = re.compile(r"(?:^|\.)Q\d+$")
@@ -613,6 +693,39 @@ def run_key(root: str, dossier: str, command: str = "work-on", items: str = "") 
         return key_of(root, dossier) + ".quick-fix" + (f"-{items}" if items else "")
     return key_of(root, dossier) + (f".plan-{items}" if command == "plan" and items else "") + (
         f".resolve-{items.replace(',', '-')}" if command == "resolve-merge" and items else "")
+
+
+def findings_dir(key: str, round_id: str) -> str:
+    return os.path.join(runs_dir(), key + ".findings", round_id)
+
+
+def findings_files(key: str, round_id: str) -> list[str]:
+    folder = findings_dir(key, round_id)
+    try:
+        return [os.path.join(folder, n) for n in sorted(os.listdir(folder))]
+    except OSError:
+        return []
+
+
+def store_findings(key: str, sources: list[str]) -> tuple[str, str]:
+    """Copy the owner's findings files beside the run's records, where a restart finds them again (the originals may sit
+    in a worktree that goes). (round id `r<n>`, "") when stored, else ("", why not)."""
+    for src in sources:
+        if not os.path.isfile(src) or not os.path.getsize(src):
+            return "", f"the findings file {src} is missing or empty"
+    sources = list({os.path.realpath(s): s for s in sources}.values())   # a file named twice is one file
+    n = 1
+    while os.path.exists(findings_dir(key, f"r{n}")):
+        n += 1
+    folder = findings_dir(key, f"r{n}")
+    try:
+        os.makedirs(folder)
+        for i, src in enumerate(sources, 1):
+            shutil.copyfile(src, os.path.join(folder, f"{i:02d}-" + re.sub(r"[^\w.-]+", "-", os.path.basename(src))))
+    except OSError as e:
+        shutil.rmtree(folder, ignore_errors=True)
+        return "", f"the findings files could not be stored: {e}"
+    return f"r{n}", ""
 
 
 def brief_path(key: str) -> str:
@@ -1220,20 +1333,25 @@ def model_ok(expected: str, actual: str) -> bool:
     return actual.split("[")[0] == expected.split("[")[0]
 
 
-# ---- run slots: at most ASD_RUNNER_MAX_LIVE runs work at once (default 4; see "slots that follow the budget" below) ----
+# ---- run slots: at most ASD_RUNNER_MAX_LIVE runs work at once on each account (fixed, default 5) ----
 # Ten runs resuming at one limit reset spent a whole 5-hour window in 12 minutes. A run takes a slot before each
 # stage and after an owner's answer; only `running` runs hold one (waiting, paused and queued runs spend nothing).
 # Without a free slot it records `queued` and waits its turn: the longest-queued run goes first.
 # A `running` run whose session is blocked on a long test or gate wait records `testing` and releases its slot: the
 # session spends nothing while it waits (podcast W-007 sat 35 min in the foreground on run_tests.py holding a slot
 # while queued runs idled). Trade-off, accepted by the owner: when the wait ends the run goes straight back to
-# `running` WITHOUT queueing, so the live count may briefly exceed the cap until another run finishes or waits.
+# `running` WITHOUT queueing, so the live count of an account may briefly exceed its cap until another run finishes or waits.
+# The cap is per account (profile): each account in accounts.json has its own N slots, and a run counts against the
+# account it works on. A repo uses the accounts it may (`repos` on an account), so a repo reserved to one account and
+# open repos on another never take each other's slots.
 
 # a stage the agent ended with "duplicate run: <id> is already owned by the live run <key> ...; this run changed nothing",
 # or in its own words: "another live /plan session is already planning W-035 ...; this duplicate run stopped before any write"
 # A /stub run whose shared-stack ownership or settings could not be repaired (handle_stub_stack) ends `failed` with this head and
 # no owner question: the dashboard shows the exact reason as the run's status.
 STACK_ENV_STOP_RE = re.compile(r"^STACK-ENV: stopped\b")
+# The statuses a /work-on may end at: `pr` (waiting for the URL), `done`, or `dropped` (nothing to build).
+FINISHED_STATUSES = ("pr", "done", "dropped")
 DUPLICATE_RUN_RE = re.compile(r"duplicate run\b[^\n]*\bchanged nothing|another live /?\w+ (?:session|run) is already (?:planning|building|fixing)\b[^\n]*\bduplicate run\b", re.I)
 TESTING_HUNG_MIN = 240      # a known test/CI wait is hung only after this many minutes (ASD_TESTING_HUNG_MIN), not the plain stall limit
 TESTING_QUIET_SECS = 300    # an in-flight Bash call with no output for longer than this counts as a long wait
@@ -1263,44 +1381,19 @@ PROGRESS_SUBTYPES = ("task_started", "task_progress")
 LIVE_STATES = ("running", "testing", "waiting", "queued")   # a runner in one of these is alive (paused ones are checked separately)
 
 
+MAX_LIVE_DEFAULT = 5
+
+
 def max_live() -> int:
+    """The slot cap of ONE account: ASD_RUNNER_MAX_LIVE, default 5; 0 means no limit."""
     try:
-        return max(0, int(os.environ.get("ASD_RUNNER_MAX_LIVE") or 4))
+        return max(0, int(os.environ.get("ASD_RUNNER_MAX_LIVE") or MAX_LIVE_DEFAULT))
     except ValueError:
-        return 4
-
-
-# ---- slots that follow the budget (pacing) ----
-# Unless ASD_RUNNER_ADAPTIVE=0 or ASD_RUNNER_MAX_LIVE is set, the number of runs that may work at once follows what the
-# accounts have left: for each usable account, how many runs fit in the rest of its 5-hour and weekly windows at the
-# observed burn rate, summed, clamped to ASD_RUNNER_MIN_LIVE..ASD_RUNNER_CAP_MAX (3..6). A lower cap only stops
-# admissions; a run that works is never preempted. The cap is cached for 60 s in `slots-cap.json` in the runs dir (all
-# runners agree; the dashboard shows it).
-#
-# BURN_PRIOR, percentage points of a window used per hour by ONE running run, calibrated on 2026-11-10 from this
-# machine's history: the 41 runs' `state` events in ~/.agentic/runs/*.jsonl give how many runs were `running` over time
-# (350 running intervals, 435 run-hours); ~/.claude/usage-log.jsonl gives the usage percentages over time.
-#   five_hour: 613 consecutive log pairs in one window, <= 2 h apart, with >= 1 run running: +1377 points over 208
-#     run-hours = 6.6 points per run-hour (it includes the owner's interactive use, so slightly high); per-window
-#     highs give a median of 4.7 points per run-hour, but 9 of 11 windows hit 100 (a lower bound). Prior: 6.0.
-#   seven_day: the same pairs give +121 points over 208 run-hours = 0.58; the week of 11-06 (high 100, 168 run-hours)
-#     gives 0.60. Prior: 0.5.
-# Both are replaced by an EWMA of what the usage readings show (burn.json), so the prior only matters at the start.
-BURN_PRIOR = {"five_hour": 6.0, "seven_day": 0.5}
-BURN_ALPHA = 0.2
-PACE_MARGIN = {"five_hour": 10.0, "seven_day": 5.0}
-WINDOW_HOURS = {"five_hour": 5.0, "seven_day": 168.0}
-BURN_FILE = lambda: os.path.join(USAGE_DIR(), "burn.json")
-# One run cannot plausibly burn more than a whole window in half the window's time: 100 points / window hours x 2
-# (five_hour 40 points/h, seven_day ~1.19). Real rates are 0.3-6; a sample above the bound is another consumer's
-# usage (an interactive session on the same login) charged to the runs, so it is skipped (never clamped) and counted.
-BURN_MAX_FACTOR = 2.0
-BURN_MAX = lambda w: 100.0 / WINDOW_HOURS[w] * BURN_MAX_FACTOR
-BURN_MIN_SAMPLES = 3   # an account's own rate replaces the pooled one once it has this many samples (ASD_BURN_MIN_SAMPLES)
+        return MAX_LIVE_DEFAULT
 
 
 def now_s() -> float:
-    """The clock of pacing and keep-alive; ASD_RUNNER_NOW (epoch seconds) is the tests' knob."""
+    """The clock of the slot cap file and keep-alive; ASD_RUNNER_NOW (epoch seconds) is the tests' knob."""
     try:
         return float(os.environ["ASD_RUNNER_NOW"])
     except (KeyError, ValueError):
@@ -1312,153 +1405,6 @@ def env_num(name: str, default: float, conv=float):
         return conv(os.environ.get(name) or default)
     except ValueError:
         return default
-
-
-def fixed_slots() -> bool:
-    """The old behaviour: ASD_RUNNER_ADAPTIVE=0, or a cap the owner set with ASD_RUNNER_MAX_LIVE."""
-    return (os.environ.get("ASD_RUNNER_ADAPTIVE") or "").strip() == "0" or bool((os.environ.get("ASD_RUNNER_MAX_LIVE") or "").strip())
-
-
-def epoch_of(s) -> float | None:
-    try:
-        return datetime.datetime.strptime(str(s), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc).timestamp()
-    except ValueError:
-        return None
-
-
-def running_by_account() -> dict[str, int]:
-    """Runs in state `running` with a live runner, by the account they use."""
-    n: dict[str, int] = {}
-    try:
-        names = [x for x in os.listdir(runs_dir()) if x.endswith(".runner.json")]
-    except OSError:
-        return n
-    for x in names:
-        st = read_json(os.path.join(runs_dir(), x), {}) or {}
-        if st.get("state") in ("running", "testing") and alive(st.get("pid")):
-            n[str(st.get("account") or "")] = n.get(str(st.get("account") or ""), 0) + 1
-    return n
-
-
-def burn_rates() -> dict[str, float]:
-    """{window: points per hour of one running run}: the pooled EWMA in burn.json, else the prior."""
-    cur = (read_json(BURN_FILE(), {}) or {}).get("rates") or {}
-    return {w: float(cur[w]) if isinstance(cur.get(w), (int, float)) and 0 < cur[w] <= BURN_MAX(w) else p for w, p in BURN_PRIOR.items()}
-
-
-def burn_for(account: str) -> tuple[dict[str, float], dict[str, str]]:
-    """({window: points per hour}, {window: "account"|"pooled"|"prior"}) for one account. Accounts are different plans,
-    so an account's own EWMA is used once it has ASD_BURN_MIN_SAMPLES samples in that window, else the pooled one, else
-    the prior. burn.json written before the per-account rates (no `by_account`) still loads: everything is pooled."""
-    data = read_json(BURN_FILE(), {}) or {}
-    pooled, mine = data.get("rates") or {}, (data.get("by_account") or {}).get(account) or {}
-    need = max(1, int(env_num("ASD_BURN_MIN_SAMPLES", BURN_MIN_SAMPLES, int)))
-    rates, src = {}, {}
-    for w, prior in BURN_PRIOR.items():
-        own = mine.get(w) if isinstance(mine, dict) else None
-        ok = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v <= BURN_MAX(w)   # above the bound: polluted, as missing
-        if isinstance(own, dict) and ok(own.get("rate")) and isinstance(own.get("n"), (int, float)) and own["n"] >= need:
-            rates[w], src[w] = float(own["rate"]), "account"
-        elif ok(pooled.get(w)):
-            rates[w], src[w] = float(pooled[w]), "pooled"
-        else:
-            rates[w], src[w] = prior, "prior"
-    return rates, src
-
-
-def _run_sessions() -> set[str]:
-    """Session ids of every run the runner knows (`session`, `result_session` of the *.runner.json files)."""
-    ids: set[str] = set()
-    try:
-        names = [x for x in os.listdir(runs_dir()) if x.endswith(".runner.json")]
-    except OSError:
-        return ids
-    for x in names:
-        st = read_json(os.path.join(runs_dir(), x), {}) or {}
-        ids.update(str(st[k]) for k in ("session", "result_session") if st.get(k))
-    return ids
-
-
-def interactive_active(account: str, t0: float, t1: float) -> bool:
-    """Whether an interactive (non-run) session on the account's login wrote a transcript in [t0, t1]. The config dirs
-    logged in as the account's email (accounts.json `email`; reads `.claude.json` only, no network) are scanned for
-    projects/*/<session>.jsonl mtimes; a file whose session id belongs to a run is not interactive. Only reached when
-    a sample would otherwise be learned, and one stat per top-level transcript."""
-    email = next((a.get("email") for a in load_accounts() if a["name"] == account), None)
-    if not email:
-        return False
-    home = os.path.expanduser("~")
-    dirs = {a["dir"] for a in load_accounts()} | {os.path.join(home, ".claude")} | set(glob.glob(os.path.join(home, ".claude-*")))
-    dirs = [d for d in sorted(dirs) if os.path.isdir(d) and account_login(d).lower() == email.lower()]
-    runs: set[str] | None = None
-    for d in dirs:
-        try:
-            projects = list(os.scandir(os.path.join(d, "projects")))
-        except OSError:
-            continue
-        for pd in projects:
-            try:
-                for f in os.scandir(pd.path):
-                    if f.name.endswith(".jsonl") and t0 <= f.stat().st_mtime <= t1:
-                        runs = _run_sessions() if runs is None else runs
-                        if f.name[:-len(".jsonl")] not in runs:
-                            return True
-            except OSError:
-                continue
-    return False
-
-
-def learn_burn(account: str, wins: dict, t: float, running: int | None = None) -> None:
-    """From a new reading: delta used% / (running runs on the account x delta hours) feeds the EWMA of each window
-    (burn.json: the pooled rate per window, and each account's own rate and sample count in `by_account`). An interval that crosses a reset, runs over 2 h, has no run working,
-    or shows the percentage falling is skipped, and so is one whose rate is over BURN_MAX or in which an interactive session of the account wrote a transcript. The baseline stays put until 5 minutes or 1 point have passed."""
-    if not account:
-        return
-    n = running_by_account().get(account, 0) if running is None else running
-    path = BURN_FILE()
-    cur = read_json(path, {}) or {}
-    last, rates = cur.get("last") or {}, dict(cur.get("rates") or {})
-    by_acct = {k: dict(v) for k, v in (cur.get("by_account") or {}).items() if isinstance(v, dict)}
-    own = {w: dict(v) for w, v in (by_acct.get(account) or {}).items() if isinstance(v, dict)}
-    mine = dict(last.get(account) or {})
-    skipped_all = {k: dict(v) for k, v in (cur.get("skipped_outliers") or {}).items() if isinstance(v, dict)}
-    skipped = skipped_all.setdefault(account, {})
-    for w in BURN_PRIOR:
-        win = wins.get(w) or {}
-        used, reset = win.get("used_percentage"), win.get("resets_at")
-        if not isinstance(used, (int, float)) or not isinstance(reset, (int, float)):
-            continue
-        base = mine.get(w)
-        new = {"t": t, "used": used, "reset": reset, "n": n}
-        if base and base.get("reset") == reset and 0 < t - base["t"]:
-            dh, du = (t - base["t"]) / 3600, used - base["used"]
-            if dh > 2 or du < 0:
-                pass
-            elif dh * 60 < 5 and du < 1:
-                new = base   # too little to measure: keep the older baseline
-            else:
-                k = (n + base.get("n", 0)) / 2   # runs working at both ends of the interval, else it was not loaded steadily
-                r = du / (k * dh) if k > 0 else 0.0
-                if n > 0 and base.get("n", 0) > 0 and (r > BURN_MAX(w) or interactive_active(account, base["t"], t)):
-                    if r > BURN_MAX(w):
-                        skipped[w] = int(skipped.get(w) or 0) + 1   # visible in burn.json, never clamped into the EWMA
-                elif n > 0 and base.get("n", 0) > 0:
-                    old = rates.get(w) if isinstance(rates.get(w), (int, float)) and 0 < rates[w] <= BURN_MAX(w) else BURN_PRIOR[w]
-                    rates[w] = round(old * (1 - BURN_ALPHA) + r * BURN_ALPHA, 4)
-                    # the account's own EWMA starts from the first sample (the pooled rate is another plan's), and counts them
-                    o = own.get(w) or {}
-                    if isinstance(o.get("rate"), (int, float)) and 0 < o["rate"] <= BURN_MAX(w):
-                        o = {"rate": round(o["rate"] * (1 - BURN_ALPHA) + r * BURN_ALPHA, 4), "n": int(o.get("n") or 0) + 1}
-                    else:
-                        o = {"rate": round(r, 4), "n": 1}
-                    own[w] = o
-        mine[w] = new
-    last[account] = mine
-    by_acct[account] = own
-    try:
-        write_json(path, {"rates": rates, "by_account": by_acct, "last": last, "skipped_outliers": skipped_all})
-    except OSError:
-        pass
 
 
 def refresh_usage(acc: dict) -> bool:
@@ -1526,129 +1472,30 @@ def refresh_gate(acc: dict, t: float) -> bool:
     return True
 
 
-def compute_cap(t: float | None = None) -> dict:
-    """The paced cap and why: {cap, reason, ts, mode, accounts: [...]}; see the comment above for the formula."""
-    t = now_s() if t is None else t
-    lo = max(1, int(env_num("ASD_RUNNER_MIN_LIVE", 3, int)))
-    hi = max(lo, int(env_num("ASD_RUNNER_CAP_MAX", 6, int)))
-    rates = burn_rates()   # pooled; each account row uses burn_for(name)
-    all_accs, st = load_accounts(), account_state()
-    accs = [a for a in all_accs if not account_problem(a, all_accs)] or all_accs
-    running = running_by_account()
-    rows, parts, total, known, limited = [], [], 0.0, 0, 0
-    for a in accs:
-        name = a["name"]
-        path = os.path.join(USAGE_DIR(), name + ".json")
-        mark = st.get(name)
-        use = read_json(path, {}) or {}
-        if mark and float(mark.get("limited_until") or 0) > t and not limit_superseded(mark, use):
-            limited += 1
-            rows.append({"account": name, "limited": True, "runs": 0})
-            parts.append(f"{name} limit-marked → 0")
-            continue
-        if account_signed_out(a):
-            limited += 1
-            rows.append({"account": name, "limited": True, "signedout": True, "runs": 0})
-            parts.append(f"{name} signed out → 0")
-            continue
-        ts = epoch_of(use.get("ts"))
-        if (ts is None or t - ts > 1800) and not running.get(name):
-            if refresh_gate(a, t):
-                use = read_json(path, {}) or {}
-                ts = epoch_of(use.get("ts"))
-        w = use.get("windows") or {}
-        w5, w7 = w.get("five_hour") or {}, w.get("seven_day") or {}
-        if ts is None or not isinstance(w5.get("used_percentage"), (int, float)):
-            share = 4.0 / max(1, len(accs))
-            total += share
-            rows.append({"account": name, "unknown": True, "runs": round(share, 2)})
-            parts.append(f"{name} no reading → {share:.1f}")
-            continue
-        known += 1
-
-        def left(win: dict, key: str) -> tuple[float, float]:
-            used, reset = win.get("used_percentage"), win.get("resets_at")
-            if not isinstance(used, (int, float)):
-                return 0.0, WINDOW_HOURS[key]
-            if isinstance(reset, (int, float)) and reset <= t:
-                return 0.0, WINDOW_HOURS[key]    # the window reset after the reading: it is empty again
-            return float(used), (reset - t) / 3600 if isinstance(reset, (int, float)) else WINDOW_HOURS[key]
-
-        u5, h5 = left(w5, "five_hour")
-        u7, h7 = left(w7, "seven_day") if isinstance(w7.get("used_percentage"), (int, float)) else (0.0, WINDOW_HOURS["seven_day"])
-        ar, src = burn_for(name)
-        if u7 >= 98:
-            runs = 0.0
-        else:
-            runs5 = (100 - PACE_MARGIN["five_hour"] - u5) / (ar["five_hour"] * max(h5, 0.25))
-            runs7 = (100 - PACE_MARGIN["seven_day"] - u7) / (ar["seven_day"] * max(h7, 1.0))
-            runs = max(0.0, min(runs5, runs7))
-        total += runs
-        rows.append({"account": name, "five_hour": u5, "h5": round(h5, 2), "seven_day": u7, "h7": round(h7, 1), "runs": round(runs, 2),
-                     "burn": ar, "burn_from": src})
-        parts.append(f"{name} 5h {u5:.0f}% resets in {h5:.1f}h, weekly {u7:.0f}% → {runs:.1f}")
-    if known == 0 and limited < len(accs):
-        cap, parts = 4, ["no usage reading yet"]
-    else:
-        cap = max(lo, min(hi, int(total)))
-    reserved_for = {a["name"]: a["repos"] for a in accs if a.get("repos")}
-    rows = [{**r, "repos": reserved_for[r["account"]]} if r["account"] in reserved_for else r for r in rows]
-    return {"cap": cap, "reason": f"{cap} slots: " + "; ".join(parts), "ts": t, "mode": "adaptive", "accounts": rows,
-            "min": lo, "max": hi, "rates": rates}
-
-
-def rows_for(rows: list, repo: str) -> list:
-    """The cap rows of the accounts a run of `repo` may use."""
-    return [r for r in rows or [] if isinstance(r, dict) and account_allows(r, repo)]
-
-
-def repo_room(rows: list, repo: str) -> int | None:
-    """How many runs of `repo` its accounts are paced for, or None when no account is reserved for a repo (the shared cap
-    is then the whole answer). At least 1: a repo with no headroom still runs one, as the shared cap keeps its minimum,
-    and a run on a spent account pauses by itself."""
-    if not any(isinstance(r, dict) and r.get("repos") for r in rows or []):
-        return None
-    return max(1, int(sum(float(r.get("runs") or 0) for r in rows_for(rows, repo))))
+def slot_reason(n: int, held: dict[str, int]) -> str:
+    """The per-account state, e.g. `5 per account: gmail 2/5, main 4/5` (`no limit` when n is 0)."""
+    if n == 0:
+        return "no limit"
+    return f"{n} per account: " + ", ".join(f"{a['name']} {held.get(a['name'], 0)}/{n}" for a in load_accounts())
 
 
 def slot_cap() -> tuple[int, str]:
-    """(cap, reason) for admissions. Fixed (ASD_RUNNER_ADAPTIVE=0 or ASD_RUNNER_MAX_LIVE) or paced and cached ~60 s."""
-    if fixed_slots():
-        n = max_live()
-        return n, f"fixed at {n}: " + ("ASD_RUNNER_ADAPTIVE=0" if (os.environ.get("ASD_RUNNER_ADAPTIVE") or "").strip() == "0" else "ASD_RUNNER_MAX_LIVE")
-    c = paced_cap()
-    return c["cap"], c["reason"]
-
-
-def paced_cap() -> dict:
-    """compute_cap(), cached ~60 s in slots-cap.json (ASD_PACE_TTL)."""
+    """(cap, reason) for the dashboard: N slots per account (ASD_RUNNER_MAX_LIVE or 5; 0: no limit), so `cap` is N times
+    the number of accounts (0 for no limit) and the reason lists each account's working runs, e.g. `5 per account: gmail
+    2/5, main 4/5`. Admissions look at the account (`account_with_room`), not at this sum. The dashboard reads it from
+    `slots-cap.json` in the runs dir, rewritten when it changes or is older than 5 minutes."""
+    n = max_live()
+    cap = n * len(load_accounts())
+    reason = slot_reason(n, slot_census_by_account("")[0])
     path, t = os.path.join(runs_dir(), "slots-cap.json"), now_s()
     c = read_json(path, {}) or {}
-    if c.get("mode") == "adaptive" and isinstance(c.get("ts"), (int, float)) and abs(t - c["ts"]) < env_num("ASD_PACE_TTL", 60):
-        return c
-    c = compute_cap(t)
-    try:
-        write_json(path, c)
-    except OSError:
-        pass
-    return c
+    if not (c.get("cap") == cap and c.get("reason") == reason and isinstance(c.get("ts"), (int, float)) and abs(t - c["ts"]) < 300):
+        try:
+            write_json(path, {"cap": cap, "reason": reason, "ts": t})
+        except OSError:
+            pass
+    return cap, reason
 
-
-def headroom_pick(rows: list, running: dict, current: str) -> tuple[str, str]:
-    """(account, why) for a run with no session to resume: the account with the most paced headroom, i.e. the largest
-    `runs` of compute_cap's rows minus the runs already working on it. Limited accounts and accounts with no reading are
-    never chosen; a tie, or no reading on the current account, keeps `current`; a limited current account moves to the best."""
-    score = {r["account"]: float(r.get("runs") or 0) - running.get(r["account"], 0) for r in rows or []
-             if isinstance(r, dict) and r.get("account") and not r.get("limited") and not r.get("signedout") and not r.get("unknown")}
-    if not score:
-        return current, ""
-    cur_row = next((r for r in rows if isinstance(r, dict) and r.get("account") == current), None)
-    if cur_row is not None and cur_row.get("unknown"):
-        return current, ""
-    best = max(score, key=lambda k: (score[k], k == current))
-    if best == current or (current in score and score[best] <= score[current]):
-        return current, ""
-    return best, ", ".join(f"{k} {v:.1f}" for k, v in sorted(score.items()))
 
 
 # ---- priority dossiers: no queue, no cap ----
@@ -1746,6 +1593,66 @@ def slot_census_by_repo(me: str) -> tuple[dict[str, int], list[tuple[tuple[int, 
         elif st.get("state") == "queued":
             queued.append((queue_order(st), key))
     return held, sorted(queued)
+
+
+def slot_census_by_account(me: str) -> tuple[dict[str, int], dict[str, tuple[str, bool]]]:
+    """({account: runs working on it}, {queued key: (its account, pinned)}), other than `me`, live pids only. A run's
+    account is the `account` of its runner.json (the first account for a record without one); `pinned` is a queued
+    run that resumes a session, which cannot leave its account (`slot_pinned`, set by take_slot)."""
+    default = load_accounts()[0]["name"]
+    held: dict[str, int] = {}
+    queued: dict[str, tuple[str, bool]] = {}
+    try:
+        names = [n for n in os.listdir(runs_dir()) if n.endswith(".runner.json")]
+    except OSError:
+        return {}, {}
+    for n in names:
+        key = n[: -len(".runner.json")]
+        if key == me:
+            continue
+        st = read_json(os.path.join(runs_dir(), n), {}) or {}
+        if not alive(st.get("pid")):
+            continue
+        acct = str(st.get("account") or default)
+        if st.get("state") == "running":
+            held[acct] = held.get(acct, 0) + 1
+        elif st.get("state") == "queued":
+            queued[key] = (acct, bool(st.get("slot_pinned")))
+    return held, queued
+
+
+def account_with_room(repo: str | None, cur: str, pinned: bool, n: int, held: dict[str, int],
+                      t: float | None = None) -> tuple[str | None, str]:
+    """(account to work on, why it moved) for a run of `repo` now on `cur`; (None, "") when no account has room.
+    `held` counts the OTHER working runs per account, so the run itself is counted out. Room: fewer than `n` working runs
+    (0: no limit). A pinned run (it resumes a session, whose transcript lives in its account's dir) can only use `cur`,
+    limited or not. A fresh run prefers `cur`, else the first account its repo may use (`accounts_for`) that is neither
+    limit-marked nor logged in wrongly and has room; `why` is then `full` or `limited` (the state of `cur`). When no
+    allowed account is usable at all, the limit marks are ignored (the run starts and the limit pause takes over)."""
+    def room(a: str) -> bool:
+        return n == 0 or held.get(a, 0) < n
+    if pinned:
+        return (cur, "") if room(cur) else (None, "")
+    try:
+        allowed = accounts_for(repo)
+    except NoAccount:
+        return (cur, "") if room(cur) else (None, "")
+    every = load_accounts()
+    good = [a["name"] for a in allowed if not account_problem(a, every)] or [a["name"] for a in allowed]
+    usable = [a for a in good if not account_limited(a, t)]
+    for a in sorted(usable or good, key=lambda x: x != cur):
+        if room(a):
+            if a == cur:
+                return cur, ""
+            return a, ("full" if cur in usable and not room(cur) else "limited")
+    return None, ""
+
+
+def slot_pinned(runner, rehome: bool) -> bool:
+    """True when `runner` cannot leave its account at slot grant: it resumes a session (`resume_sid` of its own account:
+    the transcript lives in that account's config dir), or it is not about to start a fresh stage (`rehome` False)."""
+    cur = (getattr(runner, "account", None) or {}).get("name")
+    return (not rehome) or bool(getattr(runner, "resume_sid", "") and getattr(runner, "resume_acct", "") == cur)
 
 
 def slot_overflow(me: str) -> int:
@@ -1900,6 +1807,30 @@ def start_reclaim() -> None:
         pass
 
 
+FREE_ON_END = ("done", "failed", "stopped")
+
+
+def free_run_builds(root: str, dossier: str, command: str, key: str, state: str, wait: bool = False) -> bool:
+    """A run that ended (done, failed or stopped; never parked, queued, paused or waiting: it resumes and would rebuild
+    cold) has no use for its build output: `disk_guard.py free --run` deletes it for the run's own worktree and every
+    sub-worktree left of it, skipping any a live process works in. Only the run that owns the dossier's worktrees
+    (/work-on, /fix-deferred; never a plan, a stub, a resolve-merge or a plan-item run). Background unless `wait`;
+    `ASD_DISK_NO_RECLAIM` turns it off with the idle reclaim. True when it started."""
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "disk_guard.py")
+    if (state not in FREE_ON_END or command not in ("work-on", "fix-deferred") or key != key_of(root, dossier)
+            or os.environ.get("ASD_DISK_NO_RECLAIM") or not os.path.exists(script)):
+        return False
+    argv = [sys.executable, script, "free", "--root", root, "--run", dossier]
+    try:
+        if wait:
+            subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=600)
+        else:
+            subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return True
+
+
 # owner_wait's code for "the owner wrote to the run" (not an answer).
 MESSAGE_RC = 20
 # What follows an owner follow-up that woke a waiting run. The owner is reading the card now, so the turn starts at once and
@@ -1994,6 +1925,7 @@ class Runner:
         self.ka_said: set[str] = set()
         self.ka_skipped: dict[str, str] = {}   # session -> the reason of its last logged skipped ping
         self.stray = 0                      # ping results still to come that read_turn must not take for a turn's
+        self.waited = False                 # a WAITING line was acted on and the session is not read again yet (see send)
         self.ctx = 0                        # the session's context now: the last assistant usage, input + cache read + cache write
         self.split: dict | None = None      # a checkpoint taken above ASD_RUNNER_SPLIT_AT: {tid, name, ctx, ready}
         self.resume_sid = ""                # the session the next stage resumes (--resume) after a failure from outside the model
@@ -2193,6 +2125,9 @@ class Runner:
             return f"/{PLUGIN}:work-on {self.dossier} plan-branch={self.plan_branch}"
         if self.seed:
             return f"/{PLUGIN}:plan the description in {self.seed} (read that file first: it is the whole brief, a free-form description, not a dossier)"
+        if self.command == "fix-pr-comments":
+            files = findings_files(self.key, self.items) if self.items else []
+            return f"/{PLUGIN}:fix-pr-comments {self.dossier}" + (" --findings " + " ".join(map(shlex.quote, files)) if files else "")
         if self.command == "quick-fix":
             return (f"/{PLUGIN}:quick-fix the gate brief in {brief_path(self.key)} (read that file first: /plan's quick-fix gate "
                     "passed and wrote it; it holds the input, the gate's reading and its evidence)")
@@ -2323,6 +2258,7 @@ class Runner:
         self.wrong_model = ""
         self.stack_stop = ""   # a /stub run's shared-stack failure the runner could not repair: ends the run, never a question
         self.stray = 0
+        self.waited = False   # a new process: nothing of it is unread
         self.ctx = 0
         self.split = None
         self.last_api = now_s()
@@ -2418,11 +2354,11 @@ class Runner:
         return live
 
     def take_slot(self, first: bool = False, rehome: bool = False, first_why: str = "answered") -> bool:
-        """Wait for a run slot (max_live); False when the run was stopped while it waited. `first`: the owner just
+        """Wait for a run slot on an account (`account_with_room`: fewer than max_live working runs on it); False when the run was stopped while it waited. `first`: the owner just
         answered this run, so it queues ahead of every run not answered (it already waited on the owner), or a paused stage
         resumes (`first_why`: it held a slot until the pause and is not sent behind the runs started meanwhile). `rehome`: the
-        run is about to start a stage in a fresh session (nothing to resume), so the slot goes with the account that has the
-        most paced headroom, not the one it used last; a run with a session to resume keeps its account."""
+        run is about to start a stage in a fresh session (nothing to resume), so the slot leaves an account that is limit-marked
+        or full for one with room; a run with a session to resume keeps its account (and waits for room on it)."""
         free0, floor0 = disk_free_gib(self.root), disk_floor()
         if os.environ.pop("ASD_REEXEC_HELD", None) == self.key and not (free0 is not None and free0 < floor0):
             # this process is the exec of a runner that held a slot at a stage boundary (reexec_if_changed): same pid, same
@@ -2451,7 +2387,7 @@ class Runner:
                     if not mine:
                         since = now()
                         mine = queue_order({"queued_since": since, "queued_first": first})
-                        self.save(state="queued", queued_since=since, queued_first=first or None)
+                        self.save(state="queued", queued_since=since, queued_first=first or None, slot_pinned=slot_pinned(self, rehome) or None)
                     if vm_low:
                         e = vm_low[0]
                         self.event(f"queued: Docker engine {e['name']} ({e['kind']}) has {e['freeGiB']:.1f} GiB of {e['totalGiB']:.0f} GiB free, "
@@ -2476,7 +2412,8 @@ class Runner:
                 self.save(state="running", queued_since=None, queued_first=None, over_cap=None, priority=True)
                 self.ka_since = None
                 return True
-            cap, why = slot_cap()   # paced and cached for ~60 s, or fixed; a lower cap only stops admissions
+            cap, _ = slot_cap()   # per account; a lower cap only stops admissions
+            n_acct = max_live()
             if cap == 0:
                 self.save(state="running", queued_since=None, queued_first=None, priority=None)
                 self.ka_since = None
@@ -2487,55 +2424,68 @@ class Runner:
                 self.save(queued_first=True)
                 self.event("queued first: the owner replied while this run waited for a slot", "queued")
             held_by, queued = slot_census_by_repo(self.key)
-            held = sum(held_by.values())
+            held_acct, qinfo = slot_census_by_account(self.key)
+            why = slot_reason(n_acct, held_acct)   # the other runs: this one is not working yet
             reserved = reserved_repos()
             repo = repo_of_key(self.key)
+            cur = (getattr(self, "account", None) or {}).get("name") or load_accounts()[0]["name"]
+            pinned = slot_pinned(self, rehome)
+            # a queued run that could not start anyway (no room on any account it may use) is not "ahead" of this one
+            queued = [(o, k) for o, k in queued
+                      if account_with_room(repo_of_key(k), qinfo.get(k, (cur, False))[0], qinfo.get(k, (cur, False))[1], n_acct, held_acct)[0] is not None]
             ok, how = slot_admission(repo, cap, held_by, queued, mine, reserved, slot_overflow(self.key))
-            room = None if fixed_slots() else repo_room(paced_cap().get("accounts") or [], repo)
-            if ok and room is not None and held_by.get(repo, 0) >= room:
-                # Accounts reserved for repos (accounts.json `repos`): the shared cap sums every account, but this repo may
-                # use only some of them.
-                ok, how = False, f"the accounts {repo} may use are paced for {room} run{'s' if room != 1 else ''}, and it has {held_by.get(repo, 0)} working"
+            dest, moved = None, ""
+            if ok:
+                dest, moved = account_with_room(repo, cur, pinned, n_acct, held_acct)
+                if dest is None:
+                    ok, how = False, f"waiting for a slot on account {cur}" if pinned else "waiting for a slot on an account of this repo"
             if ok:
                 if mine:
-                    self.event(f"{'disk has room' if low_said else 'slot free'}; {held + 1} of {cap} runs working"
+                    self.event(f"{'disk has room' if low_said else 'slot free'}; {held_acct.get(dest, 0) + 1} of {n_acct} working on account {dest}"
                                + (f"; using the reserved slot of {repo}" if how == "reserved" else ""), "running")
-                if rehome:
-                    self.rehome_account()
-                self.save(state="running", queued_since=None, queued_first=None, over_cap=None, priority=None)
+                if dest and dest != cur:
+                    self.move_account(dest, moved)
+                self.save(state="running", queued_since=None, queued_first=None, over_cap=None, priority=None, slot_pinned=None)
                 self.ka_since = None
                 return True
             if not mine:
                 since = now()
                 mine = queue_order({"queued_since": since, "queued_first": first})
-                self.save(state="queued", queued_since=since, queued_first=first or None)
-                self.event(f"queued{' first (a merge-queue run)' if queue_run else ' first (' + first_why + ')' if first else ''}: {held} of {cap} runs are working ({why}); "
+                self.save(state="queued", queued_since=since, queued_first=first or None, slot_pinned=pinned or None)
+                self.event(f"queued{' first (a merge-queue run)' if queue_run else ' first (' + first_why + ')' if first else ''}: {why}; "
                            f"{how}; this one starts when a slot frees", "queued")
             self.keepalive_tick()
             time.sleep(float(os.environ.get("ASD_RUNNER_SLOT_POLL") or 10))
         return False
 
-    def rehome_account(self) -> None:
-        """A slot was just granted to a run that starts a fresh session: move it to the account with the most paced
-        headroom (see headroom_pick). Not for a run that resumes a session (its transcript lives in its account's dir)."""
-        if fixed_slots() or (self.resume_sid and self.resume_acct == self.account["name"]):
+    def rehome_account(self, n: int = 0, held: dict[str, int] | None = None) -> None:
+        """A slot was just granted to a run that starts a fresh session: if its account is limit-marked, or (with `n`, the
+        per-account cap, and `held`, the other working runs per account) full, and another account the repo may use is
+        usable and has room, move to that one. A fresh run never leaves an account that is neither. Not for a run that
+        resumes a session (its transcript lives in its account's dir)."""
+        if self.resume_sid and self.resume_acct == self.account["name"]:
             return
         try:
-            running = running_by_account()
-            if self.state.get("state") in ("running", "testing"):
-                cur = self.account["name"]
-                running[cur] = max(0, running.get(cur, 0) - 1)   # this run is counted on its old account; it is the one moving
-            nxt, why = headroom_pick(rows_for(paced_cap().get("accounts") or [], self.repo), running, self.account["name"])
-            if nxt == self.account["name"]:
+            cur = self.account["name"]
+            dest, why = account_with_room(self.repo, cur, False, n, held or {})
+            if dest is None or dest == cur:
                 return
-            acc = next((a for a in load_accounts() if a["name"] == nxt), None)
-            if acc is None:
-                return
-            old, self.account = self.account["name"], acc
-            self.save(account=nxt)
-            self.event(f"slot free on account {nxt} (most headroom: {why}); was on {old}", "running")
+            self.move_account(dest, why)
+        except NoAccount:
+            return
         except Exception as e:   # the account choice is an optimisation: never fail a slot over it
-            self.log(f"headroom pick failed: {e}")
+            self.log(f"account re-pick failed: {e}")
+
+    def move_account(self, name: str, why: str) -> None:
+        """Work on account `name` from now on (`why`: `full` or `limited`, the state of the account left): saved and logged."""
+        cur = self.account["name"]
+        nxt = next((a for a in load_accounts() if a["name"] == name), None)
+        if nxt is None or name == cur:
+            return
+        self.account = nxt
+        self.save(account=name)
+        self.event(f"slot free on account {name} (account {cur} is {why}); was on {cur}", "running")
+
 
     def merge_wake(self) -> float:
         """Under `delivery.flows.branched_work`, the dashboard's merge detector touches `<repo>.merged.wake` in the runs directory on
@@ -2706,7 +2656,33 @@ class Runner:
         self.log(f"delivered {len(new)} message(s) from the owner to the running agent")
         return True
 
+    def drop_unread_turns(self) -> None:
+        """Read off what the session wrote while the runner was in a wait and not reading it. The CLI starts turns of its
+        own (a background notice), and such a turn ended before whatever is sent next: its result is not the reply, and
+        acting on its RUNNER: line would start the same wait again (W-092: the owner ruled a merge wait off). The events
+        are still noted (session id, checkpoints, usage)."""
+        while True:
+            try:
+                ev = self.q.get_nowait()
+            except queue.Empty:
+                return
+            if ev is None:
+                self.q.put(None)   # the process ended: read_turn reports it
+                return
+            self.note_event(ev)
+            if ev.get("type") != "result":
+                continue
+            self.split = None   # as in read_turn: a finished turn is no place to cut the next one
+            if self.stray > 0:
+                self.stray -= 1
+                continue
+            mk = parse_marker(str(ev.get("result") or ""))
+            self.log("a turn ended while the runner was waiting; its result is not read as a reply"
+                     + (f" (it ended with RUNNER: {mk[0]} {mk[1][:120]})" if mk else ""))
+
     def send(self, text: str) -> None:
+        if self.waited and self.q is not None:
+            self.drop_unread_turns()
         self.turn_open = True
         self.bg_wait = ""
         self.last_out = time.monotonic()
@@ -2752,7 +2728,7 @@ class Runner:
         owner's answer can take longer. A `waiting` run and a `running`/`testing` one whose turn has ended (the session
         waits on a background task) are pinged; a run queued for a slot never is: the slot wait is not worth what a ping
         costs. When the session's last API call is ASD_KEEPALIVE_AFTER seconds old (3000) and the wait is under
-        ASD_KEEPALIVE_MAX_H hours (24), send one tiny ping. No ping while the run is paused for usage, when its
+        ASD_KEEPALIVE_MAX_H hours (KEEPALIVE_MAX_H, 16), send one tiny ping. No ping while the run is paused for usage, when its
         account's 5-hour window is at 80% or more, while a turn is open mid-stage (the session is working or blocked
         in a tool), or with ASD_KEEPALIVE=0; each skip of a due ping is logged with its reason. A ping takes no run
         slot and never changes the run's state."""
@@ -2779,7 +2755,7 @@ class Runner:
             self.ka_since = t
         if not sid or sid in self.ka_cold:
             return
-        if t - self.ka_since >= env_num("ASD_KEEPALIVE_MAX_H", 24) * 3600:
+        if t - self.ka_since >= env_num("ASD_KEEPALIVE_MAX_H", KEEPALIVE_MAX_H) * 3600:
             if sid + ":max" not in self.ka_said:
                 self.ka_said.add(sid + ":max")
                 self.log("keepalive stopped: waited longer than ASD_KEEPALIVE_MAX_H")
@@ -2992,14 +2968,17 @@ class Runner:
             self.event(f"session waits on `{why}`; slot released while it tests", "testing")
         elif not why and cur == "testing":
             owed = self.return_over_cap()
-            self.save(state="running", over_cap=bool(owed) or None)
+            over_acct = self.account_over_cap()
+            self.save(state="running", over_cap=bool(owed) or over_acct or None)
             self.event("the wait ended; the run works again" + (
                 f" over the cap, on a slot reserved for {', '.join(owed)}; a run of that repo still starts"
-                if owed else " (no queue; the cap may be briefly exceeded)"), "running")
+                if owed else f" over the cap of account {self.account['name']} (no queue; the cap may be briefly exceeded)"
+                if over_acct else " (no queue; the cap may be briefly exceeded)"), "running")
 
     def return_over_cap(self) -> list[str]:
         """The reserved repos (other than this run's) holding no slot, when this run coming back from testing takes a
-        slot they are owed: the others' held slots plus those reservations already reach the cap. [] otherwise."""
+        slot they are owed: the others' held slots plus those reservations already reach the cap (N per account times the
+        accounts). [] otherwise."""
         try:
             cap, _ = slot_cap()
             if cap == 0:
@@ -3010,6 +2989,16 @@ class Runner:
             return idle if idle and sum(held_by.values()) + len(idle) >= cap else []
         except Exception:
             return []
+
+    def account_over_cap(self) -> bool:
+        """True when this run, coming back from testing, makes its account hold more than N working runs (its slot was
+        taken while it tested; the cap is per account)."""
+        try:
+            n = max_live()
+            held, _ = slot_census_by_account(self.key)
+            return n > 0 and held.get(self.account["name"], 0) >= n
+        except Exception:
+            return False
 
     def stalled(self) -> bool:
         """True when the session is wedged: mid-turn, running, and no stream-json output for ASD_STALL_MIN minutes
@@ -3097,6 +3086,7 @@ class Runner:
     def read_turn(self, q: queue.Queue, extra: bool, idle: float | None = None, keepalive: bool = False) -> tuple[str, object]:
         """('result', (text, is_error)) | ('exit', code) | ('stopped', None) | ('idle', None)
         when `idle` seconds pass with no event at all."""
+        self.waited = False   # the session's events are read again from here
         last_text = ""
         result: tuple[str, bool] | None = None
         quiet_since = time.monotonic()
@@ -3325,7 +3315,7 @@ class Runner:
         the owner wrote to the run. A PR that cannot be read is retried; it never ends the wait.
         Under `delivery.flows.branched_work` with `dossier` known, every merged PR (the `<repo>.merged.wake` stamp) re-runs
         the stack check: when the dossier's blockers now sit on one branch not offered before, it returns ("stack", branch)
-        so the session asks the owner whether to stack instead of waiting. Each branch is offered once per run."""
+        so the session stacks on it instead of waiting. Each branch is sent once per run."""
         poll = env_num("ASD_PR_POLL", 120)
         self.save(state="waiting", questions=[], waiting_for="pr", merge_prs=prs)
         self.event("waiting for " + ", ".join(f"PR {n}" for n in prs) + " to merge", "waiting")
@@ -3623,7 +3613,7 @@ class Runner:
             return f"RUNNER ENV {kind}: repaired by the runner; carry on with the step you stopped at."
         return fail(f"not repaired ({res})")
     def run_stage(self) -> tuple[str, str]:
-        """('next'|'done'|'failed'|'stopped', detail)."""
+        """('next'|'done'|'unfinished'|'failed'|'stopped', detail)."""
         n0 = len(self.checkpoints)
         q, extra = self.spawn()
         idle = float(os.environ.get("ASD_RUNNER_IDLE") or 1200)
@@ -3634,6 +3624,7 @@ class Runner:
         bg_max = float(os.environ.get("ASD_RUNNER_BG_MAX") or 14400)
         bg_waited = 0.0  # quiet seconds spent waiting on background work the transcript shows in flight
         env_msgs = 0     # RUNNER: ENV lines this stage
+        sent_back = False   # a DONE of an unfinished dossier was refused in this stage
         while True:
             kind, val = self.read_turn(q, extra, idle if quiet else None, keepalive=True)
             extra = False
@@ -3817,9 +3808,16 @@ class Runner:
                     self.no_checkpoint(rest)
                 return "next", rest
             if verb == "DONE":
+                left = unfinished_status(self.root, self.dossier) if self.command == "work-on" and not self.items else ""
+                if left and not sent_back and self.proc is not None and self.proc.poll() is None:
+                    sent_back = True
+                    self.log(f"the session said DONE, but the dossier reads status: {left}; sending it back to finish")
+                    self.send(NOT_FINISHED.format(status=left))
+                    quiet = True
+                    continue
                 self.record_result(text)
                 self.end_process()
-                return "done", ""
+                return ("unfinished", left) if left else ("done", "")
             if verb == "REPLAN":
                 self.end_process()
                 return "replan", rest or "sent back to /plan"
@@ -3830,6 +3828,7 @@ class Runner:
                 kill_group(self.proc)
                 self.end_process()
                 return "failed", rest or "no reason given"
+            self.waited = True   # until the next read_turn: whatever is sent drops the turns that ended unread first
             ids = [i for i in re.split(r"[,\s]+", rest) if i]
             tags = [m.group(1) for m in map(DOSSIER_TAG.match, ids) if m]
             ids = [i for i in ids if not DOSSIER_TAG.match(i)]
@@ -3863,19 +3862,19 @@ class Runner:
                     if not self.take_slot(first=True):
                         return "stopped", ""
                     tip = res[1]
-                    self.event(f"{stack_for} can now stack on {tip}: asking the owner", "running")
+                    self.event(f"{stack_for} can now stack on {tip}: the wait ends", "running")
                     self.send(f"STACK READY {tip}: while you waited for " + ", ".join(f"PR {i[7:]}" for i in mps) +
-                              f", the blockers of {stack_for} came to sit on one branch, {tip}. Ask the owner now whether to stack on it "
-                              "or keep waiting (primary-agents/plan.md, \"Under branched work, a dossier that could stack asks before it "
-                              "waits\"). On stack, write `stack_on:` and carry on; on wait, end the turn with the same RUNNER: WAITING "
-                              "line again (this branch is not offered again).")
+                              f", the blockers of {stack_for} came to sit on one branch, {tip}. Stack on it now, without asking the owner: "
+                              "write `stack_on:`, log `BLOCKER-HEAD:` and carry on (primary-agents/plan.md, \"Under branched work, a dossier that can stack "
+                              "does not wait\").")
                     continue
                 if not self.take_slot(first=True):
                     return "stopped", ""
                 self.event("PR result: " + ", ".join(f"#{n} {v}" for n, v, _ in res), "running")
                 self.send("\n".join(f"PR RESULT {n}: {v} {t}. " + (
                     "Carry on with the step you stopped at." if v == "merged" else
-                    "It was closed unmerged: this is a real decision, ask the owner how planning goes on.") for n, v, t in res))
+                    "It was closed unmerged: this is a real decision, ask the owner how planning goes on. If its head branch is still "
+                    "on origin, the first and recommended option is to continue on that head, and the options name it as <branch>@<sha>.") for n, v, t in res))
                 continue
             cis = [i for i in ids if CI_ID.match(i)]
             if cis:
@@ -3962,6 +3961,24 @@ class Runner:
                 return "restart", why
             self.send("OWNER " + out)
 
+    def network_pause(self, until: float) -> None:
+        """Wait until `until`, the back-off ladder's time. Meanwhile probe the API host every ASD_RUNNER_NET_PROBE
+        seconds; a probe that succeeds after one that failed in this pause ends it early. A host that never stops
+        answering (the API itself errors) leaves the ladder as it is."""
+        env = self.child_env()
+        end = api_endpoint(env, settings_files(env, self.root))
+        every = env_num("ASD_RUNNER_NET_PROBE", NET_PROBE_S, float)
+        failed, probe_at = False, time.time() if end else until
+        while time.time() < until and not self.stopping:
+            if end and time.time() >= probe_at:
+                if not api_reachable(*end):
+                    failed = True
+                elif failed:
+                    self.event(f"{end[0]} answers again: ending the pause early", "paused")
+                    return
+                probe_at = time.time() + every
+            time.sleep(min(5.0, max(0.05, min(until, probe_at if end else until) - time.time())))
+
     def kill_context(self) -> str:
         """What the runner can still see after an outside kill, to name the sender next time: free disk, the claude
         version now installed (an auto-update is a suspect), and the host's last wake."""
@@ -4033,7 +4050,11 @@ class Runner:
             os.remove(self.stop_marker)
         except OSError:
             pass
-        if prev.get("state") == "done" or (prev.get("command") and prev.get("command") != self.command):
+        # A new findings round over an unfinished one: the old round's checkpoints and session are not its own.
+        other_round = self.command == "fix-pr-comments" and prev.get("command") == self.command and str(prev.get("items") or "") != self.items
+        if other_round:
+            prev = {**prev, "session": ""}
+        if prev.get("state") == "done" or other_round or (prev.get("command") and prev.get("command") != self.command):
             # A finished run, or one of another command (a /plan after a /work-on sent back): its checkpoints are not
             # this run's hand-off.
             self.checkpoints = []
@@ -4151,6 +4172,11 @@ class Runner:
                 rc = self.finish("done", "done", 0)
                 self.requeue_build()
                 return rc
+            if outcome == "unfinished":
+                # Never `done`: the dashboard and auto_work would take the build as finished. Stopped keeps the
+                # checkpoints, so Resume runs the remaining phases.
+                return self.finish("stopped", f"needs attention: /work-on said DONE, but the dossier reads status: {detail}, "
+                                   "not pr or done; Resume runs the remaining phases", 4)
             if outcome == "replan":
                 return self.replan(detail)
             if outcome == "quickfix":
@@ -4170,7 +4196,8 @@ class Runner:
                 lo_n = 0
             if outcome == "network":
                 # A transient network or API-server error: pause, then run the same stage again from its checkpoints,
-                # backing off, however long it lasts: an outage says nothing about the work. Only with
+                # backing off, however long it lasts: an outage says nothing about the work. The pause ends early only
+                # when the API host was seen to be unreachable and answers again (network_pause). Only with
                 # ASD_RUNNER_NET_RETRIES set does it become a failure the owner rules on.
                 net_tries += 1
                 self.mark_resume()
@@ -4184,8 +4211,11 @@ class Runner:
                     self.save(state="paused", resumes_at=at)
                     what = "sign-in refused" if auth_outage(detail) else "network error"
                     self.event(f"paused: {what} ({detail[:160]}); retry {net_tries}{'/' + str(limit_n) if limit_n else ''} of stage {started} at {at}", "paused")
-                    while time.time() < until and not self.stopping:
-                        time.sleep(min(5.0, max(0.2, until - time.time())))
+                    if auth_outage(detail):   # the host answers while it refuses: nothing to probe
+                        while time.time() < until and not self.stopping:
+                            time.sleep(min(5.0, max(0.2, until - time.time())))
+                    else:
+                        self.network_pause(until)
                     if self.stopping:
                         return self.finish("stopped", "stopped", 3)
                     self.save(resumes_at=None)
@@ -4218,7 +4248,10 @@ class Runner:
                     time.sleep(min(30.0, max(0.5, until - time.time())))
                     if time.time() - checked >= LIMIT_RECHECK_S:
                         checked = time.time()
-                        free = freed_account(self.account["name"], self.repo)
+                        free = freed_account(self.account["name"], self.repo, refresh=refresh_gate)
+                        if free and free["name"] == self.account["name"]:   # its own limit lifted before the recorded reset
+                            self.event(f"account {free['name']} is usable again before {at}: leaving the pause", "running")
+                            break
                         if free:   # another account is usable now: do not sleep until this one resets
                             self.event(f"account {free['name']} is usable: leaving the pause of account {self.account['name']}", "running")
                             self.account, self.resume_sid = free, ""   # its session belongs to the old account's config dir
@@ -4412,6 +4445,7 @@ class Runner:
             pass
         self.save(state=state, questions=[])
         self.event(text, state)
+        free_run_builds(self.root, self.dossier, self.command, self.key, state)
         return rc
 
 
@@ -4723,6 +4757,29 @@ def front_status(text: str) -> str:
     return s.group(1) if s else ""
 
 
+def unfinished_status(root: str, dossier: str) -> str:
+    """The `status:` that says `dossier`'s /work-on is not finished, or "" when it is (`pr`, `done`, `dropped`) or
+    when there is no one dossier file to tell by. The file is `root`'s or its main checkout's (local mode: a linked
+    worktree has none), notes laid over it; in committed mode that copy is never written, so the newest commit of the
+    file on any branch counts too."""
+    import driver_common  # noqa: PLC0415 (scripts/ is on sys.path)
+    try:
+        path = driver_common.resolve_dossier(root, dossier, required=False, also=(driver_common.main_checkout(root),))
+    except driver_common.Surprise:
+        return ""
+    status = front_status(dossier_text(path) or "") if path else ""
+    if not status or status in FINISHED_STATUSES:
+        return ""
+    rel = f".discovery/dossiers/{os.path.basename(path)}"
+    git = ["git", "-C", root]
+    sha = subprocess.run(git + ["log", "--all", "--date-order", "-1", "--format=%H", "--", rel], capture_output=True, text=True).stdout.strip()
+    if sha:
+        shown = subprocess.run(git + ["show", f"{sha}:./{rel}"], capture_output=True, text=True).stdout
+        if front_status(shown) in FINISHED_STATUSES:
+            return ""
+    return status
+
+
 def replan_followup(root: str, dossier: str, since: float = 0.0) -> tuple[str, str]:
     """What a finished re-plan hands to /work-on: ("plain", "") when this checkout's dossier reads `ready` (local mode,
     or committed with the plan merged and pulled); ("stacked", "plan/<KEY>") when the checkout's copy is tracked and
@@ -4770,7 +4827,7 @@ def unknown_dossier(root: str, dossier: str, command: str) -> str:
     `selftest`. "" when it may start."""
     if dossier == "selftest":
         return "`selftest` is not a dossier id: did you mean --selftest?"
-    if command not in ("work-on", "fix-deferred") or os.environ.get("ASD_ALLOW_UNKNOWN_DOSSIER") == "1":   # the env is the selftest fixtures' (fake ids, no files)
+    if command not in ("work-on", "fix-deferred", "fix-pr-comments") or os.environ.get("ASD_ALLOW_UNKNOWN_DOSSIER") == "1":   # the env is the selftest fixtures' (fake ids, no files)
         return ""
     folder = os.path.join(root, ".discovery", "dossiers")
     try:
@@ -4852,6 +4909,13 @@ The run is finished and the owner is talking to you from the dashboard; nobody r
 in plain sentences, for a person reading on a phone; markdown bullets and small tables are welcome. Answer questions
 from what you know and what you can read. Change code, branches, pull requests or the dossier only when the message
 asks you to, and say exactly what you changed. Do not end with a RUNNER: line.
+A message that asks for more than one small code change, or for a change that needs a test, is not done here: this chat
+has a time limit, and it neither reviews a fix nor records it. Write the message's findings to
+`.agent-staging/findings/{id}-<yyyymmdd-hhmm>.md` in the repository root, each with an id, a `path:line` or a screen
+name, what is wrong and what is expected. Change no code, and answer with the command that starts the round,
+`/fix-pr-comments {id} --findings <that file, absolute>` (on the runner:
+`python3 {runner} {id} --root {root} --command fix-pr-comments --findings <that file>`), and why: a round has no time
+limit and checks each fix.
 """
 
 
@@ -4952,9 +5016,13 @@ def cmd_chat(a: argparse.Namespace) -> int:
         return 0
     write_json(cp, {**read_json(cp, {}), "state": "thinking", "pid": os.getpid(), "account": acct})
     root = st.get("root") or a.root
+    import dossier_edit  # noqa: PLC0415 (scripts/ is on sys.path)
+    why = dossier_edit._exclude(root, ".agent-staging/findings/")   # CHAT_RULES: the session may write findings there
+    if why and os.path.exists(os.path.join(root, ".git")):
+        chat_line(key, "runner", f"A findings file in .agent-staging/findings/ would show in git status: {why}")
     cmd = shlex.split(os.environ.get("ASD_CLAUDE_BIN") or "claude")
     cmd += ["-p", "--resume", sid, "--output-format", "json", "--model", runner_model(st.get("stage_model") or None), "--permission-mode", st.get("permission_mode") or "auto",
-            "--append-system-prompt", CHAT_RULES]
+            "--append-system-prompt", CHAT_RULES.format(id=a.dossier, root=shlex.quote(root), runner=shlex.quote(os.path.abspath(__file__)))]
     env = dict(os.environ, ASD_RUN_UPDATES="0")
     env.pop("ASD_RUN_KEY", None)
     acc = next((x for x in load_accounts() if x.get("name") == acct), None)
@@ -4981,7 +5049,8 @@ def cmd_chat(a: argparse.Namespace) -> int:
             chat_line(key, "agent", reply, session=new_sid)
     except subprocess.TimeoutExpired:
         state = "failed"
-        chat_line(key, "runner", "The agent did not answer within the time limit.")
+        chat_line(key, "runner", "The agent did not answer within the time limit. For a round of fixes, start "
+                  f"`/fix-pr-comments {a.dossier} --findings <file>`, which has none.")
     except OSError as e:
         state = "failed"
         chat_line(key, "runner", f"The agent could not be started: {e}")
@@ -5098,7 +5167,13 @@ for raw in sys.stdin:
             if a.get("progress"):   # the CLI's own progress lines while the call runs, as a real Bash call sends them
                 out({"type": "system", "subtype": "task_started"})
                 end = time.monotonic() + a["hold"]
-                while time.monotonic() < end:
+                rec = os.path.join(os.environ["ASD_RUNS_DIR"], os.environ["ASD_RUN_KEY"] + ".runner.json")
+                def seen():   # `until_testing`: the call lasts until the runner released the slot, however slow the machine
+                    try:
+                        return not a.get("until_testing") or json.load(open(rec)).get("state") == "testing"
+                    except (OSError, ValueError):
+                        return False
+                while time.monotonic() < end or (not seen() and time.monotonic() < end + 60):
                     time.sleep(min(a["progress"], max(0.0, end - time.monotonic())))
                     out({"type": "tool_progress"})
             else:
@@ -5115,6 +5190,10 @@ for raw in sys.stdin:
             with open(a["append"], "a") as fh:
                 fh.write(a["line"] + "\n")
             final = a.get("final", final)
+        elif "write" in a:
+            with open(a["write"], "w") as fh:
+                fh.write(a["text"])
+            final = a.get("final", final)
         elif "subagent" in a:
             out({"type": "assistant", "parent_tool_use_id": "toolu_1", "message": {"model": a["subagent"], "content": [{"type": "text", "text": "x"}]}})
             final = a.get("final", final)
@@ -5125,6 +5204,10 @@ for raw in sys.stdin:
         out({"type": "result", "subtype": "error_during_execution", "is_error": True, "session_id": f"sess-{n}", "result": err})
         continue
     out({"type": "result", "subtype": "success", "is_error": False, "session_id": f"sess-{n}", "result": "SECRET-MODEL-TEXT\n" + final})
+    for a in acts:
+        if "late" in a:   # a turn the CLI starts by itself (a background notice) while nobody reads the session
+            import time; time.sleep(1.0)
+            out({"type": "result", "subtype": "success", "is_error": False, "session_id": f"sess-{n}", "result": a["late"]})
     if script.get("exit_after_turn"):
         break
 '''
@@ -5175,6 +5258,37 @@ def already_built_for_test(root: str, dossier: str, env: dict) -> str:
         return already_built(root, dossier)
     finally:
         os.environ.clear(); os.environ.update(saved)
+
+
+def selftest_free_builds(check) -> None:
+    with tempfile.TemporaryDirectory() as t:
+        repo = os.path.join(t, "rd")
+        os.makedirs(repo)
+        g = lambda *a: subprocess.run(["git", *a], cwd=repo, capture_output=True, check=True)
+        g("init", "-q"); g("-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q", "--allow-empty", "-m", "x")
+        for w in ("W-7", "W-7-P1"):
+            g("worktree", "add", "-q", "-b", w, os.path.join(t, f"rd-{w}"))
+            os.makedirs(os.path.join(t, f"rd-{w}", "target", "debug"))
+        rd = os.path.join(t, "runs"); os.makedirs(rd)
+        write_json(os.path.join(rd, "rd.W-7.runner.json"), {"pid": os.getpid(), "root": repo, "state": "done"})
+        keep = {k: os.environ.get(k) for k in ("ASD_RUNS_DIR", "ASD_DISK_IDLE_MIN", "ASD_DISK_NO_RECLAIM")}
+        os.environ.update(ASD_RUNS_DIR=rd, ASD_DISK_IDLE_MIN="0")
+        os.environ.pop("ASD_DISK_NO_RECLAIM", None)
+        has = lambda w: os.path.isdir(os.path.join(t, f"rd-{w}", "target"))
+        key = key_of(repo, "W-7")
+        for st in ("running", "queued", "waiting", "paused", "parked"):
+            check(f"free on end: a {st} run keeps its build output", not free_run_builds(repo, "W-7", "work-on", key, st, True) and has("W-7"))
+        check("free on end: a plan run frees nothing", not free_run_builds(repo, "W-7", "plan", key, "done", True) and has("W-7"))
+        check("free on end: a resolve-merge run frees nothing", not free_run_builds(repo, "W-7", "work-on", key + ".resolve-1", "done", True) and has("W-7"))
+        os.environ["ASD_DISK_NO_RECLAIM"] = "1"
+        check("free on end: ASD_DISK_NO_RECLAIM turns it off", not free_run_builds(repo, "W-7", "work-on", key, "done", True) and has("W-7"))
+        os.environ.pop("ASD_DISK_NO_RECLAIM")
+        check("free on end: a finished run frees its own and its sub-worktrees' build output",
+              free_run_builds(repo, "W-7", "work-on", key, "failed", True) and not has("W-7") and not has("W-7-P1")
+              and os.path.exists(os.path.join(t, "rd-W-7", ".git")))
+        for k, v in keep.items():
+            if v is None: os.environ.pop(k, None)
+            else: os.environ[k] = v
 
 
 def selftest_reserved(check) -> None:
@@ -5377,7 +5491,27 @@ def selftest() -> int:
     exports, said = otel_probe(ASD_OTEL_PORT="1")
     check("telemetry: off without a receiver, and the updates say so", exports == {} and len(said) == 1 and "telemetry: off (no receiver on port 1" in said[0])
 
+    # No case touches the network: every runner of this test probes this stand-in instead of the API host.
+    os.environ["ASD_RUNNER_PROBE_BIN"] = f"{shlex.quote(sys.executable)} -c pass"
+    os.environ["ASD_RUNNER_NET_PROBE"] = "0.2"
+    for name in ("ANTHROPIC_BASE_URL", "HTTPS_PROXY", "https_proxy"):
+        os.environ.pop(name, None)
+    check("probe: the default API host, a base URL, and a proxy before it",
+          api_endpoint({}) == ("api.anthropic.com", 443)
+          and api_endpoint({"ANTHROPIC_BASE_URL": "https://gw.example.com/v1"}) == ("gw.example.com", 443)
+          and api_endpoint({"ANTHROPIC_BASE_URL": "http://localhost:4000"}) == ("localhost", 4000)
+          and api_endpoint({"HTTPS_PROXY": "proxy.example.com:3128", "ANTHROPIC_BASE_URL": "https://gw.example.com"}) == ("proxy.example.com", 3128))
+    with tempfile.TemporaryDirectory() as sdir:
+        moved, plain = os.path.join(sdir, "moved.json"), os.path.join(sdir, "plain.json")
+        write_json(moved, {"env": {"ANTHROPIC_BASE_URL": "https://gw.example.com"}})
+        write_json(plain, {"env": {"OTHER": "1"}})
+        check("probe: no host for a cloud provider, a base URL in a settings file, or a URL with no host",
+              api_endpoint({"CLAUDE_CODE_USE_BEDROCK": "1"}) is None and api_endpoint({}, [moved]) is None
+              and api_endpoint({"ANTHROPIC_BASE_URL": "http://"}) is None
+              and api_endpoint({}, [plain, os.path.join(sdir, "absent.json")]) == ("api.anthropic.com", 443))
+
     selftest_reserved(check)
+    selftest_free_builds(check)
     selftest_main_lock(check)
     selftest_initial_model(check)
 
@@ -5406,9 +5540,9 @@ def selftest() -> int:
         env = dict(os.environ, ASD_ALLOW_UNKNOWN_DOSSIER="1", ASD_QUESTIONS_DIR=qdir, ASD_RUNS_DIR=rdir, ASD_FAKE_DIR=fdir, ASD_RUNNER_DEFERRED="0", ASD_RUNNER_SUMMARY="0", ASD_RUNNER_IDLE="1",
                    ASD_CLAUDE_BIN=f"{shlex.quote(sys.executable)} {shlex.quote(fake)}",
                    ASD_ASK_OWNER=ASK_OWNER, ASD_OWNER_POLL="0.1", ASD_RUNNER_GRACE="0.2",
-                   # the runners of this test see no accounts file (the one default account), and the paced cap is off: the
-                   # tests of pacing and of the pings set what they need
-                   ASD_RUNNER_ADAPTIVE="0", ASD_ACCOUNTS=os.path.join(tmp, "no-accounts.json"), ASD_ACCOUNT_STATE=os.path.join(tmp, "e2e-state.json"),
+                   # the runners of this test see no accounts file (the one default account), and the cap is 4: the
+                   # tests of the cap and of the pings set what they need
+                   ASD_RUNNER_MAX_LIVE="4", ASD_ACCOUNTS=os.path.join(tmp, "no-accounts.json"), ASD_ACCOUNT_STATE=os.path.join(tmp, "e2e-state.json"),
                    ASD_USAGE_DIR=os.path.join(tmp, "usage-e2e"))
         # the transcripts the fake sessions "left": a run only resumes a session whose transcript its account holds
         tproj0 = os.path.join(tmp, "tproj0")
@@ -5592,8 +5726,22 @@ def selftest() -> int:
         mark_limited("a", t0 + 900); mark_limited("b", t0 + 900)
         check("limit pause: with every account limited a paused run stays", freed_account("a", None, t0) is None)
         write_json(os.environ["ASD_ACCOUNTS"], {"accounts": [{"name": "a", "dir": os.path.join(tmp, "ca")}, {"name": "b", "dir": os.path.join(tmp, "cb")}, {"name": "c", "dir": os.path.join(tmp, "cc")}]})
-        check("limit pause: an account added while it sleeps frees the run, and the limited one it left never does",
-              (freed_account("a", None, t0) or {}).get("name") == "c" and freed_account("c", None, t0) is None)
+        check("limit pause: an account added while it sleeps frees the run, and the limited ones never do",
+              (freed_account("a", None, t0) or {}).get("name") == "c" and (freed_account("b", None, t0) or {}).get("name") == "c")
+        write_json(os.environ["ASD_ACCOUNTS"], {"accounts": [{"name": "a", "dir": os.path.join(tmp, "ca")}, {"name": "b", "dir": os.path.join(tmp, "cb")}]})
+        _asked: list = []
+        check("limit pause: the refresh is asked for each limit-marked account, and a reading still rejected frees nothing",
+              freed_account("a", None, t0, refresh=lambda acc, t: _asked.append(acc["name"])) is None and sorted(_asked) == ["a", "b"])
+        _open = {"five_hour": {"used_percentage": 6.0, "status": "allowed"}, "seven_day": {"used_percentage": 1.0, "status": "allowed"}}
+        _later = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        os.makedirs(USAGE_DIR(), exist_ok=True)
+        _read = lambda name: (lambda acc, t: acc["name"] == name and write_json(os.path.join(USAGE_DIR(), name + ".json"), {"ts": _later, "windows": _open}))
+        check("limit pause: a fresh reading that shows another account's limit lifted early frees the run onto it",
+              (freed_account("a", None, t0, refresh=_read("b")) or {}).get("name") == "b")
+        os.remove(os.path.join(USAGE_DIR(), "b.json"))
+        check("limit pause: a fresh reading that shows the paused account's own limit lifted early frees the run on it",
+              (freed_account("a", None, t0, refresh=_read("a")) or {}).get("name") == "a")
+        os.remove(os.path.join(USAGE_DIR(), "a.json"))
         write_json(os.environ["ASD_ACCOUNT_STATE"], {})
         write_json(os.environ["ASD_ACCOUNTS"], {"accounts": [{"name": "a", "dir": os.path.join(tmp, "ca"), "repos": ["alpha"]}]})
         try:
@@ -5603,15 +5751,6 @@ def selftest() -> int:
             _refused = str(e)
         check("account repos: a repo no account may serve is refused with the reason, not given a reserved account",
               "may be used by repo other" in _refused and pick_account(t0, repo="alpha")[0]["name"] == "a")
-        rr = [{"account": "a", "runs": 3.6, "repos": ["alpha"]}, {"account": "b", "runs": 1.2}, {"account": "c", "limited": True, "runs": 0, "repos": ["gamma"]}]
-        check("account repos: the cap rows of a repo are its own accounts' and the open ones",
-              [r["account"] for r in rows_for(rr, "alpha")] == ["a", "b"] and [r["account"] for r in rows_for(rr, "other")] == ["b"])
-        check("account repos: a repo's room is the paced runs of the accounts it may use, at least 1; none without a reservation",
-              repo_room(rr, "alpha") == 4 and repo_room(rr, "other") == 1 and repo_room(rr, "gamma") == 1
-              and repo_room([{"account": "b", "runs": 0.2}], "other") is None and repo_room([], "other") is None)
-        check("account repos: the headroom pick of another repo never lands on the reserved account, and leaves it when it is on it",
-              headroom_pick(rows_for(rr, "other"), {}, "b") == ("b", "") and headroom_pick(rows_for(rr, "other"), {}, "a")[0] == "b"
-              and headroom_pick(rows_for(rr, "alpha"), {}, "b")[0] == "a")
         for k in ("ASD_ACCOUNTS", "ASD_ACCOUNT_STATE"):
             os.environ.pop(k, None)
         br = datetime.datetime(2026, 11, 3, 10, 0, tzinfo=datetime.timezone.utc).timestamp()
@@ -5661,6 +5800,12 @@ def selftest() -> int:
         subprocess.run([sys.executable, me, "chat", "W-1", "--root", root, "--text", "and B?", "--foreground"], env=cenv, capture_output=True, text=True)
         check("chat: the next message resumes the chat's own session",
               [x["text"] for x in lines_of(os.path.join(rdir, "repo.W-1.jsonl")) if x.get("kind") == "chat"][-1] == "re: and B? @chat-1")
+        groot = os.path.join(tmp, "gitco", "repo")
+        subprocess.run(["git", "init", "-q", groot], check=True)
+        write_json(os.path.join(rdir, "repo.W-82.runner.json"), {"state": "done", "root": groot, "result_session": "sess-82"})
+        subprocess.run([sys.executable, me, "chat", "W-82", "--root", groot, "--text", "fix these", "--foreground"], env=cenv, capture_output=True, text=True)
+        check("chat: the findings folder the session may write is kept out of git",
+              ".agent-staging/findings/" in open(os.path.join(groot, ".git", "info", "exclude")).read().split())
         bad = subprocess.run([sys.executable, me, "--root", root, "--dossier", "W-1", "--items", "D-1"], env=env, capture_output=True, text=True)
         check("--items only with fix-deferred", bad.returncode == 2)
         out1 = open(os.path.join(tmp, "out.W-1.txt")).read()
@@ -5715,6 +5860,9 @@ def selftest() -> int:
             check(f"replan {did}: a re-plan that did not reach ready does not requeue /work-on",
                   bool(until(lambda: any("/work-on not requeued" in t for t in texts(did)), 30)) and state_of(did).get("command") == "plan")
 
+        for did in ("W-90", "W-91"):   # later cases reuse these ids for runs with no dossier
+            os.remove(os.path.join(root, ".discovery", "dossiers", f"{did}-x.md"))
+
         # ---- 2a-qf. /plan's quick-fix gate: QUICK-FIX hands the run to /quick-fix, whose REPLAN starts a full /plan ----
         qseed = os.path.join(tmp, "qf-seed.md")
         open(qseed, "w").write("The login button overlaps the logo at 390 px.\n")
@@ -5758,7 +5906,8 @@ def selftest() -> int:
         open(dpath, "w").write("---\nid: W-92\nstatus: ready\nblocked_by: []\n---\n# W-92\n")
         append_line(os.path.join(rdir, "repo.W-92.jsonl"), {"ts": now(), "kind": "runner", "text": f"start /work-on W-92 in {root}", "state": "running"})
         write_json(os.path.join(rdir, "repo.W-92.runner.json"), {"command": "work-on", "state": "done"})
-        scenario([{"turns": [[{"final": "RUNNER: DONE"}]]}, {"turns": [[{"final": "RUNNER: DONE"}]]}])
+        built = [{"write": dpath, "text": "---\nid: W-92\nstatus: done\n---\n"}, {"final": "RUNNER: DONE"}]   # a build finishes its dossier
+        scenario([{"turns": [[{"final": "RUNNER: DONE"}]]}, {"turns": [built]}])
         p = start("W-92", "--command", "plan")
         check("requeue: the re-plan run ends done", p.wait(timeout=60) == 0)
         check("requeue: /work-on starts by itself and gets the plain command",
@@ -5768,7 +5917,9 @@ def selftest() -> int:
         ddir = os.path.join(root, ".discovery", "dossiers")
         bpath = os.path.join(ddir, "W-95-blocker.md")
         open(bpath, "w").write("---\nid: W-95\nstatus: building\n---\n")
-        open(os.path.join(ddir, "W-94-x.md"), "w").write("---\nid: W-94\nstatus: ready\nblocked_by: [W-92, W-95]  # why\n---\n# W-94\n")
+        w94, w94_ready = os.path.join(ddir, "W-94-x.md"), "---\nid: W-94\nstatus: ready\nblocked_by: [W-92, W-95]  # why\n---\n# W-94\n"
+        open(w94, "w").write(w94_ready)
+        w94_built = [{"write": w94, "text": w94_ready.replace("status: ready", "status: done")}, {"final": "RUNNER: DONE"}]
         check("blocked_by_of: inline, comment dropped", blocked_by_of("---\nid: X\nblocked_by: [W-1, 'W-2']  # c\n---\n") == ["W-1", "W-2"])
         check("blocked_by_of: block list", blocked_by_of("---\nid: X\nblocked_by:\n  - W-1\n  - W-2 # c\nstatus: ready\n---\n") == ["W-1", "W-2"])
         open(os.path.join(ddir, "W-92-x.md"), "w").write("---\nid: W-92\nstatus: done\n---\n")
@@ -5815,6 +5966,22 @@ def selftest() -> int:
         check("done_on_ref: the blocker's copy on the given ref decides; a longer id's file is not taken for it",
               done_on_ref(_sr, "stub/x", "W-95") and not done_on_ref(_sr, "main", "W-95") and not done_on_ref(_sr, "stub/x", "W-9")
               and not done_on_ref(_sr, "no/such", "W-95") and not done_on_ref(_sr, "stub/x", "W-97"))
+        _g("checkout", "-q", "main")   # committed mode: this checkout's copy stays at `ready`, the build's branch says done
+        check("unfinished_status: a finished write committed on the build's branch counts; no record of one does not",
+              unfinished_status(_sr, "W-95") == "" and unfinished_status(_sr, "W-950") == "" and unfinished_status(_sr, "W-97") == ""
+              and unfinished_status(root, "W-113-none") == "")
+        open(os.path.join(_sr, ".discovery", "dossiers", "W-96-open.md"), "w").write("---\nid: W-96\nstatus: review\n---\n")
+        check("unfinished_status: a dossier with no finished write anywhere reads its own status", unfinished_status(_sr, "W-96") == "review")
+        os.remove(os.path.join(_sr, ".discovery", "dossiers", "W-96-open.md"))
+        _g("checkout", "-q", "stub/x")
+        _lm, _lw = os.path.join(tmp, "localrepo"), os.path.join(tmp, "localrepo-wt")
+        os.makedirs(_lm)
+        for a_ in (("init", "-q", "-b", "main"), ("commit", "-q", "--allow-empty", "-m", "root"), ("worktree", "add", "-q", _lw)):
+            subprocess.run(["git", "-C", _lm, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *a_], capture_output=True)
+        os.makedirs(os.path.join(_lm, ".discovery", "dossiers"))   # local mode: untracked, so the worktree has none
+        open(os.path.join(_lm, ".discovery", "dossiers", "W-5-x.md"), "w").write("---\nid: W-5\nstatus: review\n---\n")
+        check("unfinished_status: from a linked worktree in local mode, the main checkout's dossier is checked",
+              os.path.isdir(_lw) and unfinished_status(_lw, "W-5") == "review")
         _real_ref = globals()["build_stub_ref"]
         try:
             globals()["build_stub_ref"] = lambda r_, d_: ""
@@ -5885,7 +6052,7 @@ def selftest() -> int:
                 os.environ.update(saved)
         append_line(os.path.join(rdir, "repo.W-94.jsonl"), {"ts": now(), "kind": "runner", "text": f"start /work-on W-94 in {root}", "state": "running"})
         write_json(os.path.join(rdir, "repo.W-94.runner.json"), {"command": "work-on", "state": "done"})
-        scenario([{"turns": [[{"final": "RUNNER: DONE"}]]}, {"turns": [[{"final": "RUNNER: DONE"}]]}])
+        scenario([{"turns": [[{"final": "RUNNER: DONE"}]]}, {"turns": [w94_built]}])
         p = start("W-94", "--command", "plan")
         check("park: the re-plan run ends done", p.wait(timeout=60) == 0)
         check("park: the requeued /work-on parks on the open blocker, no session",
@@ -5907,12 +6074,14 @@ def selftest() -> int:
               p.wait(timeout=60) == 0 and state_of("W-94").get("state") == "parked"
               and (state_of("W-94").get("parked") or {}).get("session") == "sess-held")
         open(bpath, "w").write("---\nid: W-95\nstatus: done\n---\n")
-        scenario([{"turns": [[{"final": "RUNNER: DONE"}]]}])
+        open(w94, "w").write(w94_ready)
+        scenario([{"turns": [w94_built]}])
         check("unpark: the parked resumed run starts again and finishes",
               in_env(lambda: unpark(spath, state_of("W-94"))) is True and bool(until(lambda: state_of("W-94").get("state") == "done", 60)))
         env["ASD_RUNNER_PARK"] = "0"
         open(bpath, "w").write("---\nid: W-95\nstatus: building\n---\n")
-        scenario([{"turns": [[{"final": "RUNNER: DONE"}]]}])
+        open(w94, "w").write(w94_ready)
+        scenario([{"turns": [w94_built]}])
         p = start("W-94")
         check("park: ASD_RUNNER_PARK=0 builds anyway", p.wait(timeout=60) == 0 and state_of("W-94").get("state") == "done")
         del env["ASD_RUNNER_PARK"]
@@ -5925,6 +6094,7 @@ def selftest() -> int:
         p = start("W-93", "--command", "plan")
         check("requeue: a first /plan (no build before it) does not start /work-on",
               p.wait(timeout=60) == 0 and state_of("W-93").get("command") == "plan" and not any("requeued" in t for t in texts("W-93")))
+        os.remove(dpath.replace("W-92", "W-93"))   # a later case reuses this id for a run with no dossier
         bad = subprocess.run([sys.executable, me, "--root", root, "--dossier", "W-92", "--plan-branch", "feat/x"], env=env, capture_output=True, text=True)
         check("--plan-branch takes only plan/<KEY>", bad.returncode == 2)
 
@@ -5957,6 +6127,37 @@ def selftest() -> int:
         p = start("W-20")
         check("WAITING without a question id keeps the session and ends DONE", p.wait(timeout=60) == 0 and state_of("W-20").get("state") == "done")
         check("no owner question for a background wait", not os.path.exists(qfile("repo.W-20.Q1")))
+
+        # ---- 2b'. RUNNER: DONE is believed for /work-on only when the dossier is finished (W-113: a resolve-merge inside
+        # the session ended it with DONE at `status: review`, and Phases 7 to 9 never ran) ----
+        os.makedirs(os.path.join(root, ".discovery", "dossiers"), exist_ok=True)
+
+        def unfinished_dossier(did: str, status: str) -> tuple[str, str]:
+            path = os.path.join(root, ".discovery", "dossiers", f"{did}-x.md")
+            body = f"---\nid: {did}\nstatus: {status}\n---\n# {did}\n"
+            open(path, "w").write(body)
+            return path, body
+
+        dpath, body = unfinished_dossier("W-113", "review")
+        scenario([{"turns": [[{"final": "merge resolved\nRUNNER: DONE"}],
+                             [{"write": dpath, "text": body.replace("review", "done"), "final": "phases 7 to 9 ran\nRUNNER: DONE"}]]}])
+        p = start("W-113")
+        rc = p.wait(timeout=60)
+        check("done at review: the runner sends the session back to finish the phases, then records done",
+              rc == 0 and state_of("W-113").get("state") == "done" and any("status: review" in m for m in msgs(1)[1:]))
+        unfinished_dossier("W-114", "review")
+        scenario([{"turns": [[{"final": "RUNNER: DONE"}], [{"final": "INTENDED: only a resolve-merge\nRUNNER: DONE"}]]}])
+        p = start("W-114")
+        rc = p.wait(timeout=60)
+        check("done at review twice: the run ends stopped and says it needs attention, never done",
+              rc == 4 and state_of("W-114").get("state") == "stopped" and not os.path.exists(qfile("repo.W-114.Q1"))
+              and any("needs attention" in t and "status: review" in t for t in texts("W-114")))
+        unfinished_dossier("W-115", "pr")
+        scenario([{"turns": [[{"final": "waiting for the PR URL\nRUNNER: DONE"}]]}])
+        p = start("W-115")
+        check("done at pr: recorded done at once", p.wait(timeout=60) == 0 and state_of("W-115").get("state") == "done" and len(msgs(1)) == 1)
+        for n in ("W-113-x.md", "W-114-x.md", "W-115-x.md"):   # a not-done dossier left behind would reserve a slot for this repo
+            os.remove(os.path.join(root, ".discovery", "dossiers", n))
 
         # ---- 3. a crashed process counts as FAILED -----------------------------
         scenario([{"crash": 3}])
@@ -6038,6 +6239,27 @@ def selftest() -> int:
                   and any(f"waiting for PR {pr} to merge" in t for t in texts(dos)))
         check("merge wait: closed unmerged tells the session to ask the owner (a real decision)", "ask the owner" in got[0])
 
+        # a turn that ended while the runner waited is not the reply to what the runner sends next (W-092: the owner ruled
+        # the wait off, and the runner read the older "WAITING merged:" turn and went back into the same wait)
+        gh_open = os.path.join(tmp, "gh_open.py")
+        open(gh_open, "w").write("import json, sys\nprint('[]' if sys.argv[2] == 'list' else json.dumps({'state': 'OPEN', 'mergedAt': None, 'baseRefName': 'stub/1'}))\n")
+        parked = "stubs need PR 638\nRUNNER: WAITING merged:638"
+        scenario([{"turns": [[{"final": parked}, {"late": parked}], [{"final": "stacked instead\nRUNNER: STAGE-DONE Phase 1"}]]},
+                  {"turns": [[{"final": "RUNNER: DONE"}]]}])
+        env.update(ASD_GH_BIN=f"{sys.executable} {gh_open}", ASD_PR_POLL="0.2")
+        p = start("W-85")
+        until(lambda: any("waiting for PR 638" in t for t in texts("W-85")))
+        time.sleep(2.5)   # the late turn has ended by now and sits unread
+        append_line(os.path.join(rdir, "repo.W-85.inbox.jsonl"), {"ts": now(), "text": "do not wait for PR 638: stack on its branch"})
+        try:
+            rc = p.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            p.kill(); rc = p.wait()
+        for k_ in ("ASD_GH_BIN", "ASD_PR_POLL"):
+            env.pop(k_)
+        check("merge wait: an owner message ends it for good; a turn that ended during the wait is not read as the reply",
+              rc == 0 and state_of("W-85").get("state") == "done" and len([t for t in texts("W-85") if "waiting for PR 638" in t]) == 1)
+
         # ---- 3c. a changed runner script is exec'd at the next stage boundary, same run --
         sd = os.path.join(tmp, "reexec", "scripts")
         shutil.copytree(HERE, sd, ignore=shutil.ignore_patterns("__pycache__"))
@@ -6073,6 +6295,8 @@ def selftest() -> int:
         check("re-exec keeps the slot: the restarted run goes on with 3 of 3 busy, no queue",
               ended == 0 and any("runner code changed" in t for t in texts("W-97")) and any("keeps the slot" in t for t in texts("W-97"))
               and not any(t.startswith("queued") for t in texts("W-97")))
+        saved_accs_env = {k: os.environ.get(k) for k in ("ASD_ACCOUNTS", "ASD_ACCOUNT_STATE")}   # the stand-ins below see the one default account
+        os.environ.update(ASD_ACCOUNTS=os.path.join(tmp, "no-accounts.json"), ASD_ACCOUNT_STATE=os.path.join(tmp, "e2e-state.json"))
         class _R:   # a stand-in runner: take_slot only needs these
             key, stopping, ka_since, state = "repo.W-99", False, None, {}
             def __init__(me2): me2.calls = []; me2.root = root
@@ -6131,6 +6355,9 @@ def selftest() -> int:
               Runner.take_slot(rp_) is False and any(c[0] == "save" and c[1].get("state") == "queued" for c in rp_.calls))  # pyright: ignore[reportArgumentType]
         if saved_cap is None: os.environ.pop("ASD_RUNNER_MAX_LIVE")
         else: os.environ["ASD_RUNNER_MAX_LIVE"] = saved_cap
+        for k, v in saved_accs_env.items():
+            if v is None: os.environ.pop(k, None)
+            else: os.environ[k] = v
         check("priority: a resolve-merge run shares its dossier's mark, a plan-item run does not",
               priority_key("repo.W-99.resolve-12-13") == "repo.W-99" and priority_key("repo.W-99.plan-D-2") == "repo.W-99.plan-D-2")
         n_over = slot_overflow("x")
@@ -6275,6 +6502,38 @@ def selftest() -> int:
         env.pop("ASD_GH_BIN")
         rd = open(os.path.join(fdir, "ready.txt")).read() if os.path.exists(os.path.join(fdir, "ready.txt")) else ""
         check("fix-deferred: a finished run marks its PR ready; no other command does", "pr ready fix/W-75-deferred" in rd and "W-76" not in rd)
+        found = os.path.join(tmp, "own review.md")
+        with open(found, "w") as fh:
+            fh.write("D1 src/a.py:4 drops the second row\n")
+        kept = os.path.join(rdir, "repo.W-81.findings", "r1", "01-own-review.md")
+        first = f"/{PLUGIN}:fix-pr-comments W-81 --findings {kept}"
+        scenario([{"turns": [[{"final": "RUNNER: DONE"}]]}])
+        start("W-81", "--command", "fix-pr-comments", "--findings", found).wait(timeout=60)
+        check("findings: the command gets the stored copies, and the run records the round",
+              msgs(1)[0] == first and open(kept).read().startswith("D1") and state_of("W-81").get("items") == "r1")
+        os.remove(found)
+        scenario([{"turns": [[{"final": "RUNNER: DONE"}]]}])
+        start("W-81", "--command", "fix-pr-comments", "--items", "r1").wait(timeout=60)
+        check("findings: a restart with the round id hands over the same files", msgs(1)[0] == first)
+        write_json(os.path.join(rdir, "repo.W-81.runner.json"), {"command": "fix-pr-comments", "state": "stopped", "items": "r1"})
+        write_json(os.path.join(rdir, "repo.W-81.checkpoints.json"), [{"name": "old round", "summary": "NEXT: old"}])
+        with open(found, "w") as fh:
+            fh.write("D2 src/a.py:9 loses the last row\n")
+        scenario([{"turns": [[{"final": "RUNNER: DONE"}]]}])
+        start("W-81", "--command", "fix-pr-comments", "--findings", found, found).wait(timeout=60)
+        check("findings: a new round takes no old checkpoint, and a file named twice is stored once",
+              msgs(1)[0] == first.replace(os.sep + "r1" + os.sep, os.sep + "r2" + os.sep))
+        os.remove(found)
+        with open(os.path.join(fdir, "found2.md"), "w") as fh:
+            fh.write("D3\n")
+        held = in_env(lambda: try_lock("repo.W-81"))
+        busy = start("W-81", "--command", "fix-pr-comments", "--findings", os.path.join(fdir, "found2.md")).wait(timeout=60)
+        held.close()
+        check("findings: a live runner of the dossier refuses a new round and stores none",
+              busy == 2 and not os.path.exists(os.path.join(rdir, "repo.W-81.findings", "r3")))
+        gone = start("W-81", "--command", "fix-pr-comments", "--findings", found).wait(timeout=60)
+        check("findings: a missing file is refused and leaves no round",
+              gone == 2 and not os.path.exists(os.path.join(rdir, "repo.W-81.findings", "r3")))
         with open(os.path.join(fdir, "gh_prs.py"), "w") as fh:
             fh.write("import json\nprint(json.dumps([{'number': 427, 'headRefName': 'feat/W-78-x'}, {'number': 9, 'headRefName': 'plan/W-79-y'}]))\n")
         env["ASD_GH_BIN"] = f"{sys.executable} {os.path.join(fdir, 'gh_prs.py')}"
@@ -6428,11 +6687,12 @@ def selftest() -> int:
         check("testing: any Bash call quiet past the threshold flips to testing", bool(until(lambda: state_of("W-93").get("state") == "testing", 20)))
         p.wait(timeout=60)
         # the CLI's progress lines during a long call are not work: a quiet poll loop still flips (W-018, 2026-11-13)
-        scenario([{"turns": [[{"bash": "for i in $(seq 1 58); do sleep 10; done", "hold": 6, "progress": 0.3, "after": 3}, {"final": "RUNNER: DONE"}]]}])
+        scenario([{"turns": [[{"bash": "for i in $(seq 1 58); do sleep 10; done", "hold": 2, "progress": 0.3, "until_testing": True, "after": 1}, {"final": "RUNNER: DONE"}]]}])
         p = start("W-94")
-        check("testing: progress lines of the call in flight do not hide a quiet wait", bool(until(lambda: state_of("W-94").get("state") == "testing", 20)))
-        p.wait(timeout=60)
-        env.pop("ASD_TESTING_QUIET_SECS")  # ASD_RUNNER_MAX_LIVE stays set: the disk-floor cases below pop it
+        rc = p.wait(timeout=180)
+        check("testing: progress lines of the call in flight do not hide a quiet wait",
+              rc == 0 and any(t.startswith("session waits on `for i in") for t in texts("W-94")))
+        env.pop("ASD_TESTING_QUIET_SECS")  # ASD_RUNNER_MAX_LIVE stays set
         # ---- the disk floor: below it the run queues (no claude), and starts once the disk has room ----
         env["ASD_DISK_FLOOR_GIB"] = "1e12"; env["ASD_DISK_NO_RECLAIM"] = "1"
         scenario([{"turns": [[{"final": "RUNNER: DONE"}]]}])
@@ -6441,7 +6701,7 @@ def selftest() -> int:
         check("disk: below the floor the run is queued, its claude not started", bool(low) and state_of("W-38").get("state") == "queued" and not os.path.exists(os.path.join(fdir, "pid.1")))
         p.kill(); p.wait()
         env.pop("ASD_DISK_FLOOR_GIB"); env.pop("ASD_DISK_NO_RECLAIM")
-        env.pop("ASD_RUNNER_MAX_LIVE"); env.pop("ASD_RUNNER_SLOT_POLL")
+        env["ASD_RUNNER_MAX_LIVE"] = "4"; env.pop("ASD_RUNNER_SLOT_POLL")
 
         # ---- accounts bound to an email: a dir logged in as someone else, or as a twin, is skipped ----
         ah = os.path.join(tmp, "acchome"); os.makedirs(os.path.join(ah, "d1")); os.makedirs(os.path.join(ah, "d2")); os.makedirs(os.path.join(ah, "d3"))
@@ -6536,13 +6796,51 @@ def selftest() -> int:
         check("auth outage: a Cloudflare 403 sign-in block retries like a network error, bounded; a usage limit and a plain 5xx are not auth",
               network_error(cf) and auth_outage(cf) and auth_outage("API Error: 401 authentication_error")
               and not auth_outage("API Error: 503 Service Unavailable") and not auth_outage("usage limit reached") and not network_error("TypeError: x is undefined"))
-        scenario([{"turns": [[{"error": net}]]}, {"turns": [[{"final": "RUNNER: DONE"}]]}])
-        env["ASD_RUNNER_NET_WAIT"] = "0.2"
-        p = start("W-32")
-        rc = p.wait(timeout=60)
-        t32 = texts("W-32")
+        probe = os.path.join(tmp, "probe.py")   # fails the first argv[1] calls, then answers; one line per call, with the session count then
+        probe_log = os.path.join(tmp, "probe.log")
+        open(probe, "w").write(
+            "import os, sys\n"
+            "d = os.path.dirname(os.path.abspath(__file__))\n"
+            "log = os.path.join(d, 'probe.log')\n"
+            "open(log, 'a').write(open(os.path.join(d, 'fake', 'count')).read() + ' ' + ' '.join(sys.argv[2:]) + '\\n')\n"
+            "sys.exit(0 if len(open(log).readlines()) > int(sys.argv[1]) else 1)\n")
+        home = os.path.join(tmp, "probe-home")   # an empty HOME: the user's own settings files do not decide these cases
+        os.makedirs(os.path.join(home, ".claude"))
+
+        def probed(dossier: str, fails: int, wait: str, procs: list[dict]) -> tuple[int, list[str], list[str], float]:
+            if os.path.exists(probe_log):
+                os.remove(probe_log)
+            scenario(procs)
+            saved = {key: env.get(key) for key in ("HOME", "ASD_RUNNER_PROBE_BIN", "ASD_RUNNER_NET_WAIT")}
+            env.update(HOME=home, ASD_RUNNER_NET_WAIT=wait,
+                       ASD_RUNNER_PROBE_BIN=f"{shlex.quote(sys.executable)} {shlex.quote(probe)} {fails}")
+            began = time.monotonic()
+            code = start(dossier).wait(timeout=90)
+            took = time.monotonic() - began
+            for key, value in saved.items():
+                env.pop(key, None) if value is None else env.__setitem__(key, value)
+            calls = open(probe_log).read().splitlines() if os.path.exists(probe_log) else []
+            return code, texts(dossier), calls, took
+
+        err, done = {"turns": [[{"error": net}]]}, {"turns": [[{"final": "RUNNER: DONE"}]]}
+        early = "answers again: ending the pause early"
+        rc, t32, probes, _ = probed("W-32", 3, "600", [err, done])
         check("network: paused, resumed and finished, with no question", rc == 0 and any(t.startswith("paused: network error") and "retry 1 of stage" in t for t in t32)
               and any(t.startswith("resumed after the network error") for t in t32) and not any("asked" in t for t in t32))
+        check("network: unreachable then reachable ends the pause at the first success, with no session start while probing",
+              probes == ["1 api.anthropic.com 443"] * 4 and any(early in t for t in t32) and open(os.path.join(fdir, "count")).read() == "2")
+        rc, t280, probes, took = probed("W-280", 0, "1.5", [err, err, done])
+        check("network: a reachable host with repeated server errors waits out the back-off each time",
+              rc == 0 and took >= 3.0 and len(probes) >= 6 and not any(early in t for t in t280)
+              and len([t for t in t280 if t.startswith("paused: network error")]) == 2)
+        open(os.path.join(home, ".claude", "settings.json"), "w").write('{"env": {"ANTHROPIC_BASE_URL": "https://gw.example.com"}}')
+        rc, t281, probes, _ = probed("W-281", 0, "0.5", [err, done])
+        check("network: with the endpoint set in a settings file there is no probe, only the back-off", rc == 0 and probes == [])
+        os.remove(os.path.join(home, ".claude", "settings.json"))
+        rc, t279, probes, _ = probed("W-279", 0, "0.2", [{"turns": [[{"error": cf}]]}, done])
+        check("sign-in refused: it keeps the timed ladder and never probes",
+              rc == 0 and probes == [] and any(t.startswith("paused: sign-in refused") for t in t279))
+        env["ASD_RUNNER_NET_WAIT"] = "0.2"
         scenario([{"turns": [[{"error": net}]]}, {"turns": [[{"error": net}]]}])
         env["ASD_RUNNER_NET_RETRIES"] = "1"
         p = start("W-33")
@@ -6632,7 +6930,7 @@ def selftest() -> int:
                                 "    print(json.dumps({'state':'OPEN','mergeStateStatus':'CLEAN' if clean else 'DIRTY','mergeable':'MERGEABLE' if clean else 'CONFLICTING'})); sys.exit(0)\n"
                                 "print('[]')\n")
         dos_dir = os.path.join(root, ".discovery", "dossiers"); os.makedirs(dos_dir, exist_ok=True)
-        open(os.path.join(dos_dir, "W-43-ci.md"), "w").write("---\nid: W-43\nstatus: ready\n---\n")
+        open(os.path.join(dos_dir, "W-43-ci.md"), "w").write("---\nid: W-43\nstatus: done\n---\n")
         for dos, prs, want in (("W-43", "ci:71", ["CI RESULT 71: green all green"]),
                                ("W-44", "ci:72", ["CI RESULT 72: red FAIL unit-tests | assert 1 == 2"]),
                                ("W-45", "ci:73", ["CI RESULT 73: timeout still pending"]),
@@ -7195,17 +7493,16 @@ def selftest() -> int:
         check("message: the answer still goes through and the run finishes", p.wait(timeout=60) == 0 and state_of("W-30").get("inbox_seen") == 1)
         check("message: the timeline has the owner's message", any(x.get("event") == "owner-message" for x in lines_of(os.path.join(rdir, "repo.W-30.jsonl"))))
 
-        # ---- slots that follow the budget (pacing): the math, in process, with an injected clock and usage files ----
+        # ---- the fixed slot cap, the usage refresh gate and the account at slot grant: in process, with an injected clock ----
         pdir = os.path.join(tmp, "pace"); pusage = os.path.join(pdir, "usage"); pruns = os.path.join(pdir, "runs")
         for d in (pusage, pruns):
             os.makedirs(d, exist_ok=True)
         saved = {k: os.environ.get(k) for k in ("ASD_RUNS_DIR", "ASD_USAGE_DIR", "ASD_ACCOUNTS", "ASD_ACCOUNT_STATE", "ASD_RUNNER_NOW", "ASD_CLAUDE_BIN",
-                                                "ASD_RUNNER_ADAPTIVE", "ASD_RUNNER_MAX_LIVE", "ASD_PACE_TTL", "ASD_PACE_REFRESH_S")}
+                                                "ASD_RUNNER_MAX_LIVE", "ASD_PACE_REFRESH_S")}
         T = time.time()
-        iso = lambda e: datetime.datetime.fromtimestamp(e, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         os.environ.update(ASD_RUNS_DIR=pruns, ASD_USAGE_DIR=pusage, ASD_ACCOUNTS=os.path.join(pdir, "accounts.json"),
                           ASD_ACCOUNT_STATE=os.path.join(pdir, "state.json"), ASD_RUNNER_NOW=str(T))
-        for k in ("ASD_RUNNER_ADAPTIVE", "ASD_RUNNER_MAX_LIVE", "ASD_PACE_TTL", "ASD_PACE_REFRESH_S"):
+        for k in ("ASD_RUNNER_MAX_LIVE", "ASD_PACE_REFRESH_S"):
             os.environ.pop(k, None)
         write_json(os.environ["ASD_ACCOUNTS"], {"accounts": [{"name": "main", "dir": os.path.join(pdir, "cm")}, {"name": "gmail", "dir": os.path.join(pdir, "cg")}]})
         counter = os.path.join(pdir, "refreshes")
@@ -7217,14 +7514,9 @@ def selftest() -> int:
             "'seven_day':{'utilization':0.1,'resetsAt':int(time.time())+86400*3,'status':'allowed'}}}}))\n" % counter)
         os.environ["ASD_CLAUDE_BIN"] = f"{shlex.quote(sys.executable)} {shlex.quote(refresher)}"
 
-        def put(name: str, u5, h5, u7, h7, age=60) -> None:
-            write_json(os.path.join(pusage, name + ".json"), {"ts": iso(T - age), "status": "allowed", "windows": {
-                "five_hour": {"used_percentage": u5, "resets_at": int(T + h5 * 3600), "status": "allowed"},
-                "seven_day": {"used_percentage": u7, "resets_at": int(T + h7 * 3600), "status": "allowed"}}})
-
         def fresh() -> None:
             for f in os.listdir(pusage):
-                if f.endswith((".refresh", ".lock")) or f in ("burn.json",):
+                if f.endswith((".refresh", ".lock")):
                     os.remove(os.path.join(pusage, f))
             for f in (counter, os.path.join(pruns, "slots-cap.json"), os.environ["ASD_ACCOUNT_STATE"]):
                 if os.path.exists(f):
@@ -7233,205 +7525,173 @@ def selftest() -> int:
         def refreshes() -> int:
             return len(open(counter).read()) if os.path.exists(counter) else 0
 
-        fresh(); put("main", 5, 3, 0, 30); put("gmail", 5, 3, 0, 30)
-        c = compute_cap()
-        check("pacing: low use gives the maximum, 6 (each account fits 4.7 runs in its 5-hour window)", c["cap"] == 6 and c["reason"].startswith("6 slots: main 5h 5% resets in 3.0h"))
-        put("main", 85, 2, 10, 30); put("gmail", 85, 2, 10, 30)
-        check("pacing: high use gives the minimum, 3", compute_cap()["cap"] == 3)
-        put("main", 40, 2, 10, 30); put("gmail", 90, 2, 10, 30)
-        check("pacing: one account with room (4.2 runs), one without: 4", compute_cap()["cap"] == 4)
-        put("main", 5, 3, 0, 30); put("gmail", 5, 3, 98, 30)
-        c = compute_cap()
-        check("pacing: an account whose weekly window is at 98% contributes nothing", c["cap"] == 4 and c["accounts"][1]["runs"] == 0)
-        put("gmail", 5, 3, 0, 30)
-        write_json(os.environ["ASD_ACCOUNT_STATE"], {"main": {"limited_until": T + 3600, "marked": iso(T)}})
-        c = compute_cap()
-        check("pacing: a limit-marked account is excluded", c["cap"] == 4 and c["accounts"][0].get("limited") and "limit-marked" in c["reason"])
-        write_json(os.environ["ASD_ACCOUNT_STATE"], {"main": {"limited_until": T + 3600, "marked": iso(T)}, "gmail": {"limited_until": T + 3600, "marked": iso(T)}})
-        check("pacing: every account limit-marked leaves the minimum (the pause logic does the rest)", compute_cap()["cap"] == 3)
-        # a reading whose window has reset since counts as an empty window
-        write_json(os.environ["ASD_ACCOUNT_STATE"], {})
-        put("main", 99, -1, 0, 30); put("gmail", 99, -1, 0, 30)
-        check("pacing: a window that reset since the reading is empty again", compute_cap()["cap"] == 6)
-        # stale reading: refreshed through the usage call, once per 15 minutes
-        fresh(); put("main", 5, 3, 0, 30); put("gmail", 99, 3, 0, 30, age=7200)
-        c = compute_cap()
-        check("pacing: a stale reading with no run on the account is refreshed (one call), and the new reading counts",
-              refreshes() == 1 and c["accounts"][1].get("five_hour") == 50.0)
-        put("gmail", 99, 3, 0, 30, age=7200); compute_cap()
-        check("pacing: the refresh happens at most once per 15 minutes per account", refreshes() == 1)
-        os.utime(os.path.join(pusage, "gmail.refresh"), (T - 1000, T - 1000)); put("gmail", 99, 3, 0, 30, age=7200); compute_cap()
-        check("pacing: ... and again after the 15 minutes", refreshes() == 2)
-        write_json(os.path.join(pruns, "repo.W-299.runner.json"), {"pid": os.getpid(), "state": "running", "account": "gmail"})
-        os.utime(os.path.join(pusage, "gmail.refresh"), (T - 1000, T - 1000)); put("gmail", 99, 3, 0, 30, age=7200)
-        c = compute_cap()
-        check("pacing: a run working on the account keeps its reading fresh: no refresh, the old reading is used", refreshes() == 2 and c["accounts"][1].get("five_hour") == 99.0)
-        os.remove(os.path.join(pruns, "repo.W-299.runner.json"))
-        # no reading at all: 4 / number of accounts each, 4 overall
-        fresh(); os.environ["ASD_CLAUDE_BIN"] = f"{shlex.quote(sys.executable)} -c pass"
-        for f in os.listdir(pusage):
-            os.remove(os.path.join(pusage, f))
-        c = compute_cap()
-        check("pacing: with no reading anywhere the cap falls back to 4", c["cap"] == 4 and "no usage reading" in c["reason"])
-        fresh(); put("main", 5, 3, 0, 30)
-        c = compute_cap()
-        check("pacing: an account with no reading counts 4/accounts (2) next to the known one: 4.7 + 2 = 6", c["cap"] == 6 and c["accounts"][1]["runs"] == 2.0)
-        # fixed caps: ADAPTIVE=0, or MAX_LIVE set, keep the old behaviour; the paced cap is cached for a minute
-        put("gmail", 90, 2, 10, 30); put("main", 90, 2, 10, 30)
-        os.environ["ASD_RUNNER_ADAPTIVE"] = "0"
-        check("pacing: ASD_RUNNER_ADAPTIVE=0 keeps the fixed cap, 4", slot_cap()[0] == 4)
-        os.environ.pop("ASD_RUNNER_ADAPTIVE"); os.environ["ASD_RUNNER_MAX_LIVE"] = "2"
-        check("pacing: an explicit ASD_RUNNER_MAX_LIVE keeps the fixed cap", slot_cap()[0] == 2)
-        os.environ["ASD_RUNNER_MAX_LIVE"] = "0"
-        check("pacing: ASD_RUNNER_MAX_LIVE=0 stays 'no limit'", slot_cap()[0] == 0)
-        os.environ.pop("ASD_RUNNER_MAX_LIVE")
-        fresh(); put("gmail", 5, 3, 0, 30); put("main", 5, 3, 0, 30)
-        check("pacing: slot_cap is paced without either knob, and writes the dashboard's record", slot_cap()[0] == 6
-              and read_json(os.path.join(pruns, "slots-cap.json"), {}).get("reason", "").startswith("6 slots: "))
-        put("gmail", 90, 2, 10, 30); put("main", 90, 2, 10, 30)
-        check("pacing: the cap is cached for ~60 s, so runners agree", slot_cap()[0] == 6)
-        os.environ["ASD_RUNNER_NOW"] = str(T + 61)
-        check("pacing: ... and recomputed after it", slot_cap()[0] == 3)
-        os.environ["ASD_RUNNER_NOW"] = str(T)
-        # burn rates: learned from successive readings, keyed by window; reset-crossing and long intervals are skipped
+        # the usage refresh: a reading per account at most once per 15 minutes, whichever runner asks first
         fresh()
-        check("burn: the prior is used until something is learned", burn_rates() == BURN_PRIOR)
-        win = lambda u, r: {"five_hour": {"used_percentage": u, "resets_at": r}, "seven_day": {"used_percentage": u / 10, "resets_at": 9_000_000_000}}
-        learn_burn("main", win(10, 5000), 1000.0, running=2)
-        learn_burn("main", win(14, 5000), 1000.0 + 1800, running=2)    # +4 points in 0.5 h with 2 runs: 4 points/run-hour
-        check("burn: delta used% / (runs x hours) feeds an EWMA (0.8 x 6 + 0.2 x 4 = 5.6)", abs(burn_rates()["five_hour"] - 5.6) < 1e-6)
-        learn_burn("main", win(3, 9000), 1000.0 + 3600, running=2)     # a new window: the interval crosses a reset
-        learn_burn("main", win(80, 9000), 1000.0 + 3600 * 5, running=2)  # 4 h gap: longer than 2 h
-        check("burn: an interval that crosses a reset, or is longer than 2 h, is skipped", abs(burn_rates()["five_hour"] - 5.6) < 1e-6)
-        learn_burn("main", win(80, 9000), 1000.0 + 3600 * 5 + 900, running=0)
-        learn_burn("main", win(83, 9000), 1000.0 + 3600 * 5 + 1800, running=0)   # nobody running: nothing to divide by
-        check("burn: an interval with no run working is skipped", abs(burn_rates()["five_hour"] - 5.6) < 1e-6)
-        check("burn: the weekly rate is learned apart from the five-hour one",
-              burn_rates()["seven_day"] != BURN_PRIOR["seven_day"] and abs(burn_rates()["seven_day"] - (0.5 * 0.8 + 0.2 * (0.4 / (2 * 0.5)))) < 1e-6)
-        # per-account burn: an account's own rate counts once it has BURN_MIN_SAMPLES samples; before that the pooled rate
-        fresh()
-        write_json(BURN_FILE(), {"rates": {"five_hour": 3.0}, "last": {}})   # the shape before per-account rates
-        r_old, s_old = burn_for("main")
-        check("burn: an old burn.json (pooled rates only) still loads: pooled where it has a rate, the prior elsewhere",
-              r_old == {"five_hour": 3.0, "seven_day": BURN_PRIOR["seven_day"]} and s_old == {"five_hour": "pooled", "seven_day": "prior"})
-        fresh()
-        learn_burn("main", win(10, 5000), 1000.0, running=2)
-        for i in (1, 2):
-            learn_burn("main", win(10 + 4 * i, 5000), 1000.0 + 1800 * i, running=2)    # 4 points/run-hour each
-        check("burn: two samples on an account are not enough: its rate is still the pooled one",
-              burn_for("main")[1]["five_hour"] == "pooled" and abs(burn_for("main")[0]["five_hour"] - burn_rates()["five_hour"]) < 1e-9)
-        learn_burn("main", win(22, 5000), 1000.0 + 1800 * 3, running=2)
-        rm, sm = burn_for("main")
-        check("burn: the third sample switches the account to its own rate (4.0, not the pooled EWMA)",
-              sm["five_hour"] == "account" and abs(rm["five_hour"] - 4.0) < 1e-6 and abs(burn_rates()["five_hour"] - 4.0) > 0.1)
-        check("burn: another account with no samples still uses the pooled rate", burn_for("gmail")[1]["five_hour"] == "pooled")
-        check("burn: the account's sample count is stored", read_json(BURN_FILE(), {})["by_account"]["main"]["five_hour"]["n"] == 3)
-        put("main", 20, 3, 0, 30); put("gmail", 20, 3, 0, 30)
-        rows = {r["account"]: r for r in compute_cap()["accounts"]}
-        check("burn: compute_cap uses the account's own rate and says so in its row",
-              rows["main"]["burn_from"]["five_hour"] == "account" and abs(rows["main"]["burn"]["five_hour"] - 4.0) < 1e-6
-              and rows["gmail"]["burn_from"]["five_hour"] == "pooled" and rows["main"]["runs"] > rows["gmail"]["runs"])
-        # burn learner vs interactive usage: outliers skipped and counted, interactive intervals skipped, stored outliers self-heal
-        fresh()
-        learn_burn("main", win(10, 5000), 1000.0, running=1)
-        learn_burn("main", win(60, 5000), 1000.0 + 1800, running=1)    # +50 points in 0.5 h for one run: 100/h > the 40/h bound
-        bf = read_json(BURN_FILE(), {})
-        check("burn: a sample over the bound is skipped (not clamped) and counted",
-              bf["rates"] == {} and not bf["by_account"]["main"] and bf["skipped_outliers"]["main"]["five_hour"] == 1 and BURN_MAX("five_hour") == 40.0)
-        learn_burn("main", win(64, 5000), 1000.0 + 3600, running=1)    # the baseline moved on: +4 in 0.5 h = 8/h is valid
-        check("burn: the next valid sample is learned", abs(burn_rates()["five_hour"] - (0.8 * 6 + 0.2 * 8)) < 1e-6)
-        write_json(BURN_FILE(), {"rates": {"five_hour": 1945.182, "seven_day": 18.845}, "last": {}, "by_account": {
-            "main": {"five_hour": {"rate": 1945.182, "n": 2926}, "seven_day": {"rate": 18.845, "n": 1396}},
-            "gmail": {"five_hour": {"rate": 2.9653, "n": 3}, "seven_day": {"rate": 0.3577, "n": 3}}}})
-        check("burn: a stored rate above the bound is treated as missing (prior), a sane one is kept",
-              burn_rates() == BURN_PRIOR and burn_for("main") == (BURN_PRIOR, {"five_hour": "prior", "seven_day": "prior"})
-              and burn_for("gmail")[1] == {"five_hour": "account", "seven_day": "account"})
-        learn_burn("main", win(10, 5000), 1000.0, running=1)
-        learn_burn("main", win(14, 5000), 1000.0 + 1800, running=1)    # 8/h
-        check("burn: the next valid sample restarts the account's EWMA from the prior, not from the polluted value",
-              abs(burn_rates()["five_hour"] - (0.8 * 6 + 0.2 * 8)) < 1e-6 and read_json(BURN_FILE(), {})["by_account"]["main"]["five_hour"] == {"rate": 8.0, "n": 1})
-        # an interactive transcript of the same login inside the interval skips it; a run's own transcript does not
-        fresh()
-        home_d, acc_f, old_acc = os.path.join(tmp, "ih"), os.path.join(tmp, "iacc.json"), os.environ.get("ASD_ACCOUNTS")
-        for nm, mail in (("m", "me@x.io"), ("o", "other@x.io")):
-            os.makedirs(os.path.join(home_d, nm, "projects", "p"), exist_ok=True)
-            write_json(os.path.join(home_d, nm, ".claude.json"), {"oauthAccount": {"emailAddress": mail}})
-        write_json(acc_f, {"accounts": [{"name": "main", "dir": os.path.join(home_d, "m"), "email": "me@x.io"}]})
-        os.environ["ASD_ACCOUNTS"] = acc_f
-        write_json(os.path.join(pruns, "x.runner.json"), {"session": "run-sess", "state": "done"})
-        tr = lambda d, sid, at: (open(os.path.join(home_d, d, "projects", "p", sid + ".jsonl"), "w").close(), os.utime(os.path.join(home_d, d, "projects", "p", sid + ".jsonl"), (at, at)))
-        tr("m", "run-sess", 1500.0); tr("o", "other-sess", 1500.0)
-        check("burn: a run's own transcript, and another login's, are not interactive", not interactive_active("main", 1000.0, 2800.0))
-        tr("m", "me-sess", 1500.0)
-        check("burn: an unlisted transcript of the account's login inside the interval is interactive; outside it is not",
-              interactive_active("main", 1000.0, 2800.0) and not interactive_active("main", 1600.0, 2800.0))
-        learn_burn("main", win(10, 5000), 1000.0, running=1)
-        learn_burn("main", win(14, 5000), 2800.0, running=1)
-        check("burn: an interval with interactive activity is skipped (and the baseline moves on)",
-              read_json(BURN_FILE(), {})["rates"] == {} and read_json(BURN_FILE(), {})["last"]["main"]["five_hour"]["used"] == 14)
-        learn_burn("main", win(18, 5000), 4600.0, running=1)
-        check("burn: the next quiet interval is learned", abs(burn_rates()["five_hour"] - (0.8 * 6 + 0.2 * 8)) < 1e-6)
-        if old_acc is None:
-            os.environ.pop("ASD_ACCOUNTS", None)
-        else:
-            os.environ["ASD_ACCOUNTS"] = old_acc
-        os.environ["ASD_BURN_MIN_SAMPLES"] = "4"
-        check("burn: ASD_BURN_MIN_SAMPLES raises the bar", burn_for("main")[1]["five_hour"] == "pooled")
-        os.environ.pop("ASD_BURN_MIN_SAMPLES")
+        acc_g = next(a for a in load_accounts() if a["name"] == "gmail")
+        check("refresh gate: the first ask refreshes the account (one call) and the new reading is recorded",
+              refresh_gate(acc_g, T) is True and refreshes() == 1
+              and read_json(os.path.join(pusage, "gmail.json"), {}).get("windows", {}).get("five_hour", {}).get("used_percentage") == 50.0)
+        check("refresh gate: a second ask inside 15 minutes does nothing", refresh_gate(acc_g, T) is False and refreshes() == 1)
+        os.utime(os.path.join(pusage, "gmail.refresh"), (T - 1000, T - 1000))
+        check("refresh gate: ... and again after the 15 minutes", refresh_gate(acc_g, T) is True and refreshes() == 2)
 
-        # account at slot grant: a run with nothing to resume goes to the account with the most paced headroom
+        # the slot cap is per account: N each (ASD_RUNNER_MAX_LIVE, default 5), 0 means no limit
+        def clear_runs() -> None:
+            for f in glob.glob(os.path.join(pruns, "*.runner.json")):
+                os.remove(f)
+
+        def occupy(acct: str, k: int, state: str = "running", tag: str = "occ") -> None:
+            for i in range(k):
+                write_json(os.path.join(pruns, f"{tag}.{acct}{i}.runner.json"), {"pid": os.getpid(), "state": state, "account": acct})
+
+        clear_runs()
         fresh()
-        put("main", 92, 3, 61, 30); put("gmail", 8, 3, 1, 30)
-        for i in range(3):   # three runs already working on main (this process stands for their live runners)
-            write_json(os.path.join(pruns, f"busy{i}.runner.json"), {"pid": os.getpid(), "state": "running", "account": "main"})
+        n5, why5 = slot_cap()   # two accounts: main, gmail
+        rec = read_json(os.path.join(pruns, "slots-cap.json"), {})
+        check("slot cap: 5 per account by default (cap 10 for two accounts), the reason lists both accounts",
+              n5 == 10 and why5 == "5 per account: main 0/5, gmail 0/5" and max_live() == 5)
+        check("slot cap: it writes the dashboard's record (cap, reason, ts)", rec.get("cap") == 10 and rec.get("reason") == why5 and abs(rec.get("ts", 0) - T) < 1)
+        os.environ["ASD_RUNNER_MAX_LIVE"] = "2"
+        n2, why2 = slot_cap()
+        check("slot cap: ASD_RUNNER_MAX_LIVE=2 gives 2 per account (cap 4) and rewrites the record at once",
+              n2 == 4 and why2.startswith("2 per account: ") and read_json(os.path.join(pruns, "slots-cap.json"), {}).get("cap") == 4)
+        occupy("gmail", 2); occupy("main", 1)
+        check("slot cap: the reason counts the working runs of each account",
+              slot_cap()[1] == "2 per account: main 1/2, gmail 2/2" and slot_census_by_account("zz")[0] == {"main": 1, "gmail": 2})
+        occupy("gmail", 1, state="testing", tag="tst"); occupy("main", 1, state="queued", tag="que")
+        check("slot cap: a testing or queued run holds no slot", slot_census_by_account("zz")[0] == {"main": 1, "gmail": 2}
+              and slot_census_by_account("zz")[1] == {"que.main0": ("main", False)})
+        clear_runs()
+        os.environ["ASD_RUNNER_MAX_LIVE"] = "0"
+        check("slot cap: ASD_RUNNER_MAX_LIVE=0 stays 'no limit'", slot_cap() == (0, "no limit"))
+        os.environ["ASD_RUNNER_MAX_LIVE"] = "junk"
+        check("slot cap: an unusable ASD_RUNNER_MAX_LIVE falls back to 5 per account", slot_cap()[0] == 10)
+        os.environ.pop("ASD_RUNNER_MAX_LIVE")
+        write_json(os.path.join(pruns, "slots-cap.json"), {"cap": 10, "reason": why5, "ts": T - 1000})
+        slot_cap()
+        check("slot cap: a record older than 5 minutes is refreshed, a current one is left alone",
+              abs(read_json(os.path.join(pruns, "slots-cap.json"), {}).get("ts", 0) - T) < 1)
+        write_json(os.path.join(pruns, "slots-cap.json"), {"cap": 10, "reason": why5, "ts": T - 100})
+        slot_cap()
+        check("slot cap: ... a record younger than 5 minutes with the same cap keeps its ts",
+              abs(read_json(os.path.join(pruns, "slots-cap.json"), {}).get("ts", 0) - (T - 100)) < 1)
+
+        # account at slot grant (no per-account cap here): a fresh run leaves an account only when it is limit-marked
+        clear_runs()
+        fresh()
         ha = Runner(pdir, "W-H1", "work-on", None, "auto", 1)
         ha.state["state"] = "queued"
-        check("headroom: a fresh run starts on the first account (the setup)", ha.account["name"] == "main")
+        check("rehome: a fresh run starts on the first account (the setup)", ha.account["name"] == "main")
         ha.rehome_account()
-        st_h = read_json(ha.state_path, {})
-        check("headroom: a fresh run moves to the account with the most headroom (gmail), saved and logged",
-              ha.account["name"] == "gmail" and st_h.get("account") == "gmail"
-              and any("slot free on account gmail (most headroom" in str(x.get("detail") or x.get("text") or x) for x in lines_of(ha.updates)))
+        check("rehome: a fresh run on an account that is not limited stays, even when another is free", ha.account["name"] == "main")
         hb = Runner(pdir, "W-H2", "work-on", None, "auto", 1)
         hb.state["state"] = "queued"
         hb.resume_sid, hb.resume_acct = "sess-x", "main"
+        mark_limited("main", T + 3600)
         hb.rehome_account()
-        check("headroom: a run with a session to resume stays on its account", hb.account["name"] == "main" and hb.resume_sid == "sess-x")
-        mark_limited("gmail", T + 3600)
-        os.remove(os.path.join(pruns, "slots-cap.json"))
+        check("rehome: a run with a session to resume stays on its account, limited or not", hb.account["name"] == "main" and hb.resume_sid == "sess-x")
+        ha.rehome_account()
+        st_h = read_json(ha.state_path, {})
+        check("rehome: a fresh run on a limit-marked account moves to a usable one (gmail), saved and logged",
+              ha.account["name"] == "gmail" and st_h.get("account") == "gmail"
+              and any("slot free on account gmail (account main is limited); was on main" in str(x.get("detail") or x.get("text") or x) for x in lines_of(ha.updates)))
+        mark_limited("gmail", T + 7200)
         hc = Runner(pdir, "W-H3", "work-on", None, "auto", 1)
         hc.state["state"] = "queued"
         hc.rehome_account()
-        check("headroom: a limited account is skipped (the fresh run stays on main)", hc.account["name"] == "main")
-        _acc_file = os.environ.get("ASD_ACCOUNTS")
-        if _acc_file and os.path.exists(_acc_file):
-            _saved_accs = read_json(_acc_file, {})
-            write_json(_acc_file, {"accounts": [{**x, **({"repos": ["elsewhere"]} if x.get("name") == "gmail" else {})} for x in _saved_accs.get("accounts", [])]})
-            _rows = compute_cap()["accounts"]
-            check("account repos: compute_cap's rows carry the reservation of their account only",
-                  {r["account"]: r.get("repos") for r in _rows} == {"main": None, "gmail": ["elsewhere"]})
-            _hr = Runner(pdir, "W-H9", "work-on", None, "auto", 1)
-            _hr.state["state"] = "queued"
-            try:
-                os.remove(os.path.join(pruns, "slots-cap.json"))
-            except OSError:
-                pass
-            _hr.rehome_account()
-            check("account repos: a run is not moved to an account reserved for another repo, whatever its headroom",
-                  _hr.account["name"] == "main" and _hr.repo == repo_of_key(_hr.key))
-            write_json(_acc_file, _saved_accs)
-            try:
-                os.remove(os.path.join(pruns, "slots-cap.json"))
-            except OSError:
-                pass
-        else:
-            check("account repos: the pacing fixture has an accounts file to reserve in", False)
-        check("headroom: headroom_pick keeps the current account on a tie", headroom_pick([{"account": "a", "runs": 2.0}, {"account": "b", "runs": 2.0}], {}, "b") == ("b", ""))
-        check("headroom: ... and subtracts the runs already working on an account",
-              headroom_pick([{"account": "a", "runs": 4.0}, {"account": "b", "runs": 3.0}], {"a": 2}, "a")[0] == "b")
-        check("headroom: ... keeps the current account when it has no reading, and leaves a limited one",
-              headroom_pick([{"account": "a", "unknown": True, "runs": 2.0}, {"account": "b", "runs": 3.0}], {}, "a")[0] == "a"
-              and headroom_pick([{"account": "a", "limited": True, "runs": 0}, {"account": "b", "runs": 0.5}], {}, "a")[0] == "b")
+        check("rehome: with every account limited the fresh run stays where it is", hc.account["name"] == "main")
+        write_json(os.environ["ASD_ACCOUNT_STATE"], {})
+        _acc_file = os.environ["ASD_ACCOUNTS"]
+        _saved_accs = read_json(_acc_file, {})
+        write_json(_acc_file, {"accounts": [{**x, **({"repos": ["elsewhere"]} if x.get("name") == "gmail" else {})} for x in _saved_accs.get("accounts", [])]})
+        mark_limited("main", T + 3600)
+        _hr = Runner(pdir, "W-H9", "work-on", None, "auto", 1)
+        _hr.state["state"] = "queued"
+        _hr.rehome_account()
+        check("account repos: a limited run is not moved to an account reserved for another repo",
+              _hr.account["name"] == "main" and _hr.repo == repo_of_key(_hr.key))
+        write_json(_acc_file, _saved_accs)
+        write_json(os.environ["ASD_ACCOUNT_STATE"], {})
+
+        # ---- per-account slots, N=2: who may take a slot on which account ----
+        clear_runs(); fresh()
+        _acc_all = read_json(os.environ["ASD_ACCOUNTS"], {})   # main, gmail (no repos)
+        _env_keys = ("ASD_RUNNER_MAX_LIVE", "ASD_DISK_FLOOR_GIB", "ASD_DISK_VM_GUARD", "ASD_RUNNER_SLOT_POLL", "ASD_ACTIVE_REPOS_FILE")
+        _env_before = {k: os.environ.get(k) for k in _env_keys}
+        os.environ["ASD_RUNNER_MAX_LIVE"] = "2"
+        os.environ.update(ASD_DISK_FLOOR_GIB="0", ASD_DISK_VM_GUARD="0", ASD_RUNNER_SLOT_POLL="0.01",
+                          ASD_ACTIVE_REPOS_FILE=os.path.join(pdir, "no-active-repos.json"))
+        full_main = {"main": 2}
+        check("per account: a fresh run on a full account moves to the one with room, saying why",
+              account_with_room("pace", "main", False, 2, full_main) == ("gmail", "full"))
+        check("per account: a fresh run stays on its account while it has room", account_with_room("pace", "main", False, 2, {"main": 1}) == ("main", ""))
+        check("per account: a resuming (pinned) run on a full account has no room, with room it stays",
+              account_with_room("pace", "main", True, 2, full_main) == (None, "") and account_with_room("pace", "main", True, 2, {"main": 1}) == ("main", ""))
+        check("per account: both accounts full is no room", account_with_room("pace", "main", False, 2, {"main": 2, "gmail": 2}) == (None, ""))
+        check("per account: N=0 is no limit", account_with_room("pace", "main", False, 0, {"main": 99}) == ("main", "") and account_with_room("pace", "main", True, 0, {"main": 99}) == ("main", ""))
+        mark_limited("gmail", T + 3600)
+        check("per account: a limit-marked account counts as no room", account_with_room("pace", "main", False, 2, full_main) == (None, ""))
+        write_json(os.environ["ASD_ACCOUNT_STATE"], {})
+        mark_limited("main", T + 3600)
+        check("per account: a fresh run on a limited account moves to the one with room (limited)", account_with_room("pace", "main", False, 2, {"main": 1}) == ("gmail", "limited"))
+        write_json(os.environ["ASD_ACCOUNT_STATE"], {})
+        write_json(_acc_file, {"accounts": [{**x, **({"repos": ["elsewhere"]} if x.get("name") == "gmail" else {})} for x in _acc_all.get("accounts", [])]})
+        check("per account: an account reserved for another repo is no room", account_with_room("pace", "main", False, 2, full_main) == (None, ""))
+        check("per account: ... but the repo it is reserved for uses it", account_with_room("elsewhere", "main", False, 2, full_main) == ("gmail", "full"))
+        write_json(_acc_file, _acc_all)
+
+        def try_slot(name: str, resume: bool = False):
+            r = Runner(pdir, name, "work-on", None, "auto", 1)
+            r.state["state"] = "queued"
+            if resume:
+                r.resume_sid, r.resume_acct = "sess-x", r.account["name"]
+            r.keepalive_tick = lambda: setattr(r, "stopping", True)   # waits once, then stops
+            return r, Runner.take_slot(r, rehome=True)
+
+        def said(r, text: str) -> bool:
+            return any(text in str(x) for x in lines_of(r.updates))
+
+        occupy("main", 2)
+        r1, ok1 = try_slot("W-S1")
+        check("per account: take_slot moves a fresh run off a full account (saved, logged), the other account has room",
+              ok1 is True and r1.account["name"] == "gmail" and read_json(r1.state_path, {}).get("account") == "gmail"
+              and said(r1, "slot free on account gmail (account main is full); was on main"))
+        clear_runs(); occupy("main", 2)
+        r2, ok2 = try_slot("W-S2", resume=True)
+        check("per account: a resuming run on a full account waits (queued, pinned), the queued event lists both accounts",
+              ok2 is False and read_json(r2.state_path, {}).get("state") == "queued" and read_json(r2.state_path, {}).get("slot_pinned") is True
+              and said(r2, "queued: 2 per account: main 2/2, gmail 0/2"))
+        clear_runs(); occupy("main", 2)
+        write_json(_acc_file, {"accounts": [{**x, **({"repos": ["elsewhere"]} if x.get("name") == "gmail" else {})} for x in _acc_all.get("accounts", [])]})
+        r3, ok3 = try_slot("W-S3")
+        check("per account: a repo not allowed on the account with room waits", ok3 is False and read_json(r3.state_path, {}).get("state") == "queued")
+        write_json(_acc_file, _acc_all)
+        clear_runs(); occupy("main", 2); mark_limited("gmail", T + 3600)
+        r4, ok4 = try_slot("W-S4")
+        check("per account: a limit-marked account with room does not take the run", ok4 is False and read_json(r4.state_path, {}).get("state") == "queued")
+        write_json(os.environ["ASD_ACCOUNT_STATE"], {})
+        clear_runs(); occupy("main", 1)
+        r5, ok5 = try_slot("W-S5")
+        check("per account: with room on its own account a fresh run stays", ok5 is True and r5.account["name"] == "main")
+        clear_runs(); occupy("main", 2); occupy("gmail", 2)
+        r6, ok6 = try_slot("W-S6")
+        check("per account: every account full queues the run, the event names both", ok6 is False and said(r6, "2 per account: main 2/2, gmail 2/2"))
+        # a queued run that cannot start (pinned to a full account) does not hold up a run for an account with room
+        clear_runs(); occupy("main", 2); occupy("gmail", 1)
+        write_json(os.path.join(pruns, "pace.W-Q1.runner.json"), {"pid": os.getpid(), "state": "queued", "account": "main", "slot_pinned": True,
+                                                                  "queued_since": "2020-01-01T00:00:00Z"})
+        r7, ok7 = try_slot("W-S7")
+        check("per account: a queued run pinned to a full account is not ahead of a run that can use another", ok7 is True and r7.account["name"] == "gmail")
+        clear_runs()
+        os.environ["ASD_RUNNER_MAX_LIVE"] = "0"
+        occupy("main", 9)
+        r8, ok8 = try_slot("W-S8")
+        check("per account: N=0 admits whatever is working", ok8 is True and r8.account["name"] == "main")
+        clear_runs()
+        for k, v in _env_before.items():
+            if v is None: os.environ.pop(k, None)
+            else: os.environ[k] = v
+
         # ---- a signed-out account: recognised, moved away from or waited out, asked about once ----
         check("logged out: 'Not logged in · Please run /login' matches", logged_out("Not logged in · Please run /login"))
         check("logged out: 'Invalid API key · Please run /login' matches", logged_out("Invalid API key · Please run /login"))
@@ -7459,13 +7719,6 @@ def selftest() -> int:
         n_calls = len(open(lo_cnt).read().split())
         auth_status(accs["main"]); auth_status(accs["main"])
         check("logged out: the result is cached per account (no new calls inside the TTL)", len(open(lo_cnt).read().split()) == n_calls)
-        put("main", 20, 3, 0, 30); put("gmail", 20, 3, 0, 30)
-        rows = {r["account"]: r for r in compute_cap()["accounts"]}
-        check("logged out: compute_cap marks the account limited and signed out, with no runs",
-              rows["main"].get("limited") and rows["main"].get("signedout") and rows["main"]["runs"] == 0 and not rows["gmail"].get("limited"))
-        check("logged out: headroom_pick never picks a signed-out account and leaves it",
-              headroom_pick([{"account": "main", "limited": True, "signedout": True, "runs": 0}, {"account": "gmail", "runs": 0.5}], {}, "main")[0] == "gmail"
-              and headroom_pick([{"account": "main", "signedout": True, "runs": 9.0}, {"account": "gmail", "runs": 0.5}], {}, "gmail")[0] == "gmail")
         # a fresh-stage run moves to the signed-in account
         asked = []
 
@@ -7503,12 +7756,9 @@ def selftest() -> int:
         check("logged out: the waiting runs resume once the account is signed in, on the same account",
               sorted(res) == sorted(r.key for r in runs) and all(res.values()) and all(r.account["name"] == "main" and r.resume_sid for r in runs)
               and all(any("account main is signed in again" in str(x) for x in lines_of(r.updates)) for r in runs))
-        check("logged out: signing in clears the once-per-account marker and the cap row", not os.path.exists(auth_question_path("main"))
-              and not {r["account"]: r for r in compute_cap()["accounts"]}["main"].get("signedout"))
+        check("logged out: signing in clears the once-per-account marker", not os.path.exists(auth_question_path("main")))
         for k in ("ASD_AUTH_STATUS_CMD", "ASD_AUTH_TTL", "ASD_AUTH_POLL"):
             os.environ.pop(k, None)
-        for i in range(3):
-            os.remove(os.path.join(pruns, f"busy{i}.runner.json"))
         fresh()
         for k, v in saved.items():
             if v is None:
@@ -7516,25 +7766,18 @@ def selftest() -> int:
             else:
                 os.environ[k] = v
 
-        # ---- the queued event names the cap and why (paced), through a real runner ----
-        pe_acc, pe_use = os.path.join(tmp, "pe-accounts.json"), os.path.join(tmp, "pe-usage")
-        os.makedirs(pe_use, exist_ok=True)
-        write_json(pe_acc, {"accounts": [{"name": "k1", "dir": os.path.join(tmp, "k1")}, {"name": "k2", "dir": os.path.join(tmp, "k2")}]})
-        for nm in ("k1", "k2"):
-            write_json(os.path.join(pe_use, nm + ".json"), {"ts": now(), "status": "allowed", "windows": {
-                "five_hour": {"used_percentage": 85, "resets_at": int(time.time() + 7200), "status": "allowed"},
-                "seven_day": {"used_percentage": 10, "resets_at": int(time.time() + 86400 * 3), "status": "allowed"}}})
+        # ---- the queued event names the cap and why (fixed), through a real runner ----
         for i in (291, 292, 293):
             write_json(os.path.join(rdir, f"repo.W-{i}.runner.json"), {"pid": os.getpid(), "state": "running"})
-        env.pop("ASD_RUNNER_ADAPTIVE"); env.update(ASD_ACCOUNTS=pe_acc, ASD_USAGE_DIR=pe_use, ASD_RUNNER_SLOT_POLL="0.2")
+        env.update(ASD_RUNNER_MAX_LIVE="3", ASD_RUNNER_SLOT_POLL="0.2")
         scenario([{"turns": [[{"final": "RUNNER: DONE"}]]}])
         p = start("W-239")
-        qd = until(lambda: any(t.startswith("queued:") and "3 of 3 runs are working (3 slots: k1 5h 85%" in t for t in texts("W-239")), 20)
-        check("pacing: high use paces the cap to 3; the queued event carries the reason", bool(qd) and state_of("W-239").get("state") == "queued" and not os.path.exists(os.path.join(fdir, "pid.1")))
+        qd = until(lambda: any(t.startswith("queued:") and "3 per account: default 3/3" in t for t in texts("W-239")), 20)
+        check("slots: with the fixed cap full the run queues, and the queued event carries the reason", bool(qd) and state_of("W-239").get("state") == "queued" and not os.path.exists(os.path.join(fdir, "pid.1")))
         for i in (291, 292, 293):
             os.remove(os.path.join(rdir, f"repo.W-{i}.runner.json"))
-        check("pacing: the queued run starts when a slot frees (never preempting the others)", p.wait(timeout=60) == 0)
-        env["ASD_RUNNER_ADAPTIVE"] = "0"; env["ASD_ACCOUNTS"] = os.path.join(tmp, "no-accounts.json"); env["ASD_USAGE_DIR"] = os.path.join(tmp, "usage-e2e")
+        check("slots: the queued run starts when a slot frees (never preempting the others)", p.wait(timeout=60) == 0)
+        env["ASD_RUNNER_MAX_LIVE"] = "4"
         env.pop("ASD_RUNNER_SLOT_POLL")
 
         # ---- keep-alive pings for the prompt cache, through a real runner and a fake claude that answers them ----
@@ -7625,6 +7868,15 @@ def selftest() -> int:
         check("keepalive: the resumed ping is logged with its cache usage and leaves the run's state alone",
               "keepalive ping: cache read 7000, written 50 tokens" in texts("W-247") and rk.state["state"] == "queued")
         # ---- no keep-alive while queued; the git hardening of child_env ----
+        # ---- a restart after a wait starts with nothing to drop: the new process is read from its first event ----
+        scenario([{"turns": [[{"final": "RUNNER: DONE"}]]}])
+        rn_ = Runner(root, "W-279", "work-on", None, "auto", 1)
+        fresh_flag = rn_.waited
+        rn_.waited = True   # the last process ended inside a wait (a failed owner wait, then Retry)
+        rn_.spawn()
+        check("spawn: a new process is not in a wait (nor is a new runner), so its own first result is never dropped",
+              fresh_flag is False and rn_.waited is False)
+        rn_.end_process()
         scenario([{"turns": [], "pings": [[7000, 50]]}])
         rk.state["state"] = "queued"; rk.last_api = 1.0; rk.ka_checked = 0.0
         rk.keepalive_tick()
@@ -8394,7 +8646,7 @@ def main() -> int:
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("--root", help="repository root (default: the repository of the current directory)")
     ap.add_argument("--dossier", help="same as the positional id")
-    ap.add_argument("--command", choices=["work-on", "stub", "fix-deferred", "after-merge", "plan", "resolve-merge", "quick-fix"], default="work-on")
+    ap.add_argument("--command", choices=["work-on", "stub", "fix-deferred", "after-merge", "plan", "resolve-merge", "quick-fix", "fix-pr-comments"], default="work-on")
     ap.add_argument("--model")
     ap.add_argument("--phase-models", default="", help="the model of single phases of this run, `4=claude-sonnet-5-5,9=claude-sonnet-5-5` (`*` = every phase); default: ASD_RUNNER_PHASE_MODELS, whose entries name the command (`work-on:4=...`)")
     ap.add_argument("--permission-mode", default="auto")
@@ -8403,6 +8655,8 @@ def main() -> int:
     ap.add_argument("--seed", default="", metavar="FILE", help="plan: a free-form /plan from this description file; the id is a slug "
                     "seed-<words> (no dossier exists yet). The file is copied beside the run's records, so restarts find it")
     ap.add_argument("--items", default="", help="fix-deferred: the D-ids to fix, e.g. D-1,D-3 (default: every open item); after-merge: the merged PR numbers, e.g. 429,430")
+    ap.add_argument("--findings", nargs="+", default=[], metavar="FILE", help="fix-pr-comments: the owner's findings files; they are "
+                    "copied beside the run's records, so restarts find them")
     ap.add_argument("--detach", action="store_true", help="the default: run in the background; output to <key>.runner.log")
     ap.add_argument("--foreground", action="store_true", help="run in this terminal instead of the background")
     a = ap.parse_args(argv)
@@ -8415,9 +8669,11 @@ def main() -> int:
     if items and not ((a.command == "fix-deferred" and re.fullmatch(r"D-\d+(?:,D-\d+)*", items))
                       or (a.command in ("after-merge", "resolve-merge") and re.fullmatch(r"\d+(?:,\d+)*", items))
                       or (a.command in ("plan", "quick-fix") and re.fullmatch(r"D-\d+", items))
-                      or (a.command == "stub" and branches.stub_branch_ok(a.root, items))):
+                      or (a.command == "stub" and branches.stub_branch_ok(a.root, items))
+                      or (a.command == "fix-pr-comments" and re.fullmatch(r"r\d+", items)
+                          and findings_files(run_key(a.root, a.dossier, a.command), items))):
         print("run_dossier.py: --items takes D-ids (D-1,D-3) with --command fix-deferred, PR numbers (429,430) with --command after-merge, "
-              "one D-id with --command plan or quick-fix, or the stub branch (stub/<name>, release/<name> or the profile's batch prefix) with --command stub",
+              "one D-id with --command plan or quick-fix, a stored findings round (r1) with --command fix-pr-comments, or the stub branch (stub/<name>, release/<name> or the profile's batch prefix) with --command stub",
               file=sys.stderr)
         return 2
     if SEED_RE.fullmatch(a.dossier) and (a.command not in ("plan", "quick-fix") or items):
@@ -8448,6 +8704,9 @@ def main() -> int:
     if why:
         print(f"run_dossier.py: {why}", file=sys.stderr)
         return 2
+    if a.findings and (a.command != "fix-pr-comments" or items):
+        print("run_dossier.py: --findings takes --command fix-pr-comments, without --items", file=sys.stderr)
+        return 2
     runner_model(a.model)  # refuses a forbidden model before anything starts
     phase_models(a.phase_models, a.command, flag=True)   # and a forbidden or malformed phase model
     phase_models(os.environ.get("ASD_RUNNER_PHASE_MODELS"), a.command)
@@ -8468,6 +8727,21 @@ def main() -> int:
     except NoAccount as e:
         print(f"run_dossier.py: not starting /{a.command}: {e}", file=sys.stderr)
         return 2
+    if a.findings:   # stored last, so a refused start leaves no round behind
+        fkey = run_key(a.root, a.dossier, a.command)
+        if lock_held(fkey):   # the new runner would only exit, and the round would be lost unseen
+            print(f"run_dossier.py: {fkey} has a live runner; start the findings round when it has ended", file=sys.stderr)
+            return 2
+        items, why = store_findings(fkey, a.findings)
+        if why:
+            print(f"run_dossier.py: {why}", file=sys.stderr)
+            return 2
+        kept, skipping = [], False
+        for x in argv:
+            skipping = x == "--findings" or x.startswith("--findings=") or (skipping and not x.startswith("-"))
+            if not skipping:
+                kept.append(x)
+        argv = kept + ["--items", items]
     if not a.foreground:
         return detach(argv + ([] if "--root" in argv else ["--root", a.root]), a.root, a.dossier, run_key(a.root, a.dossier, a.command, items))
     return Runner(a.root, a.dossier, a.command, a.model, a.permission_mode, a.max_stages, items, a.plan_branch, a.phase_models).run()

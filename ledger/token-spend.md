@@ -1363,6 +1363,419 @@ measurable claim, how to verify, and the result.
   | 8 | 57 | 2.00 | 47 (36) | 85 | 2.13 | 47 (46) |
   | 9 | 57 | 3.17 | 67 (64) | | | |
 
+### C-162 — After a merge the review covers the delta, and the review documents are kept
+
+- **Change**: after a merge of the base, the target or an upstream change's
+  head, the review covers the delta of the merge only: the conflicted files,
+  the files both sides changed since the merge base to different content, and
+  the direct callers and callees of the merged-in side's changed members in the change's own
+  files, and the files edited by hand in the merge commit.
+  `review_shards.py --delta <merge>` finds all but the callers and callees, takes
+  those as `--hop` locations, splits the delta by the shard limits and writes
+  `REVIEW-DELTA:`. One `defects` pass reads each shard, with each side's diff
+  and what the merge kept. `--delta A..B` scopes new work after the sweep the
+  same way. The sweep is not planned again: `--coverage` holds
+  it as it is, asks the delta's passes, and with `--root` (the PR gate passes
+  it) names a merge that has no delta line. `remove_worktree.py` copies
+  `.agent-staging/reviews/` to the main checkout's untracked
+  `.discovery/reviews/<ID>/` before it removes a tree, and `--keep-reviews`
+  does the same at the end of each review round.
+- **Why**: a merge changes the diff, so the shard plan got another id and the
+  whole sweep was owed again, although the merged-in code had been reviewed
+  where it was built. In one measured run a finished review was repeated in
+  full after a merge: 46 passes over 279 files in 2h10, then a fix round of 4
+  hours. The review documents were lost with the worktree, so nobody could
+  learn from them.
+- **Hypothesis**: a run that merges an upstream head after its sweep spends a
+  few `defects` passes on the merge in place of a second sweep. No token
+  number is claimed.
+- **Verify**: the selftests build a repository with a conflicted file, a file
+  both sides changed, a file of each side alone, a squash-landed stacked
+  upstream and a commit range, and check the delta, the
+  coverage with and without the delta's return, an empty delta, the refused
+  second plan, and the copy of the documents.
+- **Result**: pending. Over the next runs that merge an upstream head after
+  the sweep, count the review passes after the merge (`REVIEW-LENS:` lines)
+  and the active time of Phase 9, against the runs that did so before this
+  change.
+
+### C-163 — Copied blocks and unused exports are held before the review
+
+- **Change**: the fact gate runs three more measured facts before the review
+  sweep. `new-clone` is a block of 8 or more normalised lines that the change
+  wrote and that another file holds (`rf_duplicates.py`, moved blocks and
+  declarative lists left out). `unused-export` is a new export that no other
+  file reads (`rf_exports.py`; entry files, barrels and what the dead-export
+  configuration keeps are not reported). `sibling-name` is a new export whose
+  name the branch of an in-flight sibling dossier adds too. The context map
+  lists the open items as `Known items`, and the reviewer does not report them
+  again. `FACT-KINDS:` marks the kinds a run's first gate knew, so a run in
+  review at the deploy is not held for the new ones.
+- **Why**: of 309 findings that owner reviews made on seven finished changes,
+  41% could have been found by a script. The largest groups were copies of
+  code that already exists (22) and exports nothing uses (15). A reviewer
+  reads one slice of the diff, so a copy in another slice or outside the diff
+  is invisible to it.
+- **Hypothesis**: the owner's review of a finished change finds fewer copies
+  and dead exports, and reviewer passes return fewer requests about them. No
+  token number is claimed.
+- **Verify**: selftests for each kind (a hit, a near miss below the threshold,
+  an excluded file, a ruling, a code change, a moved block, a run in flight).
+  Against 60 merged commits of a large TypeScript repository the clone check
+  raised 10 items, all judged real by a reader, and the export check raised
+  none after its fixes. The uncached gate takes 21 to 35 s on such a
+  repository, against 12 to 27 s before.
+- **Result**: pending. Count the `duplication` and `dead-code` findings of the
+  owner reviews on the next finished changes against the 71 of the seven
+  measured ones.
+
+### C-164 — The owner's findings are a fix round with a verdict per finding
+
+- **Change**: `/fix-pr-comments <ID> --findings <file>…` takes the owner's
+  findings files as a fix round. Each finding is one row and is built as
+  written, with a failing test first where it names a defect; a changed
+  contract member or criterion is amended in the same round
+  (`CONTRACT-AMEND:`). One `defects` review reads the fix diff with the
+  findings list and returns `closed`, `not closed` or `fix wrong` for each
+  finding; a bad verdict goes back once, then to the owner.
+  `findings_closure.py` checks the closure report (one row for each finding, a
+  test, a verdict) and copies it to the main checkout's untracked
+  `.discovery/reviews/<ID>/owner/`. The runner takes
+  `--command fix-pr-comments --findings`, and the dashboard chat on a finished
+  run points a work request to the command.
+- **Why**: findings of the owner's review went into the chat of the finished
+  run, which has a 30-minute limit and no review step. On one measured change
+  the owner's second look made 46 findings, of which 27 were fixes that were
+  wrong and 2 were regressions.
+- **Hypothesis**: the owner's second look at a change finds few wrong fixes,
+  because each fix had a test and a verdict before the owner saw it. The round
+  costs one review pass more than the chat did.
+- **Verify**: selftests of `findings_closure.py` (ids in several shapes, a
+  missing row, a row twice, a gap in the numbering, a bad verdict that a
+  ruling closes) and of the runner (the findings are stored with the run, a
+  resume passes the same files, a new round does not inherit an unfinished
+  one, a live runner refuses a second start). A normal review round returns
+  `findings: []` and behaves as before.
+- **Result**: pending. On the next changes that get an owner review, count the
+  findings of the second look that name a fix of the first: 29 of 46 on the
+  measured change.
+
+### C-165 — A test file's own faults go back to its author before the tests meet the code
+
+- **Change**: `check_test_return.py` checks a test author's return in Phase 4,
+  against the stubs. It runs the compile, lint and format gates on the
+  author's files and each new test once. A load error, a time-out, a missing
+  fixture or a test that passes against a stub goes back to the author with
+  the error text; a failure on the stub's placeholder or on an assertion is
+  the wanted red. Such a fault is no arbitration: no referee, no ruling line,
+  one `TEST-FAULT:` line after two returns. The `phase4-wave` workflow passes
+  single-file gates for each item. A changed contract member lists the test
+  files that name it, and their authors get the amendment in one batch. The
+  author stays blind: the tree holds stubs only when the check runs.
+- **Why**: of 281 test failures that Phase 6 arbitrated over 65 dossiers, 33%
+  were faults of the test's own set-up (fixtures, mocks, imports, data
+  builders), and 53 more ruling lines were test files that failed lint, types
+  or format. Each cost an arbitration turn after the merge, when the author's
+  context was gone.
+- **Hypothesis**: the share of Phase 6 arbitrations that are test set-up
+  faults falls well below a third, and Phase 6 active time falls with it (a
+  median of 60 minutes a run in the window from 2026-12-21).
+- **Verify**: the selftest covers 26 cases: a stub failure, an import error, a
+  missing fixture, a pass against a stub, a skip, parametrised tests, a test
+  whose name is a prefix of another, a time-out and a run that did not start.
+  One manual run against a real pytest project behaved the same way.
+- **Result**: pending. Classify the `ARBITRATION` lines of the next runs the
+  way the 281 were classified.
+
+### C-166 — /plan searches for helpers to reuse, lists access routes, proposes a split and writes a proof scenario
+
+- **Change**: four additions to `/plan`. (1) A reuse search for small shared
+  helpers (formatters, label maps, filter and pager shapes, error builders,
+  permission checks, test data builders) in the repository and on the
+  branches of sibling dossiers in flight; the result is a `REUSE:` line, and a
+  new helper needs `none found`. (2) Under R-TRUST, each resource the change
+  creates or exposes lists every route that reaches it (page, API route,
+  server action, chat or agent tool, file route, export, CLI, background job),
+  and each route gets a criterion that names the permission. (3) A size
+  estimate above the profile's `plan.split_lines` (default 6000, `null` off)
+  needs a `SPLIT:` row that proposes a split along user journeys; the owner
+  may rule `keep whole` with a reason. (4) `## Proof scenario` for a change
+  whose criteria a screen shows: the demo data, the values every screen must
+  show for each entity, the journeys, the states and the phone-width screens.
+  The plan lens checks all four, and `plan_gates.py` checks the size rule and
+  the scenario for dossiers created from 2026-12-27 on.
+- **Why**: of 309 owner findings on seven finished changes, 37% needed code
+  outside the diff and 15% needed the product intent. Their families:
+  duplication of an existing helper (45), a resource reachable through a
+  second route without its permission check, screens whose figures disagree
+  (32), and one change of 46 review passes whose fix round took four hours.
+  None of these can be repaired cheaply after the build; all are decided at
+  plan time.
+- **Hypothesis**: owner reviews find fewer duplicated helpers, access gaps and
+  screens that disagree, and no single change needs more than about ten
+  review shards. `/plan` costs a few more turns for each dossier.
+- **Verify**: selftests of `plan_gates.py` (a size above and below the limit,
+  `null`, a `keep whole` ruling, a missing scenario for a package that owns a
+  screen file, a dossier older than the cut-over date), `repo_profile.py` and
+  `validate_pipeline.py`. On 125 existing dossiers the validator gives the
+  same output as before, line for line.
+- **Result**: pending. Compare the size of dossiers planned from 2026-12-27 on
+  and the families of their owner findings with the seven measured changes.
+
+### C-167 — The captures are checked as a set, and a later round retakes only the affected flows
+
+- **Change**: the proof driver saves the page text beside each screenshot, and
+  `proof_checks.py` reads the whole set: a flow's `expect` and `forbid` texts
+  and the profile's `proofs.forbid_text` (held), an after image identical to
+  its before unless the flow says `unchanged` (held), two flows with the same
+  image and disagreement with the dossier's `## Proof scenario` (warnings).
+  `capture --since [REV]` retakes only the flows whose screens the commits
+  since REV touched; a changed shared screen file that matches no flow, a
+  changed file under `proofs.stack.seed_paths` or `--retake-all` retakes
+  everything. A capture keeps the integration-test record of the same head.
+  The proof lens gets the scenario and reads the set against it, with a
+  finding kind `inconsistent`. A bundle written before this change gets none
+  of the new checks.
+- **Why**: 24% of 309 owner findings needed the running application, and the
+  largest family there was screens that contradict each other or show debris:
+  one order with two totals, an internal id as visible text, a before image
+  equal to its after. Each capture was judged alone, so nothing compared
+  them. Every fix round retook every flow.
+- **Hypothesis**: owner reviews find fewer inconsistent screens, and a fix
+  round that touches one screen retakes one flow. No token number is claimed.
+- **Verify**: selftests of `proof_checks.py` and `proof_run.py` (each check
+  with a hit and a healthy page: a column header, `1.234,50`, a list of
+  several entities; an old bundle; `--since` with a shared file, a newer REV,
+  a missing head, a capture that fails half-way), also with the real
+  Playwright driver against a static page. No capture of a real application
+  was run.
+- **Result**: pending. Count the `proof-inconsistency` findings of the next
+  owner reviews against 32 in the measured ones, and the flows retaken in
+  each later round.
+
+### C-168 — No wait on a moving upstream head, and an early resume after an outage
+
+- **Change**: (1) A dependent change does not ask or wait for an upstream's
+  head to be final. It uses the upstream's current pushed head, logs
+  `BLOCKER-HEAD: <id> <branch>@<sha>`, finishes and opens its pull request; a
+  later change of the upstream is merged by the existing update path and only
+  the delta of that merge is reviewed (C-162). Where a question about an
+  upstream is still asked (it failed, was dropped or was closed unmerged), the
+  first option is to continue on its current head. When a dependent may start
+  is unchanged. (2) During a pause for a network error the runner probes the
+  API host with a TCP connect every 30 seconds (`ASD_RUNNER_NET_PROBE`). The
+  back-off ladder stays the schedule; the pause ends early only when the probe
+  failed and then succeeds. No probe for a cloud provider's endpoint, a base
+  URL from a settings file or a refused sign-in. (3) The keep-alive turn of a
+  waiting run stops after 16 hours, not 24.
+- **Why**: (1) Three dependent runs each asked the owner whether the upstream
+  was final and waited 6 to 12 hours, 28 hours in all, while the upstream's
+  branch kept moving through the owner's review rounds. No text asked that
+  question; the sessions made it up, so a rule now forbids it. (2) Outages
+  cost about 10 hours in four days: after a long outage the ladder's last
+  step resumes a run up to 15 minutes late. (3) A keep-alive turn reads the
+  cached context at a tenth of the input price; without it the resuming turn
+  writes the context again at twice the input price, the cost of about
+  nineteen keep-alive turns, which is sixteen hours of them.
+- **Hypothesis**: no run waits on a question about an upstream's head, and a
+  run resumes within a minute of the network's return.
+- **Verify**: selftests of the runner: a reachable host with repeated server
+  errors follows the ladder, an unreachable then reachable host resumes at the
+  first success, the retry limit still ends the run, a refused sign-in is
+  unchanged, and the keep-alive stops at the cap. No run changes state when
+  this lands.
+- **Result**: pending. In the run records, count the owner questions about an
+  upstream head and the `waiting` time behind them, and the `paused` time per
+  run (a median of 0 and a p75 of 1.6 hours in the window from 2026-12-21).
+
+### C-169 — Whole-change review passes, and one bar for what a reviewer returns
+
+- **Change**: (1) In the standard layout each shard keeps one pass,
+  `defects` (correctness, security, performance, and the repository's written
+  rules that were addressed to style). The per-shard `design` pass and the
+  `style` set leave the layout. Two kinds of pass read the whole change: one
+  `reuse` pass (architecture, simplicity; it gets the dossier's `REUSE:` lines,
+  the known items and a bounded diff of sibling branches) and one `journey`
+  pass for each journey of the dossier's proof scenario, four at most, grouped
+  beyond that (it follows one journey through every layer and gets the access
+  routes, the scenario and the saved page texts of its captures). A dossier
+  without a scenario gets one pass over its acceptance criteria; a one-shard
+  change gets `defects` and one `whole` pass. The deep layout is unchanged. A
+  plan line of the old shape is judged by the passes it names. (2) Every code
+  pass gets a bounded feature brief (`BRIEF`: problem, approach, journeys), and
+  the context map lists the whole change: shard, file, added lines, changed
+  members. (3) One bar says what a pass may return: a defect with the input or
+  state named (a screen that says something false or gives no feedback is
+  one), a gap against the contract or a criterion, an access or security
+  problem with the route or the attacker's step named, a breach of a rule the
+  repository wrote down with file and sentence cited, or a copy of existing
+  code with both places named. Nothing else is filed. A check round returns
+  its verdicts and defects on the lines a fix changed. Phase 7 fixes a request
+  that meets the bar in the round's one fix wave and drops one that does not
+  with a `demoted (below the bar: …)` line; `follow-up` remains for unchanged
+  code only. (4) The tests lens runs in round 1 only, when the build added or
+  changed a test file and a flake marker exists. (5) One section, "A round
+  after the first", states what a later round may touch (the affected tests,
+  `capture --since`, check passes on the footprint of the requests fixed, the
+  fact gate on the changed files, one full test run before the pull request),
+  and the phase and command texts point to it.
+- **Why**: Round 1 raised 537 change requests, 396 of them from the `design`
+  pass; reviewers rated about 93% of their own requests as should-fix and
+  nearly all were fixed, at up to four hours a fix round, and 21% of what an
+  owner's review found afterwards were fixes that were wrong. That owner's
+  review still found 309 items on seven finished changes, and what a checker
+  needed to find them was code outside the diff (37%), the running application
+  (24%) and the product intent (15%); the diff alone was enough for 22%. A
+  pass that sees one slice under one angle cannot find a second route to a
+  resource, a helper that exists elsewhere or two screens that disagree.
+- **Hypothesis**: round-1 requests fall by more than half, a change needs at
+  most two review rounds, and the owner's findings of the kinds "existing
+  code written again", "reached without its check" and "screens disagree"
+  fall. Passes: 2 to 2 for one shard, 10 to 9 for five shards with three
+  journeys, 46 to 27 for 23 shards.
+- **Verify**: selftests of the shard planner, the payload composer and the
+  payload lint. Driven end to end through the real scripts without spawning a
+  reviewer: one shard, five shards with three journeys, 23 shards with six,
+  no scenario, no `REUSE:` lines, a check round, a delta review, the deep
+  layout and a findings round all compose, lint and pass coverage, and a
+  missing whole-change pass fails coverage. Old and new coverage agree on
+  20,000 synthetic logs of the old shape and at four points of a round in
+  flight. `BRIEF` is about 7,300 characters, the change map 10,000 to 19,000,
+  `REUSE` at most 20,000 and the sibling diff at most 200,000.
+- **Result**: pending. Per run, count the round-1 requests by pass, the
+  `demoted (below the bar` lines, the review rounds, and Phase 7 active time
+  (a median of 178 minutes in the window from 2026-12-21); in the owner's
+  review of a finished change, count the findings by what a checker needed.
+
+### C-170 — Contract comments in the working tree of every later round, and a list of known items for the owner's review
+
+- **Change**: (1) Under `contract_docs: strip_before_push`,
+  `restore_contract_docs.py` writes each contract comment back above its
+  member in the working tree, from the dossier's `## Contract` (the one copy
+  that holds later amendments), and installs a git clean filter for that
+  worktree only (`includeIf gitdir:`, one long-running filter process). What
+  `git add` stores is the file without its contract comments, so the comments
+  are in no commit, `git status` stays clean, and the repository's other
+  worktrees are untouched. The filter removes a comment only when its form and
+  its words are the contract's; any other text is stored byte for byte. The
+  gates run on the committed form, and the push guard
+  (`strip_contract_docs.py --check`) still refuses a head that holds a
+  contract comment. The restore runs after the strip in `/work-on`, at the
+  start of `/fix-pr-comments`, `/resolve-merge` and `/fix-deferred`, and in
+  each package worktree; `remove_worktree.py` takes the filter away. Nothing
+  changes under `contract_docs: persistent`. (2) `remove_worktree.py
+  --keep-reviews` writes `known-items.md` beside the kept review documents: one
+  row for each item the run raised (change request, noticed issue, measured
+  fact, objection) with its place and its state (`fixed <sha>`, `ruled:
+  <reason>`, `dropped`, `open`). The owner's review of a run starts when the
+  run's own review has closed, and each of its reviewers reads that list and
+  reports a listed item only when it is open or its fix is wrong.
+- **Why**: (1) After the strip, the test author of a later round, the fix
+  implementer and the reviewer had no contract in the code, and the
+  navigation tools answered nothing for a member's contract. Over 65 dossiers
+  about 1,000 ruling lines argued about what a contract meant, and a third of
+  the arbitrated test failures were disagreements the contract comment
+  settles. (2) 27% of what an owner's review found on finished changes were
+  items the run had already raised and not yet fixed: the review ran while
+  the run was still fixing, and it had no list of what was known.
+- **Hypothesis**: fewer rulings about the meaning of a contract in later
+  rounds, no contract comment in any pushed commit, and no owner finding that
+  repeats a listed item.
+- **Verify**: selftests on scratch repositories: the working tree holds the
+  comments and `git status` is clean; commits made by `add -A`, `commit -a`, a
+  path commit, stash and pop, a merge with and without conflict, a rebase, a
+  cherry-pick, a branch switch, a second worktree, a new file and a renamed
+  file hold no contract comment; a second restore changes nothing; removal
+  leaves the tree and the configuration as they were; a missing filter script
+  fails `git add` with the repair named. A byte-exactness test of 103 cases
+  (0 bytes to 60 MB, CRLF, byte-order mark, NUL bytes, invalid UTF-8, binary
+  files with a source extension, strings and templates that hold comment
+  markers, 500 generated files, 3,000 files in one add, the filter killed
+  mid-stream) stores exactly the input minus the contract comments. Adding
+  2,000 changed files takes 0.30 s with the filter on against 0.25 s.
+- **Result**: pending. Count the `RULING:` lines about a contract's meaning
+  per later round, run `strip_contract_docs.py --check` on the pushed heads,
+  and in an owner's review count the findings that repeat a row of
+  `known-items.md`.
+
+### C-171 — Fix agents of one wave run concurrently, and the fact gate runs its producers at once
+
+- **Change**: (1) A fix wave with two or more packages whose files are
+  disjoint gives each package its own package worktree, forked from the head
+  of the build worktree, runs the implementers concurrently and merges them
+  with the Phase 4 merge step (`merge_packages.py --wave-args`, `--no-ff`, so
+  each fix commit keeps its hash); the round's tests and gates then run once
+  on the merged head, and a failure that no package showed alone gets one more
+  fix implementer there. The wave stays sequential in the build worktree, with
+  a `SEQUENTIAL:` line that says why, for one package, for uncommitted work in
+  the build worktree, and for a package worktree that cannot be created or
+  reused safely (uncommitted work, a diverged or other branch, a detached
+  head). Used by the Phase 7 fix rounds and `/fix-pr-comments`;
+  `/fix-deferred` keeps its own package worktrees. (2) `fact_gate.py` starts
+  its independent producers as concurrent processes, seven at most and never
+  more than the CPU count, and collects their results in the fixed order. Its
+  output files and its cache are written atomically, and a signal ends the
+  producers and what they started.
+- **Why**: Inside Phases 6, 7 and 9 of the five longest runs since
+  2026-12-21, 44% of the measured time was waiting for sub-agents and 18% was
+  fix and test-author waves: the fix implementers of a wave ran one after
+  another because they shared one worktree. In 16 waves with 89 implementers
+  the time beyond each wave's longest agent was 1,042 minutes, 11.5% of the
+  measured time and the upper bound of what concurrency saves. The fact gate
+  took 291 minutes in those runs, a median of 2 minutes a call, with its
+  producers in sequence. The same measurement did not support four other
+  cuts, which are not built: the mutation check (2.4%, and it never ran again
+  after Phase 6), bookkeeping turns (0.7%), reruns of green tests with no
+  write between (0.4%), and end-of-run extras (already after the pull
+  request).
+- **Hypothesis**: a fix wave lasts about as long as its longest agent, and a
+  fact-gate call takes less than half the time.
+- **Verify**: selftests of the gate, the composer and the merge step. Fact
+  gate on scratch clones of real diffs: the same exit code, stdout, stderr,
+  `--out` file and dossier lines as a sequential run; 103 to 118 seconds
+  before, 41 to 42 after, and 55 to 149 before against 16 to 59 after on a
+  busier machine; Ctrl-C, SIGTERM and SIGHUP leave no process and no
+  temporary file. Fix waves on scratch repositories through the real scripts:
+  an edit outside a package's files stops the merge with exit 2 and names the
+  path; a reused worktree with uncommitted work, a diverged branch, a
+  detached head, a registration without its directory and uncommitted work in
+  the build worktree each end in the sequential path or a clean worktree,
+  never in a fix on an older base.
+- **Result**: pending. Per run, compare the wall time of each fix wave with
+  its longest agent, count the `SEQUENTIAL:` lines by reason, and time the
+  fact-gate calls. Open: two package worktrees can run tests against one
+  database or port where the target's package worktrees do not isolate them,
+  as in Phase 4.
+
+### C-172 — A review pass whose SCOPE was staged counts for its shard
+
+- **Change**: `review_shards.payload_pass` reads the shard number and the
+  plan id of a reviewer payload from the staged file when `SCOPE` was too
+  large for the payload and `compose_payloads.py` moved it to a file. The
+  staged path is absolute whatever `--root` was given. `phase-9` says how the
+  workflow calls of the review after a merge are made: one call per delta
+  shard, its item carrying `shard`.
+- **Why**: A check of the sessions active in the hours after C-162 to C-171
+  went live found one run in which six returns of a review after a merge
+  wrote `REVIEW-LENS:` lines with no shard. Their payloads were large enough
+  for `SCOPE` to be staged, the line was built from the inline block only, and
+  `--coverage` did not count them: it read 2 of 10. The session rewrote lines
+  by hand and ran passes again, and reached 10 of 10 about 40 minutes after
+  the first check. The same run had one `phase7-review` call refused for two
+  items of one lens without a shard. Both code paths are older than C-162;
+  the large payloads of a delta review reach them (no staged `SCOPE` in the
+  three days before, at least three in the hours after). The same check found
+  no traceback of a changed script, no hook refusal that names a new field or
+  command, and no session that reported a text contradicting another.
+- **Hypothesis**: no return of a pass with a staged `SCOPE` is left out of the
+  coverage, and no pass runs twice for that reason.
+- **Verify**: selftests of `review_shards.py` and `compose_payloads.py` (the
+  real staging step, then the line). On a payload with a staged `SCOPE`,
+  `--lens-line` wrote `r4 defects` before and `r4 defects s3@<plan>` after.
+- **Result**: pending. Count the `REVIEW-LENS:` lines with no shard in rounds
+  whose plan has shards, and the passes run again on a shard that already had
+  a return.
+
 ## Next measurement
 
 The comparison is between two windows of
@@ -1373,13 +1786,25 @@ midnight.
 |---|---|---|---|
 | Before | 2026-12-08 | 2026-12-19T17:50:43+01:00 | The pipeline before C-139. Saved: `ledger/metrics/2026-12-20_checkpoint-before-c139.json` |
 | Transition | 2026-12-19T17:50:43+01:00 | 2026-12-21 | Ten pulls of the checkout that the sessions load: nine on 2026-12-19 (C-139 to C-159) and one on 2026-12-20 (C-160, C-161). In neither window |
-| After | 2026-12-21 | open | C-139 to C-161 live |
+| After C-161 | 2026-12-21 | 2026-12-24T12:04:07+01:00 | C-139 to C-161 live. Saved: `ledger/metrics/2026-12-24_checkpoint-before-c162.json` |
+| Transition | 2026-12-24T12:04:07+01:00 | 2026-12-25 | The pulls of C-162 to C-171 on 2026-12-24. In neither window |
+| After C-171 | 2026-12-25 | open | C-162 to C-171 live |
 
 ```bash
-python3 ledger/optimisations/scripts/phase_model_cost.py --since 2026-12-21 --no-dossiers \
-  --summary ledger/metrics/<date>_after-c161.json \
-  --compare ledger/metrics/2026-12-20_checkpoint-before-c139.json
+python3 ledger/optimisations/scripts/phase_model_cost.py --since 2026-12-25 --no-dossiers \
+  --summary ledger/metrics/<date>_after-c171.json \
+  --compare ledger/metrics/2026-12-24_checkpoint-before-c162.json
 ```
+
+The saved file of 2026-12-24 is the baseline for C-162 to C-171, and the saved
+file of 2026-12-20 stays the baseline for C-139 to C-161 (compare the two
+saved files for those). The window of the 2026-12-24 file is 3.5 days long, so
+its complete runs are the ones that ended quickly: compare the phases, and
+Phase 7 first, since C-162 to C-171 act on the review, its fix rounds and the
+rounds after it. The time numbers of those entries (active minutes per phase,
+review rounds, requests per round, the wall time of a fix wave) are not in
+this tool's output: each entry's **Result** names the count to take from the
+run records.
 
 Run it when the after window holds 20 complete runs of a command or more:
 about a week at the rate of the baseline. The tool marks a line with fewer
@@ -1411,7 +1836,7 @@ than 5 runs. Read these rules with the output:
 - Quality is not in these numbers. Add `--root <repository>` and leave out
   `--no-dossiers` for the rework lines of each build log.
 
-Fill the **Result** of C-139 to C-160 from that output.
+Fill the **Result** of C-139 to C-160 from the comparison of the two saved files, and of C-162 to C-171 from the new window.
 
 ### Earlier note (opencode host, October 2026)
 

@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-const { parseBashRules, refused, decide, commandsOf, normalise } = await import("../bash-rules.ts")
+const { parseBashRules, refused, decide, commandsOf, normalise, killByName } = await import("../bash-rules.ts")
 const root = join(import.meta.dir, "..", "..")
 const fails: string[] = []
 let n = 0
@@ -68,6 +68,70 @@ check("parse: an empty map is malformed", kind(card("  bash:\n")) === "malformed
 check("parse: a scalar that is no verdict is malformed", kind(card("  bash: nope\n")) === "malformed")
 check("parse: an unterminated front matter with a bash map is malformed", kind('---\npermission:\n  bash:\n    "*": "allow"\n') === "malformed")
 
+// ---- kill by name ------------------------------------------------------------------------------------------------
+for (const c of [
+  'pkill -f "tsc -p tsconfig.app.json"', "pkill node", "pkill -9 -f closure.py; sleep 1", "killall node", "/usr/bin/pkill x",
+  "sudo pkill x", "FOO=1 killall x", "command pkill x", "rtk pkill x", "cd x && pkill -f y", "a; pkill y", "true || killall y",
+  "bash -c 'pkill x'", 'eval "killall x"', "echo $(pkill x)", "if true; then pkill x; fi", "pkill -u me", "pkill -P 1 node",
+  "kill $(pgrep -f x)", "kill -9 $(pidof x)", "kill -TERM `pgrep x`", 'kill "$(pgrep -f x)"', "kill $(pgrep -f x | head -1)",
+  "pgrep x | xargs kill", "pgrep -f x | xargs -r kill -9", "pgrep x | head -1 | xargs -I{} kill {}", "pidof x | xargs -n1 kill",
+  "pgrep x | xargs sh -c 'kill \"$@\"'", "ps aux | grep vite | grep -v grep | awk '{print $2}' | xargs kill",
+  "kill $(ps aux | grep vite | awk '{print $2}')", "pgrep x | while read p; do kill $p; done", "for p in $(pgrep x); do kill -9 \"$p\"; done",
+  "PIDS=$(pgrep -f x); kill $PIDS", "p=`pidof x`\nkill ${p}",
+]) check(`kill by name refused: ${c}`, killByName(c) !== undefined)
+for (const c of [
+  "kill 22473", "kill -9 123 456", "kill $!", "kill %1", 'kill "$PID"', "sleep 9 & pid=$!; kill $pid", "kill $(cat server.pid)",
+  "kill $(lsof -ti:3000)", "pgrep -fl watch.py", "kill 22473; sleep 1; pgrep -f watch.py", "lsof -p $(pgrep -f watch.py)",
+  "sleep 9 & p=$!; kill $p; pgrep -f x", "kill -0 $(pgrep x)", "kill -l", "pkill -P $$", "pkill -P $! -f node", "kill $(pgrep -P $!)",
+  "pgrep -P $$ | xargs kill", "killall -l", "pkill --help", "command -v pkill", "which pkill killall", "man pkill",
+  "echo 'pkill -f x'", 'git commit -m "refuse pkill and kill $(pgrep x)"', "grep -rn killall src", "# pkill x",
+  "cat > f <<'EOF'\npkill x\nEOF", "kill $(ps -o ppid= -p $!)",
+]) check(`kill by name allowed: ${c}`, killByName(c) === undefined)
+
+for (const c of [
+  'PIDS=$(pgrep -f x); echo "$PIDS" | xargs kill', "echo $(pgrep x) | xargs kill", "p=$(pidof x); printf '%s' $p | tr ' ' '\\n' | xargs -r kill -9",
+  "echo $(pgrep x) | while read p; do kill $p; done", "ps -C node -o pid= | xargs kill", "kill $(ps -C node -o pid=)",
+  "{ pgrep x; } | xargs kill", "{ pgrep x; pidof y; } | xargs kill", "(pgrep x; true) | xargs kill", "pgrep x | { sleep 1; xargs kill; }",
+  "find . -name '*.pid' -exec pkill -f x \\;", "find . -execdir killall node +", "bash <<EOF\npkill x\nEOF", "sh -s <<'EOF'\nkill $(pgrep x)\nEOF",
+  "cat <<EOF | bash\nkillall node\nEOF", "pkill -P 1 -f x", "pkill -fP 1 x", "pkill -HUP nginx", "pkill -STOP node", "pkill -PIPE nginx", "pkill -FPE nginx", "ps -p $! | cat; ps aux | grep x | xargs kill",
+]) check(`kill by name refused: ${c}`, killByName(c) !== undefined)
+for (const c of [
+  "pkill -F server.pid", "pkill --pidfile server.pid", "pkill --pidfile=server.pid", "pkill -TERM -F /tmp/x.pid", "pkill -fP 123", "pkill -fP $! node",
+  "pgrep -fP $$ | xargs kill", "p=$(ps -p $! -o pid= | grep -v x); kill $p", "kill $(ps --ppid $$ -o pid= | grep -v x)",
+  "ps -o pid= --ppid=123 | awk '{print $1}' | xargs kill", "ps -fp 123 | awk 'NR>1{print $2}' | xargs kill", "pgrep -F x.pid | xargs kill",
+  "{ echo 123; } | xargs kill", "{ pgrep x; }; echo 123 | xargs kill", "PID=$!; echo $PID | xargs kill", "find . -name pkill",
+  "cat <<EOF\npkill x\nEOF", "bash build.sh <<EOF\npkill x\nEOF", "python3 <<EOF\npkill x\nEOF",
+]) check(`kill by name allowed: ${c}`, killByName(c) === undefined)
+
+for (const c of [
+  'P=$(pgrep x); xargs kill <<< "$P"', "xargs kill < <(pgrep x)", "P=$(pgrep x); xargs kill <<EOF\n$P\nEOF", "xargs kill <<EOF\n$(pgrep x)\nEOF",
+  "xargs -r kill -9 <<< $(pidof x)", 'P=$(pgrep x); cat <<< "$P" | xargs kill', 'P=$(pgrep x); kill $(echo $P)',
+  "P=$(pgrep x); for p in $P; do kill $p; done", 'P=$(pgrep x); for p in "${P}"; do kill -9 "$p"; done',
+  "while read p; do kill $p; done < <(pgrep x)", 'P=$(pgrep x); while read p; do kill $p; done <<< "$P"', "{ xargs kill; } < <(pgrep x)",
+  "for n in a b; do pgrep $n; done | xargs kill", "if true; then pgrep x; fi | xargs kill", "while true; do pidof x; break; done | xargs kill",
+  "for n in a; do if true; then pgrep $n; fi; done | xargs kill", 'find . -exec sh -c "pkill x" \\;', "find . -execdir bash -c 'killall x' +",
+  'bash <<< "pkill x"', "sh -s <<< 'kill $(pgrep x)'",
+  "mapfile -t A < <(pgrep x); kill ${A[@]}", 'P=$(pgrep x); readarray -t A <<< "$P"; kill "${A[@]}"',
+  "for i in 1; do while read p; do kill $p; done < <(pgrep x); done", "{ while read p; do kill $p; done; } < <(pgrep x)",
+]) check(`kill by name refused: ${c}`, killByName(c) !== undefined)
+for (const c of [
+  'P=$!; xargs kill <<< "$P"', 'xargs kill <<< "123 456"', "xargs kill < pids.txt", "xargs kill < <(cat pids.txt)", "xargs kill <<EOF\n123\nEOF",
+  "P=$(pgrep x); xargs kill <<'EOF'\n$P\nEOF", "P=$(pgrep x); xargs echo <<< \"$P\"", "P=$(cat x.pid); for p in $P; do kill $p; done",
+  "while read p; do kill $p; done < pids.txt", "pgrep x; for p in 1 2; do kill $p; done", "for n in a; do pgrep $n; done; echo 1 | xargs kill",
+  "if pgrep x; then echo up; fi; cat x.pid | xargs kill", "for n in a b; do echo $n; done | xargs kill", 'find . -exec sh -c "echo pkill" \\;',
+  'bash <<< "echo pkill"', 'cat <<< "pkill x"', 'bash run.sh <<< "pkill x"',
+]) check(`kill by name allowed: ${c}`, killByName(c) === undefined)
+
+for (const c of [
+  "A=($(pgrep x)); kill ${A[@]}", "A+=($(pgrep x)); kill ${A[@]}", 'A=(); A+=($(pidof x)); kill -9 "${A[@]}"', 'A=("$(pgrep x)"); kill "${A[0]}"',
+  "P=$(pgrep x); A=($P); kill ${A[@]}", 'A=($(pgrep x)); for p in "${A[@]}"; do kill $p; done', "A=(\n  $(pgrep x)\n); echo ${A[@]} | xargs kill",
+  "declare -a A=($(ps aux | grep x | awk '{print $2}')); kill ${A[@]}", "P+=$(pgrep x); kill $P",
+]) check(`kill by name refused: ${c}`, killByName(c) !== undefined)
+for (const c of [
+  "A=(123 456); kill ${A[@]}", "A=($!); A+=($!); kill ${A[@]}", "A=($(cat x.pid)); kill ${A[@]}", "A=(pkill node); echo ${A[@]}",
+  "A=(\n  killall\n  node\n)", "A=($(pgrep x)); echo ${A[@]}",
+]) check(`kill by name allowed: ${c}`, killByName(c) === undefined)
+
 // ---- the hook, as Claude Code runs it ---------------------------------------------------------------------------
 const tmp = mkdtempSync(join(tmpdir(), "bashrules-"))
 const fake = join(tmp, "plugin")
@@ -116,6 +180,21 @@ check("hook: a malformed bash map denies every call with the parse message", !!b
 check("control: a card with no bash map is untouched", run(call("git push", { agent_id: "a7", agent_type: "nomap" }), { CLAUDE_PLUGIN_ROOT: fake, CLAUDE_CONTEXT_GUARD_CONFIG: cfg }).out === "")
 check("config: an agent left out of bash_rules_agents is not enforced", run(call("git push", IMPL), { CLAUDE_CONTEXT_GUARD_CONFIG: cfg }).out === "")
 check("control: a card that does not exist is untouched", run(call("git push", { agent_id: "a8", agent_type: "gone" }), { CLAUDE_PLUGIN_ROOT: fake, CLAUDE_CONTEXT_GUARD_CONFIG: cfg }).out === "")
+
+// kill by name: every agent's call, main session included, in a repository the pipeline runs in.
+const repo = join(tmp, "repo")
+mkdirSync(join(repo, ".discovery"), { recursive: true })
+mkdirSync(join(repo, "apps"), { recursive: true })
+const git = (...a: string[]) => Bun.spawnSync(["git", "-C", repo, "-c", "user.email=t@t", "-c", "user.name=t", ...a], { stdout: "pipe", stderr: "pipe" })
+git("init", "-q"), git("commit", "-q", "--allow-empty", "--no-gpg-sign", "-m", "init"), git("worktree", "add", "-q", "-b", "wt", join(tmp, "wt"))
+const k1 = reason(run(call("pkill -f tsc", { cwd: repo, ...STUB })))
+check("hook: a sub-agent's pkill is denied, naming the command and the way that passes", !!k1 && k1.includes("pkill -f tsc") && k1.includes("$!") && k1.includes("owner"))
+check("hook: the main session's pkill is denied too", !!reason(run(call("pkill -f tsc", { cwd: join(repo, "apps") }))))
+check("hook: a non-plugin agent's kill $(pgrep) is denied", !!reason(run(call("kill $(pgrep -f x)", { cwd: repo, agent_id: "a3", agent_type: "Explore" }))))
+check("hook: a linked worktree without .discovery/ is guarded", !!reason(run(call("killall node", { cwd: join(tmp, "wt") }))))
+check("control: kill of an own PID is allowed", run(call("kill $!", { cwd: repo, ...STUB })).out === "")
+check("control: outside a pipeline repository pkill is allowed", run(call("pkill x")).out === "")
+check("control: ASD_BASH_RULES=0 allows pkill", run(call("pkill x", { cwd: repo }), { ASD_BASH_RULES: "0" }).out === "")
 
 if (fails.length) { for (const f of fails) console.log(`FAIL ${f}`); console.log(`${fails.length}/${n} failed`); process.exit(1) }
 console.log(`PASS ${n} checks`)

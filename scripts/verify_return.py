@@ -125,8 +125,7 @@ truncation still has the verdict, then the detail:
   as a CORRECTION;
 - with `--facts` (an implementer's return): the measured facts of `fact_gate.py` on the lines the
   return wrote (a rule switched off, a copied function or value list, a dependency nothing uses,
-  a function past the length limit; the compiler pass for a dropped result is left to the run
-  over the whole change), under `--owned` when it is given. `facts:
+  a function past the length limit), under `--owned` when it is given. `facts:
   <n> open` is the report line with the first three facts below it; one open fact flags the return
   `facts`, and `FACTS: <n> open` / `facts none` joins the RETURNED line. The orchestrator sends
   the facts back to that author in the same wave as a CORRECTION. A fact that the `--report` names in
@@ -1067,7 +1066,7 @@ def verify(args: argparse.Namespace) -> tuple[list[str], list[str], list[str]]:
     if args.facts:
         import fact_gate
         try:
-            items, _notes = fact_gate.measured(root, args.base, "HEAD", fact_gate.FAST_PRODUCERS)
+            items, _notes = fact_gate.measured(root, args.base, "HEAD")
         except ValueError as err:
             items = None
             out.append(f"facts: not measured — {err}")
@@ -1351,7 +1350,7 @@ def selftest() -> int:
               "facts: none" in out and "facts none" in out and "facts" not in out.split("verdict:")[1].splitlines()[0])
         import fact_gate
         real_measured = fact_gate.measured
-        fact_gate.measured = lambda _root, _base, _head, _producers: (
+        fact_gate.measured = lambda _root, _base, _head: (
             [{"kind": "twin", "key": "src/lib.rs clamp", "where": "src/lib.rs:2", "text": "the body of clamp (6 lines) is the body of src/util.rs:9 clamp"},
              {"kind": "unused-dep", "key": "other/Cargo.toml rand", "where": "other/Cargo.toml", "text": "rand is new and nothing uses it"}], [])
         try:
@@ -1362,7 +1361,7 @@ def selftest() -> int:
               "facts: 1 open on the lines this return wrote" in out and "  twin src/lib.rs clamp — src/lib.rs:2" in out and "FACTS: 1 open" in out
               and "facts" in out.split("verdict:")[1].splitlines()[0] and "rand" not in out)
         put(tmp, "kept-report.md", "Done.\nFACT-KEPT: twin src/lib.rs clamp — src/util.rs:9 clamps to another range\n")
-        fact_gate.measured = lambda _root, _base, _head, _producers: (
+        fact_gate.measured = lambda _root, _base, _head: (
             [{"kind": "twin", "key": "src/lib.rs clamp", "where": "src/lib.rs:2", "text": "the body of clamp (6 lines) is the body of src/util.rs:9 clamp"}], [])
         try:
             rc, out = call(base_args + ["--facts", "--report", os.path.join(tmp, "kept-report.md"), "--kind", "implementer", "--print-line", "--agent", "P1"])

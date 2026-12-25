@@ -37,11 +37,12 @@ DEFAULTS_FILE = os.path.join(PLUGIN_ROOT, "config", "profile-defaults.json")
 
 LANGUAGES = ("rust", "python", "csharp", "typescript")
 # `reviewer:<name>` names a question set of the review (`style`, `simplicity`, ...) or a whole pass (`defects`,
-# `design`, `surface`): `review_shards.LAYOUTS` holds both, and its selftest holds this list to it.
+# `journey`, `surface`): `review_shards.PASS_LENSES` holds both, and its selftest holds this list to it.
 ROLES = ("orchestrator", "plan", "implementer", "unit-test-author", "integration-test-author", "reviewer",
          "reviewer:plan", "reviewer:style", "reviewer:architecture", "reviewer:simplicity", "reviewer:performance",
          "reviewer:correctness", "reviewer:security", "reviewer:tests", "reviewer:ux",
-         "reviewer:defects", "reviewer:design", "reviewer:surface", "document-drafter")
+         "reviewer:defects", "reviewer:design", "reviewer:surface",
+         "reviewer:journey", "reviewer:reuse", "reviewer:whole", "document-drafter")
 
 # Every key a profile may set, with its check. A dict value is a nested section; a tuple is an enum;
 # a type is an isinstance check; a callable returns an error text or None.
@@ -80,6 +81,10 @@ def _positive_int(v):
     return None if isinstance(v, int) and not isinstance(v, bool) and v > 0 else "is a positive integer"
 
 
+def _positive_int_or_null(v):
+    return None if v is None or _positive_int(v) is None else "is a positive integer or null"
+
+
 def _positive_number(v):
     return None if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 else "is a positive number"
 
@@ -102,6 +107,19 @@ def _viewports(v):
 def _waivers(v):
     ok = isinstance(v, list) and all(isinstance(x, dict) and set(x) == {"match", "reason"} and all(isinstance(x[k], str) and x[k].strip() for k in x) for x in v)
     return None if ok else "is a list of {\"match\": str, \"reason\": str} (both non-empty)"
+
+
+def _text_patterns(v):
+    """Plain strings, or `/.../` regular expressions."""
+    if _str_list_or_empty(v):
+        return _str_list_or_empty(v)
+    for x in v:
+        if len(x) > 2 and x.startswith("/") and x.endswith("/"):
+            try:
+                re.compile(x[1:-1])
+            except re.error as err:
+                return f"has a /pattern/ that is not a regular expression ({err})"
+    return None
 
 
 def _layer_rules(v):
@@ -190,6 +208,7 @@ SCHEMA = {
     "features": {k: bool for k in ("adr", "visual_review", "architecture_diagrams", "learned_rules",
                                    "product_model", "time_logging", "deferred", "product_summary", "proofs",
                                    "stress_test", "closeout_review")},
+    "tests": {"round_scope": ("affected", "full"), "full_suite": ("once", "every_round"), "flake_loop": ("off", "final_head")},
     "adr": {"format": ("asd", "envoy-bin-adr"), "dir": str},
     "product_model": {"path": str},
     "tracker": {"kind": ("jira", "linear", "none"), "via": ("api", "mcp"), "require_issue": bool, "team": _NULL_STR,
@@ -213,12 +232,14 @@ SCHEMA = {
     "guardrails": {"blocked_commands": _str_list},
     "proofs": {
         "stack": {"up": _NULL_STR, "url": _NULL_STR, "down": _NULL_STR, "ready_timeout": _positive_int, "register": _NULL_STR,
-                  "seed_source": _NULL_STR, "allowed_dumps": _str_list_or_empty, "reset": _NULL_STR},
+                  "seed_source": _NULL_STR, "allowed_dumps": _str_list_or_empty, "seed_paths": _str_list_or_empty,
+                  "reset": _NULL_STR},
         "login": _NULL_STR,
         "integration_tests": _NULL_STR,
         "gui": {"paths": _str_list_or_empty, "viewports": _viewports, "playwright_from": str},
         "data_check": ("block", "warn"),
         "waived_page_errors": _waivers,
+        "forbid_text": _text_patterns,
         "attach": _attach,
         "vrt": {"local_check": _NULL_STR, "ci_check": _NULL_STR, "comment_marker": _NULL_STR},
     },
@@ -231,7 +252,7 @@ SCHEMA = {
     "knowledge": _NULL_STR,
     "closeout_review": {"command": _NULL_STR},
     "contract_lint": {"tag_shape": _regex_or_null, "layer_rules": _layer_rules},
-    "plan": {"max_test_ratio": _positive_number},
+    "plan": {"max_test_ratio": _positive_number, "split_lines": _positive_int_or_null},
     "review": {"frame_reviewers": _str_list, "depth": ("standard", "deep"), "shard_lines": _positive_int, "shard_files": _positive_int,
                "function_lines": _positive_int, "judged": _judged},
     "auto_work": {"mode": ("full", "handoff"), "plan_blocked": bool, "followups": ("auto", "approve")},
@@ -429,6 +450,29 @@ def feature(root: str, name: str) -> bool:
     return bool(load(root)["features"].get(name, False))
 
 
+def glossary_file(root: str, profile: dict) -> tuple[str | None, str | None]:
+    """(the glossary file of ROOT, a warning). Both None without a `glossary` key; a key that names no file under
+    ROOT gives the warning alone. A missing glossary is never an error."""
+    rel = profile.get("glossary")
+    if not rel:
+        return None, None
+    path = rel if os.path.isabs(rel) else os.path.join(root, rel)
+    if os.path.isfile(path):
+        return path, None
+    return None, f"repo profile key `glossary` names {rel}, which does not exist under {root}"
+
+
+def path_warnings(root: str, profile: dict) -> list[str]:
+    """What the profile names and the checkout holding ROOT lacks, for the session start and `check`."""
+    try:
+        p = subprocess.run(["git", "-C", root, "rev-parse", "--show-toplevel"], capture_output=True, text=True, timeout=20)
+        top = p.stdout.strip() if p.returncode == 0 and p.stdout.strip() else root
+    except (OSError, subprocess.TimeoutExpired):
+        top = root
+    warning = glossary_file(top, profile)[1]
+    return [f"{warning}; fix or remove the key in the profile"] if warning else []
+
+
 def summary(root: str) -> str:
     """What a session in this repository reads first: only what differs from the defaults. Empty without a file."""
     path = where(root)
@@ -452,6 +496,8 @@ def summary(root: str) -> str:
     walk(prof, base, "")
     if len(lines) == 4:
         lines.append("- (no setting differs from the defaults)")
+    for warning in path_warnings(root, prof):
+        lines += ["", f"**WARNING:** {warning}. Tell the user."]
     if prof.get("delivery", {}).get("host") == "bitbucket":
         lines += ["", "**The git host is Bitbucket, and `gh` does not work here.** Wherever a phase text or command says "
                   "`gh pr …` or `gh run …`, run the same arguments through "
@@ -607,6 +653,10 @@ def selftest() -> int:
                   all(validate(_merge(defaults(), {"nav": {"subagents": v}})) == [] for v in ("off", "trial", "on")))
             check("nav.subagents rejects another value", validate(_merge(defaults(), {"nav": {"subagents": "half"}})) != [])
             check("get() dotted", get(repo, "tracker.kind") == "linear")
+            check("tests defaults: affected rounds, one full suite, no flake loop",
+                  defaults().get("tests") == {"round_scope": "affected", "full_suite": "once", "flake_loop": "off"})
+            check("the old test behaviour is reachable", validate(_merge(defaults(), {
+                "tests": {"round_scope": "full", "full_suite": "every_round", "flake_loop": "final_head"}})) == [])
             check("new switches default off", feature(repo, "stress_test") is False
                   and feature(repo, "closeout_review") is False and get(repo, "glossary") is None
                   and get(repo, "packs") == {"enable": [], "disable": [], "override": {}})
@@ -660,6 +710,9 @@ def selftest() -> int:
                     ({"packs": {"override": {"no-such-pack": ["x.md"]}}}, "no-such-pack"),
                     ({"features": {"closeout_review": True}}, "closeout_review.command"),
                     ({"auto_work": {"mode": "half"}}, "auto_work.mode"),
+                    ({"tests": {"round_scope": "some"}}, "tests.round_scope: 'some'"),
+                    ({"tests": {"full_suite": "never"}}, "tests.full_suite: 'never'"),
+                    ({"tests": {"flake_loop": True}}, "tests.flake_loop: True"),
                     ({"auto_work": {"plan_blocked": "yes"}}, "auto_work.plan_blocked"),
                     ({"auto_work": {"followups": "ask"}}, "auto_work.followups"),
                     ({"glossary": 3}, "glossary"),
@@ -668,6 +721,7 @@ def selftest() -> int:
                     ({"contract_lint": {"layer_rules": [{"paths": "a", "forbid": "(", "rule": "r"}]}}, "contract_lint.layer_rules"),
                     ({"contract_lint": {"tag_shape": "("}}, "contract_lint.tag_shape"),
                     ({"plan": {"max_test_ratio": "1.5"}}, "plan.max_test_ratio"),
+                    ({"plan": {"split_lines": 0}}, "plan.split_lines"),
                     ({"review": {"frame_reviewers": "alice"}}, "review.frame_reviewers"),
                     ({"review": {"depth": "thorough"}}, "review.depth"),
                     ({"knowledge": ["docs"]}, "knowledge"),
@@ -684,7 +738,9 @@ def selftest() -> int:
                     ({"proofs": {"stack": {"register": 5}}}, "proofs.stack.register"),
                     ({"proofs": {"stack": {"reset": 5}}}, "proofs.stack.reset"),
                     ({"proofs": {"waived_page_errors": [{"match": "x"}]}}, "proofs.waived_page_errors"),
-                    ({"proofs": {"stack": {"allowed_dumps": "envoy-demo"}}}, "proofs.stack.allowed_dumps")):
+                    ({"proofs": {"stack": {"allowed_dumps": "demo-dump"}}}, "proofs.stack.allowed_dumps"),
+                    ({"proofs": {"forbid_text": ["/(/"]}}, "proofs.forbid_text"),
+                    ({"proofs": {"stack": {"seed_paths": "seed/*"}}}, "proofs.stack.seed_paths")):
                 with open(inrepo, "w") as f:
                     json.dump(bad_doc, f)
                 try:
@@ -716,9 +772,31 @@ def selftest() -> int:
             check("CLI check on bad file exits 1", r.returncode == 1)
             os.environ.pop("ASD_PROFILE", None)
             with open(inrepo, "w") as f:
+                json.dump({"tests": {"flake_loop": "final_head"}}, f)
+            r = subprocess.run([sys.executable, os.path.abspath(__file__), "show", "--root", repo],
+                               capture_output=True, text=True, env=os.environ)
+            check("CLI show prints the tests keys, the set one over the defaults", r.returncode == 0 and
+                  json.loads(r.stdout).get("tests") == {"round_scope": "affected", "full_suite": "once", "flake_loop": "final_head"})
+            check("summary names a changed tests key", "`tests.flake_loop`" in summary(repo))
+            with open(inrepo, "w") as f:
                 json.dump({"auto_work": {"followups": "approve"}}, f)
             check("auto_work.followups: approve loads over the default auto",
                   load(repo)["auto_work"]["followups"] == "approve" and defaults()["auto_work"]["followups"] == "auto")
+            with open(inrepo, "w") as f:
+                json.dump({"glossary": "docs/GLOSSARY.md"}, f)
+            warned = summary(repo)
+            check("summary: a missing glossary is a warning naming key and path",
+                  "WARNING" in warned and "`glossary`" in warned and "docs/GLOSSARY.md" in warned)
+            cli = [sys.executable, os.path.abspath(__file__), "check", "--root", repo]
+            r = subprocess.run(cli, capture_output=True, text=True, env=os.environ)
+            check("CLI check: a missing glossary warns and passes",
+                  r.returncode == 0 and "warning:" in r.stdout and "docs/GLOSSARY.md" in r.stdout)
+            os.makedirs(os.path.join(repo, "docs"))
+            with open(os.path.join(repo, "docs", "GLOSSARY.md"), "w") as f:
+                f.write("# Glossary\n")
+            os.makedirs(os.path.join(repo, "src"))
+            check("summary: a glossary that exists is not warned about, from a subdirectory too",
+                  "WARNING" not in summary(repo) and path_warnings(os.path.join(repo, "src"), load(repo)) == [])
             _selftest_stale(td, check)
     finally:
         for k, v in saved.items():
@@ -752,11 +830,14 @@ def main() -> int:
             if not path:
                 print("ok: no profile file, the defaults apply")
                 return 0
-            problems = validate(_merge(defaults(), read_file(path)))
+            merged = _merge(defaults(), read_file(path))
+            problems = validate(merged)
             for p in problems:
                 print(f"{path}: {p}")
             if problems:
                 return 1
+            for warning in path_warnings(os.path.abspath(a.root), merged):
+                print(f"warning: {path}: {warning}")
             print(f"ok: {path}")
         elif a.action == "show":
             print(json.dumps(load(a.root), indent=2))

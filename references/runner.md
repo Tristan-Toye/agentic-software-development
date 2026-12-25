@@ -74,8 +74,9 @@ the recorded checkpoints.
       `vacuous`: every check was skipped (a workflow that triggers only for
       another base branch), so CI verified nothing. The session is told that
       this is not a green, to take the verdict from a local run of the full
-      gate list and its suite runner's tests, and not to wait on CI for that
-      head again. Exit 6 is
+      gate list and its suite runner's tests (for a build: the round check,
+      and one full `SUITE-COMMAND` on the final head, `phase-9`, step 2), and
+      not to wait on CI for that head again. Exit 6 is
       `never-started`: the PR head has no workflow run even after `wait_ci`
       re-triggered it once (`gh pr close` + `gh pr reopen`, once per head sha,
       never a force-push). It means CI did not run, not that it failed. The
@@ -113,7 +114,12 @@ the recorded checkpoints.
       never asked: it is repaired and proven, or the run stops with `STACK-ENV:
       stopped`). See "Standing repair" below.
     - `RUNNER: DONE` — the dossier is finished: the runner records `done`
-      and exits 0.
+      and exits 0. For `/work-on` it checks that first: the dossier's
+      `status:` is `pr`, `done` or `dropped` (the checkout's copy, or in
+      committed mode the newest commit of the file on any branch). Else the
+      session is told once to finish the remaining phases; a second `DONE`
+      ends the run `stopped` with `needs attention: ...` (exit 4), and Resume
+      carries on from the checkpoints.
     - `RUNNER: REPLAN <why>` — the owner ruled the dossier back to `/plan`
       (or the build showed it must be re-planned and the owner agreed). Not
       a failure and not a question: the runner sets the dossier's `status:`
@@ -187,7 +193,12 @@ the recorded checkpoints.
   resumes at <time>` (also to the Slack run thread), sleeps until the reset
   time the CLI printed (an epoch after `|` or an ISO time; else it retries
   every 30 minutes, `ASD_RUNNER_LIMIT_WAIT`), then runs the same stage again
-  from its checkpoints. `stop` ends a paused run.
+  from its checkpoints. While it sleeps it looks once a minute for a usable
+  account of its repo and leaves the pause early on one: an account added
+  meanwhile, or a limit-marked one (its own included) whose fresh usage
+  reading shows its windows open again. That reading is a tiny haiku call per
+  limit-marked account, at most once per 15 minutes across all runners
+  (`ASD_PACE_REFRESH_S`). `stop` ends a paused run.
 - **The model:** the orchestrator runs on `opus` (a fresh
   `/work-on` under the build-model switch runs on another model: see below),
   passed as a family alias, like the sub-agents' `model: sonnet`, so the next
@@ -265,23 +276,20 @@ the recorded checkpoints.
   the `<repo>` of a run key; case is ignored):
   `{"name": "work", "dir": "~/.claude-work", "repos": ["shop-api", "shop-web"]}`.
   Only runs of those repos use that account: the first pick, the switch on a
-  usage limit or a signed-out account, the move to the account with the most
-  headroom, and the model calls of follow-up triage all skip it for any other
+  usage limit or a signed-out account, the move off a limit-marked account when a slot is granted, and the model calls of follow-up triage all skip it for any other
   repo. A run of a listed repo also uses the accounts without `repos`. An
   account without `repos` is open to every repo. A run never falls back to
   an account reserved for another repo: with its own accounts at their limit
   it pauses until one resets, and when every account is reserved for other
-  repos the start is refused with that reason. Under the paced cap a repo
-  also runs no more runs than the accounts it may use are paced for (at
-  least one), because the shared cap sums every account. A run that resumes
+  repos the start is refused with that reason. A run that resumes
   a session stays on its account until that stage ends; a changed `repos`
   applies from the next account choice. Set it with
   `setup_claude_account.sh NAME --repos a,b` or `--reserve NAME [a,b]`, or
   with **change** on the account's dashboard card; the dashboard shows "only a, b" on the account, and its "next runs use this"
   marks an open account while one exists (the owner's own agent uses that
   one). `run_dossier.py usage` still reads every account.
-- **Run slots:** at most `ASD_RUNNER_MAX_LIVE` runs (default 4; 0 = no limit)
-  work at once (unless the cap is paced, see "Slots that follow the budget"). A run takes a slot before each stage and after an owner's
+- **Run slots:** at most `ASD_RUNNER_MAX_LIVE` runs (fixed, default 5; 0 = no limit)
+  work at once on each account (see "Run slots: a fixed cap per account"). A run takes a slot before each stage and after an owner's
   answer; only `running` runs hold one. Without a free slot it records
   `queued` (`queued_since`) and waits, longest-queued first. A run the owner
   just answered queues first (`queued_first`): it already waited on the owner,
@@ -312,7 +320,7 @@ the recorded checkpoints.
   dir; `--off` removes it, and `priority ID` alone shows it. Every run of a
   priority dossier (its own key and its `.resolve-<pr>` runs; a `.plan-<D-n>`
   run plans another dossier and is not covered) is admitted by `take_slot` at
-  once: no queue, no cap, fixed or paced, and the reserved slots do not hold it
+  once: no queue, no cap, and the reserved slots do not hold it
   back. A run already `queued` is admitted on its next poll once the mark is
   set. The disk and VM floors still queue it. It records `priority: true` in
   its runner state and the event "priority: skips the queue and the slot cap;
@@ -369,7 +377,15 @@ the recorded checkpoints.
   either. The runner records `paused` with `resumes_at`, posts `paused:
   network error (…); retry n of stage N at <time>`, waits (30 s, 1, 2, 5, 10,
   then 15 min; `ASD_RUNNER_NET_WAIT` overrides), and runs the same stage again
-  from its checkpoints, for as long as the outage lasts. Setting
+  from its checkpoints, for as long as the outage lasts. While it waits, it
+  probes the API host with a bare TCP connect every `ASD_RUNNER_NET_PROBE`
+  seconds (30), sending nothing: the host of `HTTPS_PROXY`, else of
+  `ANTHROPIC_BASE_URL`, else `api.anthropic.com` (`ASD_RUNNER_PROBE_BIN <host>
+  <port>` replaces the connect, exit 0 = reachable). The pause ends early only
+  when a probe failed during it and a later one succeeds; a host that answers
+  throughout (the API itself errors) leaves the wait as it is. There is no probe
+  when the endpoint is a cloud provider's, when a settings file sets one of
+  these variables or cannot be read, or when the URL names no host. Setting
   `ASD_RUNNER_NET_RETRIES` makes it a failure the owner rules on after that many
   in a row ("network errors on 8 retries in a row: …"); the default, 0, never
   does. A stage that ends well resets the count.
@@ -542,14 +558,14 @@ the recorded checkpoints.
   sends `PR RESULT <pr>: merged into <base>` or `PR RESULT <pr>: closed without
   merging` into the same session. Closed unmerged is the owner's decision, so
   the agent asks then. Under `delivery.flows.branched_work` the agent first runs
-  `stub_target.py --blockers`: when the blockers can be stacked on (or could be,
-  by dropping one blocker that only shares files), it asks the owner whether to
-  stack instead of waiting (`primary-agents/plan.md`). The line carries
+  `stub_target.py --blockers`: when the blockers can be stacked on, it stacks
+  instead of waiting, without asking; when they could be by dropping one blocker
+  that only shares files, it asks the owner (`primary-agents/plan.md`). The line carries
   `dossier:<ID>` (`RUNNER: WAITING merged:<pr> dossier:<ID>`; a seed run's key
   names no dossier). With it, every merged PR (the `<repo>.merged.wake` stamp)
   re-runs `stub_target.py`'s stack check for that dossier. When its blockers now
   sit on one branch not offered before, the wait ends with `STACK READY <branch>: ..`
-  and the agent asks the owner whether to stack. A branch is offered once per run
+  and the agent stacks on it. A branch is sent once per run
   (`stack_offered` in the run record). A blocker that only affects the build stays in
   `blocked_by`: no wait, no question.
 - **The CI breakpoint, `RUNNER: WAITING ci:<pr>`:** a headless agent never
@@ -644,6 +660,12 @@ the recorded checkpoints.
   (`from: agent`, or `from: runner` with why there is none). Refused while
   the last message is still being answered. A new run's reply starts a new
   chat.
+  A round of fixes does not go through chat: the session writes the findings
+  to `.agent-staging/findings/` and answers with the `/fix-pr-comments` command.
+- **A findings round:** `run_dossier.py ID --command fix-pr-comments
+  [--findings FILE...]` runs `/fix-pr-comments` as a run of the dossier's key.
+  The files are copied to `<key>.findings/r<n>/` and the round id is the run's
+  `--items`, so a revive or Resume hands the command the same files.
 - **A message to a live run** (the same `chat` command, the dossier page's
   "Message the running agent" box): appended to `<key>.inbox.jsonl` and to the
   updates as an `owner-message` line. The runner sends it into the live
@@ -656,65 +678,52 @@ the recorded checkpoints.
 - **Limits:** a run has no stage limit by default. `--max-stages N` stops
   it after N started stages (exit 4); 0 means no limit. A crash of the process counts as `FAILED`.
 
-## Slots that follow the budget
+## Run slots: a fixed cap per account
 
-Unless `ASD_RUNNER_ADAPTIVE=0` or `ASD_RUNNER_MAX_LIVE` is set (either keeps the
-fixed cap above, exactly), the number of runs that may work at once is paced by
-what the accounts have left.
+Each account (profile) in `~/.agentic/accounts.json` has its own slots: at most
+N runs work at once on one account, N being 5 by default, `ASD_RUNNER_MAX_LIVE`
+overrides it, and 0 means no limit. It does not follow the accounts' usage: it is
+a number the owner sets. A run counts against the account it works on (`account`
+in `<key>.runner.json`). Example: `gmail` is reserved to config-harness and
+neith-graph (`repos`), `main` is open to all; config-harness can work 5 runs on
+gmail plus 5 on main, while podcast only ever uses main's 5.
 
-- **Burn rate.** `r5` is the percentage points of an account's `five_hour`
-  window that one running run uses per hour; `r7` is the same for `seven_day`.
-  Each usage reading (`rate_limit_event`) is compared with the account's
-  previous one: delta used% divided by (runs in state `running` on that account
-  x delta hours). An interval that crosses a reset, runs over 2 h, has no run
-  working, or shows the percentage falling is skipped. An EWMA (alpha 0.2) per
-  window lives in `<usage dir>/burn.json` as the pooled rate, and each account
-  has its own EWMA and sample count (`{"rates": {...}, "by_account": {name:
-  {window: {"rate", "n"}}}, "last": {...}}`; a file without `by_account` still
-  loads). Accounts are different plans, so an account's own rate is used once
-  it has `ASD_BURN_MIN_SAMPLES` (3) samples in that window, else the pooled
-  rate, else the prior; the `accounts` rows of `slots-cap.json` say which
-  (`burn`, `burn_from`). The prior, until something is learned:
-  `five_hour` 6.0 and `seven_day` 0.5 points per run-hour. They come from this
-  machine's history: the runs' `.jsonl` `state` events give how many runs were
-  `running` over time (41 runs, 435 run-hours), `~/.claude/usage-log.jsonl`
-  gives the percentages (613 pairs in one window, at most 2 h apart: +1377
-  points over 208 run-hours = 6.6 for the 5-hour window, 0.58 for the weekly
-  one; per-window highs agree, as lower bounds because most hit 100).
-- **Per usable account** (configured in `accounts.json`, not limit-marked,
-  weekly window under 98%): with `h5`/`h7` the hours to the resets and margins
-  `m5 = 10`, `m7 = 5`,
-  `runs5 = (100 - m5 - used5) / (r5 x max(h5, 0.25))`,
-  `runs7 = (100 - m7 - used7) / (r7 x max(h7, 1))`,
-  `runs_a = max(0, min(runs5, runs7))`. A window that reset since the reading
-  counts as empty.
-- **Cap** = `clamp(floor(sum runs_a), ASD_RUNNER_MIN_LIVE (3), ASD_RUNNER_CAP_MAX (6))`.
-  With every account limit-marked the existing pause logic applies and the cap
-  is the minimum.
-- **Stale readings.** A reading older than 30 min, with no running run on the
-  account refreshing it, is refreshed by whichever runner is deciding, through
-  the tiny usage call (`run_dossier.py usage`), at most once per 15 min per
-  account (`<usage dir>/<account>.refresh`, with a lock file so several runners
-  do not all refresh). An account with no reading counts `4 / number of
-  accounts`; with no reading anywhere the cap is 4.
+- **Admission.** A run takes a slot when an account its repo may use
+  (`accounts_for`) is not limit-marked and has fewer than N other working runs
+  (`account_with_room`, used by `take_slot`). It prefers its current account, then
+  the accounts in `accounts.json` order. A run with a session to resume cannot
+  move (the transcript lives in its account's config dir): only its own account
+  counts and it waits for room there. A queued run that could not start anyway
+  (pinned to a full account, `slot_pinned` in its runner.json) is not "ahead" of
+  runs that can.
+- **Reservations still hold.** An account reserved for a repo (`repos` in
+  `accounts.json`) and the slots reserved for such a repo are unchanged: a
+  reserved repo keeps the slot it is owed (the reservation arithmetic runs over N
+  times the accounts).
+- **A usage limit.** A run that hits a usage limit switches to another account
+  of its repo that is not limited, or pauses until one resets (see the limit
+  pause above). While paused it re-checks the limit-marked accounts about once a
+  minute, refreshing each one's reading at most once per 15 min
+  (`ASD_PACE_REFRESH_S`, a lock file so several runners do not all refresh), so a
+  limit that ended early is noticed. A limit-marked account counts as having no
+  room (unless every account the repo may use is limited: the run then starts
+  and the limit pause takes over).
 - **Account at slot grant.** A run that starts a stage with no session to
-  resume (no `--resume`: a fresh session) is placed, when it is granted its
-  slot, on the account with the most paced headroom: the largest `runs_a` minus
-  the runs already working on that account. Limited accounts and accounts with
-  no reading are not chosen; a tie keeps the account it had. A run that resumes
-  a session keeps its account (the transcript lives in that account's config
-  dir) unless it is limited, as before. The event is `slot free on account
-  NAME (most headroom: ...)`. Not with a fixed cap.
-- **Never preempts.** A lower cap only stops admissions; a run that works
-  keeps working. The cap is cached for ~60 s (`ASD_PACE_TTL`) in
-  `<runs dir>/slots-cap.json` (`{cap, reason, ts, accounts, rates, ...}`), so
-  all runners agree. The dashboard's "Running now" header shows it ("4 working
-  · 5 slots", the reason on hover), and the `queued` event carries it: `queued:
-  3 of 3 runs are working (3 slots: main 5h 85% resets in 2.0h, ...)`.
+  resume (a fresh session) stays on its account unless that account is
+  limit-marked or full; then it moves, when it is granted its slot, to an account
+  of its repo that is usable and has room. The event is `slot free on account
+  NAME (account OLD is full|limited); was on OLD`.
+- **Never preempts.** A lower cap only stops admissions; a run that works keeps
+  working, and a run back from `testing` may take its account over N (see
+  `over_cap`). The cap is written to `<runs dir>/slots-cap.json` (`{cap, reason,
+  ts}`; `cap` is N times the number of accounts, 0 for no limit; rewritten when it
+  changes or is 5 min old) for the dashboard's "Running now" header ("4 working ·
+  10 slots", the reason on hover: `5 per account: gmail 2/5, main 4/5`), and the
+  `queued` event carries the reason: `queued: 5 per account: gmail 5/5, main 5/5;
+  waiting for a slot on an account of this repo; ...`.
 
-Knobs: `ASD_RUNNER_ADAPTIVE` (`0` = fixed), `ASD_RUNNER_MAX_LIVE` (fixed cap),
-`ASD_RUNNER_MIN_LIVE` (3), `ASD_RUNNER_CAP_MAX` (6), `ASD_PACE_TTL` (60 s),
-`ASD_PACE_REFRESH_S` (900 s), `ASD_BURN_MIN_SAMPLES` (3), and for tests `ASD_RUNNER_NOW` (epoch seconds).
+Knobs: `ASD_RUNNER_MAX_LIVE` (cap per account, default 5), `ASD_PACE_REFRESH_S`
+(900 s), and for tests `ASD_RUNNER_NOW` (epoch seconds).
 
 ## Keep-alive pings
 
@@ -740,8 +749,9 @@ then pays for the whole context again. So, for a run in state `waiting` or
   cold: pinging that session stops (`keepalive stopped: ...`).
 - No ping when the run is paused for usage (its account is limit-marked), when
   the account's five-hour window is at 80% or more, after the wait has lasted
-  `ASD_KEEPALIVE_MAX_H` hours (default 24), or with `ASD_KEEPALIVE=0`. A skipped
-  ping that was due is logged once per reason: `keepalive skipped a ping for
+  `ASD_KEEPALIVE_MAX_H` hours (default 16: past that the pings cost more than
+  one cache write), or with `ASD_KEEPALIVE=0`. A skipped ping that was due is
+  logged once per reason: `keepalive skipped a ping for
   <run>: <reason>`.
 - A run in state `running` or `testing` is pinged too when its turn has ended
   (the session waits on a background task, from the stage's read loop) and its
@@ -749,7 +759,7 @@ then pays for the whole context again. So, for a run in state `waiting` or
   blocked in a tool call) cannot take a ping: that skip is logged.
 
 Knobs: `ASD_KEEPALIVE` (`0` = off), `ASD_KEEPALIVE_AFTER` (3000 s),
-`ASD_KEEPALIVE_MAX_H` (24), `ASD_KEEPALIVE_POLL` (check interval, 5 s) and
+`ASD_KEEPALIVE_MAX_H` (16), `ASD_KEEPALIVE_POLL` (check interval, 5 s) and
 `ASD_KEEPALIVE_TIMEOUT` (180 s). The agent's side: see `RUNNER KEEPALIVE` in the
 runner-mode rules below.
 
@@ -946,6 +956,27 @@ the last `ASD_DISK_IDLE_MIN` minutes (default 60). One reclaim runs at a time
 clean what only it knows, such as build output inside a VM.
 `disk_guard.py status` lists what a reclaim would remove.
 
+**Early freeing, before the disk is low.** Build output of finished work is
+deleted at once, not after 60 idle minutes, with the same `ASD_DISK_BUILD_DIRS`
+list and only for a git worktree beside the main checkout
+(`disk_guard.py free --root <main> <worktree>…` or `--run <ID>`):
+
+- **A package merged.** `merge_packages.py` frees the build output of each
+  package worktree it merged (found from `--package-worktree`, `--wave-args` or
+  the worktree that has the branch checked out), before it removes the
+  worktree, so a refused removal no longer keeps 10–15 GB. Nothing builds there
+  again.
+- **A run ended.** The runner's `finish` frees the build output of the run's own
+  worktree and every sub-worktree left of it when a `/work-on` or `/fix-deferred`
+  run reaches `done`, `failed` or `stopped`. A queued, waiting, paused or parked
+  run keeps it (it resumes and would rebuild cold). `ASD_DISK_NO_RECLAIM` turns
+  this off together with the idle reclaim.
+- **Never in use.** A checkout where a live process has its working directory
+  keeps its build output (where processes cannot be listed, the idle rule
+  applies). The repo's `.agentic/reclaim.sh` runs for the checkouts freed.
+
+The idle reclaim above stays the fallback for anything else.
+
 **A VM's Docker disk.** A repository whose Docker runs in a Colima profile or a
 Lima instance has a disk the Mac's free space never shows. The podcast engine's
 Colima profile `podcast-engine` has 30 GB, and each test run rebuilds ~1.5 GB
@@ -1035,7 +1066,7 @@ The prompt tells the orchestrator these rules:
   `sleep`/`pgrep`/`until` poll loop or repeated status turns; only an exit 6 (still running) earns another
   `--wait`; `--compile-lint-only` at the contract commit, `--round --affected-since REV` for the round check after each wave, fix or review round; the full list is CI's, and `/stub` alone runs it locally), never an ad-hoc
   script, so the timeline gets the suite and gate lines; and only the tests the step names (under SUITE-MODE `stub`, the
-  new and affected tests plus CI: the full suite belongs to `/stub`).
+  new and affected tests plus CI: the full suite belongs to `/stub`; the profile's `tests.*` keys say what a fix round tests and when the full suite runs).
 - Never end a stage while background work it started is still running;
   wait for its notification first (the runner holds an early end).
 - Each message re-reads the whole context: put tool calls that do not

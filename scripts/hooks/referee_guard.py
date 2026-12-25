@@ -17,7 +17,9 @@ This hook is the check. It refuses a call when all of these hold:
      the ones this call writes. A verdict counts from the result of the spawn, from the notification of a spawn
      that ran in the background, or from the hand-back message that delivers the referee's report when the result
      of its spawn only names the agent (`origin.handback` of a queued command or a user record, linked to the spawn
-     by its agent id).
+     by its agent id). A referee continued with SendMessage (after its turn limit, or for more rulings) counts the
+     same way, from its hand-back or the notification of that call, whether the call addresses it by agent id or
+     by the name or description of its spawn. One `VERDICT` line of one agent counts once.
 
 The check counts. It does not compare the text of a ruling with the text of its verdict: both stay in the
 transcript for the reader of the experiment (`ledger/token-spend.md`, C-145).
@@ -69,7 +71,7 @@ RULING_KIND = re.compile(
     r"^(?!OWNER-)(?:[A-Z0-9_]+-)*RULING$"
     r"|^(?:ARBITRATION|AMBIGUITY-SETTLED|MUTANT-EQUIVALENT|FACT-RULED|ADR-SELECT|CONTRACT-CHANGE)$")
 KIND = re.compile(r"^\W*([A-Z][A-Z0-9_]*(?:-[A-Z0-9_]+)*)\b")
-VERDICT = re.compile(r"^\s*VERDICT\s+\d+\s*:", re.M)
+VERDICT = re.compile(r"^[ \t]*(VERDICT\s+\d+\s*:.*?)[ \t\r]*$", re.M)
 # A spawn that ran in the background returns in a notification, not in the result of its call.
 NOTICE = re.compile(r"<task-notification>.*?<tool-use-id>([^<]+)</tool-use-id>.*?<result>(.*?)</result>", re.S)
 # A spawn whose report comes back as a hand-back message: its result names the agent, the message carries the report.
@@ -201,12 +203,13 @@ def session_counts(transcript: str) -> tuple[bool, int, int]:
     """One read of the main session's transcript: whether the user started a guarded command, the VERDICT lines its
     referee spawns returned, and the ruling lines its build-log writes carried (a refused or failed write counts
     for nothing)."""
-    guarded, verdicts, written = False, 0, 0
+    guarded, written = False, 0
     waiting: dict[str, int] = {}     # tool_use id -> ruling lines of a build-log write, or -1 for a referee spawn
-    referees: set[str] = set()       # the tool_use id of every referee spawn
-    agents: dict[str, str] = {}      # agent id of a referee spawn, from the result of the spawn -> its tool_use id
-    noticed: set[str] = set()        # the tool_use id of a referee spawn whose notification counted
-    reports: set[tuple[str, str]] = set()   # (agent id, report) of every hand-back; one delivery counts once
+    referees: dict[str, str] = {}    # tool_use id of a referee spawn or follow-up -> its agent id once known, else itself
+    agents: set[str] = set()         # the agent id of every referee spawn, from the result of the spawn
+    names: dict[str, str] = {}       # name or description of a referee spawn -> its tool_use id
+    said_by: set[tuple[str, str]] = set()   # (agent id, VERDICT line) of a result or a notification
+    reports: set[tuple[str, str]] = set()   # (agent id, report) of every hand-back
     with open(transcript, encoding="utf-8", errors="replace") as fh:
         for line in fh:
             if not guarded and model_guard.NAME.search(line) and model_guard.COMMAND.search(model_guard.user_text(line)):
@@ -214,8 +217,7 @@ def session_counts(transcript: str) -> tuple[bool, int, int]:
             if referees and "<task-notification>" in line:
                 for ident, said in NOTICE.findall(model_guard.user_text(line)):
                     if ident.strip() in referees:
-                        verdicts += len(VERDICT.findall(said))
-                        noticed.add(ident.strip())
+                        said_by.update((referees[ident.strip()], v) for v in VERDICT.findall(said))
             if "VERDICT" in line and ('"handback"' in line or "<agent-message" in line):
                 try:
                     rec = json.loads(line)
@@ -223,7 +225,9 @@ def session_counts(transcript: str) -> tuple[bool, int, int]:
                     rec = None
                 if isinstance(rec, dict):
                     reports.update(handbacks(rec))
-            uses = '"tool_use"' in line and (REFEREE in line or "dossier_edit.py" in line or CHECKPOINT in line)
+            uses = '"tool_use"' in line and (REFEREE in line or "dossier_edit.py" in line or CHECKPOINT in line
+                                             or ("SendMessage" in line and referees)
+                                             or (names and ('"Agent"' in line or '"Task"' in line)))
             if not uses and not ('"tool_result"' in line and any(i in line for i in waiting)):
                 continue
             try:
@@ -238,9 +242,20 @@ def session_counts(transcript: str) -> tuple[bool, int, int]:
                     name = str(block.get("name", ""))
                     args = block.get("input") if isinstance(block.get("input"), dict) else {}
                     if name in ("Agent", "Task"):
-                        if str(args.get("subagent_type", "")).split(":")[-1] == REFEREE:
+                        called = [str(args[k]) for k in ("name", "description") if args.get(k)]
+                        if str(args.get("subagent_type") or "general-purpose").split(":")[-1] != REFEREE:
+                            for label in called:    # a later agent of another type takes the name over
+                                names.pop(label, None)
+                        else:
+                            names.update((label, str(block.get("id"))) for label in called)
                             waiting[str(block.get("id"))] = -1
-                            referees.add(str(block.get("id")))
+                            referees[str(block.get("id"))] = str(block.get("id"))
+                    elif name == "SendMessage":
+                        to = str(args.get("to", ""))
+                        if to not in agents and to in names:
+                            to = referees[names[to]]
+                        if to in agents:
+                            referees[str(block.get("id"))] = to
                     else:
                         count = sum(is_ruling(x) for x in call_lines(name, args)[0])
                         if count:
@@ -249,15 +264,17 @@ def session_counts(transcript: str) -> tuple[bool, int, int]:
                     count = waiting.pop(str(block.get("tool_use_id")), None)
                     if count == -1:
                         said = result_text(block)
-                        verdicts += len(VERDICT.findall(said))
+                        ident = str(block.get("tool_use_id"))
                         meta = rec.get("toolUseResult") if isinstance(rec.get("toolUseResult"), dict) else {}
                         for agent in AGENT_ID.findall(said) or ([str(meta["agentId"])] if meta.get("agentId") else []):
-                            agents[agent] = str(block.get("tool_use_id"))
+                            agents.add(agent)
+                            referees[ident] = agent
+                        said_by.update((referees.get(ident, ident), v) for v in VERDICT.findall(said))
                     elif count and not block.get("is_error"):
                         written += count
-    # A report its notification already counted is not counted again from its hand-back.
-    verdicts += sum(len(VERDICT.findall(report)) for agent, report in reports if agent in agents and agents[agent] not in noticed)
-    return guarded, verdicts, written
+    # A line a result or a notification already gave is not counted again from the hand-back.
+    said_by.update((agent, v) for agent, report in reports if agent in agents for v in VERDICT.findall(report))
+    return guarded, len(said_by), written
 
 
 def deny(reason: str) -> dict:
@@ -418,10 +435,45 @@ def selftest() -> int:
             framed = session("framed", start, reply(small, ask), pointer,
                              rec(type="attachment", attachment={"type": "queued_command", "prompt": f'<agent-message from="ag1">\n{frame}\n</agent-message>'}), reply(small))
             check("a hand-back with only the frame counts from the frame", bash(framed, f"{arb} 'RULING: two'") is None)
+            # A referee that stops early and is continued with SendMessage.
+            def notice(ident: str, said_: str) -> str:
+                return user(f"<task-notification>\n<task-id>ag1</task-id>\n<tool-use-id>{ident}</tool-use-id>\n<result>{said_}</result>\n</task-notification>")
+
+            more = use("s1", "SendMessage", to="ag1", message="continue")
+            resumed = result("s1", '{"success":true,"resumedAgentId":"ag1"}')
+            limit = session("limit", start, reply(small, ask), launched, notice("a1", "(partial result)"), reply(small, more), resumed, peer("ag1"), reply(small))
+            check("a follow-up's hand-back counts after the spawn's notification held no verdict",
+                  bash(limit, f"{arb} 'RULING: two'") is None and bool(bash(limit, f"{arb} 'RULING: two' 'RULING: three'")))
+            plain = session("plainnotice", start, reply(small, ask), launched, notice("a1", "(partial result)"), reply(small, more), resumed,
+                            notice("s1", report), notice("s1", report), reply(small))
+            check("a follow-up's verdicts in the notification of the SendMessage call count, once",
+                  bash(plain, f"{arb} 'RULING: two'") is None and bool(bash(plain, f"{arb} 'RULING: two' 'RULING: three'")))
+            repeat = session("repeat", start, reply(small, ask), launched, notice("a1", "VERDICT 1: body \u2014 the contract says 404"),
+                             reply(small, more), resumed, peer("ag1"), reply(small))
+            check("a follow-up that repeats an earlier verdict line adds only the new ones",
+                  bash(repeat, f"{arb} 'RULING: two'") is None and bool(bash(repeat, f"{arb} 'RULING: two' 'RULING: three'")))
+            stray = session("strayfollow", start, reply(small, ask), pointer, reply(small, use("s2", "SendMessage", to="zz", message="m")),
+                            result("s2", "ok"), notice("s2", report), reply(small))
+            check("a follow-up to an agent that is not a referee counts nothing", bool(bash(stray, arb)))
+            called = use("a1", "Agent", subagent_type=f"{PLUGIN}:{REFEREE}", description="Rule W-1 gaps", prompt="p")
+            called["input"]["name"] = "judge"
+            for label, to in (("name", "judge"), ("description", "Rule W-1 gaps")):
+                named = session("by" + label, start, reply(small, called), launched, notice("a1", "(partial result)"),
+                                reply(small, use("s1", "SendMessage", to=to, message="continue")), resumed, notice("s1", report), reply(small))
+                check(f"a follow-up addressed by the spawn's {label} counts its verdicts",
+                      bash(named, f"{arb} 'RULING: two'") is None and bool(bash(named, f"{arb} 'RULING: two' 'RULING: three'")))
+            taken = session("taken", start, reply(small, called), launched,
+                            reply(small, {**use("x1", "Agent"), "input": {"subagent_type": "Explore", "name": "judge"}}),
+                            reply(small, use("s1", "SendMessage", to="judge", message="m")), resumed, notice("s1", report), reply(small))
+            check("a name that a later agent of another type took over counts nothing", bool(bash(taken, arb)))
+            untyped = session("untyped", start, reply(small, called), launched,
+                              reply(small, {**use("x1", "Agent"), "input": {"name": "judge", "prompt": "p"}}),
+                              reply(small, use("s1", "SendMessage", to="judge", message="m")), resumed, notice("s1", report), reply(small))
+            check("a later agent with no subagent_type takes the name over too", bool(bash(untyped, arb)))
             both = session("both", start, reply(small, ask), launched,
-                           user("<task-notification><tool-use-id>a1</tool-use-id><result>VERDICT 1: body</result></task-notification>"), peer("ag1"), reply(small))
+                           notice("a1", report), peer("ag1"), reply(small))
             check("a report its notification counted does not count again from its hand-back",
-                  bash(both, arb) is None and bool(bash(both, f"{arb} 'RULING: two'")))
+                  bash(both, f"{arb} 'RULING: two'") is None and bool(bash(both, f"{arb} 'RULING: two' 'RULING: three'")))
             check("a session that ran no guarded command is not judged", bash(session("other", user("fix the bug"), reply(small)), arb) is None)
             check("a forbidden model is the model guard's business", bash(session("fable", start, reply("claude-fable-5-2")), arb) is None)
             check("a sub-agent's call is not judged", bash(bare, arb, agent_id="a1") is None and bash(bare, arb, agent_type="implementer") is None)

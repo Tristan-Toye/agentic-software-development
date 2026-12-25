@@ -19,6 +19,11 @@
     "stress_test": false,
     "closeout_review": false
   },
+  "tests": {
+    "round_scope": "affected",
+    "full_suite": "once",
+    "flake_loop": "off"
+  },
   "adr": {
     "format": "asd",
     "dir": "docs/adr"
@@ -78,6 +83,7 @@
       "register": null,
       "seed_source": null,
       "allowed_dumps": [],
+      "seed_paths": [],
       "reset": null
     },
     "login": null,
@@ -100,6 +106,7 @@
     },
     "data_check": "block",
     "waived_page_errors": [],
+    "forbid_text": [],
     "attach": "pr-inline",
     "vrt": {
       "local_check": null,
@@ -126,7 +133,8 @@
     "layer_rules": []
   },
   "plan": {
-    "max_test_ratio": 1.5
+    "max_test_ratio": 1.5,
+    "split_lines": 6000
   },
   "review": {
     "frame_reviewers": [],

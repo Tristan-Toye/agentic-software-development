@@ -29,6 +29,9 @@
   scripts given the dossier or `--review-base` move the base themselves;
   `stale_names.py` and a typed `git diff` need the `<sha>`.
 
+- **A merge or a fix round never owes a new sweep** (below, "A round after
+  the first"). The coverage of the passes already returned stands.
+
 **Spawning and workflows.** The rules for spawning an agent and for the two plugin
 workflows are in `phase-4-conditional.md`: `ref_section` with `phase-4-conditional` and the headings
 "Spawning under Claude Code" and "Under Claude Code — two workflows".
@@ -46,15 +49,16 @@ line. A reviewer reads once and has a fixed number of steps, so one spawn reads
 one shard; a change within the limits is one shard, composed the same way. This
 plan is the one file list of the review: never make a second one by hand.
 
-**A pass is one reviewer with a focus.** The focus is a list of question
-sets. The profile's `review.depth` names the layout. `standard`, the default,
-is two passes per shard: `defects` (the sets `correctness` and `security`) and
-`design` (`architecture`, `simplicity`, `style`, `performance`, `ux`). `deep`
-splits `design` into `architecture`, `simplicity` and `surface`. The sets
-`security` and `ux` are asked only on the shards the plan names for them. A
-reviewer must answer the sets of its focus, and it reports what it sees
-outside them too. The one table is `review_shards.LAYOUTS`: never name a pass
-or a set that it does not hold.
+**A pass is one reviewer with a focus**, a list of question sets. The
+profile's `review.depth` names the layout. `standard`, the default, is one
+`defects` pass per shard (`correctness`, `security`, `performance`) and, because
+a copy, a second source or a broken journey crosses shards, passes over the
+whole change: `reuse` (`architecture`, `simplicity`) and one `journey` pass
+(`journey`, `ux`) per journey of `## Proof scenario`, at most four; a change of
+one shard gets one `whole` pass for both. `deep` is `defects`, `architecture`,
+`simplicity` and `surface` on each shard. The tables are
+`review_shards.LAYOUTS` and `ACROSS`: never name a pass or a set that they do
+not hold.
 
 **The blast radius of a shard is its files plus their direct callers.**
 `compose_payloads.py --review-base <baseline> --review-shard
@@ -65,12 +69,11 @@ hop, with one `--scope-add '<path:line> (caller)'` each, the same list on
 every pass of the shard. `blast-radius-scout` lists them for a shard of more
 than five files (one spawn per shard, all in one message); below that, run
 `code_callers` on the changed, exported members yourself. Log the gate
-decision either way. `SCOPE` is a **location list**. Every pass also gets the
-change of its shard as a file (`DIFF`) and a copy of the dossier without its
-build log (`DOSSIER`); `--review-base` writes both. A reviewer that does not
-see what the change wrote, and what it is for, cannot say what should not
-exist. No reviewer reads `git log`, the build log or another reviewer's
-result.
+decision either way. `SCOPE` is a **location list**. Every pass also gets what
+it reviews as a file (`DIFF`), what the change is for (`BRIEF`) and the dossier
+without its build log (`DOSSIER`); `--review-base` writes all three. A pass over
+the whole change takes no `--scope-add`. No reviewer reads `git log`, the build
+log or another reviewer's result.
 
 **Stale names.** When the change removed or renamed a constant, type or function, run
 `python3 ${PLUGIN_ROOT}/scripts/stale_names.py --root X --base <baseline>`: it lists the comments and
@@ -103,7 +106,8 @@ one-line note only. The audit never blocks on the base's advisories.
 the others and for later rounds while the scope files are unchanged: one file
 of pointers (diagrams, product-model sections, learned rules, earlier review
 rulings, surviving mutants, measured facts) that every pass gets as
-`CONTEXT_MAP`. Log its summary line once: `python3
+`CONTEXT_MAP`, with the map of the whole change: each shard, its files, and
+per file the added lines and the members added or changed. Log its summary line once: `python3
 ${PLUGIN_ROOT}/scripts/review_context.py --root X --dossier <live dossier>
 --base <baseline> --log`. A part it could not compute says `skipped` with the
 reason; that never blocks the round.
@@ -120,13 +124,14 @@ answers it (`isAllowedPair`): that stays the reviewer's judgement.
 --dossier <live dossier> --crs <X>/.agent-staging/reviews/r1_facts.md --log`.
 It measures, on the lines this change wrote, what a reviewer would otherwise
 have to notice (a rule switched off, a value list or a function that now
-exists twice, a dependency nothing imports, a dropped result, a function past
-the length limit of the profile's `review.function_lines`). It reads every
+exists twice, a copied block, an export nothing reads, a dependency nothing
+imports, a dropped result, a function past the length limit of the profile's
+`review.function_lines`, a new name that a sibling dossier's branch adds too).
+Run it before the first pass is composed; the context map lists its open measured
+facts as known items, so no pass spends its read on them. It reads every
 `NOTICED:` line that names a file of the change (a line number more than three
 lines from every hunk, at every commit of the change, is pre-existing: `PRIOR`,
-not blocking). It reads every
-`OBJECTION:` line a review pass filed, and every ledger line whose triage set a
-request aside.
+not blocking), every `OBJECTION:` line a review pass filed, and every ledger line whose triage set a request aside.
 It compares each member of `## Contract` with the code, because a signature
 that changed after the merge is a contract change nobody recorded.
 Before the first
@@ -146,6 +151,9 @@ joins this round's fix spawn, never a late one. Exit 1 means an item is open:
   right as it is, the owner accepted it, or a tracked follow-up owns it. One
   line each: `FACT-RULED: <kind> <key> — <tag>: <reason>`. The script prints the key, and refuses a tag that is not for the
   kind or a reason that does not name what the tag needs.
+- **An open `sibling-name` item is yours to answer**, as no fix spawn sees
+  their branch: rename when the two are different things; when they are the
+  same, reuse theirs, ruled `follow-up` with their dossier id until it is in.
 - **An open `objection` item has its own answers** (below, "Answer every
   objection before the fix round").
 - **An open `set-aside` item is a request you classed `follow-up` or
@@ -167,22 +175,24 @@ turns it off.
 
 Spawn the round's reviewers in **one message** so they run concurrently:
 
-- **The passes of the `REVIEW-SHARDS:` line on every shard**: `defects` and
-  `design`, or the four passes of the deep layout. Compose each one with
+- **The passes of the `REVIEW-SHARDS:` line**: each pass under `passes` on
+  every shard, and each pass under `across` once over the whole change
+  (`journey:<k>` is k passes, numbered 1 to k). Compose each one with
   `compose_payloads.py --set LENS=<pass> --review-base <baseline>
-  --review-shard <shards.json>:<n>`. The composer writes the question sets of
-  the pass into the payload (`QUESTION_SETS`), with `security` and `ux` only on
-  the shards the plan names for them: a shard that holds a `SECURITY-TRIGGERS`
-  place, a shard that holds a GUI path. The script decides; you never type a
-  set, and you log no `not due` line for either.
+  --review-shard <shards.json>:<n>`, `<n>` the shard number, or the pass number
+  over the whole change. The composer writes the question sets of the pass into
+  the payload (`QUESTION_SETS`), with `security` and `ux` only where the plan
+  names them: at a `SECURITY-TRIGGERS` place, at a GUI path. The script
+  decides; you never type a set, and you log no `not due` line for either.
   The full call: `python3 "${PLUGIN_ROOT}/scripts/compose_payloads.py" --kind reviewer --dossier <live dossier> --root <X> --host claude --out <X>/.agent-staging/payloads/<id>.md --set LENS=<pass> --review-base <baseline> --review-shard <shards.json>:<n>`. Add `--run-evidence-from <the green run's run_tests.py log>` (it writes `RUN_EVIDENCE` from the digest and refuses a log that holds a failure) and `--arbitrations-from-log` (it writes `ARBITRATIONS` from the `ARBITRATION:`, `OWNER-RULING` and `PROVISIONAL-RULING` lines of `## Build log`, or `none`). What stays yours is `RULES` and `CONTEXT_DOCS` (`--set`). A bad call prints its own usage; never run `--help`.
 - **`tests` once, when it is due** (below). It is not sharded.
 - **`proof` once, when the proof phase took captures** (`ref_section` with
   `phase-proofs` and the heading "Phase 7 — the proof lens").
 
 Under Claude Code each shard is one `phase7-review` workflow call with that
-shard's passes, and every call goes in the same message;
-`tests` goes in the call of shard 1. The `proof` lens is always its own
+shard's passes, the passes over the whole change are one more call (with one
+shard, all go in one call), and every call goes in the same message; `tests`
+goes in the call of shard 1. The `proof` lens is always its own
 spawn in the same message, beside the workflow calls, and the round table counts
 it. There is no chain,
 no short-circuit, and no restart: they review the same green state and return
@@ -242,10 +252,14 @@ Detail: `ref_section` with `phase-7-conditional` and the heading "Resolve RULES 
   as the reviewer wrote them, unparaphrased and unsoftened — they are the
   reviewer's work order, not yours to edit. The dossier records the ledger;
   the payload carries the transcript.
-- **Demote non-conforming CRs — by the fields, never the merits.** The fields
-  are checked by script (`missing`, or `check_crs.py`), `Siblings` included; you
-  never overrule a reviewer because you disagree with a CR that carries its
-  evidence — a disagreement about design or product goes to the owner like any other conflict. The
+- **Drop what does not meet the bar, and demote non-conforming CRs.** A
+  request of a pass that does not meet the bar (`sub-agents/reviewer.md`, "The
+  bar: what a pass returns") is dropped, because each kept one costs a fix:
+  `demoted (below the bar: <what is absent>)`. The fields are checked by script
+  (`missing`, or `check_crs.py`), `Siblings` included; you never overrule a
+  reviewer because you disagree with a CR that meets the bar and carries its
+  evidence: a disagreement about design or product goes to the owner like any
+  other conflict. The
   fix implementer gets the document without the demoted sections:
   `check_crs.py <document> --drop <ids> --out <fix doc>`, every kept byte as
   the reviewer wrote it. The command never writes an `OBJECTION-n` section
@@ -261,9 +275,9 @@ Detail: `ref_section` with `phase-7-conditional` and the heading "Resolve RULES 
   reviewer re-litigates a settled question.
 - **Triage every accepted CR into one class**, on its ledger line, before the
   fix round:
-  - **blocker**: this change breaks the invariant the CR names, inside this
-    dossier's packages, and a fix keeps the contract. This round fixes it.
-    Only blockers reach the fix doc: `--drop` the other classes too.
+  - **blocker**: every accepted CR that does not need the owner and is not
+    about unchanged code. The round's one fix wave fixes it. Only blockers
+    reach the fix doc: `--drop` the other classes too.
   - **follow-up**: real, in code this change did not write, and it belongs
     to another owner, bug class or hardening track. No fix now: log `NOTICED:
     <path:line> — <kind> — <CR id> <issue>`; the PR description lists it
@@ -277,7 +291,7 @@ Detail: `ref_section` with `phase-7-conditional` and the heading "Resolve RULES 
   - **A CR on lines this change added or changed is a blocker or an
     escalation, never a follow-up.** The change that wrote a problem fixes
     it; `fact_gate.py` refuses a `follow-up` for a defect there.
-  - **escalate**: the fix cannot keep the contract (a new public member, a
+  - **escalate**: the CR needs the owner: the fix cannot keep the contract (a new public member, a
     changed promise, a storage, protocol, security or migration decision).
     It is an objection that the reviewer filed as a CR. Stop the loop for
     that CR, and log `NOTICED: <path:line> — <kind> — <CR id> <issue>`. A
@@ -323,24 +337,19 @@ Detail: `ref_section` with `phase-7-conditional` and the heading "Resolve RULES 
 Detail: `ref_section` with `phase-7-conditional` and the heading "Spawn the implementer in MODE: fix with the merged change requests". (routing, payloads and the fix-round limits.)
 Detail: `ref_section` with `phase-7-conditional` and the heading "One fix spawn per package per round, with the place to start". (every fix round: one spawn per package, the CR excerpts.)
 
-- **Run the ROUND CHECK (Phase 2) on the fixed head before you push**:
-  `run_gates.py --build-log <live dossier> --round --affected-since <sha of the
-  last round's head>` (compile, lint, format, every `[kind: check]` gate and
-  every script gate of unknown kind whatever the changed paths are, the gates
-  the changed paths touch, and the tests the round changed), then the full tests of
-  the packages that round changed. A red gate is answered by a change, never
-  by a line that explains it away. The gates run over the whole change once
-  more on the final head (Phase 9, step 2), and the PR gate reads that run.
-  Under `contract_docs: strip_before_push` the round check also runs every gate
-  marked `[deferred: strip]` (#836): a lint rule that refuses prose comments
-  checks the fix agents' work here, not first in CI.
-- Get the runner's verdict on the fixed head (Phase 6: under `ci`, push the
-  fix commit and read CI's run; under `local`, run it). Any test that turns
+- **Run the ROUND CHECK (Phase 2) on the fixed head before you push**, with the
+  tests that "A round after the first" (below) names. A red gate is answered by
+  a change, never by a line that explains it away. Under `contract_docs:
+  strip_before_push` the round check also runs every gate marked `[deferred:
+  strip]` (#836): a lint rule that refuses prose comments checks the fix agents'
+  work here, not first in CI.
+- Under `ci`, then push the fix commit and read CI's run. Any test that turns
   red means the fix was not behaviour-preserving: return it to the
   implementer, never patch the test.
 - **Check rounds append to the same ledger.** One line per answer:
   `- r<k> <lens>: CR-<lens>-<n> resolved | not resolved (<what is still wrong>)`.
-  A structural follow-up CR gets a fresh ledger line, like round 1.
+  A defect that a check round returns gets a fresh ledger line, like round 1.
+
 **Keep the base worktree still.** From a lens launch until its return, never
 move the checkout of the base worktree `X` (no `checkout`, no detach, no
 `reset`) while any lens or agent reads it. Record `git -C <X> rev-parse HEAD`
@@ -351,29 +360,66 @@ throwaway worktree. Under the workflow, pass `baseRoot`, `baseHead` and
 with `base_moved: true`, its build-log line says `base-moved`, and you re-run
 that lens whole on its shard.
 
+### A round after the first
+
+The fix round after the sweep, and every round after it, touches only what its
+commits changed, because the rest already has its verdict. Every command and
+phase that runs a later round follows this section.
+
+- **Tests:** the selection the round's commits affect: the red-proof tests of
+  its fixes and the affected tests of the files it touched (the importer graph,
+  `phase-6`), widened to the whole packages changed under `tests.round_scope:
+  full`: `run_gates.py <gates file> --root <X> --round --affected-since <sha of
+  the last round's head> --build-log <live dossier>`, and `run_tests.py` for the
+  named tests. A base merge takes the same selection for the files it touched.
+  The profile's `tests.full_suite: every_round` is the one exception, because the
+  repository asked for it: each fixed head also gets the full suite's verdict
+  from the runner `SUITE-RUNNER:` names (`phase-6`).
+  A test file the round added or changed is scanned with `flake_risk.py --log
+  <live dossier> <files>`, and a marker is handled as `phase-6-conditional`,
+  "Investigate flake risk before mutation checks and review", says.
+- **Captures:** `proof_run.py capture --root <X> --dossier <ID> --phase after
+  --since`.
+- **Review:** check passes on the footprint of the requests fixed, never a new
+  sweep, and never `tests`: the compose call of "Spawn the round's reviewers"
+  (above, with its `--review-base <baseline>`) with `--set LENS=<pass> --set
+  ROUND=<k> --set PRIOR_CRS=<its requests> --set SCOPE=<their footprint>` and
+  without `--review-shard`. `PRIOR_CRS` says what each fix changed, because the
+  pass judges those lines only. Code no request asked for (a merge, a new commit, a surplus
+  fix path) gets a scoped review of those locations only (`phase-9`, step 1;
+  `review_shards.py --delta <from>..<to>`, called as `phase-9` shows).
+- **Fact gate:** on the files the round changed: `fact_gate.py --root <X> --base
+  <sha of the last round's head> --dossier <live dossier> --round <k> --crs
+  <X>/.agent-staging/reviews/r<k>_facts.md --log`.
+- **Full test run:** one, on the final head before the pull request
+  (`phase-9`, step 2: `SUITE-COMMAND` with `run_tests.py`, or the run
+  `SUITE-RUNNER:` names).
+
 ### The round setup
 
 | Round | Spawns | Who | Answers |
 |---|---|---|---|
-| **1 — sweep** | **2 per shard** (4 with `review.depth: deep`), **+1** `tests` when due, **+1** `proof` when proofs took captures (a separate spawn), concurrent | the passes of the plan on every shard | Fresh subject matter, the whole shard, **one read**. |
-| rest | 0–k, concurrent | a pass that left locations of its shard unread | those locations only (`--scope-rest`), once |
+| **1 — sweep** | **1 per shard** and the passes over the whole change (4 per shard with `review.depth: deep`), **+1** `tests` when due, **+1** `proof` when proofs took captures (a separate spawn), concurrent | the passes of the plan | Fresh subject matter, **one read**. |
+| rest | 0–k, concurrent | a pass that left locations unread | those locations only (`--scope-rest`), once |
 | proof | 0–k | `unit-test-author`, one per `DEFECT` | a failing test, `--expect red`, before the fix |
 | amend | 0–k | `unit-test-author` or `integration-test-author`, one per amended contract surface | the tests of the amended contract, before the fix |
 | fix | 1 per package | `implementer MODE: fix` | the merged open CRs, the open measured facts, proven defects, amended contract members, any arbitration |
-| — | 0 | you | the runner's verdict on the fixed head; red means the fix was not behaviour-preserving |
-| **2 — check** | **0–k**, concurrent | **only the passes with an open CR** | own CRs: resolved / not resolved |
+| — | 0 | you | the round's tests, and CI under `ci`, on the fixed head; red means the fix was not behaviour-preserving |
+| **2 — check** | **0–k**, concurrent | **only the passes with an open CR**, never `tests` | own CRs: resolved / not resolved |
 | fix | 1 per package | `implementer MODE: fix` | what is still open |
 | **3 — check** | **0–k**, concurrent | only the passes still open | same |
 | stop | — | — | escalate with the round history |
 
-**A pass with every CR resolved and no structural follow-up is done, and you
-never re-spawn it.** A clean sweep costs 2 spawns per shard (4 in the deep
-layout), and 1 for `tests` when due. One
+**A pass with every CR resolved and no new defect is done, and you never
+re-spawn it.** A clean sweep costs 1 spawn per shard and 1 per pass over the
+whole change (4 per shard in the deep layout), and 1 for `tests` when due. One
 pass filing, fixed and confirmed costs 2 more. Re-spawning a satisfied pass buys
 nothing — it has no question left to answer, and its one read is already spent.
 
 **Checkpoint after each round.** When a round's CRs are ruled, its fixes have
 returned and been verified, and the round's ledger lines are written,
+first keep its
+documents (`python3 ${PLUGIN_ROOT}/scripts/remove_worktree.py --root <main checkout> <X> --keep-reviews`), then
 call `phase_checkpoint` with `Phase 7 — round <n>`, `dossier`, the ledger lines as `log`, the
 round's owner note as `note`, and the hand-off: the head
 SHA, the open CRs per pass with their ledger ids, the open objections with
@@ -383,26 +429,30 @@ CRs from the ledger, not from this round's transcript.
 
 **Exit condition, three parts:**
 
-- Every pass, and `tests` when it ran, is at zero open CRs. A follow-up or an escalation leaves the
+- Every pass is at zero open CRs, and each `tests` CR has passed its repeat
+  (`phase-7-conditional`, "Check who may apply each CR"). A follow-up or an escalation leaves the
   ledger with its `NOTICED:` line, which the fact gate then holds.
-- `python3 ${PLUGIN_ROOT}/scripts/review_shards.py --coverage <live dossier>`
-  exits 0: every pass due on a shard returned a verdict with nothing unread.
+- `python3 ${PLUGIN_ROOT}/scripts/review_shards.py --coverage <live dossier> --root <X>`
+  exits 0: every pass the plan names returned a verdict
+  with nothing unread,
+  and every merge since the sweep has its delta on record and reviewed.
   Each `OPEN` line names a spawn that is still due, never a line for you to
   write.
 - `fact_gate.py` (the command above) exits 0 on the head the last fix round
   left: no measured fact, no `NOTICED:` line, no objection and no request
-  set aside is open. Run it after every fix round with `--round <k>` and `--crs
-  <X>/.agent-staging/reviews/r<k>_facts.md`: a fix can write a new fact.
+  set aside is open. After a fix round it takes the files the round changed
+  ("A round after the first"); the PR gate runs it over the whole change.
 **Budget: 2 fix rounds.** A CR still open after the second is never patched a
 third time by default. Re-triage each one explicitly, one ledger line each:
-`- r<k> <lens>: CR-<lens>-<n> retriaged <blocker|follow-up|escalate> — <why>`.
+`- r<k> <lens>: CR-<lens>-<n> retriaged <blocker|follow-up|escalate> — <why>`
+(`follow-up` only for a problem in code this change did not write).
 Take one more fix round only when every CR in it is still a blocker and the
 round is your recommendation; log it. If that round fails too, put the round
 history and the unresolved tensions to the owner as one question (`--kind
 uncertainty`).
 
 **The reviewers know they read once** — their prompt says so, and this budget
-is why. A reviewer that expects another sweep holds back marginal findings, and
+is why. A reviewer that expects another sweep holds findings back, and
 there is no sweep to hold them for.
 
 ### Closeout review — a second model family, once
@@ -435,9 +485,9 @@ it once, when the exit condition holds, on the final head, before Phase 8.
   never blocks the build.
 
 The reply is advice, not a verdict. Check each finding against the real code
-first, then triage it with the CR classes above; reject a speculative risk, an
-unrealistic edge case or style. One ledger line per finding:
+first, reject what does not meet the bar, then triage it with the CR classes
+above (`follow-up` only for code this change did not write). One ledger line per finding:
 `- closeout: CL-<n> <issue> — <path:line> — <blocker|follow-up|escalate> |
 rejected (<one-line reason>)`. Blockers go to one fix round, as above, and
-the round check and the runner's verdict close it. Do not run the reviewer a
+the round check and that round's tests close it. Do not run the reviewer a
 second time.

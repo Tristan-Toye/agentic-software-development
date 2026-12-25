@@ -200,9 +200,11 @@ same file became one package.
 
 Call `phase_checkpoint` for `Fix-deferred — Step 4 — Fix, test first`.
 
+First run `python3 <S>/restore_contract_docs.py --root <WT> --dossier <ID>`, and again with each package worktree `<WT>-<PKG>` as `--root`, so its agents read each contract in the code; a non-zero exit stops the round.
+
 This is /work-on's Phase 4 to 6 machinery without its contract and blind test
-authors: one worktree per fix package, the implementers running concurrently,
-the packages merged mechanically, and the merged batch proved once. No phase
+authors: two or more fix packages run concurrently in a worktree each and are
+merged mechanically, and the merged batch proved once. No phase
 file is read:
 
 1. `check_crs.py` on the document: `fix_deferred_prep.py` ran it and printed the
@@ -216,15 +218,16 @@ file is read:
    its CRs name and every proving-test path** (each CR's `Tests:` line), across
    projects. Packages whose CRs name the same file are **grouped into one
    package** (a `GROUPED:` line says which); nothing for you to merge by hand. A
-   CR no package owns is an `UNROUTED:` line (above). Each package has its own
-   worktree `<WT>-<PKG>` on its own branch (`fix/<ID>-deferred-<pkg>`), forked
-   from `<WT>`'s head; its payload's `TEST_COMMAND` is cheap: the proving test
+   CR no package owns is an `UNROUTED:` line (above). Two or more packages get a
+   worktree `<WT>-<PKG>` each on its own branch (`fix/<ID>-deferred-<pkg>`), forked
+   from `<WT>`'s head; one package works in `<WT>`, and a `SEQUENTIAL:` line says
+   why more than one does. A payload's `TEST_COMMAND` is cheap: the proving test
    plus compile, lint and the tests of its own package
    (`run_gates.py --round --round-kinds compile,lint --affected-since <fork>`), never
    the full gates. The fix payload is never composed or edited by hand, and never
    passes through your prompt.
 3. Call the `phase4-wave` workflow **once**, with the array in that JSON file as
-   `args`. The packages run concurrently, one implementer per worktree; the
+   `args`: one implementer per package; the
    spawn guard checks every payload before the launch and `verify_return.py`
    checks every return, so there is nothing to verify by hand. A returned
    implementer's `TOUCHED_BEYOND` path is ruled on by you: never another
@@ -250,7 +253,8 @@ file is read:
 
    It merges each package branch into `<WT>`'s branch, checking each diff
    against the package's owned paths first (the wave file carries them,
-   including the proving-test paths), and removes the package worktrees. A path
+   including the proving-test paths), and removes the package worktrees; it has
+   nothing to merge when every implementer worked in `<WT>`. A path
    outside the owned ones or a conflict stops with exit 2: you take over (read
    the printed paths, rule, never widen a package silently). A second wave (a
    held-back item, a ruling `B`) is a new `fix_deferred_prep.py` call, a new
@@ -275,16 +279,19 @@ proving). The dossier's `SUITE-COMMAND` and `SUITE:` lines say its suite mode:
   service-backed test may hold the stack lease for its own run, through
   `run_tests.py`.
 - **`ci`**: the same one focused local run, and CI is the verdict.
-- **`local`**: Phase 6's full `SUITE-COMMAND`, through `run_tests.py`.
+- **`local`**: the same one focused local run. The full `SUITE-COMMAND`
+  (`run_tests.py`) runs once, on the final head before Step 6; a failure is
+  handled like a red batch below. Under the profile's `tests.full_suite:
+  every_round` it is this run instead.
 
 Then ONE `run_gates.py` call, the **round check** (`--round --affected-since
 <fork sha>`, `--round-tests` for the new or affected test gates), in `<WT>`:
 compile, lint and format, the `[kind: check]` gates, the feature-axis compiles
 and the gates whose own files changed. The full gates are never run here; the
-pull request's CI is the full verification. The first time every new test is
-green, run the full service-free test suite once (not under `stub` mode, above),
-then the mutation check, then review; later rounds run the round check plus the
-full tests of the packages that round changed. A red CI job is compared with the
+pull request's CI is the full verification. When every new test is green, run
+the mutation check, then review (under `tests.full_suite: every_round`, and not
+under `stub`, run the full service-free suite once first). Later rounds follow
+`references/work-on/phase-7.md`, "A round after the first". A red CI job is compared with the
 base's CI only when it is doubtful the change caused it; else run that one gate
 locally. Every test and gate
 run goes through these two scripts, never a script of your own: their result
@@ -302,16 +309,16 @@ Step 6 as `--to-dossier`, run the batch once more for the rest, and go on.
 
 Call `phase_checkpoint` for `Fix-deferred — Step 5 — Review`.
 
-Run one review round with the passes `defects` and `design`, scoped to
+Run one review round with the passes `defects` and `reuse`, scoped to
 this branch's diff (`<fork>..HEAD` of `<WT>`). A fix is new code: `defects`
-reads it against the contract and the criteria, `design` against the
-structure around it. Compose each pass's payload with
+reads it against the contract and the criteria, `reuse` against the code that
+exists. Compose each pass's payload with
 `compose_payloads.py --kind reviewer --set LENS=<pass> --review-base <fork>`
 (the same call /work-on's Phase 7 makes), then call the `phase7-review`
 workflow **once** with `args` an array of one object per pass, exactly:
 
 ```
-{ "lens": "defects | design", "label": "r1 design", "round": 1,
+{ "lens": "defects | reuse", "label": "r1 reuse", "round": 1,
   "payloadPath": "<the linted reviewer final, absolute, under <WT>/.agent-staging/>",
   "payloadSha256": "<its hash>", "reportDir": "<WT>/.agent-staging/reviews" }
 ```
@@ -343,12 +350,12 @@ the round:
    or, only when it truly needs one, an owner question or its own dossier
    (`--to-dossier` in Step 6). Never "later".
 3. All direct fixes of the round go back through Step 4 together: one wave,
-   one merge, test first, and after it the round check (`run_gates.py --round
-   --affected-since`) plus the full tests of the packages the round changed,
-   never the full batch again.
+   one merge, test first, then the tests of a later round
+   (`references/work-on/phase-7.md`, "A round after the first").
 
-Then run the next review round (`"round": 2`, …) on the branch's whole diff. Repeat until a
-round returns no change request. A change request that a later round raises
+Then run the next review round (`"round": 2`, …) as `phase-7.md`, "A round
+after the first", says: check passes on the footprint of the requests fixed.
+Repeat until a round returns no change request. A change request that a later round raises
 again after its fix was merged did not converge: ask the owner about that one
 (Step 2's question form), and never loop on it. Each item fixed here goes to
 Step 6 like any direct item (`--fixed D-n=<sha>`), and the pull request body

@@ -70,7 +70,7 @@ import vr_extract  # noqa: E402
 import vr_graph  # noqa: E402
 import vr_map  # noqa: E402
 import vr_metrics  # noqa: E402
-from vr_ra import FAST_OPTIONS, RaClient, RaError  # noqa: E402
+from vr_ra import FAST_OPTIONS, RaClient, RaError, batch_limits  # noqa: E402
 
 VERSION = "1.0.0"
 DEFAULT_DIR = os.path.join("docs", "architecture")
@@ -349,7 +349,7 @@ def calls_layer(ws_root: str, pkgs: list, blobs: dict, store: Store, limit: floa
         save_pending()
         return finish()
     save_pending()
-    factory = ra_factory or (lambda root, t: RaClient(root, timeout=t, options=FAST_OPTIONS))
+    factory = ra_factory or (lambda root, t: RaClient(root, timeout=t, options=FAST_OPTIONS, **batch_limits()))
     try:
         ra_cm = factory(ws_root, index_limit)
         ra = ra_cm.__enter__()

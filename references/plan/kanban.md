@@ -23,7 +23,8 @@ takes is mechanical, never a feeling.
 When the plan is small enough for kanban (one implementer package, no shared
 interface change), write it **sized to the change**: keep `## Problem` (with
 evidence), `## Approach`, `## Contract`, `## Work packages` (one implementer row
-plus the `UT` and `IT` rows), `## Acceptance criteria` and `## Build log`.
+plus the `UT` and `IT` rows), `## Acceptance criteria`, `## Proof scenario` when
+a screen shows a criterion, and `## Build log`.
 `## Decisions` is optional: omit it when the register would be seven `n/a` rows. Quality scenarios
 and `Check:` fitness functions stay optional as in every plan; write one only
 when a criterion needs it. Do not pad a section to fill the template.

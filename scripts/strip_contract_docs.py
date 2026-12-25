@@ -258,7 +258,7 @@ def contract_surface(root: str, dossier: str) -> dict:
     """{"files": [...], "symbols": [{"file", "name"}]} of one dossier, plus "named", "prose" and "skipped"
     (see `_with_prose`). Reads the sibling `contract_surface.py` when present, else the dossier's
     `## Contract` blocks."""
-    return _with_prose(root, dossier, _surface_of_blocks(root, dossier))
+    return dict(_with_prose(root, dossier, _surface_of_blocks(root, dossier)), dossier=dossier)
 
 
 def _surface_of_blocks(root: str, dossier: str) -> dict:
@@ -671,7 +671,7 @@ def leftover_text(rel: str, text: str, base_text: str | None, names: set[str] | 
     if not lang:
         return []
     lines = text.split("\n")
-    base_set = {ln.strip() for ln in (base_text or "").split("\n") if ln.strip()}
+    base_set = {ln.strip() for ln in (base_text or "").split("\n")}
     out: list[Edit] = []
     for block in doc_blocks(lines, lang):
         if not on_surface(block, names):
@@ -713,7 +713,13 @@ def outstanding(root: str, surface: dict, base: str, ref: str | None) -> list[Ed
     """What a strip still owes: the planned edits plus every contract doc block left on disk."""
     found = plan(root, surface, base, ref)
     seen = {(e.file, e.line) for e in found}
-    return found + [e for e in leftovers(root, surface, base, ref) if (e.file, e.line) not in seen]
+    found += [e for e in leftovers(root, surface, base, ref) if (e.file, e.line) not in seen]
+    if surface.get("dossier"):  # a comment moved or renamed off the surface in a later round
+        import restore_contract_docs
+        seen = {(e.file, e.line) for e in found}
+        found += [e for e in restore_contract_docs.leaked(root, surface["dossier"], base, ref)
+                  if (e.file, e.line) not in seen]
+    return found
 
 
 # The languages the test authors write citations in (#747): the repository profiles' stacks. A citation
@@ -936,7 +942,8 @@ def _derive_dossier(root: str) -> str | None:
 
 def push_refusal(root: str) -> str | None:
     """The reason a push from `root` is refused, or None. Only under `contract_docs: strip_before_push`; the
-    committed HEAD is checked against the profile's base. Fails open: any error allows the push."""
+    committed HEAD is checked against the profile's base. Fails open: any error allows the push, except in a
+    worktree whose comments were restored."""
     try:
         if not _strip_mode(root):
             return None
@@ -944,7 +951,10 @@ def push_refusal(root: str) -> str | None:
         dossier = _derive_dossier(root)
         surface = contract_surface(root, dossier) if dossier else changed_surface(root, base, "HEAD")
         found = outstanding(root, surface, base, "HEAD")
-    except Exception:  # noqa: BLE001 - a guard never blocks on its own failure
+    except Exception as err:  # noqa: BLE001 - a guard never blocks on its own failure
+        import restore_contract_docs
+        if os.path.isfile(restore_contract_docs.state_file_or_empty(root)):
+            return f"contract-docs guard: the restored contract comments could not be checked ({err}); fix that first."
         return None
     if not found:
         return None
@@ -1212,6 +1222,12 @@ def selftest() -> int:
     check("shapes: a base comment and a lint directive are no leftover",
           leftover_text("z.ts", jsdoc_base, jsdoc_base, {"z"}) == []
           and leftover_text("d.ts", "// oxlint-disable-next-line x -- why\nexport const k = 1\n", "", {"k"}) == [])
+    blank_base = 'def f():\n    """One.\n\n    Two."""\n    return 1\n'
+    blank_head = blank_base.replace("return 1", "return 2")
+    check("shapes: a base docstring with a blank line is no leftover",
+          leftover_text("b.py", blank_head, blank_base, None) == [])
+    check("shapes: a new docstring with a blank line is a leftover",
+          len(leftover_text("b.py", blank_base, "def f():\n    return 1\n", None)) == 1)
     check("shapes: the single-line `// @invariant` form is no leftover",
           leftover_text("t.ts", "// @invariant z never throws\nexport function z(): void {}\n", "", {"z"}) == [])
 

@@ -27,6 +27,10 @@
 - **One verdict, one run.** The suite runner is decided at the contract
   commit (`SUITE-RUNNER:`), and every full-suite verdict from Phase 6 on
   comes from that runner's coverage-complete run on the relevant inputs.
+  Under the profile's `tests.full_suite: once` (default) that run happens one
+  time: CI's on each pushed head (`ci`), the `/stub` run (`stub`), or one local
+  run on the final head (`local`, Phase 9). Phase 6 and the fix rounds run the
+  tests named below, and "green" means those tests are green.
   Choose by actual coverage and repository policy: partial CI gates can run
   alongside a required full local suite. Under `SUITE-RUNNER: stub` this
   build owes no full-suite verdict: the integrated verdict is the `/stub`
@@ -61,8 +65,18 @@ only when the summary carries a `truncated` or `see log` marker, and then only
 the slice it points to; a green or fully listed failure needs no `grep`, `tail`
 or `cat` of the log, and no second run.
 
+**Which tests run.** Under `tests.full_suite: once` the first test round runs
+every test the build wrote plus the affected tests (the importer graph, below),
+in one focused `run_tests.py` call without `--build-log`, and skips the rest of
+the suite: under `local` log `FULL-SUITE: skipped — disabled by repo profile
+(tests.full_suite); it runs on the final head, Phase 9`. Under `ci` these tests
+run locally before the push too; CI's run is the verdict and holds the full
+suite. A later round, and a base merge, runs the selection of `phase-7`, "A
+round after the first". CI under `ci` still runs what it runs on each push.
+
 **The verdict comes from the runner `SUITE-RUNNER:` names (Phase 2), once
-per head, never twice.** Under `ci`: sync first (below). Under the profile's
+per head, never twice.** Under `local` with `tests.full_suite: once` there is
+no runner verdict before Phase 9. Under `ci`: sync first (below). Under the profile's
 `contract_docs: strip_before_push`, strip before the first push, in this
 order: `python3 ${PLUGIN_ROOT}/scripts/strip_contract_docs.py --root <X>
 --dossier <ID>` (it prints each comment it removes, and the `@invariant` and
@@ -101,7 +115,11 @@ a line the digest names. With `--log` it appends `SUITE: ci run <url> on <sha> �
 that did not start, or that failed before the suite ran — a checkout error,
 a missing secret, a cache step — is not a verdict: exit-2 semantics. Fix the
 CI wiring on your branch, or fall back to `local` for this head and log why.
-**`vacuous` is not green.** `wait_ci.py` exits 9 (the runner sends `CI RESULT <N>: vacuous <check names>`) when no check ran a job: every check was skipped, for example a PR stacked on a feature branch whose quality workflow triggers only on pull requests into the main branch. Nothing was verified. Never log `CI: green`; log `CI-COVERAGE: vacuous — <check names> skipped; evidence: <the local round checks that ran>` and do not wait on that head again. Phase 9 states it in the PR description.
+**`vacuous` is not green.** `wait_ci.py` exits 9 (the runner sends `CI RESULT <N>: vacuous <check names>`) when no check ran a job: every check was skipped, for example a PR stacked on a feature branch whose quality workflow triggers only on pull requests into the main branch. Nothing was verified. Never log `CI: green`; log `CI-COVERAGE: vacuous — <check names> skipped; evidence: <the local round checks that ran>` and do not wait on that head again. The full `SUITE-COMMAND` then runs once, locally, on the final head (Phase 9, step 2). Phase 9 states it in the PR description.
+**Restore the comments after a stripped push.** Run `python3
+${PLUGIN_ROOT}/scripts/restore_contract_docs.py --root <X> --dossier <ID>`, so
+every later round reads each contract in the code; a non-zero exit stops the
+round before it commits or pushes.
 **A repository-declared recovery is not a question.** A repo can declare, in
 `.agentic/ci-recover.json`, a check that only its own command clears (the sealed
 secrets backup lacking a name this change made required: the command reseals it in
@@ -143,10 +161,10 @@ feature-flag variants where needed), compile, lint and format, the `[kind:
 check]` gates (each runs on every changed tree, whatever `--affected-since`
 selects), the feature-axis compiles, and the self-tests or script gates
 whose own files changed. Release the slot while it runs. The first time all new
-tests are green, run the full service-free test suite once, then the mutation
-check, then review. Later rounds run the round check plus the full tests of the
-packages that round changed. The push runs nothing extra. The final head gets
-the round check over the whole change (Phase 9, step 2).
+tests are green, run the mutation check, then review; under
+`tests.full_suite: every_round` run the full service-free test suite once before
+them. Later rounds follow `phase-7`, "A round after the first". The push runs nothing extra. The final head gets the round check over
+the whole change (Phase 9, step 2).
 
 **A red gate is answered by a change, never by a sentence.** The PR gate reads
 the newest `GATES: run` line on the final source tree and refuses a red one,
@@ -165,7 +183,7 @@ whatever the build log says beside it.
 
 Detail: `ref_section` with `phase-6-conditional` and the heading "First, check whether the target branch has moved, and sync now". (before you arbitrate anything.)
 
-**After a sync that merged a moved base, census the merged-in files before the next suite run.** Run the Phase 3 `CENSUS:` searches again over `git diff --name-only <pre-sync head>..HEAD` and route each hit like Phase 3: an owner per hit, a test file to the test-author correction, a harness script a row-4 fix. Log `CENSUS-SYNC: <files the merge added or changed> — <literal searched> — <hits and owner | none>` before the next `SUITE:` line; `validate_pipeline.py` warns on a `SYNC: merged` line followed by a `SUITE:` line with no `CENSUS-SYNC:` between them.
+**After a sync that merged a moved base, census the merged-in files before the next suite run.** Run the Phase 3 `CENSUS:` searches again over `git diff --name-only <pre-sync head>..HEAD` and route each hit like Phase 3: an owner per hit, a test file to the test-author correction, a harness script a row-4 fix. Log `CENSUS-SYNC: <files the merge added or changed> — <literal searched> — <hits and owner | none>` before the next `SUITE:` or `GATES: run` line; `validate_pipeline.py` warns on a `SYNC: merged` line followed by a `SUITE:` or `GATES: run` line with no `CENSUS-SYNC:` between them.
 
 **Rule on the whole round, then correct once per package.****Run the repository's autofix before arbitrating a lint or format finding on a
 test file (#859).** Blind test authors cannot run the linter. When the gates
@@ -190,6 +208,16 @@ covering all of it, and write every failing assertion into the `CORRECTION:`
 one a contract change broke, `whole_value_census.py` (Phase 2) names the
 assertions before the first run.
 
+**A fault of the test file itself is not an arbitration.** A failure caused by
+the file's own set-up (a fixture, mock, import, data builder or environment it
+builds), lint, types or format goes back to its author with the error, with at
+most one build-log line for each file: `TEST-FAULT: <test file> — <first error
+line>`. It gets no `ARBITRATION:` line and is never a referee question. Send it
+with the round's test-author correction; `check_test_return.py --root <X> --base
+<contract commit> --test-file <file> --gates <gates file>` shows its lint and
+type errors (no `--test-one`: the bodies are filled, and its output would show
+the author an implementation).
+
 **Rule on the whole round, then correct once per package.** Collect every
 failing test of the round before you rule on any; rule on each one by the
 table; then group the corrections by owning package (a failing test belongs
@@ -209,7 +237,7 @@ the referee is the dossier's `## Contract` section, not the files:
 | The test asserts something the contract does not promise | **the test** | Re-spawn the test author (once per package, carrying every test of the round it must correct) with a corrected payload by the Phase 4 mechanic: it reads the file, then rewrites it whole with one `Write`. Never edit the test yourself — you have read the implementation, so you are exactly the wrong party to fix a test. **A re-spawn of a pre-existing test's author** — its hoisted expected value is assertion-bearing, so you may not edit it — carries `FAILURES:` (the failing output, verbatim) and `CORRECTION:` (the ordered edits: read the whole file, then `Write` it back with exactly those changes, nothing else) instead of folding the fix into `DELIVERY_CHANGE` (`references/payloads/integration-test-author.md`). Compose it again with the script: `.agent-staging/sealed-paths.txt` is rewritten, and the integration author's hook keeps refusing the implementation files the merge filled. |
 | The implementation does not do what the contract promises | **the implementation** | Re-spawn the implementer for that package once in `MODE: fix`, with every failure of the round in that package, working in `X` directly — its own worktree is gone (Phase 5) and the tests are committed, so blindness no longer applies. The failure output travels as `FAILURES:` in the payload (`references/payloads/implementer.md`); `CRS:` carries any review change requests still open for it, or is omitted. Compose it with one line: `python3 "${PLUGIN_ROOT}/scripts/compose_payloads.py" --kind implementer --set MODE=fix --failures-from <log> --dossier <live dossier> --root <X> --host claude --out <X>/.agent-staging/payloads/<id>.md --test-command '<verified command>'`. A test-author correction uses the Phase 5 line. A bad call prints its own usage; never run `--help`. **It runs alone in `X`**: never concurrently with a test author editing uncommitted files there — commit the author's work first, or wait for it. The recorded fix implementer saw the test file change under its `TEST_COMMAND`, reverted it with `git checkout --`, and destroyed a whole uncommitted fix round. |
 | The contract is ambiguous enough to justify both readings | **you** | Before rewriting a sentence on a member that delegates to a third-party library, read the library at the pinned version and cite `lib=<path>:<line>@<version>` on the `ARBITRATION:` line; a rewrite with no library line is not a ruling. Fix the contract (and `PROMISE_CHECKLIST`, if a unit promise is involved) in the files and the dossier (after a strip: in the dossier only, never as a doc comment in a file), commit on `X`, re-spawn the affected test author onto its file (Phase 4), and re-spawn **both** sides. |
-| The test fails on harness noise — a compile error, a missing fixture, an import | nobody | Fix the harness yourself. It is mechanical. |
+| The test fails on harness noise outside its own file — shared support or configuration: a compile error, a missing fixture, an import | nobody | Fix the harness yourself. It is mechanical. |
 | The failure reproduces on the **target branch at the merge-base**, untouched by this build | nobody — **upstream** | Prove it first (below), then fix it on your branch to keep green, log `UPSTREAM:` with the proof, and say in the PR description that the fix belongs upstream independently of this change. |
 | The failure is **intermittent** — `FLAKY` in a repeat run, or a red that a rerun of the same head turns green | **unknown until the mechanism is found** | Find the race (below), then rule on the mechanism: rows 1–3, or row 5 with a repeated proof. Never "nobody", and never a rerun until green. |
 
@@ -224,9 +252,8 @@ unsound against its documentation (Vikram et al.).
 
 **Row 1 is two rulings with one action.** Name which on the line: **1a** — the test
 asserts beyond the contract (an exact type, the whole set, an extra order, a value the doc
-comment leaves open): a contract-quality signal, reported with row 3. **1h** — the test's
-fixture, environment or a stale expectation is wrong (a seam the repo refuses, a missing CI
-dependency, a literal the contract commit changed) and you may not edit it because it feeds
+comment leaves open): a contract-quality signal, reported with row 3. **1h** — the test holds a
+stale expectation (a literal the contract commit changed) and you may not edit it because it feeds
 an assertion: harness craft, not contract quality. Both re-spawn the test author, as the table
 says. A bare `row 1` is the old label; write 1a or 1h.
 
@@ -244,7 +271,7 @@ reads for ADRs: `python3 scripts/build_records.py decision add <ID> --decision
 `phase-proofs` and the heading "Phase 6 — after: prove the green head". The
 integration-test proof, the after capture and its check land before the review.
 
-Marked files also get `flake_loop.py` (repeated, throttled runs of their tests). Detail: `ref_section` with `phase-6-conditional` and the heading "Investigate flake risk before mutation checks and review". (once the verdict is green; it sets `status: review`.)
+Scan the test files for flake risk. `flake_loop.py` (repeated, throttled runs) is off unless the profile's `tests.flake_loop` is `final_head`, and then runs in Phase 9 only; off, log `FLAKE-LOOP: skipped — disabled by repo profile (tests.flake_loop)`. Detail: `ref_section` with `phase-6-conditional` and the heading "Investigate flake risk before mutation checks and review". (once the verdict is green; it sets `status: review`.)
 
 ### Triggered parts — read the section only when its trigger fires
 
@@ -258,9 +285,10 @@ Marked files also get `flake_loop.py` (repeated, throttled runs of their tests).
 - A ruling of row 3 (ambiguous contract): "Row 3 is a lesson, not just a count".
 
 **Checkpoint after each arbitration round.** A round ends when its rulings are
-written, its re-spawns have returned and been verified, and the runner's
-verdict on the new head is in `## Build log` (`wait_ci.py --log` or
-`run_tests.py --build-log` put it there). Then call `phase_checkpoint` with
+written, its re-spawns have returned and been verified, and the round's result
+on the new head is in `## Build log` (the runner's verdict where one is due:
+`wait_ci.py --log` or `run_tests.py --build-log` put it there; else the round
+check's `GATES:` line). Then call `phase_checkpoint` with
 `Phase 6 — round <n>`, `dossier`, the round's `ARBITRATION:` lines as `log`, the round's owner
 note as `note`, and the hand-off: the head SHA, the verdict counts, every
 ruling so far with its site (the repeat-fingerprint needs them), the rounds
@@ -286,7 +314,7 @@ question wearing an arbitration costume.
 
 Detail: `ref_section` with `phase-6-conditional` and the heading "Mutation check: default on, scale it honestly". (the moment the suite first goes green.)
 
-**Each local or VM round in one call.** When the round's verdict comes from a local or VM run (not `ci`), run it through `test_round.py`, from the build worktree X (`<ID>` is the bare dossier ID, e.g. `W-014`; `<N>` the round number): `python3 "${PLUGIN_ROOT}/scripts/test_round.py" --dossier <ID> --worktree <X> --round <N> [--gates <gates file>] [--run-tests-arg=<run_tests.py flag> ...] --log <live dossier> -- <the suite command>`; a VM round passes `run_tests.py`'s VM flag through `--run-tests-arg`, its value joined with `=`. It runs the gates and the suite once (through `run_gates.py` and `run_tests.py`, so the `SUITE:` line still lands in the build log), and prints per-failure evidence: file, package, kind hint, first line, and whether the same file failed in an earlier round (the repeat-fingerprint above). It never rules: arbitrating each failure stays yours. Exit 0 green, 1 failures (evidence printed), 2 a surprise: a suite that exits non-zero with no parseable failure, or a missing flag. On 2, read its `stopped at` line and run the round by hand with `run_gates.py` and `run_tests.py` as above. Copy the command whole.
+**Each local or VM round in one call.** When the round's tests run locally or in a VM (under `every_round`: not `ci`), run it through `test_round.py`, from the build worktree X (`<ID>` is the bare dossier ID, e.g. `W-014`; `<N>` the round number): `python3 "${PLUGIN_ROOT}/scripts/test_round.py" --dossier <ID> --worktree <X> --round <N> [--gates <gates file> --affected-since <sha of the last round's head>] [--run-tests-arg=<run_tests.py flag> ...] --log <live dossier> -- <the round's test command>` (under `tests.full_suite: once` the focused command of "Which tests run"; the gates step is then the round check and no `SUITE:` line is written); a VM round passes `run_tests.py`'s VM flag through `--run-tests-arg`, its value joined with `=`. It runs the gates and the tests once (through `run_gates.py` and `run_tests.py`; under `every_round` the `SUITE:` line lands in the build log), and prints per-failure evidence: file, package, kind hint, first line, and whether the same file failed in an earlier round (the repeat-fingerprint above). It never rules: arbitrating each failure stays yours. Exit 0 green, 1 failures (evidence printed), 2 a surprise: a suite that exits non-zero with no parseable failure, or a missing flag. On 2, read its `stopped at` line and run the round by hand with `run_gates.py` and `run_tests.py` as above. Copy the command whole.
 
 ## Phase 6b — Stress test through the real entry points
 
@@ -344,6 +372,6 @@ promise is the scenario's error (log `STRESS: <id> withdrawn — <why>`); a
 broken promise is row 2, and the scenario and its evidence travel as
 `FAILURES:`; a case the contract leaves open is row 3. The round counts
 against the arbitration budget and the repeat-fingerprint. On the fixed head,
-run the round check and the runner's verdict, then run each failed scenario
-once more. Then call `phase_checkpoint` with `Phase 6b — stress test`, the
+run the round check and the round's tests ("Which tests run"), then run each
+failed scenario once more. Then call `phase_checkpoint` with `Phase 6b — stress test`, the
 `STRESS:` lines as `log`, and `NEXT: Phase 7`.

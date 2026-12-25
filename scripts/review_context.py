@@ -24,11 +24,18 @@ them is, each entry small enough to scan and precise enough to open with one too
     review packet     contract-diff and coupling-delta, when the visual-review graph exists
     facts             per `rf_*.py` producer present beside this script: its summary line, the
                       question sets it is for, and its first locations
+    known items       the measured facts `fact_gate.py` holds open: the fix round has them, so no
+                      pass files them again
+
+Its first section is the map of the whole change, so a pass on one part knows what the other parts
+hold: every shard of the plan with its files, and for each file the added lines and the members
+they add or change. Then the other scope files.
 
 It is written once, under `<root>/.agent-staging/review-context/<ID>.md`, and every pass of
 every round gets the same path (`CONTEXT_MAP`). A second call with the same scope reuses
-the file; it is rebuilt only when the list of scope files changed (a fix added a file) or
-with `--force`.
+the file; it is rebuilt only when the list of scope files or the shard plan changed or
+with `--force`. The `Known items` section alone is written again on every call, from what
+`fact_gate.py` kept for this commit.
 
 # Usage
 
@@ -112,6 +119,82 @@ def scope_paths(root: str, base: str, head: str, scope_file: str | None) -> list
 
 def scope_key(paths: list[str]) -> str:
     return hashlib.sha256("\n".join(paths).encode()).hexdigest()[:16]
+
+
+# Past this many sharded files the map drops the member names, never a file.
+MEMBER_FILES = 150
+MEMBERS_PER_FILE = 6
+
+
+def sweep_shards(root: str, base: str, head: str, shards_file: str | None) -> list[list[str]]:
+    """The files of each shard: from the sweep's plan file (SHARDS_FILE, else the one Phase 7 writes), else the
+    partition `review_shards.py` would make."""
+    import review_shards
+    for path in (shards_file, os.path.join(root, ".agent-staging", "reviews", "shards.json")):
+        if not path or not os.path.isfile(path):
+            continue
+        try:
+            plan = json.loads(read(path))
+            if "key" not in plan:  # a delta plan holds a part of the change
+                return [[str(f["path"]) for f in shard["files"]] for shard in plan["shards"]]
+        except (ValueError, KeyError, TypeError):
+            continue
+    changed = review_shards.numstat(root, base, head)
+    kept = {p: max(n, 0) for p, n in changed.items() if not review_shards.left_out_reason(p, n)}
+    lines, files = review_shards.limits(root, None, None)
+    return review_shards.partition(kept, files, lines)
+
+
+def changed_members(root: str, head: str, path: str, lines: set[int]) -> list[str]:
+    """The innermost items of PATH at HEAD that hold an added line; [] for a file no parser reads."""
+    import code_nav
+    import rf_observables
+    if os.path.splitext(path)[1].lower() not in rf_observables.EXTS:
+        return []
+    try:
+        lang, source, items = rf_observables.parse_text(path, git(root, "show", "%s:%s" % (head, path))[:code_nav.MAX_FILE_BYTES])
+    except (ValueError, code_nav.Unusable, SyntaxError, IndexError, RecursionError):
+        return []
+
+    def walk(found: list) -> list[str]:
+        out: list[str] = []
+        for item in found:
+            span = range(source.line(item.head), source.line(max(item.end - 1, item.head)) + 1)
+            if lines.isdisjoint(span):
+                continue
+            out += walk(item.children) or [item.qname]
+        return out
+
+    return list(dict.fromkeys(walk(items)))
+
+
+def change_map(root: str, base: str, head: str, shards_file: str | None) -> tuple[list[str], set[str]]:
+    """(one row per sharded file: shard, path, added lines, members; the sharded paths)."""
+    import review_signals
+    shards = sweep_shards(root, base, head, shards_file)
+    _paths, added = review_signals.added_lines(root, base, head)
+    total = sum(len(group) for group in shards)
+    rows = []
+    for n, group in enumerate(shards, 1):
+        for path in group:
+            lines = added.get(path, set())
+            names = changed_members(root, head, path, lines) if lines and total <= MEMBER_FILES else []
+            shown = ", ".join(names[:MEMBERS_PER_FILE]) + (" (+%d)" % (len(names) - MEMBERS_PER_FILE) if len(names) > MEMBERS_PER_FILE else "")
+            rows.append("s%d %s +%d%s%s" % (n, path, len(lines), " lines %s" % spans(lines) if lines else "",
+                                            ": " + shown if shown else ""))
+    return rows, {path for group in shards for path in group}
+
+
+def spans(numbers: set[int], limit: int = 6) -> str:
+    """`12-40,88`: the numbers as ranges, the first LIMIT shown."""
+    out: list[list[int]] = []
+    for n in sorted(numbers):
+        if out and n - out[-1][1] <= 4:
+            out[-1][1] = n
+        else:
+            out.append([n, n])
+    shown = ",".join(str(a) if a == b else "%d-%d" % (a, b) for a, b in out[:limit])
+    return shown + (",+%d more" % (len(out) - limit) if len(out) > limit else "")
 
 
 def needles(paths: list[str]) -> dict[str, str]:
@@ -281,7 +364,6 @@ PRODUCERS = (
     ("rf_value_sets.py", [], "architecture, simplicity", True),
     ("rf_suppressions.py", [], "architecture, security", True),
     ("rf_dependencies.py", [], "simplicity, security", True),
-    ("rf_ts_semantics.py", [], "correctness, simplicity", True),
     ("rf_cochange.py", [], "architecture, simplicity", True),
 )
 FACT_ROWS = 12
@@ -318,11 +400,41 @@ def facts(root: str, base: str, head: str, dossier: str | None = None) -> tuple[
     return rows, count
 
 
+def known_items(root: str, base: str, head: str, dossier: str) -> list[str]:
+    """The open measured facts of `fact_gate.py`, one row each: what its last run on this commit kept, else a run
+    now, kept for the next pass. What a reviewer or the build log raised stays out."""
+    try:
+        import fact_gate
+        sha = git(root, "rev-parse", head).strip()
+        try:
+            kept = json.loads(read(fact_gate.known_file(root, dossier)))
+        except (OSError, ValueError):
+            kept = {}
+        if kept.get("head") != sha:
+            res = fact_gate.judge(root, base, head, read(dossier))
+            fact_gate.save_known(root, dossier, head, res)
+            kept = {"rows": fact_gate.known_rows(res)}
+    except Exception as err:
+        return ["not measured: %s: %s" % (type(err).__name__, str(err)[:160])]
+    return more(kept["rows"]) if kept["rows"] else ["none"]
+
+
+def block(title: str, how: str, rows: list[str]) -> str:
+    return "## %s\n\n%s\n\n%s\n" % (title, how, "\n".join("- " + r if not r.startswith(("* ", "  ")) else r for r in rows))
+
+
+KNOWN_HEADING = "## Known items"
+
+
+def known_block(rows: list[str]) -> str:
+    return block(KNOWN_HEADING[3:], "Scripts found these and the build answers each: do not report one again.", rows)
+
+
 # ------------------------------------------------------------------------------------ assembly
 
 
 def build(root: str, dossier: str, base: str, head: str, scope_file: str | None, out: str | None,
-          force: bool = False) -> tuple[str, str]:
+          force: bool = False, shards_file: str | None = None) -> tuple[str, str]:
     """Write (or reuse) the map; returns (path, summary line)."""
     root = os.path.abspath(root)
     ident = dossier_id(dossier)
@@ -332,8 +444,16 @@ def build(root: str, dossier: str, base: str, head: str, scope_file: str | None,
     path = out or os.path.join(root, OUT_REL, ident + ".md")
     out_dir = os.path.dirname(os.path.abspath(path))  # the packet files sit beside the map
     paths = scope_paths(root, base, head, scope_file)
-    key = scope_key(paths)
+    mapped, sharded = change_map(root, base, head, shards_file)
+    key = scope_key(paths + [row.split(" ", 2)[0] + " " + row.split(" ", 2)[1] for row in mapped])
     if not force and os.path.isfile(path) and ("<!-- scope: %s -->" % key) in read(path)[:400]:
+        # Every round has other open facts, so this section alone is written again. Several passes compose at once.
+        old = read(path)
+        new = old.split("\n" + KNOWN_HEADING + "\n")[0] + "\n" + known_block(known_items(root, base, head, dossier))
+        if new != old:
+            with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=out_dir, delete=False) as fh:
+                fh.write(new)
+            os.replace(fh.name, path)
         return path, "CONTEXT-MAP: %s — reused (scope unchanged)" % os.path.relpath(path, root)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     wanted = needles(paths)
@@ -344,9 +464,7 @@ def build(root: str, dossier: str, base: str, head: str, scope_file: str | None,
     u_rows, u_n = mutants(read(dossier))
     p_rows, p_n = packet(root, ident, base, head, out_dir)
     f_rows, f_n = facts(root, base, head, dossier)
-
-    def block(title: str, how: str, rows: list[str]) -> str:
-        return "## %s\n\n%s\n\n%s\n" % (title, how, "\n".join("- " + r if not r.startswith(("* ", "  ")) else r for r in rows))
+    k_rows = known_items(root, base, head, dossier)
 
     text = "\n".join([
         "# Context map — %s" % ident,
@@ -356,7 +474,9 @@ def build(root: str, dossier: str, base: str, head: str, scope_file: str | None,
         "finding depends on it; cite what you opened. Nothing here is a finding, and a location outside",
         "`SCOPE` stays out of scope.",
         "",
-        block("Scope files (%d)" % len(paths), "The files the change touched, plus the callers `SCOPE` names.", more(paths)),
+        block("Scope files (%d)" % len(paths), "The map of the whole change: each file under its shard (`s<n>`), with its added "
+              "lines and the members they add or change. Open any of them. A file with no shard (a test, a document, a caller "
+              "`SCOPE` names) is listed last.", mapped + more([p for p in paths if p not in sharded])),
         block("Architecture diagrams", "Open with `arch_find` (query: the path or a symbol; diagram: the stem). "
               "A diagram shows the boundary and the call order a change must keep.", d_rows),
         block("Product model", "Open with `doc_section` on the path and the heading. The product's concepts, "
@@ -370,6 +490,7 @@ def build(root: str, dossier: str, base: str, head: str, scope_file: str | None,
         block("Review packet", "Mechanical facts from the change's graph: public signature changes and new dependencies. "
               "Read the JSON file with a line limit.", p_rows),
         block("Facts", "What the build measured on this change, each tagged with the question sets it is for: read the ones tagged with a set of yours (`QUESTION_SETS`). Each is a place to look, never a finding. A line that says no data or skipped means that check did not run, not that the code is clean.", f_rows),
+        known_block(k_rows),
     ])
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(text)
@@ -437,8 +558,19 @@ def selftest() -> int:
         check("a product-model section is matched by directory", "Retries (paths under crates/core/src/)" in text and "Billing" not in text, text)
         check("phase-7 and all-phase rules are listed, the scope one starred",
               "* LRN-0001  Bound every retry" in text and "  LRN-0003  Never log a secret" in text and "LRN-0002" not in text, text)
+        check("the map lists each file under its shard with its added lines and changed members",
+              "- s1 crates/core/src/retry.rs +1 lines 1: retry" in text, text)
         check("the mutation line is carried without the rest of the build log", "M3 SURVIVED" in text and "SUITE: green" not in text, text)
+        check("the known items section is written", "## Known items" in text and "not measured" not in text.split("## Known items")[1], text)
         check("a missing source says why", "review_ledger.py is not installed" in text or "REVIEW-LEDGER" in text, text)
+        import fact_gate
+        kept = fact_gate.known_file(td, dossier)
+        with open(kept, "w", encoding="utf-8") as fh:
+            json.dump({"head": g("rev-parse", "HEAD").strip(), "rows": ["twin  a.rs:1  the round's own item"]}, fh)
+        _again, said = build(td, dossier, base, "HEAD", None, None)
+        now = read(path)
+        check("a reused map lists the known items of the current run, once, and keeps the other sections",
+              "reused" in said and "the round's own item" in now and now.count("## Known items") == 1 and "## Facts" in now, now)
         check("the packet section reports a skip, never a crash", "contract-diff.json skipped" in text or "contract-diff.json " in text, text)
 
         _, again = build(td, dossier, base, "HEAD", None, None)

@@ -215,8 +215,9 @@ share a test and the count of test lines you wrote.
 ## Stability — the flow test passes or fails the same way on every run
 
 Real dependencies make an integration test slow and shared, and that is
-where most flaky tests come from. The orchestrator repeats the whole suite
-under load before review, so a race you leave in costs an arbitration round.
+where most flaky tests come from. The suite runs on a busy host, and a
+repository may repeat your marked tests under load, so a race you leave in
+costs an arbitration round.
 
 - **Never sleep to wait for a flow to finish.** Wait on the observable exit
   point: the response, the row, the message. Poll it with a deadline when the

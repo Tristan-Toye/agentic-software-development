@@ -13,12 +13,19 @@ before the rules existed stays valid:
   frame_review:       with `review.frame_reviewers` not empty, `ready` needs front matter `frame_review: required|not-needed`
                       (`not-needed` needs `frame_review_reason:`); `required` needs a `FRAME-REVIEW (<date>): <handle> —
                       approved|waived by owner` build-log line.
+  split rule:         (from SHAPE_SINCE) a `Size:` estimate above the profile's `plan.split_lines` needs a `CONFIRM`
+                      row marked `SPLIT:`; at `ready` its ruling is `keep whole — <reason>` (after a split the
+                      estimate is the first slice's own).
+  proof scenario:     (from SHAPE_SINCE) a criterion tagged `env: gui`, or a path that a package owns (test packages
+                      apart) in the profile's `proofs.gui.paths`, needs `## Proof scenario` with its data set, an entity
+                      row, journeys that each reach a second screen (`→`) and a `Phone width:` line. Any other screen
+                      change is the plan reviewer's to find.
 
 No check asks for an `Existing surfaces:`, `Built-in:` or `Registries:` line: a line that is present does not show
 that the search was made. The plan reviewer reads what the plan wrote and opens the code
 (`reviewer-lenses/plan.md`, lenses 11 and 12), and the measured facts below come from the code itself.
 
-Size is a record, never a rule: no check here reads a line count against a number. When `## Approach` states an
+The size of a built change is a record: no PR check reads it against a number. When `## Approach` states an
 estimate (`Size: ~<n> production lines`, optional), the PR gate writes what the change measured beside it
 (`SIZE: built <n> production lines (estimate <n>)`, `built_line`), and `plan_gates.py size` tells a planner what the
 estimates of this repository came to.
@@ -41,6 +48,10 @@ The PR-time checks (`pr_problems`) read the dossier, the PR description and `git
                       (`final_run_problems`). The check reads only lines that scripts write: `GATES: run ...`
                       (`run_gates.py --build-log`), `SUITE: ci run ...` (`wait_ci.py --log`) and `SUITE: local ...`
                       (`run_tests.py --build-log`). A sentence in the build log does not answer a red line.
+                      The full suite itself, by `SUITE-RUNNER:`: `local` needs a green `SUITE: local` line on
+                      that tree (none when the log records no `SUITE-COMMAND` and no test gate), `ci` a CI run
+                      there (or that local line when CI ran no check), `stub` a `SUITE: stub-deferred` line, a
+                      green local line or a CI run with a passed check, each on that tree.
   Review coverage     every pass the shard plan asks for returned complete on every shard (`review_problems`).
                       The check reads the `REVIEW-SHARDS:` line (`review_shards.py --log`) and the `REVIEW-LENS:`
                       lines (`verify_wave.py`, one per return). A build log with no shard plan is a problem
@@ -68,6 +79,8 @@ sys.path.insert(0, HERE)
 
 SINCE = "2026-12-13"
 REVIEW_SINCE = "2026-12-18"
+SHAPE_SINCE = "2026-12-27"   # the split rule and the proof scenario; after the /plan runs in flight at the change
+DEFAULT_SPLIT_LINES = 6000
 HISTORY_MIN = 5     # finished changes with a measured size before the record says what to expect of an estimate
 DEFAULT_TEST_RATIO = 1.5
 WHY_NOT_HEADING = "## Why not the built-in / simplest option"
@@ -202,12 +215,67 @@ def frame_problems(fm: dict, log: str, reviewers: list[str]) -> list[str]:
             "(or `waived by owner`) from a handle of `review.frame_reviewers`"]
 
 
-def plan_problems(fm: dict, sec: dict, *, ready: bool, reviewers: list[str]) -> list[str]:
+def split_problems(approach: str, decisions: str, limit: int | None, *, ready: bool) -> list[str]:
+    """An estimate above `plan.split_lines` needs the `SPLIT:` row; at `ready`, kept whole with a reason."""
+    estimate = estimate_of(approach)
+    if limit is None or estimate is None or estimate <= limit:
+        return []
+    rows = [row for kind, row in decision_rows(decisions) if kind == "CONFIRM" and "SPLIT:" in row]
+    over = f"the `Size:` estimate {estimate} is above `plan.split_lines` {limit}"
+    if not rows:
+        return [f"{over}: add a CONFIRM row `SPLIT: <slices along user journeys>` (`/plan` Phase 3, \"Scope\")"]
+    if ready and not any(re.search(r"keep whole\s*[—–:-]+\s*[^\s|]", r.strip().strip("|").split("|")[-1]) for r in rows):
+        return [f"{over}: split this dossier and restate its `Size:`, or record `owner <date>: keep whole — <reason>` "
+                "in the `SPLIT:` row's Ruling"]
+    return []
+
+
+def screen_path(sec: dict, gui_paths: list[str]) -> str | None:
+    """The first path a work package owns, test packages apart, that `proofs.gui.paths` names as a screen's file."""
+    if not gui_paths:
+        return None
+    import driver_common
+    import plan_flow
+    import proof_run
+    rows = driver_common.parse_package_rows(sec.get("## Work packages", ""))
+    return next((p for r in rows if not plan_flow.is_test_row(r["label"]) for p in r["owned"]
+                 if proof_run.glob_hit(p, gui_paths)), None)
+
+
+def scenario_problems(sec: dict, gui_paths: list[str]) -> list[str]:
+    """A change a screen shows needs `## Proof scenario`: data, entity rows, journeys, phone width."""
+    import review_shards
+    screen = screen_path(sec, gui_paths)
+    if not screen and not review_shards.gui_criterion("## Acceptance criteria\n" + sec.get("## Acceptance criteria", "")):
+        return []
+    text = sec.get("## Proof scenario")
+    if text is None:
+        why = f"a package owns the screen file `{screen}`" if screen else "a criterion is tagged `env: gui`"
+        return [f"{why}: add `## Proof scenario` (`formats/dossier.md`)"]
+    out = []
+    if not line_value(text, "Data"):
+        out.append("`## Proof scenario` has no `Data:` line that names the demo data set")
+    table = [ln for ln in text.splitlines() if ln.strip().startswith("|") and not re.fullmatch(r"\s*\|[\s:|-]+\|?\s*", ln)]
+    if len(table) < 2:
+        out.append("`## Proof scenario` has no entity row (entity | what every screen that shows it must show)")
+    journeys = re.findall(r"^\s*[-*]\s*(J\d+)\b(.*)$", text, re.M)
+    if not journeys:
+        out.append("`## Proof scenario` has no journey (`- J1 <name>: <screen> → <screen>`)")
+    out += [f"journey {j} has no success path (`<screen> → <screen>`)" for j, rest in journeys if "→" not in rest]
+    if not line_value(text, "Phone width"):
+        out.append("`## Proof scenario` has no `Phone width:` line")
+    return out
+
+
+def plan_problems(fm: dict, sec: dict, *, ready: bool, reviewers: list[str], split_lines: int | None = None,
+                  gui_paths: list[str] | None = None) -> list[str]:
     """Every plan-time problem of one dossier. `sec` maps `## Heading` to its text."""
     if not applies(fm):
         return []
     approach, decisions = sec.get("## Approach", ""), sec.get("## Decisions", "")
     out = state_problems(fm, approach, decisions)
+    if str(fm.get("created") or "") >= SHAPE_SINCE:
+        out += split_problems(approach, decisions, split_lines, ready=ready) + scenario_problems(sec, gui_paths or [])
     if ready:
         out += unproven_problems(sec)
         out += frame_problems(fm, sec.get("## Build log", ""), reviewers)
@@ -275,6 +343,21 @@ def frame_reviewers(root: str) -> list[str]:
         return []
 
 
+def split_limit(root: str) -> int | None:
+    """plan.split_lines of the repository profile (None: the rule is off); the default when the profile does not load."""
+    try:
+        import repo_profile
+        return repo_profile.load(root)["plan"]["split_lines"]
+    except Exception:
+        return DEFAULT_SPLIT_LINES
+
+
+def gui_paths(root: str) -> list[str]:
+    """proofs.gui.paths of the repository profile: the globs of the files that are screens."""
+    import review_shards
+    return review_shards.gui_patterns(root)
+
+
 def test_ratio(root: str) -> float:
     """plan.max_test_ratio of the repository profile; the default when the profile does not load. The test authors
     write to it and `split_tests_pr.py` prints it: no gate reads it."""
@@ -318,6 +401,11 @@ RUN_SCOPE = re.compile(r";\s*(full list|(?:affected|round check) since ([0-9a-f]
 CI_RUN = re.compile(r"^\s*-?\s*SUITE: ci run (\S+) on ([0-9a-f]{7,40}) — (\d+) failed / (\d+) passed")
 LOCAL_RUN = re.compile(r"^\s*-?\s*SUITE: local on ([0-9a-f]{7,40}),.*, (passed|exit \d+); ")
 SUITE_RUNNER = re.compile(r"^\s*[-*]?\s*SUITE-RUNNER:\s*(ci|local|stub)\b", re.M)
+STUB_DEFERRED = re.compile(r"^\s*-?\s*SUITE: stub-deferred on ([0-9a-f]{7,40})\b", re.M)
+SUITE_COMMAND = re.compile(r"^\s*[-*]?\s*SUITE-COMMAND:\s*(\S.*)$", re.M)
+GATES_FILE = re.compile(r"^\s*[-*]?\s*GATES:\s*(\S+)\s+—\s+\d+\s+gates?\b", re.M)
+SUITE_HOW = ("run the recorded `SUITE-COMMAND` on the final head: `run_tests.py --log <file> --build-log <dossier> "
+             "--suite-base <baseline> -- <command>`")
 NO_GATES = re.compile(r"^\s*[-*]?\s*GATES:\s*none\b", re.M)
 FINAL_RUN_HOW = ("run the gates over the whole change on the final head: `run_gates.py <gates file> --root <X> --round "
                  "--affected-since <baseline_commit> --round-tests <the new and affected test gates> --build-log <dossier>` "
@@ -348,6 +436,29 @@ def evidence_problems(log: str, line: str, body: str | None) -> list[str]:
         return ["the PR description does not carry the signed evidence of the gate run on the final source tree: copy the "
                 f"`GATES: run` line and its `EVIDENCE:` line from the build log under `## Local verdict` (`{line}`)"]
     return []
+
+
+def no_suite(root: str, log: str) -> bool:
+    """The dossier has no suite to run: no `SUITE-COMMAND` (or `none`), and `GATES: none` or a gates file with no
+    test gate. A gates file that cannot be read counts as holding one."""
+    commands = SUITE_COMMAND.findall(log)
+    if commands and not commands[-1].lower().startswith("none"):
+        return False
+    if NO_GATES.search(log):
+        return True
+    files = GATES_FILE.findall(log)
+    if not files:
+        return False
+    import repo_profile
+    import run_gates
+    for folder in (root, repo_profile.main_checkout(root)):
+        try:
+            with open(os.path.join(folder, files[-1]), encoding="utf-8") as fh:
+                gates = run_gates.parse_gates(fh.read())
+        except (OSError, run_gates.GateFileError):
+            continue
+        return not any(run_gates.infer_kind(g) == "test" or run_gates.runs_tests(g["command"]) for g in gates)
+    return False
 
 
 def final_run_problems(root: str, base: str, head: str, log: str, body: str | None = None, signed: bool | None = None) -> list[str]:
@@ -396,8 +507,20 @@ def final_run_problems(root: str, base: str, head: str, log: str, body: str | No
     if local_here and local_here[-1][1] != "passed":
         out.append(f"the newest local suite run on the final source tree ended `{local_here[-1][1]}`: a green run of the same command replaces it, a sentence does not")
     runners = SUITE_RUNNER.findall(log)
-    if runners and runners[-1] == "ci" and ci_here and not ci_here[-1][2] and ci_here[-1][3]:
+    runner = runners[-1] if runners else None
+    ci_ok = bool(ci_here) and not ci_here[-1][2] and bool(ci_here[-1][3])
+    if runner == "ci" and ci_ok:
         return out   # CI verified this tree, and the dossier names CI as its runner
+    # The one full-suite run of the build. A red local or CI run is reported above already.
+    if runner == "local" and not local_here and not no_suite(root, log):
+        out.append(f"SUITE-RUNNER is local and the build log has no green full-suite run on the final source tree: {SUITE_HOW}")
+    elif runner == "ci" and not local_here and not (ci_here and ci_here[-1][2]):
+        out.append("SUITE-RUNNER is ci and the build log has no CI run with a passed check on the final source tree "
+                   f"(`wait_ci.py --pr <N> --log <dossier>`). When CI runs no check, {SUITE_HOW}")
+    elif (runner == "stub" and not local_here and not ci_ok and not (ci_here and ci_here[-1][2])
+          and not on_final([(sha,) for sha in STUB_DEFERRED.findall(log)])):
+        out.append("SUITE-RUNNER is stub and the build log has no suite line on the final source tree: log "
+                   "`SUITE: stub-deferred on <sha> — ...; full suite deferred to /stub on <branch>`")
     if not gates and NO_GATES.search(log):
         return out   # the dossier recorded that the repository has nothing to gate
     here = on_final(gates)
@@ -426,12 +549,13 @@ def final_run_problems(root: str, base: str, head: str, log: str, body: str | No
     return out
 
 
-def review_problems(fm: dict, log: str) -> list[str]:
-    """What the build LOG does not show of the review: a lens pass the shard plan asks for with no complete return.
+def review_problems(fm: dict, log: str, root: str = "", head: str = "HEAD") -> list[str]:
+    """What the build LOG does not show of the review: a lens pass the shard plan asks for with no complete return,
+    or a merge in ROOT after the sweep with no delta review.
     A dossier created before REVIEW_SINCE with no review line was built before the shard plan existed, and passes."""
     import review_shards
     required = str(fm.get("created") or "") >= REVIEW_SINCE or bool(re.search(r"^\s*-?\s*REVIEW-LENS: ", log, re.M))
-    return review_shards.coverage_problems(log, required)
+    return review_shards.coverage_problems(log, required, root, head)
 
 
 def category_problems(root: str, fm: dict, dossier_text: str) -> list[str]:
@@ -454,7 +578,7 @@ def pr_problems(root: str, base: str, head: str, fm: dict, sec: dict, body: str,
         out += fact_problems(root, base, head, dossier_text, body)
         out += final_run_problems(root, base, tests_head or head, sec.get("## Build log", ""),
                                   body="\n".join(b for b in (body, tests_body) if b))
-        out += review_problems(fm, sec.get("## Build log", ""))
+        out += review_problems(fm, sec.get("## Build log", ""), root, head)
         out += category_problems(root, fm, dossier_text)
     if applies(fm):
         builtin = line_value(sec.get("## Approach", ""), "Built-in")
@@ -486,7 +610,7 @@ def selftest() -> int:
 
     good_approach = ("Use the default.\n\nExisting surfaces: extends the approval card.\n"
                      "Built-in: none — the framework has no such thing.\nSize: ~300 production lines (P1 300)\n")
-    # Size is a record, never a rule: no estimate, a large one and a record of low estimates are no problem.
+    # With no limit, no estimate, a large one and a record of low estimates are no problem.
     record = [1.0, 2.0, 2.4, 2.6, 3.0]
     check("size: the record says what to expect by its median, from five changes on", size_factor(record) == 2.4 and size_factor(record[:4]) == 1.0)
     check("size: a record of generous estimates says so", size_factor([0.5] * 6) == 0.5)
@@ -514,6 +638,49 @@ def selftest() -> int:
             plan = {"## Approach": size, "## Decisions": "", "## Build log": ""}
             check("size: a plan with " + ("a large estimate" if size else "no estimate") + " is no problem",
                   not plan_problems(new_fm, plan, ready=False, reviewers=[]), str(plan_problems(new_fm, plan, ready=False, reviewers=[])))
+
+    shaped = {"created": SHAPE_SINCE, "touches_state": "false"}
+    row = "| DR-1 | CONFIRM | SPLIT: list first, then edit | large | the build opens the branch | %s |"
+
+    def split(n: int, decisions: str = "", *, ready: bool = False, limit: int | None = 6000, fm: dict = shaped) -> list[str]:
+        plan = {"## Approach": f"Size: ~{n} production lines (P1 {n})\n", "## Decisions": decisions}
+        return plan_problems(fm, plan, ready=ready, reviewers=[], split_lines=limit)
+
+    check("split: at the limit needs nothing, above it needs the row", not split(6000) and len(split(6001)) == 1)
+    check("split: a null limit turns the rule off", not split(9000, limit=None))
+    check("split: an older dossier is exempt", not split(9000, fm={**shaped, "created": SINCE}))
+    check("split: the row is enough before ready", not split(9000, row % ""))
+    check("split: at ready an unanswered row is refused", len(split(9000, row % "—", ready=True)) == 1)
+    check("split: keep whole with no reason is refused", len(split(9000, row % "owner 2026-12-25: keep whole", ready=True)) == 1)
+    check("split: a split ruling over an estimate still above the limit is refused", len(split(9000, row % "owner 2026-12-25: split", ready=True)) == 1)
+    check("split: keep whole with a reason passes ready", not split(9000, row % "owner 2026-12-25: keep whole — one migration", ready=True))
+    check("split: a row with no SPLIT mark does not answer", len(split(9000, "| DR-1 | CONFIRM | c | w | t | keep whole — x |")) == 1)
+
+    gui = "1. The list shows the total (owner: tests/e2e/x.ts; env: gui)\n"
+    scenario = ("Data: demo\n| Entity | What every screen that shows it must show |\n|---|---|\n| Invoice | Total: 10 |\n"
+                "Journeys:\n- J1 pay: list → invoice\nPhone width: invoice; J1\n")
+
+    def proof(text: str | None, criteria: str = gui) -> list[str]:
+        plan = {"## Approach": "x", "## Acceptance criteria": criteria}
+        return plan_problems(shaped, plan if text is None else {**plan, "## Proof scenario": text}, ready=False, reviewers=[])
+
+    check("scenario: a gui criterion needs the section", len(proof(None)) == 1)
+    check("scenario: no gui criterion needs none", not proof(None, gui.replace("env: gui", "env: local")))
+    check("scenario: a whole section passes", not proof(scenario), str(proof(scenario)))
+    for name, old in (("data set", "Data: demo\n"), ("entity row", "| Invoice | Total: 10 |\n"),
+                      ("journey", "- J1 pay: list → invoice\n"), ("success path", " → invoice"), ("phone width", "Phone width: invoice; J1\n")):
+        got = proof(scenario.replace(old, ""))
+        check(f"scenario: a missing {name} is one problem", len(got) == 1, str(got))
+
+    def owned(package: str, path: str, globs: list[str]) -> list[str]:
+        plan = {"## Approach": "x", "## Work packages": f"| Package | Owned paths | Depends on |\n|---|---|---|\n| {package} | `{path}` | — |\n"}
+        return plan_problems(shaped, plan, ready=False, reviewers=[], gui_paths=globs)
+
+    screens = ["web/**/*.tsx"]
+    check("scenario: an owned screen file needs the section, with no tag", len(owned("P1 list", "web/app/list.tsx", screens)) == 1)
+    check("scenario: an owned file that is no screen needs none", not owned("P1 list", "web/app/list.ts", screens))
+    check("scenario: a test package's screen test needs none", not owned("UT", "web/app/list.test.tsx", screens))
+    check("scenario: a profile that names no screen paths needs none", not owned("P1 list", "web/app/list.tsx", []))
 
     fm = {"touches_state": "true"}
     inv = ("### State sources\n\n| state | kind | where | guards |\n|---|---|---|---|\n"
@@ -642,11 +809,58 @@ def selftest() -> int:
         ci_green = "SUITE: ci run https://github.com/o/r/actions/runs/7 on %s — 0 failed / 3 passed" % final
         check("final head: under the ci runner a CI run with passed checks on the tree stands in",
               not final_run("SUITE-RUNNER: ci — .github/workflows/ci.yml, on pull_request; push and draft PR: yes", ci_green))
-        check("final head: under the stub runner CI does not stand in for the gates",
-              len(final_run("SUITE-RUNNER: stub — profile; target feature/x; integrated verdict deferred", ci_green)) == 1)
         hollow = ci_green.replace("3 passed", "0 passed") + "; no check ran: not a verdict"
-        check("final head: a CI run in which no check passed verifies nothing",
-              len(final_run("SUITE-RUNNER: ci — .github/workflows/ci.yml, on pull_request; push and draft PR: yes", hollow)) == 1)
+        deferred = "SUITE: stub-deferred on %s — CI green, new tests 3 passed, mutation skipped; full suite deferred to /stub on feature/x" % final
+        stub = "SUITE-RUNNER: stub — profile; target feature/x; integrated verdict deferred"
+        check("final head: under the stub runner CI does not stand in for the gates",
+              len(final_run(stub, deferred, ci_green)) == 1)
+        got = final_run(stub, green + "full list")
+        check("final head: under the stub runner the deferral line is required", len(got) == 1 and "SUITE: stub-deferred" in got[0], str(got))
+        check("final head: under the stub runner the gates and the deferral line pass", not final_run(stub, green + "full list", deferred))
+        stale = deferred.replace(final, before)
+        check("final head: under the stub runner a deferral line on an older head does not count",
+              len(final_run(stub, green + "full list", stale)) == 1)
+        stub_local = "SUITE: local on %s, base 0123456789ab — 812 passed, 0 failed, 3 skipped, passed; /tmp/suite.log" % final
+        check("final head: under the stub runner a green local suite line passes", not final_run(stub, green + "full list", stub_local))
+        check("final head: under the stub runner a CI run with a passed check passes", not final_run(stub, green + "full list", ci_green))
+        check("final head: under the stub runner a CI run that ran no check does not", len(final_run(stub, green + "full list",
+              ci_green.replace("3 passed", "0 passed") + "; no check ran: not a verdict")) == 1)
+        in_flight = ("SUITE-RUNNER: stub — profile; target feature/x; integrated verdict deferred to the /stub run; push and draft PR: yes",
+                     "SUITE-COMMAND: pnpm test", "GATES: .discovery/analysis/gates-W-1.txt — 6 gates; axes: default",
+                     green + "round check since " + base[:12], stub_local)
+        check("final head: the build log of an in-flight stub dossier, with no stub-deferred line, passes", not final_run(*in_flight), str(final_run(*in_flight)))
+        local = "SUITE-RUNNER: local — no CI in this repository"
+        local_green = "SUITE: local on %s, base unknown — 8 passed, 0 failed, 0 skipped, passed; /tmp/s.log" % final
+        whole_round = green + "round check since " + base[:12]
+        got = final_run(local, whole_round)
+        check("final head: under the local runner a green round check without the full suite is refused",
+              len(got) == 1 and "no green full-suite run" in got[0], str(got))
+        check("final head: under the local runner the full-suite line passes it", not final_run(local, whole_round, local_green))
+        check("final head: a full-suite line on an older head does not count",
+              len(final_run(local, whole_round, local_green.replace(final, before))) == 1)
+        check("final head: `GATES: none` does not waive a recorded suite command",
+              len(final_run(local, "SUITE-COMMAND: pytest -q", "GATES: none — no linter")) == 1
+              and not final_run(local, "SUITE-COMMAND: pytest -q", "GATES: none — no linter", local_green))
+        os.makedirs(os.path.join(td, ".agent-staging"), exist_ok=True)
+        for name, text in (("lint.txt", "lint: oxlint .\n"), ("tests.txt", "lint: oxlint .\nunit: pytest -q\n")):
+            with open(os.path.join(td, ".agent-staging", name), "w") as fh:
+                fh.write(text)
+
+        def listed(name: str) -> str:
+            return "GATES: .agent-staging/%s — 2 gates; axes: default" % name
+        check("final head: local with no SUITE-COMMAND and no test gate owes no full-suite line",
+              not final_run(local, "GATES: none — no tests, no linter") and not final_run(local, "SUITE-COMMAND: none — no test suite", "GATES: none — x")
+              and not final_run(local, listed("lint.txt"), whole_round))
+        check("final head: a SUITE-COMMAND, a test gate or an unreadable gates file still owes the line",
+              len(final_run(local, "SUITE-COMMAND: pytest -q", "GATES: none — x")) == 1
+              and len(final_run(local, listed("tests.txt"), whole_round)) == 1
+              and len(final_run(local, listed("gone.txt"), whole_round)) == 1)
+        ci = "SUITE-RUNNER: ci — .github/workflows/ci.yml, on pull_request; push and draft PR: yes"
+        got = final_run(ci, whole_round)
+        check("final head: under the ci runner green gates without CI's run are refused", len(got) == 1 and "no CI run" in got[0], str(got))
+        check("final head: a CI run in which no check passed verifies nothing", len(final_run(ci, hollow)) == 2)
+        check("final head: when CI ran no check, the local full run and the gates stand in",
+              not final_run(ci, hollow, whole_round, local_green) and len(final_run(ci, hollow, whole_round)) == 1)
         got = final_run(green + "full list", ci_green.replace("0 failed", "2 failed"))
         check("final head: a failed CI check on the tree is a problem under every runner", len(got) == 1 and "2 failed check(s)" in got[0], str(got))
         import evidence

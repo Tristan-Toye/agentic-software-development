@@ -43,7 +43,8 @@ export type Profile = {
   command_runs: "session" | "runner"
   knowledge: string | null
   closeout_review: { command: string | null }
-  plan: { max_test_ratio: number }
+  plan: { max_test_ratio: number; split_lines: number | null }
+  tests: { round_scope: "affected" | "full"; full_suite: "once" | "every_round"; flake_loop: "off" | "final_head" }
   review: {
     frame_reviewers: string[]
     depth: "standard" | "deep"

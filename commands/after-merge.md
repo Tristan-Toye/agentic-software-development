@@ -70,7 +70,8 @@ dossier, `status: done`, and log `MERGED: PR <n> into <stub> @ <sha>` with
   `WORKTREE GONE` exit 3 means the branch is still open — recreate the
   worktree as the message says.
 - A worktree still on the merged head branch: remove it when it is clean
-  (`git worktree remove`), else leave it and name it (to save its leftovers use
+  (`remove_worktree.py --root <R> <path> --keep-reviews`, which keeps its review documents, then
+  `git worktree remove`), else leave it and name it (to save its leftovers use
   `remove_worktree.py --save`). Leftovers and staging go under `~/.agentic/`,
   never into the repository's main checkout. Then `git worktree prune`.
 - The merged head branch locally: delete it with `git branch -d` (never `-D`)

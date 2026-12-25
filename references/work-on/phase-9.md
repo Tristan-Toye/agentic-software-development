@@ -52,19 +52,50 @@
    `NOTICE` line about a dossier it left alone is informational, never a
    rewrite to chase.
 
+   When `<target>` is a blocker's branch, this merge brings its current head: log
+   `BLOCKER-HEAD: <id> <target>@<sha>` and go on, without waiting or asking for
+   that head to be final, since a later one arrives by the same merge and only
+   that merge's delta is reviewed (`review_shards.py --delta <merge sha>`).
+
    **Conflicts on code** → show the user the conflicted files, resolve them
    (through `implementer` for code, with the user for a judgement call),
    run `python3 ${PLUGIN_ROOT}/scripts/merge_guard.py` before committing the merge (it must
    exit 0; `/resolve-merge` Step 2 says how to read it), and
-   if the resolution touched a file of the review's shard plan, **get the
-   runner's verdict on the merged head and review the resolution** before you
-   go on: make the shard plan again from `origin/<target>` (`phase-7`, "Shard
-   the scope, once per sweep"), then re-run the review passes on each shard
-   that holds a file the resolution touched. A plan with another id owes the
-   whole sweep again, and `review_shards.py --coverage` names the passes.
+   if the resolution touched a file of the review's shard plan, **test the
+   merged head** (`phase-7`, "A round after the first"; CI's run
+   under `ci`) before you go on.
    **Bookkeeping-only merges re-run nothing**: when the sync (merge plus finalize) touched only `docs/adr/**`
    and `docs/learned-rules*.md`, the suite and review evidence already in the
    dossier stands — run the validators, not the tests.
+
+   **After a merge, review its delta, never the whole sweep again.** The sweep's
+   coverage stands, because the merged-in code was reviewed where it was built.
+   After every merge of the base, the target or an upstream change's head,
+   conflicted or not, once it is committed, make no new shard plan and run:
+
+   ```bash
+   python3 "${PLUGIN_ROOT}/scripts/review_shards.py" --root <X> --delta <merge sha> \
+     --out <X>/.agent-staging/reviews/delta-<merge sha>.json --log <live dossier>
+   ```
+
+   The delta is (a) the conflicted files, (b) the files both sides changed since
+   the merge base to different content, (c) the direct callers and callees,
+   one hop, of the members the merged-in side changed, in this change's own
+   files, and (d) the files edited by hand in the merge commit. The script finds
+   (a), (b) and (d); give it the sweep's `--add` globs. For (c), spawn `blast-radius-scout` on the `.incoming.json` beside `--out` (five
+   files or fewer in all: do it yourself, `code_callers` for the callers of
+   their changed members, `code_find` for what those call), then run the command
+   again with one `--hop '<path:line> (caller|callee)'` per location. When that
+   leaves `none`, no review is owed. Else one `defects` reviewer
+   reads each delta shard, with no pass over the whole change: compose with `--set
+   LENS=defects --set ROUND=<next round> --review-base origin/<target>
+   --review-shard <delta file>:<n>` (its `DIFF` holds what each side had and
+   what the merge kept), and send it and apply its returns as Phase 7 does.
+   As there, each delta shard is its own `phase7-review` call, its item
+   carrying `shard: <n>`, and every call goes in the same message: one call
+   refuses two items of a lens that name the same shard, or none.
+   Done when `review_shards.py --coverage
+   <live dossier> --root <X>` exits 0.
 
    **Git's silence at this merge is not agreement — three checks before the
    merge commit.** Compile the merged tree once per gated configuration
@@ -155,8 +186,17 @@
     run URL and the counts read from its log; there is no local run beside
     it. Under `local`, use the recorded full `SUITE-COMMAND` when relevant
     inputs changed since the last green run, and keep the output and coverage
-    evidence as in Phase 6. Reuse that run when the relevant inputs are
-    unchanged; entering Phase 9 does not require a duplicate run. A
+    evidence as in Phase 6 (under the profile's `tests.full_suite: once` this
+    is the build's one full run; a red test is a Phase 6 failure: fix it with
+    that round's focused tests, then run the full command on the new final
+    head; the PR gate refuses a `local` build with no green `SUITE: local` line
+    on that tree). Under `ci` with a `vacuous` CI, run it the same way. Under
+    `stub` there is no full run here; the gate needs on that
+    tree a `SUITE: stub-deferred` line (log it with the final sha), a green
+    `SUITE: local` line or a CI run with a passed check. A repository with no
+    test suite records `SUITE-COMMAND: none — <why>` and owes no suite line
+    when no gate runs tests. Reuse that run when the
+    relevant inputs are unchanged; entering Phase 9 does not require a duplicate run. A
     bookkeeping-only sync does not invalidate the earlier run: record the
     tested commit and final head with that explanation, run validators, and
     retain the existing suite evidence. **Name the configuration each check
@@ -169,7 +209,9 @@
     platform names the misses.
 
     **Run the gates over the whole change on that head**, after the last
-    commit that changes a source file:
+    commit that changes a source file. Add to `--round-tests` every gate the
+    round check lists as `held back` whose command `SUITE-COMMAND` does not
+    wholly run (under `ci`, CI covers them):
     `python3 ${PLUGIN_ROOT}/scripts/run_gates.py <gates file> --root <X> --round --affected-since <baseline_commit> --round-tests <the new and affected test gates> --build-log <live dossier>`.
     The round checks of Phase 7 each ran on a part of the change; this run is
     the one the PR gate reads. A red gate is answered by a change to the code,
@@ -179,6 +221,14 @@
     stands in for this run; a run in which every check was skipped is no
     verdict. A document committed after the run does not make it stale; a
     source file does.
+
+    **The flake loop, on this head.** Under the profile's `tests.flake_loop:
+    final_head`, run `flake_loop.py` on the build's marked test files
+    (`phase-6-conditional`, "Investigate flake risk before mutation checks and
+    review"). A flaky test is a row-6 arbitration; fix it before the PR and run
+    the loop again on the new head. Off
+    (default): `FLAKE-LOOP: skipped — disabled by repo profile
+    (tests.flake_loop)`, already logged in Phase 6.
 
     **Write down every problem you know of, before the description.** Ask
     working memory: *what product-code issues are you aware of that this run
@@ -307,11 +357,16 @@
    On `vacuous` (no check ran a job) CI verified nothing: write one line in the PR description,
    "CI ran no check on this head (<check names> skipped); verified by <the local round checks>",
    next to the `CI-COVERAGE:` log line (phase-6.md), and never call the PR CI-green.
+   Run the full `SUITE-COMMAND` once on that head with `run_tests.py
+   --build-log` (step 2), unless that line is there already.
    The local suite does not run in CI's environment (a tool installed here
    but not on the runner, another OS), so a green local run does not prove
    the PR is green. Green: log `CI: green on <sha> (<run URL>)`. Red because
    of this change, its tests or its test helpers: treat it as a Phase 6
-   failure. Fix it on this branch, test first, through the implementer flow,
+   failure. Under `contract_docs: strip_before_push`, first run
+   `python3 ${PLUGIN_ROOT}/scripts/restore_contract_docs.py --root <X> --dossier <ID>`
+   (a non-zero exit stops the round), so its agents read the contract in the code.
+   Fix it on this branch, test first, through the implementer flow,
    then push and wait again. Never declare the run done on a red PR. A red
    check this branch does not touch (a network error, or a check that is red
    on the base too): never ask the owner. Re-run its failed jobs yourself
@@ -427,7 +482,7 @@
    user's from here.
    **Do not wait for the merge and do not track it.** Review comments on the PR
    are new work, and they get a **fresh worktree** — `/fix-pr-comments` for the
-   unresolved review threads, a new `/work-on` run on this dossier, or a new
+   unresolved review threads and, with `--findings`, the owner's findings files, a new `/work-on` run on this dossier, or a new
    dossier. Never reopen the worktree that produced the PR.
 
    Detail: `ref_section` with `phase-9-conditional` and the heading "Post-merge cleanup, and the rule that a cleanup never stashes another run's state". (only when the user reports the merge and asks for it, or `/after-merge` starts it; never as part of this run.)

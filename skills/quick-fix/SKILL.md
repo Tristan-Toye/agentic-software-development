@@ -255,8 +255,8 @@ lands.
 ## Step 6 — one review round
 
 Spawn the `reviewer` agent **twice in one message**: `LENS: defects` with
-`QUESTION_SETS: correctness`, and `LENS: design` with `QUESTION_SETS:
-architecture simplicity style`. There is no dossier: write a short brief to
+`QUESTION_SETS: correctness`, and `LENS: reuse` with `QUESTION_SETS:
+architecture simplicity`. There is no dossier: write a short brief to
 `WT/.agent-staging/quick-fix.brief.md` (the bug, the cause with `file:line`,
 the reproduction, the acceptance "the reproduction passes and nothing else
 changes") and give it as `DOSSIER`, with `CONTRACT: none (quick fix: no
