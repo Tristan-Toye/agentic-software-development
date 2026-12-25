@@ -49,6 +49,8 @@ The stubs carry three kinds of evidence the reviewer asks for, one `AMBIGUITY:` 
 - **A move.** A behaviour a moved member keeps carries a base `path:line`. For each behaviour line the reviewer asks: cited from the base body, or paraphrased? A paraphrase with no citation is an `AMBIGUITY:`.
 - **An export.** An `export` member no other stub of `CONTRACT_PATHS` imports, and no documentation line names a production reader for, is reported as an `AMBIGUITY:` (module-local, or a named unused-export ignore).
 
+**A composed value cites its parser (#902).** A member that produces a value another component parses (a minted identifier, a cron expression, a decimal text, a slug) names that parser by `path:line`, with one literal it accepts and one it refuses. A comment that names the format and lacks the citation or one of the two literals is a `DEFECT:` naming the member. The reviewer does not read the parser.
+
 It returns its own full checklist plus `AMBIGUITY:` and `DEFECT:` lines. The
 orchestrator diffs the two checklists: every disagreement is a contract
 defect caught pre-fan-out. An `AMBIGUITY:` line carries both readings

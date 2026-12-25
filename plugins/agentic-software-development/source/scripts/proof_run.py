@@ -546,6 +546,25 @@ def seed_check(root: str, conf: dict) -> dict:
     return {"checked": True, "source": names}
 
 
+def stack_reset(root: str, conf: dict) -> str | None:
+    """Put the stack's data back to its seed with `proofs.stack.reset`. None when it worked, else why it failed,
+    naming the command and how it ended. The seed guard runs again after it: a reset is one more way to load data,
+    and data outside `allowed_dumps` stops the stack and the capture."""
+    cmd = conf["stack"]["reset"]
+    try:
+        r = shell(root, cmd, timeout=RESET_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        return f"proofs.stack.reset did not finish in {RESET_TIMEOUT_S} s: {cmd}"
+    if r.returncode != 0:
+        said = (r.stderr or r.stdout).strip()[-200:]
+        return f"proofs.stack.reset failed (exit {r.returncode}): {cmd}" + (f": {said}" if said else "")
+    seed = seed_check(root, conf)
+    if seed.get("refused"):
+        stack_down(root)
+        raise Failure(seed["refused"])
+    return None
+
+
 def stack_down(root: str) -> dict:
     conf = proofs_conf(root)
     out = {"down_command": None, "stopped": False}
@@ -739,7 +758,32 @@ def fresh_bundle(out: str, keep: tuple[str, ...] = ()) -> None:
 
 WARMUP_BUDGET_MS = 300000
 WARMUP_URL_TIMEOUT_MS = 90000
+STEP_TIMEOUT_MS = 30000
+# A flow that fails after its page reloaded itself runs again. Each run compiles at least one more lazy part,
+# so this is also how many of them one flow can meet cold.
+RELOAD_RETRIES = 3
+RESET_TIMEOUT_S = 600
+DRIVER_TIMEOUT_S = 1800
 GLOB_CHARS = set("*?{}[]()|\\^$+")
+def reload_hints(manifest: dict) -> list[str]:
+    """One hint per flow that has a failed step on the first viewport it ran and passes on a later one: the
+    sign of a cold dev server, not yet of an intermittent failure. One hint per flow that ran again on data the
+    failed run had saved, because a difference or an error there can come from that data."""
+    order = [v["name"] for v in manifest.get("viewports", [])]
+    failed = {(e.get("flow"), e.get("viewport")) for e in manifest.get("errors", []) if e.get("step")}
+    ran: dict = {}
+    for f in manifest.get("files", []):
+        ran.setdefault(f.get("flow"), set()).add(f.get("viewport"))
+    out = []
+    for flow, seen in ran.items():
+        views = [v for v in order if v in seen or (flow, v) in failed]
+        if views and (flow, views[0]) in failed and any((flow, v) not in failed for v in views[1:]):
+            out.append(f"flow {flow} failed on the first viewport ({views[0]}) only: check for a dev-server "
+                       "compile reload before you rule it intermittent")
+    for flow in dict.fromkeys(r.get("flow") for r in manifest.get("retries", []) if not r.get("data_reset")):
+        out.append(f"flow {flow} ran again on the data its failed run saved: set proofs.stack.reset, or make the flow "
+                   "safe to run twice")
+    return out
 
 
 def warmup_urls(flows: list[dict], phase: str, seen: set[str] | None = None,
@@ -832,6 +876,52 @@ def preflight(base: str, login_url: str | None, flows: list[dict], phase: str) -
         if why:
             problems.append(f"{route}: {why}; HTTP {status}, final URL {final}")
     return problems
+
+
+def run_driver(argv: list[str], root: str, env: dict, on_reset) -> subprocess.CompletedProcess:
+    """Run the driver and answer it: a `{"need": "reset"}` line on its stdout gets `on_reset()` as one JSON line on
+    its stdin. Its last other line is the result. The time limit does not count the resets."""
+    with tempfile.TemporaryFile("w+") as err:
+        proc = subprocess.Popen(argv, cwd=root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err,
+                                text=True)
+        left, last, late = DRIVER_TIMEOUT_S, "", threading.Event()
+
+        def expire() -> None:
+            late.set()
+            proc.kill()
+
+        def arm() -> tuple[threading.Timer, float]:
+            timer = threading.Timer(left, expire)
+            timer.start()
+            return timer, time.time()
+
+        timer, since = arm()
+        try:
+            for line in proc.stdout:
+                if not line.startswith('{"need":'):
+                    last = line.strip() or last
+                    continue
+                timer.cancel()
+                left -= time.time() - since
+                answer = on_reset()
+                timer, since = arm()
+                proc.stdin.write(json.dumps(answer) + "\n")
+                proc.stdin.flush()
+            proc.wait()
+        finally:
+            timer.cancel()
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            proc.stdout.close()
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+        if late.is_set():
+            raise Failure(f"the driver did not finish in {DRIVER_TIMEOUT_S} s")
+        err.seek(0)
+        return subprocess.CompletedProcess(argv, proc.returncode, last, err.read())
 
 
 def flow_record(flow: dict) -> dict:
@@ -957,13 +1047,28 @@ def capture(root: str, did: str, phase: str, steps: str | None = None, out: str 
                         "login": spec.get("login", True), "flows": run, "phase": phase,
                         "files_dir": os.path.dirname(os.path.abspath(steps)),
                         "warmup": warmup_urls(run, phase) if warmup else [],
-                        "warmup_budget_ms": WARMUP_BUDGET_MS, "warmup_url_timeout_ms": WARMUP_URL_TIMEOUT_MS}
+                        "warmup_budget_ms": WARMUP_BUDGET_MS, "warmup_url_timeout_ms": WARMUP_URL_TIMEOUT_MS,
+                        "step_timeout_ms": STEP_TIMEOUT_MS, "reload_retries": RELOAD_RETRIES,
+                        "reset": bool(conf["stack"]["reset"])}
             with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
                 json.dump(run_spec, f)
                 spec_file = f.name
+
+            def on_reset() -> dict:
+                """What the driver asks for between a failed run and its rerun."""
+                nonlocal login_proc
+                error = stack_reset(root, conf)
+                if error:
+                    return {"ok": False, "error": error}
+                # The reset may have ended the session of the first login, and a login URL is one-use.
+                login_url = None
+                if spec.get("login", True):
+                    stop(login_proc)
+                    login_url, login_proc = login_process(root, conf)
+                return {"ok": True, "login_url": login_url}
+
             try:
-                r = subprocess.run([node, DRIVER, "--spec", spec_file], cwd=root, env=env, capture_output=True,
-                                   text=True, timeout=1800)
+                r = run_driver([node, DRIVER, "--spec", spec_file], root, env, on_reset)
             finally:
                 os.remove(spec_file)
             try:
@@ -974,6 +1079,9 @@ def capture(root: str, did: str, phase: str, steps: str | None = None, out: str 
                 raise Failure(f"the driver did not run: {result['fatal']}")
             for line in result.get("warmup_log", []):
                 print(f"warmup: {line}", file=sys.stderr)
+            for r in result.get("retries", []):
+                data = "data reset" if r.get("data_reset") else "data not reset"
+                print(f"retry: flow {r['flow']} ({r['viewport']}) step {r['step']}: {r['reason']}; {data}", file=sys.stderr)
         finally:
             stop(login_proc)
             if st.get("started") and not keep_stack:
@@ -984,15 +1092,18 @@ def capture(root: str, did: str, phase: str, steps: str | None = None, out: str 
                 "created": now(), "steps_sha256": steps_sha, "viewports": conf["gui"]["viewports"],
                 "flows": {f["name"]: flow_record(f) for f in flows},
                 "files": kept + result.get("files", []), "errors": result.get("errors", []),
-                "page_errors": result.get("page_errors", []), "console_errors": result.get("console_errors", [])}
+                "page_errors": result.get("page_errors", []), "console_errors": result.get("console_errors", []),
+                "retries": result.get("retries", [])}
     if tested:
         manifest["itest"] = tested
     if old is not None:
         names = {f.get("flow") for f in kept}
         manifest["console_errors"] += [e for e in old.get("console_errors", []) if e.get("flow") in names]
+        manifest["retries"] += [r for r in old.get("retries", []) if r.get("flow") in names]
     write_json(os.path.join(out, "manifest.json"), manifest)
     res = {"bundle": out, "files": len(manifest["files"]), "errors": manifest["errors"],
-           "page_errors": len(manifest["page_errors"])}
+           "page_errors": len(manifest["page_errors"]), "retries": manifest["retries"],
+           "hints": reload_hints(manifest)}
     if old is not None:
         res.update(retaken=[f["name"] for f in run], kept=len(kept), **({"all_because": why} if why else {}))
     return res
@@ -1151,17 +1262,31 @@ def verify(root: str, did: str, bundle: str | None = None, pdir: str | None = No
     warnings += set_warn
     result = {"ok": not problems, "bundle": bundle, "phase": m.get("phase"), "head": m.get("head"),
               "images": images, "videos": videos, "itest": None if it is None else ("green" if it.get("exit") == 0 else "red"),
-              "problems": problems, "warnings": warnings, "waived": waived, "checked": now()}
+              "problems": problems, "warnings": warnings, "waived": waived, "retries": m.get("retries", []), "hints": reload_hints(m), "checked": now()}
     write_json(os.path.join(bundle, "verify.json"), result)
     return result
+
+
+def retry_note(retries: list[dict]) -> str:
+    """The part of the PROOF-VERIFY line that names each flow and viewport the driver ran again, and says when a
+    rerun met the data of the failed run."""
+    count: dict = {}
+    for r in retries:
+        key = f"{r.get('flow')} {r.get('viewport')}"
+        count[key] = count.get(key, 0) + 1
+    if not count:
+        return ""
+    unreset = "" if all(r.get("data_reset") for r in retries) else " (data not reset: set proofs.stack.reset)"
+    return ", retried after a page reload: " + ", ".join(f"{k} x{n}" for k, n in count.items()) + unreset
 
 
 def verify_line(v: dict) -> str:
     head = (v.get("head") or "")[:10]
     what = f"{v['images']} images, {v['videos']} videos, itest {v['itest'] or 'not run'}"
+    again = retry_note(v.get("retries", []))
     if v["ok"]:
-        return f"PROOF-VERIFY: ok on {head} ({v['phase']}) — {what}"
-    return f"PROOF-VERIFY: failed on {head} ({v['phase']}) — {what}; " + "; ".join(v["problems"][:3])
+        return f"PROOF-VERIFY: ok on {head} ({v['phase']}) — {what}{again}"
+    return f"PROOF-VERIFY: failed on {head} ({v['phase']}) — {what}{again}; " + "; ".join(v["problems"][:3] + v.get("hints", [])[:2])
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -1739,6 +1864,182 @@ def _playwright_ok(from_dir: str | None) -> str | None:
     return None
 
 
+def _reload_smoke(repo: str, home: str, check) -> None:
+    """The real driver against a page that reloads itself on the first use of each lazy part, as a dev server
+    does after it compiles one. `/broken` never shows the part and never reloads."""
+    global RELOAD_RETRIES, STEP_TIMEOUT_MS
+    compiled: set = set()
+    page = ("<main><h1>Lazy</h1><button id='a' onclick=\"lazy('a')\">A</button>"
+            "<button id='b' onclick=\"lazy('b')\">B</button><div id='out'></div></main><script>"
+            "async function lazy(k){const r=await fetch('/c/'+k);if(await r.text()==='cold'){location.reload();return}"
+            "const p=document.createElement('p');p.id='panel-'+k;p.textContent=k;out.appendChild(p)}</script>")
+
+    class _Lazy(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            body = page
+            if self.path.startswith("/c/"):
+                body = "warm" if self.path in compiled else "cold"
+                compiled.add(self.path)
+            elif self.path == "/broken":
+                body = "<main><h1>Broken</h1><button id='a'>A</button></main>"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(body.encode())
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Lazy)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+
+    def run(path: str, parts: str) -> tuple[dict, list]:
+        compiled.clear()
+        steps = [{"goto": base + path}, {"wait_for": "main >> h1"}, {"screenshot": "start"}]
+        for k in parts:
+            steps += [{"click": "#" + k}, {"wait_for": "main >> #panel-" + k}]
+        write_json(os.path.join(home, "steps.json"),
+                   {"login": False, "flows": [{"name": "lazy", "criterion": 1, "steps": steps + [{"screenshot": "done"}]}]})
+        res = capture(repo, "W-901", "after")
+        return res, sorted(f["file"] for f in read_json(os.path.join(res["bundle"], "manifest.json"))["files"])
+
+    saved = RELOAD_RETRIES, STEP_TIMEOUT_MS
+    clean = sorted(f"lazy-{s}-{v}.png" for s in ("start", "done") for v in ("desktop", "mobile"))
+    try:
+        STEP_TIMEOUT_MS = 3000
+        res, shots = run("/", "a")
+        check("reload retry: one reload mid-flow costs one recorded retry and the capture passes",
+              not res["errors"] and shots == clean and [(r["viewport"], r["step"]) for r in res["retries"]] == [("desktop", 5)],
+              json.dumps(res)[:400] + str(shots))
+        v = verify(repo, "W-901", res["bundle"])
+        check("reload retry: verify passes and its line names the retry",
+              v["ok"] and "retried after a page reload: lazy desktop x1" in verify_line(v), verify_line(v))
+        res, shots = run("/", "ab")
+        check("reload retry: a second lazy part costs a second retry", not res["errors"] and shots == clean
+              and len(res["retries"]) == 2, json.dumps(res)[:400] + str(shots))
+        res, _ = run("/broken", "a")
+        check("reload retry: a failure with no reload is not retried",
+              res["retries"] == [] and [e["step"] for e in res["errors"]] == [5, 5], json.dumps(res)[:400])
+        RELOAD_RETRIES = 0
+        res, _ = run("/", "a")
+        check("reload retry: with no retry the same page fails on the first viewport",
+              res["retries"] == [] and [(e["viewport"], e["step"]) for e in res["errors"]] == [("desktop", 5)]
+              and len(res["hints"]) == 1, json.dumps(res)[:400])
+    finally:
+        RELOAD_RETRIES, STEP_TIMEOUT_MS = saved
+        srv.shutdown()
+
+
+def _reset_smoke(repo: str, home: str, td: str, prof_path: str, profile_doc: dict, seed: str, check) -> None:
+    """The real driver against a flow that saves a record and then meets a reload: the rerun passes only when
+    `proofs.stack.reset` removed the record first. The reset also ends every session, so the rerun must log in again."""
+    global STEP_TIMEOUT_MS
+    data, sessions, resets = (os.path.join(td, n) for n in ("data.txt", "sessions.txt", "resets.txt"))
+    compiled: set = set()
+    page = ("<main><h1>Data</h1><button id='a' onclick=\"add()\">A</button><div id='out'></div></main><script>"
+            "async function add(){if(await(await fetch('/save')).text()==='exists'){out.textContent='already exists';return}"
+            "if(await(await fetch('/c')).text()==='cold'){location.reload();return}"
+            "const p=document.createElement('p');p.id='panel';p.textContent='added';out.appendChild(p)}</script>")
+
+    def lines(path: str) -> list[str]:
+        if not os.path.isfile(path):
+            return []
+        with open(path) as f:
+            return f.read().split()
+
+    class _Data(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            body, cookie = page, None
+            sid = (self.headers.get("Cookie") or "").partition("sid=")[2]
+            if self.path == "/login":
+                cookie = f"s{len(lines(sessions))}-{len(lines(resets))}"
+                with open(sessions, "a") as f:
+                    f.write(cookie + "\n")
+                body = "<main><h1>In</h1></main>"
+            elif self.path == "/save":
+                body = "exists" if lines(data) else "ok"
+                with open(data, "a") as f:
+                    f.write("record\n")
+            elif self.path == "/c":
+                body = "warm" if self.path in compiled else "cold"
+                compiled.add(self.path)
+            elif sid not in lines(sessions):
+                body = "<main><h1>Locked out</h1></main>"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            if cookie:
+                self.send_header("Set-Cookie", f"sid={cookie}; Path=/")
+            self.end_headers()
+            self.wfile.write(body.encode())
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Data)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+
+    flows = [{"name": "add", "criterion": 1, "viewports": ["desktop"], "steps": [
+        {"goto": base + "/data"}, {"wait_for": "main >> #a"}, {"click": "#a"}, {"wait_for": "main >> #panel"},
+        {"screenshot": "done"}]}]
+    later = {"name": "later", "criterion": 1, "viewports": ["desktop"], "steps": [
+        {"goto": base + "/login"}, {"wait_for": "main >> h1"}, {"screenshot": "in"}]}
+
+    def run(reset: str | None, more: list | None = None) -> dict:
+        write_json(os.path.join(home, "steps.json"), {"flows": flows + (more or [])})
+        compiled.clear()
+        for path in (data, sessions, resets):
+            if os.path.exists(path):
+                os.remove(path)
+        doc = json.loads(json.dumps(profile_doc))
+        doc["proofs"]["login"] = f"echo {base}/login; sleep 30"
+        doc["proofs"]["stack"]["reset"] = reset
+        write_json(prof_path, doc)
+        return capture(repo, "W-901", "after", check_routes=False, warmup=False)
+
+    def names(res: dict) -> list[str]:
+        return sorted(f["file"] for f in read_json(os.path.join(res["bundle"], "manifest.json"))["files"])
+
+    saved = STEP_TIMEOUT_MS
+    wipe = f"rm -f {shlex.quote(data)} {shlex.quote(sessions)} && echo x >> {shlex.quote(resets)}"
+    try:
+        STEP_TIMEOUT_MS = 3000
+        res = run(wipe)
+        check("reset: it runs once between the failed run and its rerun, which passes on seed data",
+              not res["errors"] and names(res) == ["add-done-desktop.png"] and lines(resets) == ["x"]
+              and [r.get("data_reset") for r in res["retries"]] == [True], json.dumps(res)[:500])
+        line = verify_line(verify(repo, "W-901", res["bundle"]))
+        check("reset: the verify line names the retry and no missing reset",
+              "add desktop x1" in line and "data not reset" not in line, line)
+        res = run(None)
+        line = verify_line(verify(repo, "W-901", res["bundle"]))
+        check("reset: with none set the rerun meets the saved record and the line says the data was not reset",
+              [r.get("data_reset") for r in res["retries"]] == [False] and [e["step"] for e in res["errors"]] == [4]
+              and "add desktop x1 (data not reset: set proofs.stack.reset)" in line, line + json.dumps(res)[:300])
+        res = run("echo boom >&2; exit 3", [later])
+        said = " ".join(e["message"] for e in res["errors"])
+        check("reset: a failing reset stops the retry, keeps the failed run and names the command and exit code",
+              res["retries"] == [] and [e["step"] for e in res["errors"]][:2] == [4, 0]
+              and "proofs.stack.reset" in said and "echo boom >&2; exit 3" in said and "exit 3" in said
+              and names(res) == ["add-error-desktop.png"], json.dumps(res)[:500])
+        check("reset: after a failing reset no later flow runs, and each one it skips is an error",
+              [(e["flow"], e["step"]) for e in res["errors"]][2:] == [("later", 0)]
+              and "half reset" in res["errors"][-1]["message"], json.dumps(res["errors"])[:500])
+        try:
+            run(f"echo customer-prod > {shlex.quote(seed)}")
+            check("reset: data outside allowed_dumps after a reset is refused", False)
+        except Failure as e:
+            check("reset: data outside allowed_dumps after a reset is refused and the stack stopped",
+                  "allowed_dumps" in str(e) and not stack_status(repo)["up"], str(e))
+    finally:
+        STEP_TIMEOUT_MS = saved
+        with open(seed, "w") as f:
+            f.write("demo\n")
+        write_json(prof_path, profile_doc)
+        srv.shutdown()
+
+
 def selftest() -> int:
     bad: list[str] = []
 
@@ -2300,6 +2601,36 @@ esac
             warmed = {"/x"}
             check("warmup: a URL already warmed in this process is skipped",
                   "/x" not in warmup_urls(wf, "after", warmed) and "/late" in warmed)
+            cold = {"viewports": [{"name": "desktop", "width": 1440}, {"name": "mobile", "width": 390}],
+                    "files": [{"flow": "add", "viewport": "desktop", "kind": "error-image", "file": "d.png"},
+                              {"flow": "add", "viewport": "mobile", "kind": "image", "file": "m.png"}],
+                    "errors": [{"flow": "add", "viewport": "desktop", "step": 3, "message": "Timeout"}]}
+            check("hint: a failure on the first viewport only names the compile reload",
+                  len(reload_hints(cold)) == 1 and "compile reload" in reload_hints(cold)[0], str(reload_hints(cold)))
+            later = dict(cold, errors=[dict(cold["errors"][0], viewport="mobile")])
+            both = dict(cold, errors=cold["errors"] + later["errors"])
+            check("hint: none when the later viewport fails, or both fail",
+                  reload_hints(later) == [] and reload_hints(both) == [] and reload_hints(dict(cold, errors=[])) == [])
+            cold_dir = os.path.join(td, "cold")
+            os.makedirs(cold_dir)
+            write_json(os.path.join(cold_dir, "manifest.json"), dict(cold, phase="after"))
+            v = verify(repo, "W-901", cold_dir)
+            check("hint: verify and its log line carry it",
+                  len(v["hints"]) == 1 and "compile reload" in verify_line(v), verify_line(v))
+            again = [{"flow": "add", "viewport": "desktop", "step": 3}] * 2
+            check("retry: the log line names each retried flow and viewport",
+                  "retried after a page reload: add desktop x2" in verify_line(dict(v, retries=again))
+                  and "retried" not in verify_line(v), verify_line(dict(v, retries=again)))
+            check("retry: a rerun without a data reset says so, and how to fix it",
+                  verify_line(dict(v, retries=[dict(r, data_reset=False) for r in again])).count(
+                      "add desktop x2 (data not reset: set proofs.stack.reset)") == 1, verify_line(dict(v, retries=again)))
+            reset_done = [dict(r, data_reset=True) for r in again]
+            check("retry: a rerun after a data reset carries no such note",
+                  "data not reset" not in verify_line(dict(v, retries=reset_done)), verify_line(dict(v, retries=reset_done)))
+            unreset = reload_hints({"retries": [dict(r, data_reset=False) for r in again]})
+            check("hint: a rerun on saved data is explained once per flow",
+                  len(unreset) == 1 and "proofs.stack.reset" in unreset[0] and "add" in unreset[0], str(unreset))
+            check("hint: none after a data reset", reload_hints({"retries": reset_done}) == [])
             check("steps: an unknown action is refused", any("step 1" in p for p in steps_problems(
                 {"flows": [{"name": "a", "criterion": 1, "steps": [{"drag": "x"}]}]})))
             up = [{"goto": "/x"}, {"upload": ["input[type=file]", "fixtures/bom.xlsx"]},
@@ -2457,6 +2788,8 @@ esac
                               v["ok"] and v["videos"] == len(vids), json.dumps(v)[:300])
                     else:
                         print("SKIP  playwright smoke: ffprobe/ffmpeg not on PATH, the recorded video is not decoded")
+                _reload_smoke(repo, home, check)
+                _reset_smoke(repo, home, td, prof_path, profile_doc, seed, check)
         finally:
             try:
                 stack_down(repo)
@@ -2579,6 +2912,7 @@ def main() -> int:
     p = sub.add_parser("replay")
     common(p)
     p.add_argument("--out", required=True)
+    p.add_argument("--no-warmup", action="store_true")
     p = sub.add_parser("attach")
     common(p)
     p.add_argument("--bundle", required=True)

@@ -114,6 +114,38 @@ stubbed member shows an error instead of the base.
    is logged (`warmup: failed <url>` on stderr) and ignored. `--no-warmup`
    skips it, for a stack that is already compiled (a production build).
 
+   **Reload retry.** A dev server also compiles a lazily loaded component when a
+   step first uses it, and then reloads the page. The reload drops unsaved client
+   state. So when a step fails and the page reloaded itself in that run, the
+   driver runs the flow again at that viewport in a fresh context. It does this
+   at most 3 times for each flow and viewport. It removes the files of the failed
+   run. `manifest.json` records each retry in `retries`, and the `PROOF-VERIFY`
+   line names it. A flow that fails with no reload is not run again. The driver
+   sees only a true reload (`location.reload()`, the reload of a dev server), not
+   a navigation that the app does to the same URL.
+
+   **Data reset before a retry.** The failed run can leave saved data, for
+   example a new record. Set `proofs.stack.reset` to a command that puts the data
+   back to its seed. `capture` then runs it after each failed run and before the
+   new run. It also does the `allowed_dumps` check again, and it takes a new
+   login URL. If the command fails, the driver does not run the flow again. The
+   bundle keeps the failed run, and an error names the command and the exit code.
+   The data can then be half reset, so no later flow or viewport runs. An error
+   names each one that did not run.
+   Each retry in `retries` has `data_reset`.
+
+   With no `proofs.stack.reset`, the flow runs again on the saved data. So a flow
+   that creates a record with a fixed name can fail on a retry. The
+   `PROOF-VERIFY` line then says `data not reset`, and a hint names the flow. The
+   retry alone does not make `verify` fail.
+
+   The reset removes all data that the capture saved, also the data of earlier
+   flows. So each flow must make the data that it uses.
+
+   A step can fail on the first viewport and pass on a later one. `capture` and
+   `verify` then give a hint. Check for a dev-server compile reload before you
+   rule the failure intermittent.
+
    **Route preflight.** After `proofs.stack.register` and before the warm-up,
    `capture` requests each `goto` of the phase's flows once, with a session of
    its own from `proofs.login`, and stops before any screenshot when a route is a

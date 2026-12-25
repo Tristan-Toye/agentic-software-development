@@ -73,7 +73,10 @@ import review_signals as rs
 
 EXT = {".rs", ".py", ".cs", *code_nav.TS_EXTS}
 EXTRA_SKIP = {"inspiration-repos", "research", ".discovery"}
-TEST_PATH = re.compile(rs.TEST_PATH.pattern + r"|(^|/)[^/]*Tests?/|\.d\.[cm]?ts$|\.(gen|generated)\.[cm]?[jt]sx?$")
+GENERATED_PATH = re.compile(r"\.d\.[cm]?ts$|\.(gen|generated)\.[cm]?[jt]sx?$"  # declaration and generated files
+                            r"|_pb2(_grpc)?\.pyi?$|\.g(\.i)?\.cs$|\.[Dd]esigner\.cs$|\.generated\.(cs|rs)$")
+GENERATED_HEADER = re.compile(r"^\s*(//|#|/\*|\*).*(@generated\b|<auto-?generated)", re.M)  # a comment in the first lines
+TEST_PATH = re.compile("|".join((rs.TEST_PATH.pattern, r"(^|/)[^/]*Tests?/", GENERATED_PATH.pattern)))
 MIN_VALUES = 3
 NEAR_MIN = 4
 NEAR_RATIO = 0.8

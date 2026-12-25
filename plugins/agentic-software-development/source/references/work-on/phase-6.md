@@ -158,7 +158,8 @@ wave and each arbitration fix round run the ROUND CHECK (Phase 2, `run_gates.py
 appends its own `GATES: run <green|red> on <sha> — <counts>; <scope>` line to `## Build
 log`, do not write that line by hand): the new or affected tests (with the
 feature-flag variants where needed), compile, lint and format, the `[kind:
-check]` gates, the feature-axis compiles, and the self-tests or script gates
+check]` gates (each runs on every changed tree, whatever `--affected-since`
+selects), the feature-axis compiles, and the self-tests or script gates
 whose own files changed. Release the slot while it runs. The first time all new
 tests are green, run the mutation check, then review; under
 `tests.full_suite: every_round` run the full service-free test suite once before

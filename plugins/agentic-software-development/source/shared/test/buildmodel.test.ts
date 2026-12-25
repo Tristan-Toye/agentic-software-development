@@ -47,8 +47,9 @@ test("the views carry the switch and the two model ids of the model policy", asy
   const f = fresh()
   writeFileSync(f, JSON.stringify({ lib: { referee: false } }))
   const p = policyModels()
-  expect(p.judge).toMatch(/^claude-/)
-  expect(p.driver).toMatch(/^claude-/)
+  // model_policy.py pins family aliases (`opus`), or an id (`claude-opus-5-5`).
+  expect(p.judge).toMatch(/^(?:claude-|opus$|sonnet$|haiku$)/)
+  expect(p.driver).toMatch(/^(?:claude-|opus$|sonnet$|haiku$)/)
   expect(p.driver).not.toBe(p.judge)
   expect(await buildModelViewsAsync(["app", "lib"], f)).toEqual([{ repo: "app", referee: true, ...p }, { repo: "lib", referee: false, ...p }])
   expect(policyModels('DEFAULT_MODEL = "a"\nREFEREED_MODEL = "b"\n')).toEqual({ judge: "a", driver: "b" })

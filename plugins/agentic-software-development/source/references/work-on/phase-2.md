@@ -156,6 +156,15 @@ This is the step everything else depends on.
    reference gets the call left out. The contract reviewer reports a member
    documented by reference only as an `AMBIGUITY`.
 
+   **A composed value cites its parser.** A composed value is a value that one
+   member produces and another component parses (a minted identifier, a cron
+   expression, a decimal text, a slug). The documentation comment of the member
+   cites that parser by `path:line`. It carries one literal that the parser
+   accepts and one literal that the parser refuses. For a dependency, cite the
+   parser at the locked version. For a parser that this change writes, cite its
+   stub. "Unique", "short" or "a standard cron" are not a form. A test from the
+   same contract agrees with a wrong form, so only a real server refuses it.
+
    **Never cite an `(inferred)` comment as the contract.** A comment that
    starts with `(inferred)` is a guess about the code. A member the contract
    relies on needs an authored comment: write it here, and it replaces the
@@ -276,7 +285,11 @@ This is the step everything else depends on.
      no quoted clause, and an `(inferred)` marker. **Fix the comment, or
      accept the finding knowingly, before `contract-reviewer` is spawned**
      (Phase 3): the reviewer then spends its budget on readings a script
-     cannot find. Log `DOC-LINT: <N> finding(s), <M> fixed`.
+     cannot find. Log `DOC-LINT: <N> finding(s), <M> fixed`. The script also
+     lists a member that returns a string or an id, names a composed value and
+     cites no parser. It reads words and one signature. It misses a value in a
+     record or a list, and a member with no return type. The contract reviewer
+     stays the check of record.
    - `python3 ${PLUGIN_ROOT}/scripts/affected_literals.py --root X --dossier
      <dossier> [--literal <count or constant the diff cannot show> ...]` lists
      every pre-existing test that spells a literal the contract changes
@@ -460,9 +473,22 @@ This is the step everything else depends on.
    `--affected-since <baseline_commit>` (Phase 9, step 2): the PR gate reads
    the line that run logs and refuses a pull request without a green one. Every other gate prints `skipped: not part of the round check`;
    a gate already green on the same inputs prints `REUSED`. Mark a cheap checker
-   script (a docs, schema or dossier checker) ` [kind: check]` when you write
-   the list, so the round check runs it; a self-test or script gate runs in the
-   round only when its own files changed, so give it ` [paths: glob,glob]`.
+   script ` [kind: check]` when you write the list, so the round check runs it:
+   a docs, schema or dossier checker; a checker of a document derived from
+   source lines (an architecture process view, an inventory table keyed to
+   `file:line`); and a checker of a path-keyed choke point. A `check` gate
+   reuses a result only on an identical tree, whatever its `[paths:]` say,
+   because a line shift in any file can make its document stale.
+   `--from-workflow` writes that mark for a repository script whose file name
+   says check, verify, validate, guard or lint, or that gets `--check` or
+   `--verify`. Mark each other checker yourself. A script gate of unknown
+   kind runs in each round check, because it can be a checker that nobody
+   marked, and the round check prints a `NOTE` for it: write its kind, so
+   that the round check skips it when it is not a checker. A gate with no
+   `[kind:]` that runs no well-known tool also reuses a result only on an
+   identical tree. A self-test
+   or script gate runs in the round only when its own files changed, so give it
+   ` [paths: glob,glob]`.
    Under the profile's `contract_docs: strip_before_push`, every gate run
    before the strip skips the lint gates, because the contract's doc comments
    are in the tree (`CONTRACT-DOCS: present`, `SKIP <gate> — deferred`). Lint
