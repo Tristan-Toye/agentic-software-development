@@ -1427,9 +1427,9 @@ PLAN_PRS_TTL = 30   # seconds the open-PR list of one repository is reused: one 
 _plan_prs: dict[str, tuple[float, list[dict]]] = {}
 
 
-def open_plan_prs(root: str) -> list[dict]:
-    """The open PRs (number, headRefName, files) of the repository, cached PLAN_PRS_TTL seconds; [] when GitHub cannot be asked
-    (the failure is not cached)."""
+def open_plan_prs(root: str) -> list[dict] | None:
+    """The open PRs (number, headRefName, files) of the repository, cached PLAN_PRS_TTL seconds; None when GitHub cannot be
+    asked (a timeout under load, a failed call): "unknown" is not "no PR", and the failure is not cached."""
     import git_host
     hit = _plan_prs.get(root)
     if hit and time.time() - hit[0] < PLAN_PRS_TTL:
@@ -1441,20 +1441,23 @@ def open_plan_prs(root: str) -> list[dict]:
     except (OSError, subprocess.SubprocessError, ValueError):
         prs = None
     if not isinstance(prs, list):
-        return []
+        return None
     _plan_prs[root] = (time.time(), prs)
     return prs
 
 
-def open_plan_pr(root: str, did: str) -> int:
-    """The number of the open plan PR of dossier DID, 0 when there is none or GitHub cannot be asked. A plan PR is an open PR
+def open_plan_pr(root: str, did: str) -> int | None:
+    """The number of the open plan PR of dossier DID, 0 when there is none, None when GitHub cannot be asked. A plan PR is an open PR
     whose head starts with `plan/` and whose changed files include the dossier's file (`.discovery/dossiers/<ID>.md` or
     `<ID>-*.md`; plan branches are named after the feature, not the id), or, when the files are not listed, whose head is
     `plan/<ID>...`. Several match: the lowest number."""
     file_re = re.compile(r"\.discovery/dossiers/" + re.escape(did) + r"(?:-[^/]*)?\.md$", re.I)
     head_re = re.compile(r"plan/" + re.escape(did) + r"(?:[-/._]|$)", re.I)
     hits = []
-    for x in open_plan_prs(root):
+    prs = open_plan_prs(root)
+    if prs is None:
+        return None
+    for x in prs:
         if not isinstance(x, dict) or not str(x.get("headRefName") or "").startswith("plan/"):
             continue
         files = [str(f.get("path") or "") for f in x.get("files") or [] if isinstance(f, dict)]
@@ -1470,6 +1473,12 @@ def plan_pr_waiting(st: dict, m: dict, r: dict) -> bool:
     if r.get("command") != "plan" or r.get("state") != "done":
         return False
     n = open_plan_pr(st["root"], m["id"])
+    if n is None:   # GitHub did not answer (W-177, 2026-12-25: the tick ran under load and planned again): not "no PR"; hold, then go on
+        if transient_hold(st, f"planpr:{m['id']}", "timed out"):
+            m["state"] = "waiting: could not list the open plan PRs; checking again next tick"
+            return True
+        return False
+    st.get("transient", {}).pop(f"planpr:{m['id']}", None)
     if not n:
         return False
     m["state"] = f"waiting for its plan PR #{n} to merge"
@@ -2647,6 +2656,25 @@ def selftest() -> int:
             check("files unreadable: the plan/<ID> head is the fallback", real_pr(root, "W-262") == 892)
         finally:
             g_["open_plan_prs"] = real_prs
+        # the facts' own shape (autowork.ts buildFacts: runner = state, command, pid, started): a done /plan whose PR lookup failed waits
+        try:
+            g_["open_plan_pr"] = lambda root_, did_: None
+            xs = {"repo": repo, "root": root, "members": [], "paused": None}
+            xm = {"id": "X", "stage": "plan", "state": "pending", "error": "", "launch": None, "lag": 0, "asked": None, "accepted": False, "rounds": 1, "retried": False}
+            xrun = {"id": "X", "status": "planned", "blockedBy": [], "deferred": [], "runner": {"state": "done", "command": "plan", "pid": 21280, "started": "2026-12-25T09:21:05Z"}}
+            n0 = len(log())
+            for _ in range(TRANSIENT_HOLDS):
+                step_member(xs, xm, xrun)
+            check("a done /plan whose plan-PR lookup fails is held, not planned again, with no pause",
+                  not [l for l in log()[n0:] if l.startswith("runner X ")] and not xs["paused"] and "could not list" in xm["state"], (log()[n0:], xm, xs["paused"]))
+            step_member(xs, xm, xrun)
+            check("after the holds are used up, /plan runs again (a repository whose GitHub cannot be asked is not stuck)", [l for l in log()[n0:] if l.startswith("runner X ")], (log()[n0:], xm))
+            g_["open_plan_pr"] = lambda root_, did_: 875
+            xm.update(launch=None, state="pending"); n1 = len(log())
+            step_member(xs, xm, xrun)
+            check("the same facts shape with an open PR waits", not [l for l in log()[n1:] if l.startswith("runner X ")] and "#875" in xm["state"], (log()[n1:], xm))
+        finally:
+            g_["open_plan_pr"] = real_pr
         # a slow launch (the command timed out) that did start a run is a success; one that did not is a transient hold, then a pause
         real_run, real_wait = g_["run_runner"], g_["START_WAIT"]
         try:
@@ -2688,6 +2716,7 @@ def selftest() -> int:
         check("a member with no deferred items finishes without a fix-deferred run", members()["A"]["stage"] == "finished" and not any("fix-deferred" in l and " A " in l for l in log()), log())
         # D: planned -> plan -> work-on.
         n_plan = sum(1 for l in log() if l.startswith("runner D") and "--command plan" in l)
+        _real_pr0 = globals()["open_plan_pr"]; globals()["open_plan_pr"] = lambda root_, did_: 0   # no plan PR is open (the fixture has no GitHub)
         setrun("D", runner=runner("done", "plan", pid=202, started="2026-11-17T10:01:00Z"))   # /plan ended done, the dossier still reads planned
         tk()
         check("plan done but not ready: the first look waits (a status write may land late), no pause, no second plan",
@@ -2702,6 +2731,7 @@ def selftest() -> int:
         cmd_resume(root)
         tk()
         check("resume starts the failed plan round again (round 3)", members()["D"]["rounds"] == 3 and not st()["paused"], members()["D"])
+        globals()["open_plan_pr"] = _real_pr0
         # A pause reaches the owner as one question; answering applies the matching action; Resume closes it.
         import ask_owner
         qs = lambda: sorted(f for f in os.listdir(qdir) if f.endswith(".jsonl"))
