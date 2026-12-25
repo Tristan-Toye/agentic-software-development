@@ -1423,17 +1423,44 @@ def step_member(st: dict, m: dict, run: dict | None, all_runs: dict | None = Non
     launch(st, m, want, r)
 
 
-def open_plan_pr(root: str, did: str) -> int:
-    """The number of the open plan PR of dossier DID (head `plan/<ID>...`), 0 when there is none or GitHub cannot be asked."""
+PLAN_PRS_TTL = 30   # seconds the open-PR list of one repository is reused: one `gh` call a tick for every member
+_plan_prs: dict[str, tuple[float, list[dict]]] = {}
+
+
+def open_plan_prs(root: str) -> list[dict]:
+    """The open PRs (number, headRefName, files) of the repository, cached PLAN_PRS_TTL seconds; [] when GitHub cannot be asked
+    (the failure is not cached)."""
     import git_host
+    hit = _plan_prs.get(root)
+    if hit and time.time() - hit[0] < PLAN_PRS_TTL:
+        return hit[1]
     try:
-        p = subprocess.run(git_host.command(root) + ["pr", "list", "--state", "open", "--limit", "200", "--json", "number,headRefName"],
-                           cwd=root, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
-        prs = json.loads(p.stdout or "[]") if p.returncode == 0 else []
+        p = subprocess.run(git_host.command(root) + ["pr", "list", "--state", "open", "--limit", "200", "--json", "number,headRefName,files"],
+                           cwd=root, capture_output=True, text=True, timeout=45, stdin=subprocess.DEVNULL)
+        prs = json.loads(p.stdout or "[]") if p.returncode == 0 else None
     except (OSError, subprocess.SubprocessError, ValueError):
-        return 0
-    pat = re.compile(r"plan/" + re.escape(did) + r"(?:[-/._]|$)", re.I)
-    return min((int(x["number"]) for x in prs if isinstance(x, dict) and pat.match(str(x.get("headRefName") or ""))), default=0)
+        prs = None
+    if not isinstance(prs, list):
+        return []
+    _plan_prs[root] = (time.time(), prs)
+    return prs
+
+
+def open_plan_pr(root: str, did: str) -> int:
+    """The number of the open plan PR of dossier DID, 0 when there is none or GitHub cannot be asked. A plan PR is an open PR
+    whose head starts with `plan/` and whose changed files include the dossier's file (`.discovery/dossiers/<ID>.md` or
+    `<ID>-*.md`; plan branches are named after the feature, not the id), or, when the files are not listed, whose head is
+    `plan/<ID>...`. Several match: the lowest number."""
+    file_re = re.compile(r"\.discovery/dossiers/" + re.escape(did) + r"(?:-[^/]*)?\.md$", re.I)
+    head_re = re.compile(r"plan/" + re.escape(did) + r"(?:[-/._]|$)", re.I)
+    hits = []
+    for x in open_plan_prs(root):
+        if not isinstance(x, dict) or not str(x.get("headRefName") or "").startswith("plan/"):
+            continue
+        files = [str(f.get("path") or "") for f in x.get("files") or [] if isinstance(f, dict)]
+        if any(file_re.search(f) for f in files) or head_re.match(str(x["headRefName"])):
+            hits.append(int(x["number"]))
+    return min(hits, default=0)
 
 
 def plan_pr_waiting(st: dict, m: dict, r: dict) -> bool:
@@ -2602,6 +2629,24 @@ def selftest() -> int:
             check("plan done, its plan PR closed unmerged (none open): /plan runs again", [l for l in log()[n0:] if l.startswith("runner Y ")] and ym["rounds"] == 2, (log()[n0:], ym))
         finally:
             g_["open_plan_pr"] = real_pr
+        # plan branches carry the feature's name: match by the dossier file the PR changes, the `plan/<ID>` head as the fallback
+        real_prs = g_["open_plan_prs"]
+        try:
+            fl = lambda *ps: [{"path": x} for x in ps]
+            g_["open_plan_prs"] = lambda root_: [
+                {"number": 881, "headRefName": "plan/guard-status-writes", "files": fl(".discovery/dossiers/W-260-guard.md")},
+                {"number": 878, "headRefName": "plan/other", "files": fl(".discovery/dossiers/W-177-x.md")},
+                {"number": 875, "headRefName": "plan/W-177-replan", "files": fl(".discovery/dossiers/W-177-x.md")},
+                {"number": 890, "headRefName": "plan/replace-litellm", "files": fl(".discovery/dossiers/W-300-y.md")},
+                {"number": 891, "headRefName": "docs/guard", "files": fl(".discovery/dossiers/W-261.md")},
+                {"number": 892, "headRefName": "plan/W-262-z"}]
+            check("a plan PR with a feature-named head that changes the dossier file is the plan PR", real_pr(root, "W-260") == 881)
+            check("several PRs touch the dossier: the lowest number", real_pr(root, "W-177") == 875)
+            check("a plan/ PR that does not touch the dossier is not its plan PR", real_pr(root, "W-301") == 0 and real_pr(root, "W-30") == 0)
+            check("a non-plan head is ignored even if it touches the file", real_pr(root, "W-261") == 0)
+            check("files unreadable: the plan/<ID> head is the fallback", real_pr(root, "W-262") == 892)
+        finally:
+            g_["open_plan_prs"] = real_prs
         # a slow launch (the command timed out) that did start a run is a success; one that did not is a transient hold, then a pause
         real_run, real_wait = g_["run_runner"], g_["START_WAIT"]
         try:
