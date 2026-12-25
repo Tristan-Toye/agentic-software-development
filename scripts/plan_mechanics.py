@@ -31,8 +31,10 @@ Subcommands (every one takes `--root <checkout>`; `--dossier` is the ID or path)
                  baseline_commit written. Anchors resolve at the baseline ref
                  of --build-repo (git cat-file -e), never in --root.
   publish        Phase 8 step 6 (committed mode), after the owner's yes
-                 (`--yes`): commit, settle the IDs, push both branches, open
-                 the PR from the dossier, remove the plan worktree.
+                 (`--owner-answer <question key>` in a runner session, `--yes`
+                 when the owner answered in chat): commit, settle the IDs,
+                 push both branches, open the PR from the dossier, remove the
+                 plan worktree.
 
 Exit codes: 0 done, 1 a check failed, 2 a tool or git error, 3 a contract
 target changed (refresh), 4 the mechanical-fail limit, 5 an ID was renumbered
@@ -55,6 +57,7 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import ask_owner  # noqa: E402  (the question store reader: read_lines, final_answer)
 import git_host  # noqa: E402  (the git host, GitHub or Bitbucket, comes from the repository profile)
 import plan_flow as pf  # noqa: E402
 import repo_profile  # noqa: E402
@@ -427,29 +430,46 @@ def card_items(text):
     return items
 
 
+def publish_line(a):
+    """The consent the final card carries when the plan is committed: option A also publishes."""
+    plan = f"plan/{a.publish_key}" if a.publish_key else "plan/<KEY>"
+    contract = f" and the contract branch `{a.publish_branch}`" if a.publish_branch else " and the contract branch"
+    return (f"Option A also pushes `{plan}`{contract} and opens the plan PR into `{a.publish_base}` "
+            "(merges nothing).")
+
+
 def cmd_card(a):
     path = a.card or os.path.join(staging(a), "final-card.md")
     text = pf.read(path) if os.path.isfile(path) else ""
     items = card_items(text)
-    if not items:
+    pub = publish_line(a) if a.publish_base else ""
+    if not items and not pub:
         print("FINAL-CARD: none")
         return 0
     n = len(items)
-    q = ["Rule on these %d item%s as recommended?" % (n, "s" if n != 1 else ""),
-         f"**Recommendation:** A — {a.why}"]
-    for i, (h, b) in enumerate(items, 1):
-        q.append(f"Q{i} ({h}): {b}" if h else f"Q{i}: {b}")
+    if items:
+        q = ["Rule on these %d item%s as recommended?" % (n, "s" if n != 1 else ""),
+             f"**Recommendation:** A — {a.why}"]
+        for i, (h, b) in enumerate(items, 1):
+            q.append(f"Q{i} ({h}): {b}" if h else f"Q{i}: {b}")
+        if pub:
+            q.append(f"Publish: {pub}")
+        opt_a = f"A|All as recommended{' and publish' if pub else ''}|{a.why}{'; ' + pub if pub else ''}"
+        opt_b = "B|Change some|answer per Q in the reply" + ("; nothing is published until you are asked again" if pub else "")
+    else:
+        q = [f"Publish the plan? {pub}", f"**Recommendation:** A — {a.why}"]
+        opt_a = f"A|Publish|{pub}"
+        opt_b = "B|Hold|nothing is pushed; the plan worktree and branches stay in place"
     question = "\n".join(q)
     if a.dry_run:
         print(question)
         return 0
     cmd = ["ask", "--root", a.root, "--dossier", dossier_id(a), "--kind", "product", "--topic", "plan-final",
            "--blocks", "status: ready", "--build-log", dossier_path(a), "--question", question,
-           "--recommend", "A", "--option", f"A|All as recommended|{a.why}",
-           "--option", "B|Change some|answer per Q in the reply"]
+           "--recommend", "A", "--option", opt_a, "--option", opt_b]
     rc, out = run(tool("ask_owner.py", *cmd))
     lines = [x for x in out.splitlines() if x.strip()]
-    print(f"card: {n} items asked" if rc == 0 else "card: ask_owner FAILED")
+    print((f"card: {n} items asked" if items else "card: publish question asked") if rc == 0 else "card: ask_owner FAILED")
     for ln in lines[-5:]:
         print(ln)
     return 0 if rc == 0 else 2
@@ -518,9 +538,35 @@ def body_for_pr(a):
     return "\n".join(out) + "\n"
 
 
+def owner_consent(qid, option):
+    """None when the owner's answer to question `qid` chose `option`, else the reason it does not."""
+    try:
+        lines = ask_owner.read_lines(qid)
+    except SystemExit:
+        return f"no question {qid} in the store"
+    ans = ask_owner.final_answer(lines)
+    if ans is None:
+        return f"question {qid} has no owner answer yet"
+    got = (ans.get("option") or "").strip()
+    if got != option:
+        return f"question {qid} was answered {got or 'with text only, no option'}, not {option}"
+    return None
+
+
+def consent_gate(a):
+    if bool(a.yes) == bool(a.owner_answer):
+        raise Fail("publish needs exactly one of --owner-answer <question key> (a runner session: the key of the "
+                   "final card, or the short publish question, the owner answered) or --yes (an interactive "
+                   "session where the owner said yes in chat)")
+    if a.owner_answer:
+        why = owner_consent(a.owner_answer, a.consent_option)
+        if why:
+            raise Fail(f"publish refused: {why}; the owner's answer must choose {a.consent_option} "
+                       "(ask the publish question first: `card --publish-base <base>`)")
+
+
 def cmd_publish(a):
-    if not a.yes:
-        raise Fail("publish needs --yes: ask the owner once first (push both branches, open the PR)")
+    consent_gate(a)
     did = dossier_id(a)
     plan_branch = a.plan_branch or f"plan/{a.key}"
     dpath = os.path.relpath(dossier_path(a), a.root)
@@ -714,7 +760,7 @@ def selftest():
             import io
             import contextlib
             buf = io.StringIO()
-            with contextlib.redirect_stdout(buf):
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
                 try:
                     rc = main(list(argv))
                 except SystemExit as e:
@@ -898,8 +944,35 @@ def selftest():
                  "--branch", "feat/K-1-x", "--review-note", "2 rounds, 1 card"]
         rc, out = call(*pargs)
         check("publish needs --yes", rc == 2 or rc is None or "--yes" in out or rc != 0)
+        check("publish with neither flag names both", "--owner-answer" in out and "--yes" in out)
+        qdir = os.path.join(base, "questions")
+        os.makedirs(qdir)
+        os.environ["ASD_QUESTIONS_DIR"] = qdir
+
+        def qfile(name, *lines):
+            with open(os.path.join(qdir, name + ".jsonl"), "w") as f:
+                for ln in lines:
+                    f.write(json.dumps(ln) + "\n")
+        ask = {"from": "agent", "kind": "question", "text": "Publish?"}
+        qfile("r.W-001.Q1", ask)
+        qfile("r.W-001.Q2", ask, {"from": "owner", "kind": "answer", "text": "change some", "option": "B"})
+        qfile("r.W-001.Q3", ask, {"from": "owner", "kind": "answer", "text": "go", "option": "A"})
+        n0 = len(calls())
+        rc, out = call(*pargs, "--owner-answer", "r.W-001.Q1")
+        check("publish refuses an unanswered question", rc != 0 and "no owner answer" in out)
+        rc, out = call(*pargs, "--owner-answer", "r.W-001.Q2")
+        check("publish refuses answer B", rc != 0 and "not A" in out)
+        rc, out = call(*pargs, "--owner-answer", "r.W-001.Q9")
+        check("publish refuses a missing question", rc != 0 and "no question" in out)
+        rc, out = call(*pargs, "--owner-answer", "r.W-001.Q3", "--yes")
+        check("publish refuses both flags", rc != 0 and "exactly one" in out)
+        check("a refused publish ran nothing", len(calls()) == n0)
+        rc, out = call("card", "--root", plan, "--dossier", "W-001", "--why", "least risk", "--dry-run",
+                       "--publish-base", "main", "--publish-key", "K-1", "--publish-branch", "feat/K-1-x")
+        check("card carries the publish consent in option A's text",
+              "also pushes `plan/K-1` and the contract branch `feat/K-1-x`" in out and "into `main`" in out)
         open(os.path.join(plan, "stray.txt"), "w").write("s")
-        rc, out = call(*pargs, "--yes", "--scratch", os.path.join(base, "scratch"))
+        rc, out = call(*pargs, "--owner-answer", "r.W-001.Q3", "--scratch", os.path.join(base, "scratch"))
         body = open(os.path.join(base, "scratch", "plan-pr.md")).read()
         _, remote = git(base, "ls-remote", origin)
         check("publish pushes both branches and opens the PR", rc == 0 and "PR: https://example.test/pr/7" in out
@@ -969,6 +1042,10 @@ def main(argv=None):
     s.add_argument("--card", help="default .agent-staging/plan-<ID>/final-card.md")
     s.add_argument("--why", required=True, help="one line: why the recommendation holds")
     s.add_argument("--dry-run", action="store_true")
+    s.add_argument("--publish-base", help="committed mode: carry the publish consent (option A also pushes and opens "
+                   "the PR into this base); with no card items, asks one short publish question")
+    s.add_argument("--publish-key", help="the ticket key: names plan/<KEY> in the consent line")
+    s.add_argument("--publish-branch", help="the contract branch named in the consent line")
     s = add("ready")
     s.add_argument("--baseline-ref", default="HEAD",
                    help="the ref in the build repository the anchors resolve at: the batch stub (stub_target.py), "
@@ -983,7 +1060,9 @@ def main(argv=None):
     s.add_argument("--review-note")
     s.add_argument("--extra", nargs="*", help="more paths to commit")
     s.add_argument("--scratch")
-    s.add_argument("--yes", action="store_true")
+    s.add_argument("--yes", action="store_true", help="the owner said yes in chat (interactive sessions only)")
+    s.add_argument("--owner-answer", help="question key (e.g. repo.W-214.Q4) whose recorded owner answer is the consent")
+    s.add_argument("--consent-option", default="A", help="the option that covers publishing (default A)")
     s.add_argument("--no-pr", action="store_true", help="push only (a host gh cannot reach)")
     s.add_argument("--keep-worktree", action="store_true")
     s.add_argument("--renumbered-ok", action="store_true")
