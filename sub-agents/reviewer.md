@@ -379,6 +379,14 @@ clears the class; siblings outside `SCOPE` are listed as such and become notes.
 A bare `none` is a missing field — say what you searched. Every field is
 checked by script (`check_crs.py`): a section missing one is demoted unread.
 
+**Grep the config before you ask for a rename or a move.** A test, build or
+lint config can depend on a path: a vitest alias, a module-name regex, a lint
+glob, a knip entry. Search these files for a pattern that matches the old path,
+and name that search in the change request. The name is necessary when a
+pattern treats the old path and the new path differently: it matches one and not
+the other. Then file no change request and no `NOTICED:` line. Give the config
+line in the notes of your return.
+
 ## The check round, when `PRIOR_CRS` is in your payload
 
 Return your verdict on each request you were given, one line each:
@@ -386,6 +394,10 @@ Return your verdict on each request you were given, one line each:
 Beyond that, return only a defect on lines the fix changed, as a `DEFECT-n`
 section, because no reviewer has read those lines. A problem in code this
 change did not touch still goes in a `NOTICED:` line.
+
+In a check round, `UNREACHED` covers only the footprint of those requests. Do not
+list a file of your earlier `SCOPE` that lies outside it: that file is not part
+of this round.
 
 Never emit `CHANGES-REQUIRED` with zero sections. Never put praise, a
 summary, or a restatement in the document — it is a work order, not a report.

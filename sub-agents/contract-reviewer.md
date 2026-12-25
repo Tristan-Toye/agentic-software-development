@@ -140,6 +140,13 @@ When your prompt is `PAYLOAD_FILE: <path>` (with `PAYLOAD_SHA256`), read that fi
    entry per member: the source registry, the fixture directory and the coverage
    spec that iterates it. A new member with only its source registry named is an
    `AMBIGUITY:` naming the member. You never read the dossier: the stubs carry it.
+8d. Check composed values (#902). A composed value is a value that a member
+   produces and another component parses (a minted identifier, a cron
+   expression, a decimal text, a slug). The documentation must cite that parser
+   by `path:line`, with one literal the parser accepts and one it refuses. A
+   member that names such a format, or only says "unique", "short" or "a
+   standard cron", and lacks the citation or a literal, is a `DEFECT:` naming
+   the member and what is absent. Do not read the parser.
 9. Check moved behaviour. Where a stub says a behaviour is kept from a base, for
    each line that states how a moved member behaves (an order of side effects, a first value, an error text), ask: cited from the
    base body, or paraphrased? A behaviour with no base `path:line` is an

@@ -113,6 +113,11 @@ ${PLUGIN_ROOT}/scripts/review_context.py --root X --dossier <live dossier>
 reason; that never blocks the round.
 Its measured facts include `rf_cochange.py`: the files that usually change with a
 changed file and did not, a reason to look and never a verdict.
+They include `rf_duplicates.py`: copied blocks, and, in TypeScript, JavaScript, Python,
+Rust and C#, repeated expressions and object literals on the lines this change wrote. The
+repeats are a second group with their own line limit, most places this change wrote first. The
+check does not find a rule that code states inline although a predicate already
+answers it (`isAllowedPair`): that stays the reviewer's judgement.
 
 **Answer the measured facts, once per sweep and again at the exit.** Run
 `python3 ${PLUGIN_ROOT}/scripts/fact_gate.py --root X --base <baseline>
@@ -124,8 +129,9 @@ imports, a dropped result, a function past the length limit of the profile's
 `review.function_lines`, a new name that a sibling dossier's branch adds too).
 Run it before the first pass is composed; the context map lists its open measured
 facts as known items, so no pass spends its read on them. It reads every
-`NOTICED:` line that names a file of the change, every `OBJECTION:` line a
-review pass filed, and every ledger line whose triage set a request aside.
+`NOTICED:` line that names a file of the change (a line number more than three
+lines from every hunk, at every commit of the change, is pre-existing: `PRIOR`,
+not blocking), every `OBJECTION:` line a review pass filed, and every ledger line whose triage set a request aside.
 It compares each member of `## Contract` with the code, because a signature
 that changed after the merge is a contract change nobody recorded.
 Before the first
@@ -142,9 +148,8 @@ joins this round's fix spawn, never a late one. Exit 1 means an item is open:
   and writes its ledger line. After the fix commit, log `NOTICED-FIXED:
   <path:line> — <commit> <what changed>`.
 - **Rule an item only when no change is the right answer**: the code is
-  right as it is, the owner accepted it, or it is in older code and a tracked
-  follow-up owns it. One line each: `FACT-RULED: <kind> <key> — <tag>:
-  <reason>`. The script prints the key, and refuses a tag that is not for the
+  right as it is, the owner accepted it, or a tracked follow-up owns it. One
+  line each: `FACT-RULED: <kind> <key> — <tag>: <reason>`. The script prints the key, and refuses a tag that is not for the
   kind or a reason that does not name what the tag needs.
 - **An open `sibling-name` item is yours to answer**, as no fix spawn sees
   their branch: rename when the two are different things; when they are the
@@ -219,6 +224,8 @@ Detail: `ref_section` with `phase-7-conditional` and the heading "Resolve RULES 
 - `review_shards.py` printed files under `not sharded`: "Rule on every exclusion before you spawn".
 - A reviewer lens that died, returned a partial text or left locations unread: "A lens that died mid-pass has reviewed nothing".
 - A change request of kind `DEFECT`: "Prove each DEFECT before anyone fixes it".
+  Under `contract_docs: strip_before_push` the proof payload quotes the dossier's
+  `## Contract`, and the payload lint accepts that quote (`--worktree <X>`).
 - A change request against a test path: "Check who may apply each CR before you route it".
 - A check round, or a fix that goes back to an agent that holds the context: "A fix or check round goes to the agent that holds the context".
 - A fix implementer returned: "Check the fix footprint against the CR footprints".
@@ -274,9 +281,10 @@ Detail: `ref_section` with `phase-7-conditional` and the heading "Resolve RULES 
   - **follow-up**: real, in code this change did not write, and it belongs
     to another owner, bug class or hardening track. No fix now: log `NOTICED:
     <path:line> — <kind> — <CR id> <issue>`; the PR description lists it
-    under `## Known issues`. In a file the change touched, `fact_gate.py`
-    holds it open until a `FACT-RULED: noticed <path:line> — follow-up: <id>`
-    line names what tracks it: a tracker key or a URL. Where the profile keeps
+    under `## Known issues`. On lines the change wrote, or with no line number,
+    `fact_gate.py` holds it open until a `FACT-RULED: noticed <path:line> —
+    follow-up: <id>` line names what tracks it: a tracker key or a URL. Where
+    the profile keeps
     the deferred report (`features.deferred: true`), the `D-<n>` that
     `build_records.py deferred add` prints also counts. The script refuses an
     id that tracks nothing. The CR is closed.

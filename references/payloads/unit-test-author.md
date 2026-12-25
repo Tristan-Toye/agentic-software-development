@@ -63,7 +63,7 @@ NAMING: Subject_StateUnderTest_ExpectedBehavior — Subject is the public member
         under test, e.g. Flush_EmptyQueue_ReturnsZero
 VOCABULARY: "drain", "coalesce", "batch" — the project's terms for these ideas
           # with the profile's `glossary`, the composer fills it with the
-          # staged glossary copy; --set still wins
+          # staged glossary copy, else with `none`; --set still wins
 STANDARDS: /abs/path/repo-W-014/.agent-staging/standards-unit-test-author.md
           # written by compose_payloads.py: the core's test rules and the packs
           # that apply to this change (skills/standards/packs/README.md)
@@ -119,6 +119,13 @@ CORRECTION: |
    were.>
 CONTRACT_HASH: 3f2611f0a91c4d8e
 ```
+
+**A defect proof after the strip.** Under the profile's
+`contract_docs: strip_before_push` the stubs hold no contract doc lines. Quote
+the dossier's `## Contract` in the `doc: "..."` of the checklist line, and lint
+with `--worktree <X>`: `check_payload.py` accepts a quote that it finds in that
+section. Without that setting the quote must be in `CONTRACT`. A quote found in
+neither place is refused.
 
 **A "leaves state unchanged" line is a before/after equality.** When a
 `PROMISE_CHECKLIST` line says a call or `source` leaves the caller's state as it
@@ -277,9 +284,31 @@ staged contract can never leak into a commit.
   slice, not a whole file: `stage_surface.py stage --root X --ref <sha>
   --name <n> PATH#Type[,Type2]` writes only those declarations and the
   same-file declarations they reach, with their doc comments.
+- **A `PATH#Type` part holds no member body.** `stage_surface.py` replaces
+  each body in a staged declaration, also in one that you name. It also
+  replaces each value that is not a literal. In TypeScript and JavaScript,
+  this rule applies to class fields only. A `const` stays whole, and a
+  function type in an annotation stays. The header of the part then says `bodies elided`, and
+  `check` accepts it. If the script cannot read the file, it stages nothing. A `PATH:A-B` part is always verbatim, so do not
+  stage a range that holds a body.
+- **`SUPPORT` stages a module-private declaration that a staged type reaches
+  (#929).** In TypeScript and JavaScript, `export type X = z.infer<typeof
+  privateShape>` gives no shape, and no import can name `privateShape`.
+  `compose_payloads.py` adds a `# type-source <name>` block for that
+  declaration and for each name it uses in turn, through relative imports,
+  re-exports, namespace imports and default imports too. It follows the
+  `paths` and `baseUrl` of the `tsconfig.json` or `jsconfig.json` that covers
+  the file, a referenced project of a solution config included, so an
+  import through a path alias works as a relative one does. The block of a
+  private one says `module-private: read-only reference, cannot be imported`.
+  No block holds a function body: each body shows as `{ ... }`. A name that
+  the composer cannot follow (an alias with no file, a `typeof` with no declaration)
+  gives an `# UNRESOLVED: <name> — <why>` line. `stage_surface.py stage ...
+  PATH#X` stages the private declarations of that one file and marks their
+  headers the same way. It elides the bodies there too.
 - **`SUPPORT` stages the signature of every collaborator the unit must mock
   (#857).** `compose_payloads.py` reads the imports of each contract file at the
-  contract commit (TS/JS named imports, Python from-imports), and for each
+  contract commit (TS/JS named imports and re-exports, Python from-imports), and for each
   imported function, const or class that lives in another repository file and
   is not a contract member it appends a `# collaborator <name> (existing, <file>;
   signature only, ...)` block to `SUPPORT`: the signature, never the body. A

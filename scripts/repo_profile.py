@@ -232,7 +232,8 @@ SCHEMA = {
     "guardrails": {"blocked_commands": _str_list},
     "proofs": {
         "stack": {"up": _NULL_STR, "url": _NULL_STR, "down": _NULL_STR, "ready_timeout": _positive_int, "register": _NULL_STR,
-                  "seed_source": _NULL_STR, "allowed_dumps": _str_list_or_empty, "seed_paths": _str_list_or_empty},
+                  "seed_source": _NULL_STR, "allowed_dumps": _str_list_or_empty, "seed_paths": _str_list_or_empty,
+                  "reset": _NULL_STR},
         "login": _NULL_STR,
         "integration_tests": _NULL_STR,
         "gui": {"paths": _str_list_or_empty, "viewports": _viewports, "playwright_from": str},
@@ -735,6 +736,7 @@ def selftest() -> int:
                     ({"proofs": {"gui": {"viewports": [{"name": "d", "width": 0, "height": 9}]}}}, "proofs.gui.viewports"),
                     ({"proofs": {"stack": {"ready_timeout": True}}}, "proofs.stack.ready_timeout"),
                     ({"proofs": {"stack": {"register": 5}}}, "proofs.stack.register"),
+                    ({"proofs": {"stack": {"reset": 5}}}, "proofs.stack.reset"),
                     ({"proofs": {"waived_page_errors": [{"match": "x"}]}}, "proofs.waived_page_errors"),
                     ({"proofs": {"stack": {"allowed_dumps": "demo-dump"}}}, "proofs.stack.allowed_dumps"),
                     ({"proofs": {"forbid_text": ["/(/"]}}, "proofs.forbid_text"),

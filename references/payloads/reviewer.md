@@ -105,6 +105,16 @@ ARBITRATIONS: |
 ROUND: 1
 ```
 
+**A pass that asks the `architecture` questions checks the config before it
+asks for a rename or a move.**
+A test, build or lint config can depend on a path: a vitest alias, a
+module-name regex, a lint glob, a knip entry. The pass greps these files for a
+pattern that matches the old path. A rename or move change request names the
+grep that the pass ran. The name is necessary when a config pattern treats the
+old path and the new path differently: it matches one and not the other. The
+pass then files no change request and no `NOTICED:` line, and gives the config
+line in the notes of its return.
+
 **`--review-shard <shards.json>:<n>`** (the file `review_shards.py --out` wrote)
 names the pass: shard `<n>` for `defects` and the `deep` passes, pass number
 `<n>` of the plan's `across` list for `reuse`, `journey` and `whole`.
@@ -241,6 +251,10 @@ PRIOR_CRS: |
         (fix: src/flush.py, new ItemIndex lookup)
   CR-2: hoist the serialiser construction out of the per-item loop
 ```
+
+**In a check round, `UNREACHED` covers only the footprint of the prior change
+requests.** The reviewer does not list a round-1 `SCOPE` file outside that
+footprint as unreached: the file is not part of the round.
 
 ## Field rules that matter
 

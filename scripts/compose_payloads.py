@@ -44,11 +44,12 @@ MAX_SINGLE_EDIT, CITATION and NAMING
 ROUND (default 1); ARBITRATIONS is always a fill. The layered standards
 (skills/standards/packs/README.md) are mechanical too: STANDARDS (the core; a
 staged slice for a test author), PACKS and REPO_STANDARDS (only when not
-empty) and VOCABULARY from the profile's `glossary`; `--standards-for ROLE`
+empty) and VOCABULARY from the profile's `glossary` (`none` for the unit test
+author when there is no glossary); `--standards-for ROLE`
 prints the same layers for a payload this script does not compose.
 
 Judgement, `@@FILL_<FIELD>@@` unless given with --set: PROMISE_CHECKLIST,
-TEST_PATHS, TEST_FRAMEWORK, CONVENTIONS, VOCABULARY, FIXTURES, STYLE_PATHS /
+TEST_PATHS, TEST_FRAMEWORK, CONVENTIONS, FIXTURES, STYLE_PATHS /
 STYLE_SAMPLE, SUPPORT_PATHS / SUPPORT (optional — omitted unless given),
 HARNESS, BOUNDARIES, SCOPE, RUN_EVIDENCE, RULES, CONTEXT_DOCS, CRS / FAILURES
 (implementer MODE=fix), LENS (reviewer — must be given with --set; there is
@@ -1325,7 +1326,8 @@ def add_standards(ctx: dict, fields: dict, role: str, staged: bool) -> None:
     file, PACKS and REPO_STANDARDS are added only when not empty. A test author reads only
     `.agent-staging/` and test files, so it gets staged copies: STANDARDS is its slice of the
     core plus its packs, REPO_STANDARDS the repository files' text. VOCABULARY is the profile's
-    `glossary` (staged for a test author), unless --set gives it. REPO_KNOWLEDGE is the
+    `glossary` (staged for a test author), unless --set gives it; with no glossary, or no file at its
+    path, the unit author's VOCABULARY is `none`. REPO_KNOWLEDGE is the
     profile's `knowledge` area files that reach this role and change: paths, or one staged
     copy for a test author."""
     root, plugin_root, sets = ctx["root"], ctx["plugin_root"], ctx["sets"]
@@ -1373,6 +1375,10 @@ def add_standards(ctx: dict, fields: dict, role: str, staged: bool) -> None:
     wants_vocab = (role in TEST_AUTHOR_ROLES or role == "implementer"
                    or (role.startswith("reviewer:") and "style" in pass_sets(role.split(":", 1)[1])))
     gpath = glossary_path(root, profile) if glossary and wants_vocab and "VOCABULARY" not in sets else None
+    if wants_vocab and "VOCABULARY" not in sets and not gpath and "VOCABULARY" in fields:
+        # #931: no glossary, or one whose file is gone, is a normal repository, never an open fill; the
+        # field stays out of a payload that has it only with a glossary
+        fields["VOCABULARY"] = Field("VOCABULARY", "none")
     if gpath:
         if staged:
             gpath = stage_text(root, "glossary.md", read_text(gpath))
@@ -1759,103 +1765,43 @@ def tree_read(root: str, ref: str | None, rel: str) -> str:
         return ""
 
 
-def _block_end_braces(lines: list[str], start: int) -> int:
-    depth, seen = 0, False
-    for n in range(start, len(lines)):
-        code = re.sub(r'"(?:\\.|[^"\\])*"', '""', lines[n])
-        code = re.sub(r"//.*$", "", code)
-        depth += code.count("{") - code.count("}")
-        seen = seen or "{" in code
-        if seen and depth <= 0:
-            return n
-        if not seen and code.rstrip().endswith(";"):
-            return n  # a bodiless declaration (a positional record)
-    return min(len(lines) - 1, start + TYPE_VIEW_MAX_LINES)
-
-
-def _elide_brace_bodies(block: list[str]) -> list[str]:
-    """Inside a type body (depth >= 1), a `{ ... }` that follows `)` or `=>` is
-    a member body and becomes `{ ... }`; the type's own braces and property
-    accessors (`{ get; set; }`) stay."""
-    text = "\n".join(block)
-    out: list[str] = []
-    depth, i = 0, 0
-    while i < len(text):
-        ch = text[i]
-        if ch == "{":
-            before = "".join(out).rstrip()
-            if depth >= 1 and (before.endswith(")") or before.endswith("=>")):
-                level, j = 1, i + 1
-                while j < len(text) and level:
-                    level += (text[j] == "{") - (text[j] == "}")
-                    j += 1
-                out.append("{ ... }")
-                i = j
-                continue
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-        out.append(ch)
-        i += 1
-    return "".join(out).split("\n")
-
-
-def _python_view(lines: list[str], start: int) -> list[str]:
-    """A Python class: its lines with every def body replaced by `...`, a
-    leading docstring kept."""
-    indent = len(lines[start]) - len(lines[start].lstrip())
-    block = [lines[start]]
-    for n in range(start + 1, len(lines)):
-        if lines[n].strip() and len(lines[n]) - len(lines[n].lstrip()) <= indent:
-            break
-        block.append(lines[n])
-    out: list[str] = []
-    n = 0
-    while n < len(block):
-        m = re.match(r"^(\s*)(?:async\s+)?def\s", block[n])
-        if not m:
-            out.append(block[n])
-            n += 1
-            continue
-        body_indent = len(m.group(1))
-        sig_end = n
-        while sig_end < len(block) - 1 and not block[sig_end].rstrip().endswith(":"):
-            sig_end += 1
-        out.extend(block[n:sig_end + 1])
-        j = sig_end + 1
-        while j < len(block) and (not block[j].strip() or len(block[j]) - len(block[j].lstrip()) > body_indent):
-            j += 1
-        k = sig_end + 1
-        if k < j and block[k].lstrip().startswith(('"""', "'''")):
-            quote = block[k].lstrip()[:3]
-            end = k
-            if block[k].count(quote) < 2:
-                end = k + 1
-                while end < j and quote not in block[end]:
-                    end += 1
-            out.extend(block[k:end + 1])
-        out.append(" " * (body_indent + 4) + "...")
-        n = j
-    return out
-
-
-def type_view(text: str, name: str) -> str:
+def type_view(text: str, name: str, rel: str = "") -> str:
     """The declaration of `name` in `text`, its leading doc comments and
-    attributes included, member bodies elided; "" when it is not declared."""
+    attributes included, member bodies elided; "" when it is not declared.
+    A TS/JS file (by `rel`) is read by stage_surface's scanner view, every
+    other language by its body spans. A source that cannot be read that way
+    gives the declaration's first line only, never a body."""
+    if ss.language_of(rel) == "ts":
+        view = ss.ts_view(text, name).split("\n")
+        if len(view) > TYPE_VIEW_MAX_LINES:
+            view = view[:TYPE_VIEW_MAX_LINES] + ["// ... view cut at %d lines; the file holds the rest" % TYPE_VIEW_MAX_LINES]
+        return "\n".join(view)
     lines = text.split("\n")
-    pattern = re.compile(r"\b" + TYPE_DECL_KEYWORDS + r"\s+(?:(?:struct|class)\s+)?" + re.escape(name) + r"\b")
-    start = next((n for n, l in enumerate(lines) if pattern.search(l) and not l.lstrip().startswith(TYPE_COMMENT_START)), None)
-    if start is None:
-        return ""
-    head = start
+    readable = True
+    try:
+        ranges = ss.type_ranges(text, rel).get(name)
+        if not ranges:
+            return ""
+        start, end = ranges[0]
+        spans = ss.body_spans(text, rel)
+        first = text.count("\n", 0, start)
+    except ss.Unreadable:
+        pattern = re.compile(r"\b" + TYPE_DECL_KEYWORDS + r"\s+(?:(?:struct|class)\s+)?" + re.escape(name) + r"\b")
+        first = next((n for n, l in enumerate(lines) if pattern.search(l) and not l.lstrip().startswith(TYPE_COMMENT_START)), None)
+        if first is None:
+            return ""
+        readable = False
+    head = first
     while head > 0 and lines[head - 1].strip().startswith(("///", "//", "#", "[", "@", "*", "/**", "/*")):
         head -= 1
-    if lines[start].lstrip().startswith("class ") and lines[start].rstrip().endswith(":"):
-        body = _python_view(lines, start)
-    else:
-        end = _block_end_braces(lines, start)
-        body = _elide_brace_bodies(lines[start:end + 1])
-    view = lines[head:start] + body
+    if readable:
+        lo = sum(len(l) + 1 for l in lines[:head])
+        try:
+            view = ss.elided(text, spans, lo, end).split("\n")
+        except ss.Unreadable:
+            readable = False
+    if not readable:
+        view = lines[head:first] + [re.split(r"[{=]", lines[first])[0].rstrip(), "// ... view not read; the file holds the declaration"]
     if len(view) > TYPE_VIEW_MAX_LINES:
         view = view[:TYPE_VIEW_MAX_LINES] + ["// ... view cut at %d lines; the file holds the rest" % TYPE_VIEW_MAX_LINES]
     return "\n".join(view)
@@ -1885,7 +1831,7 @@ def resolve_referenced_types(contract_text: str, root: str, ref: str | None, con
     found = []
     for name in names:
         if name in where:
-            view = type_view(texts[where[name]], name)
+            view = type_view(texts[where[name]], name, where[name])
             if view:
                 found.append((name, where[name], view))
     got = {f[0] for f in found}
@@ -1902,20 +1848,50 @@ def referenced_types_block(found: list[tuple[str, str, str]], unresolved: list[s
     return "\n\n".join(parts)
 
 
-def add_referenced_types(ctx: dict, fields: dict[str, Field], contract_text: str) -> None:
+def add_referenced_types(ctx: dict, fields: dict[str, Field], contract_text: str) -> list[tuple[str, str]]:
     """Append the elided views of the existing types the contract reads to
     SUPPORT (after anything --set gave), and warn on stdout for each name that
     could not be resolved. CONTRACT stays the contract files' bytes, so
-    CONTRACT_HASH is unchanged."""
+    CONTRACT_HASH is unchanged. Returns the (file, name) of each view."""
     args = ctx["args"]
     found, unresolved = resolve_referenced_types(contract_text, ctx["root"], ctx.get("contract_ref"), args.contract_paths)
     block = referenced_types_block(found, unresolved)
     if not block:
-        return
+        return []
     if unresolved:
         print("compose_payloads: WARNING — type(s) the contract reads not found in the tree: %s" % ", ".join(unresolved))
     mine = fields.get("SUPPORT")
     value = (mine.value.rstrip("\n") + "\n\n" if mine and mine.value.strip() else "") + block
+    fields["SUPPORT"] = Field("SUPPORT", value, block=True)
+    return [(rel, name) for name, rel, _view in found]
+
+
+PRIVATE_SOURCES_MAX = 40
+
+
+def add_private_sources(ctx: dict, fields: dict[str, Field], roots: list[tuple[str, str]]) -> None:
+    """Append the source text of each module-private declaration that a staged type reaches to SUPPORT
+    (#929), e.g. the `const` behind `export type X = z.infer<typeof privateShape>`, with what it names
+    in turn. No import can name it, so the block says it is a read-only reference. A type whose whole
+    closure is exported adds nothing. A name that cannot be followed gives an `UNRESOLVED:` line."""
+    root, ref = ctx["root"], ctx.get("contract_ref")
+    contract = {os.path.relpath(p if os.path.isabs(p) else os.path.join(root, p), root).replace(os.sep, "/")
+                for p in ctx["args"].contract_paths}
+    read = lambda rel: tree_read(root, ref, rel)
+    missing: list[str] = []
+    found = [n for n in ss.private_closure(roots, read, unresolved=missing) if n[0] not in contract]
+    blocks = ["# type-source %s (%s; existing, %s)\n%s"
+              % (name, ss.PRIVATE_MARK if private else "exported; staged because no other view shows this shape",
+                 rel, text)
+              for rel, name, private, _kind, text in found[:PRIVATE_SOURCES_MAX]]
+    if len(found) > PRIVATE_SOURCES_MAX:
+        blocks.append("# type-source: %d more declaration(s) not staged: %s"
+                      % (len(found) - PRIVATE_SOURCES_MAX, ", ".join(n[1] for n in found[PRIVATE_SOURCES_MAX:])))
+    blocks += ["# " + line for line in missing]
+    if not blocks:
+        return
+    mine = fields.get("SUPPORT")
+    value = (mine.value.rstrip("\n") + "\n\n" if mine and mine.value.strip() else "") + "\n\n".join(blocks)
     fields["SUPPORT"] = Field("SUPPORT", value, block=True)
 
 
@@ -1937,37 +1913,41 @@ def collaborator_signatures(root: str, ref: str | None, contract_paths: list[str
     read = lambda rel: tree_read(root, ref, rel)
     out: list[tuple[str, str, str]] = []
     seen: set[str] = set()
+    configs: dict = {}
     for rel in rels:
         lang = ss.language_of(rel)
         if lang is None:
             continue
         for spec, names in ss.imported_names(bodies[rel], lang):
-            hit = ss.resolve_module(spec, lang, rel, read)
+            hit = ss.resolve_module(spec, lang, rel, read, configs)
             if hit is None or hit[0] in rels:
                 continue
             for name in names:
                 if name in seen or ss.signature_of(own, name, lang) or ss.declares_type(own, name):
                     continue
-                sig = ss.signature_of(hit[1], name, lang) or type_view(hit[1], name)
+                sig = ss.signature_of(hit[1], name, lang) or type_view(hit[1], name, hit[0])
                 if sig:
                     seen.add(name)
                     out.append((name, hit[0], sig))
     return out[:COLLABORATORS_MAX]
 
 
-def add_collaborators(ctx: dict, fields: dict[str, Field]) -> None:
+def add_collaborators(ctx: dict, fields: dict[str, Field]) -> list[tuple[str, str]]:
     """Append `# collaborator` signature blocks to SUPPORT for what the contract files import and the
-    unit's tests must mock (#857), after anything --set or the type views already put there."""
+    unit's tests must mock (#857), after anything --set or the type views already put there. Returns the
+    (file, name) of each collaborator."""
     found = collaborator_signatures(ctx["root"], ctx.get("contract_ref"), ctx["args"].contract_paths)
     mine = fields.get("SUPPORT")
     have = mine.value if mine else ""
     blocks = ["# collaborator %s (existing, %s; signature only, from the contract commit)\n%s" % (n, rel, sig)
               for n, rel, sig in found
               if not re.search(r"\b(?:function|def|const|class|interface|type|enum)\s+%s\b" % re.escape(n), have)]
+    roots = [(rel, n) for n, rel, _sig in found]
     if not blocks:
-        return
+        return roots
     value = (have.rstrip("\n") + "\n\n" if have.strip() else "") + "\n\n".join(blocks)
     fields["SUPPORT"] = Field("SUPPORT", value, block=True)
+    return roots
 
 
 def compose_unit_test_author(ctx: dict) -> list[Field]:
@@ -1977,13 +1957,13 @@ def compose_unit_test_author(ctx: dict) -> list[Field]:
     Code). MAX_SINGLE_EDIT/CITATION/NAMING: mechanical fixed process
     conventions from the skeleton (overridable with --set when a repo's own
     convention differs). PROMISE_CHECKLIST/TEST_PATHS/TEST_FRAMEWORK/
-    CONVENTIONS/VOCABULARY/FIXTURES/STYLE_PATHS or STYLE_SAMPLE: judgement —
+    CONVENTIONS/FIXTURES/STYLE_PATHS or STYLE_SAMPLE: judgement —
     the checklist's concrete assertions, where the test file lands, the
     repo's own verified conventions and a real existing test to match — none
     of this is derivable from the dossier or the contract alone, so all
     become @@FILL unless given with --set. SUPPORT_PATHS/SUPPORT/
     SHARED_IDIOM/DELIVERY_CHANGE: optional judgement, included only when
-    --set names them."""
+    --set names them. VOCABULARY: add_standards (the glossary, else `none`)."""
     sets, host = ctx["sets"], ctx["host"]
     contract_text = contract_text_for(ctx)
     fields: dict[str, Field] = {
@@ -2009,8 +1989,7 @@ def compose_unit_test_author(ctx: dict) -> list[Field]:
         "NAMING": Field("NAMING", NAMING_DEFAULT),
         "TEST_FORM_RULES": Field("TEST_FORM_RULES", test_form_rules(ctx["root"]), block=True),
         "PROPERTY_LIBRARY": Field("PROPERTY_LIBRARY", property_library(ctx["root"])),
-        "VOCABULARY": Field("VOCABULARY", placeholder(
-            "VOCABULARY", "the project's own terms for the ideas under test")),
+        "VOCABULARY": Field("VOCABULARY", "none"),
         "FIXTURES": Field("FIXTURES", placeholder(
             "FIXTURES", "how to build every value the checklist's assertions "
             "construct or call"), block=True),
@@ -2024,8 +2003,8 @@ def compose_unit_test_author(ctx: dict) -> list[Field]:
         "SUPPORT", "SHARED_IDIOM", "SEAM_FACTS", "DELIVERY_CHANGE", "CITATION", "FAILURES", "CORRECTION",
         "CENSUS", "TEST_FORM_RULES",
     })
-    add_referenced_types(ctx, fields, contract_text)
-    add_collaborators(ctx, fields)
+    staged_types = add_referenced_types(ctx, fields, contract_text)
+    add_private_sources(ctx, fields, staged_types + add_collaborators(ctx, fields))
     if "FAILURES" in fields and not is_placeholder(fields["FAILURES"].value) \
             and "BASELINE_COUNTS_FROM" not in fields:
         fields["BASELINE_COUNTS_FROM"] = Field("BASELINE_COUNTS_FROM", placeholder(
@@ -2212,7 +2191,8 @@ def compose_integration_test_author(ctx: dict) -> list[Field]:
             "suite")),
         "HARNESS": Field("HARNESS", placeholder(
             "HARNESS", "the fixture that stands up the real app/system and how to "
-            "seed it"), block=True),
+            "seed it; then `PARSED-FORMS:` lines, one accepted literal for each composed "
+            "value (id, slug, cron, decimal text) that this change defines or changes"), block=True),
         "STYLE_SAMPLE": Field("STYLE_SAMPLE", placeholder(
             "STYLE_SAMPLE", "one existing integration test, pasted verbatim"), block=True),
         "CITATION": Field("CITATION", CITATION_DEFAULT + "\n" + (
@@ -2241,7 +2221,7 @@ def compose_integration_test_author(ctx: dict) -> list[Field]:
         "DELIVERY_CHANGE", "SUPPORT", "FAILURES", "CORRECTION", "CENSUS", "CITATION",
         "CI_ENVIRONMENT", "TEST_FORM_RULES",
     })
-    add_referenced_types(ctx, fields, contract_text)
+    add_private_sources(ctx, fields, add_referenced_types(ctx, fields, contract_text))
     if "FAILURES" in fields and not is_placeholder(fields["FAILURES"].value) \
             and "BASELINE_COUNTS_FROM" not in fields:
         fields["BASELINE_COUNTS_FROM"] = Field("BASELINE_COUNTS_FROM", placeholder(
@@ -2849,6 +2829,52 @@ def compose_reviewer(ctx: dict) -> list[Field]:
              "PRODUCT_MODEL", "ADR_INDEX", "RELATED_DOSSIERS", "READER", "ARBITRATIONS",
              "PRIOR_CRS", "ROUND"]
     return ordered(fields, order)
+
+
+def check_round_footprint(fields: list[Field], root: str) -> list[str] | None:
+    """#893: the files of a check round (ROUND above 1 with PRIOR_CRS), None for any other payload. They are the
+    files PRIOR_CRS and SCOPE name (the SCOPE of a check round is the footprint of its change requests): a
+    slash-separated path with an extension, or a file under ROOT. The orchestrator pastes the printed list into the
+    `footprint` of the phase7-review item, so it never rebuilds it. An excerpt's `# FILE:A-B` header names no file."""
+    got = {f.name: f.value for f in fields}
+    round_value = got.get("ROUND", "").strip()
+    if "PRIOR_CRS" not in got or not (round_value.isdigit() and int(round_value) > 1):
+        return None
+    out: list[str] = []
+    for name in ("PRIOR_CRS", "SCOPE"):
+        value = got.get(name, "")
+        if is_placeholder(value):
+            continue
+        for line in value.splitlines():
+            if re.match(r"\s*# \S+:\d+(?:-\d+)?\s*$", line):
+                continue
+            for token in re.split(r"""[\s,;|`'"*<>]+""", line.replace("](", " ")):
+                path = re.sub(r"[:#].*$", "", _unbracket(token))
+                path = os.path.relpath(path, root) if os.path.isabs(path) else path
+                path = (path[2:] if path.startswith("./") else path).rstrip("./")
+                if not path or path.startswith("..") or path in out:
+                    continue
+                if re.search(r"/[^/]*\.[A-Za-z0-9]+$", path) or os.path.isfile(os.path.join(root, path)):
+                    out.append(path)
+    return out
+
+
+def _unbracket(token: str) -> str:
+    """TOKEN without the punctuation and unmatched or wrapping brackets around it; a `(app)` or `[id]` segment stays."""
+    before = None
+    while before != token:
+        before = token
+        token = token.rstrip(".:!?")
+        for opening, closing in ("()", "[]", "{}"):
+            if token.startswith(opening) and token.count(opening) > token.count(closing):
+                token = token[1:]
+            if token.endswith(closing) and token.count(closing) > token.count(opening):
+                token = token[:-1]
+            inner = token[1:-1]
+            if (token.startswith(opening) and token.endswith(closing)
+                    and inner.find(closing) >= inner.find(opening)):
+                token = inner
+    return token
 
 
 def compose_contract_reviewer(ctx: dict) -> list[Field]:
@@ -3990,6 +4016,7 @@ def main(argv: list[str]) -> int:
         for field in fields:
             if field.name in ABS_LIST_FIELDS:
                 absolutise_list_field(field, args.root)
+        footprint = check_round_footprint(fields, os.path.abspath(args.root))  # before a large field is staged
         stage_oversized(fields, args.out, args.root, args.stage_blocks)
         write_payload(args.out, fields, args.force,
                       VERBATIM_FIELDS + ((args.excerpt_field,) if args.excerpt else ()))
@@ -4007,6 +4034,10 @@ def main(argv: list[str]) -> int:
         print("wrote %s" % os.path.abspath(args.out))
         print("filled: %s" % (", ".join(filled) or "none"))
     print("wrote %s kind=%s fill: %s" % (os.path.abspath(args.out), args.kind, ",".join(left) or "none"))
+    if footprint:
+        print("footprint: %s" % json.dumps(footprint))
+    elif footprint is not None:
+        print("footprint: none — PRIOR_CRS and SCOPE name no file: write each request's path in them and compose again")
     if args.manifest:
         line = manifest_line(args, args.out, fields)
         append_manifest(args.manifest, line)
@@ -4180,6 +4211,11 @@ def selftest_blind_inputs(failures: list[str]) -> None:
         support = parsed_field(text, "SUPPORT") or ""
         check("#401: the record the handler reads is pasted into SUPPORT", rc == 0 and "record DecisionRecord(string Id, int Score);" in support, support[:300])
         check("#401: the port is pasted into SUPPORT", "interface IRevisionStore" in support and "Task<DecisionRecord> Load(string id);" in support)
+        for label, rel, name, source, keep in ss.BODY_CASES:
+            view = type_view(source, name, rel)
+            check("type view, %s: no body, shape kept" % label, "SECRET" not in view and all(k in view for k in keep), view)
+        view = type_view("pub trait T {\n    fn f() { SECRET \"\n", "T", "a.rs")
+        check("type view of a source that cannot be read: the first line only", view.startswith("pub trait T\n") and "SECRET" not in view, view)
         check("#401: the key helper named in prose is pasted, its body elided", "class KeyHelper" in support and "public static string Key(string id)" in support and "{ ... }" in support and "KEYBODY" not in support, support)
         check("#401: a type no declaration exists for is listed by name, not dropped",
               "UNRESOLVED-TYPES" in support and "MissingThing" in support and "MissingThing" in out, support)
@@ -4213,6 +4249,90 @@ def selftest_blind_inputs(failures: list[str]) -> None:
         check("#857: a collaborator's body is never staged", "REPOBODY" not in csupport and "NOTIFYBODY" not in csupport, csupport)
         check("#857: a package import and the contract's own member are not staged", "zod" not in csupport and "placeOrder" not in csupport, csupport)
         for rel in ts_files:
+            os.remove(os.path.join(root, rel))
+
+        # --- #929: a collaborator behind a tsconfig path alias ---
+        alias_files = {
+            "tsconfig.json": '{ // aliases\n  "compilerOptions": {"paths": {"@/*": ["./src/*"]},},\n}\n',
+            "src/orders.ts": "import { fetchOrder } from \"@/repo\"\n"
+                             "export function placeOrder(id: string): void { throw new Error(\"todo\") }\n",
+            "src/repo.ts": "export async function fetchOrder(id: string): Promise<void> {\n  return REPOBODY\n}\n",
+        }
+        for rel, body in alias_files.items():
+            with open(os.path.join(root, rel), "w", encoding="utf-8") as fh:
+                fh.write(body)
+        _TREE_CACHE.clear()
+        rc, ctext, out = compose_to("UT-alias.md", pre, ["--contract-paths", "src/orders.ts"])
+        csupport = parsed_field(ctext, "SUPPORT") or ""
+        check("#929: a collaborator imported through a path alias is staged as a signature",
+              rc == 0 and "# collaborator fetchOrder (existing, src/repo.ts" in csupport and "REPOBODY" not in csupport, csupport or out)
+        for rel in alias_files:
+            os.remove(os.path.join(root, rel))
+
+        # --- #929: the module-private schemas behind an exported type reach SUPPORT ---
+        zod_files = {
+            "src/price.ts": "import { CostModel, Plain } from \"./model\";\n"
+                            "export function price(model: CostModel, plain: Plain): number { throw new Error(\"todo\"); }\n",
+            "src/model.ts": "import { type CostModelDefinition } from \"./definition\";\n"
+                            "export interface CostModel { definition: CostModelDefinition }\n"
+                            "export interface Plain { id: PlainId }\nexport type PlainId = string;\n",
+            "src/definition.ts": "import { z } from \"zod\";\nimport { moneySchema as money } from \"./money\";\n\n"
+                                 "const rowSchema = z.object({ amount: money, label: z.string() });\n\n"
+                                 "/** The stored shape. */\n"
+                                 "const definitionShape = z.strictObject({\n  rows: z.array(rowSchema),\n"
+                                 "  total: z.number(),\n});\n\n"
+                                 "export type CostModelDefinition = z.infer<typeof definitionShape>;\n",
+            "src/money.ts": "import { z } from \"zod\";\n\n"
+                            "const currency = z.enum([\"EUR\"]);\n"
+                            "export const moneySchema = z.object({ cents: z.number(), currency });\n",
+        }
+        for rel, body in zod_files.items():
+            with open(os.path.join(root, rel), "w", encoding="utf-8") as fh:
+                fh.write(body)
+        for kind, name in (("unit-test-author", "UT-zod.md"), ("integration-test-author", "IT-zod.md")):
+            rc, ztext, out = compose_to(name, pre, ["--contract-paths", "src/price.ts"], kind=kind)
+            zsupport = parsed_field(ztext, "SUPPORT") or ""
+            marked = ["# type-source %s (%s; existing, src/%s)" % (n, ss.PRIVATE_MARK, f)
+                      for n, f in (("definitionShape", "definition.ts"), ("rowSchema", "definition.ts"),
+                                   ("currency", "money.ts"))]
+            check("#929: %s gets the private shape and the schemas it composes, each marked module-private" % kind,
+                  rc == 0 and all(m in zsupport for m in marked) and "const definitionShape = z.strictObject({" in zsupport
+                  and "/** The stored shape. */" in zsupport and "const rowSchema = z.object(" in zsupport,
+                  zsupport or out)
+            check("#929: %s gets the exported declarations on the way, not marked" % kind,
+                  "# type-source CostModelDefinition (exported;" in zsupport
+                  and "# type-source moneySchema (exported;" in zsupport, zsupport)
+        for rel, body in {"src/price.ts": "import { Plain } from \"./model\";\n"
+                                          "export function price(plain: Plain): number { throw new Error(\"todo\"); }\n"}.items():
+            with open(os.path.join(root, rel), "w", encoding="utf-8") as fh:
+                fh.write(body)
+        _TREE_CACHE.clear()
+        rc, ztext, _ = compose_to("UT-plain.md", pre, ["--contract-paths", "src/price.ts"])
+        zsupport = parsed_field(ztext, "SUPPORT") or ""
+        check("#929: a type whose whole closure is exported stages no source excerpt",
+              rc == 0 and "interface Plain" in zsupport and "type-source" not in zsupport
+              and ss.PRIVATE_MARK not in zsupport, zsupport)
+        for rel in zod_files:
+            os.remove(os.path.join(root, rel))
+
+        # --- #929 review: a class view holds no body, and an import that cannot be followed is named ---
+        leak_files = {
+            "src/use.ts": "import { Meter } from \"./meter\";\n"
+                          "export function use(meter: Meter): number { throw new Error(\"todo\"); }\n",
+            "src/meter.ts": "import { Unit } from \"@/unit\";\n"
+                            "export class Meter {\n  read(unit: Unit): number {\n    return SECRET_BODY;\n  }\n}\n",
+        }
+        for rel, body in leak_files.items():
+            with open(os.path.join(root, rel), "w", encoding="utf-8") as fh:
+                fh.write(body)
+        _TREE_CACHE.clear()
+        rc, ztext, out = compose_to("UT-leak.md", pre, ["--contract-paths", "src/use.ts"])
+        zsupport = parsed_field(ztext, "SUPPORT") or ""
+        check("#929: a class in SUPPORT keeps its method signatures and no body",
+              rc == 0 and "read(unit: Unit): number { ... }" in zsupport and "SECRET_BODY" not in zsupport, zsupport or out)
+        check("#929: an alias import that cannot be followed is named in SUPPORT",
+              "# UNRESOLVED: Unit " in zsupport, zsupport)
+        for rel in leak_files:
             os.remove(os.path.join(root, rel))
 
         # --- #403 ---
@@ -4453,6 +4573,21 @@ def selftest_standards(failures: list[str]) -> None:
                   rc == 0 and "VOCABULARY: %s" % os.path.join(root, "GLOSSARY.md") in text, text)
             rc, text = compose_to("rv-arch.md", ["--kind", "reviewer", "--set", "LENS=architecture"])
             check("a pass without the style set gets no VOCABULARY", rc == 0 and "VOCABULARY" not in text, text)
+            # --- #931: no glossary composes with VOCABULARY none, without --set ---
+            for label, doc in (("no glossary key", {}), ("an absent glossary file", {"glossary": "NOWHERE.md"})):
+                with_profile(doc)
+                rc, text = compose_to("ut-vocab.md", ["--kind", "unit-test-author", "--contract-paths", "src/flush.py"])
+                check("#931: %s gives the unit author VOCABULARY none" % label,
+                      rc == 0 and "\nVOCABULARY: none\n" in text and "@@FILL_VOCABULARY@@" not in text, text)
+                lint = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "check_payload.py"),
+                                       os.path.join(root, ".agent-staging", "payloads", "ut-vocab.md"),
+                                       "--kind", "unit-test-author", "--host", "claude"], capture_output=True, text=True)
+                check("#931: %s: check_payload.py has no VOCABULARY finding" % label,
+                      "VOCABULARY" not in lint.stdout + lint.stderr, lint.stdout + lint.stderr)
+                rc, text = compose_to("impl-vocab.md", ["--kind", "implementer", "--package", "P1", "--contract-paths",
+                                                        "src/flush.py", "--test-command", "pytest -q", "--hooks", "none"])
+                check("#931: %s leaves the implementer's optional VOCABULARY out" % label,
+                      rc == 0 and "VOCABULARY" not in text, text)
             # A glossary the repository deleted never stops a build: composed as with no glossary, one warning.
             with_profile({"glossary": "docs/gone.md"})
             for name, argv, role in (("gone-ut.md", ["--kind", "unit-test-author", "--contract-paths", "src/flush.py"], "unit author"),
@@ -4467,7 +4602,7 @@ def selftest_standards(failures: list[str]) -> None:
                     rc = main(argv + ["--dossier", dossier, "--root", root, "--out", out_path,
                                       "--plugin-root", plugin, "--force"])
                 text = read_text(out_path) if rc == 0 else ""
-                vocab = ("VOCABULARY: @@FILL_VOCABULARY@@" in text) if name == "gone-ut.md" else "VOCABULARY" not in text
+                vocab = ("\nVOCABULARY: none\n" in text) if name == "gone-ut.md" else "VOCABULARY" not in text
                 check("a missing glossary composes the %s payload as with no glossary" % role,
                       rc == 0 and vocab and "gone.md" not in text, err_w.getvalue() + text)
                 check("a missing glossary warns the %s, naming the profile key and the path" % role,
@@ -5919,6 +6054,19 @@ def selftest() -> int:
         rc2, out2 = _run([sys.executable, os.path.join(SCRIPTS_DIR, "check_payload.py"),
                           r2_path, "--kind", "reviewer", "--host", "claude", "--worktree", root])
         check("the check-round payload lints clean with no SIGNALS", rc2 == 0, out2)
+        # #893: a check round prints the footprint the orchestrator pastes into the phase7-review item.
+        ck = ["reviewer", "--host", "claude", "--set", "LENS=design", "--review-base", "HEAD", "--set", "ROUND=2"]
+        rc, _p, out = run_with(dossier2_path, "FP1.md", ck + [
+            "--set", "PRIOR_CRS=# W-014.md:3-4\n- r1 design: CR-design-1 split the cache, e.g. per key — src/flush.py:2 [cat: duplication] — accepted blocker",
+            "--set", "SCOPE=src/flush.py :: flush (changed)\n(src/other.py:4-9)\napp/(app)/[id]/page.tsx:7\nStore.write and/or the caller"])
+        check("a check round prints its footprint: the files of PRIOR_CRS and SCOPE (#893)",
+              rc == 0 and 'footprint: ["src/flush.py", "src/other.py", "app/(app)/[id]/page.tsx"]\n' in out + "\n", out)
+        rc, _p, out = run_with(dossier2_path, "FP2.md", ck + ["--set", "PRIOR_CRS=CR-1: split the cache"])
+        check("a check round that names no file prints no footprint and says so (#893)",
+              rc == 0 and "footprint: [" not in out and "footprint: none" in out, out)
+        rc, _p, out = run_with(dossier2_path, "FP3.md", ["reviewer", "--host", "claude", "--set", "LENS=design",
+                                                         "--review-base", "HEAD", "--set", "SCOPE=src/flush.py"])
+        check("round 1 prints no footprint", rc == 0 and "footprint:" not in out, out)
         rc, fxc_path, out = run_with(dossier2_path, "FXC.md", ["implementer", "--host", "claude", "--hooks", "none", "--test-command", "pytest -q",
                                                                 "--set", "MODE=fix", "--set", "CRS=CR-1: x"])
         check("an implementer in MODE fix takes CONTRACT from the dossier too",

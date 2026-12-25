@@ -60,6 +60,11 @@ you:
   the fix document, keep the test (it pins a promise). `PROOF REFUSED` (it never
   ran) is no verdict: fix the test, never the defect. A defect is never fixed
   unproven, and a reviewer's word is not proof.
+- **A defect proof after the strip.** Under the profile's `contract_docs:
+  strip_before_push` the stubs hold no contract doc lines. The proof payload
+  quotes the dossier's `## Contract`, and `check_payload.py --worktree <X>`
+  accepts that quote. A quote that is in neither the stubs nor that section is
+  refused. Never skip the proof because the stubs lost their doc comments.
 - **A defect whose promise is in the dossier, not the contract**
   (its `Contract` line cites `DOSSIER` and a heading): the contract was silent.
   When an acceptance criterion states the promise, the proof is an integration
@@ -172,6 +177,7 @@ over the whole change, all in the same message; a check round is one call.
   "payloadSha256": "<its hash>", "round": 1, "shard": 2,
   "reportDir": "<X>/.agent-staging/reviews", "pluginRoot": "<${PLUGIN_ROOT}, absolute>",
   "dossier": "<the live dossier, absolute>",
+  "footprint": [ "<a check round only: the list of the `footprint:` line>" ],
   "baseRoot": "<X>", "baseHead": "<git -C X rev-parse HEAD at the launch>", "baseBranch": "<X's branch>" }
 ```
 
@@ -199,6 +205,14 @@ and a lens whose base worktree moved comes back `incomplete` with
   it answers**, so `answers[].ledger_id` is the id on the ledger. Its payload
   is composed without `--review-shard`: its `SCOPE` is the footprint of those
   CRs, so its return counts for no shard.
+- **A check round's item carries `footprint`**: the locations those CRs name
+  (`Location`, `Siblings`, the files a structural fix added). Write them all in
+  `SCOPE` or `PRIOR_CRS`. `compose_payloads.py` then prints a `footprint:` line.
+  Paste its list into the item, and never build the list yourself. The workflow
+  puts an unreached row in a file outside them in `out_of_round`. Such a row does
+  not make the lens `incomplete` and gets no rest pass. A row stays in
+  `unreached` when it names no slash-separated file with an extension. Without
+  `footprint`, every unreached row counts, and `notes` says so.
 
 Pass `args` as a JSON value, never as quoted text. A JSON-encoded string of the
 array is parsed; a string that does not parse, or parses to something other
@@ -234,6 +248,7 @@ pass:
   "answers": [ { "id": "CR-1", "ledger_id": "CR-design-201",
                  "status": "resolved | not-resolved", "detail": "…" } ],
   "unreached": [ "<a SCOPE location the reviewer did not read in full>" ],
+  "out_of_round": [ "<check round: an unreached row outside the footprint>" ],
   "notes": "…", "document_path": "<the verbatim document, empty on PASS>",
   "noticed": [ { "location": "path:line", "kind": "…", "issue": "…", "line": "<the build-log line>" } ],
   "noticed_logged": true, "lens_logged": true, "lens_command": "" }
@@ -245,9 +260,9 @@ return's `REVIEW-LENS:` line. When `noticed_logged` is false and `noticed` has
 entries, put each `noticed[].line` in the round checkpoint's `log`. When
 `objections_logged` is false and `objections` has entries, put each
 `objections[].line` there too. A
-`NOTICED:` line in a file of the change holds the pull request until it is
-answered (`phase-7`, "Answer the measured facts"), and so does every
-`OBJECTION:` line. The `REVIEW-LENS:` line names the objections of its
+`NOTICED:` line holds the pull request until it is answered when it names a
+place that the change wrote, or a file that the gate cannot find (`phase-7`,
+"Answer the measured facts"). Every `OBJECTION:` line holds it too. The `REVIEW-LENS:` line names the objections of its
 return, and `fact_gate.py` holds each id it names: an objection whose line
 you did not log is still open.
 

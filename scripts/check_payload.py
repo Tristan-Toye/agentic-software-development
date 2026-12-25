@@ -1088,12 +1088,13 @@ def collaborator_findings(lines: list[str], kind: str | None, worktree: str | No
     staged = "\n".join(world)
     out: list[str] = []
     seen: set[str] = set()
+    configs: dict = {}
     for rel, text in sections.items():
         lang = ss.language_of(rel)
         if lang is None:
             continue
         for spec, names in ss.imported_names(text, lang):
-            hit = ss.resolve_module(spec, lang, rel, read)
+            hit = ss.resolve_module(spec, lang, rel, read, configs)
             if hit is None or hit[0] in sections:
                 continue
             for name in names:
@@ -1358,17 +1359,15 @@ def agent_tools(kind: str, host: str) -> list[str] | None:
 
 
 def section_text(text: str, heading: str) -> str | None:
-    """A `## ` section's lines, heading included, up to the next `## `."""
-    out: list[str] | None = None
-    for line in text.splitlines():
-        if line.rstrip() == heading:
-            out = [line]
-            continue
-        if out is not None:
-            if line.startswith("## "):
-                break
-            out.append(line)
-    return None if out is None else "\n".join(out).rstrip("\n")
+    """A `## ` section's lines, heading included, up to the next heading of level 1 or 2. A `## ` line
+    inside a code fence is text of the section, not a heading."""
+    lines = text.splitlines()
+    heads = _load_script("dossier_edit").headings(lines)
+    start = next((i for i, _level, _title in heads if lines[i].rstrip() == heading), None)
+    if start is None:
+        return None
+    end = next((i for i, level, _title in heads if i > start and level <= 2), len(lines))
+    return "\n".join(lines[start:end]).rstrip("\n")
 
 
 # Agents whose Claude Code Read is confined by the plugin's PreToolUse hook
@@ -1818,12 +1817,44 @@ def _comment_text(text: str) -> str:
     return " ".join(" ".join(kept).split())
 
 
-def doc_quote_findings(lines: list[str], kind: str | None,
-                       worktree: str | None) -> tuple[list[str], list[str]]:
+def stripped_contract_text(worktree: str | None, live_dossier: str | None) -> tuple[str, str]:
+    """(text, note). The text is the dossier's `## Contract` section when the profile strips contract
+    docs (`contract_docs: strip_before_push`): after the strip it is the only place that holds the doc
+    lines (#922). The dossier is `--live-dossier`, else the one of the worktree's run. The note ends the
+    refusal of a quote and says where else it was looked for, or why the dossier did not count; it is ""
+    under any other setting. Any error gives no text, so the quote is refused."""
+    if not worktree:
+        return "", (" The dossier was not read: no --worktree. Under contract_docs: strip_before_push, lint "
+                    "with --worktree.")
+    try:
+        if _load_script("repo_profile").get(worktree, "contract_docs") != "strip_before_push":
+            return "", ""
+        path = live_dossier
+        if not path:
+            surface = _load_script("contract_surface")
+            dc = surface.dc
+            top = dc.toplevel(worktree) or worktree
+            ident, how = surface.current_dossier(top)
+            path = dc.resolve_dossier(top, ident, required=False, also=(dc.main_checkout(top),))
+            if not path:
+                why = "no .discovery/dossiers/%s.md or %s-*.md" % (ident, ident) if ident else how
+                return "", " The profile strips contract docs, and the dossier was not found: %s." % why
+        with open(path, encoding="utf-8") as handle:
+            section = section_text(handle.read(), "## Contract")
+    except Exception as exc:  # noqa: BLE001
+        return "", " The dossier was not found or not read: %s." % exc
+    if not section:
+        return "", " The profile strips contract docs, and %s has no `## Contract` section." % path
+    return section, " It is not in the `## Contract` of %s." % path
+
+
+def doc_quote_findings(lines: list[str], kind: str | None, worktree: str | None,
+                       live_dossier: str | None = None) -> tuple[list[str], list[str]]:
     """Item 4 of the contract-quality sweep: a checklist line quotes the doc
     comment it derives from, `doc: "<verbatim phrase>"`, and the phrase is a
     substring of the contract text the author reads. A quote found nowhere is
-    a defect (the orchestrator reworded or invented the promise). Once any line
+    a defect (the orchestrator reworded or invented the promise). Under
+    `contract_docs: strip_before_push` the dossier's `## Contract` counts too. Once any line
     of the checklist quotes, a line with no quote is one aggregated warning:
     the writer has adopted the form, and a bare line is its own reading."""
     if kind not in ("unit-test-author", "integration-test-author"):
@@ -1857,6 +1888,7 @@ def doc_quote_findings(lines: list[str], kind: str | None,
             except OSError:
                 source = body
     haystack = _comment_text(source)
+    stripped: tuple[str, str] | None = None  # read only when a quote is not in the stub
     defects: list[str] = []
     missing = quoted = 0
     for number, text in entries:
@@ -1866,12 +1898,18 @@ def doc_quote_findings(lines: list[str], kind: str | None,
             continue
         quoted += 1
         for quote in quotes:
-            if " ".join(quote.split()) not in haystack:
+            wanted = " ".join(quote.split())
+            if wanted not in haystack:
+                if stripped is None:
+                    text_, note = stripped_contract_text(worktree, live_dossier)
+                    stripped = _comment_text(text_), note
+                if wanted in stripped[0]:
+                    continue
                 defects.append(
                     "checklist line %d quotes doc: %r, which is not in the stub's doc comments. "
                     "A checklist line is derived from a documented promise: copy the phrase "
-                    "verbatim, or fix the doc comment first (contract-quality item 4)."
-                    % (number, quote[:80]))
+                    "verbatim, or fix the doc comment first (contract-quality item 4).%s"
+                    % (number, quote[:80], stripped[1]))
     warnings = []
     if missing and quoted and haystack:
         warnings.append(
@@ -2333,7 +2371,7 @@ def lint(lines: list[str], kind: str | None, worktree: str | None,
     # 12c. a property line the author cannot write as one
     warnings.extend(property_line_findings(lines, kind))
     # item 4: a checklist line quotes its doc comment
-    dq_defects, dq_warnings = doc_quote_findings(lines, kind, worktree)
+    dq_defects, dq_warnings = doc_quote_findings(lines, kind, worktree, live_dossier)
     defects.extend(dq_defects)
     warnings.extend(dq_warnings)
 
@@ -2486,6 +2524,78 @@ def _selftest_cases() -> int:
          "flush — return meaning: count doc: \"number of items written, oldest first\"\n"
          "  flush — empty case: returns 0\n"),
          "unit-test-author", False, host="claude", must_warn="verbatim phrase")
+    # --- #922: after `contract_docs: strip_before_push` a quote may come from the dossier's `## Contract` ---
+    stripped_stub = ("CONTRACT: |\n  # path: src/flush.py\n  def flush(queue):\n"
+                     "      raise NotImplementedError\n")
+    proof = unit_ok.replace("CONTRACT: {REAL}/tests/unit/test_retry.py\n", stripped_stub).replace(
+        "flush — return meaning: count\n",
+        "flush — return meaning: count doc: \"number of items written, oldest first\"\n")
+    strip_files = {
+        ".agentic/profile.json": '{"contract_docs": "strip_before_push"}',
+        ".discovery/dossiers/W-014-x.md": (
+            "---\nid: W-014\n---\n## Contract\n\n### src/flush.py\n\n```python\ndef flush(queue):\n"
+            "    # Returns the number of items written,\n    # oldest first.\n```\n\n## Build log\n- half-up rounding\n"),
+    }
+    dossier_path = "{REAL}/.discovery/dossiers/W-014-x.md"
+    case("#922: after the strip a quote found in the dossier contract passes", proof, "unit-test-author", False,
+         host="claude", worktree=True, live=dossier_path, repo_files=strip_files, must_warn="")
+    case("#922: without the strip a quote found only in the dossier is refused", proof, "unit-test-author", True,
+         "not in the stub", host="claude", worktree=True, live=dossier_path,
+         repo_files={**strip_files, ".agentic/profile.json": '{"contract_docs": "persistent"}'})
+    case("#922: a quote in neither place is refused (the Build log is not the contract)",
+         proof.replace("number of items written, oldest first", "half-up rounding"), "unit-test-author", True,
+         "half-up", host="claude", worktree=True, live=dossier_path, repo_files=strip_files)
+    with tempfile.TemporaryDirectory() as tmp:  # no --live-dossier: the branch name gives the dossier
+        groups += 1
+        for rel, content in strip_files.items():
+            os.makedirs(os.path.dirname(os.path.join(tmp, rel)), exist_ok=True)
+            with open(os.path.join(tmp, rel), "w", encoding="utf-8") as fh:
+                fh.write(content)
+        subprocess.run(["git", "init", "-q", "-b", "build/W-014", tmp], check=True)
+        subprocess.run(["git", "-C", tmp, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
+                        "-c", "core.hooksPath=/dev/null", "commit", "-q", "--allow-empty", "-m", "base"], check=True)
+        saved = {k: os.environ.pop(k) for k in ("ASD_DOSSIER", "ASD_RUN_KEY", "ASD_PROFILE") if k in os.environ}
+        try:
+            found = doc_quote_findings(proof.splitlines(), "unit-test-author", tmp)[0]
+        finally:
+            os.environ.update(saved)
+        if found:
+            failures.append("#922: the run's own dossier is not found without --live-dossier: %s" % found)
+
+    fenced = {**strip_files, ".discovery/dossiers/W-014-x.md": (
+        "---\nid: W-014\n---\n## Contract\n\n### docs/x.md\n\n```markdown\n## Usage\n```\n\n### src/flush.py\n\n"
+        "```python\ndef flush(queue):\n## Returns the number of items written, oldest first.\n```\n\n## Build log\n")}
+    case("#922: a `## ` line inside a code fence does not end the dossier contract", proof, "unit-test-author", False,
+         host="claude", worktree=True, live=dossier_path, repo_files=fenced, must_warn="")
+    with tempfile.TemporaryDirectory() as tmp:  # why the dossier did not count
+        groups += 1
+        os.makedirs(os.path.join(tmp, ".agentic"))
+        with open(os.path.join(tmp, ".agentic", "profile.json"), "w", encoding="utf-8") as fh:
+            fh.write(strip_files[".agentic/profile.json"])
+        saved = {k: os.environ.pop(k) for k in ("ASD_DOSSIER", "ASD_RUN_KEY", "ASD_PROFILE") if k in os.environ}
+        try:
+            for label, tree, live, env, why in (
+                    ("no --worktree", None, None, "", "no --worktree"),
+                    ("no dossier", tmp, None, "", "the dossier was not found"),
+                    ("an unknown ID", tmp, None, "W-999", "W-999"),
+                    ("an unreadable --live-dossier", tmp, os.path.join(tmp, "gone.md"), "", "gone.md"),
+                    ("two dossiers of one ID", tmp, None, "W-014", "W-014-b.md")):
+                os.environ.pop("ASD_DOSSIER", None)
+                if env:
+                    os.environ["ASD_DOSSIER"] = env
+                if label.startswith("two"):
+                    os.makedirs(os.path.join(tmp, ".discovery", "dossiers"))
+                    for name in ("W-014-a.md", "W-014-b.md"):
+                        with open(os.path.join(tmp, ".discovery", "dossiers", name), "w", encoding="utf-8") as fh:
+                            fh.write("## Contract\n")
+                    subprocess.run(["git", "init", "-q", tmp], check=True)
+                found = "\n".join(doc_quote_findings(proof.splitlines(), "unit-test-author", tree, live)[0])
+                if why not in found:
+                    failures.append("#922: the refusal with %s does not say why the dossier did not count: %s" % (label, found))
+        finally:
+            os.environ.pop("ASD_DOSSIER", None)
+            os.environ.update(saved)
+
     # --- #534: the transitive closure of the staged signatures ---
     closure_src = {"src/Review.cs": "public record WorkOutputRevision(string Id);\npublic sealed class Unrelated {}\n"}
     closure_sup = ("SUPPORT: |\n  public record ReviewSnapshot(IReadOnlyDictionary<string, WorkOutputRevision> Outputs);\n"

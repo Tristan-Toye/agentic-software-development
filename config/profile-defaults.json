@@ -83,7 +83,8 @@
       "register": null,
       "seed_source": null,
       "allowed_dumps": [],
-      "seed_paths": []
+      "seed_paths": [],
+      "reset": null
     },
     "login": null,
     "integration_tests": null,

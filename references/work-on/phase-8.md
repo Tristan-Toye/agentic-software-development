@@ -358,5 +358,7 @@ and refuses a `DUE` family.
 - **`ROUTED`, `JUDGED`, `GATED`: nothing to do.**
 
 **A `FACT-RULED: ... — rule-misfit:` line of this run is a graduation issue
-(8b).** It says that a producer of `fact_gate.py` flags code that is right,
-and only a change to the producer stops the next run from ruling it again.
+(8b).** It says that a producer flags code that is right. The producer is a
+script of `fact_gate.py`, or the agent that wrote a `NOTICED:` line. Only a
+change to the producer stops the next run from ruling it again. For an agent,
+change the payload or the text that briefs it.

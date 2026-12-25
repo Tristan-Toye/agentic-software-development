@@ -7,8 +7,9 @@ an implementer read them without the dossier. Recorded rulings came from the
 same few phrasings: "rounds" with no mode, "equal" on a record that holds a
 list, "blank" (empty or whitespace), "sorted" with no key or direction,
 "exactly"/"only" with no set-or-element, "coalesces", "discarded", an error
-variant no comment names, a rule cited by name with no quoted clause, an
-`(inferred)` marker left as the contract. This script finds those places
+variant no comment names, a rule cited by name with no quoted clause, a
+composed value with no parser citation, an `(inferred)` marker left as the
+contract. This script finds those places
 mechanically so the orchestrator fixes the comment (or accepts it, knowingly)
 and the reviewer then spends its budget on readings a script cannot find.
 
@@ -30,6 +31,20 @@ Rules (a finding is `LINT <path>:<line> [<rule>] <message>`):
     rule-by-name    a comment that cites a rule or ADR by name and quotes no
                     clause (a quoted phrase of three or more words)
     inferred        a comment that carries an `(inferred)` marker
+    parser-cite     a producer of a composed value with no parser citation. A producer
+                    returns a string type or a branded id type (`RunId`, `Slug`), and
+                    its comment names an id, identifier, key, slug, cron, schedule,
+                    decimal text or token, or says unique, short or standard. A member
+                    that takes the value (a parameter that names it, with no producing
+                    word, or a comment that starts Parses, Checks, Looks up, ...) is a
+                    consumer and is quiet. The citation is a `path:line` in a sentence
+                    that holds one of those words, or after `Parser:` / `Parsed by:`.
+
+Limits of parser-cite (the contract reviewer stays the check of record): quiet on a member
+with no readable signature or no declared return type, on a collection or a record that
+holds composed values, on a type alias of another name, and on a format that none of the
+words above name. A `path:line` of other behaviour in the same sentence silences it. The
+words unique, short and standard also flag a string that no parser reads.
 
 Usage:
     lint_stub_docs.py FILE [FILE ...]
@@ -75,6 +90,23 @@ VAGUE = [
 RULE_CITE = re.compile(r"\bADR[- ]?\d+\b|\b(?:the\s+)?[\w-]+(?:\s+[\w-]+){0,2}\s+rule\b|\brule of\b|\bper (?:the )?rule\b",
                        re.I)
 QUOTED_CLAUSE = re.compile(r"[\"“`][^\"”`]*\b\w+\s+\w+\s+\w+[^\"”`]*[\"”`]")
+COMPOSED_NOUNS = [r"ids?|identifiers?", r"keys?", r"slugs?", r"crons?|schedules?", r"decimal (?:text|string)s?",
+                  r"tokens?"]
+NOUN_PARAMS = [("id", "identifier"), ("key",), ("slug",), ("cron", "schedule"), ("decimal",), ("token",)]
+FORM_WORD = re.compile(r"\b(?:%s|unique|short|standard)\b" % "|".join(COMPOSED_NOUNS), re.I)
+CONSUMING = re.compile(r"^\W*(?:pars|validat|check|accept|match|decod|read|load|fetch|find|look(?:s)? up)\w*", re.I)
+PRODUCING = re.compile(r"\b(?:mint|generate|produce|make|create|build|compose|derive|encode|format)s?\b|\bnew\b|\bunique\b",
+                       re.I)
+PATH_REF = r"[\w-]\.[A-Za-z]\w*(?:@[\w.-]+)?:\d+"
+PATH_LINE = re.compile(PATH_REF)
+PARSER_CLAUSE = re.compile(r"\b(?:parser|parsed by):\s*[`\"(]?[^\s`\"]*" + PATH_REF, re.I)
+SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z\"`(])")
+STRING_TYPE = re.compile(r"(?:[\w]+(?:::|\.))*(?:String|str|string)$|(?:[\w]+(?:::|\.))*(?:[A-Z]\w*?)?"
+                         r"(?:Id|ID|Uuid|Key|Slug|Token|Cron|CronExpression|Identifier)$")
+WRAPPER = re.compile(r"^(?:[\w]+(?:::|\.))*(?:Option|Optional|Result|Promise|Task|ValueTask|Box|Arc|Rc|Cow|Readonly)"
+                     r"\s*[<\[](.*)[>\]]$")
+MODIFIERS = re.compile(r"^(?:(?:pub(?:\s*\([^)]*\))?|export|default|public|private|protected|internal|static|async|"
+                       r"abstract|virtual|override|readonly|declare|sealed)\s+)+")
 ERROR_ENUM = re.compile(r"\b(?:enum|class)\s+(\w*(?:Err|Error|Failure|Refusal|Exception)\w*)\b[^{:\n]*[{:(]")
 LINE_COMMENT = re.compile(r"^\s*(?:///?!?|//!|#|--)\s?(.*)$")
 TS_LINE_COMMENT = re.compile(r"^\s*//\s?(.*)$")
@@ -173,9 +205,147 @@ def error_variants(text: str) -> list[tuple[int, str, str]]:
     return out
 
 
+def split_top(text: str) -> list[str]:
+    """Split at the commas that no bracket encloses."""
+    parts, depth, cur = [], 0, ""
+    for i, ch in enumerate(text):
+        if ch in "([<{":
+            depth += 1
+        elif ch in ")]}" or (ch == ">" and text[i - 1:i] not in ("-", "=")):
+            depth -= 1
+        if ch == "," and depth <= 0:
+            parts.append(cur)
+            cur = ""
+        else:
+            cur += ch
+    return [p.strip() for p in parts + [cur] if p.strip()]
+
+
+def declaration(lines: list[str], first: int) -> str:
+    """The signature that follows a comment block at 0-based line `first`, joined; attributes are skipped."""
+    out, depth, attr = "", 0, 0
+    for line in lines[first:first + 20]:
+        s = line.strip()
+        if not out and (attr > 0 or s.startswith(("#[", "@", "["))):
+            attr += s.count("[") + s.count("(") - s.count("]") - s.count(")")
+            continue
+        if not s or s.startswith(("//", "/*", "#", "--", '"', "'")) or (depth <= 0 and s.startswith("}")):
+            break
+        out = (out + " " + s).strip()
+        depth += s.count("(") - s.count(")")
+        if depth <= 0 and re.search(r"[{;:,}]$|\{|=>", s):
+            break
+    return out
+
+
+def def_before(lines: list[str], doc_line: int) -> str:
+    """The `def` that a Python docstring at 0-based line `doc_line` documents, or "" (a module or class docstring)."""
+    for i in range(doc_line - 1, max(doc_line - 20, -1), -1):
+        if re.match(r"\s*(?:async\s+)?def\s", lines[i]):
+            return " ".join(x.strip() for x in lines[i:doc_line])
+        if not lines[i].strip() or re.match(r"\s*class\s", lines[i]):
+            break
+    return ""
+
+
+def declared(lines: list[str], start: int, ts: bool) -> str:
+    """The declaration that the comment block starting at 0-based line `start` documents."""
+    head = lines[start].strip()
+    if not ts and ('\"\"\"' in head or "'''" in head):
+        return def_before(lines, start)
+    end = start
+    if head.startswith("/*"):
+        while end < len(lines) - 1 and "*/" not in lines[end]:
+            end += 1
+        end += 1
+    while end < len(lines) and lines[end].strip().startswith(("//", "#", "--", "*", "/*")) \
+            and not lines[end].strip().startswith("#["):
+        end += 1
+    return declaration(lines, end)
+
+
+def signature(decl: str) -> tuple[str, list[tuple[str, str]]] | None:
+    """(return or field type, [(name, type) of each parameter]); None when the line declares neither."""
+    decl = MODIFIERS.sub("", decl)
+    angle = re.match(r"[^(<:=]*\w<", decl)
+    if angle:  # drop the generic list: a bound such as `F: Fn(u8)` is no parameter list
+        depth = 0
+        for i in range(angle.end() - 1, len(decl)):
+            depth += 1 if decl[i] == "<" else -1 if decl[i] == ">" and decl[i - 1] not in "-=" else 0
+            if depth == 0:
+                decl = decl[:angle.end() - 1] + decl[i + 1:]
+                break
+    open_at = decl.find("(")
+    if open_at < 0 or re.match(r"[\w$]+\??\s*:", decl):
+        field = re.match(r"(?:(?:const|let|var)\s+)?[\w$#]+\??\s*:(?!:)\s*([^={;]+?)\s*(?:[=;,{}].*)?$", decl) \
+            or re.match(r"([\w.]+(?:<.*>)?\??)\s+\w+\s*\{\s*get\b", decl)
+        return (field.group(1), []) if field else None
+    depth, close_at = 0, -1
+    for i in range(open_at, len(decl)):
+        depth += {"(": 1, ")": -1}.get(decl[i], 0)
+        if depth == 0:
+            close_at = i
+            break
+    if close_at < 0:
+        return None
+    head, rest = decl[:open_at].strip(), decl[close_at + 1:].strip()
+    params = []
+    for p in split_top(decl[open_at + 1:close_at]):
+        p = p.split("=")[0].strip()
+        if ":" in p.replace("::", ""):
+            name, kind = re.split(r"(?<!:):(?!:)", p, maxsplit=1)
+        else:
+            kind, _, name = p.rpartition(" ")
+        params.append((name.strip(" ?&*."), kind.strip()))
+    if rest.startswith("->"):
+        ret = re.split(r"\{|;|\bwhere\b|:\s*(?:\.\.\.|$|pass\b|raise\b)", rest[2:])[0]
+    elif rest.startswith(":"):
+        ret = re.split(r"\{|;|=>", rest[1:])[0]
+    else:  # C#: the type stands before the name
+        before = re.match(r"(.+?)\s+[\w]+(?:<[^()]*>)?$", head)
+        if not before or re.search(r"\b(?:fn|def|function|const|let|var|new|return)\b|=", head):
+            return "", params
+        ret = before.group(1)
+    return ret.strip(" ,:"), params
+
+
+def string_like(kind: str) -> bool:
+    """A string or a branded id, bare or in one optional, result or future wrapper; never a collection."""
+    kind = re.sub(r"'\w+\s*,?|&|\bmut\b|\|\s*(?:null|undefined|None)\b", "", kind).strip().rstrip("?").strip()
+    wrapped = WRAPPER.match(kind)
+    if wrapped:
+        parts = split_top(wrapped.group(1))
+        return bool(parts) and string_like(parts[0])
+    return bool(STRING_TYPE.match(kind))
+
+
+def takes_value(flat: str, params: list[tuple[str, str]]) -> bool:
+    """True when a parameter is named or typed as a composed value that the comment names."""
+    words = set()
+    for name, kind in params:
+        for part in (name, kind):
+            words.update(w.lower() for w in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+", part))
+    return any(re.search(r"\b(?:%s)\b" % noun, flat, re.I) and words.intersection(forms + tuple(f + "s" for f in forms))
+               for noun, forms in zip(COMPOSED_NOUNS, NOUN_PARAMS))
+
+
+def uncited_producer(flat: str, decl: str) -> str | None:
+    """The format word of a producer's comment that cites no parser, or None."""
+    word = FORM_WORD.search(flat)
+    sig = signature(decl) if word else None
+    if not sig or not string_like(sig[0]) or CONSUMING.match(flat):
+        return None
+    if takes_value(flat, sig[1]) and not PRODUCING.search(flat):
+        return None
+    if PARSER_CLAUSE.search(flat) or any(FORM_WORD.search(s) and PATH_LINE.search(s) for s in SENTENCE_END.split(flat)):
+        return None
+    return word.group(0)
+
+
 def lint_text(path: str, text: str) -> list[str]:
     found: list[str] = []
     blocks = doc_blocks(text, is_ts(path))
+    lines = text.splitlines()
     for line_no, comment in blocks:
         flat = " ".join(comment.split())
         if "(inferred)" in flat.lower():
@@ -185,6 +355,10 @@ def lint_text(path: str, text: str) -> list[str]:
             m = re.search(trigger, flat, re.I)
             if m and not re.search(qualifier, flat, re.I):
                 found.append("LINT %s:%d [vague-word] %r: %s" % (path, line_no, m.group(0), advice))
+        word = uncited_producer(flat, declared(lines, line_no - 1, is_ts(path)))
+        if word:
+            found.append("LINT %s:%d [parser-cite] %r: cite the parser of this value by path:line, with one "
+                         "literal it accepts and one it refuses" % (path, line_no, word))
         if RULE_CITE.search(flat) and not QUOTED_CLAUSE.search(flat):
             found.append("LINT %s:%d [rule-by-name] cites a rule by name with no quoted clause: restate its "
                          "observable clauses in the comment" % (path, line_no))
@@ -275,6 +449,44 @@ pub enum SaveError {
         check("ts: a union literal no comment names is found", "SaveError.duplicate" in joined
               and "SaveError.empty" not in joined)
         check("ts: a #private field is no comment", not any(":12 " in f for f in findings))
+        def cited(name: str, source: str) -> bool:
+            stub = os.path.join(tmp, name)
+            with open(stub, "w") as fh:
+                fh.write(source)
+            return any("[parser-cite]" in f for f in lint_files([stub])[0])
+
+        for doc in ("A new id, unique per run.", "A short unique key.", "Mints the run id.",
+                    "The schedule, as a standard cron.", "Cron expression for the nightly job.",
+                    "Generates a slug from the title.", "Produces a cron expression.",
+                    "Return the decimal text of the amount.", "Returns a cron expression for the nightly run.",
+                    "Returns a cron expression, kept from the base (src/old.rs:5). Behaviour moved.".replace(
+                        " (src/old.rs:5). Behaviour moved.", ". Behaviour moved from src/old.rs:5.")):
+            check("parser-cite: producer found: " + doc,
+                  cited("p.rs", "/// %s\npub fn a(title: &str) -> String;\n" % doc))
+        for doc, decl in (("Renders the slug in the header.", "fn header(slug: &Slug);"),
+                          ("Renders the slug in the header.", "fn header(slug: &str) -> String;"),
+                          ("Returns a list of slugs.", "fn slugs() -> Vec<String>;"),
+                          ("Parses an identifier of the form `abc-1`.", "fn parse(text: &str) -> Result<RunId, E>;"),
+                          ("The display name of the user with this id.", "fn name(id: &UserId) -> String;"),
+                          ("Looks up a project by slug.", "fn find(slug: &str) -> Option<Project>;")):
+            check("parser-cite: quiet: %s %s" % (doc, decl), not cited("q.rs", "/// %s\n%s\n" % (doc, decl)))
+        for tail in ("Parser: src/slug.rs:12, accepts \"a-1\", refuses \"A 1\".", "Parsed by: `vendor/x.rs@1.2:4`."):
+            check("parser-cite: a parser clause is quiet: " + tail,
+                  not cited("c.rs", "/// Mints a short slug. %s\nfn b() -> Slug;\n" % tail))
+        check("parser-cite: a citation in the sentence of the format is quiet",
+              not cited("c.rs", "/// A cron that src/s.rs:41 parses.\nfn b() -> String;\n"))
+        for name, source in (
+                ("f.rs", "pub struct R {\n    /// A short unique key.\n    pub key: String,\n}\n"),
+                ("m.rs", "/// Mints the run id.\n#[must_use]\npub async fn mint(\n    project_id: &str,\n"
+                         ") -> anyhow::Result<RunId> {\n"),
+                ("t.ts", "/** Mints the run id. */\nexport const mint = (n: number): Promise<string> => todo()\n"),
+                ("i.ts", "interface R {\n  // The run id.\n  next(): RunId | null\n}\n"),
+                ("d.py", "def mint(title: str) -> str:\n    \"\"\"Mints the run id.\"\"\"\n"),
+                ("h.py", "# Mints the run id.\n@cache\ndef mint() -> Optional[str]:\n    ...\n"),
+                ("g.rs", "/// Builds the key.\nfn k<F: Fn(u8) -> u8>(f: F) -> String;\n"),
+                ("e.ts", "/** The cron expression. */\nexport function cron(n: number): CronExpression\n"),
+                ("s.cs", "/// Mints the run id.\npublic static string Mint(int n);\n")):
+            check("parser-cite: signature read: " + name, cited(name, source))
         findings, bad = lint_files([os.path.join(tmp, "missing.rs")])
         check("an unreadable file is reported", bool(bad) and not findings)
     print("selftest: %d failure(s)" % len(failures))
