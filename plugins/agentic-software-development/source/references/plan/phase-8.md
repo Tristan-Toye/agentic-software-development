@@ -57,10 +57,16 @@ row, member or finding as the heading; the options with their consequences and
 your recommendation under it). One call turns the file into the card:
 
 ```bash
-python3 ${PLUGIN_ROOT}/scripts/plan_mechanics.py card --root ${RUN_ROOT} --dossier W-NNN --why "<why A, in one line>" [--dry-run]
+python3 ${PLUGIN_ROOT}/scripts/plan_mechanics.py card --root ${RUN_ROOT} --dossier W-NNN --why "<why A, in one line>" \
+  [--publish-base <base> --publish-key <KEY> --publish-branch <contract branch>] [--dry-run]
 ```
 
-An empty or missing file prints `FINAL-CARD: none` and asks nothing. Otherwise
+In committed mode pass the three `--publish-*` flags: the card then carries the
+publish consent (option A also pushes `plan/<KEY>` and the contract branch and
+opens the plan PR into `<base>`; it merges nothing), so step 5 needs no second
+question. An empty or missing file with no `--publish-*` flag prints
+`FINAL-CARD: none` and asks nothing; with them it asks one short publish
+question instead (A publish, B hold). Otherwise
 the script numbers the blocks `Q1..Qn`, builds the question, the
 recommendation line and the A/B options, and asks once through `ask_owner.py`
 (`--kind product --topic plan-final`, logged in the build log). Whether a block
@@ -158,15 +164,26 @@ batch added passes. An anchor missing at that sha is a defect.
 In local mode you are done — go to step 6. In committed mode the dossier is
 a change to review, so finish it as one:
 
-1. **Ask once.** One yes covers the commit's push, the contract branch and
-   the PR: "push `plan/<KEY>` and the contract branch `<branch>`, and open a PR
-   from `plan/<KEY>` against `<base>`?" Compose the one line of review rounds
-   and owner load for the PR body.
-2. **Publish in one call**, after the yes:
+1. **Consent, on record.** One yes covers the commit's push, the contract branch and
+   the PR. In a runner session it is the owner's answer to the final card of
+   step 3 (option A carries the publish text) or, when the run had no final
+   card, to the short publish question the same `card --publish-base` call
+   asks; never a second question when the final card already carried it. If
+   the owner answered B on the card, ask the short question before publishing.
+   In an interactive session ask in chat: "push `plan/<KEY>` and the contract
+   branch `<branch>`, and open a PR from `plan/<KEY>` against `<base>`?"
+   Compose the one line of review rounds and owner load for the PR body.
+2. **Publish in one call**, after the yes. A runner session passes
+   `--owner-answer <key of the card that carried the publish consent>` (e.g.
+   `config-harness.W-214.Q4`) instead of `--yes`: the script reads that
+   question's recorded answer and refuses unless the owner chose A. An
+   interactive session passes `--yes` after the chat answer. Exactly one of
+   the two is required; never pass `--yes` in a runner session.
 
    ```bash
    python3 ${PLUGIN_ROOT}/scripts/plan_mechanics.py publish --root <plan worktree> --dossier W-NNN --key <KEY> --title "<title>" \
-     --base <base> --branch <contract branch> --review-note "<rounds, owner load>" --yes
+     --base <base> --branch <contract branch> --review-note "<rounds, owner load>" \
+     (--owner-answer <question key> | --yes)
    ```
 
    It commits the plan by name (the dossier, `.gitignore`, the contract hashes
