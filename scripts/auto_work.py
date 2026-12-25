@@ -886,8 +886,31 @@ def runner_bin() -> str:
     return os.environ.get("ASD_RUNNER_BIN") or merge_dossier.RUNNER
 
 
+START_WAIT = 20   # seconds start_runner keeps looking for a run's record after the launch command timed out
+
+
 def start_runner(root: str, dossier: str, command: str, items: str = "") -> tuple[bool, str]:
-    return run_runner([sys.executable, runner_bin(), dossier, "--root", root, "--command", command] + (["--items", items] if items else []))
+    args = [sys.executable, runner_bin(), dossier, "--root", root, "--command", command] + (["--items", items] if items else [])
+    t0 = time.time()
+    ok, out = run_runner(args)
+    if not ok and out.startswith(TIMED_OUT) and started_since(root, dossier, command, items, t0):
+        return True, "started (the launch command was slow)"   # a slow launch under load is not a failed one (W-177, 2026-12-25)
+    return ok, out
+
+
+def started_since(root: str, dossier: str, command: str, items: str, t0: float) -> bool:
+    """Whether the run the launch command was starting has appeared: its runner file shows this command in a live state,
+    or a state written since T0. Looks for up to START_WAIT seconds, because the detached runner writes it a moment later."""
+    key = f"{repo_name(root)}.{dossier}" + (f".plan-{items}" if command == "plan" and items else "")
+    path = os.path.join(runs_dir(), key + ".runner.json")
+    end = time.time() + START_WAIT
+    while True:
+        rj = read_json(path, {}) or {}
+        if rj.get("command") == command and (rj.get("state") in LIVE or (os.path.exists(path) and os.path.getmtime(path) >= t0)):
+            return True
+        if time.time() >= end:
+            return False
+        time.sleep(1)
 
 
 def ask_agent(root: str, dossier: str, text: str) -> tuple[bool, str]:
@@ -896,13 +919,18 @@ def ask_agent(root: str, dossier: str, text: str) -> tuple[bool, str]:
     return run_runner([sys.executable, runner_bin(), "chat", dossier, "--root", root, "--text", text])
 
 
+TIMED_OUT = "timed out after"
+
+
 def run_runner(args: list[str]) -> tuple[bool, str]:
     try:
         p = subprocess.run(args, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        return False, str(e)[:200]
+    except subprocess.TimeoutExpired as e:   # str(e) starts with the whole argv: say what happened, not the command line
+        return False, f"{TIMED_OUT} {e.timeout:g} s: {os.path.basename(str(args[1]))} did not return"
+    except OSError as e:
+        return False, str(e)[-300:]
     lines = [x.strip() for x in ((p.stdout if p.returncode == 0 else p.stderr or p.stdout) or "").splitlines() if x.strip()]
-    return p.returncode == 0, (lines[0] if p.returncode == 0 and lines else lines[-1] if lines else f"exit {p.returncode}")[:300]
+    return p.returncode == 0, (lines[0] if p.returncode == 0 and lines else lines[-1] if lines else f"exit {p.returncode}")[-300:]
 
 
 TRANSIENT_HOLDS = 6   # ticks a step may fail on a GitHub or network blip before the cycle pauses and asks
@@ -1147,8 +1175,12 @@ def phase_of(st: dict) -> str:
 def launch(st: dict, m: dict, command: str, runner: dict, items: str = "") -> bool:
     ok, out = start_runner(st["root"], m["id"], command, items)
     if not ok:
+        if transient_hold(st, f"launch:{m['id']}", out):
+            m["state"] = f"launch of /{command} is slow ({out}); trying again next tick"
+            return False
         pause(st, f"{m['id']}: could not start /{command}: {out}", "member", m["id"])
         return False
+    st.get("transient", {}).pop(f"launch:{m['id']}", None)
     if command == "plan":
         m["rounds"] = int(m.get("rounds") or 0) + 1   # plan round n: a plan that ended done without making the dossier ready is run again
     m["launch"] = {"command": command, "items": items, "ts": now(), "pid": runner.get("pid"), "started": runner.get("started")}
@@ -1357,6 +1389,8 @@ def step_member(st: dict, m: dict, run: dict | None, all_runs: dict | None = Non
         if m["lag"] < LAG_TICKS:     # a status write may land late: wait before believing "not ready"
             return
         if want == "plan":           # the owner's ruling: plan again, until the dossier reads ready (questions, failures and stops are handled above)
+            if plan_pr_waiting(st, m, r):
+                return
             if m["id"].upper() not in planning_ids(st["repo"]) and not stale_status(st, m, status):
                 launch(st, m, "plan", r)
             return
@@ -1384,7 +1418,35 @@ def step_member(st: dict, m: dict, run: dict | None, all_runs: dict | None = Non
         return
     if stale_status(st, m, status):
         return
+    if want == "plan" and plan_pr_waiting(st, m, r):
+        return
     launch(st, m, want, r)
+
+
+def open_plan_pr(root: str, did: str) -> int:
+    """The number of the open plan PR of dossier DID (head `plan/<ID>...`), 0 when there is none or GitHub cannot be asked."""
+    import git_host
+    try:
+        p = subprocess.run(git_host.command(root) + ["pr", "list", "--state", "open", "--limit", "200", "--json", "number,headRefName"],
+                           cwd=root, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        prs = json.loads(p.stdout or "[]") if p.returncode == 0 else []
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return 0
+    pat = re.compile(r"plan/" + re.escape(did) + r"(?:[-/._]|$)", re.I)
+    return min((int(x["number"]) for x in prs if isinstance(x, dict) and pat.match(str(x.get("headRefName") or ""))), default=0)
+
+
+def plan_pr_waiting(st: dict, m: dict, r: dict) -> bool:
+    """True when the member's last /plan ended done and its plan PR is still open: the dossier reads `ready` only on the plan
+    branch until that PR merges, so a second /plan would redo finished work (W-177, 2026-12-25: PR #875 open, /plan started
+    again). The member waits, with no pause and no question; a PR closed unmerged is no longer open, so /plan runs again."""
+    if r.get("command") != "plan" or r.get("state") != "done":
+        return False
+    n = open_plan_pr(st["root"], m["id"])
+    if not n:
+        return False
+    m["state"] = f"waiting for its plan PR #{n} to merge"
+    return True
 
 
 def stale_status(st: dict, m: dict, status: str) -> bool:
@@ -2521,6 +2583,49 @@ def selftest() -> int:
         check("stale facts: a member whose file already reads ready is not given /plan; it waits for fresh facts",
               not [l for l in log()[n0:] if l.startswith("runner Z ")] and zm["launch"] is None and "fresh facts" in zm["state"], (log()[n0:], zm))
         os.remove(zf)
+        # W-177, 2026-12-25: /plan ended done and its plan PR is open (the dossier reads ready only on the plan branch): no second /plan
+        g_ = globals(); real_pr = g_["open_plan_pr"]
+        ys = {"repo": repo, "root": root, "members": [], "paused": None}
+        ym = {"id": "Y", "stage": "plan", "state": "pending", "error": "", "launch": None, "lag": 0, "asked": None, "accepted": False, "rounds": 1, "retried": False}
+        yrun = run_("Y", "planned", runner=runner("done", "plan", pid=300, started="2026-12-25T09:00:00Z"))
+        try:
+            g_["open_plan_pr"] = lambda root_, did_: 875
+            n0 = len(log()); step_member(ys, ym, yrun)
+            check("plan done and its plan PR is open: no second /plan, no pause, waits for the merge",
+                  not [l for l in log()[n0:] if l.startswith("runner Y ")] and not ys["paused"] and "#875" in ym["state"] and ym["launch"] is None, (log()[n0:], ym, ys["paused"]))
+            ym.update(launch={"command": "plan", "items": "", "ts": now(), "pid": 299, "started": "2026-12-25T08:00:00Z"}, lag=5)
+            step_member(ys, ym, yrun)
+            check("the same on the plan-round path (a launch recorded): still waits", not [l for l in log()[n0:] if l.startswith("runner Y ")] and "#875" in ym["state"] and not ys["paused"], ym)
+            g_["open_plan_pr"] = lambda root_, did_: 0   # closed unmerged, or never opened
+            ym.update(launch=None, lag=0, state="pending")
+            step_member(ys, ym, yrun)
+            check("plan done, its plan PR closed unmerged (none open): /plan runs again", [l for l in log()[n0:] if l.startswith("runner Y ")] and ym["rounds"] == 2, (log()[n0:], ym))
+        finally:
+            g_["open_plan_pr"] = real_pr
+        # a slow launch (the command timed out) that did start a run is a success; one that did not is a transient hold, then a pause
+        real_run, real_wait = g_["run_runner"], g_["START_WAIT"]
+        try:
+            g_["START_WAIT"] = 0
+            g_["run_runner"] = lambda args: (False, "timed out after 60 s: run_dossier.py did not return")
+            rkey = os.path.join(runs_dir(), f"{repo_name(root)}.T.runner.json")
+            os.makedirs(os.path.dirname(rkey), exist_ok=True)
+            with open(rkey, "w") as fh:
+                json.dump({"command": "plan", "state": "running", "pid": 1}, fh)
+            check("start timed out but the run's record is live: the start counts as done", start_runner(root, "T", "plan")[0])
+            os.remove(rkey)
+            check("start timed out and no run appeared: a failure that keeps the cause", start_runner(root, "T", "plan") == (False, "timed out after 60 s: run_dossier.py did not return"))
+            ts_ = {"repo": repo, "root": root, "members": [], "paused": None}
+            tm_ = {"id": "T", "stage": "plan", "state": "pending", "error": "", "launch": None, "lag": 0, "asked": None, "accepted": False, "rounds": 0, "retried": False}
+            check("a timed-out launch is held, not paused", launch(ts_, tm_, "plan", {}) is False and not ts_["paused"] and "slow" in tm_["state"], (ts_, tm_))
+            for _ in range(TRANSIENT_HOLDS):
+                launch(ts_, tm_, "plan", {})
+            check("after too many holds the launch pauses, with the cause in the reason", bool(ts_["paused"]) and "timed out after 60 s" in ts_["paused"]["reason"], ts_["paused"])
+            g_["run_runner"] = lambda args: (False, "run_dossier.py: not starting /plan: W-177 is being planned by the live run")
+            ts2 = {"repo": repo, "root": root, "members": [], "paused": None}
+            launch(ts2, dict(tm_), "plan", {})
+            check("a real refusal pauses at once", bool(ts2["paused"]) and "being planned" in ts2["paused"]["reason"], ts2["paused"])
+        finally:
+            g_["run_runner"], g_["START_WAIT"] = real_run, real_wait
         before = log()
         facts_runs.append(run_("N", "ready"))   # created after START
         setrun("C", status="done", runner=runner("done", "work-on"))   # the blocker finishes mid-cycle
