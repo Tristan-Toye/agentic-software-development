@@ -7,7 +7,7 @@ import { PAGE } from "./page.ts"
 import { addRuling, readRulings, removeRuling } from "./rulings.ts"
 import { sweepOf } from "./patternsweep.ts"
 import { quickFixesOf } from "./quickfix.ts"
-import { buildLog, getRuns, ownerRulingsFile, PHASE_NAMES, questionRepo, readDossier, readDossierAsync, shRun, undecidedDeferred, type Run } from "./runs.ts"
+import { buildLog, getRuns, scannedRuns, ownerRulingsFile, PHASE_NAMES, questionRepo, readDossier, readDossierAsync, shRun, undecidedDeferred, type Run } from "./runs.ts"
 import { batchBranches, briefBatch, getStubs, openWorkHtml, recordFile, refreshAfterControl } from "./stubs.ts"
 import { canIntegrate, checkRule, dossierPage, integrationPhase, integrationStopped, markIntegrating, readBlocks, readConversation, readIntegrate, readRunner, readRunnerAsync, readUpdates, readUpdatesAsync, readUpdatesSig, renderMarkdown, readViewCache, runnerActive, runsDir, writeViewCache } from "./runstore.ts"
 import { changeGen, emitChange, subscribe } from "./events.ts"
@@ -392,6 +392,7 @@ const html = (body: string) => new Response(body, { headers: { "content-type": "
  */
 const getRunsA = async (fresh = false) => { const qs = await readAllAsync(DIR); return getRuns(() => qs, { fresh }) }
 const getStubsA = async (fresh = false) => { const qs = await readAllAsync(DIR); return getStubs(() => qs, { fresh }) }
+const scannedRunsA = async (): Promise<Run[]> => { const qs = await readAllAsync(DIR); return scannedRuns(() => qs) }
 const allRuns = async (fresh = false): Promise<Run[]> => (await getRunsA(fresh)).runs
 /** A run to act on: always from a live scan (see getRunsA). */
 const findRun = async (repo: string, id: string): Promise<Run | undefined> => (await allRuns(true)).find((r) => r.repo === repo && r.id === id)
@@ -408,11 +409,19 @@ async function repoRoots(repo: string): Promise<string[]> {
  */
 async function vrFind(dossier: string, repo: string, anyRoot = false): Promise<{ ok: true; root: string; dossier: string; repo: string; runs: Run[] } | { ok: false; status: number; error: string }> {
   if (!/^[\w.-]+$/.test(dossier) || dossier.startsWith(".") || (repo && !/^[\w.-]+$/.test(repo))) return { ok: false, status: 400, error: "dossier (and repo) must be plain names" }
-  const runs = (await allRuns(true)).filter((r) => r.id === dossier && (!repo || r.repo === repo))
+  // The lookup reads the runs of the last scan (scannedRuns): building the live view of every run costs seconds under load and
+  // waits for the first scan of the process, and the routes only need where the dossier lives. A miss (unknown dossier, or no
+  // root with a review) is retried once on a forced live view, so a run started since the last scan is still found; the
+  // review files themselves are always read from disk by the route.
+  const lookup = (all: Run[]) => {
+    const runs = all.filter((r) => r.id === dossier && (!repo || r.repo === repo))
+    const roots = [...new Set(runs.flatMap((r) => [r.worktree, r.runner?.root, r.main]).filter((x): x is string => !!x))]
+    // Feedback on the dossier text needs no diagrams: without a visual review it goes to the first root the dossier runs in.
+    return { runs, roots, root: roots.find((r) => hasVisualReview(r, dossier)) ?? (anyRoot ? roots[0] : undefined) }
+  }
+  let { runs, roots, root } = lookup(await scannedRunsA())
+  if (!root) ({ runs, roots, root } = lookup(await allRuns(true)))
   if (!runs.length) return { ok: false, status: 404, error: "no such dossier" + (repo ? " in " + repo : "") }
-  const roots = [...new Set(runs.flatMap((r) => [r.worktree, r.runner?.root, r.main]).filter((x): x is string => !!x))]
-  // Feedback on the dossier text needs no diagrams: without a visual review it goes to the first root the dossier runs in.
-  const root = roots.find((r) => hasVisualReview(r, dossier)) ?? (anyRoot ? roots[0] : undefined)
   if (!root) return { ok: false, status: 404, error: "no visual review for " + dossier + ": none of l0/l1/l2.json exists under .discovery/visual-review/" + dossier + " in " + roots.join(", ") }
   // Without a repo, the repo is the one of the run whose root holds the review (not just the first run found).
   const own = runs.find((r) => [r.worktree, r.runner?.root, r.main].includes(root)) ?? runs[0]
