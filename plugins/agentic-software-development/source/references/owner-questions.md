@@ -522,7 +522,8 @@ restarted server answers at once from them while its first scan runs.
     the dossiers `ready` with every `blocked_by` done (to /work-on) and the
     `planned` ones with every `blocked_by` done (to /plan, then /work-on; a plan that
     ended done without making the dossier `ready` is run again, after a tick or two
-    for a late status write, as "plan round n", until it reads `ready`), plus
+    for a late status write, as "plan round n", until it reads `ready`; while that /plan's plan PR is still open the member only waits
+    for it to merge, with no pause and no question, and a plan PR closed unmerged is planned again), plus
     every dossier already in flight (`building` or `review`, a live run, or `pr`
     or `done` with deferred items still open: its run is waited for, then it gets Fix all
     deferred, so integrate never runs past it; such a blocker is not `done` for its
