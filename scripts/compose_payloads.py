@@ -716,7 +716,8 @@ def hook_outputs_block(specs: list[str]) -> str:
 
 
 def gates_test_command(root: str, dossier_text: str, dossier_id: str, since: str = "",
-                       run_root: str = "", kinds: str = "compile,lint") -> str | None:
+                       run_root: str = "", kinds: str = "compile,lint", path_prepend: list[str] | None = None,
+                       env_script: str = "") -> str | None:
     """MODE fix, no --test-command: the run's gates file as one command that runs the
     implementer's share only: compile, lint and the tests of its own paths
     (`run_gates.py FILE --root X --round --round-kinds compile,lint --affected-since REV`).
@@ -737,7 +738,26 @@ def gates_test_command(root: str, dossier_text: str, dossier_id: str, since: str
     # An implementer runs compile, lint and the gates its own changed paths touch (its package's tests);
     # the round check and the full list are the orchestrator's and CI's (run_gates.py, "The round check").
     cmd += " --round --round-kinds " + kinds
+    # The run's toolchain reaches the gates as it reaches run_tests.py: without it a gate such as the
+    # typecheck exits 127 in the implementer's shell and the round is run again.
+    for d in path_prepend or []:
+        cmd += " --path-prepend %s" % shlex.quote(d)
+    if env_script:
+        cmd += " --env-script %s" % shlex.quote(env_script)
     return cmd + " --affected-since %s" % since if since else cmd
+
+
+def round_since(args: argparse.Namespace) -> str:
+    """The commit a fix implementer's own changes start at: its package worktree's HEAD when the payload is
+    composed (the wave forks or fast-forwards it to X's head first), else --base. An older --base, such as the
+    build's baseline, makes every path changed since then count as the package's, and the implementer runs the
+    gates of packages it does not own (W-143: six fix implementers each ran the geometry suite)."""
+    pkg = getattr(args, "pkg_root", None) or ""
+    if pkg:
+        rc, out = git_out(pkg, "rev-parse", "HEAD")
+        if rc == 0 and out.strip():
+            return out.strip()
+    return getattr(args, "base", None) or ""
 
 
 def self_check_command(root: str, base: str = "") -> str:
@@ -1551,9 +1571,11 @@ def compose_implementer(ctx: dict) -> list[Field]:
 
     # MODE fix: the whole gates list first, then the test subset the orchestrator
     # runs itself (--test-command, e.g. the VM suite), never one in place of the other.
+    since = round_since(args) if mode == "fix" else ""
+    toolchain = {"path_prepend": getattr(args, "path_prepend", None) or [], "env_script": getattr(args, "env_script", None) or ""}
     gates_cmd = gates_test_command(
-        root, dossier_text, fm.get("id", ""), since=getattr(args, "base", None) or "",
-        run_root=getattr(args, "pkg_root", None) or "") if mode == "fix" else None
+        root, dossier_text, fm.get("id", ""), since=since,
+        run_root=getattr(args, "pkg_root", None) or "", **toolchain) if mode == "fix" else None
     test_cmd = logged_test_command(
         args.test_command, fm.get("id", ""), args.package.split()[0] if args.package else mode
     ) if args.test_command else None
@@ -1568,8 +1590,8 @@ def compose_implementer(ctx: dict) -> list[Field]:
     # #879: a fix implementer runs the repository's lint over the files it changed before it commits; the
     # command is the gates list's lint entries, scoped to the paths changed since the base.
     lint_cmd = gates_test_command(
-        root, dossier_text, fm.get("id", ""), since=getattr(args, "base", None) or "",
-        run_root=getattr(args, "pkg_root", None) or "", kinds="lint") if mode == "fix" else None
+        root, dossier_text, fm.get("id", ""), since=since,
+        run_root=getattr(args, "pkg_root", None) or "", kinds="lint", **toolchain) if mode == "fix" else None
     if lint_cmd:
         fields["LINT_COMMAND"] = Field("LINT_COMMAND", lint_cmd)
     # MODE fix names the commit the round starts at: the branch is older than the round, and the
@@ -6448,6 +6470,17 @@ def selftest() -> int:
         rc, got, shown = wave_of(three, crs3, "again", head, [])
         check("a worktree left by an earlier wave is fast-forwarded to X's head, not to an older --base",
               rc == 0 and roots(got) == in_trees and git_run(root + "-P1", "rev-parse", "HEAD") == newer, shown)
+        again_text = read_text(got[0]["payloadPath"]) if got else ""
+        check("a fix payload's gates start at the package worktree's head, not at an older --base",
+              ("--affected-since %s" % newer) in again_text and ("--affected-since %s" % head) not in again_text, again_text[-900:])
+        env_sh = os.path.join(root, ".agent-staging", "toolchain-env.sh")
+        with open(env_sh, "w", encoding="utf-8") as fh:
+            fh.write("true\n")
+        rc, got, shown = wave_of(three, crs3, "toolchain", newer, ["--path-prepend", "$HOME/.cargo/bin", "--env-script", env_sh],
+                                 test_command=False)
+        tc_text = read_text(got[0]["payloadPath"]) if got else ""
+        check("a fix payload's gates get the run's --path-prepend and --env-script",
+              rc == 0 and tc_text.count("--path-prepend '$HOME/.cargo/bin' --env-script %s --affected-since" % env_sh) == 2, tc_text[-1200:])
         with open(os.path.join(root + "-P1", "half.py"), "w", encoding="utf-8") as fh:
             fh.write("half = 1\n")
         rc, got, shown = wave_of(three, crs3, "dirty", newer, [])
