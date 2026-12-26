@@ -1,9 +1,11 @@
 // Run: bun --no-install shared/test/claude-hooks.test.ts
 // Each Claude Code hook is run as Claude Code runs it: a process fed hook JSON on stdin,
 // with a fixture transcript on disk. Checks stdout and the exit code.
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { blindRead, sealedGrep, sealedRead } from "../blind-read"
+import { returnsDir, savedPathOf } from "../saved-path"
 
 const root = join(import.meta.dir, "..", "..")
 const tmp = mkdtempSync(join(tmpdir(), "hooks-"))
@@ -435,8 +437,11 @@ for (const bad of ["", "{", "[]", '{"session_id":"q"}']) {
   check("subagent-stop: no run key, nothing written", q.exitCode === 0 && readFileSync(join(runs3, "repo.W-040.jsonl"), "utf8").trim().split("\n").length === 1)
 }
 
-// SubagentStop: the return of a payload spawn is kept beside its payload, keyed by the path in its spawn prompt.
+// SubagentStop: the return of a payload spawn is saved, keyed by the payload path in its spawn prompt.
 {
+  // the paths and the guards are computed in this process too: never from the real HOME
+  const realHome = process.env.HOME
+  process.env.HOME = tmp
   const staged = join(tmp, "tree", ".agent-staging", "payloads")
   mkdirSync(staged, { recursive: true })
   const user = (text: string) => ({ type: "user", message: { role: "user", content: text } })
@@ -450,11 +455,11 @@ for (const bad of ["", "{", "[]", '{"session_id":"q"}']) {
     const transcript = write(name + ".agent.jsonl", [user(`[Workflow harness]\n  You are ${name}.\n  PAYLOAD_FILE: ${payload}\n  PAYLOAD_SHA256: a`), ...records])
     const run = hook("subagent-stop.ts", JSON.stringify({ hook_event_name: "SubagentStop", session_id: "s-save", agent_id: "a" + name, agent_type: "t", agent_transcript_path: transcript, ...over }))
     let saved: any
-    try { saved = json(readFileSync(payload + ".return.json", "utf8")) } catch { saved = undefined }
+    try { saved = json(readFileSync(savedPathOf(payload), "utf8")) } catch { saved = undefined }
     return { run, saved, payload }
   }
   const plain = save("plain", [says(text("working")), says(text("final é"))], { last_assistant_message: "final é" })
-  check("saved return: the closing text is kept beside the payload, silently", plain.run.code === 0 && plain.run.out === "" && plain.saved?.text === "final é" && plain.saved.payload === plain.payload && plain.saved.agent_id === "aplain" && plain.saved.structured === null)
+  check("saved return: the closing text is kept, silently", plain.run.code === 0 && plain.run.out === "" && plain.saved?.text === "final é" && plain.saved.payload === plain.payload && plain.saved.agent_id === "aplain" && plain.saved.structured === null)
   check("saved return: the report tool's message wins over the closing text", save("handback", [says(use("SubagentHandback", { message: "the report" })), says(text("bye"))], { last_assistant_message: "bye" }).saved?.text === "the report")
   check("saved return: a schema agent's object is kept", save("schema", [says(use("StructuredOutput", { document: "# D" }))]).saved?.structured?.document === "# D")
   // a PAYLOAD_FILE named later in the run (a file the agent read) is not this spawn's
@@ -462,12 +467,28 @@ for (const bad of ["", "{", "[]", '{"session_id":"q"}']) {
   writeFileSync(other, "x\n")
   const bare = write("bare.agent.jsonl", [user("Look around."), user(`PAYLOAD_FILE: ${other}`), says(text("x"))])
   const none = hook("subagent-stop.ts", JSON.stringify({ hook_event_name: "SubagentStop", agent_id: "abare", agent_transcript_path: bare, last_assistant_message: "x" }))
-  check("saved return: only the spawn prompt names the payload", none.code === 0 && !existsSync(other + ".return.json"))
+  check("saved return: only the spawn prompt names the payload", none.code === 0 && !existsSync(savedPathOf(other)))
   const outside = join(tmp, "notes.md")
   writeFileSync(outside, "x\n")
   hook("subagent-stop.ts", JSON.stringify({ hook_event_name: "SubagentStop", agent_id: "aout", agent_transcript_path: write("out.agent.jsonl", [user(`PAYLOAD_FILE: ${outside}`)]), last_assistant_message: "x" }))
-  check("saved return: nothing is written outside a staging area", !existsSync(outside + ".return.json"))
+  check("saved return: nothing is written outside a staging area", !existsSync(savedPathOf(outside)))
+  const dotted = join(staged, "..", "..", "notes.md")
+  writeFileSync(join(tmp, "tree", "notes.md"), "x\n")
+  hook("subagent-stop.ts", JSON.stringify({ hook_event_name: "SubagentStop", agent_id: "adot", agent_transcript_path: write("dot.agent.jsonl", [user(`PAYLOAD_FILE: ${staged}/../../notes.md`)]), last_assistant_message: "x" }))
+  check("saved return: a .. segment does not leave the staging area", !existsSync(savedPathOf(dotted)))
+  check("saved return: nothing is written under the staging area", !readdirSync(staged, { recursive: true }).some((n) => String(n).includes(".return") || String(n).endsWith(".tmp")))
+  check("saved return: kept in the returns directory of the machine, private", savedPathOf(plain.payload).startsWith(join(process.env.HOME!, ".agentic", "returns") + "/") && (statSync(returnsDir()).mode & 0o777) === 0o700)
+  for (const [name, refusal] of [["blindRead", blindRead(savedPathOf(plain.payload), tmp)], ["sealedRead", sealedRead(savedPathOf(plain.payload), tmp)],
+    ["sealedGrep on the file", sealedGrep(savedPathOf(plain.payload), "files_with_matches", tmp)], ["sealedGrep above the directory", sealedGrep(process.env.HOME!, "content", tmp)]] as const)
+    check(`saved return: ${name} refuses it`, refusal?.includes("saved returns") === true, String(refusal))
+  check("saved return: a search outside the directory is not refused", sealedGrep(staged, "content", tmp) === undefined)
+  const stale = join(returnsDir(), "old.json")
+  writeFileSync(stale, "{}")
+  utimesSync(stale, new Date(0), new Date(0))
+  save("later", [says(text("y"))], { last_assistant_message: "y" })
+  check("saved return: old files are pruned, fresh ones stay", !existsSync(stale) && existsSync(savedPathOf(plain.payload)))
   check("saved return: a missing transcript fails open", hook("subagent-stop.ts", JSON.stringify({ agent_id: "a", agent_transcript_path: join(tmp, "gone.jsonl") })).code === 0)
+  process.env.HOME = realHome
 }
 
 // Context pressure: past 75% of the session's autoCompactWindow, one checkpoint request per cycle.

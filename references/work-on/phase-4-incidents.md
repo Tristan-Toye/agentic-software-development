@@ -140,7 +140,8 @@ to it stays (state the delta). A resumed `unit-test-author` reads its file again
 before it rewrites it: the resume names the changed tests. **A correction round
 of two or more agents (Phase 5, Phase 6) is one `phase4-wave` call instead:**
 every corrected payload (`FAILURES` + `CORRECTION` folded in, composed and linted
-as any payload) goes in one call. Its `args` name the round's manifest. A resume keeps the agent's context; a batch saves
+as any payload) goes in one call. Its `args` name the round's manifest. That is a new file for every round,
+`p<phase>-r<n>.txt`, holding only the payloads to spawn now. A resume keeps the agent's context; a batch saves
 one orchestrator turn per agent and keeps the reports out of your context. A
 round of one agent may still resume by ID. **Re-spawn with
 the full payload, linted and pasted, only when** the agent's ID is unknown (it

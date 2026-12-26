@@ -1,4 +1,4 @@
-// SubagentStop hook: keeps the return of a payload spawn beside its payload (saved-return.ts), and closes the dashboard's spawn line for a finished subagent. It appends a
+// SubagentStop hook: keeps the return of a payload spawn (saved-return.ts), and closes the dashboard's spawn line for a finished subagent. It appends a
 // `spawn-done` update (agent_id, status done | gap | contract-change) to the run's updates
 // store, keyed like the PostToolUse hook: ASD_RUN_KEY under the runner, else the key the
 // session learnt. Never blocks the subagent and never fails.

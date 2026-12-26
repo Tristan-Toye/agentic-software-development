@@ -253,11 +253,18 @@ def text_sum(text: str) -> str:
     return f"{len(data) // 2}:{value:08x}"
 
 
+def saved_path(payload: str) -> str:
+    """Where the SubagentStop hook saves the return of the spawn that read `payload`: shared/saved-path.ts computes the
+    same name. Outside every checkout, and from HOME alone."""
+    name = hashlib.sha256(os.path.abspath(payload).encode("utf-8", "surrogateescape")).hexdigest()
+    return os.path.join(os.path.expanduser("~"), ".agentic", "returns", name + ".json")
+
+
 def saved_return(payload: str, expected: str, path: str = "", field: str = "") -> tuple[str | None, str]:
     """(the return the SubagentStop hook saved for `payload`, "") or (None, why it cannot be used). `field` names a
     string of the structured object; without it the text. Accepted only when its sum is EXPECTED, the sum of the text
     the caller holds: a stale file or another agent's never passes."""
-    path = path or (payload + ".return.json" if payload else "")
+    path = path or (saved_path(payload) if payload else "")
     if not path:
         return None, "no payload names the saved return"
     try:
@@ -267,7 +274,7 @@ def saved_return(payload: str, expected: str, path: str = "", field: str = "") -
         return None, "no saved return (%s)" % type(err).__name__
     if not isinstance(record, dict):
         return None, "the saved file is not an object"
-    if payload and record.get("payload") != payload:
+    if payload and record.get("payload") != os.path.abspath(payload):
         return None, "the saved file belongs to another payload"
     holder = record.get("structured") if field else record
     text = holder.get(field or "text") if isinstance(holder, dict) else None
@@ -1211,7 +1218,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--print-line", action="store_true", help="print the RETURNED line as RETURNED-LINE: ... without logging it")
     ap.add_argument("--report", metavar="FILE", help="the agent's report, read only for claims its tools cannot back")
     ap.add_argument("--saved-return", nargs="?", const="", metavar="FILE",
-                    help="read the return from the file the SubagentStop hook saved (default <--payload>.return.json) and write "
+                    help="read the return from the file the SubagentStop hook saved (default: the saved_path of --payload) and write "
                          "it to --report; prints `SAVED-RETURN: unavailable` and exits 3 when it cannot be used")
     ap.add_argument("--return-sum", metavar="LEN:HEX", help="with --saved-return: the sum of the text the caller holds")
     ap.add_argument("--kind", help="with --report: the agent kind, e.g. unit-test-author")
@@ -1363,8 +1370,13 @@ def selftest() -> int:
         rc, out = call(common)
         check("saved return: none is unavailable, exit 3, nothing written", rc == 3 and out.startswith("SAVED-RETURN: unavailable") and not os.path.exists(rep))
 
+        home = os.environ.get("HOME")
+        os.environ["HOME"] = os.path.join(tmp, "home")
+
         def save(payload: str, text: str) -> None:
-            put(tmp, "P.md.return.json", json.dumps({"payload": payload, "text": text, "structured": None}))
+            os.makedirs(os.path.dirname(saved_path(pay)), exist_ok=True)
+            with open(saved_path(pay), "w", encoding="utf-8") as fh:
+                json.dump({"payload": payload, "text": text, "structured": None}, fh)
         for name, payload, text in (("a stale text", pay, "old"), ("another payload's file", pay + "x", said)):
             save(payload, text)
             rc, out = call(common)
@@ -1374,6 +1386,12 @@ def selftest() -> int:
         rc, out = call(common)
         check("saved return: the matching one is written to --report and verified",
               rc in (0, 1) and "verdict:" in out and open(rep, encoding="utf-8").read() == said + "\n")
+        check("saved return: it is named by a hash of the payload path, outside the payload's tree",
+              saved_path(pay) == os.path.join(tmp, "home", ".agentic", "returns", hashlib.sha256(pay.encode()).hexdigest() + ".json"))
+        if home is None:
+            del os.environ["HOME"]
+        else:
+            os.environ["HOME"] = home
 
     check("is_owned: file, dir and glob", is_owned("a/b.rs", ["a/b.rs"]) and is_owned("a/b.rs", ["a"]) and is_owned("a/b.rs", ["a/*.rs"]) and not is_owned("ab/c.rs", ["a"]))
 

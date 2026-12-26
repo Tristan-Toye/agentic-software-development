@@ -175,7 +175,8 @@ over the whole change, all in the same message; a check round is one call.
 `{ "manifest": "<that file>", "root": "<X>", "dossier": "<the live dossier>", "pluginRoot": "<${PLUGIN_ROOT}, absolute>" }`.
 The workflow runs `prepare_wave.py --emit-args` itself, which lints the manifest and makes every item from its
 payload: lens, round, shard, `rest`, label, hash, `reportDir`, the base of `X` and the `footprint` of a check round.
-It leaves the `proof` lens out. The items it makes have the shape below; write them by hand only when the script
+It leaves the `proof` lens out. A manifest holds only the payloads to spawn now: a call launched again gets a new file,
+`r<n>-<call>-2.txt`. The items it makes have the shape below; write them by hand only when the script
 refuses and the refusal is not yours to fix.
 
 ```

@@ -336,7 +336,8 @@ const fakeWave = (prompt: string, opts: Opts) => {
 {
   // Saved returns: the verifier prompts hold a payload path and a sum, never the report.
   const said = "Done é 😀.\nNOTICED: none"
-  const ok = { verdict: "clean", flags: [], returned_line: "r" }
+  // `saved` answers the per-item wrapper, `from` marks a wave result taken from the saved file
+  const ok = { verdict: "clean", flags: [], returned_line: "r", saved: true, from: "saved" }
   const answer = (p: string, o: Opts) => (o.agentType ? said : ok)
   const r = await run(wave, [item("P1"), item("P2")], answer)
   const wrappers = r.calls.filter((c) => !c.opts.agentType && c.prompt.includes("=== SPEC BEGIN ==="))
@@ -365,6 +366,23 @@ const fakeWave = (prompt: string, opts: Opts) => {
   check("saved: the per-item command names the sum and holds no report", first.prompt.includes(`--saved-return --return-sum '${textSum(said)}'`) && !first.prompt.includes("Done é"))
   check("saved: per-item fallback pastes the report and warns", shared.result.every((x: any) => x.verdict === "clean" && x.warnings?.join() === "return-not-saved")
     && shared.calls.filter((c) => c.prompt.includes("=== REPORT BEGIN ===")).length === 2)
+  // an older verify script ignores `saved`: its result is not marked, and the text is sent again
+  const sent: string[] = []
+  const older = new AsyncFunction("agent", "parallel", "pipeline", "phase", "log", "args", wave.replace(/^export const meta = /, "const meta = "))
+  const answered = (await older(async (prompt: string, o: Opts) => {
+    if (o.agentType) return said
+    sent.push(prompt)
+    return sent.length === 1 ? { results: [{ label: "P1", verdict: "clean", flags: [], returned_line: "old" }, { label: "P2", ...ok }] } : { results: [{ label: "P1", verdict: "clean", flags: [], returned_line: "r" }] }
+  }, (t: (() => unknown)[]) => Promise.all(t.map((f) => f())), null, () => {}, () => {}, [item("P1"), item("P2")])) as any[]
+  check("saved: a wave result not marked as from the saved file is resent with its text", sent.length === 2 && sent[1].includes("Done é") && !sent[1].includes('"label":"P2"')
+    && answered[0].returned_line === "r" && answered[0].warnings?.join() === "return-not-saved" && answered[1].warnings === undefined)
+  // a saved form with an empty line or no `saved` is never a result
+  for (const answered of [{ verdict: "flagged", flags: [], returned_line: "", saved: true }, { verdict: "clean", flags: [], returned_line: "r" }]) {
+    const half = await run(wave, [item("P1"), item("P2", { root: "/wt/P1" })], (p, o) => (o.agentType ? said : p.includes("--saved-return") ? answered : ok))
+    check("saved: a per-item answer without saved and a line falls back to the pasted form", half.result.every((x: any) => x.verdict === "clean" && x.warnings?.join() === "return-not-saved"), JSON.stringify(half.result))
+  }
+  const warned = await run(wave, [item("P1", { warnings: ["no-contract-hash-check"] })], answer)
+  check("saved: an item's own warning is in its result", warned.result[0].warnings?.join() === "no-contract-hash-check", JSON.stringify(warned.result))
   // a dead agent has nothing saved to read
   const dead = await run(wave, [item("P1")], (p, o) => (o.agentType ? null : ok))
   check("saved: a dead agent asks for no saved return", dead.calls.every((c) => !c.prompt.includes('"saved"') && !c.prompt.includes("--saved-return")))
@@ -526,7 +544,7 @@ const fakeReview = (prompt: string, opts: Opts) => {
     const withRoot = (n: string) => ({ ...lens(n), pluginRoot: "/plugin" })
     const batch = await run(review, [withRoot("architecture"), withRoot("style")], (p, o) => {
       if (o.agentType) return fakeReview(p, o)
-      return { written: ["/x/.agent-staging/reviews/r1_architecture.md"] }
+      return { written: ["/x/.agent-staging/reviews/r1_architecture.md"], from_saved: ["r1 architecture", "r1 style"] }
     })
     const keepers = batch.calls.filter((c) => !c.opts.agentType)
     check("review: one keeper spawn writes every document, from the saved return and not from pasted text", keepers.length === 1 && keepers[0].prompt.includes("scripts/verify_wave.py")
@@ -539,11 +557,16 @@ const fakeReview = (prompt: string, opts: Opts) => {
     const path = "/x/.agent-staging/reviews/r1_architecture.md"
     const fb = await run(review, [withRoot("architecture"), withRoot("style")], (p, o) => {
       if (o.agentType) return fakeReview(p, o)
-      return p.includes('"saved"') ? { written: [], unsaved: ["r1 architecture"] } : { written: [path] }
+      return p.includes('"saved":{') ? { written: [], unsaved: ["r1 architecture"] } : { written: [path] }
     })
     const keepers = fb.calls.filter((c) => !c.opts.agentType)
     check("review: an unsaved document falls back to one pasted batch with a warning", keepers.length === 2 && keepers[1].prompt.includes(doc) && !keepers[1].prompt.includes('"log"')
       && fb.result[0].document_path === path && fb.result[0].warnings?.join() === "return-not-saved" && fb.result[1].warnings === undefined && fb.logs.some((l) => l.startsWith("return-not-saved: 1 ")))
+    // an older verify script reports the path of an empty document and marks nothing: the text is sent again
+    const old = await run(review, [withRoot("architecture")], (p, o) => (o.agentType ? fakeReview(p, o) : { written: [path] }))
+    const again = old.calls.filter((c) => !c.opts.agentType)
+    check("review: a document not marked as from the saved file is written again from its text", again.length === 2 && again[1].prompt.includes(doc)
+      && old.result[0].document_path === path && old.result[0].warnings?.join() === "return-not-saved")
   }
   check("review: a dead lens is 'died', never PASS", by("performance").verdict === "died" && by("performance").crs.length === 0)
   check("review: the compact result holds no document text", !JSON.stringify(result).includes("# Change requests"))
@@ -569,7 +592,7 @@ const fakeReview = (prompt: string, opts: Opts) => {
     const logging = (n: string) => ({ ...lens(n), pluginRoot: "/plugin", dossier: "/x/.discovery/dossiers/W-1-x.md" })
     const lg = await run(review, [logging("noted"), logging("style"), logging("notedbullets")], (p, o) => {
       if (o.agentType) return fakeReview(p, o)
-      return { written: ["/x/.agent-staging/reviews/r1_notedbullets.md"], logged: ["r1 noted", "r1 notedbullets"] }
+      return { written: ["/x/.agent-staging/reviews/r1_notedbullets.md"], from_saved: ["r1 notedbullets"], logged: ["r1 noted", "r1 notedbullets"] }
     })
     const keeper = lg.calls.filter((c) => !c.opts.agentType)
     check("review: one keeper logs the NOTICED lines of every lens, a PASS lens included, and writes the documents",
@@ -592,7 +615,7 @@ const fakeReview = (prompt: string, opts: Opts) => {
     {
       // Objections: the keeper logs one OBJECTION line each, and the REVIEW-LENS facts name their ids, so that the
       // fact gate (scripts/fact_gate.py) can demand the line of each.
-      const ob = await run(review, [logging("architecture")], (p, o) => (o.agentType ? fakeReview(p, o) : { written: ["/x/.agent-staging/reviews/r1_architecture.md"], logged: ["r1 architecture"] }))
+      const ob = await run(review, [logging("architecture")], (p, o) => (o.agentType ? fakeReview(p, o) : { written: ["/x/.agent-staging/reviews/r1_architecture.md"], from_saved: ["r1 architecture"], logged: ["r1 architecture"] }))
       const kp = ob.calls.filter((c) => !c.opts.agentType)
       const got = ob.result[0]
       check("review: each objection carries the build-log line the fact gate reads",

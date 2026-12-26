@@ -286,6 +286,8 @@ before the return, so never move it while a wave runs):
 `{ "manifest": "<the wave manifest, the file prepare_wave.py linted>", "root": "<X>", "pluginRoot": "<${PLUGIN_ROOT}, absolute>" }`.
 The workflow runs `prepare_wave.py --emit-args` itself, which lints the manifest and makes every item from its
 payload, the payload's hash and git; type no item. One manifest is one call, so a split wave has one manifest per part.
+Every launch and every round has a new manifest file that holds only the payloads to spawn now, such as
+`wave<k>.txt` for a wave and `p<phase>-r<n>.txt` for correction round n; a launch run again gets a new name too.
 What a payload cannot say is a key on its manifest line: `preexisting=`, `orchestrator-paths=`, `base-root=`,
 and `label=`, `base=`, `branch=`, `root=`, `owned=` or `contract-files=` where the derived value is wrong. The
 items it makes have the shape below; write them by hand only when the script refuses and the refusal is not yours to

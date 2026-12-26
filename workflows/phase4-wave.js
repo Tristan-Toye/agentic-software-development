@@ -80,9 +80,10 @@ const modelFor = (agentType) => AGENT_MODELS[agentType] || { model: 'sonnet', ef
 // returns: [{ label, verdict: 'clean'|'flagged'|'died', flags: [], returned_line,
 //             report_excerpt (<= 600 chars, GAP:/CONTRACT-CHANGE: lines verbatim), report_path }]
 //
-// Saved returns: the SubagentStop hook keeps each return beside its payload (`<payload>.return.json`), and the verify
-// wrapper names that file and the sum of the returned text instead of pasting it. A return with no usable saved copy is
-// verified from pasted text and carries the warning `return-not-saved`.
+// Saved returns: the SubagentStop hook keeps each return in ~/.agentic/returns, named by a hash of the payload path, and
+// the verify wrapper names the payload and the sum of the returned text instead of pasting it. A return with no usable
+// saved copy, or one a script did not mark as taken from the saved file, is verified from pasted text and carries the
+// warning `return-not-saved`.
 //
 // The workflow never writes the build log (concurrent appends): the orchestrator logs from this
 // array.
@@ -214,7 +215,7 @@ function verifyArgs(item, reportPath, report) {
   return cmd
 }
 
-// SAVED: the script reads the report from the file the SubagentStop hook saved beside the payload, so the prompt
+// SAVED: the script reads the report from the file the SubagentStop hook saved for the payload, so the prompt
 // holds no report text.
 function verifyPrompt(item, reportPath, report, pluginRoot, saved) {
   // #864: the command runs in the item's own root (the worktree), never in the session's start directory, which a
@@ -231,7 +232,8 @@ function verifyPrompt(item, reportPath, report, pluginRoot, saved) {
     steps.push('The agent returned no report. Write nothing.')
   }
   steps.push('Run this one command (it starts in the worktree; keep the cd) and read its whole output (its exit status 1 only means a flag was raised):\n' + cmd.join(' '))
-  steps.push('Answer with the structured object: verdict is "clean" when the output\'s "verdict:" line (printed first, before any detail) reads "verdict: clean", else "flagged"; flags are the words after "FLAGGED " on that line, split on commas (empty when clean); returned_line is the text after "RETURNED-LINE: " on its line, verbatim.')
+  steps.push('Answer with the structured object: verdict is "clean" when the output\'s "verdict:" line (printed first, before any detail) reads "verdict: clean", else "flagged"; flags are the words after "FLAGGED " on that line, split on commas (empty when clean); returned_line is the text after "RETURNED-LINE: " on its line, verbatim.' +
+    (saved ? ' saved is true when the output does not start with "SAVED-RETURN: unavailable".' : ''))
   return 'You verify one returned sub-agent mechanically. Do exactly the steps below with Bash and nothing else: no other command, no edit, no re-run, no judgement.\n\n' +
     steps.map((s, i) => (i + 1) + '. ' + s).join('\n') +
     (report && !saved ? '\n\n=== REPORT BEGIN ===\n' + report + '\n=== REPORT END ===' : '')
@@ -279,6 +281,7 @@ async function manifestItems(form) {
     if (out && out.error) return { why: 'prepare_wave.py --emit-args: ' + out.error }
     if (out && Array.isArray(out.items) && sumOf(canonical(out.items)) === out.sum) {
       for (const note of out.notes || []) log(note)
+      log('manifest: ' + out.items.length + ' spawn(s): ' + out.items.map((item) => item.label).join(', '))
       return { items: out.items }
     }
     log('args relay ' + attempt + ' of 2 ' + (out ? 'does not match its sum' : 'returned nothing'))
@@ -352,7 +355,8 @@ function finish(spawned, checked) {
     report_path: report === null ? '' : reportPath,
   }
   // #874: a return whose @@ASD-END was missing was still saved and verified; the warning is not a flag.
-  if (checked && Array.isArray(checked.warnings) && checked.warnings.length) out.warnings = checked.warnings
+  const warnings = (Array.isArray(item.warnings) ? item.warnings : []).concat(checked && Array.isArray(checked.warnings) ? checked.warnings : [])
+  if (warnings.length) out.warnings = warnings
   return out
 }
 // Returns verified from pasted text because no saved return could be used: a broken hook shows here.
@@ -374,7 +378,8 @@ async function verify(spawned, useSaved = true) {
   } catch (err) {
     checked = null
   }
-  if (saved && checked && checked.saved === false) return fellBack(await verify(spawned, false))
+  // A saved form that did not verify (no saved return, an older script, an empty line) is never taken as a result.
+  if (saved && !(checked && checked.saved === true && checked.returned_line)) return fellBack(await verify(spawned, false))
   return finish(spawned, checked)
 }
 // The whole wave in ONE wrapper spawn: verify_wave.py writes every report file and runs verify_return.py for every
@@ -394,6 +399,7 @@ const WAVE_SCHEMA = {
           flags: { type: 'array', items: { type: 'string' } },
           returned_line: { type: 'string' },
           warnings: { type: 'array', items: { type: 'string' } },
+          from: { type: 'string' },
         },
       },
     },
@@ -432,6 +438,14 @@ async function verifyWave(group, pluginRoot, useSaved = true) {
   const byLabel = new Map(((checked && Array.isArray(checked.results)) ? checked.results : []).map((r) => [r.label, r]))
   // A return with no usable saved copy is sent once more, with its text, in one wave.
   const unsaved = new Set(useSaved && checked && Array.isArray(checked.unsaved) ? checked.unsaved.map(String) : [])
+  // An older verify_wave.py ignores `saved` and judges an empty body: its result does not say `from: saved`.
+  for (const spawned of useSaved ? group : []) {
+    const r = byLabel.get(spawned.item.label)
+    if (spawned.report !== null && r && r.from !== 'saved') {
+      byLabel.delete(spawned.item.label)
+      unsaved.add(spawned.item.label)
+    }
+  }
   const again = group.filter((spawned) => !byLabel.has(spawned.item.label) && unsaved.has(spawned.item.label))
   const resent = await verifyWave(again, pluginRoot, false)
   // A return the wave check did not report on goes through the per-item wrapper.

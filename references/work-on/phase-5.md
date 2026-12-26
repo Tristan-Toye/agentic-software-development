@@ -123,10 +123,11 @@ arbitration, and the mechanic is the same in all three places. It turns on
 `phase4-wave` call** with every corrected payload (tests named, composed and
 linted as today), per `phase-4.md` ("Under Claude Code, resume instead of
 re-spawn"). Its `args` are the manifest form (`phase-4-conditional.md`, "Pass the manifest"), with the manifest these
-payloads were composed into. A round of one author may instead name it by its agent ID and resume
+payloads were composed into. Every launch and every round has a new manifest file that holds only the payloads to spawn
+now: `p5-r<n>.txt` for correction round n, never the wave's. A round of one author may instead name it by its agent ID and resume
 it with the tests named; a changed contract is a full re-spawn.
 
-Compose a corrected test-author payload with one line: `python3 "${PLUGIN_ROOT}/scripts/compose_payloads.py" --kind <unit-test-author|integration-test-author> --dossier <live dossier> --root <X> --host claude --out <X>/.agent-staging/payloads/<id>.md --contract-paths '<f1,f2>' --manifest <X>/.agent-staging/payloads/wave<k>.txt`. Then write each `@@FILL_<FIELD>@@` it lists. A bad call prints its own usage; never run `--help`.
+Compose a corrected test-author payload with one line: `python3 "${PLUGIN_ROOT}/scripts/compose_payloads.py" --kind <unit-test-author|integration-test-author> --dossier <live dossier> --root <X> --host claude --out <X>/.agent-staging/payloads/<id>.md --contract-paths '<f1,f2>' --manifest <X>/.agent-staging/payloads/wave<k>.txt`. In a correction round the `--manifest` of that line is `p5-r<n>.txt` instead, since the wave's file would launch the whole wave again. Then write each `@@FILL_<FIELD>@@` it lists. A bad call prints its own usage; never run `--help`.
 
 Deleting a file to fix one weak test throws away every sound test beside it
 and pays a full blind regeneration for them, on either host — so name the

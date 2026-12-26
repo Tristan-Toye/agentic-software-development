@@ -173,7 +173,8 @@ Then run `python3 <S>/restore_contract_docs.py --root <WT> --dossier <ID>`, so t
    `defects` and one for `reuse` with
    `compose_payloads.py --kind reviewer --set LENS=<pass> --review-base <fork>`,
    each with `--manifest <WT>/.agent-staging/payloads/pr-review.txt`, then call the `phase7-review` workflow once
-   with that manifest as above. A fix is new code: `defects`
+   with that manifest as above. Every launch and every round has a new manifest file that holds only the payloads to
+   spawn now: a later round n composes into `pr-review-r<n>.txt` beside it. A fix is new code: `defects`
    reads it against the contract and the criteria, `reuse` against the code that
    exists. A change request goes back through this step, its later
    rounds as `references/work-on/phase-7.md`, "A round after the first", says;

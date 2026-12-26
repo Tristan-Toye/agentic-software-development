@@ -63,11 +63,16 @@ whose `SHARED_IDIOM` texts differ, are WARNINGs (LRN-0040, LRN-0018).
 
 # The workflow arguments (--emit-args)
 
-`--emit-args` lints the manifest and prints one JSON line, `{"items": [...], "notes": [...], "sum": "..."}`: the items
+`--emit-args` lints the manifest and prints one JSON line,
+`{"count": N, "labels": [...], "items": [...], "notes": [...], "sum": "..."}`: the items
 of the `args` of `phase4-wave.js`, or of `phase7-review.js` for `kind=reviewer` rows. The workflow runs it itself when
 its `args` are `{manifest, root, pluginRoot}`, and checks `sum` (`<length>:<fnv1a32>` over the items as JSON with
 sorted keys and no spaces) against what it received. MANIFEST may also be a `.json` args file
 (`compose_payloads.py --crs --out`). Errors come as `{"items": [], "sum": "", "error": "..."}`.
+
+A manifest names only what is launched now. It is refused with the wave-level defects of the lint (two implementers
+owning one path or one worktree), and when two rows name one payload, label, package or owned path, or one lens and
+shard.
 
 Every item value comes from the payload, its file and git. Optional manifest keys override one: `label`, `root`,
 `branch`, `base`, `owned`, `contract-files`, `shard`, `rest`, `file-gates`; and add one: `preexisting`,
@@ -435,7 +440,11 @@ def wave_item(row: dict[str, str], text: str, sha: str, root: str, notes: list[s
     item: dict[str, Any] = {
         "agentType": PLUGIN + kind, "label": label_of(row, text), "payloadPath": row["payload"], "payloadSha256": sha,
         "root": tree, "branch": branch, "base": base, "owned": ",".join(owned), "kind": kind,
-        "reportDir": os.path.join(root, ".agent-staging", "reports"), **contract_fields(row, text, tree, notes)}
+        "reportDir": os.path.join(root, ".agent-staging", "reports")}
+    contract = contract_fields(row, text, tree, notes)
+    item.update(contract)
+    if not contract and re.fullmatch(r"[0-9a-fA-F]{64}", payload_field(text, "CONTRACT_HASH")):
+        item["warnings"] = ["no-contract-hash-check"]
     if kind == "implementer" and payload_field(text, "MODE") == "fix":
         item["mode"] = "fix"
     gates = row.get("file-gates") or os.path.join(root, ".agent-staging", "file-gates.txt")
@@ -448,6 +457,39 @@ def wave_item(row: dict[str, str], text: str, sha: str, root: str, notes: list[s
     if row.get("base-root"):
         item.update(base_of(row["base-root"]))
     return item
+
+
+def repeated_rows(rows: list[dict[str, str]]) -> list[str]:
+    """The rows that would spawn the same work twice: a manifest that was appended to names an earlier launch too."""
+    out: list[str] = []
+    seen: dict[tuple, str] = {}
+    owned: list[tuple[str, str, list[str]]] = []
+    for row in rows:
+        with open(row["payload"], encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+        name = os.path.basename(row["payload"])
+        kind = row["kind"]
+        keys: list[tuple] = [("payload", os.path.normpath(row["payload"]))]
+        if kind == "reviewer":
+            got = _load("review_shards").payload_pass(text)
+            if got["lens"] == "proof":
+                continue
+            shard = int(row.get("shard") or got["shard"])
+            keys.append(("lens and shard", got["lens"], shard, row.get("rest", "true" if got["rest"] else "") == "true"))
+        else:
+            keys.append(("label", label_of(row, text)))
+            if payload_field(text, "PACKAGE"):
+                keys.append(("package", kind, payload_field(text, "PACKAGE")))
+            paths = owned_entries(text, OWNED_FIELD[kind]) if kind in OWNED_FIELD else []
+            for other, other_kind, others in owned:
+                if other_kind == kind and any(covers(a, b) for a in paths for b in others):
+                    out.append(f"{other} and {name} own the same path")
+            owned.append((name, kind, paths))
+        for key in keys:
+            if key in seen:
+                out.append(f"{seen[key]} and {name} name the same {key[0]}")
+            seen.setdefault(key, name)
+    return list(dict.fromkeys(out))
 
 
 def build_items(rows: list[dict[str, str]], root: str) -> tuple[list[dict[str, Any]], list[str]]:
@@ -485,6 +527,10 @@ def emitted(args: argparse.Namespace) -> tuple[list[dict[str, Any]], list[str]]:
             with open(str(item.get("payloadPath", "")), "rb") as fh:
                 if hashlib.sha256(fh.read()).hexdigest() != item.get("payloadSha256"):
                     raise ValueError(f"item {item.get('label')}: the payload changed since the args file was written")
+        for key in ("label", "payloadPath"):
+            values = [str(item.get(key)) for item in items]
+            if len(set(values)) != len(values):
+                raise ValueError(f"two items of the args file name the same {key}")
         return items, []
     rows = parse_manifest(text)
     for row in rows:
@@ -496,6 +542,10 @@ def emitted(args: argparse.Namespace) -> tuple[list[dict[str, Any]], list[str]]:
             defects.append(f"{os.path.basename(row['payload'])}: " + "; ".join(out)[:400])
     if defects:
         raise ValueError("lint failed, run prepare_wave.py for the fix list — " + " | ".join(defects)[:1200])
+    wave = [d.replace("DEFECT", "").strip() for d in wave_findings(rows)[0]] + repeated_rows(rows)
+    if wave:
+        raise ValueError("the manifest names one spawn twice or a wave defect; a manifest holds only what is launched "
+                         "now — " + " | ".join(wave)[:1200])
     record_hashes(args.root, [row["payload"] for row in rows])
     return build_items(rows, args.root.rstrip("/"))
 
@@ -506,7 +556,8 @@ def emit_args(args: argparse.Namespace) -> int:
     except Exception as err:  # the relaying agent must always get JSON back
         print(json.dumps({"items": [], "sum": "", "error": str(err)}))
         return 2
-    print(json.dumps({"items": items, "notes": notes, "sum": _load("verify_return").text_sum(canonical(items))},
+    print(json.dumps({"count": len(items), "labels": [str(item.get("label")) for item in items], "items": items,
+                      "notes": notes, "sum": _load("verify_return").text_sum(canonical(items))},
                      sort_keys=True, ensure_ascii=False, separators=(",", ":")))
     return 0
 
@@ -623,7 +674,8 @@ def selftest_emit(tmp: str, check: Any) -> None:
     check("emit: a test author's tree is the checkout of its TEST_PATHS, its label the sealed one",
           two["root"] == tree and two["label"] == "UT-A" and two["owned"] == tree + "/tests/t_a.py" and two["branch"] == "feat/x-p1", str(two))
     check("emit: contract files missing from the tree are left out with a note",
-          "contractHash" not in two and len(notes) == 1 and "UT-A" in notes[0], str(notes))
+          "contractHash" not in two and len(notes) == 1 and "UT-A" in notes[0]
+          and two["warnings"] == ["no-contract-hash-check"] and "warnings" not in one, str(notes))
     items, notes = build_items([{"kind": "unit-test-author", "payload": author, "root": root, "branch": "b", "base": "c", "label": "L"}], root)
     check("emit: contractHash and contractFiles come from the CONTRACT block, and row keys override",
           items[0].get("contractHash") == stamp and items[0].get("contractFiles") == "src/a.py"
@@ -651,6 +703,23 @@ def selftest_emit(tmp: str, check: Any) -> None:
         with contextlib.redirect_stdout(buf):
             rc = main([args_file, "--host", "claude", "--root", root, "--emit-args"])
         check("emit: a .json args file passes through", rc == 0 and json.loads(buf.getvalue())["sum"] == out["sum"], buf.getvalue())
+        check("emit: the count and the labels are printed", out["count"] == 1 and out["labels"] == ["P1"], str(out))
+        pkg = "WORKTREE_DIR: %s\nPACKAGE: P1\nOWNED_PATHS: src/%s\n"
+        first = write(os.path.join(staging, "A.md"), pkg % (tree, "a.py"))
+        again = write(os.path.join(staging, "A-r2.md"), pkg % (tree + "-2", "c.py"))
+        t1 = write(os.path.join(staging, "T1.md"), "TEST_PATHS: /t/a.py\n")
+        t2 = write(os.path.join(staging, "T1-r2.md"), "TEST_PATHS: /t/a.py\n")
+        for name, rows, say in (
+                ("two rows of one package", [("implementer", first), ("implementer", again)], "same package"),
+                ("two authors of one test file", [("unit-test-author", t1), ("unit-test-author", t2)], "own the same path"),
+                ("two passes of one lens and shard", [("reviewer", review), ("reviewer", write(os.path.join(staging, "R3.md"), "LENS: reuse\nROUND: 2\n"))], "lens and shard"),
+                ("one payload twice", [("implementer", first), ("implementer", first)], "same payload"),
+                ("two implementers owning one file", [("implementer", first), ("implementer", write(os.path.join(staging, "B.md"), "WORKTREE_DIR: %s-3\nPACKAGE: P2\nOWNED_PATHS: src/a.py\n" % tree))], "both own")):
+            twice = write(os.path.join(tmp, "twice.txt"), "".join(f"kind={k} payload={p}\n" for k, p in rows))
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = main([twice, "--host", "claude", "--root", root, "--emit-args"])
+            check(f"emit: {name} are refused", rc == 2 and say in json.loads(buf.getvalue())["error"], buf.getvalue())
         write(impl, "changed\n")
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):

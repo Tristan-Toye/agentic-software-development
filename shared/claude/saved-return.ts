@@ -1,18 +1,26 @@
-// The return of a payload spawn, kept beside its payload as `<payload>.return.json` at SubagentStop, so that the
-// verifier reads it from a file and no model retypes it. The payload path is the key: the workflow knows it and the
-// spawn prompt carries it. Nothing here proves whose file it is: scripts/verify_return.py accepts a saved return only
-// when its length and checksum equal those of the text the workflow holds.
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs"
-import { isAbsolute } from "node:path"
+// The return of a payload spawn, kept at SubagentStop in the returns directory of this machine (../saved-path.ts) under
+// a hash of the payload path, so that the verifier reads it from a file and no model retypes it. The payload path is the
+// key: the workflow knows it and the spawn prompt carries it. Nothing here proves whose file it is:
+// scripts/verify_return.py accepts a saved return only when its length and checksum equal those of the text the workflow
+// holds.
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs"
+import { isAbsolute, join, resolve } from "node:path"
+import { returnsDir, savedPathOf } from "../saved-path"
+import { textOf } from "./common"
 
-export const savedPathOf = (payload: string) => `${payload}.return.json`
+// A return is read minutes after it is saved; older files go.
+const KEEP_MS = 7 * 24 * 3600 * 1000
 
-const textOf = (content: unknown): string =>
-  typeof content === "string"
-    ? content
-    : Array.isArray(content)
-      ? content.map((b: any) => (b?.type === "text" && typeof b.text === "string" ? b.text : "")).join("")
-      : ""
+function prune(dir: string) {
+  for (const name of readdirSync(dir)) {
+    try {
+      const file = join(dir, name)
+      if (Date.now() - statSync(file).mtimeMs > KEEP_MS) unlinkSync(file)
+    } catch {
+      // another stop removed it
+    }
+  }
+}
 
 // The payload the spawn prompt (the transcript's first user message) points at. A workflow's prompt arrives indented.
 // Only a file that exists under a staging area counts.
@@ -26,8 +34,10 @@ export function payloadOf(transcript: string): string | undefined {
       continue
     }
     if (rec?.type !== "user") continue
-    const path = /^[ \t]*PAYLOAD_FILE:[ \t]*(.+?)[ \t]*$/m.exec(textOf(rec.message?.content))?.[1]
-    return path && isAbsolute(path) && path.includes("/.agent-staging/") && existsSync(path) ? path : undefined
+    const named = /^[ \t]*PAYLOAD_FILE:[ \t]*(.+?)[ \t]*$/m.exec(textOf(rec.message?.content))?.[1]
+    // resolved first: a `..` segment must not leave the staging area
+    const path = named && isAbsolute(named) ? resolve(named) : ""
+    return path.includes("/.agent-staging/") && existsSync(path) ? path : undefined
   }
   return undefined
 }
@@ -67,6 +77,7 @@ export function saveReturn(input: any): string | undefined {
     const payload = payloadOf(transcript)
     if (!payload) return undefined
     const out = savedPathOf(payload)
+    mkdirSync(returnsDir(), { recursive: true, mode: 0o700 })
     const temp = `${out}.${process.pid}.tmp`
     const record = {
       payload,
@@ -74,8 +85,9 @@ export function saveReturn(input: any): string | undefined {
       agent_type: String(input.agent_type ?? ""),
       ...returnOf(transcript, input.last_assistant_message),
     }
-    writeFileSync(temp, JSON.stringify(record))
+    writeFileSync(temp, JSON.stringify(record), { mode: 0o600 })
     renameSync(temp, out)
+    prune(returnsDir())
     return out
   } catch {
     return undefined
