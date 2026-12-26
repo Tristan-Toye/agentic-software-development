@@ -4,10 +4,10 @@ Short and plain. The owner deploys the plugin first (the merged plugin must be w
 
 ## 1. Prepare the facts (mechanical)
 
-From the plugin's `scripts/`, against the target repo (a git checkout with the base and head commits):
+From the plugin's root, against the target repo (a git checkout with the base and head commits):
 
 ```
-python3 vr_prepare.py REPO W-145 --base BASE --head HEAD
+python3 scripts/vr_prepare.py REPO W-145 --base BASE --head HEAD
 ```
 
 - It derives the touched crates from `git diff --name-only BASE HEAD` and extracts only those for module detail on both sides (`--crates a,b` sets them, `--crates all` turns the limit off).
@@ -18,7 +18,7 @@ python3 vr_prepare.py REPO W-145 --base BASE --head HEAD
 The `diagram-author` agent (or you, following `sub-agents/diagram-author.md`) writes `l0.json`, `l1.json`, `l2.json` into `REPO/.discovery/visual-review/W-145/` and checks each with:
 
 ```
-python3 vr_graph.py validate REPO/.discovery/visual-review/W-145/l1.json --root REPO
+python3 scripts/vr_graph.py validate REPO/.discovery/visual-review/W-145/l1.json --root REPO
 ```
 
 A ready-made set for W-145 is in `fixtures/demo-w145/`; copy it instead to skip steps 1 and 2:
