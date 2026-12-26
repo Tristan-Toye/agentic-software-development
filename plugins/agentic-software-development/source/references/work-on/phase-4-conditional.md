@@ -271,7 +271,7 @@ the workflow already turns an `UNREAD:` one into verdict `unread`.
 ### Under Claude Code, send the wave through the workflow, once
 
 **Under Claude Code, send the wave through the workflow, once.** Everything
-above runs as written — compose, lint, `prepare_wave.py`, the
+above runs as written — the composing call, the
 wave table — and then, instead of one `Agent` call per spawn followed by one
 `verify_return.py` call per return, call the `Workflow` tool once with
 `name: "agentic-software-development:phase4-wave"` and `args`, an array with
@@ -285,7 +285,7 @@ before the return, so never move it while a wave runs):
 ```
 { "agentType": "agentic-software-development:implementer", "label": "P1",
   "payloadPath": "<the linted final, absolute, under <its worktree>/.agent-staging/>",
-  "payloadSha256": "<its hash, from .agent-staging/wave.hashes>",
+  "payloadSha256": "<sha256= of its ready line>",
   "root": "<its worktree>", "branch": "<its branch>", "base": "<fork sha>",
   "owned": "<OWNED_PATHS or TEST_PATHS, comma list>", "kind": "implementer",
   "contractHash": "<CONTRACT_HASH>", "contractFiles": "<comma list>",
@@ -361,6 +361,9 @@ log (concurrent appends): you log from the array. Then:
 The workflow never touches the contract, the tree, `X`'s branch or a ruling.
 
 ### Validate TEST_PATHS against the host's boundary before every test-author spawn
+
+The composing call runs this gate on every test-author payload it lints (`phase-4.md`);
+run it alone only to choose a split before composing.
 
 **Validate `TEST_PATHS` against the host's boundary before every
 `unit-test-author` spawn.** Run `python3 scripts/check_permission_maps.py

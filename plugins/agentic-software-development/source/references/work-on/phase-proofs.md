@@ -322,7 +322,7 @@ python3 ${PLUGIN_ROOT}/scripts/compose_payloads.py --kind reviewer --dossier <li
   --set CAPTURES=<after bundle>/manifest.json --set BEFORE=<before bundle>/manifest.json
 ```
 
-Lint it and paste it as the spawn prompt like every other lens
+The call lints it; paste it as the spawn prompt like every other lens
 (`compose_payloads.py --emit-prompt <final>`).
 
 It gets the captures with their page texts, the criteria and the proof

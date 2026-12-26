@@ -21,14 +21,13 @@ build it and a test prove it, without asking anybody anything? It has no write
 tools. Its `DOSSIER` and `WORKTREE_DIR` both point into `${RUN_ROOT}`, so the
 anchors it spot-checks are the tree the dossier was written against.
 
-Compose the payload with one call, lint it, and spawn from the file:
+Compose and lint the payload with one call, and spawn from the file:
 
 ```bash
 python3 ${PLUGIN_ROOT}/scripts/compose_payloads.py --kind reviewer --dossier <live dossier> \
   --root ${RUN_ROOT} --host claude --stage-blocks --set LENS=plan \
   --set 'CONTEXT_DOCS=<ADR paths, one per line, or none>' \
   --out ${RUN_ROOT}/.agent-staging/plan-W-NNN/reviewer-payload.md
-python3 ${PLUGIN_ROOT}/scripts/check_payload.py <that file> --kind reviewer --host claude --worktree ${RUN_ROOT}
 ```
 
 The call writes the payload fields the tree decides: `DOSSIER` (a copy
