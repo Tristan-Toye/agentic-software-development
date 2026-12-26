@@ -20,6 +20,8 @@ jobs:
       - run: npm install --global @openai/codex@0.179.0 bun@1.4.2
       - run: python3 scripts/build_codex.py "$RUNNER_TEMP/dist"
       - run: python3 scripts/check_codex.py "$RUNNER_TEMP/dist"
+      - run: python3 scripts/check_command_lines.py --selftest
+      - run: python3 scripts/check_command_lines.py
       - name: Exercise packaged MCP servers
         run: |
           cd "$RUNNER_TEMP/dist/plugins/agentic-software-development/source"

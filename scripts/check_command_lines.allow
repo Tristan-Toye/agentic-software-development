@@ -1,0 +1,12 @@
+# Script command lines scripts/check_command_lines.py cannot judge. `name.py  # why` for a script that cannot be
+# checked; `path | name.py | part of the problem  # why` for one finding that is wrong.
+git_host.py  # reads sys.argv by hand, no parser to check against
+lint_criteria.py  # reads sys.argv by hand, no parser to check against
+verify_wave.py  # takes its spec on stdin, no parser to check against
+references/work-on/phase-9-conditional.md | module_graph.py | no such script  # the target repository's own diagram generator
+primary-agents/stub.md | local_stack_status.py | no such script  # the target repository's own script
+primary-agents/stub.md | classify_delivery.py | --dossier is missing  # --landed takes --root and --since, not --dossier
+references/work-on/phase-8.md | verify_return.py | --branch is missing  # --snapshot needs --root alone
+references/work-on/phase-8.md | verify_return.py | --base is missing  # --snapshot needs --root alone
+references/work-on/phase-3-conditional.md | vr_promote.py | --stem is missing  # --write-previews takes no --stem
+references/visual-review/README.md | vr_promote.py | --stem is missing  # --write-previews takes no --stem
