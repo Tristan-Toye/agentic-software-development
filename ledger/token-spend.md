@@ -1805,6 +1805,37 @@ measurable claim, how to verify, and the result.
 - **Result**: pending. Count usage failures and `--help` calls per script and
   per run in the next set of runs, against 74 and 430 in 16 runs.
 
+### C-174 — Commits and merges are formatted by the scripts
+
+- **Change**: `gate_commit.py` applies the gates file's `autofix:` command to
+  the files of the commit before the gates run, and `merge_packages.py` to the
+  owned files a merge brought in (it amends the merge commit with hooks off,
+  and only while HEAD is still that commit). The command comes from the gates
+  file, else from the new profile key `gates.autofix`. Only the files handed
+  to the command are written or staged; a change seen elsewhere is reported
+  and left as it is. A test file changed in more than layout prints
+  `AUTOFIX-REWROTE-TEST:`. A contract commit is never formatted. The command
+  runs in batches, in its own process group, under a timeout. New options:
+  `gate_commit.py --autofix FILE` and `--format-only`, `merge_packages.py
+  --gates FILE`. A gates file with a format gate and no command from either
+  place gets a warning. The texts no longer tell a model to run the formatter.
+- **Why**: In 16 runs the formatter was run by hand 142 times (about 63
+  minutes), mostly after a commit or a merge was refused for layout only. The
+  `autofix:` line ran only on test files in the round check, and a session
+  wrote it into about one gates file in three.
+- **Hypothesis**: where the profile key is set, hand formatter runs and
+  layout-only refusals fall to near zero, with no change to what is committed
+  other than layout.
+- **Verify**: selftests of `gate_commit.py`, `merge_packages.py`,
+  `run_gates.py`, `driver_common.py`, `repo_profile.py` in temporary
+  repositories: a slow command with a second writer (the second writer's edits
+  stay), a commit landing during the command (it is not amended), a hook that
+  stages everything (nothing foreign enters the merge commit), 3000 files, a
+  file name that starts with a dash, a command that outlives its timeout.
+- **Result**: pending. Count hand formatter calls, layout-only gate failures,
+  and the `AUTOFIX:`, `AUTOFIX: warning` and `AUTOFIX-REWROTE-TEST:` lines in
+  the next runs.
+
 ## Next measurement
 
 The comparison is between two windows of
