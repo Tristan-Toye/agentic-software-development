@@ -33,7 +33,7 @@ works), COMMIT_SUBJECT (with no ticket key, or always under the profile's
 the reviewer's build-log-free copy, generated and written under
 `.agent-staging/` by this script — never the live dossier itself),
 TEST_COMMAND/HOOKS (from the flags; an implementer MODE=fix gets `run_gates.py`
-over the run's gates file — the dossier's `GATES:` line, else
+over the run's gates file — the dossier's newest `GATES:` line, else
 `.discovery/analysis/gates-<ID>.txt` — followed by `&& <--test-command>`, the
 test subset the orchestrator runs itself, so a fix round never runs a narrower or
 stricter list than CI's; only `--set TEST_COMMAND=` replaces it whole; a
@@ -760,17 +760,10 @@ def gates_test_command(root: str, dossier_text: str, dossier_id: str, since: str
     """MODE fix, no --test-command: the run's gates file as one command that runs the
     implementer's share only: compile, lint and the tests of its own paths
     (`run_gates.py FILE --root X --round --round-kinds compile,lint --affected-since REV`).
-    The full list is CI's. The file is the dossier's `GATES: <file> —`
-    line, else `.discovery/analysis/gates-<ID>.txt`; None (the placeholder stays)
-    when the run recorded `GATES: none` or the file is not on disk."""
-    m = re.search(r"^\s*[-*]?\s*GATES:\s*(\S+)\s+—", dossier_text, re.M)
-    rel = m.group(1) if m and m.group(1).lower() != "none" else None
-    if rel is None and not m and dossier_id:
-        rel = os.path.join(".discovery", "analysis", "gates-%s.txt" % dossier_id)
-    if rel is None:
-        return None
-    path = rel if os.path.isabs(rel) else os.path.join(root, rel)
-    if not os.path.isfile(path):
+    The full list is CI's. The file is driver_common.dossier_gates_file's (the newest `GATES:`
+    line); None (the placeholder stays) when that names none or the file is not on disk."""
+    path = dc.dossier_gates_file(dossier_text, dossier_id, [root])
+    if path is None:
         return None
     cmd = "python3 %s %s --root %s" % (
         os.path.join(os.path.dirname(os.path.abspath(__file__)), "run_gates.py"), path, run_root or root)
@@ -5985,6 +5978,11 @@ def selftest() -> int:
         check("fix mode fills TEST_COMMAND from the gates file",
               rc == 0 and "TEST_COMMAND: python3 " in g1_text and "run_gates.py" in g1_text
               and "gates-W-014.txt --root %s" % root in g1_text, out)
+        filed = "- GATES: .discovery/analysis/gates-W-014.txt \u2014 green\n"
+        check("a newer `GATES: none` wins over an older file line",
+              gates_test_command(root, filed + "- GATES: none\n", "W-014") is None)
+        check("a newer file line wins over an older `GATES: none`",
+              "gates-W-014.txt" in (gates_test_command(root, "- GATES: none\n" + filed, "W-014") or ""))
         rc, g2, out = run_compose("G2.md", fix_args + ["--test-command", "pytest -q"])
         g2_text = read_text(g2) if rc == 0 else ""
         check("a --test-command runs after the gates, never instead of them",
