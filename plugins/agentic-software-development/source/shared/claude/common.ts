@@ -196,7 +196,7 @@ export function pressureText(tokens: number, window: number): string {
 
 // ---- the transcript -------------------------------------------------------------
 
-const textOf = (content: unknown): string =>
+export const textOf = (content: unknown): string =>
   typeof content === "string"
     ? content
     : Array.isArray(content)

@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs"
 import { dirname, isAbsolute, join, resolve } from "node:path"
+import { holdsReturns, inReturns } from "./saved-path"
 
 // The unit test author's read boundary. The agent's source file (sub-agents/unit-test-author.md)
 // keeps a `read` permission map for the staging area and the test families; Claude Code cannot
@@ -45,11 +46,14 @@ function inTestProject(abs: string): boolean {
   }
 }
 
+const RETURNS_MESSAGE = "the saved returns of other agents are closed to you. Report what you are missing in one GAP: line."
+
 // The refusal message for a read the blind agent may not make, or undefined to allow.
 // `cwd` resolves a relative path; `..` segments are resolved first, so they cannot climb out.
 export function blindRead(path: string, cwd: string): string | undefined {
   if (!path) return "a Read with no path"
   const abs = isAbsolute(path) ? resolve(path) : resolve(cwd, path)
+  if (inReturns(abs)) return `${abs}: ${RETURNS_MESSAGE}`
   if (ADMITTED.test(abs) || ADMITTED_FILE.test(abs) || inTestProject(abs)) return undefined
   return (
     `${abs} is outside your read boundary: you read only your payload under .agent-staging/ ` +
@@ -96,6 +100,7 @@ const SEALED_MESSAGE =
 export function sealedRead(path: string, cwd: string): string | undefined {
   if (!path) return undefined
   const abs = isAbsolute(path) ? resolve(path) : resolve(cwd, path)
+  if (inReturns(abs)) return `${abs}: ${RETURNS_MESSAGE}`
   const set = sealedSet(abs)
   if (!set || !set.paths.has(abs)) return undefined
   return `${abs}: ${SEALED_MESSAGE}`
@@ -104,8 +109,10 @@ export function sealedRead(path: string, cwd: string): string | undefined {
 // A content-mode Grep would print body lines. Refused when its path is a sealed file or a
 // directory holding one; files_with_matches and count stay allowed.
 export function sealedGrep(path: string | undefined, outputMode: string | undefined, cwd: string): string | undefined {
-  if (outputMode !== "content") return undefined
   const abs = path ? (isAbsolute(path) ? resolve(path) : resolve(cwd, path)) : resolve(cwd)
+  // any mode inside it: a count answers questions about the text too
+  if (inReturns(abs) || (outputMode === "content" && holdsReturns(abs))) return `${abs}: ${RETURNS_MESSAGE}`
+  if (outputMode !== "content") return undefined
   // sealedSet starts at the parent of its argument; a probe name makes `abs` itself the first directory
   const set = sealedSet(join(abs, "x"))
   if (!set) return undefined

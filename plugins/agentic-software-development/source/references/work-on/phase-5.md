@@ -121,7 +121,8 @@ arbitration, and the mechanic is the same in all three places. It turns on
 **Under Claude Code, a round that corrects two or more authors is one
 `phase4-wave` call** with every corrected payload (tests named, composed and
 linted as today), per `phase-4.md` ("Under Claude Code, resume instead of
-re-spawn"). A round of one author may instead name it by its agent ID and resume
+re-spawn"). Its `args` are the manifest form (`phase-4-conditional.md`, "Pass the manifest"), with the manifest the
+composing call wrote for this round's batch file. A round of one author may instead name it by its agent ID and resume
 it with the tests named; a changed contract is a full re-spawn.
 
 Compose a corrected test-author payload with one line: `python3 "${PLUGIN_ROOT}/scripts/compose_payloads.py" --kind <unit-test-author|integration-test-author> --dossier <live dossier> --root <X> --host claude --out <X>/.agent-staging/payloads/<id>.md --contract-paths '<f1,f2>' --log`. Then write each `@@FILL_<FIELD>@@` it lists and run the `--finish` command it prints; a `ready` line needs nothing more. Several payloads: one `--batch` call with this round's own batch file (`phase-4.md`); never add to an earlier wave's manifest. A bad call prints its own usage; never run `--help`.

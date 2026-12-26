@@ -48,6 +48,9 @@ when an item:
   does not exist or does not hash to its `payloadSha256`;
 - names a payload that carries a scratchpad path or a secret-shaped value.
 
+A launch whose `args` name a wave `manifest` instead of items has the payload of every manifest row checked the same
+way, and is denied when the manifest cannot be read or parsed.
+
 It also denies a workflow script of its own — inline, or by a scriptPath
 outside the plugin's workflows/ — that spawns this plugin's agents with a
 payload built in: call the plugin's workflow by name instead.
@@ -194,12 +197,49 @@ def payload_problems(label: str, path: str, sha: str) -> list[str]:
     return [where + p for p in problems(data.decode("utf-8", "replace")) if not p.startswith("the prompt points")]
 
 
+def manifest_items(manifest: str, root: str) -> list[dict]:
+    """The label, payload path and hash of each spawn a manifest names (scripts/prepare_wave.py --emit-args), so
+    the launch checks the same files as one with explicit items. Raises when the manifest cannot be read or parsed."""
+    root = root or manifest.partition("/.agent-staging/")[0]
+    with open(os.path.join(root, manifest), encoding="utf-8") as fh:
+        text = fh.read()
+    if text.lstrip()[:1] in ("[", "{"):
+        given = json.loads(text)
+        items = given.get("items") if isinstance(given, dict) else given
+        if not isinstance(items, list) or not items or not all(isinstance(i, dict) for i in items):
+            raise ValueError("it holds no item array")
+        return items
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    import prepare_wave  # noqa: PLC0415
+    items = []
+    for row in prepare_wave.parse_manifest(text):
+        path = os.path.join(root, row["payload"])
+        try:
+            with open(path, "rb") as fh:
+                sha = hashlib.sha256(fh.read()).hexdigest()
+        except OSError:
+            sha = "unreadable"
+        items.append({"label": row.get("label") or os.path.basename(path), "payloadPath": path, "payloadSha256": sha})
+    return items
+
+
 def workflow_problems(tool_input: dict) -> list[str]:
     """A Workflow launch: the plugin's own workflows take payload files, checked here before
     the launch; any other script that spawns this plugin's agents must not carry a payload."""
     if plugin_workflow(tool_input):
         args = tool_input.get("args")
+        if isinstance(args, str):
+            try:
+                args = json.loads(args)
+            except ValueError:
+                pass
         items = args.get("items") if isinstance(args, dict) else args
+        if isinstance(args, dict) and isinstance(args.get("manifest"), str) and not items:
+            try:
+                items = manifest_items(args["manifest"], str(args.get("root") or ""))
+            except Exception as err:  # closed, unlike the rest of the hook: nothing would be checked
+                return [f"cannot read the manifest {args['manifest']} ({err}), so its payloads cannot be checked: "
+                        "name a readable manifest (absolute, or relative to `root`)"]
         found: list[str] = []
         for item in items if isinstance(items, list) else []:
             if not isinstance(item, dict):
@@ -411,6 +451,31 @@ def selftest() -> int:
         check("a scriptPath launch of the plugin workflow is checked",
               bool(decide({"tool_name": "Workflow", "tool_input": {
                   "scriptPath": "/c/1.9.0/workflows/phase4-wave.js", "args": [{"label": "P2", "prompt": pasted}]}})))
+        def manifest_launch(body: str, **extra: str) -> dict | None:
+            path = os.path.join(tmp, "wt", ".agent-staging", "wave.txt")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(body)
+            return decide({"tool_name": "Workflow", "tool_input": {
+                "name": PLUGIN + "phase4-wave", "args": {"manifest": path, "pluginRoot": "/p", **extra}}})
+
+        check("a manifest launch of staged payloads passes", manifest_launch(f"kind=implementer payload={good}\n") is None)
+        check("a manifest launch checks each payload for a secret",
+              bool(manifest_launch(f"kind=implementer payload={good}\nkind=implementer payload={secret}\n")))
+        check("a manifest launch checks a payload path relative to root",
+              bool(manifest_launch("kind=implementer payload=nope.md\n", root=tmp)))
+        check("a manifest that is a json args file is checked",
+              bool(manifest_launch('[{"label": "P3", "payloadPath": "%s", "payloadSha256": "%s"}]' % (good, "0" * 64))))
+        for name, body in (("that does not parse", "bogus\n"), ("that names no spawn", "# none\n"), ("that is broken json", "[{\n")):
+            out = manifest_launch(body)
+            check(f"a manifest {name} is denied", bool(out) and "cannot be checked" in out["hookSpecificOutput"]["permissionDecisionReason"])
+        check("a missing manifest is denied", bool(decide({"tool_name": "Workflow", "tool_input": {
+            "name": PLUGIN + "phase4-wave", "args": {"manifest": os.path.join(tmp, "none.txt"), "pluginRoot": "/p"}}})))
+        for falsy in (0, False, "", None):
+            args = {"manifest": os.path.join(tmp, "wt", ".agent-staging", "wave.txt"), "pluginRoot": "/p", "items": falsy}
+            with open(args["manifest"], "w", encoding="utf-8") as fh:
+                fh.write(f"kind=implementer payload={secret}\n")
+            check(f"items {falsy!r} beside a manifest still checks the manifest",
+                  bool(decide({"tool_name": "Workflow", "tool_input": {"name": PLUGIN + "phase4-wave", "args": args}})))
         check("the review workflow is checked", bool(launch([{"label": "r1", "prompt": pasted}], name=PLUGIN + "phase7-review")))
         generated = os.path.join(tmp, "wave1.js")
         with open(generated, "w", encoding="utf-8") as fh:

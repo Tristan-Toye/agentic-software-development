@@ -244,6 +244,47 @@ def git(root: str, *args: str, strip: bool = True) -> tuple[int, str]:
     return 0, proc.stdout.strip() if strip else proc.stdout
 
 
+def text_sum(text: str) -> str:
+    """`<length>:<fnv1a32>` over the UTF-16 code units of `text`: what the workflows compute for the text they hold."""
+    data = text.encode("utf-16-le", "surrogatepass")
+    value = 0x811C9DC5
+    for i in range(0, len(data), 2):
+        value = ((value ^ (data[i] | data[i + 1] << 8)) * 0x01000193) & 0xFFFFFFFF
+    return f"{len(data) // 2}:{value:08x}"
+
+
+def saved_path(payload: str) -> str:
+    """Where the SubagentStop hook saves the return of the spawn that read `payload`: shared/saved-path.ts computes the
+    same name. Outside every checkout, and from HOME alone."""
+    name = hashlib.sha256(os.path.abspath(payload).encode("utf-8", "surrogateescape")).hexdigest()
+    return os.path.join(os.path.expanduser("~"), ".agentic", "returns", name + ".json")
+
+
+def saved_return(payload: str, expected: str, path: str = "", field: str = "") -> tuple[str | None, str]:
+    """(the return the SubagentStop hook saved for `payload`, "") or (None, why it cannot be used). `field` names a
+    string of the structured object; without it the text. Accepted only when its sum is EXPECTED, the sum of the text
+    the caller holds: a stale file or another agent's never passes."""
+    path = path or (saved_path(payload) if payload else "")
+    if not path:
+        return None, "no payload names the saved return"
+    try:
+        with open(path, encoding="utf-8") as fh:
+            record = json.load(fh)
+    except (OSError, ValueError) as err:
+        return None, "no saved return (%s)" % type(err).__name__
+    if not isinstance(record, dict):
+        return None, "the saved file is not an object"
+    if payload and record.get("payload") != os.path.abspath(payload):
+        return None, "the saved file belongs to another payload"
+    holder = record.get("structured") if field else record
+    text = holder.get(field or "text") if isinstance(holder, dict) else None
+    if not isinstance(text, str):
+        return None, "the saved file holds no %s" % (field or "text")
+    if text_sum(text) != expected:
+        return None, "the saved text is not the returned one (stale, another agent's, or changed)"
+    return text, ""
+
+
 def payload_last_line(path: str) -> str:
     """The payload's last non-empty line, stripped: what a whole read sees and a cut read does not."""
     try:
@@ -1176,6 +1217,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--agent", help='with --log or --print-line: e.g. "P2 (agent a1b2c3)"')
     ap.add_argument("--print-line", action="store_true", help="print the RETURNED line as RETURNED-LINE: ... without logging it")
     ap.add_argument("--report", metavar="FILE", help="the agent's report, read only for claims its tools cannot back")
+    ap.add_argument("--saved-return", nargs="?", const="", metavar="FILE",
+                    help="read the return from the file the SubagentStop hook saved (default: the saved_path of --payload) and write "
+                         "it to --report; prints `SAVED-RETURN: unavailable` and exits 3 when it cannot be used")
+    ap.add_argument("--return-sum", metavar="LEN:HEX", help="with --saved-return: the sum of the text the caller holds")
     ap.add_argument("--kind", help="with --report: the agent kind, e.g. unit-test-author")
     ap.add_argument("--mode", choices=("build", "fix"), default="build",
                     help="with --report: `fix` for an implementer's MODE: fix return, which must carry a valid SWEEP: line")
@@ -1225,6 +1270,10 @@ def main(argv: list[str] | None = None) -> int:
                  "it whole from .agent-staging/wave-*.hashes" % len(args.payload_sha256))
     if args.report and not args.kind:
         ap.error("--report needs --kind")
+    if (args.saved_return is None) != (args.return_sum is None):
+        ap.error("--saved-return and --return-sum go together")
+    if args.saved_return == "" and not args.payload:
+        ap.error("--saved-return needs --payload or a FILE")
     ok: dict[str, str] = {}
     for item in args.optional_ok:
         member, _, cite = item.partition("=")
@@ -1249,6 +1298,16 @@ def main(argv: list[str] | None = None) -> int:
             print(f"verify_return: contract file entry is a directory: {entry} — "
                   "compose_payloads.py hashes files only; pass the file list", file=sys.stderr)
             return 2
+
+    if args.saved_return is not None:
+        text, why = saved_return(args.payload or "", args.return_sum, args.saved_return)
+        if text is None:
+            print("SAVED-RETURN: unavailable — " + why)
+            return 3
+        if args.report:
+            os.makedirs(os.path.dirname(args.report) or ".", exist_ok=True)
+            with open(args.report, "w", encoding="utf-8", errors="replace") as fh:
+                fh.write(text if text.endswith("\n") else text + "\n")
 
     out, flags, parts = verify(args)
     if args.log:
@@ -1295,6 +1354,44 @@ def selftest() -> int:
         os.makedirs(os.path.dirname(full), exist_ok=True)
         with open(full, "w", encoding="utf-8") as fh:
             fh.write(text)
+
+    check("text_sum: the workflows' FNV-1a over UTF-16 code units",
+          text_sum("") == "0:811c9dc5" and text_sum("a") == "1:e40c292c" and text_sum("😀").startswith("2:"))
+    with tempfile.TemporaryDirectory() as tmp:
+        tree = os.path.join(tmp, "tree")
+        os.makedirs(tree)
+        for a in (["init", "-q", "-b", "main"], ["config", "user.email", "t@example.invalid"], ["config", "user.name", "t"],
+                  ["commit", "-q", "--allow-empty", "-m", "base"]):
+            git(tree, *a)
+        base = git(tree, "rev-parse", "HEAD")[1]
+        pay, rep, said = os.path.join(tmp, "P.md"), os.path.join(tmp, "reports", "P.txt"), "Done é.\nNOTICED: none"
+        common = ["--root", tree, "--branch", "main", "--base", base, "--payload", pay, "--report", rep, "--kind", "implementer",
+                  "--saved-return", "--return-sum", text_sum(said)]
+        rc, out = call(common)
+        check("saved return: none is unavailable, exit 3, nothing written", rc == 3 and out.startswith("SAVED-RETURN: unavailable") and not os.path.exists(rep))
+
+        home = os.environ.get("HOME")
+        os.environ["HOME"] = os.path.join(tmp, "home")
+
+        def save(payload: str, text: str) -> None:
+            os.makedirs(os.path.dirname(saved_path(pay)), exist_ok=True)
+            with open(saved_path(pay), "w", encoding="utf-8") as fh:
+                json.dump({"payload": payload, "text": text, "structured": None}, fh)
+        for name, payload, text in (("a stale text", pay, "old"), ("another payload's file", pay + "x", said)):
+            save(payload, text)
+            rc, out = call(common)
+            check("saved return: %s is refused" % name, rc == 3 and not os.path.exists(rep))
+        put(tmp, "P.md", "x\n")
+        save(pay, said)
+        rc, out = call(common)
+        check("saved return: the matching one is written to --report and verified",
+              rc in (0, 1) and "verdict:" in out and open(rep, encoding="utf-8").read() == said + "\n")
+        check("saved return: it is named by a hash of the payload path, outside the payload's tree",
+              saved_path(pay) == os.path.join(tmp, "home", ".agentic", "returns", hashlib.sha256(pay.encode()).hexdigest() + ".json"))
+        if home is None:
+            del os.environ["HOME"]
+        else:
+            os.environ["HOME"] = home
 
     check("is_owned: file, dir and glob", is_owned("a/b.rs", ["a/b.rs"]) and is_owned("a/b.rs", ["a"]) and is_owned("a/b.rs", ["a/*.rs"]) and not is_owned("ab/c.rs", ["a"]))
 
