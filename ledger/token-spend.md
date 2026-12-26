@@ -1906,6 +1906,44 @@ measurable claim, how to verify, and the result.
   wrote the documents; that path is not counted as `return-not-saved`, so
   read the first review round of a runner for it.
 
+### C-177 — Scripts write the noticed and proof-review lines, and a round's requests are listed by place
+
+- **Change**: `verify_return.py --log-noticed` writes the `NOTICED:` lines of
+  a return to the Build log when the launch carries the dossier, and the
+  SubagentStop hook writes the `PROOF-REVIEW:` lines of a proof reviewer
+  through `proof_run.py review-log`. The new `noticed_log.py` writes a
+  `NOTICED:` line for a change request that is not fixed now and a
+  `NOTICED-FIXED:` line for a named commit; it refuses a commit that is not
+  in the change or does not change exactly the file the line names, and an id
+  without its round. The new `review_groups.py` lists a round's change
+  requests as proposed groups (same file, start line at most 8 lines after
+  the group's first member), rules one request per command and further
+  members only when the command names them, writes one ledger line and one
+  `NOTICED:` line per request, and writes the round-1 fix document from the
+  rulings. Ruling lines and `NOTICED:` lines carry the round, and the gate
+  reads the round. Every writer of the dossier takes the append lock. The
+  duplicate guard skips a line only when its place and whole text are equal.
+- **Why**: In 16 runs the orchestrators typed about 350 of these lines by
+  hand (170 `NOTICED:`, 101 `PROOF-REVIEW:`, 83 `NOTICED-FIXED:`), and the
+  passes of a round overlap: 276 fixed review items were 167 distinct
+  problems, each ruled on its own.
+- **Hypothesis**: hand-typed `NOTICED:` and `PROOF-REVIEW:` lines fall to near
+  zero where the launch carries the dossier; `NOTICED-FIXED:` lines come from
+  one command; ruling commands per round fall by up to a quarter; no wrong
+  line is written by a script.
+- **Verify**: selftests of `noticed_log.py`, `review_groups.py`,
+  `dossier_edit.py`, `fact_gate.py`, `verify_return.py`, `verify_wave.py`,
+  `proof_run.py` and `check_crs.py`; tests of the hook and of
+  `phase4-wave.js`; the grouping rule measured on 124 hand-judged requests of
+  11 recorded rounds (46 of 56 duplicate pairs proposed together, 3 pairs of
+  different problems proposed together, widest group 7 lines, at most 32
+  rulings saved); an independent review that ran each command on wrong
+  commits, repeated ids across rounds and different problems at one place.
+- **Result**: pending. Count hand-typed lines, duplicate lines, ruling
+  commands per round, proposed groups the orchestrator split, and lines a
+  script wrote that were wrong or missing (target zero). Reviewer calls of
+  the two fix commands pass no dossier yet, so their lines are still typed.
+
 ## Next measurement
 
 The comparison is between two windows of
