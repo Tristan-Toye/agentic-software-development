@@ -247,7 +247,7 @@ def review_lines(text: str) -> list[str]:
         kind = (field("Kind").split() or ["unclassified"])[0].strip(".,;")
         severity = (field("Severity").split() or ["blocking"])[0].strip(".,;").lower()
         lines.append("PROOF-REVIEW: PROOF-%s %s — %s — %s — %s" % (head.group(1), kind, field("Capture") or "no capture named",
-                                                               said[:200], severity))
+                                                               said, severity))
     return lines
 
 

@@ -3945,20 +3945,6 @@ def at_base(path: str, branch: str, base: str) -> None:
         raise Refusal("%s does not contain %s and cannot fast-forward to it" % (path, base))
 
 
-def noticed_places(crs: list[tuple[str, str]]) -> list[str]:
-    """The places of the NOTICED items among routed sections, as `fact_gate.py --crs --fix-noticed` wrote them: the
-    wave's verify step logs each one's NOTICED-FIXED line."""
-    places = []
-    for _stem, body in crs:
-        if "the build log, which names this one place" not in body:
-            continue
-        found = re.search(r"^- Location:[ \t]*(.+)$", body, re.M)
-        if found:
-            place = re.sub(r"(?::1)? \(the build log names the file, no line\)", "", found.group(1)).replace("`", "").strip()
-            places.append(place)
-    return places
-
-
 def proof_side_file(fields: list[Field], dossier: str) -> None:
     """Beside a proof lens's CAPTURES manifest, the live dossier: the SubagentStop hook reads it, from the CAPTURES line
     of the pasted prompt, to log the return's PROOF-REVIEW: lines."""
@@ -4095,8 +4081,6 @@ def route_main(args: argparse.Namespace) -> int:
                           "payloadPath": ns.out, "payloadSha256": sha, "root": pkg_root,
                           "branch": pkg_branch, "base": base, "owned": owned,
                           "kind": "implementer", "mode": "fix", "pluginRoot": os.path.abspath(args.plugin_root)})
-            if noticed_places(routed[pkg]):
-                items[-1]["noticed"] = noticed_places(routed[pkg])
             lines.append("%s %d CR -> %s sha %s%s" % (code, len(routed[pkg]), ns.out, sha[:12],
                                                      " (+owns %s)" % ", ".join(added[pkg]) if added.get(pkg) else ""))
         if broken:
@@ -7029,12 +7013,6 @@ def selftest() -> int:
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             rc = main(route_base + ["--assign", "CR-9=P1", "--assign", "CR-3=P1"])
         check("--assign naming no section is refused", rc == 1)
-        facts = ("## CR-1: fix it\n- Location: `src/a.py:4`\n- Siblings: none (searched: the build log, which names this one place)\n",
-                 "## CR-2: fix it\n- Location: src/b.py:1 (the build log names the file, no line)\n"
-                 "- Siblings: none (searched: the build log, which names this one place)\n",
-                 "## CR-3: a review request\n- Location: src/c.py:9\n- Siblings: none (searched: src)\n")
-        check("a fix item names the places of its NOTICED items, and only those",
-              noticed_places([("facts", b) for b in facts]) == ["src/a.py:4", "src/b.py"])
 
         # --- #432: the wave args carry the worktree's real branch and each owned path once, absolute ---
         nobranch = os.path.join(root, "W-014-nobranch.md")

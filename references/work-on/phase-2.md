@@ -48,8 +48,8 @@ linted payload: give `scribe` `TARGETS`, `EDITS`, `FACTS` and `STYLE`, and
 Residue guarantees, so the run's quality never rests on the support agents'
 summaries: the primary surface's test file(s) and implementation you read
 **in full**, never windowed; every support report ends with a `NOTICED:` line
-(`none` allowed) that reaches `## Build log` (a wave whose `args` name the
-dossier writes it; else you log it); when `NOTICED` runs
+(`none` allowed) that reaches `## Build log` (you log it unless a wave's result
+says it was written or already there); when `NOTICED` runs
 thin or your sampling stops finding anything, raise the sampling. No agent
 ever talks to another — work moves only as artifacts in `X`, after you commit
 or merge them.

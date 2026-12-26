@@ -259,7 +259,6 @@ NOTED_DASH = r"\s+(?:—|–|--|-)\s+"
 NOTICED_HEAD = re.compile(r"^\s*(?:(?:[-*>]|\d+[.)])\s*)?[*_`]*NOTICED[*_`]*\s*:[*_`]*\s*(.*)$", re.I)
 NOTICED_BULLET = re.compile(r"^\s*(?:[-*]|\d+[.)])\s+(.*)$")
 NEXT_FIELD = re.compile(r"^[`*_]*[A-Z][A-Z_-]{2,}[`*_]*\s*:")
-GATED_LINE = re.compile(r"^\s*(?:[-*>]\s*)?(?:GAP|CONTRACT-CHANGE)\s*:\s*(?!none\s*(?:[^\w\s].*)?$)\S", re.I)
 
 
 def noticed_lines(report: str, label: str) -> list[str]:
@@ -276,9 +275,9 @@ def noticed_lines(report: str, label: str) -> list[str]:
         if len(parts) >= 2 and re.fullmatch(r"\S+", place) and re.search(r"[/.]", place):
             kind = "unclassified" if len(parts) == 2 else parts[1].lower()
             issue = parts[1] if len(parts) == 2 else " — ".join(parts[2:])
-            found.append("NOTICED: %s — %s — %s (%s)" % (place, kind, issue[:300].strip(), label))
+            found.append("NOTICED: %s — %s — %s (%s)" % (place, kind, issue.strip(), label))
         else:
-            found.append("NOTICED (%s): %s" % (label, text[:300].strip()))
+            found.append("NOTICED (%s): %s" % (label, text.strip()))
 
     lines = report.splitlines()
     for i, line in enumerate(lines):
@@ -297,32 +296,19 @@ def noticed_lines(report: str, label: str) -> list[str]:
     return list(dict.fromkeys(found))
 
 
-def log_return_lines(args: argparse.Namespace, clean: bool) -> str:
-    """`--log-noticed DOSSIER`: append the return's `NOTICED:` lines and, for a clean return of a fix that reports no
-    gap, the `NOTICED-FIXED:` line of each `--noticed-fixed` place. A status line; never raises, never a flag."""
+def log_return_lines(args: argparse.Namespace) -> str:
+    """`--log-noticed DOSSIER`: append the return's `NOTICED:` lines. A status line; never raises, never a flag."""
     try:
         report = ""
         if args.report:
             with open(args.report, encoding="utf-8", errors="replace") as fh:
                 report = fh.read()
         lines = noticed_lines(report, args.agent)
-        said = []
-        if args.noticed_fixed:
-            sys.path.insert(0, SCRIPTS_DIR)
-            import dossier_edit
-            import fact_gate
-            left = list(args.noticed_fixed)
-            if clean and not any(GATED_LINE.match(l) for l in report.splitlines()):
-                log = dossier_edit.build_log_text(dossier_edit.split_front_matter(dossier_edit.read_overlaid(args.log_noticed))[1])
-                fixed, left = fact_gate.fixed_by_commits(os.path.abspath(args.root), args.base, log, args.noticed_fixed)
-                lines += fixed
-            if left:
-                said.append("no NOTICED-FIXED line for %s (fact_gate.py --noticed-fixed writes it)" % ", ".join(left))
-        if lines:
-            sys.path.insert(0, SCRIPTS_DIR)
-            import dossier_edit
-            said.insert(0, dossier_edit.log_or_say(args.log_noticed, lines))
-        return "; ".join(said) or "nothing to log"
+        if not lines:
+            return "nothing to log"
+        sys.path.insert(0, SCRIPTS_DIR)
+        import dossier_edit
+        return dossier_edit.log_or_say(args.log_noticed, lines)
     except Exception as err:  # a logging failure must never cost the verdict
         return "build log: not written — %s: %s" % (type(err).__name__, str(err)[:120])
 
@@ -1291,8 +1277,6 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--agent", help='with --log or --print-line: e.g. "P2 (agent a1b2c3)"')
     ap.add_argument("--print-line", action="store_true", help="print the RETURNED line as RETURNED-LINE: ... without logging it")
     ap.add_argument("--log-noticed", metavar="DOSSIER", help="with --report and --agent: append the report's NOTICED: lines to this dossier's Build log")
-    ap.add_argument("--noticed-fixed", action="append", default=[], metavar="LOCATION",
-                    help="with --log-noticed: a NOTICED place this fix was sent for; a clean return logs its NOTICED-FIXED line")
     ap.add_argument("--report", metavar="FILE", help="the agent's report, read only for claims its tools cannot back")
     ap.add_argument("--saved-return", nargs="?", const="", metavar="FILE",
                     help="read the return from the file the SubagentStop hook saved (default: the saved_path of --payload) and write "
@@ -1399,7 +1383,7 @@ def main(argv: list[str] | None = None) -> int:
         header.append(f"RETURNED-LINE: {args.agent} RETURNED: " + ", ".join(parts))
     header.append("verdict: " + ("clean" if not flags else "FLAGGED " + ", ".join(flags)))
     if args.log_noticed:
-        header.append("LOGGED-LINES: " + log_return_lines(args, not flags))
+        header.append("LOGGED-LINES: " + log_return_lines(args))
     # The RETURNED line and the verdict first: a reader that loses the tail of
     # the output to truncation still has them.
     print("\n".join(clamp(header + out)))
@@ -2064,23 +2048,17 @@ def selftest() -> int:
         commit("src/a.ts", "b\n", "fix(a): keep the last row")
         dossier, rep = os.path.join(tmp, "W-001.md"), os.path.join(tmp, "P1.txt")
         put(tmp, "W-001.md", "---\nid: W-001\n---\n\n## Build log\n\n- NOTICED: src/a.ts:1 — bug — the last row is lost\n")
-        put(tmp, "P1.txt", "done\nNOTICED: src/z.ts:2 — dead-code — nothing calls it\n")
+        long = "nothing calls it " + "x" * 400 + " END"
+        put(tmp, "P1.txt", "CR-2: NOT fixed, I changed nothing\nNOTICED: src/z.ts:2 — dead-code — %s\n" % long)
         argv = ["--root", tree, "--branch", "main", "--base", start, "--owned", "src", "--print-line", "--agent", "P1",
-                "--report", rep, "--kind", "implementer", "--log-noticed", dossier, "--noticed-fixed", "src/a.ts:1"]
+                "--report", rep, "--kind", "implementer", "--log-noticed", dossier]
         rc, out = call(argv)
         text = open(dossier, encoding="utf-8").read()
-        check("--log-noticed appends the report's NOTICED lines and, for a clean fix, the NOTICED-FIXED line",
-              rc == 0 and "LOGGED-LINES: build log: 2 line(s) written" in out
-              and "- NOTICED: src/z.ts:2 — dead-code — nothing calls it (P1)\n" in text
-              and re.search(r"- NOTICED-FIXED: src/a\.ts:1 — [0-9a-f]{10} fix\(a\): keep the last row\n", text) is not None)
+        check("--log-noticed appends the report's NOTICED lines whole, and closes no item",
+              rc == 0 and "LOGGED-LINES: build log: 1 line(s) written" in out
+              and "- NOTICED: src/z.ts:2 — dead-code — %s (P1)\n" % long in text and "NOTICED-FIXED" not in text)
         rc, out = call(argv)
-        check("--log-noticed a second time writes nothing", "0 line(s) written, 2 already there" in out and open(dossier, encoding="utf-8").read() == text)
-        put(tmp, "P1.txt", "GAP: the second criterion needs a member\n")
-        put(tmp, "W-001.md", "---\nid: W-001\n---\n\n## Build log\n\n- NOTICED: src/a.ts:1 — bug — the last row is lost\n")
-        rc, out = call(argv)
-        check("a fix that reports a gap logs no NOTICED-FIXED line, and says so",
-              "no NOTICED-FIXED line for src/a.ts:1" in out and "NOTICED-FIXED:" not in open(dossier, encoding="utf-8").read())
-        put(tmp, "P1.txt", "NOTICED: src/z.ts:2 — dead-code — nothing calls it\n")
+        check("--log-noticed a second time writes nothing", "0 line(s) written, 1 already there" in out and open(dossier, encoding="utf-8").read() == text)
         rc, out = call([a if a != dossier else os.path.join(tmp, "gone.md") for a in argv])
         check("a build log that cannot be written is said and is no flag", rc == 0 and "not written" in out)
 

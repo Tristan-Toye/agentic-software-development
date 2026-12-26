@@ -302,6 +302,12 @@ def overlay(text: str, notes: str) -> str:
     return merged
 
 
+def read_as_written(path: str) -> str:
+    """The dossier a script's build-log lines go to (`redirect_path`), as a reader sees it."""
+    target = redirect_path(path)
+    return read_overlaid(path if is_notes(target) and target != path else target)
+
+
 def read_overlaid(path: str) -> str:
     """A dossier's text with its notes laid over it (the main checkout's copy is otherwise stale)."""
     text = read(path)
@@ -438,27 +444,39 @@ def normalise_entry(entry: str) -> str:
 
 
 ENTRY_DASH = r"\s+(?:—|–|--)\s+"
-TRAILING_LABEL = r"\s*\([^()]*\)\s*$"
+# The label a script or a model puts after a `NOTICED:` line's words: who reported it.
+LINE_LABEL = (r"\s*\((?:(?:implementer|unit-test-author|integration-test-author|reviewer|stub-materialiser|document-drafter"
+              r"|scribe|diagram-author|closeout)\b[^()]*(?:\([^()]*\))?"
+              r"|(?:FIX-)?(?:P|UT|IT|RV)-?\d*[A-Z]?(?:[-.]\w+)*(?: [a-z][\w-]*)?(?: \(agent \w+\))?"
+              r"|r\d+ [a-z][\w -]*)\)\s*$")
+
+
+def _said(text: str) -> str:
+    """One spelling of a line's words: whitespace, the separating dash, the label and the end punctuation."""
+    text = re.sub(r"\s+(?:—|–|--|-)\s+", " — ", re.sub(r"\s+", " ", text).strip())
+    return re.sub(LINE_LABEL, "", text.rstrip(" .;:!,")).rstrip(" .;:!,")
 
 
 def entry_key(entry: str) -> tuple | None:
     """What makes a `NOTICED:`, `NOTICED-FIXED:` or `PROOF-REVIEW:` line that a script writes and one that a model
-    types the same line: its place and finding, not the label, the kind or the rest of the wording. Else None."""
+    types the same line. `NOTICED:` the place, from its first line number, and every word of the issue; `NOTICED-FIXED:`
+    the place and the commit; `PROOF-REVIEW:` every field. Else None. A line written twice costs nothing and a finding
+    dropped is lost, so words are never cut or guessed alike."""
     flat = re.sub(r"\s+", " ", re.sub(r"^\s*-\s+", "", entry).replace("`", "")).strip()
     m = re.match(r"NOTICED-FIXED:\s*(.+?)" + ENTRY_DASH + r"([0-9a-f]{7,40})\b", flat)
     if m:
         return "fixed", m.group(1).split(" (")[0], m.group(2)[:7]
     m = re.match(r"NOTICED(?:\s*\([^()]*\))?:\s*(.+)$", flat)
     if m:
-        parts = re.split(ENTRY_DASH, re.sub(TRAILING_LABEL, "", m.group(1)), maxsplit=2)
-        place, issue = (parts[0].split(" (")[0], parts[2]) if len(parts) == 3 else ("", " — ".join(parts))
-        ident = re.match(r"(?:CR|DEFECT)-[a-z]+-\d+\b", issue)
-        return "noticed", place, ident.group(0) if ident else issue[:60].lower()
+        parts = _said(m.group(1)).split(" — ", 2)
+        if len(parts) == 3 and re.search(r"[/.]", parts[0]):
+            return "noticed", re.sub(r"(:\d+)-\d+$", r"\1", parts[0].split(" (")[0]), parts[2]
+        return "noticed", "", " — ".join(parts)
     m = re.match(r"PROOF-REVIEW:\s*(.+)$", flat)
     if m:
-        parts = re.split(ENTRY_DASH, m.group(1))
-        if len(parts) >= 3:
-            return "proof", parts[0].lower(), parts[1], parts[-1].lower()
+        parts = [p.strip(" .;:!,") for p in re.split(ENTRY_DASH, m.group(1))]
+        if len(parts) >= 4:
+            return "proof", parts[0].lower(), parts[1], " — ".join(parts[2:-1]), parts[-1].lower()
     return None
 
 
@@ -1479,55 +1497,24 @@ def run(argv: list[str]) -> int:
             print(f"dossier_edit: appended {n} line(s) to ## Build log"
                   + (f" ({skipped} already there, skipped)" if skipped else ""))
             return 0
-        text = read_overlaid(main_copy) if notes_mode or args.cmd == "section" else read(args.dossier)
     except OSError as err:
         print(f"dossier_edit: {err}", file=sys.stderr)
         return 2
     except Refused as err:
         print(f"dossier_edit: REFUSED — {err}", file=sys.stderr)
         return 1
+    removed: list[tuple[str, str]] = []
+    text = ""
+    # Every writer reads and writes under the one lock of log_lines, so no append lands between the two and is lost.
+    lock = contextlib.nullcontext() if args.cmd == "section" else locked(args.dossier)
     try:
-        if args.cmd == "unset":
-            new, changes = unset_fields(text, args.keys)
-            write_verified(args.dossier, new, f"unset {args.keys}")
-            for change in changes:
-                print(f"dossier_edit: {change}")
-        elif args.cmd in ("set", "add", "remove"):
-            fn = {"set": set_fields, "add": add_items, "remove": remove_items}[args.cmd]
-            ctx = {"dir": os.path.dirname(os.path.abspath(main_copy)), "reason": getattr(args, "reason", None)}
-            new, changes = (fn(text, pairs_of(args.pairs), ctx) if args.cmd != "add" else fn(text, pairs_of(args.pairs)))
-            if notes_mode:
-                with locked(args.dossier):
-                    notes_set(args.dossier, text, new)
-            else:
-                write_verified(args.dossier, new, f"{args.cmd} {args.pairs}")
-            for wid, why in ctx.get("reasoned", []):
-                print(f"dossier_edit: {record_blocker_removal(args.dossier, text, wid, why)}")
-            for change in changes:
-                print(f"dossier_edit: {change}")
-        elif args.cmd == "replace-section":
-            try:
-                new_body = sys.stdin.read() if args.from_file == "-" else read(args.from_file)
-            except OSError as err:
-                print(f"dossier_edit: {err}", file=sys.stderr)
-                return 2
-            new, note = replace_section(text, args.heading, new_body)
-            write_verified(args.dossier, new, f"replacing `{args.heading}`")
-            print(f"dossier_edit: {note}")
-        elif args.cmd == "sync-contract":
-            new, notes, problems = sync_contract(text, args.root)
-            if new != text:
-                write_verified(args.dossier, new, "sync-contract")
-            for note in notes:
-                print(f"dossier_edit: {note}")
-            if problems:
-                for p in problems:
-                    print(f"dossier_edit: {p}", file=sys.stderr)
-                print(f"dossier_edit: {len(problems)} contract member(s) differ from the file", file=sys.stderr)
-                return 1
-            print(f"dossier_edit: {len(notes)} contract block(s) equal their files, member by member")
-        else:
-            print(section(text, args.heading, None if args.all else (args.lines or SECTION_CAP)))
+        with lock:
+            text = read_overlaid(main_copy) if notes_mode or args.cmd == "section" else read(args.dossier)
+            rc = change(args, main_copy, notes_mode, text, removed)
+        # after the lock: the record is a build-log line, which takes the lock itself
+        for wid, why in removed:
+            print(f"dossier_edit: {record_blocker_removal(args.dossier, text, wid, why)}")
+        return rc
     except Refused as err:
         print(f"dossier_edit: REFUSED — {err}", file=sys.stderr)
         return 1
@@ -1537,6 +1524,49 @@ def run(argv: list[str]) -> int:
     except OSError as err:
         print(f"dossier_edit: cannot write {args.dossier}: {err}", file=sys.stderr)
         return 1
+
+
+def change(args: argparse.Namespace, main_copy: str, notes_mode: bool, text: str, removed: list[tuple[str, str]]) -> int:
+    """The front matter and section commands of `run`, on the TEXT read under the dossier's lock."""
+    if args.cmd == "unset":
+        new, changes = unset_fields(text, args.keys)
+        write_verified(args.dossier, new, f"unset {args.keys}")
+        for change in changes:
+            print(f"dossier_edit: {change}")
+    elif args.cmd in ("set", "add", "remove"):
+        fn = {"set": set_fields, "add": add_items, "remove": remove_items}[args.cmd]
+        ctx = {"dir": os.path.dirname(os.path.abspath(main_copy)), "reason": getattr(args, "reason", None)}
+        new, changes = (fn(text, pairs_of(args.pairs), ctx) if args.cmd != "add" else fn(text, pairs_of(args.pairs)))
+        if notes_mode:
+            notes_set(args.dossier, text, new)
+        else:
+            write_verified(args.dossier, new, f"{args.cmd} {args.pairs}")
+        removed.extend(ctx.get("reasoned", []))
+        for change in changes:
+            print(f"dossier_edit: {change}")
+    elif args.cmd == "replace-section":
+        try:
+            new_body = sys.stdin.read() if args.from_file == "-" else read(args.from_file)
+        except OSError as err:
+            print(f"dossier_edit: {err}", file=sys.stderr)
+            return 2
+        new, note = replace_section(text, args.heading, new_body)
+        write_verified(args.dossier, new, f"replacing `{args.heading}`")
+        print(f"dossier_edit: {note}")
+    elif args.cmd == "sync-contract":
+        new, notes, problems = sync_contract(text, args.root)
+        if new != text:
+            write_verified(args.dossier, new, "sync-contract")
+        for note in notes:
+            print(f"dossier_edit: {note}")
+        if problems:
+            for p in problems:
+                print(f"dossier_edit: {p}", file=sys.stderr)
+            print(f"dossier_edit: {len(problems)} contract member(s) differ from the file", file=sys.stderr)
+            return 1
+        print(f"dossier_edit: {len(notes)} contract block(s) equal their files, member by member")
+    else:
+        print(section(text, args.heading, None if args.all else (args.lines or SECTION_CAP)))
     return 0
 
 
@@ -1616,16 +1646,25 @@ def selftest() -> int:
                              "- NOTICED: src/a.ts:4 — bug — the loop drops the last row (implementer P1)",
                              "NOTICED (implementer): no tool could read the generated file",
                              "NOTICED-FIXED: src/a.ts:4 — 1234567 the last row stays",
-                             "PROOF-REVIEW: PROOF-1 broken-ui — list at 390px — button clipped — blocking"]) == (0, 5))
+                             "PROOF-REVIEW: PROOF-1 broken-ui — list at 390px — the button is cut  off. — blocking"]) == (0, 5))
+        check("a different proof finding on one capture at one severity is another line",
+              log_lines(lp, ["PROOF-REVIEW: PROOF-1 broken-ui — list at 390px — the header overlaps — blocking"]) == (1, 0))
+        base = "NOTICED: src/b.ts:4 — bug — the loop drops the last row when the page is exactly full and"
+        log_lines(lp, [base + " the cursor is null (P1)"])
+        check("a range for its first line, another dash and end punctuation are the same line",
+              log_lines(lp, ["NOTICED: src/b.ts:4-6 - bug - the loop drops the last row when the page is exactly full and"
+                             " the cursor is null."]) == (0, 1))
+        check("two findings that share their first 60 characters stay two, and one with a word less is kept",
+              log_lines(lp, [base + " the cursor is stale (P1)", base + " cursor is null (P1)"]) == (2, 0))
         check("another finding, place or commit is another line",
               log_lines(lp, ["NOTICED: src/a.ts:9 — bug — the loop drops the last row (P1)",
                              "NOTICED: src/a.ts:4 — bug — two writers race on the cache (P1)",
                              "NOTICED-FIXED: src/a.ts:4 — 7654321 again",
                              "PROOF-REVIEW: PROOF-2 broken-ui — list at 390px — the footer is cut off — blocking"]) == (4, 0))
-        check("two change requests at one place stay two lines, and one typed twice is one",
+        check("two change requests at one place stay two lines, and other words are another line",
               log_lines(lp, ["NOTICED: src/a.ts:4 — bug — CR-reuse-1 one way to say it",
                              "NOTICED: src/a.ts:4 — bug — CR-reuse-2 one way to say it",
-                             "NOTICED: src/a.ts:4 — follow-up — CR-reuse-1 said another way"]) == (2, 1))
+                             "NOTICED: src/a.ts:4 — follow-up — CR-reuse-1 one way to say it."]) == (2, 1))
         with contextlib.redirect_stdout(io.StringIO()):
             check("the log command accepts a line that is already there under another label",
                   run(["log", lp, "NOTICED: src/a.ts:4 — bug — the loop drops the last row (again)"]) == 0)
@@ -1635,6 +1674,16 @@ def selftest() -> int:
         check("parallel writers lose no line", all(f"- par {i}\n" in got for i in range(12)))
         check("parallel writers write a shared line once", got.count("- par shared\n") == 1)
         check("the dossier is still whole after the race", got.startswith("---\n") and got.count("## Build log") == 1)
+        with locked(lp):
+            waiting = subprocess.Popen([sys.executable, os.path.abspath(__file__), "set", lp, "status=review"], stdout=subprocess.PIPE)
+            try:
+                waiting.wait(timeout=1)
+                waited = False
+            except subprocess.TimeoutExpired:
+                waited = True
+            check("set waits for the lock the log writers take", waited and "status: review" not in read(lp))
+        waiting.communicate()
+        check("and writes once it has the lock, keeping every line", "status: review" in read(lp) and "- par shared\n" in read(lp))
 
     new, changes = set_fields(SAMPLE, [("status", "building"), ("pr", "https://x/1")])
     pnew, pch = set_fields(SAMPLE, [("pr", "https://github.com/o/r/pull/83")])

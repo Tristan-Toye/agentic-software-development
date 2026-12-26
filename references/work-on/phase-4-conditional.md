@@ -284,8 +284,8 @@ before the return, so never move it while a wave runs):
 
 **Pass the manifest, not the items.** `args` is
 `{ "manifest": "<the manifest the composing call wrote>", "root": "<X>", "dossier": "<the live dossier, absolute>", "pluginRoot": "<${PLUGIN_ROOT}, absolute>" }`.
-With `dossier`, the verify step appends each return's `NOTICED:` lines to the Build log, and the result's `logged`
-says so: never type those. Name it in the item-array form too, as `{ "pluginRoot": ..., "dossier": ..., "items": [...] }`.
+With `dossier`, the verify step appends each return's `NOTICED:` lines to the Build log and the result's `logged`
+says what it did. Type a return's lines unless its `logged` says they were written or already there. Name it in the item-array form too, as `{ "pluginRoot": ..., "dossier": ..., "items": [...] }`.
 The workflow runs `prepare_wave.py --emit-args` itself, which lints the manifest and makes every item from its
 payload, the payload's hash and git; type no item. One manifest is one call, so a split wave has one batch file, and so
 one manifest, per part. A launch run again for some of its payloads gets its own batch file too (`phase-4.md`).

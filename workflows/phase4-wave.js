@@ -77,8 +77,6 @@ const modelFor = (agentType) => AGENT_MODELS[agentType] || { model: 'sonnet', ef
 //                 live dossier, absolute. The verify step then appends the return's NOTICED: lines to its Build log
 //                 (verify_return.py --log-noticed; a line already there is not repeated) and the result carries
 //                 `logged`, the status line. Without it nothing is written.
-//   noticed       optional, on a fix item (compose_payloads.py --crs sets it): the places of the NOTICED items it was
-//                 sent for. With `dossier`, a clean return logs the NOTICED-FIXED line of each one its commits touched.
 //
 // The form to use: { manifest, root, pluginRoot, dossier }. `manifest` is the manifest compose_payloads.py wrote (or the .json args
 // file of compose_payloads.py --crs); the items are made by script from it (`prepare_wave.py --emit-args`), so none of
@@ -220,10 +218,7 @@ function verifyArgs(item, reportPath, report) {
   if (report && item.mode === 'fix') cmd.push('--mode', 'fix')
   // An implementer's return is measured before the merge: a fact it leaves goes back to it in the same wave.
   if (item.kind === 'implementer' || /:implementer$/.test(item.agentType)) cmd.push('--facts')
-  if (report && dossierOf(item)) {
-    cmd.push('--log-noticed', dossierOf(item))
-    for (const place of Array.isArray(item.noticed) ? item.noticed : []) cmd.push('--noticed-fixed', String(place))
-  }
+  if (report && dossierOf(item)) cmd.push('--log-noticed', dossierOf(item))
   return cmd
 }
 

@@ -240,7 +240,7 @@ const fakeWave = (prompt: string, opts: Opts) => {
 }
 {
   // With the dossier, the verify step logs the NOTICED lines; without it, the commands are as before.
-  const items = [item("P1", { noticed: ["src/a.ts:4"] }), item("P2", { agentType: "agentic-software-development:unit-test-author", kind: "unit-test-author" }), item("P3")]
+  const items = [item("P1"), item("P2", { agentType: "agentic-software-development:unit-test-author", kind: "unit-test-author" }), item("P3")]
   const fake = (prompt: string, opts: Opts) => {
     if (opts.agentType) return reports[opts.label as string] ?? null
     return { verdict: "clean", flags: [], returned_line: "RETURNED: abc", ...(prompt.includes("--log-noticed") ? { logged: "build log: 1 line(s) written" } : {}) }
@@ -249,10 +249,9 @@ const fakeWave = (prompt: string, opts: Opts) => {
   const commands = calls.filter((c) => !c.opts.agentType && c.prompt.startsWith("python3 "))
   const of = (l: string) => commands.find((c) => c.prompt.includes("--agent '" + l + "'"))!.prompt
   check("wave: with a dossier every returned report is logged by the verifier", ["P1", "P2"].every((l) => of(l).includes("--log-noticed '/wt/W-1.md'")) && !of("P3").includes("--log-noticed"))
-  check("wave: a fix item's NOTICED places reach the verifier", of("P1").includes("--noticed-fixed 'src/a.ts:4'") && !of("P2").includes("--noticed-fixed"))
   check("wave: the result says what was logged", result[0].logged === "build log: 1 line(s) written" && result[1].logged !== undefined && !("logged" in result[2]))
   const bare = await run(wave, items, fake)
-  check("wave: without a dossier nothing is logged and the result is unchanged", bare.calls.every((c) => !c.prompt.includes("--log-noticed") && !c.prompt.includes("--noticed-fixed")) && bare.result.every((r: any) => !("logged" in r)))
+  check("wave: without a dossier nothing is logged and the result is unchanged", bare.calls.every((c) => !c.prompt.includes("--log-noticed")) && bare.result.every((r: any) => !("logged" in r)))
   const own = await run(wave, [item("P1", { dossier: "/wt/W-2.md" })], fake)
   check("wave: an item may name the dossier itself", own.calls.some((c) => c.prompt.includes("--log-noticed '/wt/W-2.md'")))
 }

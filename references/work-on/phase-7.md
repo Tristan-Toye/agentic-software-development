@@ -145,10 +145,12 @@ joins this round's fix spawn, never a late one. Exit 1 means an item is open:
 - **An open `noticed` item is triaged like a change request** (below). For
   each blocker, run the command again with `--fix-noticed '<key>'` (the key as
   its `OPEN` line prints it): the script adds the item to the `--crs` document
-  and writes its ledger line. The fix wave logs its `NOTICED-FIXED:` line when
-  its `args` name the dossier and the return is clean. Where the build log holds
-  none, write it: `fact_gate.py --root <X> --dossier <dossier> --noticed-fixed '<key>'
-  --commit <sha>` (the words are the commit's subject).
+  and writes its ledger line. After the fix commit, once you have seen that it
+  fixes the item, run `noticed_log.py --root <X> --dossier <dossier>
+  --noticed-fixed '<key>' --commit <sha>`: it writes the `NOTICED-FIXED:` line in
+  the words of the commit's subject. It refuses a commit that does not change the
+  file the key names; when the fix is in another file, write the line yourself:
+  `NOTICED-FIXED: <path:line> — <commit> <what changed>`.
 - **Rule an item only when no change is the right answer**: the code is
   right as it is, the owner accepted it, or a tracked follow-up owns it. One
   line each: `FACT-RULED: <kind> <key> — <tag>: <reason>`. The script prints the key, and refuses a tag that is not for the
@@ -255,14 +257,16 @@ Detail: `ref_section` with `phase-7-conditional` and the heading "Resolve RULES 
   as the reviewer wrote them, unparaphrased and unsoftened — they are the
   reviewer's work order, not yours to edit. The dossier records the ledger;
   the payload carries the transcript.
-- **Rule once per place.** `review_groups.py --root <X> --round <N>` lists the
-  round's requests grouped by place, across the passes and shards. Rule each
-  group with one command, which writes the ledger line of every member, and for a
-  follow-up or an escalation the group's `NOTICED:` line:
-  `review_groups.py --root <X> --round <N> --dossier <live dossier> --rule <a member's id> --as <blocker|follow-up|escalate> --cat <slug>`
-  (`--as demoted --why "<what is absent>"`). When a group holds another problem,
-  rule each part with `--members <ids>`. A `DEFECT` is still proven before it is
-  ruled a blocker, and an `OBJECTION` is answered on its own.
+- **Rule once per place.** `review_groups.py --root <X> --round <N> --dossier <live dossier>`
+  lists the round's requests, proposed as groups of one place across the passes
+  and shards. Two problems can lie at one place, so read each member's claim.
+  Rule with one command, which writes the ledger line and, for a follow-up or an
+  escalation, the `NOTICED:` line of each request it rules:
+  `review_groups.py --root <X> --round <N> --dossier <live dossier> --rule <id> --as <blocker|follow-up|escalate> --cat <slug>`
+  (`--as demoted --why "<what is absent>"`). It rules `<id>` alone; name the
+  members of its group that are the same problem with `--members <id>[=<slug>],...`.
+  A `DEFECT` has its own command, after its proof, and an `OBJECTION` is answered
+  on its own.
 - **Drop what does not meet the bar, and demote non-conforming CRs.** A
   request of a pass that does not meet the bar (`sub-agents/reviewer.md`, "The
   bar: what a pass returns") is dropped, because each kept one costs a fix:
@@ -271,8 +275,8 @@ Detail: `ref_section` with `phase-7-conditional` and the heading "Resolve RULES 
   reviewer because you disagree with a CR that meets the bar and carries its
   evidence: a disagreement about design or product goes to the owner like any
   other conflict. The
-  fix document of `review_groups.py --fix-doc` leaves out every demoted section
-  and every `OBJECTION-n`.
+  fix implementer gets the document without the demoted sections and without any
+  `OBJECTION-n` (`phase-7-conditional` says which command writes it).
 - **Detect conflicts first.** You are the only party that sees every return,
   so a request of one pass that undoes a request of the other is yours to catch. A conflict
   with a recommended side and a low impact (no behaviour or contract changes)
@@ -288,11 +292,9 @@ Detail: `ref_section` with `phase-7-conditional` and the heading "Resolve RULES 
     about unchanged code. The round's one fix wave fixes it. Only blockers
     reach the fix doc.
   - **follow-up**: real, in code this change did not write, and it belongs
-    to another owner, bug class or hardening track. No fix now: run
-    `fact_gate.py --root <X> --dossier <dossier> --no-fix-now <CR id> --round <N>
-    [--kind <kind>]`, which writes its `NOTICED:` line from the kept document
-    (`CR id`: the ledger id, as `CR-reuse-1`); the PR description lists it
-    under `## Known issues`. On lines the change wrote, or with no line number,
+    to another owner, bug class or hardening track. No fix now: `--rule` writes
+    its `NOTICED:` line, and the PR description lists it under
+    `## Known issues`. On lines the change wrote, or with no line number,
     `fact_gate.py` holds it open until a `FACT-RULED: noticed <path:line> —
     follow-up: <id>` line names what tracks it: a tracker key or a URL. Where
     the profile keeps
@@ -305,7 +307,7 @@ Detail: `ref_section` with `phase-7-conditional` and the heading "Resolve RULES 
   - **escalate**: the CR needs the owner: the fix cannot keep the contract (a new public member, a
     changed promise, a storage, protocol, security or migration decision).
     It is an objection that the reviewer filed as a CR. Stop the loop for
-    that CR, and write its `NOTICED:` line with the same `--no-fix-now` command. A
+    that CR; `--rule` writes its `NOTICED:` line. A
     contract that is only silent, with a low-impact fix, is your row-3
     arbitration and a contract amendment; anything more goes to the owner as
     one question (`--kind design`). Keep fixing what does not depend on it.
@@ -457,6 +459,9 @@ CRs from the ledger, not from this round's transcript.
 third time by default. Re-triage each one explicitly, one ledger line each:
 `- r<k> <lens>: CR-<lens>-<n> retriaged <blocker|follow-up|escalate> — <why>`
 (`follow-up` only for a problem in code this change did not write).
+In that line `<k>` is the round that filed the request. A request retriaged `follow-up` or `escalate` needs its `NOTICED:` line: `noticed_log.py
+--root <X> --dossier <dossier> --no-fix-now <CR id> --round <N> [--kind <kind>]` writes it,
+`<N>` being the round that filed the request.
 Take one more fix round only when every CR in it is still a blocker and the
 round is your recommendation; log it. If that round fails too, put the round
 history and the unresolved tensions to the owner as one question (`--kind
