@@ -214,7 +214,9 @@
     wholly run (under `ci`, CI covers them):
     `python3 ${PLUGIN_ROOT}/scripts/run_gates.py <gates file> --root <X> --round --affected-since <baseline_commit> --round-tests <the new and affected test gates> --build-log <live dossier>`.
     The round checks of Phase 7 each ran on a part of the change; this run is
-    the one the PR gate reads. A red gate is answered by a change to the code,
+    the one the PR gate reads, also when CI
+    was vacuous: do not run the list a second time without `--round` on the
+    same head. A red gate is answered by a change to the code,
     or to the gate's command when it reads files that are not part of the
     change, never by a line that explains it. Under `SUITE-RUNNER: ci` a CI
     run on that tree with no failed check and at least one passed check
