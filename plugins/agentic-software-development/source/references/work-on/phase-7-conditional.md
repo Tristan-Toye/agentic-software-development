@@ -279,15 +279,15 @@ rule a pass done. A set of the pass's `QUESTION_SETS` that `sets` does not
 name was not answered: spawn that pass again on its shard with the same
 payload, once.
 
-Write the `## Build log` ledger from `crs` — one line per change request,
-`ledger_id` and `claim` and `location` as the line below says — and, on a check
-round, from `answers`. **Demotion is the script's**: a CR whose `missing` is
+`review_groups.py --rule` writes the `## Build log` ledger line of each change
+request (`phase-7`, "Rule once per place"); on a check round you write one per
+entry of `answers`. **Demotion is the script's**: a CR whose `missing` is
 non-empty is `demoted (<missing>)`, one with an empty `missing` is `accepted`, and
 you never read the document to decide either.
 Read a CR's section of `document_path` only to check a CR whose evidence you
 cannot judge from its claim. The document is read once more,
-when you compose the fix implementer's payload: `check_crs.py --out` writes
-the kept sections as the reviewer wrote them
+when you compose the fix implementer's payload: `review_groups.py --fix-doc`
+writes the sections to fix from the ledger
 (compose from that file: never retype or edit it). A `died` or `unread` lens
 has reviewed nothing: call the workflow again with that lens alone and the
 same payload; it is never `PASS`. An `incomplete` lens replied `PASS` with
@@ -388,7 +388,12 @@ and changes only how reliably it observes it.
 
 Spawn the `implementer` in `MODE: fix` with the merged change requests.
 The fix round is mechanical, never composed by
-hand: `check_crs.py <document> --drop <ids> --out <fix doc>` per return, then
+hand. In round 1, `review_groups.py --root <X> --round 1 --dossier <live> --fix-doc
+<X>/.agent-staging/reviews/r1_fix.md` writes the review requests the ledger rules
+blockers; when it says there is none, there is no fix document. It holds no
+measured fact and no noticed item, so pass `r1_facts.md` to `--crs` beside it. In
+a check round, which answers earlier requests, it is `check_crs.py <document>
+--drop <ids> --out <fix doc>` per return. Then
 `compose_payloads.py --kind implementer --dossier <live> --root <X> --host claude
 --crs <fix doc>[,<fix doc>...] --out <X>/.agent-staging/payloads/fix-wave.json
 --test-command <cmd> --hooks <text> --group-conflicts --package-worktrees` routes each CR to the work package owning
@@ -406,7 +411,7 @@ path are joined into one (a `GROUPED:` line says which). Commit any
 uncommitted work in `X` before this call, since a package worktree forks
 from `X`'s head. Then call
 `phase4-wave` **once** with that JSON file's array as `args`. Never type that array: pass the file, as
-`{ "manifest": "<that JSON file>", "root": "<X>", "pluginRoot": "<${PLUGIN_ROOT}, absolute>" }`. The spawn guard
+`{ "manifest": "<that JSON file>", "root": "<X>", "pluginRoot": "<${PLUGIN_ROOT}, absolute>" }` plus the `dossier` key. The spawn guard
 checks every file before the launch and `verify_return.py` checks every return,
 so a fix payload never passes through the prompt. A fix return flagged `facts`
 or `facts-kept` wrote a new measured fact: answer it as Phase 4 does, with a

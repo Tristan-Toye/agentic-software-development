@@ -327,7 +327,8 @@ The call lints it; paste it as the spawn prompt like every other lens
 
 It gets the captures with their page texts, the criteria and the proof
 scenario, never the code or the diff (`references/reviewer-lenses/proof.md`).
-Log one line per finding:
+The SubagentStop hook logs one `PROOF-REVIEW:` line per finding; never type them.
+When the build log holds no line for a finding of the reply, log it yourself:
 `PROOF-REVIEW: PROOF-<n> <kind> — <capture> — <one line> — <blocking|warn>`.
 Route each blocking finding:
 

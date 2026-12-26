@@ -487,6 +487,16 @@ for (const bad of ["", "{", "[]", '{"session_id":"q"}']) {
   utimesSync(stale, new Date(0), new Date(0))
   save("later", [says(text("y"))], { last_assistant_message: "y" })
   check("saved return: old files are pruned, fresh ones stay", !existsSync(stale) && existsSync(savedPathOf(plain.payload)))
+  // a proof lens's return: the PROOF-REVIEW lines reach the dossier named beside its captures
+  const dossier = join(tmp, "W-9.md")
+  writeFileSync(dossier, "---\nid: W-9\n---\n\n## Build log\n\n- first\n")
+  const captures = join(tmp, "captures.json")
+  writeFileSync(captures + ".build-log", dossier + "\n")
+  const finding = "CHANGES-REQUIRED\n\n## PROOF-1: The button is cut off\n- Capture: after/list.png\n- Kind: broken-ui\n- Severity: blocking\n"
+  const lens = join(tmp, "proof-lens.jsonl")
+  writeFileSync(lens, [{ type: "user", message: { content: `Review the captures.\nLENS: proof\nCAPTURES: ${captures}\n` } }, says(text(finding))].map((r) => JSON.stringify(r)).join("\n") + "\n")
+  const proof = hook("subagent-stop.ts", JSON.stringify({ agent_id: "p", agent_type: "agentic-software-development:reviewer", agent_transcript_path: lens, last_assistant_message: finding }))
+  check("proof lens: the hook logs its findings, silently", proof.code === 0 && proof.out === "" && readFileSync(dossier, "utf8").endsWith("- first\n- PROOF-REVIEW: PROOF-1 broken-ui — after/list.png — The button is cut off — blocking\n"), readFileSync(dossier, "utf8"))
   check("saved return: a missing transcript fails open", hook("subagent-stop.ts", JSON.stringify({ agent_id: "a", agent_transcript_path: join(tmp, "gone.jsonl") })).code === 0)
   process.env.HOME = realHome
 }

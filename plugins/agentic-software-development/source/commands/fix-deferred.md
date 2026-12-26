@@ -227,7 +227,7 @@ file is read:
    the full gates. The fix payload is never composed or edited by hand, and never
    passes through your prompt.
 3. Call the `phase4-wave` workflow **once**, with `args`
-   `{ "manifest": "<that JSON file>", "root": "<WT>", "pluginRoot": "<${PLUGIN_ROOT}, absolute>" }` (type no item):
+   `{ "manifest": "<that JSON file>", "root": "<WT>", "pluginRoot": "<${PLUGIN_ROOT}, absolute>", "dossier": "<the dossier, absolute>" }` (type no item):
    one implementer per package; the
    spawn guard checks every payload before the launch and `verify_return.py`
    checks every return, so there is nothing to verify by hand. A returned
@@ -335,8 +335,9 @@ round").
 
 Every change request is fixed in this run and lands in this stacked pull
 request: a review finding never becomes an open deferred item that holds the
-merge and starts another run (the owner's ruling). For each change request of
-the round:
+merge and starts another run (the owner's ruling). `review_groups.py --root
+<WT> --round <N>` lists the round's requests, proposed as groups of one place:
+for each problem (one request, or those of a group that are the same problem):
 
 1. Record it as an item of the deferred list, so the record and the pull
    request body account for it, and mark it `fixing` at once:

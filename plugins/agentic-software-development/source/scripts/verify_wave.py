@@ -69,6 +69,7 @@ written, but its `argv` is still checked.
 Prints one line per section:
 
     RESULT {"label": ..., "verdict": "clean"|"flagged", "flags": [...], "returned_line": "..."}
+    (with "logged": "..." when the argv holds verify_return.py --log-noticed: what it appended to the build log)
     WRITTEN {"label": ..., "path": ...}          (a write-only section)
 
 and exits 0 when every section was handled, 1 when any section could not be (a
@@ -121,7 +122,8 @@ def parse(text: str) -> list[tuple[dict, str]]:
     return sections
 
 
-def run_verify(argv: list[str]) -> tuple[str, list[str], str, int]:
+def run_verify(argv: list[str]) -> tuple[str, list[str], str, str]:
+    """(verdict, flags, the RETURNED line, what --log-noticed says it logged)."""
     proc = subprocess.run([sys.executable, os.path.join(HERE, "verify_return.py"), *map(str, argv)],
                           capture_output=True, text=True)
     out = proc.stdout.splitlines()
@@ -129,15 +131,18 @@ def run_verify(argv: list[str]) -> tuple[str, list[str], str, int]:
     line = next((l[len("RETURNED-LINE: "):] for l in out if l.startswith("RETURNED-LINE: ")), "")
     if proc.returncode not in (0, 1) or not verdict_line:
         tail = (proc.stderr.strip() or proc.stdout.strip()).splitlines()[-1:] or ["no output"]
-        return "flagged", ["verify-error"], tail[0][:200], proc.returncode
+        return "flagged", ["verify-error"], tail[0][:200], ""
+    logged = next((l[len("LOGGED-LINES: "):] for l in out if l.startswith("LOGGED-LINES: ")), "")
     if verdict_line.strip() == "verdict: clean":
-        return "clean", [], line, proc.returncode
+        return "clean", [], line, logged
     flags = [f.strip() for f in verdict_line.split("FLAGGED", 1)[-1].split(",") if f.strip()]
-    return "flagged", flags, line, proc.returncode
+    return "flagged", flags, line, logged
 
 
-def result_line(meta: dict, verdict: str, flags: list[str], line: str) -> str:
+def result_line(meta: dict, verdict: str, flags: list[str], line: str, logged: str = "") -> str:
     out = {"label": str(meta.get("label", "?")), "verdict": verdict, "flags": flags, "returned_line": line}
+    if logged:
+        out["logged"] = logged
     if meta.get("no_sentinel"):
         out["warnings"] = ["verified-no-sentinel"]
     if meta.get("from"):
@@ -177,11 +182,11 @@ def handle(meta: dict, body: str) -> tuple[str, bool]:
         if meta.get("from"):
             written["from"] = meta["from"]
         return "WRITTEN " + json.dumps(written), ok
-    verdict, flags, line, _ = run_verify(argv)
+    verdict, flags, line, logged = run_verify(argv)
     if path and not wrote and not meta.get("nobody"):
         flags = ["write-failed"] + flags
         verdict = "flagged"
-    return result_line(meta, verdict, flags, line), ok and "verify-error" not in flags
+    return result_line(meta, verdict, flags, line, logged), ok and "verify-error" not in flags
 
 
 def guard_line(meta: dict) -> str:
@@ -377,6 +382,20 @@ def selftest() -> int:
               "bad-spec" not in rl["flags"] and rl["warnings"] == ["verified-no-sentinel"] and rl["verdict"] in ("clean", "flagged"))
         check("no sentinel: a terminated section carries no warning", "warnings" not in
               json.loads(next(l for l in proc.stdout.splitlines() if l.startswith("RESULT ") and '"P1"' in l)[7:]))
+        # An agent's NOTICED lines reach the build log through its argv, and the RESULT says so.
+        wdos, wrep = os.path.join(tmp, "W-2.md"), os.path.join(tmp, "reports", "P3.txt")
+        with open(wdos, "w") as fh:
+            fh.write("---\nid: W-2\n---\n\n# T\n\n## Build log\n\n- first\n")
+        said = "done\nNOTICED: a.txt:1 — bug — the row is lost\n"
+        noted_run = subprocess.run([sys.executable, os.path.abspath(__file__)], capture_output=True, text=True,
+                                   input=HEAD + json.dumps({"label": "P3", "path": wrep, "argv": [
+                                       "--root", root, "--branch", "main", "--base", base, "--print-line", "--agent", "P3",
+                                       "--report", wrep, "--kind", "implementer", "--log-noticed", wdos]}) + "\n" + said + END + "\n")
+        got = json.loads(next(l for l in noted_run.stdout.splitlines() if l.startswith("RESULT "))[7:])
+        check("a return's NOTICED lines are appended and the RESULT reports it",
+              got.get("logged") == "build log: 1 line(s) written"
+              and "- NOTICED: a.txt:1 — bug — the row is lost (P3)" in open(wdos).read())
+        check("a RESULT without --log-noticed carries no logged", "logged" not in proc.stdout)
         # A reviewer's NOTICED lines reach the build log by script.
         dos = os.path.join(tmp, "W-1.md")
         with open(dos, "w") as fh:

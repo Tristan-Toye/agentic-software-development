@@ -379,5 +379,6 @@ or no specific field at all.
   same`, `uses`, `returns`) with no `verified:` note nearby and no
   discovery phrasing.
 - **`NOTICED:` is harvested into `## Build log`.** Every support report ends
-  with one, `none` allowed; the Phase 9 deferred-issues capture draws on your
-  own reads plus this harvest.
+  with one, `none` allowed; a `phase4-wave` call whose `args` name the dossier
+  writes them there, and you log them unless its result says they were written or already there. The Phase 9
+  deferred-issues capture draws on your own reads plus this harvest.

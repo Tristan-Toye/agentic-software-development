@@ -3,6 +3,7 @@
 // key: the workflow knows it and the spawn prompt carries it. Nothing here proves whose file it is:
 // scripts/verify_return.py accepts a saved return only when its length and checksum equal those of the text the workflow
 // holds.
+import { spawnSync } from "node:child_process"
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs"
 import { isAbsolute, join, resolve } from "node:path"
 import { returnsDir, savedPathOf } from "../saved-path"
@@ -22,9 +23,8 @@ function prune(dir: string) {
   }
 }
 
-// The payload the spawn prompt (the transcript's first user message) points at. A workflow's prompt arrives indented.
-// Only a file that exists under a staging area counts.
-export function payloadOf(transcript: string): string | undefined {
+// The spawn prompt: the transcript's first user message.
+function promptOf(transcript: string): string {
   for (const line of transcript.split("\n")) {
     if (!line.includes('"user"')) continue
     let rec: any
@@ -33,13 +33,18 @@ export function payloadOf(transcript: string): string | undefined {
     } catch {
       continue
     }
-    if (rec?.type !== "user") continue
-    const named = /^[ \t]*PAYLOAD_FILE:[ \t]*(.+?)[ \t]*$/m.exec(textOf(rec.message?.content))?.[1]
-    // resolved first: a `..` segment must not leave the staging area
-    const path = named && isAbsolute(named) ? resolve(named) : ""
-    return path.includes("/.agent-staging/") && existsSync(path) ? path : undefined
+    if (rec?.type === "user") return textOf(rec.message?.content)
   }
-  return undefined
+  return ""
+}
+
+// The payload the spawn prompt points at. A workflow's prompt arrives indented. Only a file that exists under a
+// staging area counts.
+export function payloadOf(transcript: string): string | undefined {
+  const named = /^[ \t]*PAYLOAD_FILE:[ \t]*(.+?)[ \t]*$/m.exec(promptOf(transcript))?.[1]
+  // resolved first: a `..` segment must not leave the staging area
+  const path = named && isAbsolute(named) ? resolve(named) : ""
+  return path.includes("/.agent-staging/") && existsSync(path) ? path : undefined
 }
 
 // What the spawn handed back: the structured object of a schema agent, else the message of its report tool, else its
@@ -66,6 +71,31 @@ export function returnOf(transcript: string, lastMessage: unknown): { text: stri
   }
   const closing = typeof lastMessage === "string" && lastMessage.trim() !== "" ? lastMessage : last
   return { text: handback ?? (closing || null), structured }
+}
+
+// A proof lens's pasted payload names its CAPTURES manifest, and compose_payloads.py left the live dossier's path
+// beside it: append the `PROOF-REVIEW:` lines of the return (scripts/proof_run.py review-log). Never throws or prints.
+export function logProofReview(input: any): void {
+  try {
+    const file = input?.agent_transcript_path
+    if (typeof file !== "string" || !String(input.agent_type ?? "").endsWith("reviewer") || !existsSync(file)) return
+    const transcript = readFileSync(file, "utf8")
+    const prompt = promptOf(transcript)
+    if (!/^[ \t]*LENS:[ \t]*proof[ \t]*$/m.test(prompt)) return
+    const captures = /^[ \t]*CAPTURES:[ \t]*`?(.+?)`?[ \t]*$/m.exec(prompt)?.[1]
+    if (!captures || !isAbsolute(captures) || !existsSync(captures + ".build-log")) return
+    const dossier = readFileSync(captures + ".build-log", "utf8").trim()
+    const { text } = returnOf(transcript, input.last_assistant_message)
+    if (!dossier.endsWith(".md") || !existsSync(dossier) || !text) return
+    const script = join(import.meta.dir, "..", "..", "scripts", "proof_run.py")
+    spawnSync("python3", [script, "review-log", "--log", dossier, "--return", "-"], {
+      input: text,
+      stdio: ["pipe", "ignore", "ignore"],
+      timeout: 3000,
+    })
+  } catch {
+    // the orchestrator logs the lines itself when the build log holds none
+  }
 }
 
 // Writes the saved return of one SubagentStop input; does nothing for an agent with no payload. Never throws.

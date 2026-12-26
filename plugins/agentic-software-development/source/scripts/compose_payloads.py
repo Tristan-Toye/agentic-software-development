@@ -3945,6 +3945,16 @@ def at_base(path: str, branch: str, base: str) -> None:
         raise Refusal("%s does not contain %s and cannot fast-forward to it" % (path, base))
 
 
+def proof_side_file(fields: list[Field], dossier: str) -> None:
+    """Beside a proof lens's CAPTURES manifest, the live dossier: the SubagentStop hook reads it, from the CAPTURES line
+    of the pasted prompt, to log the return's PROOF-REVIEW: lines."""
+    said = {f.name: f.value.strip() for f in fields}
+    captures = said.get("CAPTURES", "").strip("`")
+    if said.get("LENS") == "proof" and os.path.isabs(captures) and os.path.isfile(captures):
+        with open(captures + ".build-log", "w", encoding="utf-8") as fh:
+            fh.write(os.path.abspath(dossier) + "\n")
+
+
 def route_main(args: argparse.Namespace) -> int:
     """`--crs`: route, compose one fix payload per package, lint, write the wave args."""
     import copy
@@ -4464,6 +4474,8 @@ def main(argv: list[str]) -> int:
         stage_oversized(fields, args.out, args.root, args.stage_blocks)
         write_payload(args.out, fields, args.force,
                       VERBATIM_FIELDS + ((args.excerpt_field,) if args.excerpt else ()))
+        if args.kind == "reviewer":
+            proof_side_file(fields, args.dossier)
     except Refusal as err:
         print("compose_payloads: REFUSED — %s" % err, file=sys.stderr)
         if ARG_REFUSAL.search(str(err)):
@@ -6306,6 +6318,14 @@ def selftest() -> int:
         rc, rvp_path, out = run_with(dossier2_path, "RVp.md", ["reviewer", "--host", "claude", "--set", "LENS=proof",
                                                                "--set", "DATA_CHECK=warn"])
         rvp_text = read_text(rvp_path) if rc == 0 else ""
+        captures = os.path.join(root, "after-manifest.json")
+        with open(captures, "w", encoding="utf-8") as fh:
+            fh.write("{}")
+        run_with(dossier2_path, "RVp2.md", ["reviewer", "--host", "claude", "--set", "LENS=proof", "--set",
+                                            "DATA_CHECK=warn", "--set", "CAPTURES=" + captures])
+        check("a proof-lens payload leaves the dossier path beside its captures, for the hook that logs its findings",
+              os.path.isfile(captures + ".build-log")
+              and read_text(captures + ".build-log").strip() == os.path.abspath(dossier2_path))
         check("the proof lens gets criteria and captures, never the contract, the scope or a diff",
               rc == 0 and parsed_field(rvp_text, "DATA_CHECK").strip() == "warn"
               and "@@FILL" in parsed_field(rvp_text, "CAPTURES")

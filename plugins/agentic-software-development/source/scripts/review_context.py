@@ -71,6 +71,8 @@ import tempfile
 SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, SCRIPTS_DIR)
 
+import dossier_edit  # noqa: E402
+
 OUT_REL = os.path.join(".agent-staging", "review-context")
 MODEL_REL = os.path.join("docs", "product", "model.md")
 RULES_REL = os.path.join("docs", "learned-rules.md")
@@ -501,11 +503,12 @@ def build(root: str, dossier: str, base: str, head: str, scope_file: str | None,
 
 
 def append_log(dossier: str, line: str) -> None:
-    text = read(dossier)
-    if "## Build log" not in text:
-        raise ValueError("%s has no `## Build log` section" % dossier)
-    with open(dossier, "w", encoding="utf-8") as fh:
-        fh.write(text.rstrip("\n") + "\n- " + line + "\n")
+    with dossier_edit.locked(dossier):
+        text = read(dossier)
+        if "## Build log" not in text:
+            raise ValueError("%s has no `## Build log` section" % dossier)
+        with open(dossier, "w", encoding="utf-8") as fh:
+            fh.write(text.rstrip("\n") + "\n- " + line + "\n")
 
 
 # ------------------------------------------------------------------------------------ selftest

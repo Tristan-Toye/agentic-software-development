@@ -74,7 +74,8 @@ surfaced.
   `TARGET_PATHS`; `reportDir` is optional (default `<root>/.agent-staging/reports`). Without `payloadPath`/`payloadSha256` the spawn guard refuses the
   launch. Do not type that array: pass that manifest, each of its lines with
   `preexisting=` and `orchestrator-paths=` (below), and `args`
-  `{ "manifest": "<that file>", "root": "<X>", "pluginRoot": "<${PLUGIN_ROOT}, absolute>" }`; the script makes the
+  `{ "manifest": "<that file>", "root": "<X>", "pluginRoot": "<${PLUGIN_ROOT}, absolute>" }` plus the
+  `dossier` key, so that the drafters' `NOTICED:` lines are logged; the script makes the
   items. The drafter never commits, so the wave verifies it with
   `--uncommitted`: written files raise no flag, a path outside `TARGET_PATHS` or a
   target never written does. `X` is your own tree and you dirty it too (the

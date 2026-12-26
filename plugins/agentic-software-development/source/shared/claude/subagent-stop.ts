@@ -7,12 +7,13 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import { loadState, readInput, runHook } from "./common"
 import { endStatus } from "./progress"
-import { saveReturn } from "./saved-return"
+import { logProofReview, saveReturn } from "./saved-return"
 
 await runHook(async () => {
   try {
     const input: any = await readInput()
     saveReturn(input)
+    logProofReview(input)
     if (!input || !input.agent_id || !input.session_id || process.env.ASD_RUN_UPDATES === "0") return undefined
     const key: string | undefined = process.env.ASD_RUN_KEY || (loadState(input.session_id) as any).runKey
     if (!key || /[\\/]/.test(key)) return undefined

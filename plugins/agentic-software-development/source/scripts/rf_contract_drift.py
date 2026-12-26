@@ -1001,23 +1001,25 @@ def selftest() -> int:
 
 def run_amend(root: str, dossier: str, log: str | None) -> int:
     try:
-        with open(dossier, encoding="utf-8") as fh:
-            text = fh.read()
+        with dossier_edit.locked(dossier):
+            with open(dossier, encoding="utf-8") as fh:
+                text = fh.read()
+            new, done, left = amend(root, text)
+            if done:
+                dossier_edit.write_verified(dossier, new, "amend-contract")
     except OSError as err:
         print(f"rf_contract_drift: {err}", file=sys.stderr)
         return 2
-    new, done, left = amend(root, text)
     line = "CONTRACT-AMEND: %s — the signature of the code, written by `rf_contract_drift.py --amend`" % "; ".join(done)
-    if done:
-        dossier_edit.write_verified(dossier, new, "amend-contract")
-        if log:
-            try:
+    if done and log:
+        try:
+            with dossier_edit.locked(log):
                 with open(log, encoding="utf-8") as fh:
                     logged, _ = dossier_edit.append_log(fh.read(), [line])
                 dossier_edit.write_verified(log, logged, "amend-contract log")
-            except (OSError, dossier_edit.Refused) as err:
-                print(f"rf_contract_drift: the dossier is amended, and the build log is not written: {err}", file=sys.stderr)
-                return 2
+        except (OSError, dossier_edit.Refused) as err:
+            print(f"rf_contract_drift: the dossier is amended, and the build log is not written: {err}", file=sys.stderr)
+            return 2
     print("\n".join(["AMENDED  " + d for d in done] + ["LEFT     " + l for l in left]
                     + [line if done else "CONTRACT-AMEND: nothing to write"]))
     return 1 if left else 0
