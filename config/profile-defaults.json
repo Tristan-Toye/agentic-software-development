@@ -107,6 +107,9 @@
     "data_check": "block",
     "waived_page_errors": [],
     "forbid_text": [],
+    "hide_selectors": [],
+    "pin_storage": {},
+    "pin_cookies": {},
     "attach": "pr-inline",
     "vrt": {
       "local_check": null,
