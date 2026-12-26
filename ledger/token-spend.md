@@ -1868,6 +1868,44 @@ measurable claim, how to verify, and the result.
   share of composing calls with `--batch` or `--finish`, and composing calls
   repeated within a wave, against the counts above.
 
+### C-176 — Returns are read from a saved file, and workflow arguments come from the manifest
+
+- **Change**: The SubagentStop hook saves each sub-agent's return in a
+  directory of the machine outside every checkout, under a name made from the
+  payload path; the read guards of the blind agents refuse that directory. The
+  verify and keep wrappers of `phase4-wave.js` and `phase7-review.js` hand
+  `verify_return.py` and `verify_wave.py` that file instead of pasting the
+  text. A saved file is used only when its length and hash equal the text the
+  workflow holds; otherwise the text is pasted as before and the result
+  carries the warning `return-not-saved`. Both workflows also accept `args` of
+  the form `{manifest, root, pluginRoot}`: one small-model agent runs
+  `prepare_wave.py --emit-args`, which lints the manifest, runs the wave
+  checks and derives every item; the workflow recomputes a length and hash
+  over the relayed items and refuses a mismatch after one retry. The spawn
+  guard reads the payloads from the manifest and refuses a manifest it cannot
+  read. The explicit `args` forms keep working. The texts require a new
+  manifest for every launch and every round.
+- **Why**: In 16 runs, 251 wrapper agents pasted returns into heredocs (about
+  1.0M output tokens, about 90 minutes), and the orchestrators typed workflow
+  arguments by hand in 272 calls (557k characters) and searched their own
+  transcripts for earlier arguments in 116 more.
+- **Hypothesis**: the output of wrapper agents and the orchestrator output
+  spent on workflow arguments fall sharply, the transcript searches for
+  arguments stop, and no verdict of a verify step changes.
+- **Verify**: the tests of the hook, the guards and both workflows under a
+  stubbed runtime with the real scripts' output; selftests of
+  `verify_return.py`, `verify_wave.py`, `prepare_wave.py` and the spawn guard;
+  the hook's extraction compared with the returns of past transcripts; one
+  real launches of both workflows in both argument forms on a small
+  repository (verdicts as expected, both relays matched on the first try,
+  kept documents equal to the returns).
+- **Result**: pending. Count launches with `manifest`, argument characters per
+  launch, `return-not-saved` warnings, `args relay` mismatch lines and refused
+  launches in the next runs. In the real launches the shell pre-check of
+  the session refused the keeper's heredoc of header lines and the fallback
+  wrote the documents; that path is not counted as `return-not-saved`, so
+  read the first review round of a runner for it.
+
 ## Next measurement
 
 The comparison is between two windows of
