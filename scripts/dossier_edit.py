@@ -1505,6 +1505,13 @@ def run(argv: list[str]) -> int:
         return 1
     removed: list[tuple[str, str]] = []
     text = ""
+    if args.cmd == "replace-section":
+        # before the lock: a slow or open stdin must not hold every other writer of the dossier
+        try:
+            args.new_body = sys.stdin.read() if args.from_file == "-" else read(args.from_file)
+        except OSError as err:
+            print(f"dossier_edit: {err}", file=sys.stderr)
+            return 2
     # Every writer reads and writes under the one lock of log_lines, so no append lands between the two and is lost.
     lock = contextlib.nullcontext() if args.cmd == "section" else locked(args.dossier)
     try:
@@ -1545,12 +1552,7 @@ def change(args: argparse.Namespace, main_copy: str, notes_mode: bool, text: str
         for change in changes:
             print(f"dossier_edit: {change}")
     elif args.cmd == "replace-section":
-        try:
-            new_body = sys.stdin.read() if args.from_file == "-" else read(args.from_file)
-        except OSError as err:
-            print(f"dossier_edit: {err}", file=sys.stderr)
-            return 2
-        new, note = replace_section(text, args.heading, new_body)
+        new, note = replace_section(text, args.heading, args.new_body)
         write_verified(args.dossier, new, f"replacing `{args.heading}`")
         print(f"dossier_edit: {note}")
     elif args.cmd == "sync-contract":

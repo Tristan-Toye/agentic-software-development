@@ -125,6 +125,8 @@ def fixed_lines(root: str, dossier_text: str, log: str, names: list[str], commit
     sha = git(root, "rev-parse", "--verify", "--quiet", commit + "^{commit}")
     if not sha or not fact_gate.in_change(root, base, head, sha):
         raise ValueError("the commit %s is not in this change" % commit)
+    if len(git(root, "rev-list", "--parents", "-n", "1", sha).split()) > 2:
+        raise ValueError("the commit %s is a merge: name the commit that made the fix" % commit)
     changed = set(git(root, "diff-tree", "-r", "--no-commit-id", "--name-only", "--no-renames", sha).splitlines())
     short, _, subject = git(root, "log", "-1", "--format=%h%x09%s", "--abbrev=10", sha).partition("\t")
     lines = []
