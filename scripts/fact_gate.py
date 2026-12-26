@@ -209,6 +209,7 @@ LOST = ("filed by `%s`; its `OBJECTION:` line is not in the build log. Append th
         "(`objections[].line`), or run the pass again. No ruling answers an objection nobody can read")
 CATEGORY = re.compile(r"\[cat:\s*[a-z0-9][a-z0-9-]*\s*\]")
 # A ledger line of a review round or of the closeout review, and the class its triage gave the request.
+LEDGER_ROUND = re.compile(r"^\W*r(\d+)")
 TRIAGED = re.compile(r"^\s*-?\s*(?:r\d+ [a-z]+|closeout):\s+((?:CR|DEFECT)-[a-z]+-\d+|CL-\d+)\b(.*)$")
 TRIAGE_CLASS = re.compile(r"(?:accepted|retriaged|" + DASH + r")\s+(blocker|follow-up|escalate)\b")
 SET_ASIDE = ("the ledger classes it `%s`, and no `NOTICED:` line that the gate holds or lists names it, so nothing tracks it. Log `NOTICED: <path:line> — <kind> — "
@@ -241,10 +242,11 @@ HELP = """Answer each OPEN item. Change the code so that the fact is gone, or ad
 Tags: not-a-defect (name the path:line that shows it) | rule-misfit | third-party | owner-accepted (name the DR-<n> or the OWNER-RULING id) | follow-up (name the tracker key; never for a suppression, a swallowed error, a long function or a defect that this change wrote).
 A NOTICED item that this change must fix: run again with `--crs FILE.md --fix-noticed <key>`, and the fix round takes the document.
 A fixed NOTICED item closes with: NOTICED-FIXED: <path[:line]> — <commit> <what changed>
+(`noticed_log.py --noticed-fixed '<key>' --commit SHA` writes it)
 An OBJECTION item: amend the contract, write the tests first, change the code, then log OBJECTION-AMENDED: <id> — <commit> <what changed> [cat: <slug>].
 Or rule it: not-a-defect (name the path:line that shows the present form is right) | third-party | owner-accepted | follow-up (never for a blocking one).
 A SIBLING-NAME item: the same thing: reuse theirs, and until their branch is in, rule it `follow-up` with their dossier id. Different things: rename yours.
-A SET-ASIDE item: the triage classed the request `follow-up` or `escalate`. Log the NOTICED line that names its id, or fix it in this round.
+A SET-ASIDE item: the triage classed the request `follow-up` or `escalate`. Log the NOTICED line that names its id (`noticed_log.py --no-fix-now <id> --round N`), or fix it in this round.
 A CONTRACT-DRIFT item: when the code is right, run `rf_contract_drift.py --root <root> --dossier <dossier> --amend --log <dossier>`; when the contract is right, change the code back. The one tag is rule-misfit."""
 
 
@@ -601,25 +603,31 @@ def noticed_items(log: str, changed: set[str], added: dict[str, set[int]] | None
     own: list[dict] = []
     outside: list[dict] = []
     remarks: list[dict] = []
-    seen: set[str] = set()
+    seen: dict[str, dict] = {}
     for line in log.splitlines():
-        m = NOTICED.match(line)
-        if not m or m.group(1).lower().startswith("none"):
-            continue
-        parts = re.split(r"\s+" + DASH + r"\s+", m.group(1), maxsplit=2)
-        if len(parts) != 3:
+        parts = noticed_parts(line)
+        if not parts:
             continue
         where = LINE_ANCHOR.sub(lambda a: ":" + "-".join(filter(None, a.groups())), parts[0].replace("\\", "/"))
         loc = LOCATION.match(where)
         if not loc or "/" not in loc.group(1) and "." not in loc.group(1):
             continue
         key = noticed_key(parts[0])
+        finding = (squeeze(parts[1]).lower(), squeeze(parts[2]))
         if key in seen:
+            first = seen[key]
+            if finding[1] not in [issue for _kind, issue in first["findings"]]:
+                # one place, one key and one ruling: the item says every finding there, at the strictest kind
+                first["findings"].append(finding)
+                first["text"] += "; also: %s — %s" % (squeeze(parts[1]), finding[1])
+                if DEFECT.search(finding[0]) and not DEFECT.search(first["issue_kind"]):
+                    first["issue_kind"] = finding[0]
             continue
-        seen.add(key)
         named = loc.group(1)
         span = (int(loc.group(2)), int(loc.group(3) or loc.group(2))) if loc.group(2) else None
-        item = {"kind": "noticed", "key": key, "where": key, "path": named, "issue_kind": squeeze(parts[1]).lower(), "text": "%s — %s" % (squeeze(parts[1]), squeeze(parts[2]))}
+        item = {"kind": "noticed", "key": key, "where": key, "path": named, "issue_kind": finding[0], "findings": [finding],
+                "text": "%s — %s" % (squeeze(parts[1]), finding[1])}
+        seen[key] = item
         known = True
         if root:
             # A list of paths names no single file, whichever of them comes first.
@@ -638,6 +646,15 @@ def noticed_items(log: str, changed: set[str], added: dict[str, set[int]] | None
         item["written_here"] = wrote(span, None if added is None else added.get(path, set()), new_files is None or path in new_files)
         (own if path in changed else outside).append(item)
     return own, outside, remarks
+
+
+def noticed_parts(line: str) -> list[str] | None:
+    """[location, kind, issue] of a build-log `NOTICED:` line; None for any other line."""
+    m = NOTICED.match(line)
+    if not m or m.group(1).lower().startswith("none"):
+        return None
+    parts = re.split(r"\s+" + DASH + r"\s+", m.group(1), maxsplit=2)
+    return parts if len(parts) == 3 else None
 
 
 def noticed_key(location: str) -> str:
@@ -670,19 +687,32 @@ def objection_items(log: str) -> list[dict]:
 def set_aside_items(log: str, tracked: set[str]) -> list[dict]:
     """The change requests whose newest ledger line classes them `follow-up` or `escalate` and that no `NOTICED:`
     line of a held or listed item (its key in TRACKED) names. The triage decided that this round does not fix them, and the `NOTICED:` line is what the gate
-    holds and what the PR description lists: without it the request is tracked by nobody."""
-    newest: dict[str, tuple[str, str]] = {}
+    holds and what the PR description lists: without it the request is tracked by nobody. Ids start again in every
+    round, so each round's request of an id is its own, and a `NOTICED:` line that marks a round (`CR-reuse-1 (r1)`)
+    answers that round's request only; one that marks none answers the id. A `retriaged` line changes the request of
+    its round, or every request of the id when its round filed none."""
+    newest: dict[tuple[str, str], tuple[str, str]] = {}
     for line in log.splitlines():
         m = TRIAGED.match(line)
         classes = TRIAGE_CLASS.findall(m.group(2)) if m else []
         if classes:
+            ledger = LEDGER_ROUND.match(line)
+            of = (ledger.group(1) if ledger else "", m.group(1))      # a `closeout:` line has no round
             place = ANCHOR.search(m.group(2))
-            newest[m.group(1)] = (classes[-1], place.group(0) if place else newest.get(m.group(1), ("", "no-location"))[1])
+            same = [of]
+            if of not in newest and re.search(r"\bretriaged\b", m.group(2)):
+                same = [k for k in newest if k[1] == of[1]] or same
+            for k in same:
+                newest[k] = (classes[-1], place.group(0) if place else newest.get(k, ("", "no-location"))[1])
     noted = "\n".join(m.group(1) for m in map(NOTICED.match, log.splitlines())
                       if m and noticed_key(re.split(r"\s+" + DASH + r"\s+", m.group(1))[0]) in tracked)
-    return [{"kind": "set-aside", "key": cr, "where": where, "lost": True, "text": SET_ASIDE % (triage, cr)}
-            for cr, (triage, where) in newest.items()
-            if triage != "blocker" and not re.search(r"(?<![\w-])%s(?![\w-])" % re.escape(cr), noted)]
+    out: dict[str, dict] = {}
+    for (round_no, cr), (triage, where) in newest.items():
+        other = r"(?! \(r(?!%s\))\d+\))" % round_no if round_no else ""      # a `closeout:` line has no round
+        named = r"(?<![\w-])%s(?![\w-])%s" % (re.escape(cr), other)
+        if triage != "blocker" and not re.search(named, noted):
+            out[cr] = {"kind": "set-aside", "key": cr, "where": where, "lost": True, "text": SET_ASIDE % (triage, cr)}
+    return list(out.values())
 
 
 def contract_items(root: str, dossier_text: str, log: str) -> tuple[list[dict], list[str]]:
@@ -1660,6 +1690,16 @@ def selftest() -> int:
         check("a NOTICED line that is only a pipeline note does not answer a set-aside request", [i["key"] for i in res["items"]] == ["CR-design-3"], res["items"])
         res = seen(aside, "NOTICED: src/api/a.ts:30 — bug — CR-design-3 the tenant check is missing")
         check("a held NOTICED line answers it", [i["kind"] for i in res["items"]] == ["noticed"], res["items"])
+        later = aside.replace("r1 design", "r2 design")
+        res = seen(aside, later, "NOTICED: src/api/a.ts:30 — bug — CR-design-3 (r1) the tenant check is missing")
+        check("a line that marks round 1 does not answer the same id of round 2",
+              [i["key"] for i in res["items"] if i["kind"] == "set-aside"] == ["CR-design-3"], res["items"])
+        res = seen("NOTICED: src/api/a.ts:30 — naming — the flag says the opposite",
+                   "NOTICED: src/api/a.ts:30 — security — the tenant check is missing")
+        check("two findings at one place are one item that says both, at the stricter kind",
+              [(i["key"], i["issue_kind"]) for i in res["items"]] == [("src/api/a.ts:30", "security")]
+              and "the flag says the opposite" in res["items"][0]["text"] and "the tenant check is missing" in res["items"][0]["text"],
+              res["items"])
         # an invalid ruling on a pre-existing item holds it, and the message says so
         res = seen("NOTICED: src/api/a.ts:5 — bug — an older compare reads a stale value", "FACT-RULED: noticed src/api/a.ts:5 — later: in another change")
         check("a ruling that is not valid on a pre-existing item holds it, and says why",

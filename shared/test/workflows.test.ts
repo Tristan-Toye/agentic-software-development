@@ -239,6 +239,23 @@ const fakeWave = (prompt: string, opts: Opts) => {
   check("wave: verifier runs the plugin's verify_return.py with the paths given", calls.some((c) => c.prompt.includes("python3 '/plugin/scripts/verify_return.py' --root '/wt/P1' --branch 'feat/x-P1' --base 'abc123' --payload '/wt/P1/.agent-staging/payloads/P1.md' --payload-sha256 'sha-P1' --print-line --agent 'P1' --owned 'src/P1.rs'") && c.prompt.includes("--report '/wt/P1/.agent-staging/reports/P1.txt' --kind 'implementer'")))
 }
 {
+  // With the dossier, the verify step logs the NOTICED lines; without it, the commands are as before.
+  const items = [item("P1"), item("P2", { agentType: "agentic-software-development:unit-test-author", kind: "unit-test-author" }), item("P3")]
+  const fake = (prompt: string, opts: Opts) => {
+    if (opts.agentType) return reports[opts.label as string] ?? null
+    return { verdict: "clean", flags: [], returned_line: "RETURNED: abc", ...(prompt.includes("--log-noticed") ? { logged: "build log: 1 line(s) written" } : {}) }
+  }
+  const { result, calls } = await run(wave, { pluginRoot: "/plugin", items, dossier: "/wt/W-1.md" }, fake)
+  const commands = calls.filter((c) => !c.opts.agentType && c.prompt.startsWith("python3 "))
+  const of = (l: string) => commands.find((c) => c.prompt.includes("--agent '" + l + "'"))!.prompt
+  check("wave: with a dossier every returned report is logged by the verifier", ["P1", "P2"].every((l) => of(l).includes("--log-noticed '/wt/W-1.md'")) && !of("P3").includes("--log-noticed"))
+  check("wave: the result says what was logged", result[0].logged === "build log: 1 line(s) written" && result[1].logged !== undefined && !("logged" in result[2]))
+  const bare = await run(wave, items, fake)
+  check("wave: without a dossier nothing is logged and the result is unchanged", bare.calls.every((c) => !c.prompt.includes("--log-noticed")) && bare.result.every((r: any) => !("logged" in r)))
+  const own = await run(wave, [item("P1", { dossier: "/wt/W-2.md" })], fake)
+  check("wave: an item may name the dossier itself", own.calls.some((c) => c.prompt.includes("--log-noticed '/wt/W-2.md'")))
+}
+{
   // Every payload is spawned at once: no admission step gates a spawn, and a wave is never partial.
   const order: string[] = []
   const fake = (prompt: string, opts: Opts) => {

@@ -228,6 +228,46 @@ def read_json(path: str):
         return json.load(f)
 
 
+PROOF_SECTION = re.compile(r"^## PROOF-(\d+):[ \t]*(.*)$", re.M)
+
+
+def review_lines(text: str) -> list[str]:
+    """The `PROOF-REVIEW:` line of each `## PROOF-n` section of a proof lens's return."""
+    heads = list(PROOF_SECTION.finditer(text))
+    lines = []
+    for i, head in enumerate(heads):
+        body = text[head.end():heads[i + 1].start() if i + 1 < len(heads) else len(text)]
+
+        def field(name: str) -> str:
+            found = re.search(r"^- " + name + r":[ \t]*(.+)$", body, re.M)
+            return re.sub(r"\s+", " ", found.group(1).replace("`", "")).strip() if found else ""
+        said = re.sub(r"\s+", " ", head.group(2)).strip()
+        if not said or said.startswith("{{"):
+            continue
+        kind = (field("Kind").split() or ["unclassified"])[0].strip(".,;")
+        severity = (field("Severity").split() or ["blocking"])[0].strip(".,;").lower()
+        lines.append("PROOF-REVIEW: PROOF-%s %s — %s — %s — %s" % (head.group(1), kind, field("Capture") or "no capture named",
+                                                               said, severity))
+    return lines
+
+
+def review_log(dossier: str, returned: str) -> int:
+    """`review-log`: append the proof lens's findings to the Build log, from its return in the file RETURNED (`-` reads
+    stdin: the SubagentStop hook)."""
+    if returned == "-":
+        text = sys.stdin.read()
+    else:
+        with open(returned, encoding="utf-8") as fh:
+            text = fh.read()
+    lines = review_lines(text)
+    if not lines:
+        print("review-log: no `## PROOF-n` section; nothing to log")
+        return 0
+    print("\n".join(lines))
+    log_lines(dossier, lines)
+    return 0
+
+
 def log_lines(dossier: str | None, lines: list[str]) -> None:
     if not dossier:
         return
@@ -2960,6 +3000,25 @@ esac
         finally:
             srv.shutdown()
             srv.server_close()
+    said = ("CHANGES-REQUIRED\n\n## PROOF-1: The button is cut off.\n- Capture: `after/list-390.png`\n- Criterion: AC-1\n"
+            "- Kind: broken-ui\n- Severity: blocking\n\n## PROOF-2: No capture of the empty state\n- Capture: none\n"
+            "- Kind: missing-proof\n- Severity: warn\n\nUNREACHED: none\nNOTICED: none\n")
+    want = ["PROOF-REVIEW: PROOF-1 broken-ui — after/list-390.png — The button is cut off. — blocking",
+            "PROOF-REVIEW: PROOF-2 missing-proof — none — No capture of the empty state — warn"]
+    if review_lines(said) != want or review_lines("PASS\nnotes") != []:
+        bad.append("review-log: one PROOF-REVIEW line per finding, none for a PASS: %r" % review_lines(said))
+    with tempfile.TemporaryDirectory() as tmp:
+        dossier, reply = (os.path.join(tmp, n) for n in ("W-1.md", "reply.txt"))
+        for path, content in ((dossier, "---\nid: W-1\n---\n\n## Build log\n\n- first\n"), (reply, said)):
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(content)
+        with contextlib.redirect_stdout(io.StringIO()):
+            review_log(dossier, reply)
+            review_log(dossier, reply)
+        with open(dossier, encoding="utf-8") as fh:
+            text = fh.read()
+        if [l[2:] for l in text.splitlines() if l.startswith("- PROOF-REVIEW")] != want:
+            bad.append("review-log: the return's lines are appended once: %r" % text)
     for b in bad:
         print(f"FAIL  {b}")
     print("selftest: " + ("FAIL" if bad else "ok"))
@@ -3062,6 +3121,9 @@ def main() -> int:
     p.add_argument("--log", required=True)
     p.add_argument("--reason", required=True)
     p.add_argument("--owner-ruling", help="the owner's ruling that skips a proof that applies")
+    p = sub.add_parser("review-log")
+    p.add_argument("--log", required=True, help="the live dossier: write the PROOF-REVIEW: lines")
+    p.add_argument("--return", dest="returned", metavar="FILE", required=True, help="the lens's return; - reads stdin")
     p = sub.add_parser("blocked")
     p.add_argument("--log", required=True)
     p.add_argument("--reason", required=True)
@@ -3129,6 +3191,8 @@ def main() -> int:
                 raise BadInput(why)
             reason = a.reason.strip() + (f" ({a.owner_ruling})" if a.owner_ruling else "")
             log_lines(a.log, [skip_line(reason)])
+        elif a.cmd == "review-log":
+            return review_log(a.log, a.returned)
         elif a.cmd == "blocked":
             if not a.reason.strip():
                 raise BadInput("--reason is empty")

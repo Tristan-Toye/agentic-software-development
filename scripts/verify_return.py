@@ -253,6 +253,66 @@ def text_sum(text: str) -> str:
     return f"{len(data) // 2}:{value:08x}"
 
 
+# The `NOTICED:` lines of a return, parsed as workflows/phase7-review.js (noticedItem, noticedFromText) parses a
+# reviewer's: on the line itself, or as bullets under a bare `NOTICED:`.
+NOTED_DASH = r"\s+(?:—|–|--|-)\s+"
+NOTICED_HEAD = re.compile(r"^\s*(?:(?:[-*>]|\d+[.)])\s*)?[*_`]*NOTICED[*_`]*\s*:[*_`]*\s*(.*)$", re.I)
+NOTICED_BULLET = re.compile(r"^\s*(?:[-*]|\d+[.)])\s+(.*)$")
+NEXT_FIELD = re.compile(r"^[`*_]*[A-Z][A-Z_-]{2,}[`*_]*\s*:")
+
+
+def noticed_lines(report: str, label: str) -> list[str]:
+    """The build-log line of each issue the `NOTICED:` lines of an agent's return name, with the agent's LABEL."""
+    found: list[str] = []
+
+    def add(raw: str) -> None:
+        text = re.sub(r"^[*_\s]+|[*_\s]+$", "", re.sub(r"\s+", " ", raw))
+        text = re.sub(r"^(?:(?:—|–|-)\s*)+", "", text)
+        if not text or re.match(r"`?(?:none|n/a)\b|nothing(?: else)?\W*$", text, re.I) or re.search(r"<path|<what |<kind>|\{\{", text):
+            return
+        parts = re.split(NOTED_DASH, text)
+        place = parts[0].replace("`", "")
+        if len(parts) >= 2 and re.fullmatch(r"\S+", place) and re.search(r"[/.]", place):
+            kind = "unclassified" if len(parts) == 2 else parts[1].lower()
+            issue = parts[1] if len(parts) == 2 else " — ".join(parts[2:])
+            found.append("NOTICED: %s — %s — %s (%s)" % (place, kind, issue.strip(), label))
+        else:
+            found.append("NOTICED (%s): %s" % (label, text.strip()))
+
+    lines = report.splitlines()
+    for i, line in enumerate(lines):
+        m = NOTICED_HEAD.match(line)
+        if not m:
+            continue
+        if m.group(1).strip():
+            add(m.group(1))
+            continue
+        for follow in lines[i + 1:]:
+            bullet = NOTICED_BULLET.match(follow)
+            if bullet and not NEXT_FIELD.match(bullet.group(1)):
+                add(bullet.group(1))
+            elif follow.strip():
+                break
+    return list(dict.fromkeys(found))
+
+
+def log_return_lines(args: argparse.Namespace) -> str:
+    """`--log-noticed DOSSIER`: append the return's `NOTICED:` lines. A status line; never raises, never a flag."""
+    try:
+        report = ""
+        if args.report:
+            with open(args.report, encoding="utf-8", errors="replace") as fh:
+                report = fh.read()
+        lines = noticed_lines(report, args.agent)
+        if not lines:
+            return "nothing to log"
+        sys.path.insert(0, SCRIPTS_DIR)
+        import dossier_edit
+        return dossier_edit.log_or_say(args.log_noticed, lines)
+    except Exception as err:  # a logging failure must never cost the verdict
+        return "build log: not written — %s: %s" % (type(err).__name__, str(err)[:120])
+
+
 def saved_path(payload: str) -> str:
     """Where the SubagentStop hook saves the return of the spawn that read `payload`: shared/saved-path.ts computes the
     same name. Outside every checkout, and from HOME alone."""
@@ -1216,6 +1276,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--log", metavar="DOSSIER", help="append the mechanical RETURNED line to this dossier's Build log")
     ap.add_argument("--agent", help='with --log or --print-line: e.g. "P2 (agent a1b2c3)"')
     ap.add_argument("--print-line", action="store_true", help="print the RETURNED line as RETURNED-LINE: ... without logging it")
+    ap.add_argument("--log-noticed", metavar="DOSSIER", help="with --report and --agent: append the report's NOTICED: lines to this dossier's Build log")
     ap.add_argument("--report", metavar="FILE", help="the agent's report, read only for claims its tools cannot back")
     ap.add_argument("--saved-return", nargs="?", const="", metavar="FILE",
                     help="read the return from the file the SubagentStop hook saved (default: the saved_path of --payload) and write "
@@ -1283,8 +1344,8 @@ def main(argv: list[str] | None = None) -> int:
     args.optional_ok = ok
     if bool(args.guard_root) != bool(args.guard_head):
         ap.error("--guard-root and --guard-head go together")
-    if (args.log or args.print_line) and not args.agent:
-        ap.error("--log and --print-line need --agent")
+    if (args.log or args.print_line or args.log_noticed) and not args.agent:
+        ap.error("--log, --print-line and --log-noticed need --agent")
     rc, text = git(os.path.abspath(args.root), "rev-parse", "--is-inside-work-tree")
     if rc != 0 or text != "true":
         print(f"verify_return: {args.root} is not a git work tree", file=sys.stderr)
@@ -1321,6 +1382,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.print_line:
         header.append(f"RETURNED-LINE: {args.agent} RETURNED: " + ", ".join(parts))
     header.append("verdict: " + ("clean" if not flags else "FLAGGED " + ", ".join(flags)))
+    if args.log_noticed:
+        header.append("LOGGED-LINES: " + log_return_lines(args))
     # The RETURNED line and the verdict first: a reader that loses the tail of
     # the output to truncation still has them.
     print("\n".join(clamp(header + out)))
@@ -1961,6 +2024,43 @@ def selftest() -> int:
             check("#868: --optional-ok with a cited ruling clears the flag", "optional-input" not in out.splitlines()[0] and "waived by ruling" in out)
             rc, _ = call(["--root", r2, "--branch", "master", "--base", b2, "--optional-ok", "send="])
             check("#868: --optional-ok without a citation is unusable input", rc == 2)
+
+    check("noticed: a line, a free-text line and bullets under a bare heading, as the review keeper labels them",
+          noticed_lines("done\nNOTICED: `src/a.ts:4` — Bug — the last row is lost\n6. `NOTICED:` — the stub names a gone type\n"
+                        "**NOTICED:**\n\n- src/b.ts:9 — two writers\n- none\n- GAP: none\n- not a noticed bullet\n", "P1")
+          == ["NOTICED: src/a.ts:4 — bug — the last row is lost (P1)", "NOTICED (P1): the stub names a gone type",
+              "NOTICED: src/b.ts:9 — unclassified — two writers (P1)"])
+    check("noticed: none, a template and prose about the rule are no line",
+          noticed_lines("NOTICED: none\nNOTICED: none.\n- `NOTICED:` — none\nNOTICED: nothing else\n"
+                        "NOTICED: <path:line> — <kind> — <what is wrong>\nI will write NOTICED lines.", "P1") == [])
+    with tempfile.TemporaryDirectory() as tmp:
+        tree = os.path.join(tmp, "tree")
+        os.makedirs(os.path.join(tree, "src"))
+        for a in (["init", "-q", "-b", "main"], ["config", "user.email", "t@example.invalid"], ["config", "user.name", "t"]):
+            git(tree, *a)
+
+        def commit(rel: str, text: str, subject: str) -> str:
+            put(tree, rel, text)
+            git(tree, "add", "-A")
+            git(tree, "commit", "-q", "-m", subject)
+            return git(tree, "rev-parse", "HEAD")[1]
+        start = commit("src/a.ts", "a\n", "base")
+        commit("src/a.ts", "b\n", "fix(a): keep the last row")
+        dossier, rep = os.path.join(tmp, "W-001.md"), os.path.join(tmp, "P1.txt")
+        put(tmp, "W-001.md", "---\nid: W-001\n---\n\n## Build log\n\n- NOTICED: src/a.ts:1 — bug — the last row is lost\n")
+        long = "nothing calls it " + "x" * 400 + " END"
+        put(tmp, "P1.txt", "CR-2: NOT fixed, I changed nothing\nNOTICED: src/z.ts:2 — dead-code — %s\n" % long)
+        argv = ["--root", tree, "--branch", "main", "--base", start, "--owned", "src", "--print-line", "--agent", "P1",
+                "--report", rep, "--kind", "implementer", "--log-noticed", dossier]
+        rc, out = call(argv)
+        text = open(dossier, encoding="utf-8").read()
+        check("--log-noticed appends the report's NOTICED lines whole, and closes no item",
+              rc == 0 and "LOGGED-LINES: build log: 1 line(s) written" in out
+              and "- NOTICED: src/z.ts:2 — dead-code — %s (P1)\n" % long in text and "NOTICED-FIXED" not in text)
+        rc, out = call(argv)
+        check("--log-noticed a second time writes nothing", "0 line(s) written, 1 already there" in out and open(dossier, encoding="utf-8").read() == text)
+        rc, out = call([a if a != dossier else os.path.join(tmp, "gone.md") for a in argv])
+        check("a build log that cannot be written is said and is no flag", rc == 0 and "not written" in out)
 
     for item in failures:
         print("SELFTEST FAIL  " + item)

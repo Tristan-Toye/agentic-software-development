@@ -73,20 +73,25 @@ const modelFor = (agentType) => AGENT_MODELS[agentType] || { model: 'sonnet', ef
 //                 drafter writes files and never commits, so it is verified with --uncommitted.
 // The object form { pluginRoot, items: [...] } is accepted too.
 //
-// The form to use: { manifest, root, pluginRoot }. `manifest` is the manifest compose_payloads.py wrote (or the .json args
+//   dossier       optional, on the args object ({ pluginRoot, items, dossier } or the manifest form) or on an item: the
+//                 live dossier, absolute. The verify step then appends the return's NOTICED: lines to its Build log
+//                 (verify_return.py --log-noticed; a line already there is not repeated) and the result carries
+//                 `logged`, the status line. Without it nothing is written.
+//
+// The form to use: { manifest, root, pluginRoot, dossier }. `manifest` is the manifest compose_payloads.py wrote (or the .json args
 // file of compose_payloads.py --crs); the items are made by script from it (`prepare_wave.py --emit-args`), so none of
 // the fields above is typed. The explicit forms above stay valid.
 //
 // returns: [{ label, verdict: 'clean'|'flagged'|'died', flags: [], returned_line,
-//             report_excerpt (<= 600 chars, GAP:/CONTRACT-CHANGE: lines verbatim), report_path }]
+//             report_excerpt (<= 600 chars, GAP:/CONTRACT-CHANGE: lines verbatim), report_path, logged? }]
 //
 // Saved returns: the SubagentStop hook keeps each return in ~/.agentic/returns, named by a hash of the payload path, and
 // the verify wrapper names the payload and the sum of the returned text instead of pasting it. A return with no usable
 // saved copy, or one a script did not mark as taken from the saved file, is verified from pasted text and carries the
 // warning `return-not-saved`.
 //
-// The workflow never writes the build log (concurrent appends): the orchestrator logs from this
-// array.
+// The orchestrator logs rulings from this array. The only lines the verify step writes are those `dossier` names above,
+// through dossier_edit.py, which locks the file.
 
 const WRITE_ONLY_KINDS = new Set(['document-drafter', 'integration-test-author', 'unit-test-author'])
 const MAX_AGENTS = 16
@@ -101,6 +106,7 @@ const VERIFY_SCHEMA = {
     flags: { type: 'array', items: { type: 'string' } },
     returned_line: { type: 'string' },
     saved: { type: 'boolean' },
+    logged: { type: 'string' },
   },
 }
 
@@ -212,6 +218,7 @@ function verifyArgs(item, reportPath, report) {
   if (report && item.mode === 'fix') cmd.push('--mode', 'fix')
   // An implementer's return is measured before the merge: a fact it leaves goes back to it in the same wave.
   if (item.kind === 'implementer' || /:implementer$/.test(item.agentType)) cmd.push('--facts')
+  if (report && dossierOf(item)) cmd.push('--log-noticed', dossierOf(item))
   return cmd
 }
 
@@ -233,7 +240,8 @@ function verifyPrompt(item, reportPath, report, pluginRoot, saved) {
   }
   steps.push('Run this one command (it starts in the worktree; keep the cd) and read its whole output (its exit status 1 only means a flag was raised):\n' + cmd.join(' '))
   steps.push('Answer with the structured object: verdict is "clean" when the output\'s "verdict:" line (printed first, before any detail) reads "verdict: clean", else "flagged"; flags are the words after "FLAGGED " on that line, split on commas (empty when clean); returned_line is the text after "RETURNED-LINE: " on its line, verbatim.' +
-    (saved ? ' saved is true when the output does not start with "SAVED-RETURN: unavailable".' : ''))
+    (saved ? ' saved is true when the output does not start with "SAVED-RETURN: unavailable".' : '') +
+    (report && dossierOf(item) ? ' logged is the text after "LOGGED-LINES: " on its line, verbatim.' : ''))
   return 'You verify one returned sub-agent mechanically. Do exactly the steps below with Bash and nothing else: no other command, no edit, no re-run, no judgement.\n\n' +
     steps.map((s, i) => (i + 1) + '. ' + s).join('\n') +
     (report && !saved ? '\n\n=== REPORT BEGIN ===\n' + report + '\n=== REPORT END ===' : '')
@@ -299,11 +307,12 @@ if (typeof args === 'string') {
 if (isManifestForm(args)) {
   const made = await manifestItems(args)
   if (made.why) return bad(made.why)
-  args = { pluginRoot: args.pluginRoot, items: made.items }
+  args = { pluginRoot: args.pluginRoot, items: made.items, dossier: args.dossier }
 }
 
 const items = Array.isArray(args) ? args : args && Array.isArray(args.items) ? args.items : null
 const rootOfPlugin = (item) => item.pluginRoot || (args && !Array.isArray(args) ? args.pluginRoot : '') || ''
+const dossierOf = (item) => String(item.dossier || (args && !Array.isArray(args) ? args.dossier : '') || '')
 
 const wrapped = (a) => { const k = a && typeof a === 'object' && !Array.isArray(a) ? Object.keys(a) : []; return k.length === 1 && Array.isArray(a[k[0]]) ? k[0] : '' }
 const shapeMsg = (shape) => 'args must be an item array [' + shape + ', ...] or {pluginRoot, items: [...]}, not an object such as {' + (wrapped(args) || 'lenses') + ': [...]}'
@@ -354,6 +363,7 @@ function finish(spawned, checked) {
     report_excerpt: excerptOf(report),
     report_path: report === null ? '' : reportPath,
   }
+  if (report !== null && dossierOf(item)) out.logged = checked && typeof checked.logged === 'string' ? checked.logged : ''
   // #874: a return whose @@ASD-END was missing was still saved and verified; the warning is not a flag.
   const warnings = (Array.isArray(item.warnings) ? item.warnings : []).concat(checked && Array.isArray(checked.warnings) ? checked.warnings : [])
   if (warnings.length) out.warnings = warnings
@@ -398,6 +408,7 @@ const WAVE_SCHEMA = {
           verdict: { type: 'string', enum: ['clean', 'flagged'] },
           flags: { type: 'array', items: { type: 'string' } },
           returned_line: { type: 'string' },
+          logged: { type: 'string' },
           warnings: { type: 'array', items: { type: 'string' } },
           from: { type: 'string' },
         },

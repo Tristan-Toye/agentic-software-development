@@ -158,7 +158,7 @@ Then run `python3 <S>/restore_contract_docs.py --root <WT> --dossier <ID>`, so t
    concurrently; one package works in `<WT>`, and a `SEQUENTIAL:` line says
    why more than one does.
 4. Call the `phase4-wave` workflow once with `args`
-   `{ "manifest": "<that args file>", "root": "<WT>", "pluginRoot": "<${PLUGIN_ROOT}, absolute>" }`: one implementer
+   `{ "manifest": "<that args file>", "root": "<WT>", "pluginRoot": "<${PLUGIN_ROOT}, absolute>", "dossier": "<the dossier, absolute>" }`: one implementer
    per package takes all of its threads and findings. Each implementer writes a
    failing test where a comment or finding names a defect, fixes it, and makes
    **one commit per thread** and one for the package's findings.
@@ -176,7 +176,9 @@ Then run `python3 <S>/restore_contract_docs.py --root <WT> --dossier <ID>`, so t
    workflow once with `args`
    `{ "manifest": "<batch file>.manifest", "root": "<WT>", "pluginRoot": "<${PLUGIN_ROOT}, absolute>" }`. A fix is new code: `defects`
    reads it against the contract and the criteria, `reuse` against the code that
-   exists. A change request goes back through this step, its later
+   exists. A change request goes back through this step (those of a
+   group of `review_groups.py --root <WT> --round <N>` that are the same problem as
+   one request that names each id), its later
    rounds as `references/work-on/phase-7.md`, "A round after the first", says;
    one that returns after its fix is an escalation, never a loop. An
    `OBJECTION-n` is answered as Phase 7 answers one.
