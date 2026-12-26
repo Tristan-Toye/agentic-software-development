@@ -630,3 +630,8 @@ The manifest line it appends is the `prepare_wave.py` input.
 Then write each `@@FILL_<FIELD>@@` it lists.
 Write it by hand, then run `python3 "${PLUGIN_ROOT}/scripts/compose_pa
 Lint it and paste it as the spawn prompt like every other lens (`compo
+--out <X>/.agent-staging/payloads/<id>.md --contract-paths '<f1,f2>' --manifest
+--out <X>/.agent-staging/payloads/<id>.md --test-command '<verified command>'`.
+**Under Claude Code, send every ADR draft in one `phase4-wave` call** (compose and lint
+| A spawn payload | `python3 ${PLUGIN_ROOT}/scripts/compose_payloads.py …` fills every
+| Lint and gate a wave | `python3 ${PLUGIN_ROOT}/scripts/prepare_wave.py …` (Phase 4) |

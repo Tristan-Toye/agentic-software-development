@@ -91,8 +91,8 @@ the judgement. Put the wave in one batch file,
 judgement fields as `FIELD: value` or `FIELD: |` blocks indented under it.
 
 ```
---kind implementer --package P1 --out <X>/.agent-staging/payloads/P1.md
---kind unit-test-author --out <X>/.agent-staging/payloads/UT1.md
+--kind implementer --package P1 --out '<X>/.agent-staging/payloads/P1.md'
+--kind unit-test-author --out '<X>/.agent-staging/payloads/UT1.md'
   TEST_PATHS: <paths>
   PROMISE_CHECKLIST: |
     <one line per promise>
@@ -103,24 +103,28 @@ Create the implementers' worktrees first, then run
 ```bash
 python3 "${PLUGIN_ROOT}/scripts/compose_payloads.py" --batch <X>/.agent-staging/payloads/wave<k>.batch \
   --dossier <live dossier> --root <X> --host claude --contract-paths '<f1,f2>' \
-  --test-command '<verified command>' --hooks '<HOOKS>' \
-  --manifest <X>/.agent-staging/payloads/wave<k>.txt --log
+  --test-command '<verified command>' --hooks '<HOOKS>' --log
 ```
 
-It writes the manifest, runs the `prepare_wave.py` checks (`check_payload.py`,
+It writes the manifest `wave<k>.batch.manifest`, runs the `prepare_wave.py` checks (`check_payload.py`,
 `check_permission_maps.py`, the wave checks), records the hashes and appends
 `PAYLOAD-LINT:`. Per payload:
 
 - `ready kind= sha256= payload=`: spawn it with that hash. Run no `--seal`,
   `shasum` or separate lint on it.
-- `pending ... fill:`: edit those fields in the file, then run once the
-  `--finish <manifest>` command the output prints. It seals, lints and hashes
-  every payload of the wave. Running the batch again instead rewrites the files.
+- `pending ... fill:` or `needs: worktree`: edit those fields in the file or
+  create that worktree, then run once the `--finish <manifest>` command the
+  output prints. It seals, lints and hashes every payload of the wave. Composing
+  again instead discards edits made in the payload files.
 - A failure: one FIX LIST with every defect of every payload, its section and
   its repair. Fix the whole list, then run `--finish` once. No lint rule is
   relaxed by any of it.
 
-A single payload is the same call without `--batch`, with `--kind` and `--out`.
+A manifest holds only the payloads to launch now: a correction or a later round
+gets its own batch file, and so its own manifest.
+
+A single payload is the same call without `--batch`, with `--kind` and `--out`;
+its manifest is `<out>.manifest`.
 `--expected-lines`, `--flows` and `--allow-path` on a payload's line go into its
 manifest line; `test-paths` and `read-paths` come from its fields.
 

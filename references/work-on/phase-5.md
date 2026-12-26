@@ -125,7 +125,7 @@ linted as today), per `phase-4.md` ("Under Claude Code, resume instead of
 re-spawn"). A round of one author may instead name it by its agent ID and resume
 it with the tests named; a changed contract is a full re-spawn.
 
-Compose a corrected test-author payload with one line: `python3 "${PLUGIN_ROOT}/scripts/compose_payloads.py" --kind <unit-test-author|integration-test-author> --dossier <live dossier> --root <X> --host claude --out <X>/.agent-staging/payloads/<id>.md --contract-paths '<f1,f2>' --manifest <X>/.agent-staging/payloads/wave<k>.txt`. Then write each `@@FILL_<FIELD>@@` it lists and run the `--finish` command it prints; a `ready` line needs nothing more. Several payloads: one `--batch` call (`phase-4.md`). A bad call prints its own usage; never run `--help`.
+Compose a corrected test-author payload with one line: `python3 "${PLUGIN_ROOT}/scripts/compose_payloads.py" --kind <unit-test-author|integration-test-author> --dossier <live dossier> --root <X> --host claude --out <X>/.agent-staging/payloads/<id>.md --contract-paths '<f1,f2>' --log`. Then write each `@@FILL_<FIELD>@@` it lists and run the `--finish` command it prints; a `ready` line needs nothing more. Several payloads: one `--batch` call with this round's own batch file (`phase-4.md`); never add to an earlier wave's manifest. A bad call prints its own usage; never run `--help`.
 
 Deleting a file to fix one weak test throws away every sound test beside it
 and pays a full blind regeneration for them, on either host — so name the

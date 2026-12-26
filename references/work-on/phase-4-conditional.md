@@ -271,7 +271,7 @@ the workflow already turns an `UNREAD:` one into verdict `unread`.
 ### Under Claude Code, send the wave through the workflow, once
 
 **Under Claude Code, send the wave through the workflow, once.** Everything
-above runs as written — compose, lint, `prepare_wave.py`, the
+above runs as written — the composing call, the
 wave table — and then, instead of one `Agent` call per spawn followed by one
 `verify_return.py` call per return, call the `Workflow` tool once with
 `name: "agentic-software-development:phase4-wave"` and `args`, an array with

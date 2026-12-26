@@ -61,9 +61,9 @@ surfaced.
   the scrub list over the bytes on disk. You then read each file,
   run the validator, fix every DEFECT, and commit — drafting is mechanical,
   selecting and validating never are.
-  The script cannot compose a drafter payload. Write the payloads by hand and one `kind=document-drafter payload=<path>` line each into a manifest, then run `python3 "${PLUGIN_ROOT}/scripts/compose_payloads.py" --finish <manifest> --root <X>`: it seals, lints and prints each `sha256=`.
-  **Under Claude Code, send every ADR draft in one `phase4-wave` call** (compose
-  and lint each payload first): the `args` are the item array, the same shape as
+  The script cannot compose a drafter payload. Write the payloads by hand and one `kind=document-drafter payload=<path>` line each into their own manifest (only the drafts to launch now), then run `python3 "${PLUGIN_ROOT}/scripts/compose_payloads.py" --finish <manifest> --root <X> --dossier <live dossier> --log`: it seals, lints and prints each `sha256=`.
+  **Under Claude Code, send every ADR draft in one `phase4-wave` call** (`--finish`
+  first): the `args` are the item array, the same shape as
   `phase-4-conditional.md` (or `{ "pluginRoot": ..., "items": [...] }`, the one
   object form the workflow accepts; any other wrapper key dies as `bad-args`), one item per draft, each carrying every field the workflow
   refuses an item without: `agentType` (`agentic-software-development:document-drafter`),
