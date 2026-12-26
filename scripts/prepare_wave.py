@@ -203,7 +203,8 @@ def wave_findings(rows: list[dict[str, str]]) -> tuple[list[str], list[str]]:
     """(defects, warnings) a single payload cannot show, from the wave as a whole.
 
     LRN-0081: two implementers share a worktree, and with it one index: `git add <path>` stages out of
-    a tree another agent is editing, and each commit carries the neighbour's half-finished work.
+    a tree another agent is editing, and each commit carries the neighbour's half-finished work. Fix
+    implementers (`MODE: fix`) may share one: the phase4-wave workflow runs them one after another.
     LRN-0040: concurrent test authors in one tree can open each other's files, so the payload says
     that sibling test files exist and are not the author's business (a warning: the guarantee is
     informational unless each author has its own worktree).
@@ -238,12 +239,15 @@ def wave_findings(rows: list[dict[str, str]]) -> tuple[list[str], list[str]]:
         group = "implementer" if row["kind"] == "implementer" else "author" if row["kind"] in TEST_AUTHORS else ""
         if tree and group:
             trees.setdefault((group, tree), []).append(os.path.basename(row["payload"]))
+    fixing = {os.path.basename(row["payload"]) for row, text in seen if payload_field(text, "MODE") == "fix"}
     for (group, tree), names in sorted(trees.items()):
         if len(names) < 2:
             continue
         if group == "implementer":
-            defects.append("DEFECT   implementers %s share the worktree %s: committing agents never share a "
-                           "working tree; give each its own worktree and branch (LRN-0081)" % (", ".join(names), tree))
+            if not fixing.issuperset(names):
+                defects.append("DEFECT   implementers %s share the worktree %s: committing agents never share a "
+                               "working tree unless every one of them is MODE: fix; give each its own worktree and "
+                               "branch (LRN-0081)" % (", ".join(names), tree))
         elif not all(re.search(r"\bsiblings?\b", text, re.I) for row, text in seen
                      if os.path.basename(row["payload"]) in names):
             warnings.append("WARNING  test authors %s share the worktree %s and a payload does not say that sibling "
@@ -837,6 +841,16 @@ def selftest() -> int:
         d, w = wave_findings([wave_row("implementer", "A1.md", "WORKTREE_DIR: /w/one\nPACKAGE: a\n"),
                               wave_row("implementer", "A2.md", "WORKTREE_DIR: /w/one/\nPACKAGE: b\n")])
         check("LRN-0081: two implementers in one worktree are a defect", len(d) == 1 and "LRN-0081" in d[0], str(d))
+        fix = "WORKTREE_DIR: /w/one\nMODE: fix\nPACKAGE: %s\nOWNED_PATHS: src/%s\n"
+        d, w = wave_findings([wave_row("implementer", "F1.md", fix % ("a", "a.py")),
+                              wave_row("implementer", "F2.md", fix % ("b", "b.py"))])
+        check("two fix implementers in one worktree pass", not d, str(d))
+        d, w = wave_findings([wave_row("implementer", "F1.md", fix % ("a", "a.py")),
+                              wave_row("implementer", "F2.md", (fix % ("b", "b.py")).replace("MODE: fix", "MODE: build"))])
+        check("a fix and a build implementer in one worktree are a defect", len(d) == 1 and "LRN-0081" in d[0], str(d))
+        d, w = wave_findings([wave_row("implementer", "F1.md", fix % ("a", "a.py")),
+                              wave_row("implementer", "F2.md", fix % ("b", "a.py"))])
+        check("two fix implementers owning one path are a defect", len(d) == 1 and "both own" in d[0], str(d))
         shared = "WORKTREE_DIR: /w/one\nFIXTURES: |\n  x\n"
         d, w = wave_findings([wave_row("unit-test-author", "U1.md", shared), wave_row("unit-test-author", "U2.md", shared)])
         check("LRN-0040: authors in one tree with no sibling sentence warn", not d and any("LRN-0040" in x for x in w), str(w))

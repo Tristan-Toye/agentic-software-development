@@ -169,6 +169,20 @@ const textSum = (text: string): string => {
     const noRoot = await run(src, { manifest: "/elsewhere/w.txt", pluginRoot }, fake)
     check(`${name}: a manifest outside .agent-staging needs root`, noRoot.calls.length === 0 && noRoot.result[0].verdict === "died")
   }
+  // two implementers of one tree named by a manifest run one after another, like explicit items
+  const fixArgs = manifest("fix.json", ["F1", "F2"].map((label) => (
+    { agentType: "agentic-software-development:implementer", label, root: label === "F1" ? tmp : tmp + "/", branch: "b", base: "c", owned: label + ".py", kind: "implementer", mode: "fix", ...payload(label + ".md", label + "\n") })))
+  const order: string[] = []
+  const chained = await run(readFileSync(join(dir, "phase4-wave.js"), "utf8"), fixArgs, async (p, o) => {
+    if (o.label === "args") return relay(p)
+    if (!o.agentType) { order.push("verify " + /--agent '(F\d)'/.exec(p)![1]); return { ...ok, saved: true } }
+    order.push("start " + o.label)
+    await new Promise((done) => setTimeout(done, 20))
+    order.push("end " + o.label)
+    return "Done."
+  })
+  check("phase4-wave: implementers of one root from a manifest never run at once, each verified before the next",
+    order.join() === "start F1,end F1,verify F1,start F2,end F2,verify F2" && chained.result.every((x: any) => x.verdict === "clean"), order.join())
   const review7 = readFileSync(join(dir, "phase7-review.js"), "utf8")
   const withDossier = await run(review7, { ...reviewArgs, dossier: "/d/W.md" }, (p, o) => (o.label === "args" ? relay(p) : o.agentType ? sources[1][2] : { written: [] }))
   check("phase7-review: the manifest form sets pluginRoot and dossier on every item", withDossier.calls.some((c) => c.prompt.includes('"log":{"dossier":"/d/W.md"')))

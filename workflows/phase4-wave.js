@@ -460,7 +460,7 @@ async function verifyWave(group, pluginRoot, useSaved = true) {
 // so two at once race on git's index: they run one after another, each verified before the
 // next starts. Everything else runs concurrently; --shared-tree already excuses the
 // siblings' paths in each verification.
-const chainKey = (item, i) => /:implementer$/.test(item.agentType) ? 'tree:' + item.root : 'solo:' + i
+const chainKey = (item, i) => /:implementer$/.test(item.agentType) ? 'tree:' + String(item.root).replace(/\/+$/, '') : 'solo:' + i
 const chains = new Map()
 const results = new Array(items.length).fill(null)
 const solo = []
