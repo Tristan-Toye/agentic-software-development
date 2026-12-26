@@ -647,7 +647,7 @@ def steps_problems(spec) -> list[str]:
                 if problem:
                     out.append(f"flow {name} step {j}: {problem}")
         out += steps_lint(name, steps)
-        for key in ("expect", "forbid", "agreement_ok", "paths"):
+        for key in ("expect", "forbid", "agreement_ok", "paths", "hide"):
             value = flow.get(key, [])
             if not isinstance(value, list) or not all(isinstance(v, str) and v.strip() for v in value):
                 out.append(f"flow {name}: `{key}` is a list of non-empty strings")
@@ -930,6 +930,14 @@ def flow_record(flow: dict) -> dict:
             **{k: flow[k] for k in ("expect", "forbid", "agreement_ok") if flow.get(k)}}
 
 
+UI_KEYS = ("hide_selectors", "pin_storage", "pin_cookies")
+
+
+def ui_settings(conf: dict) -> dict:
+    """The profile keys that change how every capture looks: in the driver's spec, and in the manifest."""
+    return {k: conf[k] for k in UI_KEYS if conf.get(k)}
+
+
 def affected(flows: list[dict], old: dict, bundle: str, changed: list[str], conf: dict) -> tuple[list[dict], str]:
     """The flows `--since` takes again, and why when it is all of them. A flow is kept only when everything says its
     captures still hold: it names `paths`, none of them changed, its definition and its files are as recorded, and
@@ -939,6 +947,8 @@ def affected(flows: list[dict], old: dict, bundle: str, changed: list[str], conf
         return flows, "the seed data changed"
     if old.get("viewports") != conf["gui"]["viewports"]:
         return flows, "the viewports changed"
+    if (old.get("ui") or {}) != ui_settings(conf):
+        return flows, "the pinned UI state or the hidden selectors changed"
     claimed = [p for flow in flows for p in flow.get("paths") or []]
     lost = next((c for c in changed if glob_hit(c, conf["gui"]["paths"]) and not glob_hit(c, claimed)), None)
     if lost:
@@ -1049,7 +1059,7 @@ def capture(root: str, did: str, phase: str, steps: str | None = None, out: str 
                         "warmup": warmup_urls(run, phase) if warmup else [],
                         "warmup_budget_ms": WARMUP_BUDGET_MS, "warmup_url_timeout_ms": WARMUP_URL_TIMEOUT_MS,
                         "step_timeout_ms": STEP_TIMEOUT_MS, "reload_retries": RELOAD_RETRIES,
-                        "reset": bool(conf["stack"]["reset"])}
+                        "reset": bool(conf["stack"]["reset"]), **ui_settings(conf)}
             with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
                 json.dump(run_spec, f)
                 spec_file = f.name
@@ -1090,7 +1100,7 @@ def capture(root: str, did: str, phase: str, steps: str | None = None, out: str 
         steps_sha = hashlib.sha256(f.read()).hexdigest()
     manifest = {"version": 1, "dossier": did, "phase": phase, "head": head,
                 "created": now(), "steps_sha256": steps_sha, "viewports": conf["gui"]["viewports"],
-                "flows": {f["name"]: flow_record(f) for f in flows},
+                "flows": {f["name"]: flow_record(f) for f in flows}, "ui": ui_settings(conf),
                 "files": kept + result.get("files", []), "errors": result.get("errors", []),
                 "page_errors": result.get("page_errors", []), "console_errors": result.get("console_errors", []),
                 "retries": result.get("retries", [])}
@@ -1218,7 +1228,7 @@ def verify(root: str, did: str, bundle: str | None = None, pdir: str | None = No
                 continue
             images += entry["kind"] == "image"
             want = widths.get(entry.get("viewport"))
-            if want and size[0] % want:
+            if want and size[0] % want and not entry.get("element"):
                 problems.append(f"{entry['file']}: {size[0]} px wide, not a multiple of the {entry['viewport']} "
                                 f"viewport's {want} px")
             if os.path.getsize(path) < 1500:
@@ -1245,7 +1255,11 @@ def verify(root: str, did: str, bundle: str | None = None, pdir: str | None = No
     if m.get("phase") == "after":
         before = os.path.join(home, "before", "manifest.json")
         if os.path.isfile(before):
-            have = {(f.get("flow"), f.get("shot"), f.get("viewport")) for f in read_json(before).get("files", [])
+            base = read_json(before)
+            if (base.get("ui") or {}) != (m.get("ui") or {}):
+                warnings.append("the before and after bundles were captured with different pinned UI state or hidden "
+                                "selectors: capture the base again in a throwaway worktree")
+            have = {(f.get("flow"), f.get("shot"), f.get("viewport")) for f in base.get("files", [])
                     if f.get("kind") == "image"}
             for f in m.get("files", []):
                 if f.get("kind") == "image" and (f.get("flow"), f.get("shot"), f.get("viewport")) not in have:
@@ -2040,6 +2054,113 @@ def _reset_smoke(repo: str, home: str, td: str, prof_path: str, profile_doc: dic
         srv.shutdown()
 
 
+def _settle_smoke(repo: str, home: str, prof_path: str, profile_doc: dict, check) -> None:
+    """The real driver against pages that are not ready when their step ends: a late result, a late image, a
+    state that never ends, dev overlays, a scroll panel, and UI state read from a cookie and localStorage."""
+    global STEP_TIMEOUT_MS
+    png = os.path.join(home, "dot.png")
+    _png(png, 40, 40)
+    with open(png, "rb") as f:
+        dot = f.read()
+    seen: list[str] = []
+    pages = {
+        "/late": "<main><h1>Late</h1><p id='s'>Loading orders…</p></main><script>setTimeout(async()=>{"
+                 "await fetch('/slow');s.textContent='42 orders';const i=new Image();i.src='/slow.png';"
+                 "i.onload=()=>fetch('/seen?image');document.querySelector('main').append(i)},700)</script>",
+        "/never": "<main><h1>Never</h1><div aria-busy='true'>Saving…</div></main>",
+        "/overlay": "<style>.in{opacity:0;animation:in 5s forwards}@keyframes in{to{opacity:1}}</style><main>"
+                    "<h1 class='in'>Overlay</h1></main><nextjs-portal>1 Issue</nextjs-portal>"
+                    "<div id='pill'>Ask the assistant</div><div class='flow-pill'>Flow pill</div>",
+        "/panel": "<style>body{margin:0}main{height:100vh;overflow:auto}</style><main><h1>Panel</h1>"
+                  "<div style='height:2000px'></div></main>",
+        "/noop": "<main><h1>Noop</h1><div id='nothing'>Nothing</div><div style='height:3000px'></div>"
+                 "<section style='width:200px;height:100px'>Card</section></main>",
+        "/state": "<main><h1>State</h1><p id='s'></p></main><script>s.textContent='storage='+"
+                  "localStorage.getItem('sidebar')+' cookie='+document.cookie</script>",
+    }
+
+    class _Slow(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            path = self.path.partition("?")[0]
+            if path.startswith("/seen"):
+                seen.append(self.path)
+            if path.startswith("/slow"):
+                time.sleep(0.6)
+            body = dot if path.endswith(".png") else ("<!doctype html>" + pages.get(path, "ok")).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png" if path.endswith(".png") else "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Slow)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+    def flow(name, path, shot="done", **extra):
+        return {"name": name, "criterion": 1, "viewports": ["desktop"], **extra, "steps": [
+            {"goto": path}, {"wait_for": "main >> h1"}, {"screenshot": shot}]}
+
+    flows = [flow("late", "/late"), flow("never", "/never"), flow("meant", "/never", {"name": "done", "busy": True}),
+             flow("overlay", "/overlay", hide=[".flow-pill"]), flow("panel", "/panel"), flow("state", "/state")]
+    flows.append({"name": "noop", "criterion": 1, "viewports": ["desktop"], "steps": [
+        {"goto": "/noop"}, {"wait_for": "main >> h1"}, {"screenshot": "first"}, {"click": "main >> #nothing"},
+        {"wait_for": "main >> h1"}, {"screenshot": "second"}, {"wait_for": "main >> h1"},
+        {"screenshot": {"name": "card", "element": "main >> section"}}]})
+    proofs = profile_doc["proofs"]
+    saved_proofs, saved_timeout = dict(proofs), STEP_TIMEOUT_MS
+    proofs.update(login=None, stack={"up": "true", "url": f"echo http://127.0.0.1:{srv.server_address[1]}/"},
+                  hide_selectors=["#pill"], pin_storage={"sidebar": "collapsed"},
+                  pin_cookies={"sidebar_state": "false"})
+    try:
+        with open(prof_path, "w") as f:
+            json.dump(profile_doc, f)
+        write_json(os.path.join(home, "steps.json"), {"login": False, "flows": flows})
+        STEP_TIMEOUT_MS = 10000
+        for phase in ("before", "after"):
+            shutil.rmtree(os.path.join(home, phase), ignore_errors=True)
+            res = capture(repo, "W-901", phase, check_routes=False, warmup=False)
+            man = read_json(os.path.join(res["bundle"], "manifest.json"))
+            entries = {f["flow"]: f for f in man["files"] if f["flow"] != "noop"}
+            noop = {f["shot"]: f for f in man["files"] if f["flow"] == "noop"}
+            check(f"settle {phase}: a shot records the changing steps before it; an element shot is the element's size",
+                  noop["second"]["actions"] == ["click"] and noop["card"]["actions"] == []
+                  and png_size(os.path.join(res["bundle"], noop["card"]["file"]))[0] == 200, json.dumps(noop))
+
+            def text(name):
+                with open(os.path.join(res["bundle"], entries[name]["text"]), encoding="utf-8") as f:
+                    return f.read()
+
+            def height(name):
+                return png_size(os.path.join(res["bundle"], entries[name]["file"]))[1]
+
+            said = json.dumps([res["errors"], man["files"]])[:900]
+            check(f"settle {phase}: every flow ran", not res["errors"] and len(entries) == len(flows) - 1, said)
+            check(f"settle {phase}: busy text, the request and the late image are waited for",
+                  "42 orders" in text("late") and "Loading" not in text("late") and "settle" not in entries["late"]
+                  and any("image" in s for s in seen), said)
+            check(f"settle {phase}: a state that never ends is recorded on the shot",
+                  any("Saving" in w for w in entries["never"].get("settle", [])), said)
+            check(f"settle {phase}: a shot marked busy does not wait for it", "settle" not in entries["meant"], said)
+            check(f"settle {phase}: dev overlays and hidden selectors are not shown, a long animation ends at once",
+                  text("overlay").strip() == "Overlay" and "settle" not in entries["overlay"], text("overlay"))
+            check(f"settle {phase}: a full-page shot shows the whole scroll panel", height("panel") > 2000,
+                  str(height("panel")))
+            check(f"pin {phase}: localStorage and the cookie are set before the page runs",
+                  "storage=collapsed cookie=sidebar_state=false" in text("state"), text("state"))
+        v = verify(repo, "W-901", os.path.join(home, "before"))
+        check("settle: verify fails the bundle for the unsettled shot and the click that changed nothing",
+              [p.split(":")[0] for p in v["problems"]]
+              == ["never-done-desktop.png", "noop-first-desktop.png and noop-second-desktop.png"], json.dumps(v["problems"]))
+    finally:
+        STEP_TIMEOUT_MS = saved_timeout
+        profile_doc["proofs"] = saved_proofs
+        with open(prof_path, "w") as f:
+            json.dump(profile_doc, f)
+        srv.shutdown()
+
+
 def selftest() -> int:
     bad: list[str] = []
 
@@ -2460,6 +2581,8 @@ esac
 
             check("since: the flows whose paths changed, and the flows without paths",
                   retaken(["web/list/page.tsx"]) == ["list", "any"] and retaken(["docs/x.md"]) == ["any"])
+            check("since: a change of the pinned UI state retakes all",
+                  retaken([], conf={**conf, "pin_cookies": {"a": "1"}}) == ["save", "list", "any"])
             check("since: changed seed data retakes all", retaken(["seed/demo.sql"]) == ["save", "list", "any"])
             unset = {**conf, "stack": {**conf["stack"], "seed_paths": []}}
             check("since: with no seed_paths only the affected flows are retaken",
@@ -2790,6 +2913,7 @@ esac
                         print("SKIP  playwright smoke: ffprobe/ffmpeg not on PATH, the recorded video is not decoded")
                 _reload_smoke(repo, home, check)
                 _reset_smoke(repo, home, td, prof_path, profile_doc, seed, check)
+                _settle_smoke(repo, home, prof_path, profile_doc, check)
         finally:
             try:
                 stack_down(repo)

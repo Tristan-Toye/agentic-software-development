@@ -122,6 +122,16 @@ def _text_patterns(v):
     return None
 
 
+def _css_selectors(v):
+    ok = _str_list_or_empty(v) is None and not any("{" in x or "}" in x for x in v)
+    return None if ok else "is a list of CSS selectors (non-empty, no braces)"
+
+
+def _str_map(v):
+    ok = isinstance(v, dict) and all(k and isinstance(x, str) for k, x in v.items())
+    return None if ok else "is a map of non-empty names to strings"
+
+
 def _layer_rules(v):
     ok = isinstance(v, list) and all(
         isinstance(x, dict) and set(x) == {"paths", "forbid", "rule"} and all(isinstance(x[k], str) and x[k].strip() for k in x)
@@ -240,6 +250,9 @@ SCHEMA = {
         "data_check": ("block", "warn"),
         "waived_page_errors": _waivers,
         "forbid_text": _text_patterns,
+        "hide_selectors": _css_selectors,
+        "pin_storage": _str_map,
+        "pin_cookies": _str_map,
         "attach": _attach,
         "vrt": {"local_check": _NULL_STR, "ci_check": _NULL_STR, "comment_marker": _NULL_STR},
     },
@@ -644,6 +657,10 @@ def selftest() -> int:
                            "gui": {"paths": ["web/**/*.tsx"], "playwright_from": "web"},
                            "data_check": "warn", "attach": "commit:docs/proofs",
                            "vrt": {"local_check": "make vrt-tags", "ci_check": "VRT", "comment_marker": "<!-- vrt -->"}}})) == [])
+            check("the capture's UI keys validate and default to empty",
+                  validate(_merge(defaults(), {"proofs": {"hide_selectors": ["#chat-pill"], "pin_storage": {"a": "1"},
+                                                          "pin_cookies": {"sidebar_state": "false"}}})) == []
+                  and [defaults()["proofs"][k] for k in ("hide_selectors", "pin_storage", "pin_cookies")] == [[], {}, {}])
             for mode in ("pr-inline", "ticket-links"):
                 check(f"proofs.attach {mode} validates", validate(_merge(defaults(), {"proofs": {"attach": mode}})) == [])
             check("nav.enforce redirect is valid with nav.contract surface or off",
@@ -740,6 +757,9 @@ def selftest() -> int:
                     ({"proofs": {"waived_page_errors": [{"match": "x"}]}}, "proofs.waived_page_errors"),
                     ({"proofs": {"stack": {"allowed_dumps": "demo-dump"}}}, "proofs.stack.allowed_dumps"),
                     ({"proofs": {"forbid_text": ["/(/"]}}, "proofs.forbid_text"),
+                    ({"proofs": {"hide_selectors": ["a { b"]}}, "proofs.hide_selectors"),
+                    ({"proofs": {"pin_storage": {"sidebar": False}}}, "proofs.pin_storage"),
+                    ({"proofs": {"pin_cookies": ["sidebar_state"]}}, "proofs.pin_cookies"),
                     ({"proofs": {"stack": {"seed_paths": "seed/*"}}}, "proofs.stack.seed_paths")):
                 with open(inrepo, "w") as f:
                     json.dump(bad_doc, f)
