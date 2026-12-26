@@ -157,7 +157,8 @@ Then run `python3 <S>/restore_contract_docs.py --root <WT> --dossier <ID>`, so t
    more packages with no path in common get one worktree each and run
    concurrently; one package works in `<WT>`, and a `SEQUENTIAL:` line says
    why more than one does.
-4. Call the `phase4-wave` workflow once with that args file: one implementer
+4. Call the `phase4-wave` workflow once with `args`
+   `{ "manifest": "<that args file>", "root": "<WT>", "pluginRoot": "<${PLUGIN_ROOT}, absolute>" }`: one implementer
    per package takes all of its threads and findings. Each implementer writes a
    failing test where a comment or finding names a defect, fixes it, and makes
    **one commit per thread** and one for the package's findings.
@@ -171,7 +172,9 @@ Then run `python3 <S>/restore_contract_docs.py --root <WT> --dossier <ID>`, so t
 7. Two review passes read the diff `<fork>..HEAD`: compose one payload for
    `defects` and one for `reuse` with
    `compose_payloads.py --kind reviewer --set LENS=<pass> --review-base <fork>`,
-   then call the `phase7-review` workflow once. A fix is new code: `defects`
+   both from one `--batch` file of this round's own (`references/work-on/phase-4.md`), then call the `phase7-review`
+   workflow once with `args`
+   `{ "manifest": "<batch file>.manifest", "root": "<WT>", "pluginRoot": "<${PLUGIN_ROOT}, absolute>" }`. A fix is new code: `defects`
    reads it against the contract and the criteria, `reuse` against the code that
    exists. A change request goes back through this step, its later
    rounds as `references/work-on/phase-7.md`, "A round after the first", says;

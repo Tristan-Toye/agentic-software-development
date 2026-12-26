@@ -184,7 +184,7 @@ Spawn the round's reviewers in **one message** so they run concurrently:
   the payload (`QUESTION_SETS`), with `security` and `ux` only where the plan
   names them: at a `SECURITY-TRIGGERS` place, at a GUI path. The script
   decides; you never type a set, and you log no `not due` line for either.
-  The full call: `python3 "${PLUGIN_ROOT}/scripts/compose_payloads.py" --kind reviewer --dossier <live dossier> --root <X> --host claude --out <X>/.agent-staging/payloads/<id>.md --set LENS=<pass> --review-base <baseline> --review-shard <shards.json>:<n>`. Add `--run-evidence-from <the green run's run_tests.py log>` (it writes `RUN_EVIDENCE` from the digest and refuses a log that holds a failure) and `--arbitrations-from-log` (it writes `ARBITRATIONS` from the `ARBITRATION:`, `OWNER-RULING` and `PROVISIONAL-RULING` lines of `## Build log`, or `none`). What stays yours is `RULES` and `CONTEXT_DOCS` (`--set`). Compose the passes of the round with one `--batch` call and `--log` (`phase-4.md`, one line per pass, a batch file per round; `--review-base` is shared): each `ready` line gives the `payloadSha256`. A bad call prints its own usage; never run `--help`.
+  The full call: `python3 "${PLUGIN_ROOT}/scripts/compose_payloads.py" --kind reviewer --dossier <live dossier> --root <X> --host claude --out <X>/.agent-staging/payloads/<id>.md --set LENS=<pass> --review-base <baseline> --review-shard <shards.json>:<n>`. Add `--run-evidence-from <the green run's run_tests.py log>` (it writes `RUN_EVIDENCE` from the digest and refuses a log that holds a failure) and `--arbitrations-from-log` (it writes `ARBITRATIONS` from the `ARBITRATION:`, `OWNER-RULING` and `PROVISIONAL-RULING` lines of `## Build log`, or `none`). What stays yours is `RULES` and `CONTEXT_DOCS` (`--set`). Compose the passes of the round with one `--batch` call and `--log` (`phase-4.md`, one line per pass, a batch file per round; `--review-base` is shared): each `ready` line gives the `payloadSha256`. A round of several workflow calls (below) has one batch file for each call. A bad call prints its own usage; never run `--help`.
 - **`tests` once, when it is due** (below). It is not sharded.
 - **`proof` once, when the proof phase took captures** (`ref_section` with
   `phase-proofs` and the heading "Phase 7 — the proof lens").
@@ -192,7 +192,8 @@ Spawn the round's reviewers in **one message** so they run concurrently:
 Under Claude Code each shard is one `phase7-review` workflow call with that
 shard's passes, the passes over the whole change are one more call (with one
 shard, all go in one call), and every call goes in the same message; `tests`
-goes in the call of shard 1. The `proof` lens is always its own
+goes in the call of shard 1. Compose the payloads of one call from one batch file and pass its `.manifest` to the
+call (`phase-7-conditional.md`, "Under Claude Code, send the round through the workflow, once"). The `proof` lens is always its own
 spawn in the same message, beside the workflow calls, and the round table counts
 it. There is no chain,
 no short-circuit, and no restart: they review the same green state and return

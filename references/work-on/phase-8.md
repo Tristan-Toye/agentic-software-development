@@ -72,7 +72,10 @@ surfaced.
   = `X`, `branch` (its branch), `base` (`X`'s HEAD at the spawn), `pluginRoot`
   (`${PLUGIN_ROOT}`; or once on the object), plus `kind: document-drafter` and `owned` = its
   `TARGET_PATHS`; `reportDir` is optional (default `<root>/.agent-staging/reports`). Without `payloadPath`/`payloadSha256` the spawn guard refuses the
-  launch. The drafter never commits, so the wave verifies it with
+  launch. Do not type that array: pass that manifest, each of its lines with
+  `preexisting=` and `orchestrator-paths=` (below), and `args`
+  `{ "manifest": "<that file>", "root": "<X>", "pluginRoot": "<${PLUGIN_ROOT}, absolute>" }`; the script makes the
+  items. The drafter never commits, so the wave verifies it with
   `--uncommitted`: written files raise no flag, a path outside `TARGET_PATHS` or a
   target never written does. `X` is your own tree and you dirty it too (the
   `WORKFLOW:` build-log line, an ADR you amend), so before the launch run

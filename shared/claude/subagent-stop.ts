@@ -1,4 +1,4 @@
-// SubagentStop hook: closes the dashboard's spawn line for a finished subagent. It appends a
+// SubagentStop hook: keeps the return of a payload spawn (saved-return.ts), and closes the dashboard's spawn line for a finished subagent. It appends a
 // `spawn-done` update (agent_id, status done | gap | contract-change) to the run's updates
 // store, keyed like the PostToolUse hook: ASD_RUN_KEY under the runner, else the key the
 // session learnt. Never blocks the subagent and never fails.
@@ -7,10 +7,12 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import { loadState, readInput, runHook } from "./common"
 import { endStatus } from "./progress"
+import { saveReturn } from "./saved-return"
 
 await runHook(async () => {
   try {
     const input: any = await readInput()
+    saveReturn(input)
     if (!input || !input.agent_id || !input.session_id || process.env.ASD_RUN_UPDATES === "0") return undefined
     const key: string | undefined = process.env.ASD_RUN_KEY || (loadState(input.session_id) as any).runKey
     if (!key || /[\\/]/.test(key)) return undefined

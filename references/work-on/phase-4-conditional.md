@@ -282,6 +282,16 @@ and `reportDir` is required (`baseRoot`, `baseHead` and `baseBranch` are optiona
 worktree an agent only reads, at the launch; its return is flagged `base-moved` when that checkout moved
 before the return, so never move it while a wave runs):
 
+**Pass the manifest, not the items.** `args` is
+`{ "manifest": "<the manifest the composing call wrote>", "root": "<X>", "pluginRoot": "<${PLUGIN_ROOT}, absolute>" }`.
+The workflow runs `prepare_wave.py --emit-args` itself, which lints the manifest and makes every item from its
+payload, the payload's hash and git; type no item. One manifest is one call, so a split wave has one batch file, and so
+one manifest, per part. A launch run again for some of its payloads gets its own batch file too (`phase-4.md`).
+What a payload cannot say is a key you add to its manifest line after the composing call: `preexisting=`, `orchestrator-paths=`, `base-root=`,
+and `label=`, `base=`, `branch=`, `root=`, `owned=` or `contract-files=` where the derived value is wrong. The
+items it makes have the shape below; write them by hand only when the script refuses and the refusal is not yours to
+fix.
+
 ```
 { "agentType": "agentic-software-development:implementer", "label": "P1",
   "payloadPath": "<the linted final, absolute, under <its worktree>/.agent-staging/>",

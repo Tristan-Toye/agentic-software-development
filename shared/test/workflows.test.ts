@@ -2,12 +2,14 @@
 // The plugin's dynamic workflows (workflows/*.js): each must parse as a workflow script, carry
 // a pure-literal `export const meta`, touch nothing the runtime forbids, and — run against a
 // stubbed runtime with a fake `agent` — return the compact shape the orchestrator reads.
-import { readdirSync, readFileSync } from "node:fs"
+import { createHash } from "node:crypto"
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 const dir = join(import.meta.dir, "..", "..", "workflows")
 const fails: string[] = []
-const check = (name: string, ok: boolean) => ok || fails.push(name)
+const check = (name: string, ok: boolean, detail = "") => ok || fails.push(detail ? name + ": " + detail : name)
 
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as new (...a: string[]) => (...v: unknown[]) => Promise<unknown>
 
@@ -106,6 +108,85 @@ for (const file of files) {
     parsed = false
   }
   check(`${file}: parses as a script body`, parsed)
+}
+
+// The sum the Python side computes, so the two are compared rather than copied.
+const textSum = (text: string): string => {
+  const code = "import sys; sys.path.insert(0, sys.argv[1]); from verify_return import text_sum; print(text_sum(sys.stdin.buffer.read().decode('utf-8')))"
+  return Bun.spawnSync(["python3", "-c", code, join(dir, "..", "scripts")], { stdin: new TextEncoder().encode(text), stdout: "pipe" }).stdout.toString().trim()
+}
+
+// ---- the manifest form of args: the real script output, relayed by a fake agent --------
+{
+  const tmp = mkdtempSync(join(tmpdir(), "wf-args-"))
+  const staging = join(tmp, ".agent-staging")
+  mkdirSync(staging)
+  const payload = (name: string, body: string) => {
+    const path = join(staging, name)
+    writeFileSync(path, body)
+    return { payloadPath: path, payloadSha256: createHash("sha256").update(body).digest("hex") }
+  }
+  const pluginRoot = join(dir, "..")
+  const relay = (prompt: string) => {
+    const command = prompt.split("\n")[1]
+    return JSON.parse(Bun.spawnSync(["bash", "-c", command], { stdout: "pipe" }).stdout.toString())
+  }
+  const manifest = (name: string, items: object[]) => {
+    const path = join(staging, name)
+    writeFileSync(path, JSON.stringify(items))
+    return { manifest: path, pluginRoot }
+  }
+  const ok = { verdict: "clean", flags: [], returned_line: "r" }
+  // non-ASCII, a quote, a control character and a nested list: what two JSON writers can disagree on
+  const odd = 'é 😀 "q" \\ \u2028 \t\n'
+  const waveArgs = manifest("wave.json", [
+    { agentType: "agentic-software-development:implementer", label: "P1 " + odd, root: tmp, branch: "b", base: "c", owned: "a.py", kind: "implementer", ...payload("P1.md", "one\n") },
+  ])
+  const reviewArgs = manifest("review.json", [
+    { lens: "reuse", label: "r2 reuse", round: 2, shard: 2, rest: true, footprint: ["src/é.py"], reportDir: join(staging, "reviews"), ...payload("R.md", "two\n") },
+  ])
+  const sources = [["phase4-wave", waveArgs, "Done."], ["phase7-review", reviewArgs, { verdict: "PASS", crs: [], unreached: [], notes: "", document: "d", payload_last: "x" }]] as const
+  for (const [name, form, said] of sources) {
+    const src = readFileSync(join(dir, name + ".js"), "utf8")
+    const fake = (p: string, o: Opts) => (o.label === "args" ? relay(p) : o.agentType ? said : o.phase === "Keep" ? { written: [] } : ok)
+    const good = await run(src, form, fake)
+    check(`${name}: a manifest is turned into items by one haiku relay and spawns them`, good.calls[0].opts.model === "haiku" && good.calls[0].prompt.includes("--emit-args")
+      && good.calls.filter((c) => c.opts.label === "args").length === 1 && good.calls.some((c) => c.opts.agentType && c.prompt.includes(staging)) && good.logs.every((l) => !l.startsWith("args relay")), JSON.stringify(good.result).slice(0, 300))
+    const asText = await run(src, JSON.stringify(form), fake)
+    check(`${name}: the manifest form as a JSON string is parsed`, asText.calls.some((c) => c.opts.agentType))
+    let tries = 0
+    const once = await run(src, form, (p, o) => {
+      if (o.label !== "args") return fake(p, o)
+      const out = relay(p)
+      if (++tries === 1) out.items[0].label += "x"
+      return out
+    })
+    check(`${name}: a relay that does not match its sum is asked once more`, tries === 2 && once.calls.some((c) => c.opts.agentType) && once.logs.some((l) => l.startsWith("args relay 1 of 2")))
+    const wrong = await run(src, form, (p, o) => (o.label === "args" ? { ...relay(p), sum: "1:00000000" } : fake(p, o)))
+    check(`${name}: two bad relays refuse the launch, nothing spawned`, wrong.result[0].verdict === "died" && wrong.calls.length === 2 && JSON.stringify(wrong.result).includes("did not match its sum"))
+    const failed = await run(src, { manifest: join(staging, "none.txt"), pluginRoot }, fake)
+    check(`${name}: a script error is reported without a retry`, failed.calls.length === 1 && JSON.stringify(failed.result).includes("--emit-args: "))
+    const noRoot = await run(src, { manifest: "/elsewhere/w.txt", pluginRoot }, fake)
+    check(`${name}: a manifest outside .agent-staging needs root`, noRoot.calls.length === 0 && noRoot.result[0].verdict === "died")
+  }
+  // two implementers of one tree named by a manifest run one after another, like explicit items
+  const fixArgs = manifest("fix.json", ["F1", "F2"].map((label) => (
+    { agentType: "agentic-software-development:implementer", label, root: label === "F1" ? tmp : tmp + "/", branch: "b", base: "c", owned: label + ".py", kind: "implementer", mode: "fix", ...payload(label + ".md", label + "\n") })))
+  const order: string[] = []
+  const chained = await run(readFileSync(join(dir, "phase4-wave.js"), "utf8"), fixArgs, async (p, o) => {
+    if (o.label === "args") return relay(p)
+    if (!o.agentType) { order.push("verify " + /--agent '(F\d)'/.exec(p)![1]); return { ...ok, saved: true } }
+    order.push("start " + o.label)
+    await new Promise((done) => setTimeout(done, 20))
+    order.push("end " + o.label)
+    return "Done."
+  })
+  check("phase4-wave: implementers of one root from a manifest never run at once, each verified before the next",
+    order.join() === "start F1,end F1,verify F1,start F2,end F2,verify F2" && chained.result.every((x: any) => x.verdict === "clean"), order.join())
+  const review7 = readFileSync(join(dir, "phase7-review.js"), "utf8")
+  const withDossier = await run(review7, { ...reviewArgs, dossier: "/d/W.md" }, (p, o) => (o.label === "args" ? relay(p) : o.agentType ? sources[1][2] : { written: [] }))
+  check("phase7-review: the manifest form sets pluginRoot and dossier on every item", withDossier.calls.some((c) => c.prompt.includes('"log":{"dossier":"/d/W.md"')))
+  rmSync(tmp, { recursive: true, force: true })
 }
 
 // ---- phase4-wave, against a fake runtime ---------------------------------------------
@@ -266,6 +347,61 @@ const fakeWave = (prompt: string, opts: Opts) => {
   check("wave: phase-8 and phase-4-conditional both name the { pluginRoot, items } form and reportDir", [p8, p4].every((t) => t.includes('"items": [') && t.includes("reportDir")))
 }
 
+{
+  // Saved returns: the verifier prompts hold a payload path and a sum, never the report.
+  const said = "Done é 😀.\nNOTICED: none"
+  // `saved` answers the per-item wrapper, `from` marks a wave result taken from the saved file
+  const ok = { verdict: "clean", flags: [], returned_line: "r", saved: true, from: "saved" }
+  const answer = (p: string, o: Opts) => (o.agentType ? said : ok)
+  const r = await run(wave, [item("P1"), item("P2")], answer)
+  const wrappers = r.calls.filter((c) => !c.opts.agentType && c.prompt.includes("=== SPEC BEGIN ==="))
+  check("saved: the wave wrapper holds no report text and names payload and sum", wrappers.length === 1 && !wrappers[0].prompt.includes("Done é")
+    && wrappers[0].prompt.includes(`"saved":{"payload":"/wt/P1/.agent-staging/payloads/P1.md","sum":"${textSum(said)}"}`), wrappers[0]?.prompt)
+  check("saved: no warning and no log when the saved return is used", r.result.every((x: any) => x.warnings === undefined) && r.logs.length === 0)
+  // the hook saved nothing for P2: it is sent once more with its text, and counted
+  const prompts: string[] = []
+  const logs: string[] = []
+  const agentRun = await (async () => {
+    const body = wave.replace(/^export const meta = /, "const meta = ")
+    const agent = async (prompt: string, o: Opts) => {
+      if (o.agentType) return said
+      prompts.push(prompt)
+      return prompts.length === 1 ? { results: [{ label: "P1", ...ok }], unsaved: ["P2"] } : { results: [{ label: "P2", ...ok }] }
+    }
+    const fn = new AsyncFunction("agent", "parallel", "pipeline", "phase", "log", "args", body)
+    return (await fn(agent, (t: (() => unknown)[]) => Promise.all(t.map((f) => f())), null, () => {}, (m: string) => logs.push(m), [item("P1"), item("P2")])) as any[]
+  })()
+  check("saved: an unsaved return falls back to the pasted form, that return only", prompts.length === 2 && prompts[1].includes("Done é") && prompts[1].includes('"label":"P2"') && !prompts[1].includes('"label":"P1"'))
+  check("saved: the fallback is a warning, not a flag, and is counted in the log", agentRun[1].verdict === "clean" && agentRun[1].warnings?.join() === "return-not-saved"
+    && agentRun[0].warnings === undefined && logs.some((l) => l.startsWith("return-not-saved: 1 of 2")))
+  // the per-item wrapper (implementers sharing a tree) does the same
+  const shared = await run(wave, [item("P1"), item("P2", { root: "/wt/P1" })], (p, o) => (o.agentType ? said : p.includes("--saved-return") ? { verdict: "flagged", flags: [], returned_line: "", saved: false } : ok))
+  const first = shared.calls.filter((c) => !c.opts.agentType)[0]
+  check("saved: the per-item command names the sum and holds no report", first.prompt.includes(`--saved-return --return-sum '${textSum(said)}'`) && !first.prompt.includes("Done é"))
+  check("saved: per-item fallback pastes the report and warns", shared.result.every((x: any) => x.verdict === "clean" && x.warnings?.join() === "return-not-saved")
+    && shared.calls.filter((c) => c.prompt.includes("=== REPORT BEGIN ===")).length === 2)
+  // an older verify script ignores `saved`: its result is not marked, and the text is sent again
+  const sent: string[] = []
+  const older = new AsyncFunction("agent", "parallel", "pipeline", "phase", "log", "args", wave.replace(/^export const meta = /, "const meta = "))
+  const answered = (await older(async (prompt: string, o: Opts) => {
+    if (o.agentType) return said
+    sent.push(prompt)
+    return sent.length === 1 ? { results: [{ label: "P1", verdict: "clean", flags: [], returned_line: "old" }, { label: "P2", ...ok }] } : { results: [{ label: "P1", verdict: "clean", flags: [], returned_line: "r" }] }
+  }, (t: (() => unknown)[]) => Promise.all(t.map((f) => f())), null, () => {}, () => {}, [item("P1"), item("P2")])) as any[]
+  check("saved: a wave result not marked as from the saved file is resent with its text", sent.length === 2 && sent[1].includes("Done é") && !sent[1].includes('"label":"P2"')
+    && answered[0].returned_line === "r" && answered[0].warnings?.join() === "return-not-saved" && answered[1].warnings === undefined)
+  // a saved form with an empty line or no `saved` is never a result
+  for (const answered of [{ verdict: "flagged", flags: [], returned_line: "", saved: true }, { verdict: "clean", flags: [], returned_line: "r" }]) {
+    const half = await run(wave, [item("P1"), item("P2", { root: "/wt/P1" })], (p, o) => (o.agentType ? said : p.includes("--saved-return") ? answered : ok))
+    check("saved: a per-item answer without saved and a line falls back to the pasted form", half.result.every((x: any) => x.verdict === "clean" && x.warnings?.join() === "return-not-saved"), JSON.stringify(half.result))
+  }
+  const warned = await run(wave, [item("P1", { warnings: ["no-contract-hash-check"] })], answer)
+  check("saved: an item's own warning is in its result", warned.result[0].warnings?.join() === "no-contract-hash-check", JSON.stringify(warned.result))
+  // a dead agent has nothing saved to read
+  const dead = await run(wave, [item("P1")], (p, o) => (o.agentType ? null : ok))
+  check("saved: a dead agent asks for no saved return", dead.calls.every((c) => !c.prompt.includes('"saved"') && !c.prompt.includes("--saved-return")))
+}
+
 // ---- phase7-review ------------------------------------------------------------------
 const review = readFileSync(join(dir, "phase7-review.js"), "utf8")
 const lens = (name: string) => ({ lens: name, label: `r1 ${name}`, payloadPath: `/x/.agent-staging/payloads/rv-${name}.md`, payloadSha256: `sha-${name}`, round: 1, reportDir: "/x/.agent-staging/reviews" })
@@ -422,11 +558,29 @@ const fakeReview = (prompt: string, opts: Opts) => {
     const withRoot = (n: string) => ({ ...lens(n), pluginRoot: "/plugin" })
     const batch = await run(review, [withRoot("architecture"), withRoot("style")], (p, o) => {
       if (o.agentType) return fakeReview(p, o)
-      return { written: ["/x/.agent-staging/reviews/r1_architecture.md"] }
+      return { written: ["/x/.agent-staging/reviews/r1_architecture.md"], from_saved: ["r1 architecture", "r1 style"] }
     })
     const keepers = batch.calls.filter((c) => !c.opts.agentType)
-    check("review: one keeper spawn writes every document", keepers.length === 1 && keepers[0].prompt.includes("scripts/verify_wave.py") && keepers[0].prompt.includes(doc))
+    check("review: one keeper spawn writes every document, from the saved return and not from pasted text", keepers.length === 1 && keepers[0].prompt.includes("scripts/verify_wave.py")
+      && !keepers[0].prompt.includes("# Change requests") && keepers[0].prompt.includes('"saved":{"payload":"/x/.agent-staging/payloads/rv-architecture.md","sum":"' + textSum(doc) + '","field":"document"}'))
     check("review: batch keep reports the path", batch.result[0].document_path === "/x/.agent-staging/reviews/r1_architecture.md")
+  }
+  {
+    // the hook saved no document: the keeper writes it from pasted text, and says so
+    const withRoot = (n: string) => ({ ...lens(n), pluginRoot: "/plugin" })
+    const path = "/x/.agent-staging/reviews/r1_architecture.md"
+    const fb = await run(review, [withRoot("architecture"), withRoot("style")], (p, o) => {
+      if (o.agentType) return fakeReview(p, o)
+      return p.includes('"saved":{') ? { written: [], unsaved: ["r1 architecture"] } : { written: [path] }
+    })
+    const keepers = fb.calls.filter((c) => !c.opts.agentType)
+    check("review: an unsaved document falls back to one pasted batch with a warning", keepers.length === 2 && keepers[1].prompt.includes(doc) && !keepers[1].prompt.includes('"log"')
+      && fb.result[0].document_path === path && fb.result[0].warnings?.join() === "return-not-saved" && fb.result[1].warnings === undefined && fb.logs.some((l) => l.startsWith("return-not-saved: 1 ")))
+    // an older verify script reports the path of an empty document and marks nothing: the text is sent again
+    const old = await run(review, [withRoot("architecture")], (p, o) => (o.agentType ? fakeReview(p, o) : { written: [path] }))
+    const again = old.calls.filter((c) => !c.opts.agentType)
+    check("review: a document not marked as from the saved file is written again from its text", again.length === 2 && again[1].prompt.includes(doc)
+      && old.result[0].document_path === path && old.result[0].warnings?.join() === "return-not-saved")
   }
   check("review: a dead lens is 'died', never PASS", by("performance").verdict === "died" && by("performance").crs.length === 0)
   check("review: the compact result holds no document text", !JSON.stringify(result).includes("# Change requests"))
@@ -452,7 +606,7 @@ const fakeReview = (prompt: string, opts: Opts) => {
     const logging = (n: string) => ({ ...lens(n), pluginRoot: "/plugin", dossier: "/x/.discovery/dossiers/W-1-x.md" })
     const lg = await run(review, [logging("noted"), logging("style"), logging("notedbullets")], (p, o) => {
       if (o.agentType) return fakeReview(p, o)
-      return { written: ["/x/.agent-staging/reviews/r1_notedbullets.md"], logged: ["r1 noted", "r1 notedbullets"] }
+      return { written: ["/x/.agent-staging/reviews/r1_notedbullets.md"], from_saved: ["r1 notedbullets"], logged: ["r1 noted", "r1 notedbullets"] }
     })
     const keeper = lg.calls.filter((c) => !c.opts.agentType)
     check("review: one keeper logs the NOTICED lines of every lens, a PASS lens included, and writes the documents",
@@ -475,7 +629,7 @@ const fakeReview = (prompt: string, opts: Opts) => {
     {
       // Objections: the keeper logs one OBJECTION line each, and the REVIEW-LENS facts name their ids, so that the
       // fact gate (scripts/fact_gate.py) can demand the line of each.
-      const ob = await run(review, [logging("architecture")], (p, o) => (o.agentType ? fakeReview(p, o) : { written: ["/x/.agent-staging/reviews/r1_architecture.md"], logged: ["r1 architecture"] }))
+      const ob = await run(review, [logging("architecture")], (p, o) => (o.agentType ? fakeReview(p, o) : { written: ["/x/.agent-staging/reviews/r1_architecture.md"], from_saved: ["r1 architecture"], logged: ["r1 architecture"] }))
       const kp = ob.calls.filter((c) => !c.opts.agentType)
       const got = ob.result[0]
       check("review: each objection carries the build-log line the fact gate reads",
