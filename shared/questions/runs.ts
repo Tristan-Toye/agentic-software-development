@@ -1122,6 +1122,19 @@ function startScan(questions: () => Question[], build: (q: Question[]) => Promis
   }).catch(() => { lastScan = 0 }).finally(() => { inflight = null })
 }
 /**
+ * The runs of the last scan, as scanned: no live store read, no follow-up or PR-blocker work, so it costs nothing next to
+ * `getRuns` (which builds the whole live view on every call: 1-15 s under load, and `fresh` waits for the first scan of
+ * the process, 57-74 s measured). For a caller that only needs where a run lives (id, repo, worktree, main, runner root),
+ * such as the visual-review routes. A rescan starts in the background when the scan is older than 30 s; it waits only
+ * when there is no scan at all, not even the copy read back from disk.
+ */
+export async function scannedRuns(questions: () => Question[], opts: { build?: (q: Question[]) => Promise<RunsView> } = {}): Promise<Run[]> {
+  const build = opts.build ?? buildRuns   // a test seam
+  if (!inflight && Date.now() - lastScan > 30_000) startScan(questions, build)
+  if (inflight && !cached.scannedAt) await inflight
+  return cached.runs
+}
+/**
  * Cached view; a rescan starts in the background when older than 30 s, and every caller shares the one in flight.
  * A restart serves the disk copy at once with `refreshing: true`. `fresh` is for a caller that acts on the view (run
  * control, merge, routing): it waits for the first scan of this process, so it never acts on the disk copy.

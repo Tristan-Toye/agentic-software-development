@@ -125,3 +125,32 @@ test("a run whose live store fails (or comes back empty) keeps its scanned state
   const w = await getRuns(() => [], { fresh: true, build, live: () => Promise.resolve(undefined as any) })
   expect(w.runs.length).toBe(1)
 })
+
+test("scannedRuns serves the persisted scan at once, never waits for the build and never builds the live view", async () => {
+  const { scannedRuns } = await freshRuns("scanned")
+  const g = gate()
+  let built = 0
+  const build = async (_q: any) => { built++; await g.p; return { ...seeded, scannedAt: "later" } }
+  const t0 = Date.now()
+  const runs = await scannedRuns(() => [], { build })
+  expect(Date.now() - t0).toBeLessThan(500)   // the build is still gated shut: this is the disk copy
+  expect(runs.map((r) => r.id)).toEqual(["W-1"])
+  expect(built).toBe(1)
+  // Further calls share the build in flight; none starts another.
+  await scannedRuns(() => [], { build })
+  expect(built).toBe(1)
+  g.open()
+})
+
+test("scannedRuns waits for the first scan only when there is no scan at all", async () => {
+  rmSync(join(dir, "vc", "runs.json"))
+  try {
+    const { scannedRuns } = await freshRuns("noscan")
+    const g = gate()
+    const build = async (_q: any) => { await g.p; return { ...seeded, scannedAt: "first" } }
+    const call = scannedRuns(() => [], { build })
+    await Bun.sleep(50)
+    g.open()
+    expect((await call).map((r) => r.id)).toEqual(["W-1"])
+  } finally { writeFileSync(join(dir, "vc", "runs.json"), JSON.stringify(seeded)) }
+})
