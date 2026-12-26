@@ -13,7 +13,12 @@ beside each screenshot and from the image files. The phase is references/work-on
 - agreement: each `label: value` of a `## Proof scenario` entity, wherever a capture shows the entity and the
   label. Only warns: page text does not say which value belongs to which label.
 
-A text that was not saved warns. The last three run on `after` and `replay` bundles only (the base shows the
+- settled: no shot carries a `settle` warning of the driver, and no page text shows a busy state ("Loading…")
+  unless its shot says `"busy": true`. Blocks.
+- duplicate: two shots in a row of one flow and viewport are identical although a click, fill or other changing
+  step ran between them. Blocks, on every bundle that records its steps.
+
+A text that was not saved warns. `expect`, `same image` and `agreement` run on `after` and `replay` bundles only (the base shows the
 state before the change), and not on a bundle whose manifest has no `flows` (written before these checks).
 """
 from __future__ import annotations
@@ -26,6 +31,9 @@ import sys
 import tempfile
 
 NEAR = 40  # characters after a label within which its value must start
+# A state, not a word: "Loading dock" is a name, so the text needs its ellipsis.
+BUSY_TEXT = re.compile(r"\b(?:Loading|Searching|Saving|Compiling|Rendering)\b(?: [\w'-]+){0,4} ?(?:…|\.\.\.)", re.I)
+RECAPTURE = 'capture again, or mark a shot that is meant to show this with "busy": true'
 
 
 def squash(text: str) -> str:
@@ -138,7 +146,38 @@ def digest(path: str) -> str | None:
         return hashlib.sha256(fh.read()).hexdigest()
 
 
-def same_image_problems(bundle: str, captured: list) -> tuple[list[str], list[str]]:
+def settle_problems(captured: list, new_driver: bool) -> list[str]:
+    """Shots taken before the page was ready. The text is read only of a bundle the settling driver wrote."""
+    problems = []
+    for f, text in captured:
+        if f.get("settle"):
+            problems.append(f"{f['file']}: taken before the page settled ({'; '.join(f['settle'])}); {RECAPTURE}")
+        elif new_driver and text and not f.get("busy"):
+            hit = BUSY_TEXT.search(text)
+            if hit:
+                problems.append(f"{f['file']}: the page text shows a busy state {snippet(text, hit.start())}; {RECAPTURE}")
+    return problems
+
+
+def duplicate_problems(bundle: str, captured: list) -> tuple[list[str], set[str]]:
+    """Consecutive shots of one flow and viewport that are identical around a step that changes the page. Returns
+    the problems and the files they name."""
+    problems, named, last = [], set(), {}
+    for f, _ in captured:
+        key = (f.get("flow"), f.get("viewport"))
+        sha = digest(os.path.join(bundle, f["file"]))
+        previous = last.get(key)
+        last[key] = (f, sha)
+        if not (previous and sha and previous[1] == sha and f.get("actions")) or f.get("unchanged"):
+            continue
+        problems.append(f"{previous[0]['file']} and {f['file']}: duplicate, the same image although "
+                        f"{', '.join(f['actions'])} ran between them; wait for the result of the step and capture again, "
+                        'or mark the second shot with "unchanged": true')
+        named |= {previous[0]["file"], f["file"]}
+    return problems, named
+
+
+def same_image_problems(bundle: str, captured: list, reported: set[str]) -> tuple[list[str], list[str]]:
     groups: dict = {}
     for f, _ in captured:
         sha = digest(os.path.join(bundle, f["file"]))
@@ -147,7 +186,7 @@ def same_image_problems(bundle: str, captured: list) -> tuple[list[str], list[st
     problems, warnings = [], []
     for group in groups.values():
         unmarked = [f for f in group if not f.get("unchanged")]
-        if len(unmarked) < 2:
+        if len(unmarked) < 2 or all(f["file"] in reported for f in unmarked):
             continue
         names = " and ".join(f["file"] for f in unmarked)
         if len({(f.get("flow"), f.get("viewport")) for f in unmarked}) < len(unmarked):
@@ -213,10 +252,13 @@ def set_problems(bundle: str, manifest: dict, forbid_text: list[str], rows: list
                  before: str | None = None) -> tuple[list[str], list[str]]:
     captured = shots(bundle, manifest)
     problems, warnings = forbidden_problems(captured, forbid_text)
+    problems += settle_problems(captured, "ui" in manifest)
+    duplicates, reported = duplicate_problems(bundle, captured)
+    problems += duplicates
     if manifest.get("phase") == "before" or "flows" not in manifest:
         return problems, warnings
     flows = manifest["flows"]
-    for bad, warn in (expected_problems(captured, flows), same_image_problems(bundle, captured),
+    for bad, warn in (expected_problems(captured, flows), same_image_problems(bundle, captured, reported),
                       before_problems(bundle, captured, before) if before else ([], [])):
         problems += bad
         warnings += warn
@@ -309,6 +351,32 @@ def selftest() -> int:
         check("before: one equal shot warns", p == [] and "before and after" in "".join(w), (p, w))
         check("before: marked shots pass", against([b"1"], [b"1"], extra={"unchanged": True})[0] == [])
         check("before: a base written by the old version only warns", against([b"1"], [b"1"], flows_key=False)[0] == [])
+
+        p = run(bundle(("a", "x", b"1", {"settle": ["busy text \"Loading…\""]}), phase="before"))[0]
+        check("settle: a warning of the driver fails the bundle, the base too",
+              len(p) == 1 and "a-s0-desktop.png" in p[0] and "Loading…" in p[0] and "capture again" in p[0], p)
+
+        def busy(text, **extra):
+            return run({**bundle(("a", text, b"1", extra)), "ui": {}})[0]
+
+        check("busy text: a state in the page text fails",
+              all(len(busy(t)) == 1 for t in ("Orders Loading…", "Loading sourcing... Filter", "Saving…")))
+        check("busy text: a word without an ellipsis, and a shot marked busy, pass",
+              busy("Loading dock 3") == [] and busy("Savings…") == [] and busy("Saving…", busy=True) == [])
+        check("busy text: not read on a bundle of the old driver", run(bundle(("a", "Loading…", b"1", {})))[0] == [])
+
+        click = {"actions": ["click"]}
+        p = run(bundle(("a", "x", b"same", {}), ("a", "x", b"same", click), phase="before"))[0]
+        check("duplicate: equal shots around a click fail, the base too",
+              len(p) == 1 and "duplicate" in p[0] and "click ran between" in p[0], p)
+        p = run(bundle(("a", "x", b"same", {}), ("a", "x", b"same", click)))[0]
+        check("duplicate: reported once, not again as the same image", len(p) == 1 and "duplicate" in p[0], p)
+        check("duplicate: no step between, a marked shot, another image or another flow passes on the base",
+              all(run(bundle(*e, phase="before"))[0] == [] for e in (
+                  [("a", "x", b"same", {}), ("a", "x", b"same", {"actions": []})],
+                  [("a", "x", b"same", {}), ("a", "x", b"same", {**click, "unchanged": True})],
+                  [("a", "x", b"1", {}), ("a", "x", b"2", click)],
+                  [("a", "x", b"same", {}), ("b", "x", b"same", click)])))
 
         good = "Invoice INV-7 Total €120 Status Paid"
         check("agreement: matching figures pass",
