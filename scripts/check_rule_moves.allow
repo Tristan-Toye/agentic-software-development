@@ -611,6 +611,13 @@ The fix packages stay disjoint, as Phase 4's are: a path two fix packages
 Fix implementers that share `X` run one after another inside the workflow
 Every fix implementer works in `X` directly
 
+# the scripts apply the gates file's `autofix:` line at commit and merge; no formatter is run by hand
+**An autofix line for blind test files (#859).**
+Write the repository's own fixer as one line, `autofix: <command> {files}`
+format each aut
+Commit through `gate_commit.py --root X --paths <TEST_PATHS> -m MESSAGE`
+Without the line, run the repository's lint `--fix` and formatter
+
 # the checklist write command names its --from-file argument; the sentence is otherwise unchanged
 Write it as the artefact `python3 scripts/build_records.py checklist write <dossier>` (one
 

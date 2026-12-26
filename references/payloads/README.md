@@ -262,10 +262,9 @@ or no specific field at all.
   command that shows it (`git worktree list`, `test -f`, the command itself);
   a claim you cannot check that cheaply is written as an instruction
   (`work-on.md` Phase 4).
-- **You format a blind author's files in the commit that lands them.** The
-  test author cannot run the formatter; run it yourself over exactly
-  the named files — single-file invocation, never package-wide — inside that
-  commit, never a later one.
+- **A blind author's files are formatted in the commit that lands them.** The
+  test author cannot run the formatter; `gate_commit.py --autofix <gates
+  file>` runs it over exactly the committed files.
 - **Exact-path ownership is checked at commit time, mechanically.** The
   author's edit map admits the whole test family; its commitment is narrower.
   After `.agent-staging/` is deleted, diff the worktree's changes against the

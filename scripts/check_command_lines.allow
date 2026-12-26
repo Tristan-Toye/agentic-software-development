@@ -12,3 +12,4 @@ references/work-on/phase-8.md | verify_return.py | --branch is missing  # --snap
 references/work-on/phase-8.md | verify_return.py | --base is missing  # --snapshot needs --root alone
 references/work-on/phase-3-conditional.md | vr_promote.py | --stem is missing  # --write-previews takes no --stem
 references/visual-review/README.md | vr_promote.py | --stem is missing  # --write-previews takes no --stem
+skills/quick-fix/SKILL.md | gate_commit.py | -m is missing  # --format-only makes no commit, so it takes no message

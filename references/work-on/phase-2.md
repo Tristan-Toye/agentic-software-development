@@ -501,12 +501,15 @@ This is the step everything else depends on.
    when: it is skipped while the tree holds contract docs, and once the strip has
    run it joins every round check, whatever its kind or paths: the round check
    before the first push (Phase 6) and after every fix round (Phase 7).
-   **An autofix line for blind test files (#859).** Blind test authors cannot
-   run the repository's linter or formatter. Write the repository's own fixer
-   as one line, `autofix: <command> {files}` (`pnpm exec eslint --fix {files}`
-   then the formatter, as one command), and `run_gates.py --round
-   --affected-since` runs it on the changed test files before the gates, so
-   only the findings it cannot fix reach Phase 6.
+   **An autofix line (#859).** A gates file with a format gate carries one line
+   `autofix: <command> {files}`: it holds the repository's formatter in write
+   mode, not a linter's fix mode, and skips file types it does not know
+   (`pnpm exec prettier --write --ignore-unknown {files}`). `--from-workflow`
+   does not write it: add it, unless the profile's `gates.autofix` names the
+   command. `gate_commit.py` (`--gates`, or `--autofix <gates file>`, which runs
+   no gate) applies it to the files of the commit, `merge_packages.py` to the
+   files a merge brought in, and `run_gates.py --round --affected-since` to the
+   changed test files. Do not run the formatter by hand.
    **Repository-wide checks are gates whatever the work packages touch.** Read
    every CI job, not only the touched projects' builds and tests: an
    architecture or convention suite, a repository-wide infra plan or validate

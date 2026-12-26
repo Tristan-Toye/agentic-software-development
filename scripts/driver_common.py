@@ -325,6 +325,23 @@ def derive_dossier(root: str, wt: str | None) -> str | None:
     return None
 
 
+GATES_LINE = re.compile(r"^\s*[-*]?\s*GATES:\s*(?:(none)\b|(\S+)\s+\u2014)", re.M)
+
+
+def dossier_gates_file(dossier_text: str, dossier_id: str | None, roots: list[str]) -> str | None:
+    """The run's gates file: the newest `GATES:` line wins, `GATES: none` means none, and with no line it is
+    `.discovery/analysis/gates-<ID>.txt`. Looked up under each of `roots`; None when it is not on disk."""
+    found = GATES_LINE.findall(dossier_text)
+    if found:
+        none, name = found[-1]
+        rel = None if none else name.strip("`")
+    else:
+        rel = os.path.join(".discovery", "analysis", f"gates-{dossier_id}.txt") if dossier_id else None
+    if not rel or rel.lower() == "none":
+        return None
+    return next((p for p in (os.path.join(base, rel) for base in roots) if os.path.isfile(p)), None)
+
+
 def sh(cmd: list[str] | str, cwd: str | None = None, timeout: int = 900, shell: bool = False) -> tuple[int, str]:
     """Run one command; (exit code, stdout+stderr). A command that cannot start
     or times out is a surprise, never a silent empty result."""
@@ -642,6 +659,16 @@ def selftest() -> int:
             rc = d.finish(1)
         c("finish writes the evidence file", rc == 1 and d.evidence_path and os.path.isfile(d.evidence_path)
           and "driver-evidence" in d.evidence_path)
+    with tempfile.TemporaryDirectory() as tmp:
+        fixture_write(tmp, ".discovery/analysis/gates-W-9.txt", "a: true\n")
+        fixture_write(tmp, "old.txt", "a: true\n")
+        default = os.path.join(tmp, ".discovery", "analysis", "gates-W-9.txt")
+        line = "- GATES: old.txt \u2014 1 gates\n"
+        c("gates file: no line takes the default", dossier_gates_file("x\n", "W-9", [tmp]) == default)
+        c("gates file: the newest line wins, `none` means none, a run line is no file line",
+          dossier_gates_file(line + "- GATES: run green on abc \u2014 1 passed\n", "W-9", [tmp]) == os.path.join(tmp, "old.txt")
+          and dossier_gates_file(line + "- GATES: none \u2014 nothing to gate\n", "W-9", [tmp]) is None
+          and dossier_gates_file(line + "- GATES: gone.txt \u2014 2 gates\n", "W-9", [tmp]) is None)
     return c.report()
 
 

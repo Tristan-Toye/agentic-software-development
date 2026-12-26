@@ -139,11 +139,17 @@ named, in a full run (no `--round`), or with `full`. A gate with its own `[paths
 that runs a repository script is skipped and prints a `WARNING`. It never reads or writes
 the whole-list receipt. The full mode (no `--round`) stays for /stub.
 
-An optional `autofix: COMMAND` line in the gates file (`autofix: pnpm exec eslint --fix {files}`; `{files}`
-is replaced by the shell-quoted changed test files, else they are appended) runs once, before the gates, in
+An optional `autofix: COMMAND` line in the gates file holds the repository's formatter in write mode
+(`autofix: pnpm exec prettier --write --ignore-unknown {files}`; `{files}` is replaced by the shell-quoted
+files, else they are appended). Without the line the profile's `gates.autofix` is the command. It runs once, before the gates, in
 `--round --affected-since REV`, on the changed test files (`*.test.*`, `*.spec.*`, `test_*.py`, `tests/`, ...).
-Blind test authors cannot run the linter: the repository's own autofix and formatter fix what they can, and
-the lint gate then reports only what is left. It prints `AUTOFIX: ...`; a failing autofix does not fail the run.
+Blind test authors cannot run the formatter, so the script does. It prints `AUTOFIX: ...`; a failing autofix does not fail the run.
+
+The same line formats at commit and merge: `gate_commit.py` (`--gates` or `--autofix`) runs it on the files of
+the commit, `merge_packages.py` on the owned files a merge brought in. Both pass exactly those files, so the
+command must take file arguments. No other file is written; a change seen elsewhere is named (`also
+changed: ..., left as is`). `--list`, `--ci-coverage`,
+`--compile-lint-only` and `--from-workflow` warn when a format gate has neither.
 
 # Contract docs and lint: --contract-docs auto|defer|strict
 
@@ -1143,7 +1149,7 @@ def local_skip(cmd: str, name: str, skip_globs: list[str]) -> str | None:
     return None
 
 
-def from_workflow(paths: list[str], skip_globs: list[str] | None = None) -> int:
+def from_workflow(paths: list[str], skip_globs: list[str] | None = None, root: str = ".") -> int:
     try:
         gates, unsafe, ci = derive_gates(paths)
     except WorkflowError as err:
@@ -1170,6 +1176,9 @@ def from_workflow(paths: list[str], skip_globs: list[str] | None = None) -> int:
     for line in unsafe:
         print(line)
     print(summary.replace("# ", "run_gates: ", 1), file=sys.stderr)
+    warning = autofix_missing_warning([{"name": n, "command": c} for n, c in gates], "", root)
+    if warning:
+        print(warning, file=sys.stderr)
     if not gates:
         print("run_gates: no gate could be derived", file=sys.stderr)
         return 2
@@ -1191,7 +1200,7 @@ def _cover_pieces(cmd: str) -> set[str]:
     return out
 
 
-def ci_coverage(gates_file: str, workflows: list[str], skip_globs: list[str]) -> int:
+def ci_coverage(gates_file: str, workflows: list[str], skip_globs: list[str], root: str = ".") -> int:
     try:
         with open(gates_file, encoding="utf-8") as fh:
             local = parse_gates(fh.read())
@@ -1216,6 +1225,10 @@ def ci_coverage(gates_file: str, workflows: list[str], skip_globs: list[str]) ->
             gaps += 1
             print(f"CI-GAP: {name}: {cmd}")
     print(f"CI-COVERAGE: {covered} of {n} covered, {gaps} gap(s)")
+    with open(gates_file, encoding="utf-8") as fh:
+        warning = autofix_missing_warning(local, fh.read(), root)
+    if warning:
+        print(warning)
     return EXIT_CI_GAP if gaps else 0
 
 
@@ -1242,11 +1255,30 @@ def parse_autofix(text: str) -> str | None:
     return None
 
 
+def _as_argument(path: str) -> str:
+    """PATH as a command argument that no tool reads as an option."""
+    return shlex.quote("./" + path if path.startswith("-") else path)
+
+
 def autofix_command(command: str, files: list[str]) -> str:
     """COMMAND with `{files}` replaced by the shell-quoted files, else the files appended."""
-    import shlex
-    quoted = " ".join(shlex.quote(f) for f in files)
+    quoted = " ".join(_as_argument(f) for f in files)
     return command.replace("{files}", quoted) if "{files}" in command else f"{command} {quoted}"
+
+
+def autofix_batches(command: str, files: list[str], limit: int = 60_000) -> list[list[str]]:
+    """FILES in groups whose command stays under `limit` bytes: one argument of `bash -c` has a system cap."""
+    room = (limit - len(command.encode())) // max(command.count("{files}"), 1)
+    out: list[list[str]] = []
+    size = 0
+    for f in files:
+        n = len(_as_argument(f).encode()) + 1
+        if not out or size + n > room:
+            out.append([])
+            size = 0
+        out[-1].append(f)
+        size += n
+    return out
 
 
 def run_autofix(root: str, command: str, changed: list[str], env: dict, env_script: str | None) -> bool:
@@ -1256,10 +1288,133 @@ def run_autofix(root: str, command: str, changed: list[str], env: dict, env_scri
     if not files:
         print("AUTOFIX: no changed test files; nothing to fix")
         return False
-    res = run_gate(autofix_command(command, files), root, None, env, env_script)
-    print(f"AUTOFIX: ran on {len(files)} changed test file(s) before the gates (exit {res['rc']}); "
+    _, lines, rc = format_files(root, command, files, env, env_script)
+    print(f"AUTOFIX: ran on {len(files)} changed test file(s) before the gates (exit {rc}); "
           "findings it cannot fix are left to the lint gate")
+    for line in lines:
+        if "warning" in line:
+            print(line)
     return True
+
+
+def status_entries(root: str, paths: list[str] | None = None) -> dict[str, str]:
+    """{path: XY} of `git status`, under `paths` (literal) or the whole tree; a rename is its new path."""
+    spec = ["--", *(":(literal)" + p for p in paths)] if paths else []
+    fields = iter((_git_raw(root, "status", "--porcelain", "-z", "--untracked-files=all", *spec) or "").split("\0"))
+    out: dict[str, str] = {}
+    for field in fields:
+        if field:
+            out[field[3:]] = field[:2]
+            if field[0] in "RC":
+                next(fields, None)  # the old name
+    return out
+
+
+def _file_bytes(root: str, rel: str) -> bytes | None:
+    full = os.path.join(root, rel)
+    if os.path.islink(full) or not os.path.isfile(full):
+        return None
+    with open(full, "rb") as fh:
+        return fh.read()
+
+
+def _put_file(root: str, rel: str, data: bytes) -> None:
+    with open(os.path.join(root, rel), "wb") as fh:
+        fh.write(data)
+
+
+def profile_autofix(root: str) -> str | None:
+    """The profile key `gates.autofix` of ROOT's repository, None when unset or the profile does not load."""
+    try:
+        import repo_profile
+        return (repo_profile.load(root).get("gates") or {}).get("autofix") or None
+    except Exception as err:  # noqa: BLE001 - formatting never blocks
+        print(f"AUTOFIX: warning: the profile does not load ({err})")
+        return None
+
+
+def autofix_line(gates_file: str | None, root: str | None = None) -> str | None:
+    """The autofix command in force: the gates file's `autofix:` line, else the profile's `gates.autofix`."""
+    if gates_file and os.path.isfile(gates_file):
+        with open(gates_file, encoding="utf-8") as fh:
+            line = parse_autofix(fh.read())
+        if line:
+            return line
+    return profile_autofix(root) if root else None
+
+
+def _run_formatter(command: str, root: str, env: dict, env_script: str | None, timeout: float) -> int | None:
+    """Exit code of COMMAND, None on a timeout. It runs in its own session, so a timeout (or our own exit)
+    kills every process it started and nothing keeps writing."""
+    proc = subprocess.Popen(["bash", "-c", gate_script(command, env_script)], cwd=root, env=env,
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            start_new_session=True)
+    try:
+        return proc.wait(timeout)
+    except subprocess.TimeoutExpired:
+        return None
+    finally:
+        if proc.poll() is None:
+            with contextlib.suppress(OSError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+
+
+def format_files(root: str, command: str, files: list[str], env: dict | None = None, env_script: str | None = None,
+                 timeout: float = 600) -> tuple[list[str], list[str], int | None]:
+    """Run the autofix on exactly FILES: (the files it changed, `AUTOFIX:` lines, exit code, None on a timeout).
+    Deleted files, links, paths outside `root` and the pipeline's own files are left out. No other file is
+    written: a change seen elsewhere (the command's or another writer's) is only named. A failing command only
+    warns; after a timeout FILES are put back, a killed formatter can leave one half written."""
+    real = os.path.realpath(root)
+    todo = [f for f in dict.fromkeys(files)
+            if _file_bytes(root, f) is not None and not path_matches(f, PIPELINE_PATHS)
+            and os.path.realpath(os.path.join(root, f)).startswith(real + os.sep)]
+    if not todo:
+        return [], [], 0
+    before = {f: _file_bytes(root, f) for f in todo}
+
+    def others() -> dict:
+        return {f: (xy, _file_bytes(root, f)) for f, xy in status_entries(root).items() if f not in before}
+
+    was = others()
+    rc: int | None = 0
+    for batch in autofix_batches(command, todo):
+        code = _run_formatter(autofix_command(command, batch), root, env or gate_env(None), env_script, timeout)
+        if code is None:
+            rc = None
+            break
+        rc = rc or code
+    now = others()
+    also = sorted(f for f in {*was, *now}
+                  if was.get(f) != now.get(f) and not (f not in was and now[f][0] == "??"))
+    changed = []
+    for f in todo:
+        data = _file_bytes(root, f)
+        if data is None or (rc is None and data != before[f]):  # a formatter never deletes
+            _put_file(root, f, before[f])
+        elif data != before[f]:
+            changed.append(f)
+    lines = [f"AUTOFIX: {len(changed)} file(s) reformatted"] if changed else []
+    if rc is None:
+        lines.append("AUTOFIX: warning: the autofix command timed out; its files are as they were; the gates decide")
+    elif rc != 0:
+        lines.append(f"AUTOFIX: warning: the autofix command exited {rc}; the gates decide")
+    if also:
+        lines.append(f"AUTOFIX: warning: also changed: {', '.join(also[:3])}"
+                     + (f" (+{len(also) - 3} more)" if len(also) > 3 else "") + ", left as is")
+    return changed, lines, rc
+
+
+def autofix_missing_warning(gates: list[dict], text: str, root: str | None = None) -> str | None:
+    """A warning when a gates file has a format gate and neither it nor the profile names an autofix."""
+    if parse_autofix(text) or (root and profile_autofix(root)):
+        return None
+    names = [g["name"] for g in gates if infer_kind(g) == "format"]
+    if not names:
+        return None
+    return (f"run_gates: WARNING: format gate {', '.join(names[:3])} and no `autofix:` line: add "
+            "`autofix: <formatter write command> {files}`, so commits and merges are formatted by the scripts")
 
 
 def parse_gates(text: str) -> list[dict]:
@@ -1687,11 +1842,11 @@ def main(argv: list[str]) -> int:
     if args.detach:
         return detach(argv, args)
     if args.from_workflow:
-        return from_workflow(args.from_workflow, args.skip_step)
+        return from_workflow(args.from_workflow, args.skip_step, args.root)
     if not args.gates_file:
         ap.error("GATES_FILE is required unless --selftest")
     if args.ci_coverage:
-        return ci_coverage(args.gates_file, args.ci_coverage, args.skip_step)
+        return ci_coverage(args.gates_file, args.ci_coverage, args.skip_step, args.root)
 
     try:
         with open(args.gates_file, encoding="utf-8") as fh:
@@ -1717,6 +1872,9 @@ def main(argv: list[str]) -> int:
             paths = f"  [paths: {','.join(g['paths'])}] ({g['paths_src']})" if g["paths"] else ""
             kind = f"  [kind: {infer_kind(g) or 'unknown'}]"
             print(f"{g['name']}: {g['command']}{needs}{paths}{kind}")
+        warning = autofix_missing_warning(gates, gates_text, args.root)
+        if warning:
+            print(warning, file=sys.stderr)
         return 0
 
     state = git_state_in_progress(os.path.abspath(args.root))
@@ -1760,6 +1918,8 @@ def _run_selected(args: argparse.Namespace, gates: list[dict], gates_text: str, 
         return 0
 
     autofix = parse_autofix(gates_text)
+    if args.round_check and args.affected_since:
+        autofix = autofix or profile_autofix(root)
     if autofix and args.round_check and args.affected_since and fingerprint:
         af_changed = changed_paths(root, args.affected_since, fingerprint[0])
         if af_changed and run_autofix(root, autofix, af_changed, build_slots.held_env(gate_env(args.path_prepend)),
@@ -1773,6 +1933,9 @@ def _run_selected(args: argparse.Namespace, gates: list[dict], gates_text: str, 
         skip_reason.update(cl_skips)
         print("run_gates: contract commit: compile and lint gates only"
               + (f"; kind unknown, running anyway: {', '.join(unknown_kind)}" if unknown_kind else ""))
+        warning = autofix_missing_warning(gates, gates_text, root)
+        if warning:
+            print(warning)
     entries: list[tuple[str, str]] = []
     if args.round_check:
         wanted_tests = {x.strip() for x in args.round_tests.split(",") if x.strip()}
@@ -2609,6 +2772,84 @@ def selftest_cases() -> int:
             with contextlib.redirect_stdout(buf):
                 ran = run_autofix(atd, "exit 9", ["src.ts"], dict(os.environ), None)
             check("autofix with no changed test file runs nothing", not ran and "no changed test files" in buf.getvalue())
+        with tempfile.TemporaryDirectory() as ftd:
+            def fgit(*a: str) -> None:
+                subprocess.run(["git", "-C", ftd, "-c", "user.name=t", "-c", "user.email=t@example.com",
+                                "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *a], check=True,
+                               capture_output=True)
+
+            def fput(rel: str, text: str) -> None:
+                os.makedirs(os.path.dirname(os.path.join(ftd, rel)), exist_ok=True)
+                with open(os.path.join(ftd, rel), "w", encoding="utf-8") as fh:
+                    fh.write(text)
+
+            def fread(rel: str) -> str:
+                with open(os.path.join(ftd, rel), encoding="utf-8") as fh:
+                    return fh.read()
+
+            fgit("init", "-q")
+            for rel in ("a.txt", "clean.txt", "theirs.txt", "gone.txt", ".discovery/d.md"):
+                fput(rel, "x  \n")
+            fgit("add", "-A", "-f")
+            fgit("commit", "-q", "-m", "base")
+            fput("theirs.txt", "their edit  \n")
+            os.remove(os.path.join(ftd, "gone.txt"))
+            os.symlink("clean.txt", os.path.join(ftd, "link.txt"))
+            fput("a.txt", "a  \n")
+            fmt = "sed -i.bak 's/ *$//' {files} && rm -f ./*.bak"
+            changed, lines, _ = format_files(ftd, fmt, ["a.txt", "gone.txt", "link.txt", ".discovery/d.md"])
+            check("format_files: only the given regular files are formatted, one AUTOFIX line",
+                  changed == ["a.txt"] and lines == ["AUTOFIX: 1 file(s) reformatted"] and fread("a.txt") == "a\n"
+                  and fread("clean.txt") == "x  \n" and fread(".discovery/d.md") == "x  \n"
+                  and not os.path.exists(os.path.join(ftd, "gone.txt")))
+            check("format_files: a second run changes and says nothing", format_files(ftd, fmt, ["a.txt"])[:2] == ([], []))
+            fput("a.txt", "a  \n")
+            changed, lines, rc = format_files(ftd, "for f in a.txt clean.txt theirs.txt; do echo y > $f; done; true", ["a.txt"])
+            check("format_files: a change outside the given files is named and left, never written back",
+                  changed == ["a.txt"] and fread("clean.txt") == "y\n" and fread("theirs.txt") == "y\n"
+                  and lines[-1] == "AUTOFIX: warning: also changed: clean.txt, theirs.txt, left as is")
+            changed, lines, rc = format_files(ftd, "exit 7 #", ["a.txt"])
+            check("format_files: a failing command only warns",
+                  changed == [] and rc == 7 and lines == ["AUTOFIX: warning: the autofix command exited 7; the gates decide"])
+            fput("-n.txt", "d  \n")
+            changed, lines, rc = format_files(ftd, "sed -i.bak 's/ *$//' {files} && rm -f ./*.bak", ["-n.txt"])
+            check("format_files: a name starting with `-` is no option", changed == ["-n.txt"] and fread("-n.txt") == "d\n")
+            fput("a.txt", "a\n")
+            changed, lines, rc = format_files(ftd, "echo half > a.txt; (sleep 1; echo late > late.log) & sleep 5 #",
+                                              ["a.txt"], timeout=0.3)
+            time.sleep(1.5)
+            check("format_files: a timeout kills the whole group and puts the given files back",
+                  rc is None and changed == [] and fread("a.txt") == "a\n" and "timed out" in lines[0]
+                  and not os.path.exists(os.path.join(ftd, "late.log")))
+            many = [f"d/{'x' * 40}{i}.txt" for i in range(3000)]
+            for rel in many:
+                fput(rel, "m  \n")
+            batches = autofix_batches("fmt {files}", many)
+            changed, lines, rc = format_files(ftd, "sed -i.bak 's/ *$//' {files} && rm -f d/*.bak", many)
+            check("format_files: 3000 files run in batches", len(batches) > 1 and sum(map(len, batches)) == 3000
+                  and len(changed) == 3000 and rc == 0)
+        fg = parse_gates("format: pnpm format:check\nlint: eslint .\n")
+        check("autofix warning: a format gate without the line warns, with the line or no format gate does not",
+              "format gate format" in (autofix_missing_warning(fg, "format: x\n") or "")
+              and autofix_missing_warning(fg, "autofix: fmt {files}\n") is None
+              and autofix_missing_warning(parse_gates("lint: eslint .\n"), "") is None)
+        with tempfile.TemporaryDirectory() as ptd:
+            prof, gfile = os.path.join(ptd, "profile.json"), os.path.join(ptd, "g.txt")
+            with open(prof, "w", encoding="utf-8") as fh:
+                json.dump({"gates": {"autofix": "from-profile {files}"}}, fh)
+            with open(gfile, "w", encoding="utf-8") as fh:
+                fh.write("format: x\n")
+            old = os.environ.get("ASD_PROFILE")
+            os.environ["ASD_PROFILE"] = prof
+            try:
+                from_profile = (autofix_line(gfile, ptd), autofix_line(None, ptd), autofix_missing_warning(fg, "", ptd))
+                with open(gfile, "w", encoding="utf-8") as fh:
+                    fh.write("autofix: from-file\n")
+                from_file = autofix_line(gfile, ptd)
+            finally:
+                os.environ.pop("ASD_PROFILE") if old is None else os.environ.update(ASD_PROFILE=old)
+            check("autofix: the profile supplies the command when the gates file has no line, and silences the warning",
+                  from_profile == ("from-profile {files}", "from-profile {files}", None) and from_file == "from-file")
         sk, _ = select_round(pg, ["a.py"], {"unit"})
         check("select_round: a named test and a gate its own file changed run",
               set(sk) == {"who"})
