@@ -46,7 +46,7 @@ Usage:
 Phase 6's affected tests are chosen by the importer graph, not by file names next to the
 changed files (#805):
 
-    affected_literals.py importers --root X (--changed FILE ... | --base REF [--head REF])
+    affected_literals.py importers --root X (--changed FILE ... | FILE ... | --base REF [--head REF])
 
 It reads the tracked source files, resolves every import, re-export, `require`, dynamic
 `import()`, `vi.mock`/`jest.mock` target (TypeScript/JavaScript) and Python import to a
@@ -66,6 +66,8 @@ package, 2 on a usage or git surprise.
 from __future__ import annotations
 
 import argparse
+import io
+import contextlib
 import os
 import re
 import subprocess
@@ -614,6 +616,11 @@ def selftest() -> int:
         code, text = run_importers(tmp, ["src/orphan.ts"], None, None)
         check("importers: a changed file no spec imports is listed NO-IMPORTER",
               text.startswith("AFFECTED_SPECS: none") and "NO-IMPORTER src/orphan.ts" in text)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            main_importers(["--root", tmp, "--changed", "src/auth/server.ts", "src/orphan.ts"])
+        check("importers: files after --changed, and bare files, are changed files",
+              "src/auth/server.spec.ts" in buf.getvalue() and "NO-IMPORTER src/orphan.ts" in buf.getvalue())
         code, text = run_importers(tmp, ["app/svc.py"], None, None)
         check("importers: a Python test importing the changed module is selected", "tests/test_svc.py (imports app/svc.py)" in text)
     # the one-pass sweep answers as the old loop did: one expression per token, searched in every line
@@ -749,9 +756,10 @@ def main_importers(argv: list[str]) -> int:
     ap.add_argument("--changed", action="append", default=[], help="a changed file, repo-relative (repeat)")
     ap.add_argument("--base", help="diff base: the changed files are the diff of BASE (to HEAD)")
     ap.add_argument("--head")
-    args = ap.parse_args(argv)
+    ap.add_argument("files", nargs="*", metavar="FILE", help="more changed files, as with --changed")
+    args = ap.parse_intermixed_args(argv)
     try:
-        code, text = run_importers(args.root, args.changed, args.base, args.head)
+        code, text = run_importers(args.root, args.changed + args.files, args.base, args.head)
     except Surprise as exc:
         print("affected_literals: %s" % exc, file=sys.stderr)
         return 2

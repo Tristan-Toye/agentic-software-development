@@ -1776,6 +1776,35 @@ measurable claim, how to verify, and the result.
   whose plan has shards, and the passes run again on a shard that already had
   a return.
 
+### C-173 — Command lines in the texts are checked against the scripts' parsers
+
+- **Change**: New `scripts/check_command_lines.py`, run in the `validate`
+  job: it finds every plugin-script command line in the instruction texts
+  and checks it against the parser the script builds (the script exists, the
+  subcommand exists, each flag exists, flag and positional choices hold, and
+  on a whole command the required arguments are present). It loads each
+  script only up to `parse_args`, under an audit hook that refuses writes,
+  sockets and processes. Lines it cannot judge sit in
+  `check_command_lines.allow` with a reason; a stale entry fails. The older
+  flag check in `check_docs.py` is removed, so the check has one owner. Six
+  wrong command lines in the texts are corrected. Four scripts accept the
+  form the sessions kept typing: `build_records.py checklist write` reads
+  stdin by default and takes the dossier as a path, `flake_risk.py` takes
+  `--root` and `--base`, `affected_literals.py importers` takes bare files,
+  `dossier_edit.py replace` means `replace-section`.
+- **Why**: In 16 runs the orchestrators made 430 `--help` calls and 74 calls
+  that failed on usage (about 63 minutes). `checklist write` failed in 8 of
+  the 16 runs because `phase-3` showed it without the required `--from-file`;
+  `flake_risk.py` was called with `--root --base`, which it did not have (4
+  failures, 557 s).
+- **Hypothesis**: usage failures of plugin scripts per run fall to near zero
+  and `--help` calls fall, because the texts state command lines that run.
+- **Verify**: the lint passes on the tree (1512 command lines) and reports the
+  six errors on the tree before the change; four wrong lines added to a copy
+  of a text are each reported; selftests of the six changed scripts.
+- **Result**: pending. Count usage failures and `--help` calls per script and
+  per run in the next set of runs, against 74 and 430 in 16 runs.
+
 ## Next measurement
 
 The comparison is between two windows of

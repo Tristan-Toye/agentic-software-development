@@ -172,6 +172,6 @@ is unchanged: contract commit, fan-out, merge, review, ADRs, PR.
 - **Reclassification.** A `CONTRACT-CHANGE:` on a member used outside its package, or a diff past 400 changed
   lines of product code (tests, docs and `.discovery/` excluded), stops the build: log
   `RECLASSIFY: stub — <reason>` in `## Build log` and ask the owner once with `ask_owner.py ask --kind product
-  --topic reclassify --blocks "build"` (options: A move to stub, B continue as kanban anyway), then end the turn with
+  --blocks "build"` (options: A move to stub, B continue as kanban anyway), then end the turn with
   `RUNNER: WAITING <id>`. Never continue on your own. On A, `classify_delivery.py --override stub --write` and
   re-plan the missing sections; the build restarts as a stub build.

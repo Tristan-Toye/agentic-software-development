@@ -12,7 +12,8 @@ verdict: the lens judges whether the line is a race.
 
 # Usage
 
-    flake_risk.py [--max N=40] [--exempt TABLE | --no-exempt] [--log DOSSIER] FILE ...
+    flake_risk.py [--max N=40] [--exempt TABLE | --no-exempt] [--log DOSSIER] [--root DIR] FILE ...
+    flake_risk.py [...] [--root DIR] --base REF
     flake_risk.py --selftest
 
 Prints one line per marker, `path:line  <kind>  <the line, cut at 120
@@ -21,6 +22,13 @@ characters>`, at most `--max` of them, then one summary line:
     FLAKE-RISK: <n> markers in <k> of <m> files (sleep 2, wall-clock 1)
     FLAKE-RISK: none in <m> files
     ... (<e> exempt)        appended when the exempt table cleared any
+
+A relative FILE resolves against `--root` (default: the current directory) and
+is printed as given. With no FILE, `--base REF` scans the test files changed
+between REF and HEAD in the root (committed changes, deletions excluded;
+`review_signals` owns the test-path rule and the base, so a `SYNC: merged` line
+of the `--log` dossier moves it forward). A Rust source file with inline tests
+counts, from its first `#[cfg(test)]` line on. With FILE, `--base` is ignored.
 
 # Kinds, and what is deliberately not one
 
@@ -92,6 +100,7 @@ import contextlib
 import io
 import os
 import re
+import subprocess
 import sys
 import tempfile
 
@@ -460,8 +469,51 @@ def find_table(path: str, cache: dict[str, str | None]) -> str | None:
     return cache[directory]
 
 
-def run(paths: list[str], cap: int, exempt: str | None = None, use_tables: bool = True, log: str | None = None) -> int:
-    if not paths:
+TEST_DIR = re.compile(r"(^|/)[^/]*Tests?/")  # C# test projects
+INLINE_TESTS = re.compile(r"^\s*#\[cfg\(test\)\]", re.M)
+
+
+def changed_test_files(root: str, base: str, log: str | None = None) -> tuple[list[str], dict[str, int]]:
+    """(test files changed between BASE and HEAD, relative to ROOT; for a Rust source file with inline tests,
+    the first line of its test module). Raises ValueError when git cannot tell."""
+    import review_signals as rs
+
+    top = rs.git(root, "rev-parse", "--show-toplevel").strip()
+    rs.git(root, "rev-parse", "--verify", "--quiet", base + "^{commit}")
+    text = ""
+    if log and os.path.isfile(log):
+        with open(log, encoding="utf-8") as fh:
+            text = fh.read()
+    found: list[str] = []
+    since: dict[str, int] = {}
+    for path in rs.added_lines(top, rs.change_base(top, base, "HEAD", text), "HEAD")[0]:
+        full = os.path.join(top, path)
+        if not os.path.isfile(full):
+            continue
+        name = os.path.relpath(full, os.path.realpath(root))
+        if rs.moves_with_tests(path) or TEST_DIR.search(path):
+            if os.path.splitext(path)[1] in rs.SOURCE_EXT | {".cs"}:
+                found.append(name)
+        elif path.endswith(".rs"):
+            with open(full, encoding="utf-8", errors="replace") as fh:
+                body = fh.read()
+            match = INLINE_TESTS.search(body)
+            if match:
+                found.append(name)
+                since[name] = body.count("\n", 0, match.start()) + 1
+    return found, since
+
+
+def run(paths: list[str], cap: int, exempt: str | None = None, use_tables: bool = True, log: str | None = None,
+        root: str | None = None, base: str | None = None) -> int:
+    since: dict[str, int] = {}
+    if not paths and base:
+        try:
+            paths, since = changed_test_files(root or ".", base, log)
+        except (OSError, ValueError) as err:
+            print(f"flake_risk: cannot list the changes since {base}: {err}", file=sys.stderr)
+            return 2
+    elif not paths:
         print("flake_risk: no file given", file=sys.stderr)
         return 2
     tables: dict[str, list[dict]] = {}
@@ -473,20 +525,23 @@ def run(paths: list[str], cap: int, exempt: str | None = None, use_tables: bool 
     scanned: set[str] = set()
     try:
         for path in paths:
+            full = os.path.join(root, path) if root else path
             try:
-                with open(path, encoding="utf-8", errors="replace") as fh:
+                with open(full, encoding="utf-8", errors="replace") as fh:
                     text = fh.read()
             except OSError as err:
                 print(f"flake_risk: cannot read {path}: {err.strerror}", file=sys.stderr)
                 return 2
-            table = exempt if exempt else (find_table(path, cache) if use_tables else None)
+            table = exempt if exempt else (find_table(full, cache) if use_tables else None)
             if table and table not in tables:
                 tables[table] = load_exempt(table)
             own = [row for row in tables.get(table, [])
-                   if row["path"] == os.path.normpath(os.path.abspath(path))]
-            scanned.add(os.path.normpath(os.path.abspath(path)))
+                   if row["path"] == os.path.normpath(os.path.abspath(full))]
+            scanned.add(os.path.normpath(os.path.abspath(full)))
             found = []
             for number, kind, line in markers(text, path.endswith(".py")):
+                if number < since.get(path, 0):
+                    continue
                 match = next((row for row in own if row["kind"] in (kind, "*")
                               and row["contains"] in line), None)
                 if match:
@@ -740,6 +795,52 @@ def selftest() -> int:
         if open(dos, encoding="utf-8").read() != got:
             failures.append("--log run twice adds nothing")
 
+    with tempfile.TemporaryDirectory() as tmp:
+        def git(*args: str) -> None:
+            subprocess.run(["git", "-C", tmp, "-c", "user.email=t@t", "-c", "user.name=t", *args],
+                           capture_output=True, check=True)
+
+        def write(rel: str, text: str) -> None:
+            os.makedirs(os.path.dirname(os.path.join(tmp, rel)), exist_ok=True)
+            with open(os.path.join(tmp, rel), "w", encoding="utf-8") as fh:
+                fh.write(text)
+
+        def commit() -> None:
+            git("add", ".")
+            git("commit", "-qm", "c", "--allow-empty")
+
+        def quiet_main(argv: list[str]) -> tuple[int, str]:
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                rc = main(argv)
+            return rc, out.getvalue()
+
+        git("init", "-q", "-b", "main")
+        write("old_test.py", "x = 1\n")
+        commit()
+        git("tag", "base")
+        rc, out = quiet_main(["--root", tmp, "--base", "base"])
+        if rc != 0 or "FLAKE-RISK: none in 0 files" not in out:
+            failures.append(f"--base with no changed test file is a clean scan: {rc} {out!r}")
+        write("tests/test_new.py", "import time\ntime.sleep(1)\n")
+        write("app.py", "import time\ntime.sleep(1)\n")
+        write("src/lib.rs", "fn f() { thread::sleep(T); }\n#[cfg(test)]\nmod t {\n    fn g() { thread::sleep(T); }\n}\n")
+        commit()
+        rc, out = quiet_main(["--root", tmp, "--base", "base"])
+        if not (rc == 1 and "tests/test_new.py:2  sleep" in out and "src/lib.rs:4  sleep" in out
+                and "src/lib.rs:1 " not in out and "app.py" not in out and "old_test" not in out):
+            failures.append(f"--base scans the changed tests only: {rc} {out!r}")
+        write("tests/test_caf\u00e9.py", "import time\ntime.sleep(1)\n")
+        commit()
+        rc, out = quiet_main(["--root", tmp, "--base", "base"])
+        if "tests/test_caf\u00e9.py:2  sleep" not in out:
+            failures.append(f"a changed test with a non-ASCII name is scanned: {rc} {out!r}")
+        rc, out = quiet_main(["--root", tmp, "--base", "base", "tests/test_new.py"])
+        if rc != 1 or "1 of 1 files" not in out:
+            failures.append(f"a relative FILE resolves against --root: {rc} {out!r}")
+        if quiet_main(["--root", tmp, "--base", "nope"])[0] != 2:
+            failures.append("an unknown --base exits 2")
+
     for failure in failures:
         print("FAIL", failure)
     print(f"selftest: {len(failures)} failure(s)")
@@ -753,11 +854,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--exempt", metavar="TABLE", help=f"the exempt table (default: nearest {EXEMPT_NAME})")
     ap.add_argument("--no-exempt", action="store_true", help="ignore every exempt table")
     ap.add_argument("--log", metavar="DOSSIER", help="append the FLAKE-RISK: summary line to this dossier's Build log")
+    ap.add_argument("--root", metavar="DIR", help="the tree relative FILE arguments resolve against (default: .)")
+    ap.add_argument("--base", metavar="REF", help="with no FILE: scan the test files changed between REF and HEAD")
     ap.add_argument("--selftest", action="store_true")
     args = ap.parse_args(argv)
     if args.selftest:
         return selftest()
-    return run(args.paths, args.max, exempt=args.exempt, use_tables=not args.no_exempt, log=args.log)
+    return run(args.paths, args.max, exempt=args.exempt, use_tables=not args.no_exempt, log=args.log,
+               root=args.root, base=args.base)
 
 
 if __name__ == "__main__":
