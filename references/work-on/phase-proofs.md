@@ -204,7 +204,24 @@ some viewports only, and `"video": true` for behaviour that depends on time
 flow. A flow with no `screenshot` step gets one at its end. Files are named
 `<flow>-<shot>-<viewport>.png` and `<flow>-<viewport>.webm`.
 
-A flow also takes four lists, which `verify` and `capture --since` use (they
+**Settled shots.** Before each screenshot the driver waits, at most 15 s, until
+no request is in flight, the page shows no busy state (`aria-busy`, a skeleton,
+a spinner, "Loading…", "Saving…"), every visible image and font has loaded and
+no animation runs. A context without video also runs with reduced motion and
+zero-length transitions. A wait that runs out does not stop the shot: its
+manifest entry says what was still busy (`settle`) and `verify` fails the
+bundle, so fix the flow or the seed and capture again. A shot whose subject is
+a busy state says so: `{"screenshot": {"name": "saving", "busy": true}}`.
+
+A shot of one element is `{"screenshot": {"name": "card", "element": "main >> #card"}}`;
+it is scrolled to the centre first, as `scroll_to` does. A full-page shot of a
+page whose content scrolls inside a panel of the main region makes the window
+taller for that shot, so it shows the whole panel (not in a video flow).
+`proofs.pin_storage` and `proofs.pin_cookies` keep the layout the same in both
+bundles, and `proofs.hide_selectors` (with a flow's `hide` list, CSS selectors)
+removes overlays that are not part of the change.
+
+A flow also takes five lists, which `verify` and `capture --since` use (they
 are read from the bundle, so capture again after editing one):
 
 - `expect` and `forbid`: text its last screen shows, and must not show. Take
@@ -219,6 +236,7 @@ are read from the bundle, so capture again after editing one):
 - `agreement_ok`: `"<entity>: <label>"` for an agreement warning you looked at
   in the capture and found right (a table whose labels are column headers), so
   it is not listed again.
+- `hide`: CSS selectors not to show in this flow's captures.
 
 A screenshot that is meant to equal another says so:
 `{"screenshot": {"name": "after-cancel", "unchanged": true}}`.
@@ -263,7 +281,8 @@ When the suite is first green (Phase 6), before the review:
    sign-in stops the capture before any screenshot.
 3. **Check.** `proof_run.py verify --root <X> --dossier <ID> --log <live dossier>`
    writes `PROOF-VERIFY:`. It also checks the set: `proofs.forbid_text`, each
-   flow's `expect` and `forbid`, identical images (within a flow, and before
+   flow's `expect` and `forbid`, unsettled shots, busy text in a page text, two
+   equal shots around a step that changes the page, identical images (within a flow, and before
    against after), and each `label: value` in the entity table of
    `## Proof scenario` (entity in the first column) wherever a capture shows that
    entity and label. Open the image for every agreement and same-image entry in
