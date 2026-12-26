@@ -24,6 +24,9 @@
     "full_suite": "once",
     "flake_loop": "off"
   },
+  "gates": {
+    "autofix": null
+  },
   "adr": {
     "format": "asd",
     "dir": "docs/adr"
