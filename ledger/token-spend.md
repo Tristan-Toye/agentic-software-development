@@ -1776,6 +1776,98 @@ measurable claim, how to verify, and the result.
   whose plan has shards, and the passes run again on a shard that already had
   a return.
 
+### C-173 — Command lines in the texts are checked against the scripts' parsers
+
+- **Change**: New `scripts/check_command_lines.py`, run in the `validate`
+  job: it finds every plugin-script command line in the instruction texts
+  and checks it against the parser the script builds (the script exists, the
+  subcommand exists, each flag exists, flag and positional choices hold, and
+  on a whole command the required arguments are present). It loads each
+  script only up to `parse_args`, under an audit hook that refuses writes,
+  sockets and processes. Lines it cannot judge sit in
+  `check_command_lines.allow` with a reason; a stale entry fails. The older
+  flag check in `check_docs.py` is removed, so the check has one owner. Six
+  wrong command lines in the texts are corrected. Four scripts accept the
+  form the sessions kept typing: `build_records.py checklist write` reads
+  stdin by default and takes the dossier as a path, `flake_risk.py` takes
+  `--root` and `--base`, `affected_literals.py importers` takes bare files,
+  `dossier_edit.py replace` means `replace-section`.
+- **Why**: In 16 runs the orchestrators made 430 `--help` calls and 74 calls
+  that failed on usage (about 63 minutes). `checklist write` failed in 8 of
+  the 16 runs because `phase-3` showed it without the required `--from-file`;
+  `flake_risk.py` was called with `--root --base`, which it did not have (4
+  failures, 557 s).
+- **Hypothesis**: usage failures of plugin scripts per run fall to near zero
+  and `--help` calls fall, because the texts state command lines that run.
+- **Verify**: the lint passes on the tree (1512 command lines) and reports the
+  six errors on the tree before the change; four wrong lines added to a copy
+  of a text are each reported; selftests of the six changed scripts.
+- **Result**: pending. Count usage failures and `--help` calls per script and
+  per run in the next set of runs, against 74 and 430 in 16 runs.
+
+### C-174 — Commits and merges are formatted by the scripts
+
+- **Change**: `gate_commit.py` applies the gates file's `autofix:` command to
+  the files of the commit before the gates run, and `merge_packages.py` to the
+  owned files a merge brought in (it amends the merge commit with hooks off,
+  and only while HEAD is still that commit). The command comes from the gates
+  file, else from the new profile key `gates.autofix`. Only the files handed
+  to the command are written or staged; a change seen elsewhere is reported
+  and left as it is. A test file changed in more than layout prints
+  `AUTOFIX-REWROTE-TEST:`. A contract commit is never formatted. The command
+  runs in batches, in its own process group, under a timeout. New options:
+  `gate_commit.py --autofix FILE` and `--format-only`, `merge_packages.py
+  --gates FILE`. A gates file with a format gate and no command from either
+  place gets a warning. The texts no longer tell a model to run the formatter.
+- **Why**: In 16 runs the formatter was run by hand 142 times (about 63
+  minutes), mostly after a commit or a merge was refused for layout only. The
+  `autofix:` line ran only on test files in the round check, and a session
+  wrote it into about one gates file in three.
+- **Hypothesis**: where the profile key is set, hand formatter runs and
+  layout-only refusals fall to near zero, with no change to what is committed
+  other than layout.
+- **Verify**: selftests of `gate_commit.py`, `merge_packages.py`,
+  `run_gates.py`, `driver_common.py`, `repo_profile.py` in temporary
+  repositories: a slow command with a second writer (the second writer's edits
+  stay), a commit landing during the command (it is not amended), a hook that
+  stages everything (nothing foreign enters the merge commit), 3000 files, a
+  file name that starts with a dash, a command that outlives its timeout.
+- **Result**: pending. Count hand formatter calls, layout-only gate failures,
+  and the `AUTOFIX:`, `AUTOFIX: warning` and `AUTOFIX-REWROTE-TEST:` lines in
+  the next runs.
+
+### C-175 — One composing call seals, lints and hashes a wave
+
+- **Change**: A `compose_payloads.py` call now seals the payloads it writes,
+  runs the payload lint and the wave checks on them (the functions of
+  `prepare_wave.py`, not a copy), records the hashes and writes the manifest
+  (`<batch file>.manifest`, or `<out>.manifest` for one payload). It prints
+  one line per payload: `ready kind=… sha256=… payload=…`, or `pending … fill:
+  A,B` while fields are open, or `pending … needs: worktree <path>` when only
+  the package worktree is missing. A failure prints one `FIX LIST` with every
+  defect of every payload, its section and its repair. `--finish MANIFEST`
+  seals and lints payloads whose fields were written afterwards. A batch file
+  can carry field values. Two defects with one harmless repair are repaired
+  (a relative path with one meaning, a sentinel that is no longer last); every
+  isolation lint still fails. The texts show the one batch call per wave, and
+  a correction or a later round gets its own batch file and manifest. The
+  `GATES:` line is read through `driver_common.dossier_gates_file`.
+- **Why**: In 16 runs, sealing was its own call 155 times (38 minutes), the
+  hash was typed with `shasum` 125 times, 23 of 673 composing calls used
+  `--batch`, and 134 of 974 composing calls failed a lint and were repeated.
+- **Hypothesis**: separate `--seal` and `shasum` calls fall to near zero, most
+  waves are composed with one batch call, and fewer composing calls are
+  repeated after a lint failure.
+- **Verify**: selftests of `compose_payloads.py` on real waves: the printed
+  hash equals the file's and the one the spawn guard computes; a drifted
+  integration excerpt is refused through the printed `--finish` command; a
+  dossier handed to a blind author still fails with no `ready` line; a
+  repeated `--out` is refused; an old-style sequence (compose, write fields,
+  `--seal`, `prepare_wave.py`) still runs.
+- **Result**: pending. Count `--seal` calls, `shasum` calls on payloads, the
+  share of composing calls with `--batch` or `--finish`, and composing calls
+  repeated within a wave, against the counts above.
+
 ## Next measurement
 
 The comparison is between two windows of

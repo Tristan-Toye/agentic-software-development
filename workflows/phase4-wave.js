@@ -26,8 +26,8 @@ const AGENT_MODELS = {
 // An agent type outside the table still never inherits the session model.
 const modelFor = (agentType) => AGENT_MODELS[agentType] || { model: 'sonnet', effort: 'high' }
 
-// The orchestrator composes and lints every payload
-// (compose_payloads.py, check_payload.py, prepare_wave.py) as usual, then
+// The orchestrator composes every payload as usual
+// (compose_payloads.py seals, lints and hashes in that call), then
 // calls this workflow ONCE per wave. Each agent's full report stays in this script and in
 // the file the verifier wrote; the orchestrator's context gets only the compact array.
 //
@@ -37,7 +37,7 @@ const modelFor = (agentType) => AGENT_MODELS[agentType] || { model: 'sonnet', ef
 //   agentType     plugin sub-agent, e.g. 'agentic-software-development:implementer'
 //   label         the wave-table label, e.g. 'P1' or 'UT-A'
 //   payloadPath   the linted final, absolute, under <worktree>/.agent-staging/
-//   payloadSha256 its hash (prepare_wave.py's .hashes file, or shasum -a 256)
+//   payloadSha256 its hash (the `sha256=` of the payload's `ready` line)
 //                 The agent reads the file itself: args stay a few hundred bytes per spawn,
 //                 so the launch is approvable (a pasted wave was 340 KB) and nothing is
 //                 retyped. The plugin's spawn guard checks each file against its hash and
@@ -73,7 +73,7 @@ const modelFor = (agentType) => AGENT_MODELS[agentType] || { model: 'sonnet', ef
 //                 drafter writes files and never commits, so it is verified with --uncommitted.
 // The object form { pluginRoot, items: [...] } is accepted too.
 //
-// The form to use: { manifest, root, pluginRoot }. `manifest` is the prepare_wave.py wave manifest (or the .json args
+// The form to use: { manifest, root, pluginRoot }. `manifest` is the manifest compose_payloads.py wrote (or the .json args
 // file of compose_payloads.py --crs); the items are made by script from it (`prepare_wave.py --emit-args`), so none of
 // the fields above is typed. The explicit forms above stay valid.
 //

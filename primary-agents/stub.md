@@ -211,8 +211,8 @@ timeline, write it in the record, and go on. Never ask the owner for these:
   the pool's own sweep and restart (`ci_runner.sh` or its launchd agent).
   Never switch CI to hosted runners.
 
-Each repair is tried at most twice per cause. Ask the owner (`ask_owner.py
---kind uncertainty`, then wait) only when:
+Each repair is tried at most twice per cause. Ask the owner (`ask_owner.py ask
+... --kind uncertainty`, then wait) only when:
 
 - (never for the shared stack's ownership or settings: see above) the repair needs something outside the VM and the pool: the Mac itself
   (its user account, its keychain, its disk), a secret value or a cloud
@@ -605,8 +605,8 @@ reports a green full run:
    a failure may be the test's, the contract's or the code's, and the
    contract decides.
 3. **Fix.** Spawn `implementer`, `MODE: fix`, in a worktree forked from
-   the stub head — payload from `compose_payloads.py`, lint
-   from `prepare_wave.py`, its return checked by `verify_return.py --mode fix`
+   the stub head — payload from `compose_payloads.py` (the call
+   lints it and prints `sha256=`), its return checked by `verify_return.py --mode fix`
    (a fix return with no valid `SWEEP:` line is refused: the implementer
    searched for the other sites of the pattern or it goes back; each
    `SWEEP-OPEN:` site it may not edit is the next round's, same dossier or

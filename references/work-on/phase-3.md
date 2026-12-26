@@ -148,7 +148,7 @@ derivation: keep its output. One line per member per category the docstring
 actually states — return meaning, named error, order, empty case, invalid
 case, concurrency semantics, and the derive-set each assertion shape needs —
 becomes `PROMISE_CHECKLIST`. Write it as the artefact
-`python3 scripts/build_records.py checklist write <dossier>` (one
+`python3 scripts/build_records.py checklist write <dossier> --from-file -` (one
 `member — category: promise` line per promise, from stdin; it lands in
 `.discovery/checklists/<ID>.md`) before you spawn; the gate checks that the
 file exists and covers the contract's members, and its failure names the
@@ -301,13 +301,12 @@ and single handling of duplicate targets, but the sealed base raised and
 refused first; two arbitrations, two re-spawns and the last arbitration round
 paid for it.
 
-Compose the payload with one call and lint it; never type it:
+Compose and lint the payload with one call; never type it:
 
 ```bash
 python3 "${PLUGIN_ROOT}/scripts/compose_payloads.py" --kind contract-reviewer --dossier <live dossier> --root <X> \
   --host claude --stage-blocks --out <X>/.agent-staging/payloads/CR.md --contract-paths '<stub files, relative to X>' \
   [--set BASE_TEMPLATES=<path:A-B>]
-python3 "${PLUGIN_ROOT}/scripts/check_payload.py" <X>/.agent-staging/payloads/CR.md --kind contract-reviewer --host claude --worktree <X>
 ```
 
 The script splits the criteria (`CRITERIA` and `CRITERIA_NOT_FOR_STUBS`) and

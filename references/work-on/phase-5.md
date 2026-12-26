@@ -37,10 +37,9 @@ are cheap, and both run while the bodies in `X` are still stubs:
      `.agent-staging/` first; check scope mechanically — every path in `X`'s
      working tree (`git status --porcelain`) is a named `TEST_PATHS` entry or
      a harness fix you logged, and anything else is reverted, not negotiated;
-     format each author's files with the repository's own formatter, over
-     exactly the named files and inside that same commit, because the author's
-     `bash` is denied. Commit through `gate_commit.py --root X --paths
-     <TEST_PATHS> -m MESSAGE`, adding `--forbid-id <dossier id>` in local
+     commit through `gate_commit.py --root X --paths
+     <TEST_PATHS> -m MESSAGE --autofix <gates file>` (it formats the authors'
+     files inside that commit; omit the flag under `GATES: none`), adding `--forbid-id <dossier id>` in local
      mode so no committed test cites the dossier. `gate_commit.py` snapshots the
      authors' bytes and compares them with what was committed: exit 3 with
      `HOOK-REWROTE-TEST: <file>: \`old\` -> \`new\`` means a commit hook (a
@@ -122,12 +121,11 @@ arbitration, and the mechanic is the same in all three places. It turns on
 **Under Claude Code, a round that corrects two or more authors is one
 `phase4-wave` call** with every corrected payload (tests named, composed and
 linted as today), per `phase-4.md` ("Under Claude Code, resume instead of
-re-spawn"). Its `args` are the manifest form (`phase-4-conditional.md`, "Pass the manifest"), with the manifest these
-payloads were composed into. Every launch and every round has a new manifest file that holds only the payloads to spawn
-now: `p5-r<n>.txt` for correction round n, never the wave's. A round of one author may instead name it by its agent ID and resume
+re-spawn"). Its `args` are the manifest form (`phase-4-conditional.md`, "Pass the manifest"), with the manifest the
+composing call wrote for this round's batch file. A round of one author may instead name it by its agent ID and resume
 it with the tests named; a changed contract is a full re-spawn.
 
-Compose a corrected test-author payload with one line: `python3 "${PLUGIN_ROOT}/scripts/compose_payloads.py" --kind <unit-test-author|integration-test-author> --dossier <live dossier> --root <X> --host claude --out <X>/.agent-staging/payloads/<id>.md --contract-paths '<f1,f2>' --manifest <X>/.agent-staging/payloads/wave<k>.txt`. In a correction round the `--manifest` of that line is `p5-r<n>.txt` instead, since the wave's file would launch the whole wave again. Then write each `@@FILL_<FIELD>@@` it lists. A bad call prints its own usage; never run `--help`.
+Compose a corrected test-author payload with one line: `python3 "${PLUGIN_ROOT}/scripts/compose_payloads.py" --kind <unit-test-author|integration-test-author> --dossier <live dossier> --root <X> --host claude --out <X>/.agent-staging/payloads/<id>.md --contract-paths '<f1,f2>' --log`. Then write each `@@FILL_<FIELD>@@` it lists and run the `--finish` command it prints; a `ready` line needs nothing more. Several payloads: one `--batch` call with this round's own batch file (`phase-4.md`); never add to an earlier wave's manifest. A bad call prints its own usage; never run `--help`.
 
 Deleting a file to fix one weak test throws away every sound test beside it
 and pays a full blind regeneration for them, on either host — so name the

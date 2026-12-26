@@ -271,7 +271,7 @@ the workflow already turns an `UNREAD:` one into verdict `unread`.
 ### Under Claude Code, send the wave through the workflow, once
 
 **Under Claude Code, send the wave through the workflow, once.** Everything
-above runs as written — compose, lint, `prepare_wave.py`, the
+above runs as written — the composing call, the
 wave table — and then, instead of one `Agent` call per spawn followed by one
 `verify_return.py` call per return, call the `Workflow` tool once with
 `name: "agentic-software-development:phase4-wave"` and `args`, an array with
@@ -283,12 +283,11 @@ worktree an agent only reads, at the launch; its return is flagged `base-moved` 
 before the return, so never move it while a wave runs):
 
 **Pass the manifest, not the items.** `args` is
-`{ "manifest": "<the wave manifest, the file prepare_wave.py linted>", "root": "<X>", "pluginRoot": "<${PLUGIN_ROOT}, absolute>" }`.
+`{ "manifest": "<the manifest the composing call wrote>", "root": "<X>", "pluginRoot": "<${PLUGIN_ROOT}, absolute>" }`.
 The workflow runs `prepare_wave.py --emit-args` itself, which lints the manifest and makes every item from its
-payload, the payload's hash and git; type no item. One manifest is one call, so a split wave has one manifest per part.
-Every launch and every round has a new manifest file that holds only the payloads to spawn now, such as
-`wave<k>.txt` for a wave and `p<phase>-r<n>.txt` for correction round n; a launch run again gets a new name too.
-What a payload cannot say is a key on its manifest line: `preexisting=`, `orchestrator-paths=`, `base-root=`,
+payload, the payload's hash and git; type no item. One manifest is one call, so a split wave has one batch file, and so
+one manifest, per part. A launch run again for some of its payloads gets its own batch file too (`phase-4.md`).
+What a payload cannot say is a key you add to its manifest line after the composing call: `preexisting=`, `orchestrator-paths=`, `base-root=`,
 and `label=`, `base=`, `branch=`, `root=`, `owned=` or `contract-files=` where the derived value is wrong. The
 items it makes have the shape below; write them by hand only when the script refuses and the refusal is not yours to
 fix.
@@ -296,7 +295,7 @@ fix.
 ```
 { "agentType": "agentic-software-development:implementer", "label": "P1",
   "payloadPath": "<the linted final, absolute, under <its worktree>/.agent-staging/>",
-  "payloadSha256": "<its hash, from .agent-staging/wave.hashes>",
+  "payloadSha256": "<sha256= of its ready line>",
   "root": "<its worktree>", "branch": "<its branch>", "base": "<fork sha>",
   "owned": "<OWNED_PATHS or TEST_PATHS, comma list>", "kind": "implementer",
   "contractHash": "<CONTRACT_HASH>", "contractFiles": "<comma list>",
@@ -372,6 +371,9 @@ log (concurrent appends): you log from the array. Then:
 The workflow never touches the contract, the tree, `X`'s branch or a ruling.
 
 ### Validate TEST_PATHS against the host's boundary before every test-author spawn
+
+The composing call runs this gate on every test-author payload it lints (`phase-4.md`);
+run it alone only to choose a split before composing.
 
 **Validate `TEST_PATHS` against the host's boundary before every
 `unit-test-author` spawn.** Run `python3 scripts/check_permission_maps.py

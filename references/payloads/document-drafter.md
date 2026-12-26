@@ -50,9 +50,10 @@ PAYLOAD-END: <the payload file's stem> <8-hex hash>   # written by --seal, never
 ```
 
 **Seal a hand-written payload.** `compose_payloads.py` cannot compose this
-kind, so you write the file from the skeleton above and end it with
-`python3 ${PLUGIN_ROOT}/scripts/compose_payloads.py --seal <payload>`: it appends
-the `PAYLOAD-END` line (a stale one is replaced, so seal again after every edit).
+kind, so you write the file from the skeleton above, list it in a manifest and run
+`python3 ${PLUGIN_ROOT}/scripts/compose_payloads.py --finish <manifest> --root <X>`
+(`phase-8.md`): it appends the `PAYLOAD-END` line, lints and prints the hash. Run it
+again after every edit. `--seal <payload>` adds the line alone.
 The drafter refuses a payload without that last line as `PAYLOAD-UNREAD` and
 writes nothing, and `check_payload.py` and `prepare_wave.py` refuse it too.
 

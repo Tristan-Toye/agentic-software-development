@@ -35,7 +35,7 @@ const modelFor = (agentType) => AGENT_MODELS[agentType] || { model: 'sonnet', ef
 // args: a JSON value (a JSON-encoded string of it is parsed; one that does not parse is refused)
 //   [{ lens, label, payloadPath, payloadSha256, round, reportDir, agentType? }]
 // The form to use: { manifest, root, pluginRoot, dossier? }. `manifest` names the reviewer payloads of this one call
-// (`kind=reviewer payload=…` lines, written by compose_payloads.py --manifest); the items, with every field below, are
+// (`kind=reviewer payload=…` lines, written by compose_payloads.py for the call's batch file); the items, with every field below, are
 // made by script from them (`prepare_wave.py --emit-args`). `dossier` is set on every item. The array above stays valid.
 //   lens        a pass over product code ('defects', 'reuse', 'journey' or 'whole'; 'defects' | 'architecture' |
 //               'simplicity' | 'surface' in the deep layout: scripts/review_shards.py PASS_LENSES) or 'tests'

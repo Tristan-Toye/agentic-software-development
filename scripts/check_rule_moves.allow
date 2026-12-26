@@ -610,3 +610,41 @@ never write it back into a file as a doc comment.
 The fix packages stay disjoint, as Phase 4's are: a path two fix packages
 Fix implementers that share `X` run one after another inside the workflow
 Every fix implementer works in `X` directly
+
+# one composing call seals, lints and hashes a wave: the separate lint, seal and hash steps are reworded
+Compose the payload with one call and lint it; never type it:
+```bash python3 "${PLUGIN_ROOT}/scripts/compose_payloads.py" --kind co
+"<its hash, from .agent-staging/wave.hashes>", "root":
+**One call lints the wave.** The lint and the boundary gates below are
+Write the wave manifest beside the payloads (one line per spawn:
+`kind=`, `payload=`, and for a test author `test-paths=`, `read-paths=
+```bash python3 "${PLUGIN_ROOT}/scripts/prepare_wave.py" <manifest> --
+A failure prints one FIX LIST with every defect of every payload and i
+Compose each payload with the script, then write only the judgement
+**Compose each payload with the script, then write only the judgement.
+**Compose the whole wave in one call.** Put one line per payload in a
+`compose_payloads.py --batch <file> --dossier <live dossier> --root <X
+Every line runs even when one is refused, a line's own value beats the
+Replace each `@@FILL_…@@` yourself — `check_payload.py` refuses any th
+The manifest line it appends is the `prepare_wave.py` input.
+Then write each `@@FILL_<FIELD>@@` it lists.
+Write it by hand, then run `python3 "${PLUGIN_ROOT}/scripts/compose_pa
+Lint it and paste it as the spawn prompt like every other lens (`compo
+--out <X>/.agent-staging/payloads/<id>.md --contract-paths '<f1,f2>' --manifest
+--out <X>/.agent-staging/payloads/<id>.md --test-command '<verified command>'`.
+**Under Claude Code, send every ADR draft in one `phase4-wave` call** (compose and lint
+| A spawn payload | `python3 ${PLUGIN_ROOT}/scripts/compose_payloads.py …` fills every
+| Lint and gate a wave | `python3 ${PLUGIN_ROOT}/scripts/prepare_wave.py …` (Phase 4) |
+
+# the scripts apply the gates file's `autofix:` line at commit and merge; no formatter is run by hand
+**An autofix line for blind test files (#859).**
+Write the repository's own fixer as one line, `autofix: <command> {files}`
+format each aut
+Commit through `gate_commit.py --root X --paths <TEST_PATHS> -m MESSAGE`
+Without the line, run the repository's lint `--fix` and formatter
+
+# the checklist write command names its --from-file argument; the sentence is otherwise unchanged
+Write it as the artefact `python3 scripts/build_records.py checklist write <dossier>` (one
+
+# the reclassification question drops a --topic value that ask_owner.py refuses; the rest is unchanged
+ask the owner once with `ask_owner.py ask --kind product

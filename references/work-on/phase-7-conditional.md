@@ -170,13 +170,12 @@ lint the round's payloads as above, then call the `Workflow` tool with
 one object per pass. The sweep is one call per shard and one for the passes
 over the whole change, all in the same message; a check round is one call.
 
-**Pass the manifest, not the items.** Compose each payload of a call with
-`--manifest <X>/.agent-staging/payloads/r<n>-<call>.txt`, one manifest per call, and pass `args` as
-`{ "manifest": "<that file>", "root": "<X>", "dossier": "<the live dossier>", "pluginRoot": "<${PLUGIN_ROOT}, absolute>" }`.
+**Pass the manifest, not the items.** Each call has its own batch file (`phase-4.md`); pass `args`, with the manifest the
+composing call wrote for it, as
+`{ "manifest": "<batch file>.manifest", "root": "<X>", "dossier": "<the live dossier>", "pluginRoot": "<${PLUGIN_ROOT}, absolute>" }`.
 The workflow runs `prepare_wave.py --emit-args` itself, which lints the manifest and makes every item from its
 payload: lens, round, shard, `rest`, label, hash, `reportDir`, the base of `X` and the `footprint` of a check round.
-It leaves the `proof` lens out. A manifest holds only the payloads to spawn now: a call launched again gets a new file,
-`r<n>-<call>-2.txt`. The items it makes have the shape below; write them by hand only when the script
+It leaves the `proof` lens out. A call launched again for some of its passes gets its own batch file. The items it makes have the shape below; write them by hand only when the script
 refuses and the refusal is not yours to fix.
 
 ```

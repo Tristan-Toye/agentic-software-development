@@ -315,11 +315,9 @@ this branch's diff (`<fork>..HEAD` of `<WT>`). A fix is new code: `defects`
 reads it against the contract and the criteria, `reuse` against the code that
 exists. Compose each pass's payload with
 `compose_payloads.py --kind reviewer --set LENS=<pass> --review-base <fork>`
-(the same call /work-on's Phase 7 makes), each with
-`--manifest <WT>/.agent-staging/payloads/review.txt`, then call the `phase7-review` workflow **once** with `args`
-`{ "manifest": "<that file>", "root": "<WT>", "pluginRoot": "<${PLUGIN_ROOT}, absolute>" }`. Every launch and every
-round has a new manifest file that holds only the payloads to spawn now: a later round n composes into `review-r<n>.txt`
-beside it. The script makes one
+(the same call /work-on's Phase 7 makes), both from one `--batch` file of this round's own
+(`references/work-on/phase-4.md`), then call the `phase7-review` workflow **once** with `args`
+`{ "manifest": "<batch file>.manifest", "root": "<WT>", "pluginRoot": "<${PLUGIN_ROOT}, absolute>" }`. The script makes one
 object per pass; typed by hand, `args` is an array of them, exactly:
 
 ```
