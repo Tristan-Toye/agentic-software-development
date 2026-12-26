@@ -830,6 +830,11 @@ def selftest() -> int:
         if not (rc == 1 and "tests/test_new.py:2  sleep" in out and "src/lib.rs:4  sleep" in out
                 and "src/lib.rs:1 " not in out and "app.py" not in out and "old_test" not in out):
             failures.append(f"--base scans the changed tests only: {rc} {out!r}")
+        write("tests/test_caf\u00e9.py", "import time\ntime.sleep(1)\n")
+        commit()
+        rc, out = quiet_main(["--root", tmp, "--base", "base"])
+        if "tests/test_caf\u00e9.py:2  sleep" not in out:
+            failures.append(f"a changed test with a non-ASCII name is scanned: {rc} {out!r}")
         rc, out = quiet_main(["--root", tmp, "--base", "base", "tests/test_new.py"])
         if rc != 1 or "1 of 1 files" not in out:
             failures.append(f"a relative FILE resolves against --root: {rc} {out!r}")

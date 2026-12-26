@@ -492,7 +492,7 @@ def run(argv: list[str]) -> int:
     c = sub.add_parser("checklist").add_subparsers(dest="verb", required=True)
     p = c.add_parser("write")
     common(p)
-    p.add_argument("--from-file", default="-", help="the checklist text; - (the default) reads stdin")
+    p.add_argument("--from-file", help="the checklist text; - reads stdin, the default when it is not a terminal")
     common(c.add_parser("show"))
     p = c.add_parser("usage")
     common(p)
@@ -560,7 +560,9 @@ def run(argv: list[str]) -> int:
                     say_log(args, "- " + lines[-1] + " — "
                             + "; ".join(l.split(": ", 1)[1] for l in lines if l.startswith("SURFACE-USAGE")))
             else:
-                text = sys.stdin.read() if args.from_file == "-" else open(args.from_file, encoding="utf-8").read()
+                if args.from_file is None and sys.stdin.isatty():
+                    raise Refused("no --from-file, and stdin is a terminal: give the file, or pipe the text in")
+                text = sys.stdin.read() if args.from_file in (None, "-") else open(args.from_file, encoding="utf-8").read()
                 members = checklist_members(text)
                 if not members:
                     raise Refused("no `<member> — <category>: <promise>` line in the checklist")
@@ -714,6 +716,16 @@ def selftest() -> int:
             sys.stdin = stdin
         check("checklist write takes the dossier file and reads stdin by default",
               rc == 0 and os.path.isfile(os.path.join(cdir, "W-005.md")))
+        class Terminal(io.StringIO):
+            def isatty(self) -> bool:
+                return True
+
+        stdin, sys.stdin = sys.stdin, Terminal("Queue.flush \u2014 order: first\n")
+        try:
+            rc = run(["checklist", "write", named])
+        finally:
+            sys.stdin = stdin
+        check("checklist write refuses at once when stdin is a terminal and no file is named", rc == 1)
         check("a path that is no dossier is refused", run(["checklist", "show", os.path.join(tmp, "W-004.md")]) == 1)
         # the CLI end to end, with a dossier that takes the log line
         dossier = os.path.join(tmp, "W-003.md")
