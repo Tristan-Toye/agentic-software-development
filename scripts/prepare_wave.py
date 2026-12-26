@@ -29,6 +29,7 @@ integration author).
 
     prepare_wave.py MANIFEST --host claude --root X --plugin-root P
         [--lint-only] [--log LIVE_DOSSIER]
+    prepare_wave.py MANIFEST --host claude --root X --plugin-root P --emit-args
     prepare_wave.py --selftest
 
 `--log` appends `PAYLOAD-LINT:` to the dossier's `## Build log` through
@@ -60,6 +61,19 @@ Wave-level checks a single payload cannot show (`wave_findings`): two implemente
 worktree are a DEFECT (LRN-0081); test authors sharing a tree with no sibling sentence, or payloads
 whose `SHARED_IDIOM` texts differ, are WARNINGs (LRN-0040, LRN-0018).
 
+# The workflow arguments (--emit-args)
+
+`--emit-args` lints the manifest and prints one JSON line, `{"items": [...], "notes": [...], "sum": "..."}`: the items
+of the `args` of `phase4-wave.js`, or of `phase7-review.js` for `kind=reviewer` rows. The workflow runs it itself when
+its `args` are `{manifest, root, pluginRoot}`, and checks `sum` (`<length>:<fnv1a32>` over the items as JSON with
+sorted keys and no spaces) against what it received. MANIFEST may also be a `.json` args file
+(`compose_payloads.py --crs --out`). Errors come as `{"items": [], "sum": "", "error": "..."}`.
+
+Every item value comes from the payload, its file and git. Optional manifest keys override one: `label`, `root`,
+`branch`, `base`, `owned`, `contract-files`, `shard`, `rest`, `file-gates`; and add one: `preexisting`,
+`orchestrator-paths`, `base-root` (a wave item; a review item always carries `--root` as its base).
+`live-dossier` on a reviewer row is its `dossier`. A `proof` reviewer row is left out: it is spawned beside the call.
+
 Exit codes: 0 every spawn passed; 1 a defect or a gate refusal; 2 unusable
 input.
 
@@ -71,17 +85,26 @@ from __future__ import annotations
 import argparse
 import contextlib
 import hashlib
+import importlib.util
 import io
+import json
 import os
 import re
 import shlex
 import subprocess
 import sys
 import tempfile
+import types
 from typing import Any
 
 TEST_AUTHORS = ("unit-test-author", "integration-test-author")
-KEYS = {"kind", "payload", "allow-path", "test-paths", "read-paths", "expected-lines", "flows", "live-dossier"}
+KEYS = {"kind", "payload", "allow-path", "test-paths", "read-paths", "expected-lines", "flows", "live-dossier",
+        # read by --emit-args only
+        "label", "root", "branch", "base", "owned", "contract-files", "shard", "rest", "file-gates",
+        "preexisting", "orchestrator-paths", "base-root"}
+PLUGIN = "agentic-software-development:"
+OWNED_FIELD = {"implementer": "OWNED_PATHS", "stub-materialiser": "OWNED_PATHS", "unit-test-author": "TEST_PATHS",
+               "integration-test-author": "TEST_PATHS", "document-drafter": "TARGET_PATHS"}
 
 
 def parse_manifest(text: str) -> list[dict[str, str]]:
@@ -159,9 +182,9 @@ def payload_field(text: str, name: str) -> str:
     return "\n".join(body).strip()
 
 
-def owned_entries(text: str) -> list[str]:
-    """The OWNED_PATHS entries of a payload: comma or line separated, `#` aid lines dropped, backticks stripped."""
-    return [e.strip().strip("`") for line in payload_field(text, "OWNED_PATHS").split("\n")
+def owned_entries(text: str, field: str = "OWNED_PATHS") -> list[str]:
+    """The entries of a path-list field of a payload: comma or line separated, `#` aid lines dropped, backticks stripped."""
+    return [e.strip().strip("`") for line in payload_field(text, field).split("\n")
             if not line.strip().startswith("#") for e in line.split(",") if e.strip() and e.strip() != "|"]
 
 
@@ -304,6 +327,190 @@ def record_hashes(root: str, payloads: list[str]) -> str:
     return path
 
 
+def _load(name: str) -> Any:
+    """A sibling script as a module."""
+    spec = importlib.util.spec_from_file_location(name, os.path.join(os.path.dirname(os.path.abspath(__file__)), name + ".py"))
+    assert spec and spec.loader
+    module = sys.modules.get(name)
+    if module is None:
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+    return module
+
+
+def git(tree: str, *args: str) -> str:
+    proc = subprocess.run(["git", "-C", tree, *args], capture_output=True, text=True, check=False)
+    return proc.stdout.strip() if proc.returncode == 0 else ""
+
+
+def tree_of(path: str) -> str:
+    """The checkout holding PATH (the nearest ancestor with a `.git`), spelled as PATH is; "" when none."""
+    current = os.path.normpath(path)
+    while os.path.dirname(current) != current:
+        if os.path.exists(os.path.join(current, ".git")):
+            return current
+        current = os.path.dirname(current)
+    return ""
+
+
+def base_of(tree: str) -> dict[str, str]:
+    head = git(tree, "rev-parse", "HEAD")
+    return {"baseRoot": tree, "baseHead": head, "baseBranch": git(tree, "rev-parse", "--abbrev-ref", "HEAD")} if head else {}
+
+
+def label_of(row: dict[str, str], text: str) -> str:
+    last = text.rstrip().rsplit("\n", 1)[-1].split()
+    sealed = last[1] if len(last) == 3 and last[0] == "PAYLOAD-END:" else ""
+    return row.get("label") or sealed or os.path.splitext(os.path.basename(row["payload"]))[0]
+
+
+def contract_fields(row: dict[str, str], text: str, root: str, notes: list[str]) -> dict[str, str]:
+    """contractHash and contractFiles, both or neither. The files are the `# path:` lines of the CONTRACT block."""
+    stamp = payload_field(text, "CONTRACT_HASH").lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", stamp):
+        return {}
+    given = row.get("contract-files")
+    if given:
+        return {"contractHash": stamp, "contractFiles": given}
+    block = _load("payload_hash").resolve_contract_block(text) or ""
+    files = list(dict.fromkeys(re.findall(r"^# path: (\S+)[ \t]*$", block, re.M)))
+    if files and all(os.path.isfile(os.path.join(root, f)) for f in files):
+        return {"contractHash": stamp, "contractFiles": ",".join(files)}
+    notes.append(f"{label_of(row, text)}: no contract-hash check (the CONTRACT block names no file under {root}; "
+                 "contract-files= names them)")
+    return {}
+
+
+def footprint_of(text: str, root: str) -> list[str]:
+    """What compose_payloads.py prints as `footprint:` for a check round, read back from the payload."""
+    fields = []
+    for name in ("PRIOR_CRS", "ROUND", "SCOPE"):
+        value = payload_field(text, name)
+        if not value:
+            continue
+        staged = value.split(" (")[0].strip()
+        if "\n" not in value and "/.agent-staging/" in staged and os.path.isfile(staged):
+            with open(staged, encoding="utf-8") as fh:
+                value = fh.read()
+        fields.append(types.SimpleNamespace(name=name, value=value))
+    return _load("compose_payloads").check_round_footprint(fields, os.path.abspath(root)) or []
+
+
+def review_item(row: dict[str, str], text: str, sha: str, root: str) -> dict[str, Any]:
+    got = _load("review_shards").payload_pass(text)
+    if not got["lens"] or not got["round"]:
+        raise ValueError(f"{row['payload']}: a reviewer payload carries LENS and ROUND")
+    shard = int(row.get("shard") or got["shard"])
+    rest = row.get("rest", "true" if got["rest"] else "") == "true"
+    item: dict[str, Any] = {
+        "lens": got["lens"],
+        "label": row.get("label") or "r%d %s%s%s" % (got["round"], got["lens"], " s%d" % shard if shard else "",
+                                                    " rest" if rest else ""),
+        "payloadPath": row["payload"], "payloadSha256": sha, "round": got["round"],
+        "reportDir": os.path.join(root, ".agent-staging", "reviews"), **base_of(root)}
+    if shard:
+        item["shard"] = shard
+    if rest:
+        item["rest"] = True
+    if row.get("live-dossier"):
+        item["dossier"] = row["live-dossier"]
+    footprint = footprint_of(text, root) if got["round"] > 1 else []
+    if footprint:
+        item["footprint"] = footprint
+    return item
+
+
+def wave_item(row: dict[str, str], text: str, sha: str, root: str, notes: list[str]) -> dict[str, Any]:
+    kind = row["kind"]
+    owned = row.get("owned", "").split(",") if row.get("owned") else owned_entries(text, OWNED_FIELD[kind]) if kind in OWNED_FIELD else []
+    tree = row.get("root") or payload_field(text, "WORKTREE_DIR")
+    if not tree and owned and os.path.isabs(owned[0]):
+        tree = tree_of(owned[0])
+    tree = (tree or root).rstrip("/")
+    branch = row.get("branch") or payload_field(text, "BRANCH") or git(tree, "rev-parse", "--abbrev-ref", "HEAD")
+    base = row.get("base") or git(tree, "rev-parse", "HEAD")
+    if not branch or not base:
+        raise ValueError(f"{row['payload']}: {tree} gives no git branch and HEAD; name them with branch= and base=")
+    item: dict[str, Any] = {
+        "agentType": PLUGIN + kind, "label": label_of(row, text), "payloadPath": row["payload"], "payloadSha256": sha,
+        "root": tree, "branch": branch, "base": base, "owned": ",".join(owned), "kind": kind,
+        "reportDir": os.path.join(root, ".agent-staging", "reports"), **contract_fields(row, text, tree, notes)}
+    if kind == "implementer" and payload_field(text, "MODE") == "fix":
+        item["mode"] = "fix"
+    gates = row.get("file-gates") or os.path.join(root, ".agent-staging", "file-gates.txt")
+    if row.get("file-gates") or os.path.isfile(gates):
+        item["fileGates"] = gates
+    if row.get("preexisting"):
+        item["preexisting"] = row["preexisting"]
+    if row.get("orchestrator-paths"):
+        item["orchestratorPaths"] = row["orchestrator-paths"]
+    if row.get("base-root"):
+        item.update(base_of(row["base-root"]))
+    return item
+
+
+def build_items(rows: list[dict[str, str]], root: str) -> tuple[list[dict[str, Any]], list[str]]:
+    """(workflow items, notes) for the rows of a manifest."""
+    items: list[dict[str, Any]] = []
+    notes: list[str] = []
+    for row in rows:
+        with open(row["payload"], "rb") as fh:
+            data = fh.read()
+        text = data.decode("utf-8", "replace")
+        sha = hashlib.sha256(data).hexdigest()
+        if row["kind"] != "reviewer":
+            items.append(wave_item(row, text, sha, root, notes))
+        elif _load("review_shards").payload_pass(text)["lens"] == "proof":
+            notes.append(f"{os.path.basename(row['payload'])}: the proof lens is spawned beside the call, not by it")
+        else:
+            items.append(review_item(row, text, sha, root))
+    return items, notes
+
+
+def canonical(items: list[dict[str, Any]]) -> str:
+    """The text `sum` covers; the workflows rebuild it from the items they received."""
+    return json.dumps(items, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+
+
+def emitted(args: argparse.Namespace) -> tuple[list[dict[str, Any]], list[str]]:
+    with open(args.manifest, encoding="utf-8") as fh:
+        text = fh.read()
+    if text.lstrip()[:1] in ("[", "{"):
+        given = json.loads(text)
+        items = given.get("items") if isinstance(given, dict) else given
+        if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
+            raise ValueError("the args file holds no item array")
+        for item in items:
+            with open(str(item.get("payloadPath", "")), "rb") as fh:
+                if hashlib.sha256(fh.read()).hexdigest() != item.get("payloadSha256"):
+                    raise ValueError(f"item {item.get('label')}: the payload changed since the args file was written")
+        return items, []
+    rows = parse_manifest(text)
+    for row in rows:
+        row["payload"] = os.path.join(args.root, row["payload"])
+    defects: list[str] = []
+    for row in rows:
+        ok, out = lint_row(row, args)
+        if not ok:
+            defects.append(f"{os.path.basename(row['payload'])}: " + "; ".join(out)[:400])
+    if defects:
+        raise ValueError("lint failed, run prepare_wave.py for the fix list — " + " | ".join(defects)[:1200])
+    record_hashes(args.root, [row["payload"] for row in rows])
+    return build_items(rows, args.root.rstrip("/"))
+
+
+def emit_args(args: argparse.Namespace) -> int:
+    try:
+        items, notes = emitted(args)
+    except Exception as err:  # the relaying agent must always get JSON back
+        print(json.dumps({"items": [], "sum": "", "error": str(err)}))
+        return 2
+    print(json.dumps({"items": items, "notes": notes, "sum": _load("verify_return").text_sum(canonical(items))},
+                     sort_keys=True, ensure_ascii=False, separators=(",", ":")))
+    return 0
+
+
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("manifest", nargs="?")
@@ -313,12 +520,15 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--log", metavar="LIVE_DOSSIER", help="append the build-log lines to this dossier")
     ap.add_argument("--lint-only", action="store_true",
                     help="lint and gate (the only mode; kept so a re-check command stays the same)")
+    ap.add_argument("--emit-args", action="store_true", help="lint, then print the workflow args of the manifest as JSON")
     ap.add_argument("--selftest", action="store_true", help="check the checker")
     args = ap.parse_args(argv)
     if args.selftest:
         return selftest()
     if not (args.manifest and args.host and args.root):
         ap.error("MANIFEST, --host and --root are required unless --selftest")
+    if args.emit_args:
+        return emit_args(args)
     try:
         with open(args.manifest, encoding="utf-8") as fh:
             rows = parse_manifest(fh.read())
@@ -372,6 +582,87 @@ def main(argv: list[str]) -> int:
 def append(args: argparse.Namespace, lines: list[str]) -> None:
     rc, out = run([sys.executable, os.path.join(args.plugin_root, "scripts", "dossier_edit.py"), "log", args.log, *lines])
     print(("      " + out[-1]) if out else f"      dossier_edit exit {rc}")
+
+
+def selftest_emit(tmp: str, check: Any) -> None:
+    """--emit-args against a real repository, the real seal and the real checksum."""
+    root = os.path.join(tmp, "x")
+    tree = os.path.join(tmp, "x-P1")
+    staging = os.path.join(root, ".agent-staging", "payloads")
+    for path in (staging, os.path.join(root, "src"), tree):
+        os.makedirs(path)
+
+    def write(path: str, text: str) -> str:
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        return path
+
+    for repo, branch in ((root, "feat/x"), (tree, "feat/x-p1")):
+        write(os.path.join(repo, "seed"), "s\n")
+        for cmd in (["init", "-q", "-b", branch], ["add", "seed"],
+                    ["-c", "user.email=a@b.invalid", "-c", "user.name=a", "commit", "-qm", "s"]):
+            subprocess.run(["git", "-C", repo, *cmd], capture_output=True, check=True)
+    head = git(tree, "rev-parse", "HEAD")
+    write(os.path.join(root, "src", "a.py"), "def run():\n    ...\n")
+    block = _load("compose_payloads").contract_bytes(["src/a.py"], root)
+    stamp = _load("payload_hash").contract_hash(block)
+    write(os.path.join(tree, "seed"), "s\n")
+    impl = write(os.path.join(staging, "P1.md"), f"WORKTREE_DIR: {tree}\nBRANCH: feat/x-p1\nMODE: fix\nOWNED_PATHS: |\n  `src/a.py`, src/b.py\n  # aid\n")
+    author = write(os.path.join(staging, "UT1.md"), f"TEST_PATHS: {tree}/tests/t_a.py\nCONTRACT: |\n"
+                   + "".join(f"  {line}\n" for line in block.split("\n")) + f"CONTRACT_HASH: {stamp}\n")
+    write(author, open(author, encoding="utf-8").read() + "PAYLOAD-END: UT-A 00000000\n")
+    review = write(os.path.join(staging, "R2.md"), "LENS: reuse\nWORKTREE_DIR: %s\nROUND: 2\nSCOPE: |\n  src/a.py:1\nPRIOR_CRS: |\n  CR-reuse-1 src/a.py:3 é\n" % root)
+    proof = write(os.path.join(staging, "PF.md"), "LENS: proof\nROUND: 1\n")
+
+    items, notes = build_items([{"kind": "implementer", "payload": impl}, {"kind": "unit-test-author", "payload": author}], root)
+    one, two = items
+    check("emit: an implementer item comes from its payload and its tree",
+          one["agentType"] == PLUGIN + "implementer" and one["label"] == "P1" and one["root"] == tree
+          and one["branch"] == "feat/x-p1" and one["base"] == head and one["owned"] == "src/a.py,src/b.py"
+          and one["mode"] == "fix" and "contractHash" not in one and one["reportDir"] == os.path.join(root, ".agent-staging", "reports"), str(one))
+    check("emit: a test author's tree is the checkout of its TEST_PATHS, its label the sealed one",
+          two["root"] == tree and two["label"] == "UT-A" and two["owned"] == tree + "/tests/t_a.py" and two["branch"] == "feat/x-p1", str(two))
+    check("emit: contract files missing from the tree are left out with a note",
+          "contractHash" not in two and len(notes) == 1 and "UT-A" in notes[0], str(notes))
+    items, notes = build_items([{"kind": "unit-test-author", "payload": author, "root": root, "branch": "b", "base": "c", "label": "L"}], root)
+    check("emit: contractHash and contractFiles come from the CONTRACT block, and row keys override",
+          items[0].get("contractHash") == stamp and items[0].get("contractFiles") == "src/a.py"
+          and _load("verify_return").contract_digest(root, ["src/a.py"]) == stamp
+          and (items[0]["label"], items[0]["branch"], items[0]["base"]) == ("L", "b", "c") and not notes, str(items) + str(notes))
+    items, notes = build_items([{"kind": "reviewer", "payload": review, "live-dossier": "/d.md"}, {"kind": "reviewer", "payload": proof}], root)
+    check("emit: a check-round review item carries its footprint, base and dossier; the proof lens is left out",
+          len(items) == 1 and items[0]["label"] == "r2 reuse" and items[0]["round"] == 2 and items[0]["footprint"] == ["src/a.py"]
+          and items[0]["baseRoot"] == root and items[0]["dossier"] == "/d.md" and "shard" not in items[0] and len(notes) == 1, str(items))
+
+    module: Any = sys.modules[__name__]
+    real_lint = module.lint_row
+    module.lint_row = lambda row, a: (True, [])
+    try:
+        manifest = write(os.path.join(tmp, "w.txt"), f"kind=implementer payload={impl} preexisting=/s.txt\n")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = main([manifest, "--host", "claude", "--root", root, "--emit-args"])
+        out = json.loads(buf.getvalue())
+        check("emit: one JSON line whose sum covers its items",
+              rc == 0 and len(buf.getvalue().strip().split("\n")) == 1 and out["items"][0]["preexisting"] == "/s.txt"
+              and out["sum"] == _load("verify_return").text_sum(canonical(out["items"])), buf.getvalue())
+        args_file = write(os.path.join(tmp, "args.json"), json.dumps(out["items"]))
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = main([args_file, "--host", "claude", "--root", root, "--emit-args"])
+        check("emit: a .json args file passes through", rc == 0 and json.loads(buf.getvalue())["sum"] == out["sum"], buf.getvalue())
+        write(impl, "changed\n")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = main([args_file, "--host", "claude", "--root", root, "--emit-args"])
+        check("emit: a changed payload is an error in JSON", rc == 2 and "changed" in json.loads(buf.getvalue())["error"], buf.getvalue())
+    finally:
+        module.lint_row = real_lint
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = main([manifest, "--host", "claude", "--root", root, "--emit-args"])
+    check("emit: a lint failure is an error, not items", rc == 2 and json.loads(buf.getvalue())["items"] == []
+          and "lint failed" in json.loads(buf.getvalue())["error"], buf.getvalue())
 
 
 def selftest() -> int:
@@ -514,6 +805,9 @@ def selftest() -> int:
         check("fix list counts every defect of every payload", "3 defect(s) across 2 payload(s)" in fl[0])
         check("fix list puts the seal step last", "PAYLOAD-END" in fl[-1])
         check("fix list gives the exact cure", any("--set TEST_COMMAND=" in l for l in fl) and any("rename the field to OWNED_PATHS" in l for l in fl))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        selftest_emit(tmp, check)
 
     for item in failures:
         print("SELFTEST FAIL  " + item)

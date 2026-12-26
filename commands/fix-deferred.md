@@ -226,8 +226,9 @@ file is read:
    (`run_gates.py --round --round-kinds compile,lint --affected-since <fork>`), never
    the full gates. The fix payload is never composed or edited by hand, and never
    passes through your prompt.
-3. Call the `phase4-wave` workflow **once**, with the array in that JSON file as
-   `args`: one implementer per package; the
+3. Call the `phase4-wave` workflow **once**, with `args`
+   `{ "manifest": "<that JSON file>", "root": "<WT>", "pluginRoot": "<${PLUGIN_ROOT}, absolute>" }` (type no item):
+   one implementer per package; the
    spawn guard checks every payload before the launch and `verify_return.py`
    checks every return, so there is nothing to verify by hand. A returned
    implementer's `TOUCHED_BEYOND` path is ruled on by you: never another
@@ -314,8 +315,10 @@ this branch's diff (`<fork>..HEAD` of `<WT>`). A fix is new code: `defects`
 reads it against the contract and the criteria, `reuse` against the code that
 exists. Compose each pass's payload with
 `compose_payloads.py --kind reviewer --set LENS=<pass> --review-base <fork>`
-(the same call /work-on's Phase 7 makes), then call the `phase7-review`
-workflow **once** with `args` an array of one object per pass, exactly:
+(the same call /work-on's Phase 7 makes), each with
+`--manifest <WT>/.agent-staging/payloads/review.txt`, then call the `phase7-review` workflow **once** with `args`
+`{ "manifest": "<that file>", "root": "<WT>", "pluginRoot": "<${PLUGIN_ROOT}, absolute>" }`. The script makes one
+object per pass; typed by hand, `args` is an array of them, exactly:
 
 ```
 { "lens": "defects | reuse", "label": "r1 reuse", "round": 1,
@@ -323,7 +326,7 @@ workflow **once** with `args` an array of one object per pass, exactly:
   "payloadSha256": "<its hash>", "reportDir": "<WT>/.agent-staging/reviews" }
 ```
 
-(`pluginRoot` is an arg of the `phase4-wave` items only: `phase7-review` takes
+(Typed by hand, `pluginRoot` is an arg of the `phase4-wave` items only: a `phase7-review` item needs
 none, and never a pasted payload.) The workflow keeps each verbatim document in
 `reportDir` and returns one structured object per pass: read those, not the
 documents. An `OBJECTION-n` is answered as Phase 7 answers one

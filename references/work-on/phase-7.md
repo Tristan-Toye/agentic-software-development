@@ -192,7 +192,8 @@ Spawn the round's reviewers in **one message** so they run concurrently:
 Under Claude Code each shard is one `phase7-review` workflow call with that
 shard's passes, the passes over the whole change are one more call (with one
 shard, all go in one call), and every call goes in the same message; `tests`
-goes in the call of shard 1. The `proof` lens is always its own
+goes in the call of shard 1. Compose the payloads of one call with one `--manifest` file and pass that file to the
+call (`phase-7-conditional.md`, "Under Claude Code, send the round through the workflow, once"). The `proof` lens is always its own
 spawn in the same message, beside the workflow calls, and the round table counts
 it. There is no chain,
 no short-circuit, and no restart: they review the same green state and return

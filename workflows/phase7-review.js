@@ -34,6 +34,9 @@ const modelFor = (agentType) => AGENT_MODELS[agentType] || { model: 'sonnet', ef
 //
 // args: a JSON value (a JSON-encoded string of it is parsed; one that does not parse is refused)
 //   [{ lens, label, payloadPath, payloadSha256, round, reportDir, agentType? }]
+// The form to use: { manifest, root, pluginRoot, dossier? }. `manifest` names the reviewer payloads of this one call
+// (`kind=reviewer payload=…` lines, written by compose_payloads.py --manifest); the items, with every field below, are
+// made by script from them (`prepare_wave.py --emit-args`). `dossier` is set on every item. The array above stays valid.
 //   lens        a pass over product code ('defects', 'reuse', 'journey' or 'whole'; 'defects' | 'architecture' |
 //               'simplicity' | 'surface' in the deep layout: scripts/review_shards.py PASS_LENSES) or 'tests'
 //   label       e.g. 'r1 reuse', 'r1 defects s2' for shard 2, or 'r1 journey s3' for journey pass 3
@@ -404,11 +407,61 @@ const bad = (why) => [{ label: 'phase7-review', lens: '', round: 0, verdict: 'di
 // A JSON-encoded string of the lens array runs as the parsed value. A string that does not parse,
 // or parses to something other than an array, is refused by naming the slip: an args-shape defect
 // must never read as a per-item field error.
+// The manifest form of args: { manifest, root?, pluginRoot }. One cheap agent runs prepare_wave.py --emit-args, which
+// reads every item value from the payloads and git, and relays its JSON. A relay is a copy by a model, so the script
+// prints the sum of the items as JSON with sorted keys and no spaces, and the sum is computed again here.
+const ARGS_SCHEMA = {
+  type: 'object',
+  required: ['items', 'sum'],
+  properties: {
+    items: { type: 'array', items: { type: 'object' } },
+    notes: { type: 'array', items: { type: 'string' } },
+    sum: { type: 'string' },
+    error: { type: 'string' },
+  },
+}
+const isManifestForm = (value) => !!(value && typeof value === 'object' && !Array.isArray(value) && typeof value.manifest === 'string' && !value.items)
+const canonical = (value) => Array.isArray(value) ? '[' + value.map(canonical).join(',') + ']'
+  : value && typeof value === 'object' ? '{' + Object.keys(value).sort().map((k) => JSON.stringify(k) + ':' + canonical(value[k])).join(',') + '}'
+  : JSON.stringify(value)
+// { items } or { why }.
+async function manifestItems(form) {
+  const root = form.root || (form.manifest.includes('/.agent-staging/') ? form.manifest.split('/.agent-staging/')[0] : '')
+  if (!root || !form.pluginRoot) return { why: 'the manifest form of args is {manifest, root, pluginRoot}; root may be left out only for a manifest under <root>/.agent-staging/' }
+  const command = 'cd ' + sq(root) + ' && python3 ' + sq(form.pluginRoot + '/scripts/prepare_wave.py') + ' ' + sq(form.manifest) +
+    ' --host claude --root ' + sq(root) + ' --plugin-root ' + sq(form.pluginRoot) + ' --emit-args'
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    let out = null
+    try {
+      out = await agent(
+        'You run one script and copy its output. Run exactly this one Bash command and nothing else:\n' + command + '\n' +
+        'It prints one line of JSON (exit status 2 means the JSON carries an error). Answer with the structured object holding exactly that JSON: every item, key and value character for character, nothing added, dropped, shortened or corrected.',
+        { model: 'haiku', effort: 'low', label: 'args', phase: 'Review', schema: ARGS_SCHEMA },
+      )
+    } catch (err) {
+      out = null
+    }
+    if (out && out.error) return { why: 'prepare_wave.py --emit-args: ' + out.error }
+    if (out && Array.isArray(out.items) && sumOf(canonical(out.items)) === out.sum) {
+      for (const note of out.notes || []) log(note)
+      return { items: out.items }
+    }
+    log('args relay ' + attempt + ' of 2 ' + (out ? 'does not match its sum' : 'returned nothing'))
+  }
+  return { why: 'the relayed output of prepare_wave.py --emit-args did not match its sum twice; pass the explicit args instead' }
+}
+
 if (typeof args === 'string') {
   let parsed = null
   try { parsed = JSON.parse(args) } catch { parsed = null }
-  if (!Array.isArray(parsed)) return bad('args is a string; pass the object: a JSON array [{lens, label, payloadPath, payloadSha256, round, reportDir}, ...] as a JSON value, not quoted text')
+  if (!Array.isArray(parsed) && !isManifestForm(parsed)) return bad('args is a string; pass the object: a JSON array [{lens, label, payloadPath, payloadSha256, round, reportDir}, ...] as a JSON value, not quoted text')
   args = parsed
+}
+if (isManifestForm(args)) {
+  const made = await manifestItems(args)
+  if (made.why) return bad(made.why)
+  const { pluginRoot, dossier } = args
+  args = made.items.map((item) => Object.assign(dossier ? { dossier } : {}, item, { pluginRoot }))
 }
 
 const wrapped = (a) => { const k = a && typeof a === 'object' && !Array.isArray(a) ? Object.keys(a) : []; return k.length === 1 && Array.isArray(a[k[0]]) ? k[0] : '' }

@@ -2,12 +2,14 @@
 // The plugin's dynamic workflows (workflows/*.js): each must parse as a workflow script, carry
 // a pure-literal `export const meta`, touch nothing the runtime forbids, and — run against a
 // stubbed runtime with a fake `agent` — return the compact shape the orchestrator reads.
-import { readdirSync, readFileSync } from "node:fs"
+import { createHash } from "node:crypto"
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 const dir = join(import.meta.dir, "..", "..", "workflows")
 const fails: string[] = []
-const check = (name: string, ok: boolean) => ok || fails.push(name)
+const check = (name: string, ok: boolean, detail = "") => ok || fails.push(detail ? name + ": " + detail : name)
 
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as new (...a: string[]) => (...v: unknown[]) => Promise<unknown>
 
@@ -112,6 +114,65 @@ for (const file of files) {
 const textSum = (text: string): string => {
   const code = "import sys; sys.path.insert(0, sys.argv[1]); from verify_return import text_sum; print(text_sum(sys.stdin.buffer.read().decode('utf-8')))"
   return Bun.spawnSync(["python3", "-c", code, join(dir, "..", "scripts")], { stdin: new TextEncoder().encode(text), stdout: "pipe" }).stdout.toString().trim()
+}
+
+// ---- the manifest form of args: the real script output, relayed by a fake agent --------
+{
+  const tmp = mkdtempSync(join(tmpdir(), "wf-args-"))
+  const staging = join(tmp, ".agent-staging")
+  mkdirSync(staging)
+  const payload = (name: string, body: string) => {
+    const path = join(staging, name)
+    writeFileSync(path, body)
+    return { payloadPath: path, payloadSha256: createHash("sha256").update(body).digest("hex") }
+  }
+  const pluginRoot = join(dir, "..")
+  const relay = (prompt: string) => {
+    const command = prompt.split("\n")[1]
+    return JSON.parse(Bun.spawnSync(["bash", "-c", command], { stdout: "pipe" }).stdout.toString())
+  }
+  const manifest = (name: string, items: object[]) => {
+    const path = join(staging, name)
+    writeFileSync(path, JSON.stringify(items))
+    return { manifest: path, pluginRoot }
+  }
+  const ok = { verdict: "clean", flags: [], returned_line: "r" }
+  // non-ASCII, a quote, a control character and a nested list: what two JSON writers can disagree on
+  const odd = 'é 😀 "q" \\ \u2028 \t\n'
+  const waveArgs = manifest("wave.json", [
+    { agentType: "agentic-software-development:implementer", label: "P1 " + odd, root: tmp, branch: "b", base: "c", owned: "a.py", kind: "implementer", ...payload("P1.md", "one\n") },
+  ])
+  const reviewArgs = manifest("review.json", [
+    { lens: "reuse", label: "r2 reuse", round: 2, shard: 2, rest: true, footprint: ["src/é.py"], reportDir: join(staging, "reviews"), ...payload("R.md", "two\n") },
+  ])
+  const sources = [["phase4-wave", waveArgs, "Done."], ["phase7-review", reviewArgs, { verdict: "PASS", crs: [], unreached: [], notes: "", document: "d", payload_last: "x" }]] as const
+  for (const [name, form, said] of sources) {
+    const src = readFileSync(join(dir, name + ".js"), "utf8")
+    const fake = (p: string, o: Opts) => (o.label === "args" ? relay(p) : o.agentType ? said : o.phase === "Keep" ? { written: [] } : ok)
+    const good = await run(src, form, fake)
+    check(`${name}: a manifest is turned into items by one haiku relay and spawns them`, good.calls[0].opts.model === "haiku" && good.calls[0].prompt.includes("--emit-args")
+      && good.calls.filter((c) => c.opts.label === "args").length === 1 && good.calls.some((c) => c.opts.agentType && c.prompt.includes(staging)) && good.logs.every((l) => !l.startsWith("args relay")), JSON.stringify(good.result).slice(0, 300))
+    const asText = await run(src, JSON.stringify(form), fake)
+    check(`${name}: the manifest form as a JSON string is parsed`, asText.calls.some((c) => c.opts.agentType))
+    let tries = 0
+    const once = await run(src, form, (p, o) => {
+      if (o.label !== "args") return fake(p, o)
+      const out = relay(p)
+      if (++tries === 1) out.items[0].label += "x"
+      return out
+    })
+    check(`${name}: a relay that does not match its sum is asked once more`, tries === 2 && once.calls.some((c) => c.opts.agentType) && once.logs.some((l) => l.startsWith("args relay 1 of 2")))
+    const wrong = await run(src, form, (p, o) => (o.label === "args" ? { ...relay(p), sum: "1:00000000" } : fake(p, o)))
+    check(`${name}: two bad relays refuse the launch, nothing spawned`, wrong.result[0].verdict === "died" && wrong.calls.length === 2 && JSON.stringify(wrong.result).includes("did not match its sum"))
+    const failed = await run(src, { manifest: join(staging, "none.txt"), pluginRoot }, fake)
+    check(`${name}: a script error is reported without a retry`, failed.calls.length === 1 && JSON.stringify(failed.result).includes("--emit-args: "))
+    const noRoot = await run(src, { manifest: "/elsewhere/w.txt", pluginRoot }, fake)
+    check(`${name}: a manifest outside .agent-staging needs root`, noRoot.calls.length === 0 && noRoot.result[0].verdict === "died")
+  }
+  const review7 = readFileSync(join(dir, "phase7-review.js"), "utf8")
+  const withDossier = await run(review7, { ...reviewArgs, dossier: "/d/W.md" }, (p, o) => (o.label === "args" ? relay(p) : o.agentType ? sources[1][2] : { written: [] }))
+  check("phase7-review: the manifest form sets pluginRoot and dossier on every item", withDossier.calls.some((c) => c.prompt.includes('"log":{"dossier":"/d/W.md"')))
+  rmSync(tmp, { recursive: true, force: true })
 }
 
 // ---- phase4-wave, against a fake runtime ---------------------------------------------

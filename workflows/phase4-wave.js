@@ -73,6 +73,10 @@ const modelFor = (agentType) => AGENT_MODELS[agentType] || { model: 'sonnet', ef
 //                 drafter writes files and never commits, so it is verified with --uncommitted.
 // The object form { pluginRoot, items: [...] } is accepted too.
 //
+// The form to use: { manifest, root, pluginRoot }. `manifest` is the prepare_wave.py wave manifest (or the .json args
+// file of compose_payloads.py --crs); the items are made by script from it (`prepare_wave.py --emit-args`), so none of
+// the fields above is typed. The explicit forms above stay valid.
+//
 // returns: [{ label, verdict: 'clean'|'flagged'|'died', flags: [], returned_line,
 //             report_excerpt (<= 600 chars, GAP:/CONTRACT-CHANGE: lines verbatim), report_path }]
 //
@@ -238,12 +242,61 @@ const bad = (why) => [{ label: 'phase4-wave', verdict: 'died', flags: ['bad-args
 // A JSON-encoded string of the item array or of {pluginRoot, items} runs as the parsed value.
 // A string that does not parse, or parses to neither shape, is refused by naming the slip:
 // an args-shape defect must never read as a per-item field error.
+// The manifest form of args: { manifest, root?, pluginRoot }. One cheap agent runs prepare_wave.py --emit-args, which
+// reads every item value from the payloads and git, and relays its JSON. A relay is a copy by a model, so the script
+// prints the sum of the items as JSON with sorted keys and no spaces, and the sum is computed again here.
+const ARGS_SCHEMA = {
+  type: 'object',
+  required: ['items', 'sum'],
+  properties: {
+    items: { type: 'array', items: { type: 'object' } },
+    notes: { type: 'array', items: { type: 'string' } },
+    sum: { type: 'string' },
+    error: { type: 'string' },
+  },
+}
+const isManifestForm = (value) => !!(value && typeof value === 'object' && !Array.isArray(value) && typeof value.manifest === 'string' && !value.items)
+const canonical = (value) => Array.isArray(value) ? '[' + value.map(canonical).join(',') + ']'
+  : value && typeof value === 'object' ? '{' + Object.keys(value).sort().map((k) => JSON.stringify(k) + ':' + canonical(value[k])).join(',') + '}'
+  : JSON.stringify(value)
+// { items } or { why }.
+async function manifestItems(form) {
+  const root = form.root || (form.manifest.includes('/.agent-staging/') ? form.manifest.split('/.agent-staging/')[0] : '')
+  if (!root || !form.pluginRoot) return { why: 'the manifest form of args is {manifest, root, pluginRoot}; root may be left out only for a manifest under <root>/.agent-staging/' }
+  const command = 'cd ' + sq(root) + ' && python3 ' + sq(form.pluginRoot + '/scripts/prepare_wave.py') + ' ' + sq(form.manifest) +
+    ' --host claude --root ' + sq(root) + ' --plugin-root ' + sq(form.pluginRoot) + ' --emit-args'
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    let out = null
+    try {
+      out = await agent(
+        'You run one script and copy its output. Run exactly this one Bash command and nothing else:\n' + command + '\n' +
+        'It prints one line of JSON (exit status 2 means the JSON carries an error). Answer with the structured object holding exactly that JSON: every item, key and value character for character, nothing added, dropped, shortened or corrected.',
+        { model: 'haiku', effort: 'low', label: 'args', phase: 'Wave', schema: ARGS_SCHEMA },
+      )
+    } catch (err) {
+      out = null
+    }
+    if (out && out.error) return { why: 'prepare_wave.py --emit-args: ' + out.error }
+    if (out && Array.isArray(out.items) && sumOf(canonical(out.items)) === out.sum) {
+      for (const note of out.notes || []) log(note)
+      return { items: out.items }
+    }
+    log('args relay ' + attempt + ' of 2 ' + (out ? 'does not match its sum' : 'returned nothing'))
+  }
+  return { why: 'the relayed output of prepare_wave.py --emit-args did not match its sum twice; pass the explicit args instead' }
+}
+
 if (typeof args === 'string') {
   let parsed = null
   try { parsed = JSON.parse(args) } catch { parsed = null }
   const shaped = Array.isArray(parsed) || (parsed && typeof parsed === 'object' && Array.isArray(parsed.items))
-  if (!shaped) return bad('args is a string; pass the object: an item array [{...}, ...] or {pluginRoot, items: [...]} as a JSON value, not quoted text')
+  if (!shaped && !isManifestForm(parsed)) return bad('args is a string; pass the object: an item array [{...}, ...] or {pluginRoot, items: [...]} as a JSON value, not quoted text')
   args = parsed
+}
+if (isManifestForm(args)) {
+  const made = await manifestItems(args)
+  if (made.why) return bad(made.why)
+  args = { pluginRoot: args.pluginRoot, items: made.items }
 }
 
 const items = Array.isArray(args) ? args : args && Array.isArray(args.items) ? args.items : null

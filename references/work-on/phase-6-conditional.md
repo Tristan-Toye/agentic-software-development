@@ -77,7 +77,8 @@ implementer bends the code to a test that is already wrong.
 **Under Claude Code, a round of two or more corrections in rows 1–3 is one
 `phase4-wave` call** with every corrected payload (`FAILURES` + `CORRECTION`
 folded in, composed and linted as today; an implementer's payload carries the
-`WORKTREE_DIR` it now works in). A round of one agent is a **resume** whenever the
+`WORKTREE_DIR` it now works in). Its `args` are the round's manifest (`phase-4-conditional.md`, "Pass the
+manifest"). A round of one agent is a **resume** whenever the
 agent's ID is known and the contract is unchanged: `SendMessage` to the test
 author or the implementer with only the correction (for the implementer, the
 `WORKTREE_DIR` it now works in), per `phase-4.md` ("Under Claude Code, resume
