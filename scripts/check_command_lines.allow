@@ -1,9 +1,11 @@
 # Script command lines scripts/check_command_lines.py cannot judge. `name.py  # why` for a script that cannot be
-# checked; `path | name.py | part of the problem  # why` for one finding that is wrong.
+# checked, which clears only that; `path | name.py | part of the problem  # why` for one finding that is wrong.
 git_host.py  # reads sys.argv by hand, no parser to check against
 lint_criteria.py  # reads sys.argv by hand, no parser to check against
+setup_host.py  # reads sys.argv by hand, no parser to check against
 verify_wave.py  # takes its spec on stdin, no parser to check against
 references/work-on/phase-9-conditional.md | module_graph.py | no such script  # the target repository's own diagram generator
+references/visual-review/fixtures/* | module_graph.py | no such script  # fixture diagrams of a target repository
 primary-agents/stub.md | local_stack_status.py | no such script  # the target repository's own script
 primary-agents/stub.md | classify_delivery.py | --dossier is missing  # --landed takes --root and --since, not --dossier
 references/work-on/phase-8.md | verify_return.py | --branch is missing  # --snapshot needs --root alone
