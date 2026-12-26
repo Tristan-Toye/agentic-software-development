@@ -1751,6 +1751,105 @@ def slot_admission(repo: str, cap: int, held_by_repo: dict[str, int], queued: li
     return False, "waiting for a shared slot" + (f" ({len(idle)} reserved for {', '.join(idle)})" if idle else "")
 
 
+# ---- the load gate: no stage STARTS while the machine is overloaded ----
+# A heap of runs starting stages at once drove a 12-core Mac to a 5-minute load of 168 with the memory compressor
+# thrashing (0% idle CPU, 18 GiB compressed, 41 MiB unused). The fixed slots stay the ceiling; this is an extra condition
+# before a slot is taken. It only holds a START back (a queued run, or one coming back from a wait that needs a slot
+# again); it never raises the cap and never stops or pauses a run that already works. Two signals, either one holds:
+#   - the 5-minute load average per core (`os.getloadavg()[1] / os.cpu_count()`);
+#   - memory pressure: macOS `sysctl -n kern.memorystatus_level` (percent of memory the kernel counts as free), Linux
+#     MemAvailable / MemTotal from /proc/meminfo.
+# Hysteresis: once held, starts resume only below the lower resume thresholds, so the gate does not flap. The runners are
+# separate processes, so the held flag and the last reading live in `load-gate.json` in the runs dir (written
+# atomically); a reading younger than ASD_LOAD_CACHE_S is reused by every runner, so they do not each fork sysctl.
+# A signal that cannot be read does not hold (fail open) and is logged once per process.
+LOAD_GATE_DEFAULTS = {
+    "ASD_LOAD_GATE": 1,             # 0 switches the gate off
+    "ASD_LOAD_HOLD_PER_CORE": 3.0,  # hold a start when the 5-minute load per core is above this
+    "ASD_LOAD_RESUME_PER_CORE": 2.0,  # once held, resume only when it is below this
+    "ASD_MEM_FREE_HOLD_PCT": 15.0,  # hold a start when the free-memory level is below this percent
+    "ASD_MEM_FREE_RESUME_PCT": 25.0,  # once held, resume only when it is above this percent
+    "ASD_LOAD_CACHE_S": 5.0,        # seconds a reading (and the held flag) is shared between runners
+}
+_LOAD_UNREADABLE_LOGGED: set[str] = set()
+LOAD_READER = None   # replaces read_load_signals when set: the tests' seam
+
+
+def load_gate_settings() -> dict:
+    """The gate's thresholds: each an environment setting with its default in LOAD_GATE_DEFAULTS."""
+    return {k: env_num(k, d) for k, d in LOAD_GATE_DEFAULTS.items()}
+
+
+def load_gate_path() -> str:
+    return os.path.join(runs_dir(), "load-gate.json")
+
+
+def read_load_signals() -> dict:
+    """The machine's signals now: {"load": 5-minute load per core or None, "mem_free": percent of memory free or None}.
+    macOS asks `sysctl -n kern.memorystatus_level`, Linux reads /proc/meminfo; a signal that cannot be read is None."""
+    load = mem = None
+    try:
+        load = os.getloadavg()[1] / (os.cpu_count() or 1)
+    except (OSError, AttributeError):
+        pass
+    try:
+        if sys.platform == "darwin":
+            p = subprocess.run(["sysctl", "-n", "kern.memorystatus_level"], capture_output=True, text=True, timeout=5,
+                               stdin=subprocess.DEVNULL)
+            mem = float(p.stdout.strip()) if p.returncode == 0 else None
+        else:
+            info = {}
+            with open("/proc/meminfo") as fh:
+                for line in fh:
+                    k, _, v = line.partition(":")
+                    info[k] = float(v.split()[0])
+            mem = 100.0 * info["MemAvailable"] / info["MemTotal"]
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, ZeroDivisionError, IndexError):
+        mem = None
+    return {"load": load, "mem_free": mem}
+
+
+def load_gate_reason(sig: dict) -> str:
+    """e.g. `machine load (load 14.2/core, memory pressure 82%)`; a signal that is unknown is left out."""
+    parts = []
+    if sig.get("load") is not None:
+        parts.append(f"load {sig['load']:.1f}/core")
+    if sig.get("mem_free") is not None:
+        parts.append(f"memory pressure {100 - sig['mem_free']:.0f}%")
+    return "machine load (" + ", ".join(parts) + ")" if parts else "machine load"
+
+
+def load_gate(reader=None, t: float | None = None) -> tuple[bool, str]:
+    """(held, reason): True while a stage may not START because the machine is overloaded; `reason` carries the readings.
+    `reader` replaces read_load_signals (the tests' seam). Not held ever when ASD_LOAD_GATE is 0, and never because of a
+    signal that cannot be read. Held stays held until every readable signal is clearly better than its resume threshold."""
+    cfg = load_gate_settings()
+    if not cfg["ASD_LOAD_GATE"]:
+        return False, ""
+    t = time.time() if t is None else t
+    path = load_gate_path()
+    prev = read_json(path, {}) or {}
+    if isinstance(prev.get("ts"), (int, float)) and 0 <= t - prev["ts"] < cfg["ASD_LOAD_CACHE_S"] and isinstance(prev.get("held"), bool):
+        return prev["held"], str(prev.get("reason") or "")
+    sig = (reader or LOAD_READER or read_load_signals)()
+    load, mem = sig.get("load"), sig.get("mem_free")
+    for name, v in (("load average", load), ("memory pressure", mem)):
+        if v is None and name not in _LOAD_UNREADABLE_LOGGED:
+            _LOAD_UNREADABLE_LOGGED.add(name)
+            print(f"load gate: the {name} cannot be read; that signal never holds a start", file=sys.stderr)
+    was = bool(prev.get("held"))
+    if was:
+        held = not ((load is None or load < cfg["ASD_LOAD_RESUME_PER_CORE"]) and (mem is None or mem > cfg["ASD_MEM_FREE_RESUME_PCT"]))
+    else:
+        held = (load is not None and load > cfg["ASD_LOAD_HOLD_PER_CORE"]) or (mem is not None and mem < cfg["ASD_MEM_FREE_HOLD_PCT"])
+    reason = load_gate_reason(sig) if held else ""
+    try:
+        write_json(path, {"held": held, "reason": reason, "load": load, "mem_free": mem, "ts": t})
+    except OSError:
+        pass
+    return held, reason
+
+
 # ---- the disk floor: no stage starts below ASD_DISK_FLOOR_GIB free (default 30) ----
 # A dozen runs each building a workspace filled a 926 GB disk: builds, commits and the VM all failed at once. A run
 # below the floor queues like a run without a slot, starts scripts/disk_guard.py reclaim (build output nobody uses),
@@ -2375,7 +2474,7 @@ class Runner:
         mine: tuple[int, str] | None = None
         queue_run = getattr(self, "command", "") in QUEUE_RUN_COMMANDS   # a run the merge queue waits on goes before ordinary queued runs
         first = first or queue_run
-        low_said, reclaimed = False, 0.0
+        low_said, reclaimed, load_said = False, 0.0, False
         while not self.stopping:
             free, floor = disk_free_gib(self.root), disk_floor()
             vm_low = vm_engines_low(self.root)
@@ -2400,6 +2499,26 @@ class Runner:
                 self.keepalive_tick()
                 time.sleep(float(os.environ.get("ASD_RUNNER_SLOT_POLL") or 10))
                 continue
+            load_held, load_why = load_gate()
+            if load_held:
+                # the machine is overloaded: no stage starts (the slot is not taken); the runs that already work go on
+                if not mine:
+                    since = now()
+                    mine = queue_order({"queued_since": since, "queued_first": first})
+                    self.save(state="queued", queued_since=since, queued_first=first or None, slot_pinned=slot_pinned(self, rehome) or None)
+                if self.state.get("held_reason") != load_why:
+                    self.save(held_reason=load_why)
+                if not load_said:
+                    self.event(f"held: {load_why}; this run starts once the load is clearly lower", "queued")
+                    load_said = True
+                self.keepalive_tick()
+                time.sleep(float(os.environ.get("ASD_RUNNER_SLOT_POLL") or 10))
+                continue
+            if load_said or self.state.get("held_reason"):
+                self.save(held_reason=None)
+                if load_said:
+                    self.event("load released: the machine is back under the resume thresholds", "queued")
+                load_said = False
             pri = priority_of(self.key)
             if pri is not None:
                 # a priority dossier skips the queue and the cap (the disk floor above still holds it)
@@ -5260,6 +5379,96 @@ def already_built_for_test(root: str, dossier: str, env: dict) -> str:
         os.environ.clear(); os.environ.update(saved)
 
 
+def selftest_load_gate(check) -> None:
+    """The load gate: holds above the hold thresholds, hysteresis, fail open, settings, and that it never adds a slot."""
+    global LOAD_READER
+    keys = ("ASD_RUNS_DIR", "ASD_ACCOUNTS", "ASD_ACCOUNT_STATE", "ASD_DISK_VM_GUARD", "ASD_RUNNER_SLOT_POLL", "ASD_RUNNER_MAX_LIVE",
+            "ASD_LOAD_GATE", "ASD_LOAD_CACHE_S", "ASD_LOAD_HOLD_PER_CORE", "ASD_LOAD_RESUME_PER_CORE", "ASD_MEM_FREE_HOLD_PCT", "ASD_MEM_FREE_RESUME_PCT")
+    saved = {k: os.environ.get(k) for k in keys}
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        try:
+            os.environ.update(ASD_RUNS_DIR=os.path.join(tmp, "runs"), ASD_ACCOUNTS=os.path.join(tmp, "no-accounts.json"),
+                              ASD_ACCOUNT_STATE=os.path.join(tmp, "state.json"), ASD_DISK_VM_GUARD="0", ASD_RUNNER_SLOT_POLL="0.01",
+                              ASD_LOAD_GATE="1", ASD_LOAD_CACHE_S="0")
+            for k in ("ASD_LOAD_HOLD_PER_CORE", "ASD_LOAD_RESUME_PER_CORE", "ASD_MEM_FREE_HOLD_PCT", "ASD_MEM_FREE_RESUME_PCT", "ASD_RUNNER_MAX_LIVE"):
+                os.environ.pop(k, None)
+            os.makedirs(runs_dir(), exist_ok=True)
+            reset = lambda: os.path.exists(load_gate_path()) and os.remove(load_gate_path())
+            sig = lambda load, mem=60.0: (lambda: {"load": load, "mem_free": mem})
+            defaults = load_gate_settings()
+            check("load gate: the defaults are 3.0/2.0 per core and 15/25 percent free",
+                  (defaults["ASD_LOAD_HOLD_PER_CORE"], defaults["ASD_LOAD_RESUME_PER_CORE"], defaults["ASD_MEM_FREE_HOLD_PCT"], defaults["ASD_MEM_FREE_RESUME_PCT"]) == (3.0, 2.0, 15.0, 25.0))
+            reset(); held, why = load_gate(sig(14.2, 18.0))
+            check("load gate: a load above the hold threshold holds, and the reason carries the numbers",
+                  held and why == "machine load (load 14.2/core, memory pressure 82%)")
+            reset(); check("load gate: a load and memory below the thresholds do not hold", load_gate(sig(1.0, 60.0)) == (False, ""))
+            reset(); check("load gate: memory pressure alone holds (free level below 15)", load_gate(sig(0.5, 10.0))[0] is True)
+            reset(); load_gate(sig(4.0))
+            check("load gate: hysteresis: held stays held between the resume and hold thresholds", load_gate(sig(2.5))[0] is True)
+            check("load gate: hysteresis: memory between the thresholds also keeps it held", load_gate(sig(1.0, 20.0))[0] is True)
+            check("load gate: hysteresis: held releases once every signal is clearly below", load_gate(sig(1.9, 30.0))[0] is False)
+            check("load gate: hysteresis: released, a load between the thresholds does not hold again", load_gate(sig(2.5))[0] is False)
+            check("load gate: the held flag is shared through the state file (another process reads it)", read_json(load_gate_path(), {}).get("held") is False)
+            reset(); load_gate(sig(4.0))
+            check("load gate: a signal that cannot be read does not hold, and does not keep a held gate held",
+                  load_gate(lambda: {"load": None, "mem_free": None}) == (False, ""))
+            reset(); check("load gate: an unreadable signal alone fails open when the other is fine", load_gate(sig(None, 50.0))[0] is False)
+            reset(); os.environ["ASD_LOAD_CACHE_S"] = "60"; load_gate(sig(1.0), t=1000.0)
+            check("load gate: a reading younger than the cache is reused, not read again",
+                  load_gate(sig(9.0), t=1030.0)[0] is False and load_gate(sig(9.0), t=1100.0)[0] is True)
+            os.environ["ASD_LOAD_CACHE_S"] = "0"
+            reset(); os.environ["ASD_LOAD_HOLD_PER_CORE"] = "1.0"
+            check("load gate: a setting overrides the default threshold", load_gate(sig(1.5))[0] is True)
+            os.environ["ASD_LOAD_GATE"] = "0"; reset()
+            check("load gate: ASD_LOAD_GATE=0 switches it off", load_gate(sig(99.0, 1.0)) == (False, ""))
+            os.environ["ASD_LOAD_GATE"] = "1"; os.environ.pop("ASD_LOAD_HOLD_PER_CORE")
+            # take_slot: held then released; the cap still binds when the load is low
+            root = os.path.join(tmp, "repo"); os.makedirs(root)
+
+            class _R:
+                key, stopping, ka_since, command = "repo.W-77", False, None, "work-on"
+                def __init__(me, ticks):
+                    me.calls, me.root, me.state, me.ticks = [], root, {}, ticks
+                def save(me, **kw): me.state.update(kw); me.calls.append(("save", kw))
+                def event(me, *a): me.calls.append(("event", a[0]))
+                def rehome_account(me): pass
+                def keepalive_tick(me):
+                    me.ticks -= 1
+                    if me.ticks <= 0:
+                        me.stopping = True
+            readings = [{"load": 20.0, "mem_free": 10.0}]
+            LOAD_READER = lambda: readings[0]
+            reset(); r = _R(3)
+            ok = Runner.take_slot(r)  # pyright: ignore[reportArgumentType]
+            evs = [c[1] for c in r.calls if c[0] == "event"]
+            check("load gate: a held start waits, takes no slot, records queued with the reason",
+                  ok is False and not any(c[0] == "save" and c[1].get("state") == "running" for c in r.calls)
+                  and r.state.get("state") == "queued" and str(r.state.get("held_reason")).startswith("machine load (load 20.0/core"))
+            check("load gate: one `held:` line over several ticks", len([e for e in evs if e.startswith("held:")]) == 1)
+            reset(); r = _R(99)
+            def release_tick(me=r, base=_R.keepalive_tick):
+                readings[0] = {"load": 0.5, "mem_free": 80.0}
+                _R.keepalive_tick(me)
+                if me.ticks < 98: me.stopping = False
+            r.keepalive_tick = release_tick  # pyright: ignore[reportAttributeAccessIssue]
+            ok = Runner.take_slot(r)  # pyright: ignore[reportArgumentType]
+            evs = [c[1] for c in r.calls if c[0] == "event"]
+            check("load gate: once the load clears the run takes its slot, the reason is cleared, one `load released` line",
+                  ok is True and r.state.get("state") == "running" and r.state.get("held_reason") is None
+                  and len([e for e in evs if e.startswith("load released")]) == 1)
+            readings[0] = {"load": 0.1, "mem_free": 90.0}
+            write_json(os.path.join(runs_dir(), "other.B-1.runner.json"), {"pid": os.getpid(), "state": "running"})
+            os.environ["ASD_RUNNER_MAX_LIVE"] = "1"
+            reset(); r = _R(2)
+            ok = Runner.take_slot(r)  # pyright: ignore[reportArgumentType]
+            check("load gate: with a low load the fixed cap still binds (the gate never adds a slot)",
+                  ok is False and r.state.get("state") == "queued" and not r.state.get("held_reason"))
+        finally:
+            LOAD_READER = None
+            for k, v in saved.items():
+                os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+
+
 def selftest_free_builds(check) -> None:
     with tempfile.TemporaryDirectory() as t:
         repo = os.path.join(t, "rd")
@@ -5454,6 +5663,8 @@ def selftest() -> int:
     with open(os.environ["ASD_BUILD_MODEL_FILE"], "w", encoding="utf-8") as fh:
         json.dump({"*": {"referee": False}}, fh)
     os.environ.pop("ASD_REFEREE", None)   # the owner's referee switch would change what a fixture session is told
+    # The real machine's load must not hold the fixture runs back (children inherit this); selftest_load_gate sets its own.
+    os.environ["ASD_LOAD_GATE"] = "0"
 
     def check(name: str, ok: bool) -> None:
         print(("ok   " if ok else "FAIL ") + name, flush=True)
@@ -5511,6 +5722,7 @@ def selftest() -> int:
               and api_endpoint({}, [plain, os.path.join(sdir, "absent.json")]) == ("api.anthropic.com", 443))
 
     selftest_reserved(check)
+    selftest_load_gate(check)
     selftest_free_builds(check)
     selftest_main_lock(check)
     selftest_initial_model(check)

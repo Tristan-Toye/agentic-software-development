@@ -380,6 +380,7 @@ check("slack: Status on a thread opener answers in a new message for that run", 
   check("status: a CI wait reads waiting on CI, not queued for the stub",
     runStatusText({ ...run, state: "waiting", waitingFor: "ci" }, Date.parse(T(30))).includes("waiting on CI")
     && !runStatusText({ ...run, state: "waiting", waitingFor: "ci" }, Date.parse(T(30))).includes("waiting for the stub"))
+  check("status: a queued run held by the load gate shows the readings", runStatusText({ ...run, state: "queued", heldReason: "machine load (load 14.2/core, memory pressure 82%)" }, Date.parse(T(30))).includes("held: machine load (load 14.2/core, memory pressure 82%)") && runStatusText({ ...run, state: "queued" }, Date.parse(T(30))).includes("waiting for a run slot"))
   check("status: a run held for the stub reads queued, not waiting for you", runStatusText({ ...run, state: "waiting", waitingFor: "stub" }, Date.parse(T(30))).includes("queued · waiting for the stub") && runStatusText({ ...run, state: "waiting" }, Date.parse(T(30))).includes("waiting for you"))
   const sb = statusBlocks([run], { repo: "config-harness" }, Date.parse(T(30)))
   check("status: blocks carry a heading, the run and a Refresh button with the scope", sb.blocks[0].text.text.startsWith("*Status — config-harness*") && sb.blocks.at(-1).elements[0].value === "config-harness|" && sb.text.includes("W-1 running"))
@@ -488,6 +489,9 @@ markIntegrating("repoB.stub-b", { pid: process.pid, root: "/r", branch: "stub/b"
 }
 writeFileSync(join(udir, "repoB.W-70.runner.json"), JSON.stringify({ state: "waiting", pid: 1, questions: [] }))
 writeFileSync(join(udir, "repoB.W-71.runner.json"), JSON.stringify({ state: "waiting", pid: 1, questions: ["repoB.W-71.Q1"] }))
+writeFileSync(join(udir, "repoB.W-74.runner.json"), JSON.stringify({ state: "queued", pid: 1, held_reason: "machine load (load 14.2/core, memory pressure 82%)" }))
+writeFileSync(join(udir, "repoB.W-75.runner.json"), JSON.stringify({ state: "queued", pid: 1 }))
+check("runstore: a queued run held by the load gate carries the reason; a plain queued one does not", readRunner("repoB.W-74", udir, () => true)?.heldReason === "machine load (load 14.2/core, memory pressure 82%)" && readRunner("repoB.W-75", udir, () => true)?.heldReason === undefined)
 check("runstore: a run waiting with no question waits for the stub; with one, for the owner", readRunner("repoB.W-70", udir, () => true)?.waitingFor === "stub" && readRunner("repoB.W-71", udir, () => true)?.waitingFor === undefined && readRunner("repoB.W-70", udir, () => false)?.waitingFor === undefined)
 writeFileSync(join(udir, "repoB.W-72.runner.json"), JSON.stringify({ state: "waiting", pid: 1, questions: [], ci: [97], waiting_for: "ci" }))
 writeFileSync(join(udir, "repoB.W-73.runner.json"), JSON.stringify({ state: "waiting", pid: 1, questions: [], ci: [97] }))

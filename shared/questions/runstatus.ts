@@ -6,6 +6,7 @@ import { STATUS_ACTION } from "./slack.ts"
 export type StatusRun = {
   repo: string; id: string; title: string
   state: string                    // running | testing | waiting | paused | stopped | failed | done | "" (no runner)
+  heldReason?: string   // a queued run held back by the machine load gate: the readings
   waitingFor?: "stub" | "ci" | "login" | "pr"   // waiting for the stub being integrated, its CI, an account sign-in or PRs to merge, not for the owner
   mergePrs?: number[]
   phase: string; phaseName: string
@@ -64,7 +65,7 @@ const hhmm = (ts: string) => { const d = new Date(ts); return Number.isFinite(d.
 export function runStatusText(r: StatusRun, now: number): string {
   const lines: string[] = []
   lines.push(`*<${r.link}|${esc(r.id)}>* — ${esc(clip(r.title, 90))}`)
-  const head: string[] = [r.state === "waiting" && r.waitingFor === "pr" && r.mergePrs?.length ? `⏳ waiting for ${r.mergePrs.map((n) => "#" + n).join(", ")} to merge` : r.state === "waiting" && r.waitingFor ? WAITING_FOR[r.waitingFor] : STATE[r.state] ?? (r.state || "not running")]
+  const head: string[] = [r.state === "waiting" && r.waitingFor === "pr" && r.mergePrs?.length ? `⏳ waiting for ${r.mergePrs.map((n) => "#" + n).join(", ")} to merge` : r.state === "waiting" && r.waitingFor ? WAITING_FOR[r.waitingFor] : r.state === "queued" && r.heldReason ? `⏳ held: ${esc(r.heldReason)}` : STATE[r.state] ?? (r.state || "not running")]
   if (r.phase && r.phase !== "plan") head.push(`Phase ${esc(r.phase)}${r.phaseName ? ` · ${esc(r.phaseName)}` : ""}`)
   else if (["running", "testing", "waiting", "paused", "queued"].includes(r.state)) head.push("starting")
   if (r.state === "paused" && r.resumesAt) head.push(`resumes ${hhmm(r.resumesAt)}`)
