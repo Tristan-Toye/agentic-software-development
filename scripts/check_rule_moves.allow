@@ -610,3 +610,6 @@ never write it back into a file as a doc comment.
 The fix packages stay disjoint, as Phase 4's are: a path two fix packages
 Fix implementers that share `X` run one after another inside the workflow
 Every fix implementer works in `X` directly
+
+# the checklist write command names its --from-file argument; the sentence is otherwise unchanged
+Write it as the artefact `python3 scripts/build_records.py checklist write <dossier>` (one
