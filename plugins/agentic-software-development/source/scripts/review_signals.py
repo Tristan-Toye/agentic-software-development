@@ -477,10 +477,11 @@ def change_base(root: str, base: str, head: str = "HEAD", log: str = "") -> str:
 
 def added_lines(root: str, base: str, head: str) -> tuple[list[str], dict[str, set[int]]]:
     """Every path the range touched (deletions excluded), and the added line numbers per path."""
-    paths = [p for p in git(root, "diff", "--name-only", "--diff-filter=d", f"{base}..{head}").splitlines() if p]
+    paths = [p for p in git(root, "diff", "--name-only", "-z", "--diff-filter=d", f"{base}..{head}").split("\0") if p]
     added: dict[str, set[int]] = defaultdict(set)
     cur = None
-    for line in git(root, "diff", "-U0", *PLAIN_DIFF, "--diff-filter=d", f"{base}..{head}").splitlines():
+    for line in git(root, "-c", "core.quotePath=false", "diff", "-U0", *PLAIN_DIFF, "--diff-filter=d",
+                    f"{base}..{head}").splitlines():
         if line.startswith("+++ "):
             cur = line[6:] if line.startswith("+++ b/") else None
         elif line.startswith("@@") and cur:
