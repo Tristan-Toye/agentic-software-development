@@ -18,6 +18,7 @@ instead of a transcript.
     gate_commit.py --root X --paths p1,p2 -m SUBJECT [-m BODY ...]
                    [--gates FILE] [--autofix GATES_FILE] [--sign] [--no-verify] [--push]
                    [--forbid-id DOSSIER_ID] [--scrub-dossier ID] [--contract]
+    gate_commit.py --root X --paths p1,p2 --autofix FILE --format-only
     gate_commit.py --scrub-check --root X --scrub-dossier ID [--scrub-base REF]
     gate_commit.py --selftest
 
@@ -61,9 +62,11 @@ separated, so a gate may narrow itself to them. A failing gate refuses the
 commit: nothing is staged, nothing committed. Without `--gates` no gate runs,
 and the output says so.
 
-A gates file with an `autofix: COMMAND` line formats the changed files of the commit before the gates run
-(`AUTOFIX: n file(s) reformatted`); never a file outside `--paths`, never a deleted one. A failing command
-only warns. `--autofix FILE` does this without running FILE's gates.
+A gates file with an `autofix: COMMAND` line, else the profile's `gates.autofix`, formats the changed files of
+the commit before the gates run (`AUTOFIX: n file(s) reformatted`); never a file outside `--paths`, never a
+deleted one, never under `--contract`. A failing command only warns. A test file changed in more than layout
+is named (`AUTOFIX-REWROTE-TEST:`). `--autofix FILE` does this without running FILE's gates; `--format-only`
+does only this, for a caller that runs its gates before it commits.
 
 The commit is `git add -- PATHS` then `git commit -m MESSAGE -- PATHS`, so a
 change already staged elsewhere in the index stays out of it. `--sign` adds
@@ -132,21 +135,65 @@ def normalise_paths(root: str, raw: str) -> list[str]:
     return out
 
 
+def formatter_only(rel: str, old: str, new: str) -> bool:
+    """True when old -> new is what a formatter does: same Python tree, same shell words, else
+    `check_harness_edit.formatter_normal` equal."""
+    import ast
+    import check_harness_edit as che
+    if rel.endswith(".py"):
+        try:
+            return ast.dump(ast.parse(old)) == ast.dump(ast.parse(new))
+        except SyntaxError:
+            return False
+    if rel.endswith(".sh"):
+        return old.split() == new.split()
+    return che.formatter_normal(old) == che.formatter_normal(new)
+
+
+def test_rewrites(root: str, before: dict[str, bytes]) -> list[str]:
+    """`AUTOFIX-REWROTE-TEST:` lines for the test files whose change since `before` is more than layout."""
+    import difflib
+    out: list[str] = []
+    for rel, was in before.items():
+        try:
+            with open(os.path.join(root, rel), "rb") as fh:
+                now = fh.read()
+        except OSError:
+            continue
+        old, new = was.decode("utf-8", "replace"), now.decode("utf-8", "replace")
+        if was == now or formatter_only(rel, old, new):
+            continue
+        a, b = old.splitlines(), new.splitlines()
+        hunks = [("\n".join(a[i1:i2]), "\n".join(b[j1:j2]))
+                 for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b).get_opcodes() if tag != "equal"]
+        differing = [h for h in hunks if not formatter_only("x.ts" if rel.endswith((".py", ".sh")) else rel, *h)]
+        for x, y in (differing or hunks)[:3]:
+            out.append(f"AUTOFIX-REWROTE-TEST: {rel}: `{' '.join(x.split())[:90]}` -> `{' '.join(y.split())[:90]}`")
+    return out[:6]
+
+
 def autofix_commit(root: str, gates_file: str | None, paths: list[str]) -> list[str]:
-    """Format the changed files under `paths` with the gates file's `autofix:` command, re-staging those that
-    were staged; the `AUTOFIX:` lines. Never blocks: the gates decide."""
+    """Format the changed files under `paths` with the autofix command (the gates file's line, else the
+    profile's); the `AUTOFIX` lines. A file that was fully staged is staged again. Never blocks: the gates
+    decide."""
     import restore_contract_docs
     import run_gates as rg
-    command = rg.autofix_line(gates_file)
+    command = rg.autofix_line(gates_file, root)
     if not command or rg.git_state_in_progress(root):
         return []
     try:
         with restore_contract_docs.suspended(root):
             entries = {f: xy for f, xy in rg.status_entries(root, paths).items() if "D" not in xy}
-            changed, lines = rg.format_files(root, command, list(entries))
-            staged = [f for f in changed if entries[f][0] not in " ?"]
+            tests = {f: data for f in entries if TEST_PATH_RE.search(f)
+                     and (data := rg._file_bytes(root, f)) is not None}
+            changed, lines, _ = rg.format_files(root, command, list(entries))
+            lines += test_rewrites(root, tests)
+            staged = [f for f in changed if entries[f][0] not in " ?" and entries[f][1] == " "]
+            partly = [f for f in changed if entries[f][0] not in " ?" and entries[f][1] != " "]
             if staged:
                 git(root, "add", "--", *(fpp.literal_pathspec(f) for f in staged))
+            if partly:
+                lines.append(f"AUTOFIX: warning: partly staged, index left as it was: {', '.join(partly[:3])}")
     except (OSError, restore_contract_docs.SetupError) as err:
         return [f"AUTOFIX: warning: not run: {str(err)[:200]}"]
     return lines
@@ -369,6 +416,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--autofix", metavar="GATES_FILE",
                     help="apply this gates file's `autofix:` line to the committed files without running its gates "
                          "(--gates applies its own)")
+    ap.add_argument("--format-only", action="store_true",
+                    help="only apply the autofix to the changed files under --paths: no gates, no commit")
     ap.add_argument("--sign", action="store_true", help="commit with -S")
     ap.add_argument("--no-verify", action="store_true", help="skip the repository's commit hooks")
     ap.add_argument("--push", action="store_true", help="push after the commit")
@@ -395,9 +444,9 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         print("scrub: REFUSED " + why if why else "scrub: clean")
         return 1 if why else 0
-    if not (args.root and args.paths and args.message):
+    if not (args.root and args.paths and (args.message or args.format_only)):
         ap.error("--root, --paths and -m are required unless --selftest")
-    if any(not m.strip() for m in args.message):
+    if any(not m.strip() for m in args.message or []):
         ap.error("-m must not be empty")
     root = os.path.abspath(args.root)
     rc, out = git(root, "rev-parse", "--is-inside-work-tree")
@@ -414,6 +463,9 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     out_lines: list[str] = []
+    if args.format_only:
+        print("\n".join(clamp(autofix_commit(root, args.gates or args.autofix, paths) or ["AUTOFIX: nothing to format"])))
+        return 0
     if args.contract:
         reason = contract_gate_refusal(args.gates)
         if reason:
@@ -434,7 +486,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.autofix and not os.path.isfile(args.autofix):
         out_lines.append(f"AUTOFIX: warning: no gates file at {args.autofix}")
-    out_lines += autofix_commit(root, args.gates or args.autofix, paths)
+    if not args.contract:  # stubs must stay byte-identical to what the materialiser wrote
+        out_lines += autofix_commit(root, args.gates or args.autofix, paths)
     if not git(root, "status", "--porcelain", "--", *(fpp.literal_pathspec(p) for p in paths))[1]:
         return refuse(out_lines, "the autofix left no change in the named paths; nothing to commit")
 
@@ -751,6 +804,44 @@ def selftest() -> int:
         write(root, "a.txt", "kept  \n")
         rc, out = call(["--root", root, "--paths", "a.txt", "-m", "bad autofix", "--gates", os.path.join(tmp, "g_bad.txt")])
         check("a failing autofix never blocks", rc == 0 and "AUTOFIX: warning" in out and "exited 5" in out)
+
+        fix = ["--autofix", os.path.join(tmp, "g_fix.txt")]
+        write(root, "a.txt", "stub  \nend\n")
+        rc, out = call(["--root", root, "--paths", "a.txt", "-m", "contract bytes", "--contract", *fix])
+        check("--contract never formats: stubs stay byte-identical", rc == 0 and "AUTOFIX" not in out
+              and git(root, "show", "HEAD:a.txt")[1] == "stub  \nend")
+        write(root, "a.txt", "only  \n")
+        head = git(root, "rev-parse", "HEAD")[1]
+        rc, out = call(["--root", root, "--paths", "a.txt", "--format-only", *fix])
+        check("--format-only formats and commits nothing", rc == 0 and "AUTOFIX: 1 file(s)" in out
+              and git(root, "rev-parse", "HEAD")[1] == head)
+        write(root, "a.txt", "staged  \nend\n")
+        git(root, "add", "a.txt")
+        write(root, "a.txt", "staged  \nend\nunstaged  \n")
+        rc, out = call(["--root", root, "--paths", "a.txt", "--format-only", *fix])
+        check("a partly staged file keeps its index", "partly staged" in out and git(root, "show", ":a.txt")[1] == "staged  \nend")
+        git(root, "reset", "-q", "--", "a.txt")
+
+        os.makedirs(os.path.join(root, "tests"), exist_ok=True)
+        write(root, "tests/x.spec.ts", "expect(a).toBe('teh')  \n")
+        write(tmp, "g_lit.txt", "ok: true\nautofix: sed -i.bak 's/teh/the/;s/ *$//' {files}; rm -f ./*/*.bak\n")
+        rc, out = call(["--root", root, "--paths", "tests/x.spec.ts", "--format-only", "--autofix", os.path.join(tmp, "g_lit.txt")])
+        check("an autofix that rewrites a test literal is named", "AUTOFIX-REWROTE-TEST: tests/x.spec.ts: `expect(a).toBe('teh')`" in out)
+        write(root, "tests/x.spec.ts", "expect(a).toBe('b')  \n")
+        rc, out = call(["--root", root, "--paths", "tests/x.spec.ts", "--format-only", "--autofix", os.path.join(tmp, "g_lit.txt")])
+        check("a layout-only change of a test is not", "AUTOFIX: 1 file(s)" in out and "REWROTE" not in out)
+        check("formatter_only: a Python literal change is more than layout",
+              formatter_only("t.py", "a = ('x')\n", "a = \"x\"\n") and not formatter_only("t.py", "a = 'x'\n", "a = 'y'\n"))
+
+        write(tmp, "profile.json", '{"gates": {"autofix": "sed -i.bak \'s/ *$//\' {files}; rm -f ./*.bak"}}')
+        os.environ["ASD_PROFILE"], old = os.path.join(tmp, "profile.json"), os.environ.get("ASD_PROFILE")
+        try:
+            write(root, "a.txt", "by profile  \n")
+            rc, out = call(["--root", root, "--paths", "a.txt", "-m", "profile autofix"])
+        finally:
+            os.environ.pop("ASD_PROFILE") if old is None else os.environ.update(ASD_PROFILE=old)
+        check("the profile's gates.autofix formats a commit with no gates file",
+              rc == 0 and "AUTOFIX: 1 file(s)" in out and git(root, "show", "HEAD:a.txt")[1] == "by profile")
 
     for item in failures:
         print("SELFTEST FAIL  " + item)

@@ -186,7 +186,7 @@ Detail: `ref_section` with `phase-6-conditional` and the heading "First, check w
 **After a sync that merged a moved base, census the merged-in files before the next suite run.** Run the Phase 3 `CENSUS:` searches again over `git diff --name-only <pre-sync head>..HEAD` and route each hit like Phase 3: an owner per hit, a test file to the test-author correction, a harness script a row-4 fix. Log `CENSUS-SYNC: <files the merge added or changed> — <literal searched> — <hits and owner | none>` before the next `SUITE:` or `GATES: run` line; `validate_pipeline.py` warns on a `SYNC: merged` line followed by a `SUITE:` or `GATES: run` line with no `CENSUS-SYNC:` between them.
 
 **Rule on the whole round, then correct once per package.****Run the repository's autofix before arbitrating a lint or format finding on a
-test file (#859).** Blind test authors cannot run the linter. When the gates
+test file (#859).** Blind test authors cannot run the formatter. When the gates
 file has an `autofix:` line, `run_gates.py --round --affected-since` runs it on
 the changed test files before the gates and prints `AUTOFIX: ran on N changed
 test file(s)`; only the findings it leaves go to a correction. Without the line,

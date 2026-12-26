@@ -217,8 +217,10 @@ lands.
    `run_tests.py`, one call; never the full suite.
 3. The repository's gates: write the gate list the profile and the repository's
    rules name to `WT/.agent-staging/gates.txt` (with its `autofix:
-   <formatter write command> {files}` line when a format gate is in it) and
-   run `python3 <S>/run_gates.py WT/.agent-staging/gates.txt --root WT --round
+   <formatter write command> {files}` line when a format gate is in it).
+   Format first: `python3 <S>/gate_commit.py --root WT --paths <the fix and
+   test files, comma list> --autofix WT/.agent-staging/gates.txt
+   --format-only`. Then run `python3 <S>/run_gates.py WT/.agent-staging/gates.txt --root WT --round
    --affected-since origin/BASE`. A red gate is fixed, not skipped.
 4. **UI fix: Playwright proofs are mandatory.** A fix is a UI fix when
    `python3 <S>/quick_fix.py gui-check --root WT --changed <changed files, comma
@@ -295,8 +297,7 @@ and labels stay as they are.
 1. Commit per `commits.subject`: `conventional` is `fix(<scope>): <summary>`
    (the key only in the body); `key-prefix` is `KEY-1: <summary>`. Through
    `python3 <S>/gate_commit.py --root WT --paths <the fix and test files, comma
-   list> -m "<subject>" --autofix WT/.agent-staging/gates.txt --push` (add
-   `--sign` when the repository signs).
+   list> -m "<subject>" --push` (add `--sign` when the repository signs).
    Hooks are never skipped; `.agent-staging/` is never committed.
 2. **UI fix: the gate.** Run `python3 <S>/quick_fix.py pr-gate --root WT
    --changed <files> [--browser] --proofs <main checkout>/.discovery/proofs/QF-<slug>

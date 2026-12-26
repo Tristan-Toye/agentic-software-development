@@ -20,9 +20,10 @@ Per package, in order:
     4  with `--package-worktree PKG=PATH`, the merged package's worktree is
        removed through remove_worktree.py.
 
-A gates file with an `autofix:` line (`--gates FILE`, else the dossier's `GATES: <file> —` line) formats the
-owned files each merge brought in and amends that merge commit (`AUTOFIX: n file(s) reformatted`). A failing
-command or amend only warns.
+The autofix command (the `autofix:` line of the gates file: `--gates FILE`, else the dossier's newest `GATES:`
+line, else `.discovery/analysis/gates-<ID>.txt`; without that line the profile's `gates.autofix`) formats the
+owned files each merge brought in and amends that merge commit, hooks off (`AUTOFIX: n file(s) reformatted`).
+A failing command or amend, or a HEAD that moved meanwhile, only warns.
 
 Packages with no `--branch` (the test rows the authors already committed) are
 skipped and listed. Earlier merges stay in place when a later one stops the run;
@@ -97,47 +98,56 @@ def inside(path: str, owned: list[str]) -> bool:
     return False
 
 
-GATES_LINE = re.compile(r"^\s*[-*]?\s*GATES:\s*(\S+)\s+\u2014", re.M)
-
-
-def gates_file(dossier_text: str, roots: list[str]) -> str | None:
-    """The file of the dossier's newest `GATES: <file> —` line, looked up under each of `roots`."""
-    for name in reversed(GATES_LINE.findall(dossier_text)):
-        for base in roots:
-            path = os.path.join(base, name.strip("`"))
-            if os.path.isfile(path):
-                return path
-    return None
+def amend_merge(wt: str, merge: str, files: list[str]) -> str | None:
+    """Amend the merge commit `merge` with FILES, hooks off (the merge ran the repository's own; one here could
+    add anything). The reason when it was not done."""
+    try:
+        if dc.git(wt, "rev-parse", "HEAD")[1].strip() != merge:
+            return "HEAD moved while the formatter ran, the merge commit is not amended"
+        if dc.git(wt, "diff", "--cached", "--quiet")[0] != 0:
+            return "something else is staged, the merge commit is not amended"
+        spec = [":(literal)" + f for f in files]
+        rc, out = dc.git(wt, "add", "--", *spec, timeout=120)
+        if rc == 0:
+            rc, out = dc.git(wt, "-c", "core.hooksPath=/dev/null", "commit", "--amend", "--no-edit", timeout=120)
+        if rc == 0:
+            return None
+        dc.git(wt, "reset", "-q", "HEAD", "--", *spec)
+        return "the merge commit could not be amended: " + " ".join(dc.cap(out, 2))
+    except dc.Surprise as err:
+        return f"the merge commit could not be amended: {err}"
 
 
 def autofix_merge(d: dc.Driver, wt: str, pid: str, command: str, owned: list[str]) -> None:
     """Format the owned files the merge commit at HEAD brought in and amend it. Never blocks the merge."""
+    import gate_commit
     import restore_contract_docs
     import run_gates as rg
 
-    _, out = dc.git(wt, "diff", "--name-only", "--diff-filter=d", "-z", "--no-renames", "HEAD^1", "HEAD")
-    files = [f for f in out.split("\0") if f and inside(f, owned)]
     lines: list[str] = []
     try:
+        merge = dc.git(wt, "rev-parse", "HEAD")[1].strip()
+        _, out = dc.git(wt, "diff", "--name-only", "--diff-filter=d", "-z", "--no-renames", "HEAD^1", "HEAD")
+        files = [f for f in out.split("\0") if f and inside(f, owned)]
         dirty = rg.status_entries(wt)
         busy = [f for f in files if f in dirty]
         if busy:
             lines.append(f"AUTOFIX: warning: unstaged edits, not formatted: {', '.join(busy[:3])}")
         with restore_contract_docs.suspended(wt):
-            changed, said = rg.format_files(wt, command, [f for f in files if f not in dirty])
+            before = {f: data for f in files if f not in dirty and (data := rg._file_bytes(wt, f)) is not None}
+            changed, said, _ = rg.format_files(wt, command, list(before))
+            after = {f: rg._file_bytes(wt, f) for f in changed}
+            said += gate_commit.test_rewrites(wt, {f: before[f] for f in changed if gate_commit.TEST_PATH_RE.search(f)})
+            refused = amend_merge(wt, merge, changed) if changed else None
+            if refused:
+                for f in changed:  # back to the merged bytes, unless someone else has taken the file meanwhile
+                    if rg._file_bytes(wt, f) == after[f] and dc.git(wt, "diff", "--quiet", merge, "HEAD", "--",
+                                                                    ":(literal)" + f)[0] == 0:
+                        rg._put_file(wt, f, before[f])
+                said = [x for x in said if "reformatted" not in x and "REWROTE" not in x]
+                said.append("AUTOFIX: warning: " + refused)
             lines += said
-            if changed:
-                spec = [":(literal)" + f for f in changed]
-                rc, _ = dc.git(wt, "diff", "--cached", "--quiet")
-                if rc == 0:
-                    rc, out = dc.git(wt, "add", "--", *spec)
-                if rc == 0:
-                    rc, out = dc.git(wt, "commit", "--amend", "--no-edit")
-                if rc != 0:
-                    dc.git(wt, "checkout", "-q", "HEAD", "--", *spec)
-                    lines.append("AUTOFIX: warning: the merge commit could not be amended, its files are as merged: "
-                                 + " ".join(dc.cap(out, 2)))
-    except (OSError, restore_contract_docs.SetupError) as err:
+    except (OSError, dc.Surprise, restore_contract_docs.SetupError) as err:
         lines.append(f"AUTOFIX: warning: not run: {err}")
     for line in lines:
         d.step(f"autofix {pid}", "ok", line)
@@ -280,10 +290,10 @@ def run(d: dc.Driver, args) -> int:
         branches[pid] = br
     d.facts["order"] = [r["id"] for r in order]
     import run_gates
-    gates = args.gates or gates_file(dossier_text, [wt, args.root])
+    gates = args.gates or dc.dossier_gates_file(dossier_text, args.dossier, [wt, args.root])
     if args.gates and not os.path.isfile(args.gates):
         d.step("autofix", "skipped", f"no gates file at {args.gates}")
-    do_merges(d, wt, order, branches, args, run_gates.autofix_line(gates))
+    do_merges(d, wt, order, branches, args, run_gates.autofix_line(gates, wt))
     import restore_contract_docs   # merged files come back without their comments
     try:
         restore_contract_docs.restore_like(wt, wt)
@@ -493,6 +503,38 @@ def selftest() -> int:
           len(dc.fixture_git(x4, "rev-list", "--merges", "HEAD").split()) == 1
           and len(dc.fixture_git(x4, "rev-list", "--parents", "-1", "HEAD").split()) == 3
           and not dc.fixture_git(x4, "status", "--porcelain").strip())
+
+        # autofix: a commit that lands while the formatter runs is never amended; a hook never runs on the amend
+        def one_merge(name: str, line: str, hook: str = "") -> tuple[str, str]:
+            main = os.path.join(tmp, name)
+            dc.fixture_repo(main)
+            dc.fixture_commit(main, "README", "r\n", "init")
+            x = os.path.join(tmp, name + "-x")
+            dc.fixture_git(main, "worktree", "add", "-q", "-b", "feat/w-7", x)
+            w = os.path.join(tmp, name + "-P1")
+            dc.fixture_git(main, "worktree", "add", "-q", "-b", "pkg-s1", w, "feat/w-7")
+            dc.fixture_commit(w, "src/flush.py", "x = 1  \n", "s1")
+            dc.fixture_write(main, ".discovery/analysis/gates-W-7.txt", "format: true\nautofix: " + line + "\n")
+            dc.fixture_write(main, ".discovery/dossiers/W-7-slug.md", "---\nid: W-7\n---\n" + table + "\n## Build log\n")
+            if hook:
+                path = os.path.join(main, ".git", "hooks", "pre-commit")
+                dc.fixture_write(main, os.path.relpath(path, main), hook)
+                os.chmod(path, 0o755)
+                dc.fixture_write(x, "theirs.txt", "untracked\n")
+            _, out = dc.run_self("merge_packages.py", "--worktree", x, "--dossier", "W-7", "--root", main,
+                                 "--branch", "P1=pkg-s1", env=env)
+            return x, out
+
+        strip = "sed -i.bak 's/ *$//' {files}; rm -f ./*/*.bak"
+        x, out = one_merge("main5", strip + "; git commit -q --allow-empty -m other")
+        c("autofix: HEAD moved, no amend, a warning, no `reformatted`, the files as merged",
+          "HEAD moved" in out and "reformatted" not in out and dc.fixture_git(x, "log", "-1", "--format=%s") == "other\n"
+          and dc.fixture_git(x, "show", "HEAD~1:src/flush.py") == "x = 1  \n"
+          and not dc.fixture_git(x, "status", "--porcelain").strip())
+        x, out = one_merge("main6", strip, "#!/bin/sh\ngit add -A\n")
+        c("autofix: the amend runs no hook, so an untracked file stays out of the merge commit",
+          "AUTOFIX: 1 file(s)" in out and "theirs.txt" not in dc.fixture_git(x, "show", "--name-only", "--format=", "HEAD", "-m")
+          and dc.fixture_git(x, "status", "--porcelain").strip() == "?? theirs.txt")
     return c.report()
 
 

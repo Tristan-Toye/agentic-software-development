@@ -103,7 +103,7 @@ def naming_blocks(output: str, rel: str) -> list[str]:
 def run_checks(root: str, gates: str, files: list[str]) -> tuple[dict[str, list[str]], list[str]]:
     """({file: its gate faults}, notes about red gates that name no checked file)."""
     text = open(gates, encoding="utf-8").read()
-    fix = run_gates.parse_autofix(text)
+    fix = run_gates.parse_autofix(text) or run_gates.profile_autofix(root)
     if fix:
         run_gates.run_gate(run_gates.autofix_command(fix, files), root, None, dict(os.environ))
     logs = tempfile.mkdtemp(prefix="asd-testcheck-gates-")
