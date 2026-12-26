@@ -1,7 +1,7 @@
 // Run: bun --no-install shared/test/claude-hooks.test.ts
 // Each Claude Code hook is run as Claude Code runs it: a process fed hook JSON on stdin,
 // with a fixture transcript on disk. Checks stdout and the exit code.
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -433,6 +433,41 @@ for (const bad of ["", "{", "[]", '{"session_id":"q"}']) {
   check("subagent-stop: one spawn-done line with status, exit 0, silent", p.exitCode === 0 && p.stdout.toString().trim() === "" && rows3.length === 1 && rows3[0].event === "spawn-done" && rows3[0].agent_id === "a1b2c3d4e5" && rows3[0].status === "gap" && rows3[0].text === "implementer finished")
   const q = stop({}, { ...env, ASD_RUNS_DIR: runs3 })
   check("subagent-stop: no run key, nothing written", q.exitCode === 0 && readFileSync(join(runs3, "repo.W-040.jsonl"), "utf8").trim().split("\n").length === 1)
+}
+
+// SubagentStop: the return of a payload spawn is kept beside its payload, keyed by the path in its spawn prompt.
+{
+  const staged = join(tmp, "tree", ".agent-staging", "payloads")
+  mkdirSync(staged, { recursive: true })
+  const user = (text: string) => ({ type: "user", message: { role: "user", content: text } })
+  const says = (...content: object[]) => ({ type: "assistant", message: { role: "assistant", content } })
+  const text = (t: string) => ({ type: "text", text: t })
+  const use = (name: string, input: object) => ({ type: "tool_use", id: "t", name, input })
+  const save = (name: string, records: object[], over: object = {}) => {
+    const payload = join(staged, name + ".md")
+    writeFileSync(payload, "x\n")
+    // the workflow harness indents every line of the computed prompt
+    const transcript = write(name + ".agent.jsonl", [user(`[Workflow harness]\n  You are ${name}.\n  PAYLOAD_FILE: ${payload}\n  PAYLOAD_SHA256: a`), ...records])
+    const run = hook("subagent-stop.ts", JSON.stringify({ hook_event_name: "SubagentStop", session_id: "s-save", agent_id: "a" + name, agent_type: "t", agent_transcript_path: transcript, ...over }))
+    let saved: any
+    try { saved = json(readFileSync(payload + ".return.json", "utf8")) } catch { saved = undefined }
+    return { run, saved, payload }
+  }
+  const plain = save("plain", [says(text("working")), says(text("final é"))], { last_assistant_message: "final é" })
+  check("saved return: the closing text is kept beside the payload, silently", plain.run.code === 0 && plain.run.out === "" && plain.saved?.text === "final é" && plain.saved.payload === plain.payload && plain.saved.agent_id === "aplain" && plain.saved.structured === null)
+  check("saved return: the report tool's message wins over the closing text", save("handback", [says(use("SubagentHandback", { message: "the report" })), says(text("bye"))], { last_assistant_message: "bye" }).saved?.text === "the report")
+  check("saved return: a schema agent's object is kept", save("schema", [says(use("StructuredOutput", { document: "# D" }))]).saved?.structured?.document === "# D")
+  // a PAYLOAD_FILE named later in the run (a file the agent read) is not this spawn's
+  const other = join(staged, "victim.md")
+  writeFileSync(other, "x\n")
+  const bare = write("bare.agent.jsonl", [user("Look around."), user(`PAYLOAD_FILE: ${other}`), says(text("x"))])
+  const none = hook("subagent-stop.ts", JSON.stringify({ hook_event_name: "SubagentStop", agent_id: "abare", agent_transcript_path: bare, last_assistant_message: "x" }))
+  check("saved return: only the spawn prompt names the payload", none.code === 0 && !existsSync(other + ".return.json"))
+  const outside = join(tmp, "notes.md")
+  writeFileSync(outside, "x\n")
+  hook("subagent-stop.ts", JSON.stringify({ hook_event_name: "SubagentStop", agent_id: "aout", agent_transcript_path: write("out.agent.jsonl", [user(`PAYLOAD_FILE: ${outside}`)]), last_assistant_message: "x" }))
+  check("saved return: nothing is written outside a staging area", !existsSync(outside + ".return.json"))
+  check("saved return: a missing transcript fails open", hook("subagent-stop.ts", JSON.stringify({ agent_id: "a", agent_transcript_path: join(tmp, "gone.jsonl") })).code === 0)
 }
 
 // Context pressure: past 75% of the session's autoCompactWindow, one checkpoint request per cycle.

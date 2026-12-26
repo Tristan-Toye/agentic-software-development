@@ -108,6 +108,12 @@ for (const file of files) {
   check(`${file}: parses as a script body`, parsed)
 }
 
+// The sum the Python side computes, so the two are compared rather than copied.
+const textSum = (text: string): string => {
+  const code = "import sys; sys.path.insert(0, sys.argv[1]); from verify_return import text_sum; print(text_sum(sys.stdin.buffer.read().decode('utf-8')))"
+  return Bun.spawnSync(["python3", "-c", code, join(dir, "..", "scripts")], { stdin: new TextEncoder().encode(text), stdout: "pipe" }).stdout.toString().trim()
+}
+
 // ---- phase4-wave, against a fake runtime ---------------------------------------------
 const wave = readFileSync(join(dir, "phase4-wave.js"), "utf8")
 const item = (label: string, over: object = {}) => ({
@@ -264,6 +270,43 @@ const fakeWave = (prompt: string, opts: Opts) => {
   const p4 = readFileSync(join(refs, "phase-4-conditional.md"), "utf8")
   check("wave: phase-8 8a does not forbid the object form", !p8.includes("never an\n  object wrapping it") && !p8.includes("dies at once as\n  `bad-args`"))
   check("wave: phase-8 and phase-4-conditional both name the { pluginRoot, items } form and reportDir", [p8, p4].every((t) => t.includes('"items": [') && t.includes("reportDir")))
+}
+
+{
+  // Saved returns: the verifier prompts hold a payload path and a sum, never the report.
+  const said = "Done é 😀.\nNOTICED: none"
+  const ok = { verdict: "clean", flags: [], returned_line: "r" }
+  const answer = (p: string, o: Opts) => (o.agentType ? said : ok)
+  const r = await run(wave, [item("P1"), item("P2")], answer)
+  const wrappers = r.calls.filter((c) => !c.opts.agentType && c.prompt.includes("=== SPEC BEGIN ==="))
+  check("saved: the wave wrapper holds no report text and names payload and sum", wrappers.length === 1 && !wrappers[0].prompt.includes("Done é")
+    && wrappers[0].prompt.includes(`"saved":{"payload":"/wt/P1/.agent-staging/payloads/P1.md","sum":"${textSum(said)}"}`), wrappers[0]?.prompt)
+  check("saved: no warning and no log when the saved return is used", r.result.every((x: any) => x.warnings === undefined) && r.logs.length === 0)
+  // the hook saved nothing for P2: it is sent once more with its text, and counted
+  const prompts: string[] = []
+  const logs: string[] = []
+  const agentRun = await (async () => {
+    const body = wave.replace(/^export const meta = /, "const meta = ")
+    const agent = async (prompt: string, o: Opts) => {
+      if (o.agentType) return said
+      prompts.push(prompt)
+      return prompts.length === 1 ? { results: [{ label: "P1", ...ok }], unsaved: ["P2"] } : { results: [{ label: "P2", ...ok }] }
+    }
+    const fn = new AsyncFunction("agent", "parallel", "pipeline", "phase", "log", "args", body)
+    return (await fn(agent, (t: (() => unknown)[]) => Promise.all(t.map((f) => f())), null, () => {}, (m: string) => logs.push(m), [item("P1"), item("P2")])) as any[]
+  })()
+  check("saved: an unsaved return falls back to the pasted form, that return only", prompts.length === 2 && prompts[1].includes("Done é") && prompts[1].includes('"label":"P2"') && !prompts[1].includes('"label":"P1"'))
+  check("saved: the fallback is a warning, not a flag, and is counted in the log", agentRun[1].verdict === "clean" && agentRun[1].warnings?.join() === "return-not-saved"
+    && agentRun[0].warnings === undefined && logs.some((l) => l.startsWith("return-not-saved: 1 of 2")))
+  // the per-item wrapper (implementers sharing a tree) does the same
+  const shared = await run(wave, [item("P1"), item("P2", { root: "/wt/P1" })], (p, o) => (o.agentType ? said : p.includes("--saved-return") ? { verdict: "flagged", flags: [], returned_line: "", saved: false } : ok))
+  const first = shared.calls.filter((c) => !c.opts.agentType)[0]
+  check("saved: the per-item command names the sum and holds no report", first.prompt.includes(`--saved-return --return-sum '${textSum(said)}'`) && !first.prompt.includes("Done é"))
+  check("saved: per-item fallback pastes the report and warns", shared.result.every((x: any) => x.verdict === "clean" && x.warnings?.join() === "return-not-saved")
+    && shared.calls.filter((c) => c.prompt.includes("=== REPORT BEGIN ===")).length === 2)
+  // a dead agent has nothing saved to read
+  const dead = await run(wave, [item("P1")], (p, o) => (o.agentType ? null : ok))
+  check("saved: a dead agent asks for no saved return", dead.calls.every((c) => !c.prompt.includes('"saved"') && !c.prompt.includes("--saved-return")))
 }
 
 // ---- phase7-review ------------------------------------------------------------------
@@ -425,8 +468,21 @@ const fakeReview = (prompt: string, opts: Opts) => {
       return { written: ["/x/.agent-staging/reviews/r1_architecture.md"] }
     })
     const keepers = batch.calls.filter((c) => !c.opts.agentType)
-    check("review: one keeper spawn writes every document", keepers.length === 1 && keepers[0].prompt.includes("scripts/verify_wave.py") && keepers[0].prompt.includes(doc))
+    check("review: one keeper spawn writes every document, from the saved return and not from pasted text", keepers.length === 1 && keepers[0].prompt.includes("scripts/verify_wave.py")
+      && !keepers[0].prompt.includes("# Change requests") && keepers[0].prompt.includes('"saved":{"payload":"/x/.agent-staging/payloads/rv-architecture.md","sum":"' + textSum(doc) + '","field":"document"}'))
     check("review: batch keep reports the path", batch.result[0].document_path === "/x/.agent-staging/reviews/r1_architecture.md")
+  }
+  {
+    // the hook saved no document: the keeper writes it from pasted text, and says so
+    const withRoot = (n: string) => ({ ...lens(n), pluginRoot: "/plugin" })
+    const path = "/x/.agent-staging/reviews/r1_architecture.md"
+    const fb = await run(review, [withRoot("architecture"), withRoot("style")], (p, o) => {
+      if (o.agentType) return fakeReview(p, o)
+      return p.includes('"saved"') ? { written: [], unsaved: ["r1 architecture"] } : { written: [path] }
+    })
+    const keepers = fb.calls.filter((c) => !c.opts.agentType)
+    check("review: an unsaved document falls back to one pasted batch with a warning", keepers.length === 2 && keepers[1].prompt.includes(doc) && !keepers[1].prompt.includes('"log"')
+      && fb.result[0].document_path === path && fb.result[0].warnings?.join() === "return-not-saved" && fb.result[1].warnings === undefined && fb.logs.some((l) => l.startsWith("return-not-saved: 1 ")))
   }
   check("review: a dead lens is 'died', never PASS", by("performance").verdict === "died" && by("performance").crs.length === 0)
   check("review: the compact result holds no document text", !JSON.stringify(result).includes("# Change requests"))

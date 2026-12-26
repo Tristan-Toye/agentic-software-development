@@ -50,6 +50,14 @@ has not read its scope. A section with `log` also prints
 The lines go to the dossier's `## Build log` here, by script, so that what a reviewer noticed
 does not depend on someone copying it. A line already in the log is not written twice.
 
+`saved` (optional) replaces the body: `{"payload": FILE, "sum": "LEN:HEX", "field": "document"}` takes the return
+the SubagentStop hook saved beside the payload (`field` names a string of a structured return; without it the text).
+It is used only when its sum equals `sum`; otherwise the section prints
+
+    UNSAVED {"label": ..., "why": "..."}
+
+is neither written nor verified, and the caller sends it again with its body.
+
 `path` (optional) is where the body is written (parent directories created).
 `argv` (optional) is a verify_return.py argument list, run with the Python that runs
 this script; a section without `argv` is only written (a reviewer document). A
@@ -138,6 +146,14 @@ def handle(meta: dict, body: str) -> tuple[str, bool]:
     if meta.get("bad"):
         return "RESULT " + json.dumps({"label": label, "verdict": "flagged", "flags": ["bad-spec"], "returned_line": meta["bad"]}), False
     ok = True
+    saved = meta.get("saved")
+    if isinstance(saved, dict):
+        sys.path.insert(0, HERE)
+        from verify_return import saved_return
+        found, why = saved_return(str(saved.get("payload") or ""), str(saved.get("sum") or ""), field=str(saved.get("field") or ""))
+        if found is None:
+            return "UNSAVED " + json.dumps({"label": label, "why": why}), True
+        body = found
     path = meta.get("path")
     wrote = False
     if path and not meta.get("nobody"):
@@ -396,6 +412,26 @@ def selftest() -> int:
                                                  objections=["OBJECTION-style-r3-1", "not an id"])}})
         check("a return's lens line names the objections it filed; an id of another form is left out",
               code == 0 and got.get("count") == 2 and "- REVIEW-LENS: r3 style — CHANGES-REQUIRED, 1 requests, 0 unreached, objections OBJECTION-style-r3-1\n" in open(dos).read())
+        # A saved return (SubagentStop) replaces the body, accepted only with the sum of the returned text.
+        from verify_return import text_sum
+        pay = os.path.join(tmp, "PL.md")
+        said = "line é 😀\nNOTICED: none"
+        with open(pay + ".return.json", "w", encoding="utf-8") as fh:
+            json.dump({"payload": pay, "text": said, "structured": {"document": "## CR-2: y"}}, fh)
+
+        def with_saved(name: str, **saved: str) -> tuple[list[str], str]:
+            dest = os.path.join(tmp, "saved", name)
+            sp = HEAD + json.dumps({"label": name, "path": dest, "saved": saved}) + "\n" + END + "\n"
+            run = subprocess.run([sys.executable, os.path.abspath(__file__)], input=sp, capture_output=True, text=True)
+            return run.stdout.splitlines(), open(dest, encoding="utf-8").read() if os.path.exists(dest) else ""
+        out, text = with_saved("text", payload=pay, sum=text_sum(said))
+        check("saved: the text is written from the file", out[0].startswith("WRITTEN ") and text == said + "\n")
+        out, text = with_saved("field", payload=pay, sum=text_sum("## CR-2: y"), field="document")
+        check("saved: a field of the structured return is written", out[0].startswith("WRITTEN ") and text == "## CR-2: y\n")
+        for name, saved in (("stale", {"payload": pay, "sum": text_sum(said + "x")}),
+                            ("missing", {"payload": pay + ".none", "sum": text_sum(said)})):
+            out, text = with_saved(name, **saved)
+            check("saved: a %s file is UNSAVED and writes nothing" % name, out[0].startswith("UNSAVED ") and text == "")
         # LRN-0101: the manifest's spawn count against the returned sections.
         man = os.path.join(tmp, "wave.txt")
         with open(man, "w") as fh:
