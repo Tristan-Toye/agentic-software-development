@@ -227,7 +227,7 @@ file is read:
    the full gates. The fix payload is never composed or edited by hand, and never
    passes through your prompt.
 3. Call the `phase4-wave` workflow **once**, with `args`
-   `{ "manifest": "<that JSON file>", "root": "<WT>", "pluginRoot": "<${PLUGIN_ROOT}, absolute>" }` (type no item):
+   `{ "manifest": "<that JSON file>", "root": "<WT>", "pluginRoot": "<${PLUGIN_ROOT}, absolute>", "dossier": "<the dossier, absolute>" }` (type no item):
    one implementer per package; the
    spawn guard checks every payload before the launch and `verify_return.py`
    checks every return, so there is nothing to verify by hand. A returned

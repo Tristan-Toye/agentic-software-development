@@ -214,8 +214,11 @@ owner enabled it and answers `RUNNER ENV <kind>: repaired ..` (carry on) or
 
 **Noticed problems, as you go.** Whenever you notice a product-code issue
 the task at hand does not fix — in a file you read, an arbitration's evidence, a
-review reply, or a sub-agent's `NOTICED:` lines — log it at once with
-`dossier_edit.py log <dossier> 'NOTICED: <path:line> — <kind> — <issue>'`.
+review reply — log it at once with
+`dossier_edit.py log <dossier> 'NOTICED: <path:line> — <kind> — <issue>'`. A
+`phase4-wave` or `phase7-review` call whose args name the dossier logs its
+agents' `NOTICED:` lines itself (its result says `logged` or `noticed_logged`):
+type only those of a return that no workflow logged.
 Never keep it in memory only: under the runner each stage is a new process.
 `fact_gate.py` reads these lines. One that names a file of this change holds
 the pull request until the problem is fixed or ruled (Phase 7); the others are

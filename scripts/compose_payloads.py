@@ -3945,6 +3945,30 @@ def at_base(path: str, branch: str, base: str) -> None:
         raise Refusal("%s does not contain %s and cannot fast-forward to it" % (path, base))
 
 
+def noticed_places(crs: list[tuple[str, str]]) -> list[str]:
+    """The places of the NOTICED items among routed sections, as `fact_gate.py --crs --fix-noticed` wrote them: the
+    wave's verify step logs each one's NOTICED-FIXED line."""
+    places = []
+    for _stem, body in crs:
+        if "the build log, which names this one place" not in body:
+            continue
+        found = re.search(r"^- Location:[ \t]*(.+)$", body, re.M)
+        if found:
+            place = re.sub(r"(?::1)? \(the build log names the file, no line\)", "", found.group(1)).replace("`", "").strip()
+            places.append(place)
+    return places
+
+
+def proof_side_file(fields: list[Field], dossier: str) -> None:
+    """Beside a proof lens's CAPTURES manifest, the live dossier: the SubagentStop hook reads it, from the CAPTURES line
+    of the pasted prompt, to log the return's PROOF-REVIEW: lines."""
+    said = {f.name: f.value.strip() for f in fields}
+    captures = said.get("CAPTURES", "").strip("`")
+    if said.get("LENS") == "proof" and os.path.isabs(captures) and os.path.isfile(captures):
+        with open(captures + ".build-log", "w", encoding="utf-8") as fh:
+            fh.write(os.path.abspath(dossier) + "\n")
+
+
 def route_main(args: argparse.Namespace) -> int:
     """`--crs`: route, compose one fix payload per package, lint, write the wave args."""
     import copy
@@ -4071,6 +4095,8 @@ def route_main(args: argparse.Namespace) -> int:
                           "payloadPath": ns.out, "payloadSha256": sha, "root": pkg_root,
                           "branch": pkg_branch, "base": base, "owned": owned,
                           "kind": "implementer", "mode": "fix", "pluginRoot": os.path.abspath(args.plugin_root)})
+            if noticed_places(routed[pkg]):
+                items[-1]["noticed"] = noticed_places(routed[pkg])
             lines.append("%s %d CR -> %s sha %s%s" % (code, len(routed[pkg]), ns.out, sha[:12],
                                                      " (+owns %s)" % ", ".join(added[pkg]) if added.get(pkg) else ""))
         if broken:
@@ -4464,6 +4490,8 @@ def main(argv: list[str]) -> int:
         stage_oversized(fields, args.out, args.root, args.stage_blocks)
         write_payload(args.out, fields, args.force,
                       VERBATIM_FIELDS + ((args.excerpt_field,) if args.excerpt else ()))
+        if args.kind == "reviewer":
+            proof_side_file(fields, args.dossier)
     except Refusal as err:
         print("compose_payloads: REFUSED — %s" % err, file=sys.stderr)
         if ARG_REFUSAL.search(str(err)):
@@ -6306,6 +6334,14 @@ def selftest() -> int:
         rc, rvp_path, out = run_with(dossier2_path, "RVp.md", ["reviewer", "--host", "claude", "--set", "LENS=proof",
                                                                "--set", "DATA_CHECK=warn"])
         rvp_text = read_text(rvp_path) if rc == 0 else ""
+        captures = os.path.join(root, "after-manifest.json")
+        with open(captures, "w", encoding="utf-8") as fh:
+            fh.write("{}")
+        run_with(dossier2_path, "RVp2.md", ["reviewer", "--host", "claude", "--set", "LENS=proof", "--set",
+                                            "DATA_CHECK=warn", "--set", "CAPTURES=" + captures])
+        check("a proof-lens payload leaves the dossier path beside its captures, for the hook that logs its findings",
+              os.path.isfile(captures + ".build-log")
+              and read_text(captures + ".build-log").strip() == os.path.abspath(dossier2_path))
         check("the proof lens gets criteria and captures, never the contract, the scope or a diff",
               rc == 0 and parsed_field(rvp_text, "DATA_CHECK").strip() == "warn"
               and "@@FILL" in parsed_field(rvp_text, "CAPTURES")
@@ -6993,6 +7029,12 @@ def selftest() -> int:
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             rc = main(route_base + ["--assign", "CR-9=P1", "--assign", "CR-3=P1"])
         check("--assign naming no section is refused", rc == 1)
+        facts = ("## CR-1: fix it\n- Location: `src/a.py:4`\n- Siblings: none (searched: the build log, which names this one place)\n",
+                 "## CR-2: fix it\n- Location: src/b.py:1 (the build log names the file, no line)\n"
+                 "- Siblings: none (searched: the build log, which names this one place)\n",
+                 "## CR-3: a review request\n- Location: src/c.py:9\n- Siblings: none (searched: src)\n")
+        check("a fix item names the places of its NOTICED items, and only those",
+              noticed_places([("facts", b) for b in facts]) == ["src/a.py:4", "src/b.py"])
 
         # --- #432: the wave args carry the worktree's real branch and each owned path once, absolute ---
         nobranch = os.path.join(root, "W-014-nobranch.md")

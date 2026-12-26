@@ -120,6 +120,38 @@ def check(sid: str, body: str) -> list[str]:
     return missing
 
 
+LEDGER_ID = re.compile(r"(CR|DEFECT)-([a-z]+)-(\d+)")
+
+
+def kept_section(reviews: str, round_no: int, ledger_id: str) -> tuple[str, str, str]:
+    """(the document, its section, the section id in it) that a ledger id names among the documents REVIEWS keeps for
+    ROUND_NO, as `workflows/phase7-review.js` names both: `r1_defects_s2.md` holds `CR-defects-201` as its `CR-1`.
+    Raises ValueError when no document or more than one holds it."""
+    m = LEDGER_ID.fullmatch(ledger_id)
+    if not m:
+        raise ValueError("`%s` is not a ledger id such as CR-reuse-1" % ledger_id)
+    kind, lens, number = m.group(1), m.group(2), int(m.group(3))
+    shard, within = (number // 100, number % 100) if number >= 100 else (1, number)
+    rest = within > 50
+    sid = "%s-%d" % (kind, within - 50 if rest else within)
+    found = []
+    for name in sorted(os.listdir(reviews) if os.path.isdir(reviews) else []):
+        parts = name[:-3].split("_") if name.endswith(".md") else []
+        if len(parts) < 2 or parts[0] != "r%d" % round_no or parts[1] != lens:
+            continue
+        at = next((int(p[1:]) for p in parts[2:] if re.fullmatch(r"s\d+", p)), 1)
+        if at != shard or any(p.startswith("rest") for p in parts[2:]) != rest:
+            continue
+        path = os.path.join(reviews, name)
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+        found += [(path, text[a:b], sid) for got, a, b in sections(text) if got == sid]
+    if len(found) != 1:
+        raise ValueError("%s of round %d: %s" % (ledger_id, round_no, "held by %s" % ", ".join(os.path.basename(f[0]) for f in found)
+                                                 if found else "no document in %s holds it" % reviews))
+    return found[0]
+
+
 def summary_lines(text: str) -> list[str]:
     lines, ok, demoted, defects, objections = [], 0, 0, 0, 0
     for sid, start, end in sections(text):
@@ -278,6 +310,23 @@ def selftest() -> int:
     ok("an objection's build-log line carries its ledger id, place, severity and claim",
        len(held) == 1 and held[0][0] == "OBJECTION-design-r2-351" and held[0][1].startswith("OBJECTION: OBJECTION-design-r2-351 — ")
        and held[0][1].endswith(" (r2 design s3 rest)") and (" — should-fix — " in held[0][1] or " — blocking — " in held[0][1]), held)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, title in (("r1_defects", "one"), ("r1_defects_s2", "two"), ("r1_defects_s2_rest", "rest"), ("r2_defects", "later")):
+            with open(os.path.join(tmp, name + ".md"), "w", encoding="utf-8") as fh:
+                fh.write("## CR-1: %s\n- Location: a.ts:1\n" % title)
+
+        def held_by(ident: str, rnd: int = 1) -> str:
+            try:
+                path, body, sid = kept_section(tmp, rnd, ident)
+            except ValueError as err:
+                return "refused: %s" % err
+            return "%s %s %s" % (os.path.basename(path), sid, body.split("\n")[0].rpartition(" ")[2])
+        ok("a ledger id names its kept section: shard 1, a later shard, a rest pass, a later round",
+           [held_by("CR-defects-1"), held_by("CR-defects-201"), held_by("CR-defects-251"), held_by("CR-defects-1", 2)]
+           == ["r1_defects.md CR-1 one", "r1_defects_s2.md CR-1 two", "r1_defects_s2_rest.md CR-1 rest", "r2_defects.md CR-1 later"])
+        ok("an id no document holds, or that is no ledger id, is refused",
+           all(held_by(i).startswith("refused") for i in ("CR-reuse-1", "CR-defects-2", "CR-1")))
     print(f"selftest: {len(failures)} failure(s)")
     return 1 if failures else 0
 

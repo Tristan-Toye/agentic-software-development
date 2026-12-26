@@ -437,6 +437,31 @@ def normalise_entry(entry: str) -> str:
     return entry if entry.startswith("- ") else f"- {entry}"
 
 
+ENTRY_DASH = r"\s+(?:—|–|--)\s+"
+TRAILING_LABEL = r"\s*\([^()]*\)\s*$"
+
+
+def entry_key(entry: str) -> tuple | None:
+    """What makes a `NOTICED:`, `NOTICED-FIXED:` or `PROOF-REVIEW:` line that a script writes and one that a model
+    types the same line: its place and finding, not the label, the kind or the rest of the wording. Else None."""
+    flat = re.sub(r"\s+", " ", re.sub(r"^\s*-\s+", "", entry).replace("`", "")).strip()
+    m = re.match(r"NOTICED-FIXED:\s*(.+?)" + ENTRY_DASH + r"([0-9a-f]{7,40})\b", flat)
+    if m:
+        return "fixed", m.group(1).split(" (")[0], m.group(2)[:7]
+    m = re.match(r"NOTICED(?:\s*\([^()]*\))?:\s*(.+)$", flat)
+    if m:
+        parts = re.split(ENTRY_DASH, re.sub(TRAILING_LABEL, "", m.group(1)), maxsplit=2)
+        place, issue = (parts[0].split(" (")[0], parts[2]) if len(parts) == 3 else ("", " — ".join(parts))
+        ident = re.match(r"(?:CR|DEFECT)-[a-z]+-\d+\b", issue)
+        return "noticed", place, ident.group(0) if ident else issue[:60].lower()
+    m = re.match(r"PROOF-REVIEW:\s*(.+)$", flat)
+    if m:
+        parts = re.split(ENTRY_DASH, m.group(1))
+        if len(parts) >= 3:
+            return "proof", parts[0].lower(), parts[1], parts[-1].lower()
+    return None
+
+
 @contextlib.contextmanager
 def locked(path: str):
     """An exclusive flock on the dossier file, held across a read-modify-write.
@@ -464,8 +489,8 @@ def locked(path: str):
 
 def log_lines(path: str, entries: list[str]) -> tuple[int, int]:
     """Append lines to `## Build log` of the dossier at `path` under the lock,
-    skipping a line already present verbatim in that section (an idempotent
-    re-run adds nothing). Returns (appended, skipped). Raises Refused like
+    skipping a line already present in that section, verbatim or by `entry_key`
+    (an idempotent re-run adds nothing). Returns (appended, skipped). Raises Refused like
     append_log, OSError when the file cannot be read or written."""
     orig = path
     path = redirect_path(path)
@@ -476,13 +501,17 @@ def log_lines(path: str, entries: list[str]) -> tuple[int, int]:
         have = set(x.rstrip() for x in lines[level2[-1][0] + 1 :]) if level2 and level2[-1][2].startswith("Build log") else set()
         if is_notes(path) and os.path.isfile(orig):
             have |= set(x.rstrip() for x in read(orig).split("\n") if x.startswith("- "))
+        keys = {entry_key(x) for x in have} - {None}
         fresh: list[str] = []
         for e in entries:
             if not e.strip():
                 continue
             n = normalise_entry(e)
-            if n not in have:
+            key = entry_key(n)
+            if n not in have and key not in keys:
                 have.add(n)
+                if key:
+                    keys.add(key)
                 fresh.append(n)
         wanted = len([e for e in entries if e.strip()])
         if not fresh:
@@ -1440,7 +1469,9 @@ def run(argv: list[str]) -> int:
             entries = sys.stdin.read().splitlines() if args.lines == ["-"] else args.lines
             n, skipped = log_lines(args.dossier, entries)
             tail = read(args.dossier).rsplit("## Build log", 1)[1]
-            lost = [e for e in entries if e.strip() and normalise_entry(e) not in tail.split("\n")]
+            there = set(tail.split("\n"))
+            keys = {entry_key(x) for x in there} - {None}
+            lost = [e for e in entries if e.strip() and normalise_entry(e) not in there and entry_key(e) not in keys]
             if lost:
                 print(f"dossier_edit: appended, but the re-read Build log is missing "
                       f"{len(lost)} of the line(s) handed in: {lost[0][:80]}", file=sys.stderr)
@@ -1539,6 +1570,9 @@ text
 
 
 def selftest() -> int:
+    import contextlib
+    import io
+
     failures: list[str] = []
 
     def check(name: str, ok: bool) -> None:
@@ -1573,6 +1607,28 @@ def selftest() -> int:
         check("log_lines skips a line already present, so a re-run adds nothing", log_lines(lp, ["alpha", "- beta"]) == (0, 2) and read(lp).count("- alpha") == 1)
         check("log_lines keeps the new lines of a half-present batch", log_lines(lp, ["alpha", "gamma", "gamma"]) == (1, 2) and read(lp).endswith("- beta\n- gamma\n"))
         check("log_lines does not dedupe against text outside the build log", log_lines(lp, ["Title"]) == (1, 0))
+        said = "NOTICED: src/a.ts:4 — bug — the loop drops the last row (P1)"
+        log_lines(lp, [said, "NOTICED (P1): no tool could read the generated file (P1)",
+                       "NOTICED-FIXED: src/a.ts:4 — 1234567890 fix(a): keep the last row",
+                       "PROOF-REVIEW: PROOF-1 broken-ui — list at 390px — the button is cut off — blocking"])
+        check("a line typed after a script wrote it, with another label, kind or wording, adds nothing",
+              log_lines(lp, ["NOTICED: `src/a.ts:4` — latent-bug — the loop drops the last row",
+                             "- NOTICED: src/a.ts:4 — bug — the loop drops the last row (implementer P1)",
+                             "NOTICED (implementer): no tool could read the generated file",
+                             "NOTICED-FIXED: src/a.ts:4 — 1234567 the last row stays",
+                             "PROOF-REVIEW: PROOF-1 broken-ui — list at 390px — button clipped — blocking"]) == (0, 5))
+        check("another finding, place or commit is another line",
+              log_lines(lp, ["NOTICED: src/a.ts:9 — bug — the loop drops the last row (P1)",
+                             "NOTICED: src/a.ts:4 — bug — two writers race on the cache (P1)",
+                             "NOTICED-FIXED: src/a.ts:4 — 7654321 again",
+                             "PROOF-REVIEW: PROOF-2 broken-ui — list at 390px — the footer is cut off — blocking"]) == (4, 0))
+        check("two change requests at one place stay two lines, and one typed twice is one",
+              log_lines(lp, ["NOTICED: src/a.ts:4 — bug — CR-reuse-1 one way to say it",
+                             "NOTICED: src/a.ts:4 — bug — CR-reuse-2 one way to say it",
+                             "NOTICED: src/a.ts:4 — follow-up — CR-reuse-1 said another way"]) == (2, 1))
+        with contextlib.redirect_stdout(io.StringIO()):
+            check("the log command accepts a line that is already there under another label",
+                  run(["log", lp, "NOTICED: src/a.ts:4 — bug — the loop drops the last row (again)"]) == 0)
         procs = [subprocess.Popen([sys.executable, os.path.abspath(__file__), "log", lp, f"par {i}", "par shared"]) for i in range(12)]
         check("parallel writers all exit 0", all(p.wait() == 0 for p in procs))
         got = read(lp)

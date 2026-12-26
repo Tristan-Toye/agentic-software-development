@@ -158,7 +158,7 @@ Then run `python3 <S>/restore_contract_docs.py --root <WT> --dossier <ID>`, so t
    concurrently; one package works in `<WT>`, and a `SEQUENTIAL:` line says
    why more than one does.
 4. Call the `phase4-wave` workflow once with `args`
-   `{ "manifest": "<that args file>", "root": "<WT>", "pluginRoot": "<${PLUGIN_ROOT}, absolute>" }`: one implementer
+   `{ "manifest": "<that args file>", "root": "<WT>", "pluginRoot": "<${PLUGIN_ROOT}, absolute>", "dossier": "<the dossier, absolute>" }`: one implementer
    per package takes all of its threads and findings. Each implementer writes a
    failing test where a comment or finding names a defect, fixes it, and makes
    **one commit per thread** and one for the package's findings.

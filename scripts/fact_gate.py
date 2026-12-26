@@ -241,10 +241,11 @@ HELP = """Answer each OPEN item. Change the code so that the fact is gone, or ad
 Tags: not-a-defect (name the path:line that shows it) | rule-misfit | third-party | owner-accepted (name the DR-<n> or the OWNER-RULING id) | follow-up (name the tracker key; never for a suppression, a swallowed error, a long function or a defect that this change wrote).
 A NOTICED item that this change must fix: run again with `--crs FILE.md --fix-noticed <key>`, and the fix round takes the document.
 A fixed NOTICED item closes with: NOTICED-FIXED: <path[:line]> — <commit> <what changed>
+(a fix wave that names the dossier logs it; else: --noticed-fixed '<key>' --commit SHA)
 An OBJECTION item: amend the contract, write the tests first, change the code, then log OBJECTION-AMENDED: <id> — <commit> <what changed> [cat: <slug>].
 Or rule it: not-a-defect (name the path:line that shows the present form is right) | third-party | owner-accepted | follow-up (never for a blocking one).
 A SIBLING-NAME item: the same thing: reuse theirs, and until their branch is in, rule it `follow-up` with their dossier id. Different things: rename yours.
-A SET-ASIDE item: the triage classed the request `follow-up` or `escalate`. Log the NOTICED line that names its id, or fix it in this round.
+A SET-ASIDE item: the triage classed the request `follow-up` or `escalate`. Log the NOTICED line that names its id (--no-fix-now <id> --round N), or fix it in this round.
 A CONTRACT-DRIFT item: when the code is right, run `rf_contract_drift.py --root <root> --dossier <dossier> --amend --log <dossier>`; when the contract is right, change the code back. The one tag is rule-misfit."""
 
 
@@ -732,6 +733,105 @@ def _same_place(a: str, b: str) -> bool:
     return abs(int(one.group(2)) - int(two.group(2))) <= NEAR
 
 
+NOTICED_ID = re.compile(r"(?:CR|DEFECT)-[a-z]+-\d+")
+
+
+def noticed_targets(log: str, target: str) -> list[str]:
+    """The keys of the `NOTICED:` lines that TARGET names: a ledger id the line holds, or a location (the key itself,
+    else the one place near it). [] when none does, several when the location is near more than one."""
+    own, outside, _ = noticed_items(log, set())
+    items = own + outside
+    if NOTICED_ID.fullmatch(target):
+        return [i["key"] for i in items if re.search(r"\b%s\b" % re.escape(target), i["text"])]
+    want = noticed_key(target)
+    exact = [i["key"] for i in items if want in (i["key"], i["where"])]
+    return exact or [i["key"] for i in items if _same_place(i["key"], want)]
+
+
+def fixed_line(root: str, key: str, sha: str) -> str:
+    """The `NOTICED-FIXED:` line of KEY and the commit SHA, in the words of its subject."""
+    short, _, subject = rs.git(root, "log", "-1", "--format=%h%x09%s", "--abbrev=10", sha).strip().partition("\t")
+    return "NOTICED-FIXED: %s — %s %s" % (key, short, subject)
+
+
+def fixed_by_commits(root: str, base: str, log: str, targets: list[str]) -> tuple[list[str], list[str]]:
+    """For a fix wave whose return is verified: (the `NOTICED-FIXED:` lines of the TARGETS locations, the targets left
+    without one). The commit of a line is the newest of BASE..HEAD that changes the file of the place."""
+    lines: list[str] = []
+    left: list[str] = []
+    for target in targets:
+        keys = noticed_targets(log, target)
+        loc = LOCATION.match(keys[0]) if len(keys) == 1 else None
+        path = loc.group(1) if loc else ""
+        sha = rs.git(root, "log", "-1", "--format=%H", base + "..HEAD", "--", path, ":(glob)**/" + path).strip() if path else ""
+        if sha:
+            lines.append(fixed_line(root, keys[0], sha))
+        else:
+            left.append(target)
+    return lines, left
+
+
+def record_fixed(args, log: str) -> int:
+    """`--noticed-fixed TARGET --commit SHA`."""
+    root = os.path.abspath(args.root)
+    with open(args.dossier, encoding="utf-8") as fh:
+        base = args.base or dossier_edit.baseline_of(fh.read())
+    if not base:
+        print("fact_gate: the dossier has no baseline_commit: give --base", file=sys.stderr)
+        return 2
+    base = rs.change_base(root, base, args.head, log)
+    found = subprocess.run(["git", "-C", root, "rev-parse", "--verify", "--quiet", args.commit + "^{commit}"],
+                           capture_output=True, text=True).stdout.strip()
+    if not found or not in_change(root, base, args.head, found):
+        print("fact_gate: the commit %s is not in this change" % args.commit, file=sys.stderr)
+        return 2
+    lines = []
+    for target in args.noticed_fixed:
+        if args.doc and re.fullmatch(r"(?:CR|DEFECT)-\d+", target):
+            import check_crs
+            with open(args.doc, encoding="utf-8") as fh:
+                text = fh.read()
+            places = [check_crs.fields(text[a:b]).get("Location", "") for sid, a, b in check_crs.sections(text) if sid == target]
+            target = places[0].replace("`", "").split()[0].rstrip(",;") if places and places[0].strip() else target
+        keys = noticed_targets(log, target)
+        if not keys or (not NOTICED_ID.fullmatch(target) and len(keys) > 1):
+            own, outside, _ = noticed_items(log, set())
+            print("fact_gate: %s names %s `NOTICED:` line. The keys: %s"
+                  % (target, "more than one" if keys else "no", ", ".join(i["key"] for i in own + outside) or "none"), file=sys.stderr)
+            return 2
+        lines += [fixed_line(root, key, found) for key in keys]
+    print("\n".join(lines))
+    status = dossier_edit.log_or_say(args.dossier, lines)
+    print(status)
+    return 2 if "not written" in status else 0
+
+
+def record_no_fix(args, log: str) -> int:
+    """`--no-fix-now ID`: the `NOTICED:` line of a change request ruled follow-up or escalate, from its kept document."""
+    import check_crs
+    reviews = args.reviews or os.path.join(os.path.abspath(args.root), ".agent-staging", "reviews")
+    lines = []
+    for ident in args.no_fix_now:
+        try:
+            _path, body, sid = check_crs.kept_section(reviews, args.round, ident)
+        except (OSError, ValueError) as err:
+            print("fact_gate: %s" % err, file=sys.stderr)
+            return 2
+        place = check_crs.fields(body).get("Location", "").replace("`", "").split()
+        claim = squeeze(body.split("\n", 1)[0].partition(sid + ":")[2])[:300]
+        if not place or not claim:
+            print("fact_gate: the section of %s states no Location or no requirement" % ident, file=sys.stderr)
+            return 2
+        cats = [m.group(1) for line in log.splitlines() if re.search(r"\b%s\b" % re.escape(ident), line)
+                for m in [re.search(r"\[cat:\s*([a-z0-9][a-z0-9-]*)\s*\]", line)] if m]
+        kind = args.kind or (cats[-1] if cats else "bug")   # `bug` is the strict side: see ruling_problem
+        lines.append("NOTICED: %s — %s — %s %s" % (place[0].rstrip(",;"), kind, ident, claim))
+    print("\n".join(lines))
+    status = dossier_edit.log_or_say(args.dossier, lines)
+    print(status)
+    return 2 if "not written" in status else 0
+
+
 def _ledger_items(log: str, fix_commit) -> list[dict]:
     rows: dict[str, dict] = {}
     for line in log.splitlines():
@@ -1185,6 +1285,82 @@ class Broken(Fake):
 
     def gated(self, root: str, base: str, head: str) -> list[dict]:
         raise RuntimeError("no parser")
+
+
+def written_lines_selftest(tmp: str, check) -> None:
+    """`--noticed-fixed`, `--no-fix-now` and `fixed_by_commits`: the build-log lines no model types."""
+    repo = os.path.join(tmp, "repo")
+    os.makedirs(os.path.join(repo, "api"))
+
+    def git(*a: str) -> str:
+        return subprocess.run(["git", "-C", repo, "-c", "user.email=t@t", "-c", "user.name=t", *a],
+                              capture_output=True, check=True, text=True).stdout.strip()
+
+    def commit(rel: str, text: str, subject: str) -> str:
+        with open(os.path.join(repo, rel), "w", encoding="utf-8") as fh:
+            fh.write(text)
+        git("add", "-A")
+        git("commit", "-q", "-m", subject)
+        return git("rev-parse", "HEAD")
+
+    git("init", "-q")
+    base = commit("api/auth.ts", "a\n", "base")
+    commit("api/store.ts", "b\n", "change")
+    wave = git("rev-parse", "HEAD")
+    fix = commit("api/auth.ts", "c\n", "fix(auth): refuse the call during setup")
+    dossier = os.path.join(tmp, "W-001.md")
+    with open(dossier, "w", encoding="utf-8") as fh:
+        fh.write("---\nid: W-001\nbaseline_commit: %s\n---\n# t\n\n## Build log\n\n"
+                 "- NOTICED: api/auth.ts:12 — latent-bug — the call is not refused (P1)\n"
+                 "- NOTICED: api/store.ts:4 — bug — CR-reuse-1 the row is lost (P2)\n"
+                 "- NOTICED: api/store.ts:40 — duplication — two compares (P2)\n"
+                 "- r1 design: CR-design-201 one way — api/store.ts:9 [cat: duplication] — accepted follow-up\n" % base)
+
+    def call(*a: str) -> tuple[int, str]:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            rc = main(["--root", repo, "--dossier", dossier, *a])
+        return rc, out.getvalue()
+
+    def logged() -> str:
+        with open(dossier, encoding="utf-8") as fh:
+            return fh.read()
+
+    short = git("rev-parse", "--short=10", fix)
+    rc, out = call("--noticed-fixed", "api/auth.ts:13", "--commit", fix[:12])
+    line = "NOTICED-FIXED: api/auth.ts:12 — %s fix(auth): refuse the call during setup" % short
+    check("--noticed-fixed writes the key of the place, the commit and its subject", rc == 0 and "- " + line in logged(), out)
+    check("the line it writes is one the gate reads", bool(FIXED.match(line)))
+    rc, out = call("--noticed-fixed", "api/auth.ts:12", "--commit", fix)
+    check("--noticed-fixed twice writes the line once", rc == 0 and logged().count("NOTICED-FIXED:") == 1, out)
+    rc, out = call("--noticed-fixed", "CR-reuse-1", "--commit", fix)
+    check("--noticed-fixed finds the line by a change-request id it names",
+          rc == 0 and "NOTICED-FIXED: api/store.ts:4 — " in logged(), out)
+    before = logged()
+    rc, out = call("--noticed-fixed", "api/auth.ts:12", "--commit", base)
+    check("--noticed-fixed refuses a commit that is not in the change", rc == 2 and "not in this change" in out and logged() == before, out)
+    rc, out = call("--noticed-fixed", "api/none.ts:1", "--commit", fix)
+    check("--noticed-fixed refuses a place no NOTICED line names, and lists the keys", rc == 2 and "api/auth.ts:12" in out, out)
+    doc = os.path.join(tmp, "facts.md")
+    with open(doc, "w", encoding="utf-8") as fh:
+        fh.write("## CR-7: fix it\n- Location: api/store.ts:40 \n")
+    rc, out = call("--noticed-fixed", "CR-7", "--doc", doc, "--commit", fix)
+    check("--noticed-fixed takes a CR-n of a document by its Location", rc == 0 and "NOTICED-FIXED: api/store.ts:40 — " in logged(), out)
+    log = dossier_edit.build_log_text(dossier_edit.split_front_matter(logged())[1])
+    lines, left = fixed_by_commits(repo, wave, log, ["api/auth.ts:12", "api/store.ts:4", "api/none.ts:1"])
+    check("a verified fix wave writes the line of a place whose file its commits changed, and no other",
+          lines == [line] and left == ["api/store.ts:4", "api/none.ts:1"], (lines, left))
+    reviews = os.path.join(repo, ".agent-staging", "reviews")
+    os.makedirs(reviews)
+    with open(os.path.join(reviews, "r1_design_s2.md"), "w", encoding="utf-8") as fh:
+        fh.write("## CR-1: One way to compare\n- Location: `api/store.ts:9`\n- Severity: should-fix\n")
+    rc, out = call("--no-fix-now", "CR-design-201")
+    check("--no-fix-now writes the NOTICED line from the kept document, with the kind of its ledger line",
+          rc == 0 and "- NOTICED: api/store.ts:9 — duplication — CR-design-201 One way to compare" in logged(), out)
+    rc, out = call("--no-fix-now", "CR-design-201", "--kind", "architecture")
+    check("--no-fix-now twice writes one line", rc == 0 and logged().count("CR-design-201 One way") == 1, out)
+    rc, out = call("--no-fix-now", "CR-design-9")
+    check("--no-fix-now refuses an id no kept document holds", rc == 2 and "no document" in out, out)
 
 
 def selftest() -> int:
@@ -1881,6 +2057,8 @@ def selftest() -> int:
                      "src/b.ts:5": "fixed def5678", "src/c.ts:5": "ruled: not-a-defect — the caller clears it",
                      "src/d.ts:3": "open", "src/e.ts:2": "ruled: kept — two owners", "src/g.ts:1": "open",
                      "src/f.ts:7": "open"} and len(table.splitlines()) == 4 + len(states), table)
+    with tempfile.TemporaryDirectory() as tmp:
+        written_lines_selftest(tmp, check)
     print(f"selftest: {len(failures)} failure(s)")
     return 1 if failures else 0
 
@@ -1900,6 +2078,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--log", action="store_true", help="append the summary line to the dossier's Build log")
     ap.add_argument("--self", dest="self_check", action="store_true",
                     help="for the agent that wrote the code: the measured facts on the lines its branch wrote, with no dossier")
+    ap.add_argument("--noticed-fixed", action="append", default=[], metavar="TARGET",
+                    help="write the NOTICED-FIXED line of a NOTICED item: its location, or a change-request id its line names "
+                         "(or, with --doc, a CR-n of that document); repeatable")
+    ap.add_argument("--commit", metavar="SHA", help="with --noticed-fixed: the commit of this change that fixed it")
+    ap.add_argument("--doc", metavar="FILE.md", help="with --noticed-fixed: the change-request document a CR-n is of")
+    ap.add_argument("--no-fix-now", action="append", default=[], metavar="ID",
+                    help="write the NOTICED line of a change request ruled follow-up or escalate, from the kept review "
+                         "document of --round (e.g. CR-reuse-1); repeatable")
+    ap.add_argument("--kind", help="with --no-fix-now: the kind of finding (default: the [cat] of its ledger line, else bug)")
+    ap.add_argument("--reviews", metavar="DIR", help="with --no-fix-now: the kept review documents (default <root>/.agent-staging/reviews)")
     ap.add_argument("--selftest", action="store_true")
     args = ap.parse_args(argv)
     if args.selftest:
@@ -1913,6 +2101,19 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         print("\n".join(lines))
         return 1 if n else 0
+    if args.noticed_fixed or args.no_fix_now:
+        if not args.root or not args.dossier:
+            print("fact_gate: --root and --dossier are required", file=sys.stderr)
+            return 2
+        if args.noticed_fixed and not args.commit:
+            print("fact_gate: --noticed-fixed needs --commit SHA", file=sys.stderr)
+            return 2
+        try:
+            log = dossier_edit.build_log_text(dossier_edit.split_front_matter(dossier_edit.read_overlaid(args.dossier))[1])
+            return (record_fixed if args.noticed_fixed else record_no_fix)(args, log)
+        except (OSError, ValueError, dossier_edit.Refused) as err:
+            print(f"fact_gate: {err}", file=sys.stderr)
+            return 2
     if not args.root or not args.base or not args.dossier:
         print("fact_gate: --root, --base and --dossier are required", file=sys.stderr)
         return 2

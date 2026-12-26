@@ -145,8 +145,10 @@ joins this round's fix spawn, never a late one. Exit 1 means an item is open:
 - **An open `noticed` item is triaged like a change request** (below). For
   each blocker, run the command again with `--fix-noticed '<key>'` (the key as
   its `OPEN` line prints it): the script adds the item to the `--crs` document
-  and writes its ledger line. After the fix commit, log `NOTICED-FIXED:
-  <path:line> — <commit> <what changed>`.
+  and writes its ledger line. The fix wave logs its `NOTICED-FIXED:` line when
+  its `args` name the dossier and the return is clean. Where the build log holds
+  none, write it: `fact_gate.py --root <X> --dossier <dossier> --noticed-fixed '<key>'
+  --commit <sha>` (the words are the commit's subject).
 - **Rule an item only when no change is the right answer**: the code is
   right as it is, the owner accepted it, or a tracked follow-up owns it. One
   line each: `FACT-RULED: <kind> <key> — <tag>: <reason>`. The script prints the key, and refuses a tag that is not for the
@@ -280,8 +282,10 @@ Detail: `ref_section` with `phase-7-conditional` and the heading "Resolve RULES 
     about unchanged code. The round's one fix wave fixes it. Only blockers
     reach the fix doc: `--drop` the other classes too.
   - **follow-up**: real, in code this change did not write, and it belongs
-    to another owner, bug class or hardening track. No fix now: log `NOTICED:
-    <path:line> — <kind> — <CR id> <issue>`; the PR description lists it
+    to another owner, bug class or hardening track. No fix now: run
+    `fact_gate.py --root <X> --dossier <dossier> --no-fix-now <CR id> --round <N>
+    [--kind <kind>]`, which writes its `NOTICED:` line from the kept document
+    (`CR id`: the ledger id, as `CR-reuse-1`); the PR description lists it
     under `## Known issues`. On lines the change wrote, or with no line number,
     `fact_gate.py` holds it open until a `FACT-RULED: noticed <path:line> —
     follow-up: <id>` line names what tracks it: a tracker key or a URL. Where
@@ -295,7 +299,7 @@ Detail: `ref_section` with `phase-7-conditional` and the heading "Resolve RULES 
   - **escalate**: the CR needs the owner: the fix cannot keep the contract (a new public member, a
     changed promise, a storage, protocol, security or migration decision).
     It is an objection that the reviewer filed as a CR. Stop the loop for
-    that CR, and log `NOTICED: <path:line> — <kind> — <CR id> <issue>`. A
+    that CR, and write its `NOTICED:` line with the same `--no-fix-now` command. A
     contract that is only silent, with a low-impact fix, is your row-3
     arbitration and a contract amendment; anything more goes to the owner as
     one question (`--kind design`). Keep fixing what does not depend on it.

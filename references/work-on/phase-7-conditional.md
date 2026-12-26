@@ -406,7 +406,8 @@ path are joined into one (a `GROUPED:` line says which). Commit any
 uncommitted work in `X` before this call, since a package worktree forks
 from `X`'s head. Then call
 `phase4-wave` **once** with that JSON file's array as `args`. Never type that array: pass the file, as
-`{ "manifest": "<that JSON file>", "root": "<X>", "pluginRoot": "<${PLUGIN_ROOT}, absolute>" }`. The spawn guard
+`{ "manifest": "<that JSON file>", "root": "<X>", "pluginRoot": "<${PLUGIN_ROOT}, absolute>" }` plus the `dossier` key. With
+it, a clean fix return logs the `NOTICED-FIXED:` line of each `noticed` item it was sent for. The spawn guard
 checks every file before the launch and `verify_return.py` checks every return,
 so a fix payload never passes through the prompt. A fix return flagged `facts`
 or `facts-kept` wrote a new measured fact: answer it as Phase 4 does, with a
