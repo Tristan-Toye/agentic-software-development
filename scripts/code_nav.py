@@ -635,6 +635,11 @@ CS_TYPE_KW = {"class", "struct", "interface", "enum", "record"}
 CS_AUTO_BODY = re.compile(r"(\s*(?:(?:private|protected|internal|public|readonly)\s+)*(?:get|set|init)\s*;)+\s*\Z")
 
 
+_CSHARP_CHAR = re.compile(r"'(?:\\[^\n']+|\\'|[^\\\n'])'")
+_CSHARP_STRING_REST = re.compile(r'(?:[^"\\]|\\.)*"', re.S)
+_CSHARP_VERBATIM_REST = re.compile(r'(?:[^"]|"")*"(?!")')
+
+
 def csharp_mask(src: str) -> tuple[str, list[tuple[int, int]]]:
     """The source with comments, string and char contents and preprocessor lines
     blanked (newlines and length kept), plus every `///` / `/** */` doc comment
@@ -720,10 +725,17 @@ def csharp_mask(src: str) -> tuple[str, list[tuple[int, int]]]:
                     depth += 1
                 elif interp and ch == "}" and depth:
                     depth -= 1
+                elif interp and ch == "'":  # a char inside an interpolation hole
+                    literal = _CSHARP_CHAR.match(src, j)
+                    if literal:
+                        j = literal.end()
+                        continue
                 elif interp and ch == '"':  # a string inside an interpolation hole
-                    j = src.find('"', j + 1)
-                    if j < 0:
-                        break
+                    inner = (_CSHARP_VERBATIM_REST if "@" in src[j - 2:j] else _CSHARP_STRING_REST).match(src, j + 1)
+                    if inner is None:
+                        raise ParseError(f"unterminated string at line {line_no(j)}")
+                    j = inner.end()
+                    continue
                 j += 1
             if j >= n:
                 raise ParseError(f"unterminated string at line {line_no(i)}")
@@ -3631,6 +3643,27 @@ def selftest() -> int:
         for _ in range(nth):
             idx = text.index(needle, idx + 1)
         return text.count("\n", 0, idx) + 1
+
+    # --- C# mask: strings and chars inside an interpolation hole
+    for name, text in (
+        ("escaped quote", r'''$"\"{id.Replace("\"", string.Empty)}\"";'''),
+        ("escaped backslash", r'''$"{path.Replace("\\", "/")}";'''),
+        ("quote char", r'''$"{id.Trim('"')}";'''),
+        ("escaped quote char", r'''$"{id.Trim('\"')}";'''),
+        ("verbatim string", r'''$"{id.Replace(@"\", @"""")}";'''),
+        ("plain string", r'''$"{map["key"]}";'''),
+    ):
+        source = f"var a = {text}\nvar b = 1;"
+        try:
+            masked = csharp_mask(source)[0]
+        except ParseError as exc:
+            masked = str(exc)
+        check(masked == 'var a = $"' + " " * (len(text) - 4) + '";\nvar b = 1;', f"csharp mask, hole with {name}: {masked!r}")
+    try:
+        csharp_mask('var a = 1;\nvar b = $"{x("y')
+        check(False, "csharp mask, unterminated string in a hole raises")
+    except ParseError as exc:
+        check("line 2" in str(exc), f"csharp mask, unterminated string names its line: {exc}")
 
     with tempfile.TemporaryDirectory() as tmp:
         os.environ["CODE_NAV_SLOT_DIR"] = os.path.join(tmp, "slots")  # never contend with real sessions
