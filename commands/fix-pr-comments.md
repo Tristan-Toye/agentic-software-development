@@ -176,7 +176,9 @@ Then run `python3 <S>/restore_contract_docs.py --root <WT> --dossier <ID>`, so t
    workflow once with `args`
    `{ "manifest": "<batch file>.manifest", "root": "<WT>", "pluginRoot": "<${PLUGIN_ROOT}, absolute>" }`. A fix is new code: `defects`
    reads it against the contract and the criteria, `reuse` against the code that
-   exists. A change request goes back through this step, its later
+   exists. A change request goes back through this step (those that
+   `review_groups.py --root <WT> --round <N>` groups at one place as one request
+   that names each id), its later
    rounds as `references/work-on/phase-7.md`, "A round after the first", says;
    one that returns after its fix is an escalation, never a loop. An
    `OBJECTION-n` is answered as Phase 7 answers one.

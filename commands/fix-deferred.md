@@ -335,8 +335,9 @@ round").
 
 Every change request is fixed in this run and lands in this stacked pull
 request: a review finding never becomes an open deferred item that holds the
-merge and starts another run (the owner's ruling). For each change request of
-the round:
+merge and starts another run (the owner's ruling). `review_groups.py --root
+<WT> --round <N>` lists the round's requests grouped by place: for each group
+(one request, or several at one place; split one that holds another problem):
 
 1. Record it as an item of the deferred list, so the record and the pull
    request body account for it, and mark it `fixing` at once:

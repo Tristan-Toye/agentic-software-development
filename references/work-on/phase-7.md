@@ -237,7 +237,7 @@ Detail: `ref_section` with `phase-7-conditional` and the heading "Resolve RULES 
 **Apply the change requests:**
 
 - Collect every return. Record each one as a
-  **one-line-per-CR ledger**, appended to `## Build log` through the round's checkpoint `log` — one line per change request, in this form (`<lens>` is the return's `lens`: the pass, or `tests`):
+  **one-line-per-CR ledger**, appended to `## Build log` — one line per change request, in this form (`<lens>` is the return's `lens`: the pass, or `tests`):
 
   ```
   - r1 <lens>: CR-<lens>-<n> <one-line requirement> — <path:line> [cat: <slug>] — accepted <blocker|follow-up|escalate> | demoted (<missing evidence>)
@@ -255,6 +255,14 @@ Detail: `ref_section` with `phase-7-conditional` and the heading "Resolve RULES 
   as the reviewer wrote them, unparaphrased and unsoftened — they are the
   reviewer's work order, not yours to edit. The dossier records the ledger;
   the payload carries the transcript.
+- **Rule once per place.** `review_groups.py --root <X> --round <N>` lists the
+  round's requests grouped by place, across the passes and shards. Rule each
+  group with one command, which writes the ledger line of every member, and for a
+  follow-up or an escalation the group's `NOTICED:` line:
+  `review_groups.py --root <X> --round <N> --dossier <live dossier> --rule <a member's id> --as <blocker|follow-up|escalate> --cat <slug>`
+  (`--as demoted --why "<what is absent>"`). When a group holds another problem,
+  rule each part with `--members <ids>`. A `DEFECT` is still proven before it is
+  ruled a blocker, and an `OBJECTION` is answered on its own.
 - **Drop what does not meet the bar, and demote non-conforming CRs.** A
   request of a pass that does not meet the bar (`sub-agents/reviewer.md`, "The
   bar: what a pass returns") is dropped, because each kept one costs a fix:
@@ -263,10 +271,8 @@ Detail: `ref_section` with `phase-7-conditional` and the heading "Resolve RULES 
   reviewer because you disagree with a CR that meets the bar and carries its
   evidence: a disagreement about design or product goes to the owner like any
   other conflict. The
-  fix implementer gets the document without the demoted sections:
-  `check_crs.py <document> --drop <ids> --out <fix doc>`, every kept byte as
-  the reviewer wrote it. The command never writes an `OBJECTION-n` section
-  to the fix document.
+  fix document of `review_groups.py --fix-doc` leaves out every demoted section
+  and every `OBJECTION-n`.
 - **Detect conflicts first.** You are the only party that sees every return,
   so a request of one pass that undoes a request of the other is yours to catch. A conflict
   with a recommended side and a low impact (no behaviour or contract changes)
@@ -280,7 +286,7 @@ Detail: `ref_section` with `phase-7-conditional` and the heading "Resolve RULES 
   fix round:
   - **blocker**: every accepted CR that does not need the owner and is not
     about unchanged code. The round's one fix wave fixes it. Only blockers
-    reach the fix doc: `--drop` the other classes too.
+    reach the fix doc.
   - **follow-up**: real, in code this change did not write, and it belongs
     to another owner, bug class or hardening track. No fix now: run
     `fact_gate.py --root <X> --dossier <dossier> --no-fix-now <CR id> --round <N>
@@ -425,7 +431,7 @@ nothing — it has no question left to answer, and its one read is already spent
 returned and been verified, and the round's ledger lines are written,
 first keep its
 documents (`python3 ${PLUGIN_ROOT}/scripts/remove_worktree.py --root <main checkout> <X> --keep-reviews`), then
-call `phase_checkpoint` with `Phase 7 — round <n>`, `dossier`, the ledger lines as `log`, the
+call `phase_checkpoint` with `Phase 7 — round <n>`, `dossier`, the ledger lines you typed as `log`, the
 round's owner note as `note`, and the hand-off: the head
 SHA, the open CRs per pass with their ledger ids, the open objections with
 their ids, the rounds spent against the

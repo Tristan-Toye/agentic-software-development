@@ -73,7 +73,7 @@ LOC_RE = re.compile(r"([\w./+-]+\.\w+):(\d+)")
 PIPELINE_DIRS = (".discovery/", ".agent-staging/")
 # The plugin's own checks: an item whose only evidence is their output is a pipeline finding.
 PIPELINE_TOOLS = re.compile(r"\b(validate_pipeline|check_docs|check_crs|merge_dossier|build_records|compose_payloads"
-                            r"|vr_mermaid|vr_graph|ask_owner|run_dossier|fix_deferred_prep)(\.py)?\b")
+                            r"|vr_mermaid|vr_graph|ask_owner|run_dossier|fix_deferred_prep|review_groups)(\.py)?\b")
 
 
 class Refused(Exception):

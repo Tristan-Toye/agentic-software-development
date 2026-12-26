@@ -657,3 +657,13 @@ No fix now: log `NOTICED:
 Stop the loop for that CR, and log `NOTICED:
 Log one line per finding:
 PROOF-<n> <kind> — <capture> — <one line> — <blocking|warn>`.
+
+# review_groups.py writes the ledger lines of a round per place and the fix document from them
+Write the `## Build log` ledger from `crs`
+`check_crs.py --out` writes the kept sections as the reviewer wrote them
+`check_crs.py <document> --drop <ids> --out <fix doc>`
+appended to `## Build log` through the round's checkpoint `log`
+The fix implementer gets the document without the demoted sections
+The command never writes an `OBJECTION-n` section to the fix document.
+Only blockers reach the fix doc:
+`--drop` the other classes too.

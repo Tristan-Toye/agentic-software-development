@@ -811,7 +811,11 @@ def record_no_fix(args, log: str) -> int:
     import check_crs
     reviews = args.reviews or os.path.join(os.path.abspath(args.root), ".agent-staging", "reviews")
     lines = []
+    noted = "\n".join(m.group(1) for m in map(NOTICED.match, log.splitlines()) if m)
     for ident in args.no_fix_now:
+        if re.search(r"(?<![\w-])%s(?![\w-])" % re.escape(ident), noted):
+            print("already noted: %s" % ident)
+            continue
         try:
             _path, body, sid = check_crs.kept_section(reviews, args.round, ident)
         except (OSError, ValueError) as err:
@@ -826,6 +830,8 @@ def record_no_fix(args, log: str) -> int:
                 for m in [re.search(r"\[cat:\s*([a-z0-9][a-z0-9-]*)\s*\]", line)] if m]
         kind = args.kind or (cats[-1] if cats else "bug")   # `bug` is the strict side: see ruling_problem
         lines.append("NOTICED: %s — %s — %s %s" % (place[0].rstrip(",;"), kind, ident, claim))
+    if not lines:
+        return 0
     print("\n".join(lines))
     status = dossier_edit.log_or_say(args.dossier, lines)
     print(status)
@@ -1359,6 +1365,9 @@ def written_lines_selftest(tmp: str, check) -> None:
           rc == 0 and "- NOTICED: api/store.ts:9 — duplication — CR-design-201 One way to compare" in logged(), out)
     rc, out = call("--no-fix-now", "CR-design-201", "--kind", "architecture")
     check("--no-fix-now twice writes one line", rc == 0 and logged().count("CR-design-201 One way") == 1, out)
+    dossier_edit.log_or_say(dossier, ["NOTICED: api/store.ts:9 — naming — CR-design-202 one thing (also CR-design-203)"])
+    rc, out = call("--no-fix-now", "CR-design-203")
+    check("--no-fix-now leaves a request that a group's NOTICED line names", rc == 0 and "already noted" in out, out)
     rc, out = call("--no-fix-now", "CR-design-9")
     check("--no-fix-now refuses an id no kept document holds", rc == 2 and "no document" in out, out)
 

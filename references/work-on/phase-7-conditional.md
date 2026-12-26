@@ -279,15 +279,15 @@ rule a pass done. A set of the pass's `QUESTION_SETS` that `sets` does not
 name was not answered: spawn that pass again on its shard with the same
 payload, once.
 
-Write the `## Build log` ledger from `crs` — one line per change request,
-`ledger_id` and `claim` and `location` as the line below says — and, on a check
-round, from `answers`. **Demotion is the script's**: a CR whose `missing` is
+`review_groups.py --rule` writes the `## Build log` ledger line of each change
+request (`phase-7`, "Rule once per place"); on a check round you write one per
+entry of `answers`. **Demotion is the script's**: a CR whose `missing` is
 non-empty is `demoted (<missing>)`, one with an empty `missing` is `accepted`, and
 you never read the document to decide either.
 Read a CR's section of `document_path` only to check a CR whose evidence you
 cannot judge from its claim. The document is read once more,
-when you compose the fix implementer's payload: `check_crs.py --out` writes
-the kept sections as the reviewer wrote them
+when you compose the fix implementer's payload: `review_groups.py --fix-doc`
+writes the sections to fix from the ledger
 (compose from that file: never retype or edit it). A `died` or `unread` lens
 has reviewed nothing: call the workflow again with that lens alone and the
 same payload; it is never `PASS`. An `incomplete` lens replied `PASS` with
@@ -388,7 +388,9 @@ and changes only how reliably it observes it.
 
 Spawn the `implementer` in `MODE: fix` with the merged change requests.
 The fix round is mechanical, never composed by
-hand: `check_crs.py <document> --drop <ids> --out <fix doc>` per return, then
+hand: `review_groups.py --root <X> --round <N> --dossier <live> --fix-doc
+<X>/.agent-staging/reviews/r<N>_fix.md` writes the blockers of the ledger, one
+section per group, then
 `compose_payloads.py --kind implementer --dossier <live> --root <X> --host claude
 --crs <fix doc>[,<fix doc>...] --out <X>/.agent-staging/payloads/fix-wave.json
 --test-command <cmd> --hooks <text> --group-conflicts --package-worktrees` routes each CR to the work package owning
