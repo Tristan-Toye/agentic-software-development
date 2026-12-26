@@ -148,7 +148,7 @@ derivation: keep its output. One line per member per category the docstring
 actually states — return meaning, named error, order, empty case, invalid
 case, concurrency semantics, and the derive-set each assertion shape needs —
 becomes `PROMISE_CHECKLIST`. Write it as the artefact
-`python3 scripts/build_records.py checklist write <dossier>` (one
+`python3 scripts/build_records.py checklist write <dossier> --from-file -` (one
 `member — category: promise` line per promise, from stdin; it lands in
 `.discovery/checklists/<ID>.md`) before you spawn; the gate checks that the
 file exists and covers the contract's members, and its failure names the

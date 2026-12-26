@@ -1388,7 +1388,7 @@ def run(argv: list[str]) -> int:
     p_sec.add_argument("heading")
     p_sec.add_argument("--all", action="store_true", help="print the whole section (default: the first %d lines; `Build log`: the last)" % SECTION_CAP)
     p_sec.add_argument("--lines", type=int, metavar="N", help="cap at N lines instead of %d" % SECTION_CAP)
-    p_rep = sub.add_parser("replace-section", help="replace one section's body from a file")
+    p_rep = sub.add_parser("replace-section", aliases=["replace"], help="replace one section's body from a file")
     p_rep.add_argument("dossier")
     p_rep.add_argument("heading")
     p_rep.add_argument("--from-file", required=True, metavar="F", help="the new body; - reads stdin")
@@ -1407,6 +1407,8 @@ def run(argv: list[str]) -> int:
         return selftest()
     if not args.cmd:
         ap.error("a subcommand is required unless --selftest")
+    if args.cmd == "replace":
+        args.cmd = "replace-section"
     if args.cmd == "commit":
         rc, line = commit_dossier(args.dossier, args.message)
         print(f"dossier_edit: {line}", file=sys.stderr if rc else sys.stdout)
@@ -1731,6 +1733,9 @@ def selftest() -> int:
         check("run replace-section writes the file", rc == 0 and "## Contract\n\nfrom a file\n\n## Build log" in read(path))
         before = read(path)
         rc = run(["replace-section", path, "Build log", "--from-file", body_file])
+        check("`replace` is `replace-section`",
+              run(["replace", path, "Contract", "--from-file", os.path.join(tmp, "absent.md")])
+              == run(["replace-section", path, "Contract", "--from-file", os.path.join(tmp, "absent.md")]))
         check("run replace-section refuses the Build log, file untouched", rc == 1 and read(path) == before)
         rc = run(["replace-section", path, "Contract", "--from-file", os.path.join(tmp, "absent.md")])
         check("run replace-section with an unreadable file is unusable input", rc == 2)

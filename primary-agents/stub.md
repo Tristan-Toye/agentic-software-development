@@ -211,8 +211,8 @@ timeline, write it in the record, and go on. Never ask the owner for these:
   the pool's own sweep and restart (`ci_runner.sh` or its launchd agent).
   Never switch CI to hosted runners.
 
-Each repair is tried at most twice per cause. Ask the owner (`ask_owner.py
---kind uncertainty`, then wait) only when:
+Each repair is tried at most twice per cause. Ask the owner (`ask_owner.py ask
+... --kind uncertainty`, then wait) only when:
 
 - (never for the shared stack's ownership or settings: see above) the repair needs something outside the VM and the pool: the Mac itself
   (its user account, its keychain, its disk), a secret value or a cloud
