@@ -457,7 +457,9 @@ the recorded checkpoints.
   shape, most frequent first, with how each was ruled: the list to read
   before widening an allow rule. The runner-mode rules tell the agent never to work
   around a block and to ask the owner, quoting the exact command. The
-  dashboard's Blocked card rules on it (owner-questions.md). How a background
+  dashboard's Blocked card rules on it (owner-questions.md); the owner agent rules the
+  same way with `owner_tools.py block <ID> <tool_use_id> --action once|deny`, and its
+  watcher prints each open block as `BLOCKED`. How a background
   run is allowed what auto mode blocks, since the permissions dialog needs a terminal:
   an approval in the owner's answer that names the exact action and what makes
   it risky (the classifier reads the owner's messages, one action unless said

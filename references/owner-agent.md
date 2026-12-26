@@ -14,6 +14,15 @@ user" is the person you act for. Read the section that the task needs.
    Pass text that holds quotes or backticks on stdin from a quoted heredoc.
 4. An option that the card does not offer goes in `--text`, as an instruction
    the run can act on without a second question.
+5. A question about a call auto mode blocked (the card quotes a command, or the
+   watcher printed `BLOCKED <key> <tool_use_id> …`) is ruled with
+   `owner_tools.py block <ID> <tool_use_id> --action once|deny`, never with a
+   free-text "allow" through `answer`: only the block ruling names the exact
+   command in your words, which the classifier needs to pass the retry.
+   `owner_tools.py block` with no ID lists the open blocks. Read the command
+   first and rule `once` only when you would run it yourself; `always` saves a
+   standing rule and needs the user (`--user-approved`). A block from an older
+   stage process is gone: the run hits it again and asks again.
 
 Escalate to the user, and leave the question open, when it is one of these:
 

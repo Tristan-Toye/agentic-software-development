@@ -6,6 +6,7 @@ Usage:
     owner_tools.py track [--add IDS] [--remove IDS] [--batch B] [--handoff FILE] [--track T]
     owner_tools.py status [--track T]          mode, dossiers, runs, open questions, priority marks
     owner_tools.py answer QID [--option K] [--text T|-] [--why W] [--build-log FILE|none] [--user-approved]
+    owner_tools.py block [ID TOOL_USE_ID --action once|deny|always [--rule R] [--user-approved]] [--track T]
     owner_tools.py watch [--once] [--guard] [--resume] [--interval S] [--track T]
     owner_tools.py send ID (--text T | --rulings FILE) [--interval S] [--max-wait S] [--chat-timeout S]
     owner_tools.py mark on|off [--track T]     run scheduling priority (run_dossier.py priority), not the mode
@@ -22,9 +23,15 @@ State: `$ASD_AGENTIC_DIR` or `~/.agentic`, `owner/<repo>[.<track>].json` (mode, 
 
 `watch` prints one line per change, prefixed with the mode: `QUESTION <id>` (open question; every open one at start),
 `REPLY <id>` (the run answered a follow-up), `RUN <key> <old> -> <state>` (done, failed, stopped or parked),
-`CHAT <key> answered|failed` (a message to a finished run got its end). It reads the mode each poll, so a mode switch
+`CHAT <key> answered|failed` (a message to a finished run got its end), `BLOCKED <key> <tool_use_id> <tool>: <target>`
+(a call auto mode refused in the run's current stage process, not ruled on yet). It reads the mode each poll, so a mode switch
 needs no restart. `--guard` runs the watcher as a child and restarts it when it exits or its heartbeat goes stale; the
 only process it kills is that child. `--resume` keeps what was reported before. `--once` polls one time.
+
+`block` lists those open refusals, or rules on one through the dashboard's Blocked card (`once`, `deny`, or `always`
+with --user-approved, since a standing rule is the user's): the ruling answers the run's newest open question with the
+exact command named, which is what lets the classifier pass the retry. A free-text "allow" through `answer` does not
+name the command and is refused again.
 
 `send` passes `run_dossier.py chat` a long ASD_CHAT_TIMEOUT (default 21600 s; the runner's 1800 s kills a fix round)
 and tries again while the run's session is still answering the last message.
@@ -362,6 +369,86 @@ def cmd_answer(a: argparse.Namespace) -> int:
     return 0
 
 
+# ---------------------------------------------------------------- blocks
+
+# A runner line that starts a new stage process: a block an older process hit has no one left waiting on it.
+NEW_PROCESS = re.compile(r"^(stage \d+ start|start /|restarting stage|resumed after)")
+# A refusal because the classifier could not be reached, not because it judged the call.
+TRANSIENT_BLOCK = re.compile(r"classifier (is )?unavailable", re.I)
+
+
+def open_blocks(key: str, limit: int = 5) -> list[dict]:
+    """The refused calls of run `key` nobody ruled on, newest first, one per target (runstore.ts readBlocks)."""
+    try:
+        with open(os.path.join(run_dossier.runs_dir(), key + ".jsonl"), encoding="utf-8") as fh:
+            raw = fh.read().splitlines()
+    except OSError:
+        return []
+    events = []
+    for line in raw:
+        if "block" not in line and '"runner"' not in line:
+            continue
+        try:
+            events.append(json.loads(line))
+        except ValueError:
+            continue
+    start = 0
+    for i, o in enumerate(events):
+        if o.get("kind") == "runner" and NEW_PROCESS.match(str(o.get("text") or "")):
+            start = i + 1
+    lines = [o for o in events[start:] if o.get("event") in ("blocked", "block-ruling")]
+    ruled = {str(o.get("tool_use_id") or "") for o in lines if o.get("event") == "block-ruling"}
+    always = {str(o.get("target") or "") for o in lines if o.get("event") == "block-ruling" and o.get("scope") == "always"}
+    out, seen = [], set()
+    for o in reversed(lines):
+        target = str(o.get("target") or "")
+        if o.get("event") != "blocked" or str(o.get("tool_use_id") or "") in ruled or target in always:
+            continue
+        if TRANSIENT_BLOCK.search(str(o.get("reason") or "")) or target in seen:
+            continue
+        seen.add(target)
+        out.append({"id": str(o.get("tool_use_id") or ""), "ts": str(o.get("ts") or ""), "tool": str(o.get("tool") or ""),
+                    "target": target, "reason": str(o.get("reason") or "")})
+        if len(out) >= limit:
+            break
+    return out
+
+
+def block_line(key: str, b: dict) -> str:
+    return f"BLOCKED {key} {b['id']} {b['tool']}: {short(b['target'], 300)} — {short(b['reason'], 120)}"
+
+
+def cmd_block(a: argparse.Namespace) -> int:
+    track = Track(a.root, a.track)
+    state = track.load()
+    ids = track.owned(state)
+    if not a.id:
+        # A finished run waits on nobody: its refusals are history (block_report.py), not open.
+        keys = [k for k, st in runs_of(track, ids).items() if st in run_dossier.LIVE_STATES]
+        found = [block_line(k, b) for k in keys for b in open_blocks(k)]
+        print("\n".join(found) if found else "no open blocks")
+        return 0
+    if not a.tool_use_id or not a.action:
+        raise Refused("give ID TOOL_USE_ID --action once|deny|always, or no ID to list", 2)
+    if a.action == "always" and not a.user_approved:
+        raise Refused("a standing rule is the user's to approve: ask the user, then pass --user-approved", 1)
+    key = f"{track.repo}.{a.id}"
+    if not any(b["id"] == a.tool_use_id for b in open_blocks(key, 50)):
+        raise Refused(f"{key} has no open block {a.tool_use_id} (ruled already, or from an older stage process)", 1)
+    body = {"action": a.action, "by": "owner agent", **({"rule": a.rule} if a.rule else {})}
+    url = f"{api_base()}/api/runs/{urllib.parse.quote(track.repo)}/{urllib.parse.quote(a.id)}/blocks/{urllib.parse.quote(a.tool_use_id)}"
+    req = urllib.request.Request(url, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=90) as r:
+            reply = json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        raise Refused(f"{key}: the dashboard refused the ruling ({e.code}): {e.read()[:200].decode(errors='replace')}", 1)
+    except (urllib.error.URLError, OSError) as e:
+        raise Refused(f"{key}: the dashboard at {api_base()} does not answer ({e}); nothing was ruled", 1)
+    print(f"ruled {a.action} on {key} {a.tool_use_id}" + (f": {reply['output']}" if reply.get("output") else ""))
+    return 0
+
+
 # ---------------------------------------------------------------- watch
 
 
@@ -395,6 +482,16 @@ def poll(track: Track, seen: dict) -> list[str]:
         if old is not None and old.get(key) == "thinking" and st != "thinking":
             out.append(f"CHAT {key} " + ("answered" if st == "idle" else "failed"))
     seen["chats"] = chats
+    reported = set(seen.get("blocks") or [])
+    now_blocked = set()
+    for key, st in runs.items():
+        if st not in run_dossier.LIVE_STATES:
+            continue
+        for b in open_blocks(key):
+            now_blocked.add(b["id"])
+            if b["id"] not in reported:
+                out.append(block_line(key, b))
+    seen["blocks"] = sorted(now_blocked)
     return [f"[{LABEL[state['mode']]}] {line}" for line in out]
 
 
@@ -673,6 +770,33 @@ def selftest() -> int:
                 fh.write("x\n")
             check("a rulings file outside .agent-staging is refused", run("send", "W-1", "--rulings", outside, *r)[0] == 2)
 
+            # Blocks: refusals of the run's current stage process the owner has not ruled on.
+            runner("demo.W-1", "waiting")
+            put(os.path.join(runs, "demo.W-1.jsonl"),
+                {"kind": "runner", "text": "stage 1 start"},
+                {"kind": "update", "event": "blocked", "tool": "Bash", "target": "older process", "tool_use_id": "t0", "reason": "[Undermining Oversight]"},
+                {"kind": "runner", "text": "stage 2 start"},
+                {"kind": "update", "event": "blocked", "tool": "Bash", "target": "python3 dossier_edit.py log D 'X'", "tool_use_id": "t1", "reason": "[Undermining Oversight]"},
+                {"kind": "update", "event": "blocked", "tool": "Bash", "target": "gh pr view", "tool_use_id": "t2", "reason": "Classifier unavailable"},
+                {"kind": "update", "event": "blocked", "tool": "Bash", "target": "ruled call", "tool_use_id": "t3", "reason": "r"},
+                {"kind": "update", "event": "block-ruling", "tool_use_id": "t3", "scope": "once"})
+            rc, out = run("block", *r)
+            check("block lists only the current process's unruled, judged refusals",
+                  rc == 0 and "BLOCKED demo.W-1 t1 Bash: python3 dossier_edit.py log D 'X'" in out
+                  and not any(t in out for t in (" t0 ", " t2 ", " t3 ")))
+            seen_blocks: dict = {}
+            first, again = poll(Track(root, None), seen_blocks), poll(Track(root, None), seen_blocks)
+            check("watch reports a new block once", sum("BLOCKED demo.W-1 t1" in ln for ln in first) == 1
+                  and not any("BLOCKED" in ln for ln in again))
+            n = len(posted)
+            rc, out = run("block", "W-1", "t1", "--action", "once", *r)
+            check("block once posts to the Blocked card's endpoint",
+                  rc == 0 and posted[-1] == {"path": "/api/runs/demo/W-1/blocks/t1", "body": {"action": "once", "by": "owner agent"}})
+            check("a standing rule is the user's to approve", run("block", "W-1", "t1", "--action", "always", *r)[0] == 1 and len(posted) == n + 1)
+            check("an unknown block is refused without a post", run("block", "W-1", "nope", "--action", "once", *r)[0] == 1 and len(posted) == n + 1)
+            check("a ruling needs an action", run("block", "W-1", "t1", *r)[0] == 2)
+            runner("demo.W-1", "done")
+
             # The guard: a real watcher child, killed once; the guard restarts it and it keeps what it reported.
             question("demo.W-1.Q3", "W-1")
             log = os.path.join(tmp, "guard.log")
@@ -744,6 +868,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--why", help="why this ruling, for the build log")
     p.add_argument("--build-log", help="the dossier file (default: found by the question), or `none`")
     p.add_argument("--user-approved", action="store_true", help="the user approved this visual review")
+    p = command("block", cmd_block)
+    p.add_argument("id", nargs="?", help="the dossier id of the run; leave out to list the open blocks")
+    p.add_argument("tool_use_id", nargs="?")
+    p.add_argument("--action", choices=["once", "deny", "always"])
+    p.add_argument("--rule", help="for always: the permissions.allow rule (default: the exact call)")
+    p.add_argument("--user-approved", action="store_true", help="the user approved a standing rule")
     p = command("watch", cmd_watch)
     p.add_argument("--once", action="store_true")
     p.add_argument("--guard", action="store_true")
