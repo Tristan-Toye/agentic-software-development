@@ -24,11 +24,14 @@ validator and the dashboard read them with no YAML dependency.
     build_records.py decision add W-014 --decision '...' --alternatives '...' --why '...' \\
         --evidence '...' --phase 6                                                [--log DOSSIER]
     build_records.py decision show W-014
-    build_records.py checklist write W-014 --from-file F                          [--log DOSSIER]
+    build_records.py checklist write W-014 [--from-file F]                        [--log DOSSIER]
     build_records.py checklist show W-014
     build_records.py checklist usage W-014 --dossier D [--surface NAME=MEMBER,MEMBER ...] [--log DOSSIER]
     build_records.py --selftest
 
+`checklist write` reads stdin without `--from-file`. In place of the id W-014, a
+dossier file `<root>/.discovery/dossiers/W-014-slug.md` is accepted; its
+`.discovery/` then holds the records unless `--root` or `--discovery` is given.
 `--root DIR` (default: the current directory) is the tree whose `.discovery/`
 holds the records; `--discovery DIR` names the `.discovery` directory itself.
 `deferred add` without `--id` takes the next free D-n. A NOTICED item raised
@@ -41,6 +44,7 @@ Deferred states: open | fixing | fixed | wontfix | dossier. Exit codes: 0 done;
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import re
@@ -78,6 +82,15 @@ class Refused(Exception):
 
 def discovery_dir(root: str | None, discovery: str | None) -> str:
     return discovery or os.path.join(root or os.getcwd(), ".discovery")
+
+
+def dossier_argument(value: str) -> tuple[str, str | None]:
+    """(id, the dossier's .discovery directory) for a `.../dossiers/W-014-slug.md` argument; else (value, None)."""
+    match = re.match(r"(W-\d+)\b.*\.md$", os.path.basename(value))
+    folder = os.path.dirname(os.path.abspath(value))
+    if not match or os.path.basename(folder) != "dossiers" or not os.path.isfile(value):
+        return value, None
+    return match.group(1), os.path.dirname(folder)
 
 
 def record_path(disc: str, kind: str, wid: str) -> str:
@@ -479,7 +492,7 @@ def run(argv: list[str]) -> int:
     c = sub.add_parser("checklist").add_subparsers(dest="verb", required=True)
     p = c.add_parser("write")
     common(p)
-    p.add_argument("--from-file", required=True, help="the checklist text; - reads stdin")
+    p.add_argument("--from-file", default="-", help="the checklist text; - (the default) reads stdin")
     common(c.add_parser("show"))
     p = c.add_parser("usage")
     common(p)
@@ -492,7 +505,8 @@ def run(argv: list[str]) -> int:
         return selftest()
     if not args.section:
         ap.error("a subcommand is required unless --selftest")
-    disc = discovery_dir(args.root, args.discovery)
+    args.dossier_id, own = dossier_argument(args.dossier_id)
+    disc = discovery_dir(args.root, args.discovery or (None if args.root else own))
     try:
         if args.section == "deferred":
             path = record_path(disc, "deferred", args.dossier_id)
@@ -688,6 +702,19 @@ def selftest() -> int:
               and split_members("a,b", ["parse"]) == ["a", "b"])
         check("a malformed --surface is refused with exit 1",
               run(["checklist", "usage", "W-004", "--root", tmp, "--dossier", dpath, "--surface", "queue"]) == 1)
+        ddir = os.path.join(tmp, ".discovery", "dossiers")
+        os.makedirs(ddir, exist_ok=True)
+        named = os.path.join(ddir, "W-005-slug.md")
+        with open(named, "w") as fh:
+            fh.write("---\nid: W-005\n---\n")
+        stdin, sys.stdin = sys.stdin, io.StringIO("Queue.flush — order: first\n")
+        try:
+            rc = run(["checklist", "write", named])
+        finally:
+            sys.stdin = stdin
+        check("checklist write takes the dossier file and reads stdin by default",
+              rc == 0 and os.path.isfile(os.path.join(cdir, "W-005.md")))
+        check("a path that is no dossier is refused", run(["checklist", "show", os.path.join(tmp, "W-004.md")]) == 1)
         # the CLI end to end, with a dossier that takes the log line
         dossier = os.path.join(tmp, "W-003.md")
         with open(dossier, "w") as fh:
