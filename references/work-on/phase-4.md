@@ -83,54 +83,51 @@ something the next message explains away.
 
 ### One call lints the wave
 
-**One call lints the wave.** The lint and the boundary gates
-below are two checks per payload, and each run as its own step pays your
-whole context again — the recorded runs spent 223 steps on them. Write the
-wave manifest beside the payloads (one line per spawn: `kind=`, `payload=`,
-and for a test author `test-paths=`, `read-paths=`, `expected-lines=`,
-`flows=`, `live-dossier=`, `allow-path=` as the paragraphs below require)
-and run
+**One call composes, seals and lints the wave.** Most fields are copies (the
+contract bytes and hash, the package row, the criteria, the dossier excerpt,
+worktree, branch, key, standards), so the script writes them and you write only
+the judgement. Put the wave in one batch file,
+`<X>/.agent-staging/payloads/wave<k>.batch`: one line per payload, with its
+judgement fields as `FIELD: value` or `FIELD: |` blocks indented under it.
 
-```bash
-python3 "${PLUGIN_ROOT}/scripts/prepare_wave.py" <manifest> --host claude \
-  --root <X> --log <live dossier>
+```
+--kind implementer --package P1 --out <X>/.agent-staging/payloads/P1.md
+--kind unit-test-author --out <X>/.agent-staging/payloads/UT1.md
+  TEST_PATHS: <paths>
+  PROMISE_CHECKLIST: |
+    <one line per promise>
 ```
 
-It runs `check_payload.py` over every payload and `check_permission_maps.py`
-for every test author, unchanged, prints only the defects and warnings,
-and appends the `PAYLOAD-LINT:` line. A failure prints one FIX LIST
-with every defect of every payload and its exact cure (the `--seal` step last):
-fix the whole list, then run it once more. No lint rule is relaxed by any of it.
+Create the implementers' worktrees first, then run
+
+```bash
+python3 "${PLUGIN_ROOT}/scripts/compose_payloads.py" --batch <X>/.agent-staging/payloads/wave<k>.batch \
+  --dossier <live dossier> --root <X> --host claude --contract-paths '<f1,f2>' \
+  --test-command '<verified command>' --hooks '<HOOKS>' \
+  --manifest <X>/.agent-staging/payloads/wave<k>.txt --log
+```
+
+It writes the manifest, runs the `prepare_wave.py` checks (`check_payload.py`,
+`check_permission_maps.py`, the wave checks), records the hashes and appends
+`PAYLOAD-LINT:`. Per payload:
+
+- `ready kind= sha256= payload=`: spawn it with that hash. Run no `--seal`,
+  `shasum` or separate lint on it.
+- `pending ... fill:`: edit those fields in the file, then run once the
+  `--finish <manifest>` command the output prints. It seals, lints and hashes
+  every payload of the wave. Running the batch again instead rewrites the files.
+- A failure: one FIX LIST with every defect of every payload, its section and
+  its repair. Fix the whole list, then run `--finish` once. No lint rule is
+  relaxed by any of it.
+
+A single payload is the same call without `--batch`, with `--kind` and `--out`.
+`--expected-lines`, `--flows` and `--allow-path` on a payload's line go into its
+manifest line; `test-paths` and `read-paths` come from its fields.
 
 **Count the returns.** `verify_wave.py --manifest WAVE.txt` compares the distinct sections it got
 with the manifest's spawn count and prints `SPAWN-DEFECT` (exit 1) when an agent never returned (LRN-0101).
 
 The paragraphs below stay the rules; the script is how you run them.
-
-### Compose each payload with the script, then write only the judgement
-
-**Compose each payload with the script, then write only the judgement.**
-Most fields are copies — the contract bytes and their hash, the package row
-and its owned paths, the criteria, the dossier excerpt, the worktree and
-branch, the Jira key, the standards path — and typing them is the most
-expensive output of the run. Run
-
-```bash
-python3 "${PLUGIN_ROOT}/scripts/compose_payloads.py" --kind <agent> \
-  --dossier <live dossier> --root <X> --host claude \
-  --out <X>/.agent-staging/payloads/<id>.md --package <P> \
-  --contract-paths '<f1,f2>' --test-command '<verified command>' \
-  --hooks '<HOOKS>' --manifest <X>/.agent-staging/payloads/wave<k>.txt
-```
-
-**Compose the whole wave in one call.** Put one line per payload in a batch
-file (`--kind implementer --package P1 --out <X>/.agent-staging/payloads/P1.md`,
-`--kind unit-test-author --out ...`, with the `--set` values that payload needs),
-and give the arguments they share once:
-`compose_payloads.py --batch <file> --dossier <live dossier> --root <X> --host <h>
---contract-paths '<f1,f2>' --test-command '<verified command>' --hooks '<HOOKS>'
---manifest <X>/.agent-staging/payloads/wave<k>.txt`. Every line runs even when one is
-refused, a line's own value beats the shared one, and the exit is 1 if any failed.
 
 It fills every mechanical field from the files, adds each contract member's
 `path:line` to the owned paths so an implementer starts where the stub is,
@@ -161,8 +158,8 @@ block or a line that looks like code. When the docs state it, add nothing: the a
 Do not batch flows into fewer integration spawns to save reads: `TEST_PATHS` stays one path per
 flow (blindness and GAP re-spawn cost are per flow, and one long Write once returned empty);
 the digest removes the duplicated reads without merging spawns.
-Replace each `@@FILL_…@@` yourself — `check_payload.py` refuses any that
-is left — or pass it with `--set FIELD=VALUE`. `--contract-paths` is for this
+Give each `@@FILL_…@@` in the batch file or edit it in the payload
+(`check_payload.py` refuses any that is left); `--set FIELD=VALUE` works too. `--contract-paths` is for this
 phase's kinds, whose files are still stubs; a Phase 7 reviewer or fix
 implementer takes CONTRACT from the dossier instead. Pass `--contract-paths` as
 one comma-separated string, and quote every `--set` value: the command must
@@ -170,8 +167,7 @@ run the same under bash and zsh, which differ on unquoted word splitting, so
 never feed it an unquoted variable or an array. A `--set WORKTREE_DIR=<path>`
 is used as given; only the derived value gets the `-<package>` suffix. Each
 pasted contract file opens with a `# path:` line, and a Python file under a
-package with a `# import:` line. The manifest line it appends
-is the `prepare_wave.py` input. A composed payload is a final: the lint and
+package with a `# import:` line. A composed payload is a final: the lint and
 the same-turn re-read below apply to it unchanged.
 
 Stage every contract surface from the source (`stage_surface.py`, #519), and

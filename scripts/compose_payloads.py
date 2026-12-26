@@ -134,6 +134,16 @@ of every existing type the contract reads, and each payload ends in a
 `PAYLOAD-END: <label> <hash>` sentinel line. `--no-stub-hints` leaves the
 `# stub locations` aid out of OWNED_PATHS.
 
+The composing call also lints what it wrote, with prepare_wave.py's checks (a `--batch` as one wave),
+records each hash and prints one line per payload: `ready kind=K sha256=H payload=P`, or
+`pending kind=K payload=P fill: A,B`, or `FAIL` and one FIX LIST (section and repair of every defect;
+exit 1). A `--batch` line may be followed by indented `FIELD: value` / `FIELD: |` blocks, its --set
+values; without `--manifest` the batch writes `<batch file>.manifest`. `--log` appends PAYLOAD-LINT.
+
+`--finish MANIFEST --root X` (or payload files with `--kind`) is the one call after fields were edited
+in: it applies the lossless repairs (a relative path made absolute, the sentinel moved to the end),
+seals, lints and hashes every payload.
+
 `--seal PAYLOAD` ends a hand-written payload of any kind (a document-drafter one,
 which this script cannot compose) with its `PAYLOAD-END` line, replacing a stale
 one. `--path-prepend DIR` / `--env-script FILE` (implementer, the values the run
@@ -193,6 +203,7 @@ import subprocess
 import sys
 import shutil
 import tempfile
+import textwrap
 
 SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -213,6 +224,7 @@ def _load(name: str):
 cp = _load("check_payload")   # FIELDS, CONDITIONAL, GROUPS — the field tables
 de = _load("dossier_edit")    # section(), split_front_matter(), KEY_RE, Refused
 cc = _load("check_crs")      # sections(), fields(): the change-request document reader
+pw = _load("prepare_wave")   # lint_row, wave_findings, record_hashes: the wave lint, run by the composing call
 ss = _load("stage_surface")  # the import reader and signature extractor shared with check_payload.py (#857)
 dc = _load("driver_common")   # parse_package_rows(): the one work-packages table parser (#589)
 pwh = _load("payload_hash")   # the one CONTRACT_HASH recipe, shared with verify_return.py
@@ -462,6 +474,21 @@ def contract_text_for(ctx: dict) -> str:
     for heading in args.contract_extra:
         text = text + "\n\n" + contract_subsection(ctx["dossier_text"], heading)
     return text
+
+
+def absolutise_path_fields(fields: list[Field], root: str) -> None:
+    """A relative entry of any other inline path field (CONTEXT_DOCS, RULES, ...) is joined under the
+    payload's WORKTREE_DIR when the file exists there: the lint refuses it relative, and it has one meaning."""
+    base = next((f.value.strip() for f in fields if f.name == "WORKTREE_DIR"), root)
+    for field in fields:
+        if field.name not in cp.PATH_VALUED_FIELDS or field.name in ABS_LIST_FIELDS + ("WORKTREE_DIR",) \
+                or field.block or "\n" in field.value or "#" in field.value or is_placeholder(field.value):
+            continue
+        tokens = [t.strip() for t in field.value.split(",")]
+        fixed = [os.path.join(base, t) if t and " " not in t and not t.startswith(("/", "$"))
+                 and os.path.isfile(os.path.join(base, t)) else t for t in tokens]
+        if fixed != tokens:
+            field.value = ", ".join(fixed)
 
 
 def keep_slash(raw: str, resolved: str) -> str:
@@ -3285,24 +3312,282 @@ def emit_prompt(path: str) -> str:
     return "%sPAYLOAD_SHA256: %s\n" % (text, pwh.raw_sha256(text))
 
 
+def path_list(raw: str) -> str:
+    """A path field as one comma list: comment lines and backticks dropped."""
+    return ",".join(e.strip().strip("`") for line in raw.split("\n") if not line.strip().startswith("#")
+                    for e in line.split(",") if e.strip().strip("`") not in ("", "|", "none"))
+
+
+def manifest_text(row: dict[str, str]) -> str:
+    """A prepare_wave.py row as its manifest line; a value is quoted only when shlex needs it."""
+    keys = ["kind", "payload"] + sorted(k for k in row if k not in ("kind", "payload", "line"))
+    return " ".join("%s=%s" % (k, shlex.quote(row[k]) if re.search(r"""[\s'"\\]""", row[k]) else row[k]) for k in keys)
+
+
+def gate_keys(kind: str, value) -> dict[str, str]:
+    """The manifest keys a payload's own fields decide; `value(NAME)` reads a field."""
+    keys: dict[str, str] = {}
+    if kind in pw.TEST_AUTHORS:
+        test_paths = value("TEST_PATHS")
+        if test_paths and not is_placeholder(test_paths) and path_list(test_paths):
+            keys["test-paths"] = path_list(test_paths)
+    if kind == "unit-test-author":
+        style = value("STYLE_PATHS")
+        if style and not is_placeholder(style) and path_list(style):
+            keys["read-paths"] = path_list(style)
+    return keys
+
+
 def manifest_line(args: argparse.Namespace, out_path: str, fields: list[Field]) -> str:
-    by_name = {f.name: f for f in fields}
-    parts = ["kind=%s" % args.kind, "payload=%s" % os.path.abspath(out_path)]
-    if args.kind in ("unit-test-author", "integration-test-author"):
-        test_paths = by_name.get("TEST_PATHS")
-        if test_paths and not is_placeholder(test_paths.value):
-            parts.append("test-paths=%s" % test_paths.value)
+    by_name = {f.name: f.value for f in fields}
+    row = {"kind": args.kind, "payload": os.path.abspath(out_path)}
+    row.update(gate_keys(args.kind, by_name.get))
     if args.kind == "integration-test-author":
-        parts.append("live-dossier=%s" % os.path.abspath(args.dossier))
-    return " ".join(parts)
+        row["live-dossier"] = os.path.abspath(args.dossier)
+    for key in ("read-paths", "expected-lines", "flows"):
+        given = getattr(args, key.replace("-", "_"), None)
+        if given:
+            row[key] = given
+    if args.allow_path:
+        row["allow-path"] = ",".join(args.allow_path)
+    return manifest_text(row)
 
 
-def append_manifest(path: str, line: str) -> None:
+def append_manifest(path: str, line: str) -> dict[str, str]:
+    """One line per payload: composing it again replaces its line and keeps the keys only the old one had.
+    Returns the row as written."""
     os.makedirs(os.path.dirname(os.path.abspath(path)) or ".", exist_ok=True)
-    if os.path.exists(path) and line in read_text(path).splitlines():
-        return  # a --force re-compose must not list the same spawn twice
-    with open(path, "a", encoding="utf-8") as fh:
-        fh.write(line + "\n")
+    new = pw.parse_manifest(line)[0]
+    lines = read_text(path).splitlines() if os.path.exists(path) else []
+    for number, old in enumerate(lines):
+        try:
+            row = pw.parse_manifest(old)[0]
+        except ValueError:
+            continue
+        if row["payload"] == new["payload"]:
+            merged = manifest_text({**row, **new} if row["kind"] == new["kind"] else new)
+            if merged == old:
+                return row
+            lines[number] = merged
+            break
+    else:
+        number = len(lines)
+        lines.append(line)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("".join(x + "\n" for x in lines))
+    return pw.parse_manifest(lines[number])[0]
+
+
+# ---------------------------------------------------------------------------
+# seal, repair, lint and hash in the composing call
+# ---------------------------------------------------------------------------
+
+SCRIPT = os.path.join(SCRIPTS_DIR, "compose_payloads.py")
+_WAVE: list | None = None  # --batch collects its payloads here and lints them once, as one wave
+
+
+def payload_text_field(text: str):
+    return lambda name: pw.payload_field(text, name)
+
+
+def relative_to_absolute(text: str, root: str) -> tuple[str, list[str]]:
+    """Make a relative entry of an inline path field absolute under WORKTREE_DIR. TEST_PATHS and its
+    siblings are joined as composing does; any other field only when the file exists there, so there
+    is one possible meaning."""
+    base = pw.payload_field(text, "WORKTREE_DIR").rstrip("/") or root
+    lines = text.split("\n")
+    changed: list[str] = []
+    for number, name, rest in cp.field_lines(lines):
+        if name not in cp.PATH_VALUED_FIELDS or name == "WORKTREE_DIR" or not rest or rest == "|" or "#" in rest or "@@" in rest:
+            continue
+        tokens = [t.strip() for t in rest.split(",")]
+        fixed = []
+        for token in tokens:
+            joined = os.path.normpath(os.path.join(base, token))
+            relative = token and not token.startswith(("/", "$", "`")) and " " not in token and "://" not in token \
+                and token.lower() not in ("none", "n/a", "-")
+            if relative and (name in ABS_LIST_FIELDS or os.path.exists(joined)):
+                token = keep_slash(token, joined)
+            fixed.append(token)
+        if fixed != tokens:
+            lines[number - 1] = "%s: %s" % (name, ", ".join(fixed))
+            changed.append(name)
+    return "\n".join(lines), changed
+
+
+def repair_payload(path: str, root: str) -> list[str]:
+    """The repairs that have one possible result and lose nothing, then the seal: paths made absolute,
+    a sentinel that is no longer the last line moved to the end, trailing blank space dropped."""
+    text = read_text(path)
+    label = payload_sentinel(path, "").split()[1]
+    kept = re.sub(r"(?m)^PAYLOAD-END: %s [0-9a-f]{8}[ \t]*(?:\n|$)" % re.escape(label), "", text)
+    kept, changed = relative_to_absolute(kept, root)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(kept)
+    seal_payload(path)
+    return changed
+
+
+def section_of(payload: str, kind: str, defect: str) -> str:
+    """The payload section a defect is about, "" when it names none."""
+    known = cp.FIELDS.get(kind, {})
+    names = set(known.get("required", ())) | set(known.get("optional", ()))
+    if re.search(r"\bchecklist line \d+", defect):
+        return "PROMISE_CHECKLIST"
+    at = re.search(r"\bline (\d+):", defect)
+    if at and os.path.isfile(payload):
+        above = [name for number, name, _ in cp.field_lines(read_text(payload).split("\n")) if number <= int(at.group(1))]
+        if above:
+            return above[-1]
+    for word in re.findall(r"\b[A-Z][A-Z0-9_]{2,}\b", defect):
+        if word in names:
+            return word
+    return ""
+
+
+def repair_hint(defect: str, section: str, payload: str) -> str:
+    known = pw.fix_hint(defect, payload, os.path.dirname(SCRIPTS_DIR))
+    if "@@FILL_" in defect:
+        names = sorted(set(re.findall(r"@@FILL_([A-Z0-9_]+)@@", defect)))
+        return "give %s: a `FIELD: |` block under the payload's --batch line (or --set), or replace the token in %s" % (
+            ", ".join(names), payload)
+    if known:
+        return known
+    if not section:
+        return "edit %s" % payload
+    if "is missing from this" in defect:
+        return "add section %s: --set %s='<value>' (in a --batch file, `%s: <value>` under its line)" % (section, section, section)
+    if section == "WORKTREE_DIR" or "does not exist" in defect:
+        return "section %s of %s: create the named path (a package worktree: wave_worktrees.py) or correct it" % (section, payload)
+    return "correct section %s: --set %s='<value>' and compose again, or edit it in %s" % (section, section, payload)
+
+
+def lint_wave(rows: list[tuple[dict[str, str], list[str]]], root: str, host: str, log: str, finish: str) -> int:
+    """Lint the composed payloads as one wave and print one line per payload:
+    `ready kind=K sha256=H payload=P`, `pending ... fill: A,B` (not yet filled), or FAIL with the
+    repair of every defect of every payload. `rows` pairs a manifest row with its unfilled fields."""
+    ns = argparse.Namespace(plugin_root=os.path.dirname(SCRIPTS_DIR), host=host, root=root, log=log)
+    failures: list[tuple[str, str, str]] = []  # (payload, kind, defect)
+    passed: list[dict[str, str]] = []
+    pending = 0
+    for row, unfilled in rows:
+        ok, out = pw.lint_row(row, ns)
+        path, name = row["payload"], os.path.basename(row["payload"])
+        defects = [i for i in out if (i.startswith(("DEFECT", "REFUSED", "FAIL", "ERROR", "error:")) or " DEFECT " in i)
+                   and not re.search(r"\d+ defect\(s\), \d+ warning", i)]  # not the checker's own total
+        if unfilled:
+            pending += 1
+            print("pending kind=%s payload=%s fill: %s" % (row["kind"], path, ",".join(unfilled)))
+            # what is wrong besides the unfilled fields, so that filling them is the only round left
+            failures += [(path, row["kind"], d) for d in defects
+                         if "@@" not in d and section_of(path, row["kind"], d) not in unfilled]
+        elif ok:
+            passed.append(row)
+            for item in out:
+                print("      %s: %s" % (name, item))
+        else:
+            print("FAIL  %s  %s" % (row["kind"], name))
+            failures += [(path, row["kind"], d) for d in (defects or out)]
+    wave_defects, wave_warnings = pw.wave_findings([row for row, _ in rows])
+    for item in wave_warnings:
+        print("      %s" % item)
+    failures += [(rows[0][0]["payload"], "wave", d) for d in wave_defects]
+    if not wave_defects:
+        if passed:
+            pw.record_hashes(root, [row["payload"] for row in passed])
+        for row in passed:
+            with open(row["payload"], "rb") as fh:
+                print("ready kind=%s sha256=%s payload=%s" % (row["kind"], hashlib.sha256(fh.read()).hexdigest(), row["payload"]))
+    if failures:
+        print("FIX LIST — %d defect(s) across %d payload(s); fix them all, then run once: %s" % (
+            len(failures), len({p for p, _, _ in failures}), finish))
+        for number, (path, kind, defect) in enumerate(failures, 1):
+            text = re.sub(r"^(DEFECT|REFUSED|FAIL|ERROR|error:)\s*", "", defect).strip()
+            if kind == "wave":
+                print("  %d. wave: %s" % (number, text))
+                continue
+            section = section_of(path, kind, text)
+            print("  %d. %s%s: %s\n          FIX: %s" % (
+                number, os.path.basename(path), " [section %s]" % section if section else "", text,
+                repair_hint(text, section, path)))
+    elif pending:
+        print("compose_payloads: %d payload(s) to fill, then run once: %s" % (pending, finish))
+    if pending == len(rows) and not failures:
+        return 0
+    fixed = pw.defects_fixed(root, len(failures))
+    complete = {row["payload"] for row, unfilled in rows if not unfilled}
+    if wave_defects or any(path in complete for path, _, _ in failures):
+        return 1
+    if not pending:
+        line = "PAYLOAD-LINT: %d payloads, %d defects fixed — %s" % (
+            len(rows), fixed, ", ".join(os.path.splitext(os.path.basename(r["payload"]))[0] for r, _ in rows))
+        if log:
+            pw.append(ns, [line])
+        print(line)
+    return 0
+
+
+def finish_command(manifest: str, root: str, dossier: str | None, log: bool) -> str:
+    parts = ["python3", SCRIPT, "--finish", manifest, "--root", root]
+    if dossier and log:
+        parts += ["--dossier", dossier, "--log"]
+    return " ".join(shlex.quote(p) for p in parts)
+
+
+def finish_main(args: argparse.Namespace) -> int:
+    """--finish: after the judgement fields were edited in: repair, seal, lint and hash every payload of
+    a manifest (or the payload files given, with --kind) in one call."""
+    if not args.root:
+        print("compose_payloads: --finish needs --root: --finish <manifest> --root <X>", file=sys.stderr)
+        return 2
+    root = os.path.abspath(args.root)
+    rows: list[dict[str, str]] = []
+    manifest = ""
+    for path in args.finish:
+        if not os.path.isfile(path):
+            return no_payload("--finish", path)
+        first = next((l.strip() for l in read_text(path).splitlines() if l.strip() and not l.strip().startswith("#")), "")
+        if first.startswith("kind="):
+            manifest = os.path.abspath(path)
+            try:
+                rows += pw.parse_manifest(read_text(path))
+            except ValueError as err:
+                print("compose_payloads: REFUSED — %s: %s" % (path, err), file=sys.stderr)
+                return 2
+        elif args.kind:
+            rows.append({"kind": args.kind, "payload": os.path.abspath(path)})
+        else:
+            print("compose_payloads: --finish takes the wave manifest, or payload files with --kind: "
+                  "--finish <payload> --kind <agent> --root <X>", file=sys.stderr)
+            return 2
+    checked: list[tuple[dict[str, str], list[str]]] = []
+    for row in rows:
+        path = row["payload"]
+        if not os.path.isfile(path):
+            return no_payload("--finish", path)
+        try:
+            changed = repair_payload(path, root)
+        except Refusal as err:
+            print("compose_payloads: REFUSED — %s: %s" % (path, err), file=sys.stderr)
+            return 1
+        if changed:
+            print("repaired %s: %s made absolute" % (os.path.basename(path), ", ".join(changed)))
+        text = read_text(path)
+        row.update(gate_keys(row["kind"], payload_text_field(text)))
+        if manifest:
+            row = append_manifest(manifest, manifest_text(row))
+        checked.append((row, sorted(set(re.findall(r"@@FILL_([A-Z0-9_]+)@@", text)))))
+    log = os.path.abspath(args.dossier) if args.log and args.dossier else ""
+    finish = finish_command(manifest, root, args.dossier, args.log) if manifest else \
+        " ".join(map(shlex.quote, ["python3", SCRIPT, "--finish", *args.finish, "--kind", args.kind, "--root", root]))
+    rc = lint_wave(checked, root, args.host, log, finish)
+    return 1 if rc or any(unfilled for _, unfilled in checked) else 0
+
+
+def no_payload(flag: str, path: str) -> int:
+    print("compose_payloads: no file at %s — %s takes a file already on disk; compose it first: "
+          "--kind <agent> --dossier <D> --root <X> --out %s" % (path, flag, path), file=sys.stderr)
+    return 2
 
 
 def _owns(entry: str, path: str) -> bool:
@@ -3687,8 +3972,9 @@ def route_main(args: argparse.Namespace) -> int:
             else:
                 own_trees, head = True, git_out(root, "rev-parse", "HEAD")[1].strip()
         outdir = os.path.dirname(os.path.abspath(args.out))
+        os.makedirs(outdir, exist_ok=True)
         titles = {stem: text[:cc.sections(text)[0][1]] if cc.sections(text) else "" for stem, text in docs}
-        items, lines = [], []
+        items, lines, broken = [], [], []
         for pkg in sorted(routed):
             code = pkg.split()[0]
             crs, seen = "", set()
@@ -3737,8 +4023,8 @@ def route_main(args: argparse.Namespace) -> int:
             rc, out = _run([sys.executable, os.path.join(SCRIPTS_DIR, "check_payload.py"), ns.out,
                             "--kind", "implementer", "--host", args.host, "--worktree", pkg_root])
             if rc != 0:
-                print("LINT FAIL %s %s\n%s" % (code, ns.out, "\n".join(out.splitlines()[:6])))
-                return 1
+                broken.append("LINT FAIL %s %s\n%s" % (code, ns.out, "\n".join(pw.findings(out.splitlines()) or out.splitlines()[-6:])))
+                continue
             with open(ns.out, "rb") as fh:
                 sha = hashlib.sha256(fh.read()).hexdigest()
             owned = unique_absolute(
@@ -3749,28 +4035,62 @@ def route_main(args: argparse.Namespace) -> int:
                           "kind": "implementer", "mode": "fix", "pluginRoot": os.path.abspath(args.plugin_root)})
             lines.append("%s %d CR -> %s sha %s%s" % (code, len(routed[pkg]), ns.out, sha[:12],
                                                      " (+owns %s)" % ", ".join(added[pkg]) if added.get(pkg) else ""))
+        if broken:
+            print("\n".join(broken))
+            return 1
         with open(args.out, "w", encoding="utf-8") as fh:
             json.dump(items, fh, indent=1)
     except Refusal as err:
         print("compose_payloads: REFUSED — %s" % err, file=sys.stderr)
         return 1
     print("\n".join(grouped + lines))
+    for item in items:
+        print("ready kind=implementer sha256=%s payload=%s" % (item["payloadSha256"], item["payloadPath"]))
     print("ROUTED: %d CR to %d payload(s), all linted clean; UNROUTED: 0; wave args: %s" % (total, len(items), args.out))
     return 0
 
 
+BATCH_FIELD = re.compile(r"^([ \t]*)([A-Z][A-Z0-9_]*):(?:[ \t]+(.*?))?[ \t]*$")
+
+
 def batch_lines(text: str) -> list[list[str]]:
-    """One argument list per non-comment line of a --batch file."""
-    rows = []
-    for raw in text.splitlines():
-        line = raw.split(" #", 1)[0].strip() if not raw.lstrip().startswith("#") else ""
-        if line:
-            rows.append(shlex.split(line))
+    """One argument list per payload line of a --batch file. `FIELD: value` and `FIELD: |` blocks
+    (indented further than their FIELD line) below a payload line are that payload's --set values."""
+    rows: list[list[str]] = []
+    lines = text.split("\n")
+    at = 0
+    while at < len(lines):
+        raw = lines[at]
+        at += 1
+        if not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        field = BATCH_FIELD.match(raw)
+        if field:
+            if not rows:
+                raise Refusal("--batch line %d: %s: comes before any payload line (--kind ... --out ...)" % (at, field.group(2)))
+            value = field.group(3) or ""
+            if value == "|":
+                body: list[str] = []
+                while at < len(lines) and (not lines[at].strip()
+                                           or len(lines[at]) - len(lines[at].lstrip()) > len(field.group(1))):
+                    body.append(lines[at])
+                    at += 1
+                value = textwrap.dedent("\n".join(body)).strip("\n")
+            rows[-1] += ["--set", "%s=%s" % (field.group(2), value)]
+            continue
+        try:
+            row = shlex.split(raw.split(" #", 1)[0].strip())
+        except ValueError as err:
+            raise Refusal("--batch line %d: %s; give a value of several lines as a `FIELD: |` block under the line" % (at, err))
+        if row:
+            rows.append(row)
     return rows
 
 
 def batch_main(path: str, argv: list[str]) -> int:
-    """--batch: compose every line in this one process, the shared arguments first so a line's own value wins."""
+    """--batch: compose every line in this one process, the shared arguments first so a line's own value wins;
+    then lint the composed payloads as one wave and write its manifest."""
+    global _WAVE
     common: list[str] = []
     skip = False
     for tok in argv:
@@ -3783,23 +4103,39 @@ def batch_main(path: str, argv: list[str]) -> int:
     try:
         with open(path, encoding="utf-8") as fh:
             rows = batch_lines(fh.read())
+    except Refusal as err:
+        print("compose_payloads: REFUSED — %s" % err, file=sys.stderr)
+        return 1
     except OSError as err:
         print("compose_payloads: REFUSED — cannot read --batch %s: %s" % (path, err), file=sys.stderr)
         return 1
     if not rows:
         print("compose_payloads: REFUSED — --batch %s names no payload" % path, file=sys.stderr)
         return 1
+    manifest = "" if any(t == "--manifest" or t.startswith("--manifest=") for t in common) else os.path.abspath(path) + ".manifest"
     bad = 0
-    for number, row in enumerate(rows, 1):
-        try:
-            rc = main(common + row)
-        except SystemExit as err:  # argparse error on this line
-            rc = err.code if isinstance(err.code, int) else 2
-        if rc != 0:
-            bad += 1
-            print("compose_payloads: batch line %d failed (exit %s)" % (number, rc), file=sys.stderr)
-    print("compose_payloads: batch %d payload(s), %d failed" % (len(rows), bad))
-    return 1 if bad else 0
+    _WAVE = []
+    try:
+        for number, row in enumerate(rows, 1):
+            try:
+                rc = main((["--manifest", manifest] if manifest else []) + common + row)
+            except SystemExit as err:  # argparse error or an unreadable file on this line
+                rc = err.code if isinstance(err.code, int) else 2
+            if rc != 0:
+                bad += 1
+                print("compose_payloads: batch line %d failed (exit %s): %s" % (number, rc, " ".join(row[:6])), file=sys.stderr)
+        composed, _WAVE = _WAVE, None
+        lint_rc = 0
+        if composed:
+            _, first, _ = composed[0]
+            root = os.path.abspath(first.root)
+            log = os.path.abspath(first.dossier) if first.log else ""
+            finish = finish_command(os.path.abspath(first.manifest), root, first.dossier, first.log)
+            lint_rc = lint_wave([(r, unfilled) for r, _, unfilled in composed], root, first.host, log, finish)
+    finally:
+        _WAVE = None
+    print("compose_payloads: batch %d payload(s), %d failed%s" % (len(rows), bad, "; the lint failed, see FIX LIST" if lint_rc else ""))
+    return 1 if bad or lint_rc else 0
 
 
 COMMON_FLAGS = "--dossier <live dossier> --root <X> --host claude --out <X>/.agent-staging/payloads/<id>.md"
@@ -3831,12 +4167,19 @@ KIND_USAGE = {
         "example: compose_payloads.py --kind contract-reviewer --dossier D.md --root X --host claude --out X/.agent-staging/payloads/CR.md --contract-paths 'src/a.py'",
     ),
 }
-KINDS_LINE = "kinds: " + ", ".join(sorted(KIND_USAGE)) + "; other modes: --batch FILE, --seal PAYLOAD, --emit-prompt PAYLOAD, --standards-for ROLE, --refresh-contract PAYLOAD"
+FILE_FORMS = {
+    "--seal": "--seal <payload> [<payload> ...]",
+    "--emit-prompt": "--emit-prompt <composed payload>",
+    "--finish": "--finish <wave manifest> --root <X>",
+    "--batch": "--batch <file> --dossier <D> --root <X>",
+}
+KINDS_LINE = "kinds: " + ", ".join(sorted(KIND_USAGE)) + "; other modes: --finish MANIFEST, --batch FILE, --seal PAYLOAD, --emit-prompt PAYLOAD, --standards-for ROLE, --refresh-contract PAYLOAD"
 ARG_REFUSAL = re.compile(r"needs --|requires --|was not given|is required|needs --set|--set \w+=")
 
 
 HELP_TEXT = """compose_payloads.py: compose one spawn payload with every mechanical field filled.
-Output, one line per payload: wrote <path> kind=<kind> fill: <@@FILL_ fields left, or none>.
+The call seals and lints what it composes. Per payload: wrote <path> kind=<kind> fill: <fields>, then
+ready kind=<kind> sha256=<hash> payload=<path> (spawn it), pending ... fill: (--finish later), or the FIX LIST.
 A call with a missing flag prints the usage of that kind on stderr and exits 2 or 1.
 
 Compose one payload (all kinds):
@@ -3858,9 +4201,10 @@ Implementer only: --path-prepend DIR, --env-script FILE, --hook-outputs STEP:GLO
 Reviewer only: --scope-rest, --scope-add LOCATION (both with --review-shard).
 
 Other forms:
-  --batch FILE [shared flags]       compose a wave: one payload per line of FILE, each line the
-                                    per-payload flags; exit 1 if any line failed
-  --seal PAYLOAD                    append the PAYLOAD-END sentinel to a hand-written payload
+  --batch FILE [shared flags]       compose a wave: one payload per line of FILE, `FIELD: |` blocks
+                                    under it; exit 1 if any line failed
+  --finish MANIFEST --root X        seal, lint and hash a wave after its fields were edited
+  --seal PAYLOAD...                 append the PAYLOAD-END sentinel to a hand-written payload
   --emit-prompt PAYLOAD             print the payload and its PAYLOAD_SHA256 line
   --standards-for ROLE --root X [--dossier D]   list the standards ROLE reads
   --refresh-contract PAYLOAD...  --root X --contract-paths '<f1,f2>'   re-read the contract
@@ -3888,7 +4232,8 @@ class UsageParser(argparse.ArgumentParser):
             elif tok.startswith("--kind="):
                 kind = tok.split("=", 1)[1]
         print("compose_payloads: %s" % message, file=sys.stderr)
-        print(usage_text(kind), file=sys.stderr)
+        form = next((v for k, v in FILE_FORMS.items() if ("argument %s:" % k) in message), "")
+        print("the form: compose_payloads.py %s" % form if form else usage_text(kind), file=sys.stderr)
         sys.exit(2)
 
 
@@ -3914,7 +4259,7 @@ def main(argv: list[str]) -> int:
                         "the payload's COMMIT_ENV exports it before `git commit` (#458); repeatable")
     parser.add_argument("--env-script", metavar="FILE",
                         help="implementer: the run's run_tests.py --env-script; COMMIT_ENV sources it before `git commit`")
-    parser.add_argument("--seal", metavar="PAYLOAD",
+    parser.add_argument("--seal", metavar="PAYLOAD", nargs="+",
                         help="append the PAYLOAD-END sentinel to a hand-written payload (any kind) and exit; "
                         "re-seals a payload whose sentinel is stale (#460, #465)")
     parser.add_argument("--set", action="append", default=[], metavar="FIELD=VALUE")
@@ -3954,7 +4299,7 @@ def main(argv: list[str]) -> int:
                         help="append this `### HEADING` subsection of the dossier's `## Contract` "
                              "to CONTRACT (a Terraform table, a state machine the stub files "
                              "cannot carry); repeatable")
-    parser.add_argument("--crs", metavar="DOC[,DOC...]",
+    parser.add_argument("--crs", metavar="DOC[,DOC...]", nargs="+",
                         help="implementer: route these change-request documents to one fix payload per owning package; --out is the phase4-wave args file")
     parser.add_argument("--assign", action="append", default=[], metavar="ID=PKG",
                         help="--crs: the package the orchestrator ruled for an UNROUTED id; repeatable")
@@ -3966,8 +4311,15 @@ def main(argv: list[str]) -> int:
                              "merge with merge_packages.py --wave-args")
     parser.add_argument("--base", metavar="SHA", help="--crs: the sha the fix round forks from (default HEAD of --root)")
     parser.add_argument("--no-stub-hints", action="store_true", help="leave the `# stub locations` aid out of OWNED_PATHS")
-    parser.add_argument("--emit-prompt", metavar="PAYLOAD",
-                        help="print PAYLOAD's bytes and its PAYLOAD_SHA256 line: the Claude Code spawn prompt")
+    parser.add_argument("--emit-prompt", metavar="PAYLOAD", nargs="?", const="",
+                        help="print PAYLOAD's bytes and its PAYLOAD_SHA256 line: the Claude Code spawn prompt; with --kind and no PAYLOAD, the one just composed")
+    parser.add_argument("--finish", metavar="FILE", nargs="+",
+                        help="the wave manifest (or payload files with --kind): repair, seal, lint and hash after edits")
+    parser.add_argument("--log", action="store_true", help="append the PAYLOAD-LINT line to --dossier's build log")
+    parser.add_argument("--read-paths", help="test author: the manifest line's read-paths (default: STYLE_PATHS of a unit author)")
+    parser.add_argument("--expected-lines", help="test author: the manifest line's expected-lines")
+    parser.add_argument("--flows", help="integration author: the manifest line's flows")
+    parser.add_argument("--allow-path", action="append", default=[], help="the manifest line's allow-path; repeatable")
     parser.add_argument("--batch", metavar="FILE",
                         help="compose a whole wave in one call: FILE holds one payload per line (`#` comments), each line "
                              "the per-payload arguments (--kind, --out, --package, --test-command, --set ...) as shell words; "
@@ -3988,14 +4340,23 @@ def main(argv: list[str]) -> int:
         return selftest()
     if args.batch:
         return batch_main(args.batch, argv)
+    if args.finish:
+        return finish_main(args)
     if args.seal:
-        try:
-            print(seal_payload(args.seal))
-        except (Refusal, OSError) as err:
-            print("compose_payloads: REFUSED — %s" % err, file=sys.stderr)
-            return 1
+        for path in args.seal:
+            if not os.path.isfile(path):
+                return no_payload("--seal", path)
+            try:
+                print(seal_payload(path))
+            except (Refusal, OSError) as err:
+                print("compose_payloads: REFUSED — %s" % err, file=sys.stderr)
+                return 1
         return 0
+    if args.emit_prompt == "" and not (args.kind and args.out):
+        parser.error("argument --emit-prompt: expected one argument")
     if args.emit_prompt:
+        if not os.path.isfile(args.emit_prompt):
+            return no_payload("--emit-prompt", args.emit_prompt)
         try:
             sys.stdout.write(emit_prompt(args.emit_prompt))
         except Refusal as err:
@@ -4031,6 +4392,7 @@ def main(argv: list[str]) -> int:
         parser.error("%s required unless --selftest" % ", ".join(missing_cli))
     args.contract_paths = [p for p in args.contract_paths.split(",") if p]
     if args.crs:
+        args.crs = ",".join(args.crs)
         return route_main(args)
 
     try:
@@ -4039,6 +4401,7 @@ def main(argv: list[str]) -> int:
             if field.name in ABS_LIST_FIELDS:
                 absolutise_list_field(field, args.root)
         footprint = check_round_footprint(fields, os.path.abspath(args.root))  # before a large field is staged
+        absolutise_path_fields(fields, os.path.abspath(args.root))
         stage_oversized(fields, args.out, args.root, args.stage_blocks)
         write_payload(args.out, fields, args.force,
                       VERBATIM_FIELDS + ((args.excerpt_field,) if args.excerpt else ()))
@@ -4060,11 +4423,22 @@ def main(argv: list[str]) -> int:
         print("footprint: %s" % json.dumps(footprint))
     elif footprint is not None:
         print("footprint: none — PRIOR_CRS and SCOPE name no file: write each request's path in them and compose again")
+    line = manifest_line(args, args.out, fields)
+    row = pw.parse_manifest(line)[0]
     if args.manifest:
-        line = manifest_line(args, args.out, fields)
-        append_manifest(args.manifest, line)
+        row = append_manifest(args.manifest, line)
         print("manifest: %s" % (line if args.verbose else "appended to " + args.manifest))
-    return 0
+    if _WAVE is not None:
+        _WAVE.append((row, args, left))
+        return 0
+    log = os.path.abspath(args.dossier) if args.log else ""
+    root = os.path.abspath(args.root)
+    finish = finish_command(os.path.abspath(args.manifest), root, args.dossier, args.log) if args.manifest else \
+        "python3 %s --finish %s --kind %s --root %s" % (SCRIPT, os.path.abspath(args.out), args.kind, root)
+    rc = lint_wave([(row, left)], root, args.host, log, finish)
+    if args.emit_prompt == "" and not rc and not left:
+        sys.stdout.write(emit_prompt(args.out))
+    return rc
 
 
 # ---------------------------------------------------------------------------
@@ -4848,6 +5222,125 @@ def selftest_call_help(failures: list[str]) -> None:
             failures.append("A: a refusal that names a missing flag adds the usage (rc=%s): %s" % (rc, err))
 
 
+def selftest_wave(failures: list[str]) -> None:
+    """One call per wave: seal, lint, hash and manifest, the FIX LIST, --finish and the usage errors."""
+
+    def check(name: str, ok: bool, detail: str = "") -> None:
+        if not ok:
+            failures.append("wave: %s%s" % (name, (": " + detail[-1500:]) if detail else ""))
+
+    def call(argv: list[str]) -> tuple[int, str]:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            try:
+                rc = main(argv)
+            except SystemExit as exit_:
+                rc = exit_.code if isinstance(exit_.code, int) else 2
+        return rc, out.getvalue()
+
+    check("a batch field block becomes --set, dedented, its # lines kept",
+          batch_lines("# c\n--kind x --out a\n  ROUND: 2\n  CRS: |\n    # a\n\n    b\n--kind y\n")
+          == [["--kind", "x", "--out", "a", "--set", "ROUND=2", "--set", "CRS=# a\n\nb"], ["--kind", "y"]])
+    for bad in ("ROUND: 2\n", "--kind x --set 'A=one\ntwo'\n"):
+        try:
+            batch_lines(bad)
+            check("batch file refused: %r" % bad, False)
+        except Refusal as err:
+            check("a batch refusal names the line", "line 1" in str(err), str(err))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = os.path.join(os.path.realpath(tmp), "repo")
+        for sub in ("src", "tests/unit", ".agent-staging/payloads"):
+            os.makedirs(os.path.join(root, sub))
+        os.makedirs(root + "-P1")
+        for name, body in (("src/flush.py", CONTRACT_FIXTURE), ("AGENTS.md", "rules\n"),
+                           ("tests/unit/test_retry.py", "def test_retry():\n    pass\n"),
+                           ("dossier.md", DOSSIER_FIXTURE)):
+            with open(os.path.join(root, name), "w", encoding="utf-8") as fh:
+                fh.write(body)
+        dossier = os.path.join(root, "dossier.md")
+        pay = os.path.join(root, ".agent-staging", "payloads")
+        manifest = os.path.join(pay, "wave1.txt")
+        shared = ["--dossier", dossier, "--root", root, "--contract-paths", "src/flush.py",
+                  "--test-command", "pytest -q", "--hooks", "none"]
+
+        def sha(path: str) -> str:
+            with open(path, "rb") as fh:
+                return hashlib.sha256(fh.read()).hexdigest()
+
+        good = os.path.join(pay, "P1.md")
+        rc, out = call(shared + ["--kind", "implementer", "--package", "P1", "--out", good, "--manifest", manifest])
+        check("a complete payload is sealed, linted and hashed by the composing call",
+              rc == 0 and "ready kind=implementer sha256=%s payload=%s" % (sha(good), good) in out
+              and "PAYLOAD-LINT: 1 payloads" in out, out)
+        check("the hash is recorded in wave.hashes", sha(good) in read_text(os.path.join(root, ".agent-staging", "wave.hashes")))
+        rc, out = call(shared + ["--kind", "implementer", "--package", "P1", "--out", good, "--manifest", manifest,
+                                 "--emit-prompt"])
+        check("a bare --emit-prompt with --kind composes, then prints the prompt",
+              rc == 0 and out.rstrip().endswith("PAYLOAD_SHA256: %s" % pwh.raw_sha256(read_text(good))), out)
+        fixed, changed = relative_to_absolute("WORKTREE_DIR: %s\nCONTEXT_DOCS: AGENTS.md, gone.md\nTEST_PATHS: t/a.py\n" % root, root)
+        check("a relative path is made absolute only where it has one meaning",
+              "CONTEXT_DOCS: %s, gone.md" % os.path.join(root, "AGENTS.md") in fixed
+              and "TEST_PATHS: %s" % os.path.join(root, "t", "a.py") in fixed and changed == ["CONTEXT_DOCS", "TEST_PATHS"], fixed)
+
+        # one batch call: a pending payload, a failing one, and every problem of both in one FIX LIST
+        ut = os.path.join(pay, "UT1.md")
+        batch = os.path.join(pay, "wave2.batch")
+        with open(batch, "w", encoding="utf-8") as fh:
+            fh.write("--kind implementer --package P1 --out %s\n"
+                     "--kind implementer --package P2 --out %s/P2.md\n"
+                     "--kind unit-test-author --out %s\n" % (good, pay, ut))
+        rc, out = call(shared + ["--batch", batch, "--force"])
+        check("a failing lint exits 1 and names payload, section and repair",
+              rc == 1 and "FAIL  implementer  P2.md" in out and "P2.md [section WORKTREE_DIR]" in out and "FIX: " in out, out)
+        check("one failing payload does not hide the others' results",
+              "ready kind=implementer sha256=%s payload=%s" % (sha(good), good) in out
+              and "pending kind=unit-test-author payload=%s fill: " % ut in out, out)
+        check("a pending payload reports nothing about its unfilled fields", "UT1.md [section" not in out, out)
+        check("a batch without --manifest writes one beside the batch file and names --finish",
+              os.path.isfile(batch + ".manifest") and "--finish %s" % (batch + ".manifest") in out, out)
+
+        # the judgement fields edited in by hand, then one --finish call
+        new_test = os.path.join(root, "tests", "unit", "test_flush_new.py")
+        filled = _fill_placeholders(read_text(ut), os.path.join(root, "tests", "unit", "test_retry.py"), new_test)
+        with open(ut, "w", encoding="utf-8") as fh:
+            fh.write(filled.replace("TEST_PATHS: %s" % new_test, "TEST_PATHS: tests/unit/test_flush_new.py") + "\n\n")
+        wave2 = os.path.join(pay, "wave2.txt")
+        with open(wave2, "w", encoding="utf-8") as fh:
+            fh.write("kind=implementer payload=%s\nkind=unit-test-author payload=%s\n" % (good, ut))
+        rc, out = call(["--finish", wave2, "--root", root])
+        check("--finish repairs, seals, lints and hashes every payload of the manifest",
+              rc == 0 and "ready kind=unit-test-author sha256=%s payload=%s" % (sha(ut), ut) in out
+              and "ready kind=implementer sha256=%s payload=%s" % (sha(good), good) in out
+              and "PAYLOAD-LINT: 2 payloads" in out, out)
+        check("--finish made TEST_PATHS absolute and gave the manifest its test-paths",
+              "TEST_PATHS: %s" % new_test in read_text(ut) and "test-paths=%s" % new_test in read_text(wave2),
+              out + read_text(wave2))
+        with open(ut, "a", encoding="utf-8") as fh:
+            fh.write("SEAM_FACTS: flush refuses a negative size (src/flush.py:2)\n")
+        rc, out = call(["--finish", ut, "--kind", "unit-test-author", "--root", root])
+        check("a sentinel with a field appended after it is moved to the end",
+              read_text(ut).count("PAYLOAD-END:") == 1 and read_text(ut).rstrip().split("\n")[-1].startswith("PAYLOAD-END:"), out)
+
+        # isolation: the composing call still refuses what the lint refuses
+        ut2 = os.path.join(pay, "UT2.md")
+        with open(ut2, "w", encoding="utf-8") as fh:
+            fh.write(read_text(ut).replace("MAX_SINGLE_EDIT:", "DOSSIER: %s\nMAX_SINGLE_EDIT:" % dossier))
+        rc, out = call(["--finish", ut2, "--kind", "unit-test-author", "--root", root])
+        check("a dossier handed to a blind author still fails, with no ready line",
+              rc == 1 and "[section DOSSIER]" in out and "ready kind" not in out, out)
+
+        missing = os.path.join(pay, "nope.md")
+        for flag in ("--seal", "--emit-prompt"):
+            rc, out = call([flag, missing])
+            check("%s on a missing file says the right form in one line" % flag,
+                  rc == 2 and len(out.splitlines()) == 1 and "--kind" in out and "--out %s" % missing in out, out)
+        rc, out = call(["--finish", "--root", root])
+        check("--finish without a file prints its form", rc == 2 and "--finish <wave manifest> --root <X>" in out, out)
+        rc, out = call(["--seal", good, ut])
+        check("--seal takes several payloads, one sentinel line each", rc == 0 and out.count("PAYLOAD-END:") == 2, out)
+
+
 def selftest() -> int:
     import contextlib
     import io
@@ -4857,6 +5350,9 @@ def selftest() -> int:
     def check(name: str, ok: bool, detail: str = "") -> None:
         if not ok:
             failures.append("%s%s" % (name, (": " + detail) if detail else ""))
+
+    # the composing cases below run on bare fixtures; selftest_wave covers the lint the call runs
+    real_lint, pw.lint_row = pw.lint_row, lambda row, ns: (True, [])
 
     with tempfile.TemporaryDirectory() as tmp:
         root = os.path.join(tmp, "repo-W-014")
@@ -6286,6 +6782,15 @@ def selftest() -> int:
               and ("UNROUTED: CR-4 src/flush.py:1 — owned by P1 and P2" in shown or "UNROUTED: CR-4 src/flush.py — owned by P1 and P2" in shown)
               and not os.path.exists(wave_json), shown)
         out_io, err_io = io.StringIO(), io.StringIO()
+        spaced = route_base[:route_base.index("--crs") + 2] + [crs_doc + ".gone", "--out", wave_json]
+        with contextlib.redirect_stdout(out_io), contextlib.redirect_stderr(err_io):
+            try:
+                main(spaced)
+            except SystemExit:
+                pass
+        check("--crs also takes its documents as separate words",
+              ".gone" in err_io.getvalue() and "unrecognized" not in err_io.getvalue(), err_io.getvalue())
+        out_io, err_io = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out_io), contextlib.redirect_stderr(err_io):
             rc = main(route_base + ["--assign", "CR-3=P1", "--assign", "CR-4=P2"])
         shown = out_io.getvalue() + err_io.getvalue()
@@ -6648,6 +7153,8 @@ def selftest() -> int:
     selftest_blind_inputs(failures)
     selftest_standards(failures)
     selftest_call_help(failures)
+    pw.lint_row = real_lint
+    selftest_wave(failures)
 
     for item in failures:
         print("SELFTEST FAIL  %s" % item)

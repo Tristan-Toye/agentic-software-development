@@ -61,15 +61,14 @@ surfaced.
   the scrub list over the bytes on disk. You then read each file,
   run the validator, fix every DEFECT, and commit — drafting is mechanical,
   selecting and validating never are.
-  The script cannot compose a drafter payload. Write it by hand, then run `python3 "${PLUGIN_ROOT}/scripts/compose_payloads.py" --seal <payload>` to add its sentinel.
+  The script cannot compose a drafter payload. Write the payloads by hand and one `kind=document-drafter payload=<path>` line each into a manifest, then run `python3 "${PLUGIN_ROOT}/scripts/compose_payloads.py" --finish <manifest> --root <X>`: it seals, lints and prints each `sha256=`.
   **Under Claude Code, send every ADR draft in one `phase4-wave` call** (compose
   and lint each payload first): the `args` are the item array, the same shape as
   `phase-4-conditional.md` (or `{ "pluginRoot": ..., "items": [...] }`, the one
   object form the workflow accepts; any other wrapper key dies as `bad-args`), one item per draft, each carrying every field the workflow
   refuses an item without: `agentType` (`agentic-software-development:document-drafter`),
   `label`, `payloadPath` (the linted final, absolute, under `X/.agent-staging/`),
-  `payloadSha256` (that file's line in the `.agent-staging/wave.hashes`
-  file `prepare_wave.py` writes, `<sha256>  <path>`; or `shasum -a 256`), `root`
+  `payloadSha256` (the `sha256=` of that payload's `ready` line), `root`
   = `X`, `branch` (its branch), `base` (`X`'s HEAD at the spawn), `pluginRoot`
   (`${PLUGIN_ROOT}`; or once on the object), plus `kind: document-drafter` and `owned` = its
   `TARGET_PATHS`; `reportDir` is optional (default `<root>/.agent-staging/reports`). Without `payloadPath`/`payloadSha256` the spawn guard refuses the
