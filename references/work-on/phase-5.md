@@ -37,10 +37,9 @@ are cheap, and both run while the bodies in `X` are still stubs:
      `.agent-staging/` first; check scope mechanically — every path in `X`'s
      working tree (`git status --porcelain`) is a named `TEST_PATHS` entry or
      a harness fix you logged, and anything else is reverted, not negotiated;
-     format each author's files with the repository's own formatter, over
-     exactly the named files and inside that same commit, because the author's
-     `bash` is denied. Commit through `gate_commit.py --root X --paths
-     <TEST_PATHS> -m MESSAGE`, adding `--forbid-id <dossier id>` in local
+     commit through `gate_commit.py --root X --paths
+     <TEST_PATHS> -m MESSAGE --autofix <gates file>` (it formats the authors'
+     files inside that commit; omit the flag under `GATES: none`), adding `--forbid-id <dossier id>` in local
      mode so no committed test cites the dossier. `gate_commit.py` snapshots the
      authors' bytes and compares them with what was committed: exit 3 with
      `HOOK-REWROTE-TEST: <file>: \`old\` -> \`new\`` means a commit hook (a

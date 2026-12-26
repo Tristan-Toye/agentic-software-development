@@ -636,6 +636,13 @@ Lint it and paste it as the spawn prompt like every other lens (`compo
 | A spawn payload | `python3 ${PLUGIN_ROOT}/scripts/compose_payloads.py …` fills every
 | Lint and gate a wave | `python3 ${PLUGIN_ROOT}/scripts/prepare_wave.py …` (Phase 4) |
 
+# the scripts apply the gates file's `autofix:` line at commit and merge; no formatter is run by hand
+**An autofix line for blind test files (#859).**
+Write the repository's own fixer as one line, `autofix: <command> {files}`
+format each aut
+Commit through `gate_commit.py --root X --paths <TEST_PATHS> -m MESSAGE`
+Without the line, run the repository's lint `--fix` and formatter
+
 # the checklist write command names its --from-file argument; the sentence is otherwise unchanged
 Write it as the artefact `python3 scripts/build_records.py checklist write <dossier>` (one
 

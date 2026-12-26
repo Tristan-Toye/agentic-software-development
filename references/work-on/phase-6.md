@@ -190,8 +190,7 @@ test file (#859).** Blind test authors cannot run the linter. When the gates
 file has an `autofix:` line, `run_gates.py --round --affected-since` runs it on
 the changed test files before the gates and prints `AUTOFIX: ran on N changed
 test file(s)`; only the findings it leaves go to a correction. Without the line,
-run the repository's lint `--fix` and formatter on the changed test files
-yourself, then re-run the round check. An edit the formatter alone produced
+add it to the gates file (Phase 2), then re-run the round check. An edit the formatter alone produced
 (whitespace, wrapping, trailing commas, quotes, braces) is a harness edit:
 `check_harness_edit.py` exits 0 on it (`formatter-only`), so a formatting-only
 finding never goes back to a test author as a correction round.
