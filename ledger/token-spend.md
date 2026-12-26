@@ -1836,6 +1836,38 @@ measurable claim, how to verify, and the result.
   and the `AUTOFIX:`, `AUTOFIX: warning` and `AUTOFIX-REWROTE-TEST:` lines in
   the next runs.
 
+### C-175 — One composing call seals, lints and hashes a wave
+
+- **Change**: A `compose_payloads.py` call now seals the payloads it writes,
+  runs the payload lint and the wave checks on them (the functions of
+  `prepare_wave.py`, not a copy), records the hashes and writes the manifest
+  (`<batch file>.manifest`, or `<out>.manifest` for one payload). It prints
+  one line per payload: `ready kind=… sha256=… payload=…`, or `pending … fill:
+  A,B` while fields are open, or `pending … needs: worktree <path>` when only
+  the package worktree is missing. A failure prints one `FIX LIST` with every
+  defect of every payload, its section and its repair. `--finish MANIFEST`
+  seals and lints payloads whose fields were written afterwards. A batch file
+  can carry field values. Two defects with one harmless repair are repaired
+  (a relative path with one meaning, a sentinel that is no longer last); every
+  isolation lint still fails. The texts show the one batch call per wave, and
+  a correction or a later round gets its own batch file and manifest. The
+  `GATES:` line is read through `driver_common.dossier_gates_file`.
+- **Why**: In 16 runs, sealing was its own call 155 times (38 minutes), the
+  hash was typed with `shasum` 125 times, 23 of 673 composing calls used
+  `--batch`, and 134 of 974 composing calls failed a lint and were repeated.
+- **Hypothesis**: separate `--seal` and `shasum` calls fall to near zero, most
+  waves are composed with one batch call, and fewer composing calls are
+  repeated after a lint failure.
+- **Verify**: selftests of `compose_payloads.py` on real waves: the printed
+  hash equals the file's and the one the spawn guard computes; a drifted
+  integration excerpt is refused through the printed `--finish` command; a
+  dossier handed to a blind author still fails with no `ready` line; a
+  repeated `--out` is refused; an old-style sequence (compose, write fields,
+  `--seal`, `prepare_wave.py`) still runs.
+- **Result**: pending. Count `--seal` calls, `shasum` calls on payloads, the
+  share of composing calls with `--batch` or `--finish`, and composing calls
+  repeated within a wave, against the counts above.
+
 ## Next measurement
 
 The comparison is between two windows of
