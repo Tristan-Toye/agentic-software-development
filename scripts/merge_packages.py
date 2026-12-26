@@ -20,6 +20,10 @@ Per package, in order:
     4  with `--package-worktree PKG=PATH`, the merged package's worktree is
        removed through remove_worktree.py.
 
+A gates file with an `autofix:` line (`--gates FILE`, else the dossier's `GATES: <file> —` line) formats the
+owned files each merge brought in and amends that merge commit (`AUTOFIX: n file(s) reformatted`). A failing
+command or amend only warns.
+
 Packages with no `--branch` (the test rows the authors already committed) are
 skipped and listed. Earlier merges stay in place when a later one stops the run;
 the evidence names the last merged package and the head.
@@ -28,7 +32,7 @@ Usage:
     python3 merge_packages.py --worktree X \\
         --dossier W-014 --branch P1=feat/w014-p1 --branch P2=feat/w014-p2 \\
         [--package-worktree P1=/path/to/p1] [--expected-hook-output 'docs/**/anchors.json'] \\
-        [--log DOSSIER_FILE]
+        [--gates FILE] [--log DOSSIER_FILE]
 
     --wave-args FILE   (a fix wave) the phase4-wave args file compose_payloads.py --crs wrote: each
         item `FIX-<PKG>` names the package, its branch, its worktree (removed after its merge) and its
@@ -93,7 +97,53 @@ def inside(path: str, owned: list[str]) -> bool:
     return False
 
 
-def do_merges(d: dc.Driver, wt: str, order: list[dict], branches: dict, args) -> None:
+GATES_LINE = re.compile(r"^\s*[-*]?\s*GATES:\s*(\S+)\s+\u2014", re.M)
+
+
+def gates_file(dossier_text: str, roots: list[str]) -> str | None:
+    """The file of the dossier's newest `GATES: <file> —` line, looked up under each of `roots`."""
+    for name in reversed(GATES_LINE.findall(dossier_text)):
+        for base in roots:
+            path = os.path.join(base, name.strip("`"))
+            if os.path.isfile(path):
+                return path
+    return None
+
+
+def autofix_merge(d: dc.Driver, wt: str, pid: str, command: str, owned: list[str]) -> None:
+    """Format the owned files the merge commit at HEAD brought in and amend it. Never blocks the merge."""
+    import restore_contract_docs
+    import run_gates as rg
+
+    _, out = dc.git(wt, "diff", "--name-only", "--diff-filter=d", "-z", "--no-renames", "HEAD^1", "HEAD")
+    files = [f for f in out.split("\0") if f and inside(f, owned)]
+    lines: list[str] = []
+    try:
+        dirty = rg.status_entries(wt)
+        busy = [f for f in files if f in dirty]
+        if busy:
+            lines.append(f"AUTOFIX: warning: unstaged edits, not formatted: {', '.join(busy[:3])}")
+        with restore_contract_docs.suspended(wt):
+            changed, said = rg.format_files(wt, command, [f for f in files if f not in dirty])
+            lines += said
+            if changed:
+                spec = [":(literal)" + f for f in changed]
+                rc, _ = dc.git(wt, "diff", "--cached", "--quiet")
+                if rc == 0:
+                    rc, out = dc.git(wt, "add", "--", *spec)
+                if rc == 0:
+                    rc, out = dc.git(wt, "commit", "--amend", "--no-edit")
+                if rc != 0:
+                    dc.git(wt, "checkout", "-q", "HEAD", "--", *spec)
+                    lines.append("AUTOFIX: warning: the merge commit could not be amended, its files are as merged: "
+                                 + " ".join(dc.cap(out, 2)))
+    except (OSError, restore_contract_docs.SetupError) as err:
+        lines.append(f"AUTOFIX: warning: not run: {err}")
+    for line in lines:
+        d.step(f"autofix {pid}", "ok", line)
+
+
+def do_merges(d: dc.Driver, wt: str, order: list[dict], branches: dict, args, command: str | None = None) -> None:
     st = dc.require_clean(wt)
     d.facts.update({"x_branch": st["branch"], "head_before": st["head"]})
     merged: list[str] = []
@@ -123,6 +173,7 @@ def do_merges(d: dc.Driver, wt: str, order: list[dict], branches: dict, args) ->
             raise dc.Surprise(
                 f"{pid} ({br}) changes {len(beyond)} path(s) outside its OWNED_PATHS, not merged: "
                 f"{', '.join(beyond[:6])}. TOUCHED_BEYOND is your ruling: accept (update the package table) or reject")
+        _, before = dc.git(wt, "rev-parse", "HEAD")
         rc, out = dc.git(wt, "merge", "--no-ff", "--no-edit", br)
         if rc != 0:
             _, cf = dc.git(wt, "diff", "--name-only", "--diff-filter=U")
@@ -133,6 +184,8 @@ def do_merges(d: dc.Driver, wt: str, order: list[dict], branches: dict, args) ->
             raise dc.Surprise(
                 f"{pid} ({br}) conflicts in {len(paths)} path(s): {', '.join(paths[:6]) or out.strip()[:120]}. "
                 "Merge aborted. A conflict means the package table was wrong: resolve it, log it, fix ## Work packages")
+        if command and dc.git(wt, "rev-parse", "HEAD")[1] != before:  # "Already up to date" made no commit
+            autofix_merge(d, wt, pid, command, r["owned"])
         _, head = dc.git(wt, "rev-parse", "--short", "HEAD")
         merged.append(pid)
         d.step(f"merge {pid}", "ok", f"{br} -> {head.strip()} ({len(files)} file(s), all owned)")
@@ -208,7 +261,9 @@ def run(d: dc.Driver, args) -> int:
     dossier_file = dc.resolve_dossier(args.root, args.dossier, args.log, also=(wt,))
     if not os.path.isfile(dossier_file):
         raise dc.Surprise(f"dossier file not found: {dossier_file} (give --dossier or --log)")
-    rows = parse_package_table(open(dossier_file, encoding="utf-8").read())
+    with open(dossier_file, encoding="utf-8") as fh:
+        dossier_text = fh.read()
+    rows = parse_package_table(dossier_text)
     for r in rows:
         r["owned"] = r["owned"] + extra_owned.get(r["id"], [])
     order = merge_order(rows)
@@ -224,7 +279,11 @@ def run(d: dc.Driver, args) -> int:
             raise dc.Surprise(f"--branch names {pid}, which is not a row of ## Work packages")
         branches[pid] = br
     d.facts["order"] = [r["id"] for r in order]
-    do_merges(d, wt, order, branches, args)
+    import run_gates
+    gates = args.gates or gates_file(dossier_text, [wt, args.root])
+    if args.gates and not os.path.isfile(args.gates):
+        d.step("autofix", "skipped", f"no gates file at {args.gates}")
+    do_merges(d, wt, order, branches, args, run_gates.autofix_line(gates))
     import restore_contract_docs   # merged files come back without their comments
     try:
         restore_contract_docs.restore_like(wt, wt)
@@ -259,6 +318,8 @@ def build_parser(ap) -> None:
     ap.add_argument("--branch", action="append", default=[], metavar="PKG=BRANCH", help="a package's implementer branch (repeatable)")
     ap.add_argument("--package-worktree", action="append", default=[], metavar="PKG=PATH", help="remove this package's worktree after its merge")
     ap.add_argument("--wave-args", metavar="FILE", help="a fix wave's phase4-wave args: branches, worktrees and owned paths come from it")
+    ap.add_argument("--gates", metavar="FILE",
+                    help="gates file whose `autofix:` line formats the merged files (default: the dossier's `GATES:` line)")
     ap.add_argument("--expected-hook-output", action="append", default=[], metavar="GLOB", help="EXPECTED_HOOK_OUTPUTS glob accepted outside OWNED_PATHS")
 
 
@@ -407,6 +468,31 @@ def selftest() -> int:
         rc, out = dc.run_self("merge_packages.py", *wa, env=env)
         c("--wave-args: a package worktree off its branch stops the merge and stays, so its commits are not dropped",
           rc == 2 and "no branch checked out" in out and os.path.isdir(w))
+
+        # autofix: the owned files a merge brought in are formatted in the merge commit, nothing else
+        main4 = os.path.join(tmp, "main4")
+        dc.fixture_repo(main4)
+        dc.fixture_commit(main4, "src/keep.py", "k = 1  \n", "init")
+        x4 = os.path.join(tmp, "x4")
+        dc.fixture_git(main4, "worktree", "add", "-q", "-b", "feat/w-6", x4)
+        w = os.path.join(tmp, "main4-P1")
+        dc.fixture_git(main4, "worktree", "add", "-q", "-b", "pkg-r1", w, "feat/w-6")
+        dc.fixture_commit(w, "src/flush.py", "x = 1  \n", "r1")
+        dc.fixture_commit(w, "gen/hook.txt", "g  \n", "r1 hook output")
+        dc.fixture_write(main4, ".discovery/analysis/gates-W-6.txt",
+                         "format: true\nautofix: sed -i.bak 's/ *$//' {files}; rm -f ./*/*.bak\n")
+        dc.fixture_write(main4, ".discovery/dossiers/W-6-slug.md", "---\nid: W-6\n---\n" + table
+                         + "\n## Build log\n- GATES: .discovery/analysis/gates-W-6.txt \u2014 1 gates\n")
+        rc, out = dc.run_self("merge_packages.py", "--worktree", x4, "--dossier", "W-6", "--root", main4,
+                              "--branch", "P1=pkg-r1", "--expected-hook-output", "gen/*", env=env)
+        c("autofix: the merged owned file is formatted, one AUTOFIX line",
+          rc == 1 and "AUTOFIX: 1 file(s) reformatted" in out and dc.fixture_git(x4, "show", "HEAD:src/flush.py") == "x = 1\n")
+        c("autofix: files outside the owned paths, or not merged, stay as they are",
+          dc.fixture_git(x4, "show", "HEAD:gen/hook.txt") == "g  \n" and dc.fixture_git(x4, "show", "HEAD:src/keep.py") == "k = 1  \n")
+        c("autofix: still one merge commit with both parents, a clean tree",
+          len(dc.fixture_git(x4, "rev-list", "--merges", "HEAD").split()) == 1
+          and len(dc.fixture_git(x4, "rev-list", "--parents", "-1", "HEAD").split()) == 3
+          and not dc.fixture_git(x4, "status", "--porcelain").strip())
     return c.report()
 
 

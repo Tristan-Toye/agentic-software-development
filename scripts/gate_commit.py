@@ -16,7 +16,7 @@ instead of a transcript.
 # Usage
 
     gate_commit.py --root X --paths p1,p2 -m SUBJECT [-m BODY ...]
-                   [--gates FILE] [--sign] [--no-verify] [--push]
+                   [--gates FILE] [--autofix GATES_FILE] [--sign] [--no-verify] [--push]
                    [--forbid-id DOSSIER_ID] [--scrub-dossier ID] [--contract]
     gate_commit.py --scrub-check --root X --scrub-dossier ID [--scrub-base REF]
     gate_commit.py --selftest
@@ -60,6 +60,10 @@ documented there). The gates see the named paths in `$GATE_PATHS`, space
 separated, so a gate may narrow itself to them. A failing gate refuses the
 commit: nothing is staged, nothing committed. Without `--gates` no gate runs,
 and the output says so.
+
+A gates file with an `autofix: COMMAND` line formats the changed files of the commit before the gates run
+(`AUTOFIX: n file(s) reformatted`); never a file outside `--paths`, never a deleted one. A failing command
+only warns. `--autofix FILE` does this without running FILE's gates.
 
 The commit is `git add -- PATHS` then `git commit -m MESSAGE -- PATHS`, so a
 change already staged elsewhere in the index stays out of it. `--sign` adds
@@ -126,6 +130,26 @@ def normalise_paths(root: str, raw: str) -> list[str]:
     if not out:
         raise ValueError("--paths names no path")
     return out
+
+
+def autofix_commit(root: str, gates_file: str | None, paths: list[str]) -> list[str]:
+    """Format the changed files under `paths` with the gates file's `autofix:` command, re-staging those that
+    were staged; the `AUTOFIX:` lines. Never blocks: the gates decide."""
+    import restore_contract_docs
+    import run_gates as rg
+    command = rg.autofix_line(gates_file)
+    if not command or rg.git_state_in_progress(root):
+        return []
+    try:
+        with restore_contract_docs.suspended(root):
+            entries = {f: xy for f, xy in rg.status_entries(root, paths).items() if "D" not in xy}
+            changed, lines = rg.format_files(root, command, list(entries))
+            staged = [f for f in changed if entries[f][0] not in " ?"]
+            if staged:
+                git(root, "add", "--", *(fpp.literal_pathspec(f) for f in staged))
+    except (OSError, restore_contract_docs.SetupError) as err:
+        return [f"AUTOFIX: warning: not run: {str(err)[:200]}"]
+    return lines
 
 
 def run_gates(root: str, gates: str, paths: list[str]) -> tuple[bool, list[str]]:
@@ -342,6 +366,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("-m", "--message", action="append",
                     help="the commit message; repeat for a body: the first is the subject, each later one its own paragraph")
     ap.add_argument("--gates", help="a run_gates.py gates file; its gates run before anything is staged")
+    ap.add_argument("--autofix", metavar="GATES_FILE",
+                    help="apply this gates file's `autofix:` line to the committed files without running its gates "
+                         "(--gates applies its own)")
     ap.add_argument("--sign", action="store_true", help="commit with -S")
     ap.add_argument("--no-verify", action="store_true", help="skip the repository's commit hooks")
     ap.add_argument("--push", action="store_true", help="push after the commit")
@@ -404,6 +431,12 @@ def main(argv: list[str] | None = None) -> int:
             return refuse(out_lines, f"git status failed for {path}: {status[:120]}")
         if not status.strip():
             return refuse(out_lines, f"{path} is unchanged; nothing to commit for it")
+
+    if args.autofix and not os.path.isfile(args.autofix):
+        out_lines.append(f"AUTOFIX: warning: no gates file at {args.autofix}")
+    out_lines += autofix_commit(root, args.gates or args.autofix, paths)
+    if not git(root, "status", "--porcelain", "--", *(fpp.literal_pathspec(p) for p in paths))[1]:
+        return refuse(out_lines, "the autofix left no change in the named paths; nothing to commit")
 
     if args.gates:
         ok, gate_lines = run_gates(root, args.gates, paths)
@@ -690,6 +723,34 @@ def selftest() -> int:
               and "commit " in out and "(W-900)" in out and git(root, "log", "-1", "--format=%s")[1] == "cleanup")
         rc, out = call(["--root", root, "--scrub-check", "--scrub-dossier", os.path.join(tmp, "nope.md"), "--scrub-base", base_sha])
         check("scrub: an unreadable dossier is unusable input, never clean", rc == 2)
+
+        # autofix: the commit's files are formatted before the gates; nothing else is touched.
+        write(tmp, "g_fix.txt", "format: ! grep -q ' $' a.txt new.txt\nautofix: sed -i.bak 's/ *$//' {files}; rm -f ./*.bak ./*/*.bak\n")
+        write(root, "a.txt", "tidy  \n")
+        write(root, "new.txt", "new  \n")
+        write(root, "b.txt", "not mine  \n")
+        rc, out = call(["--root", root, "--paths", "a.txt,new.txt", "-m", "formatted", "--gates", os.path.join(tmp, "g_fix.txt")])
+        check("autofix formats the commit's files, then the format gate passes",
+              rc == 0 and "AUTOFIX: 2 file(s) reformatted" in out and git(root, "show", "HEAD:a.txt")[1] == "tidy"
+              and git(root, "show", "HEAD:new.txt")[1] == "new" and not git(root, "status", "--porcelain", "--", "a.txt", "new.txt")[1])
+        with open(os.path.join(root, "b.txt"), encoding="utf-8") as fh:
+            check("autofix leaves a file outside --paths alone", fh.read() == "not mine  \n")
+        write(root, "a.txt", "again  \n")
+        rc, out = call(["--root", root, "--paths", "a.txt", "-m", "no gates run", "--autofix", os.path.join(tmp, "g_fix.txt")])
+        check("--autofix formats without running the gates",
+              rc == 0 and "AUTOFIX: 1 file(s)" in out and "gates: none given" in out and git(root, "show", "HEAD:a.txt")[1] == "again")
+        os.remove(os.path.join(root, "new.txt"))
+        rc, out = call(["--root", root, "--paths", "new.txt", "-m", "delete", "--autofix", os.path.join(tmp, "g_fix.txt")])
+        check("autofix never brings a deleted file back", rc == 0 and "AUTOFIX" not in out and not os.path.exists(os.path.join(root, "new.txt")))
+        write(root, "a.txt", "again  \n")
+        head = git(root, "rev-parse", "HEAD")[1]
+        rc, out = call(["--root", root, "--paths", "a.txt", "-m", "x", "--autofix", os.path.join(tmp, "g_fix.txt")])
+        check("a change that was only formatting is refused, nothing committed",
+              rc == 1 and "left no change" in out and git(root, "rev-parse", "HEAD")[1] == head)
+        write(tmp, "g_bad.txt", "ok: true\nautofix: exit 5 #\n")
+        write(root, "a.txt", "kept  \n")
+        rc, out = call(["--root", root, "--paths", "a.txt", "-m", "bad autofix", "--gates", os.path.join(tmp, "g_bad.txt")])
+        check("a failing autofix never blocks", rc == 0 and "AUTOFIX: warning" in out and "exited 5" in out)
 
     for item in failures:
         print("SELFTEST FAIL  " + item)

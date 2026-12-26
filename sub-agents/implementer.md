@@ -229,6 +229,12 @@ beside each glob, commit through and list each such path under
 `TOUCHED_BEYOND` as `hook output (<step>)`. A rewrite of any other path, by
 any other step, and any refusal, are handled as above.
 
+**When the payload carries `LINT_COMMAND`, commit with `gate_commit.py`**, which
+formats your files: `python3 <folder of LINT_COMMAND's run_gates.py>/gate_commit.py
+--root <WORKTREE_DIR> --paths <your files, comma list> --autofix <the gates file
+LINT_COMMAND names> -m '<subject>'`, after any `COMMIT_ENV` lines. Do not run the
+formatter by hand for this. The hook rules above apply to it unchanged.
+
 ## What the reviewers will check
 
 Rule 11 measures the mechanical part. The reviewers judge the rest, and each of
