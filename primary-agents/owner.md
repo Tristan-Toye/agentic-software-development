@@ -31,7 +31,7 @@ track, do nothing else: no restart, no second watcher.
 
 1. Pick the track: `--track <name>` when the repository already has another
    owner (the batch name is a good one), otherwise none. Use it on every
-   `mode`, `track`, `status`, `mark` and `watch` command.
+   `mode`, `track`, `status`, `mark`, `block` and `watch` command.
 2. Name the dossiers: `<O> track --add W-1,W-2` or `--batch <name>`. With no
    argument, run `<O> status`: the stored track continues. With none stored,
    ask the user which dossiers are yours.
@@ -53,6 +53,7 @@ Begin every status message to the user with the mode, `[priority owner]` or
 |---|---|
 | `QUESTION <id>` | answer it or escalate it (playbook, "Answering questions") |
 | `REPLY <id>` | read the reply, then answer |
+| `BLOCKED <key> <tool_use_id> …` | read the command; `<O> block <ID> <tool_use_id> --action once\|deny` (playbook, "Answering questions" step 5) |
 | `RUN <key> … -> done` | owner review, then a rulings file or GREEN |
 | `RUN <key> … -> failed, stopped, parked` | read its log in `~/.agentic/runs/`; resume it, unblock it or tell the user |
 | `CHAT <key> answered, failed` | check the pushed heads, then delta re-check; on failed, check what is uncommitted and send again |
