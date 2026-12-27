@@ -727,16 +727,21 @@ gmail plus 5 on main, while podcast only ever uses main's 5.
 **The load gate.** An extra condition before a slot is taken, never a replacement for the fixed slots: it can only hold
 a stage START back while the machine is overloaded. It never raises the cap and never stops or pauses a run that
 works; a run that only waits (CI, a question) holds no CPU and is not affected; a run back from a wait that needs a slot
-again is a start and is gated. Two signals, either one holds: the 5-minute load average per core, and memory pressure
-(macOS `sysctl -n kern.memorystatus_level`, the percent of memory the kernel counts as free; Linux MemAvailable /
-MemTotal). Above a hold threshold the run records `queued` with `held_reason` (e.g. `machine load (load 14.2/core,
-memory pressure 82%)`), logs one `held: ...` line, and checks again on the slot poll (`ASD_RUNNER_SLOT_POLL`); the
-dashboard shows the reason on the run's chip. Hysteresis: once held, starts resume only below the resume thresholds, and
-one `load released` line is logged. The runners are separate processes, so the held flag and the last reading live in
-`<runs dir>/load-gate.json` (atomic write), and a reading younger than `ASD_LOAD_CACHE_S` is reused by every runner. A
-signal that cannot be read never holds (fail open) and is logged once per process. A priority run is gated too, like by
-the disk floor. Settings (environment, like the slot cap): `ASD_LOAD_GATE` (1; 0 = off), `ASD_LOAD_HOLD_PER_CORE` (3.0),
-`ASD_LOAD_RESUME_PER_CORE` (2.0), `ASD_MEM_FREE_HOLD_PCT` (15), `ASD_MEM_FREE_RESUME_PCT` (25), `ASD_LOAD_CACHE_S` (5).
+again is a start and is gated. Two signals, either one holds: CPU busy percent, and memory pressure (macOS
+`sysctl -n kern.memorystatus_level`, the percent of memory the kernel counts as free; Linux MemAvailable / MemTotal).
+CPU busy is measured, not read from the load average (on macOS that also counts threads blocked on disk, so a
+reindexing disk held every run on a partly idle CPU): the share of non-idle CPU ticks since the previous reading (macOS
+`host_statistics`, Linux `/proc/stat` with iowait counted as idle), smoothed by an exponential moving average with the
+time constant `ASD_CPU_SMOOTH_S`. With no previous reading, or one older than 5 time constants, it is measured over
+half a second, unsmoothed. Above a hold threshold the run records `queued` with `held_reason` (e.g.
+`machine CPU (busy 94%, memory pressure 82%)`), logs one `held: ...` line, and checks again on the slot poll
+(`ASD_RUNNER_SLOT_POLL`); the dashboard shows the reason on the run's chip. Hysteresis: once held, starts resume only
+below the resume thresholds, and one `load released` line is logged. The runners are separate processes, so the held
+flag, the last reading and the last tick sample live in `<runs dir>/load-gate.json` (atomic write), and a reading
+younger than `ASD_LOAD_CACHE_S` is reused by every runner. A signal that cannot be read never holds (fail open) and is
+logged once per process. A priority run is gated too, like by the disk floor. Settings (environment, like the slot
+cap): `ASD_LOAD_GATE` (1; 0 = off), `ASD_CPU_BUSY_HOLD_PCT` (90), `ASD_CPU_BUSY_RESUME_PCT` (75), `ASD_CPU_SMOOTH_S`
+(60), `ASD_MEM_FREE_HOLD_PCT` (15), `ASD_MEM_FREE_RESUME_PCT` (25), `ASD_LOAD_CACHE_S` (5).
 
 Knobs: `ASD_RUNNER_MAX_LIVE` (cap per account, default 5), `ASD_PACE_REFRESH_S`
 (900 s), and for tests `ASD_RUNNER_NOW` (epoch seconds).
