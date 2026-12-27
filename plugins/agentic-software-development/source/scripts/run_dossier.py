@@ -87,11 +87,13 @@ Python 3 standard library only.
 from __future__ import annotations
 
 import argparse
+import ctypes
 import datetime
 import fcntl
 import glob
 import importlib.util
 import json
+import math
 import os
 import queue
 import re
@@ -1756,17 +1758,21 @@ def slot_admission(repo: str, cap: int, held_by_repo: dict[str, int], queued: li
 # thrashing (0% idle CPU, 18 GiB compressed, 41 MiB unused). The fixed slots stay the ceiling; this is an extra condition
 # before a slot is taken. It only holds a START back (a queued run, or one coming back from a wait that needs a slot
 # again); it never raises the cap and never stops or pauses a run that already works. Two signals, either one holds:
-#   - the 5-minute load average per core (`os.getloadavg()[1] / os.cpu_count()`);
+#   - CPU busy percent, measured from the kernel's cumulative CPU ticks (macOS host_statistics, Linux /proc/stat with
+#     iowait counted as idle) and smoothed by an exponential moving average over ASD_CPU_SMOOTH_S. Not the load
+#     average: on macOS it also counts threads blocked on disk, so a reindexing disk held every run on an idle CPU;
 #   - memory pressure: macOS `sysctl -n kern.memorystatus_level` (percent of memory the kernel counts as free), Linux
 #     MemAvailable / MemTotal from /proc/meminfo.
 # Hysteresis: once held, starts resume only below the lower resume thresholds, so the gate does not flap. The runners are
-# separate processes, so the held flag and the last reading live in `load-gate.json` in the runs dir (written
-# atomically); a reading younger than ASD_LOAD_CACHE_S is reused by every runner, so they do not each fork sysctl.
+# separate processes, so the held flag, the last reading and the last tick sample live in `load-gate.json` in the runs
+# dir (written atomically); a reading younger than ASD_LOAD_CACHE_S is reused by every runner, so they do not each fork
+# sysctl.
 # A signal that cannot be read does not hold (fail open) and is logged once per process.
 LOAD_GATE_DEFAULTS = {
     "ASD_LOAD_GATE": 1,             # 0 switches the gate off
-    "ASD_LOAD_HOLD_PER_CORE": 3.0,  # hold a start when the 5-minute load per core is above this
-    "ASD_LOAD_RESUME_PER_CORE": 2.0,  # once held, resume only when it is below this
+    "ASD_CPU_BUSY_HOLD_PCT": 90.0,  # hold a start when the smoothed CPU busy percent is above this
+    "ASD_CPU_BUSY_RESUME_PCT": 75.0,  # once held, resume only when it is below this
+    "ASD_CPU_SMOOTH_S": 60.0,       # time constant of the moving average over the busy percent
     "ASD_MEM_FREE_HOLD_PCT": 15.0,  # hold a start when the free-memory level is below this percent
     "ASD_MEM_FREE_RESUME_PCT": 25.0,  # once held, resume only when it is above this percent
     "ASD_LOAD_CACHE_S": 5.0,        # seconds a reading (and the held flag) is shared between runners
@@ -1784,14 +1790,77 @@ def load_gate_path() -> str:
     return os.path.join(runs_dir(), "load-gate.json")
 
 
-def read_load_signals() -> dict:
-    """The machine's signals now: {"load": 5-minute load per core or None, "mem_free": percent of memory free or None}.
-    macOS asks `sysctl -n kern.memorystatus_level`, Linux reads /proc/meminfo; a signal that cannot be read is None."""
-    load = mem = None
+def parse_proc_stat(line: str) -> tuple[int, int]:
+    """(idle, total) ticks from the `cpu` line of /proc/stat. iowait counts as idle: a CPU waiting for the disk is free
+    to run another stage. guest and guest_nice are already inside user and nice, so only the first 8 fields count."""
+    f = line.split()
+    if len(f) < 6 or f[0] != "cpu":
+        raise ValueError(f"not the cpu line of /proc/stat: {line!r}")
+    v = [int(x) for x in f[1:9]]
+    return v[3] + v[4], sum(v)
+
+
+_MACH: list = []   # [libc, host port], filled once: every mach_host_self() call takes another reference on the port
+
+
+def read_cpu_ticks() -> tuple[int, int] | None:
+    """(idle, total) CPU ticks since boot over all cores, or None when they cannot be read. No subprocess."""
     try:
-        load = os.getloadavg()[1] / (os.cpu_count() or 1)
-    except (OSError, AttributeError):
-        pass
+        if sys.platform == "darwin":
+            if not _MACH:
+                libc = ctypes.CDLL(None)
+                libc.mach_host_self.restype = ctypes.c_uint
+                libc.host_statistics.argtypes = [ctypes.c_uint, ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint)]
+                _MACH.extend([libc, libc.mach_host_self()])
+            libc, host = _MACH
+            info = (ctypes.c_uint32 * 4)()   # user, system, idle, nice
+            count = ctypes.c_uint(4)         # HOST_CPU_LOAD_INFO_COUNT
+            if libc.host_statistics(host, 3, ctypes.byref(info), ctypes.byref(count)) != 0:   # 3 = HOST_CPU_LOAD_INFO
+                return None
+            return info[2], sum(info)
+        with open("/proc/stat") as fh:
+            return parse_proc_stat(fh.readline())
+    except (OSError, AttributeError, ValueError, IndexError):
+        return None
+
+
+def busy_pct(before: tuple[int, int], after: tuple[int, int]) -> float | None:
+    """Percent of the ticks between two (idle, total) samples that were not idle; None when the samples do not follow
+    each other (no tick passed, or a counter restarted or wrapped)."""
+    idle, total = after[0] - before[0], after[1] - before[1]
+    if total <= 0 or not 0 <= idle <= total:
+        return None
+    return 100.0 * (1 - idle / total)
+
+
+def cpu_sample(prev: dict, t: float, smooth_s: float, read_ticks=read_cpu_ticks, sleep=time.sleep) -> dict:
+    """The CPU reading at `t` after the state `prev`: {"cpu_busy": smoothed percent or None, "cpu_ticks", "cpu_ticks_ts"}.
+    Busy is measured since the previous sample and averaged in with alpha = 1 - exp(-dt / smooth_s). With no usable
+    previous sample (none, or one older than 5 time constants) it measures over half a second, unsmoothed."""
+    now = read_ticks()
+    if now is None:
+        return {"cpu_busy": None}
+    was, ts, old = prev.get("cpu_ticks"), prev.get("cpu_ticks_ts"), prev.get("cpu_busy")
+    busy = None
+    if isinstance(was, list) and len(was) == 2 and isinstance(ts, (int, float)) and 0 < t - ts <= 5 * smooth_s:
+        busy = busy_pct((was[0], was[1]), now)
+        if busy is not None and isinstance(old, (int, float)):
+            busy = old + (1 - math.exp(-(t - ts) / smooth_s)) * (busy - old)
+    if busy is None:
+        sleep(0.5)
+        first, now = now, read_ticks()
+        if now is None:
+            return {"cpu_busy": None}
+        busy, t = busy_pct(first, now), t + 0.5
+    return {"cpu_busy": busy, "cpu_ticks": list(now), "cpu_ticks_ts": t}
+
+
+def read_load_signals() -> dict:
+    """The machine's signals now: cpu_sample's keys (from the sample in the state file) and "mem_free", the percent of
+    memory free or None. macOS asks `sysctl -n kern.memorystatus_level`, Linux reads /proc/meminfo; a signal that cannot
+    be read is None."""
+    mem = None
+    cpu = cpu_sample(read_json(load_gate_path(), {}) or {}, time.time(), load_gate_settings()["ASD_CPU_SMOOTH_S"])
     try:
         if sys.platform == "darwin":
             p = subprocess.run(["sysctl", "-n", "kern.memorystatus_level"], capture_output=True, text=True, timeout=5,
@@ -1806,17 +1875,18 @@ def read_load_signals() -> dict:
             mem = 100.0 * info["MemAvailable"] / info["MemTotal"]
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, ZeroDivisionError, IndexError):
         mem = None
-    return {"load": load, "mem_free": mem}
+    return {**cpu, "mem_free": mem}
 
 
 def load_gate_reason(sig: dict) -> str:
-    """e.g. `machine load (load 14.2/core, memory pressure 82%)`; a signal that is unknown is left out."""
+    """e.g. `machine CPU (busy 94%, memory pressure 82%)`; a signal that is unknown is left out."""
     parts = []
-    if sig.get("load") is not None:
-        parts.append(f"load {sig['load']:.1f}/core")
+    if sig.get("cpu_busy") is not None:
+        parts.append(f"busy {sig['cpu_busy']:.0f}%")
+    head = "machine CPU" if parts else "machine load"
     if sig.get("mem_free") is not None:
         parts.append(f"memory pressure {100 - sig['mem_free']:.0f}%")
-    return "machine load (" + ", ".join(parts) + ")" if parts else "machine load"
+    return head + " (" + ", ".join(parts) + ")" if parts else head
 
 
 def load_gate(reader=None, t: float | None = None) -> tuple[bool, str]:
@@ -1832,19 +1902,20 @@ def load_gate(reader=None, t: float | None = None) -> tuple[bool, str]:
     if isinstance(prev.get("ts"), (int, float)) and 0 <= t - prev["ts"] < cfg["ASD_LOAD_CACHE_S"] and isinstance(prev.get("held"), bool):
         return prev["held"], str(prev.get("reason") or "")
     sig = (reader or LOAD_READER or read_load_signals)()
-    load, mem = sig.get("load"), sig.get("mem_free")
-    for name, v in (("load average", load), ("memory pressure", mem)):
+    cpu, mem = sig.get("cpu_busy"), sig.get("mem_free")
+    for name, v in (("CPU use", cpu), ("memory pressure", mem)):
         if v is None and name not in _LOAD_UNREADABLE_LOGGED:
             _LOAD_UNREADABLE_LOGGED.add(name)
             print(f"load gate: the {name} cannot be read; that signal never holds a start", file=sys.stderr)
     was = bool(prev.get("held"))
     if was:
-        held = not ((load is None or load < cfg["ASD_LOAD_RESUME_PER_CORE"]) and (mem is None or mem > cfg["ASD_MEM_FREE_RESUME_PCT"]))
+        held = not ((cpu is None or cpu < cfg["ASD_CPU_BUSY_RESUME_PCT"]) and (mem is None or mem > cfg["ASD_MEM_FREE_RESUME_PCT"]))
     else:
-        held = (load is not None and load > cfg["ASD_LOAD_HOLD_PER_CORE"]) or (mem is not None and mem < cfg["ASD_MEM_FREE_HOLD_PCT"])
+        held = (cpu is not None and cpu > cfg["ASD_CPU_BUSY_HOLD_PCT"]) or (mem is not None and mem < cfg["ASD_MEM_FREE_HOLD_PCT"])
     reason = load_gate_reason(sig) if held else ""
     try:
-        write_json(path, {"held": held, "reason": reason, "load": load, "mem_free": mem, "ts": t})
+        write_json(path, {"held": held, "reason": reason, "cpu_busy": cpu, "mem_free": mem, "ts": t,
+                          **{k: sig[k] for k in ("cpu_ticks", "cpu_ticks_ts") if k in sig}})
     except OSError:
         pass
     return held, reason
@@ -5383,45 +5454,64 @@ def selftest_load_gate(check) -> None:
     """The load gate: holds above the hold thresholds, hysteresis, fail open, settings, and that it never adds a slot."""
     global LOAD_READER
     keys = ("ASD_RUNS_DIR", "ASD_ACCOUNTS", "ASD_ACCOUNT_STATE", "ASD_DISK_VM_GUARD", "ASD_RUNNER_SLOT_POLL", "ASD_RUNNER_MAX_LIVE",
-            "ASD_LOAD_GATE", "ASD_LOAD_CACHE_S", "ASD_LOAD_HOLD_PER_CORE", "ASD_LOAD_RESUME_PER_CORE", "ASD_MEM_FREE_HOLD_PCT", "ASD_MEM_FREE_RESUME_PCT")
+            "ASD_LOAD_GATE", "ASD_LOAD_CACHE_S", "ASD_CPU_BUSY_HOLD_PCT", "ASD_CPU_BUSY_RESUME_PCT", "ASD_CPU_SMOOTH_S", "ASD_MEM_FREE_HOLD_PCT", "ASD_MEM_FREE_RESUME_PCT")
     saved = {k: os.environ.get(k) for k in keys}
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         try:
             os.environ.update(ASD_RUNS_DIR=os.path.join(tmp, "runs"), ASD_ACCOUNTS=os.path.join(tmp, "no-accounts.json"),
                               ASD_ACCOUNT_STATE=os.path.join(tmp, "state.json"), ASD_DISK_VM_GUARD="0", ASD_RUNNER_SLOT_POLL="0.01",
                               ASD_LOAD_GATE="1", ASD_LOAD_CACHE_S="0")
-            for k in ("ASD_LOAD_HOLD_PER_CORE", "ASD_LOAD_RESUME_PER_CORE", "ASD_MEM_FREE_HOLD_PCT", "ASD_MEM_FREE_RESUME_PCT", "ASD_RUNNER_MAX_LIVE"):
+            for k in ("ASD_CPU_BUSY_HOLD_PCT", "ASD_CPU_BUSY_RESUME_PCT", "ASD_CPU_SMOOTH_S", "ASD_MEM_FREE_HOLD_PCT", "ASD_MEM_FREE_RESUME_PCT", "ASD_RUNNER_MAX_LIVE"):
                 os.environ.pop(k, None)
             os.makedirs(runs_dir(), exist_ok=True)
             reset = lambda: os.path.exists(load_gate_path()) and os.remove(load_gate_path())
-            sig = lambda load, mem=60.0: (lambda: {"load": load, "mem_free": mem})
+            sig = lambda cpu, mem=60.0: (lambda: {"cpu_busy": cpu, "mem_free": mem})
             defaults = load_gate_settings()
-            check("load gate: the defaults are 3.0/2.0 per core and 15/25 percent free",
-                  (defaults["ASD_LOAD_HOLD_PER_CORE"], defaults["ASD_LOAD_RESUME_PER_CORE"], defaults["ASD_MEM_FREE_HOLD_PCT"], defaults["ASD_MEM_FREE_RESUME_PCT"]) == (3.0, 2.0, 15.0, 25.0))
-            reset(); held, why = load_gate(sig(14.2, 18.0))
-            check("load gate: a load above the hold threshold holds, and the reason carries the numbers",
-                  held and why == "machine load (load 14.2/core, memory pressure 82%)")
-            reset(); check("load gate: a load and memory below the thresholds do not hold", load_gate(sig(1.0, 60.0)) == (False, ""))
-            reset(); check("load gate: memory pressure alone holds (free level below 15)", load_gate(sig(0.5, 10.0))[0] is True)
-            reset(); load_gate(sig(4.0))
-            check("load gate: hysteresis: held stays held between the resume and hold thresholds", load_gate(sig(2.5))[0] is True)
-            check("load gate: hysteresis: memory between the thresholds also keeps it held", load_gate(sig(1.0, 20.0))[0] is True)
-            check("load gate: hysteresis: held releases once every signal is clearly below", load_gate(sig(1.9, 30.0))[0] is False)
-            check("load gate: hysteresis: released, a load between the thresholds does not hold again", load_gate(sig(2.5))[0] is False)
-            check("load gate: the held flag is shared through the state file (another process reads it)", read_json(load_gate_path(), {}).get("held") is False)
-            reset(); load_gate(sig(4.0))
+            check("load gate: the defaults are 90/75 percent busy, 15/25 percent free and 60 s smoothing",
+                  tuple(defaults[k] for k in ("ASD_CPU_BUSY_HOLD_PCT", "ASD_CPU_BUSY_RESUME_PCT", "ASD_MEM_FREE_HOLD_PCT", "ASD_MEM_FREE_RESUME_PCT", "ASD_CPU_SMOOTH_S"))
+                  == (90.0, 75.0, 15.0, 25.0, 60.0))
+            reset(); held, why = load_gate(sig(94.0, 18.0))
+            check("load gate: a CPU above the hold threshold holds, and the reason carries the numbers",
+                  held and why == "machine CPU (busy 94%, memory pressure 82%)")
+            reset(); check("load gate: CPU and memory below the thresholds do not hold", load_gate(sig(40.0, 60.0)) == (False, ""))
+            reset(); check("load gate: memory pressure alone holds (free level below 15)", load_gate(sig(5.0, 10.0))[0] is True)
+            reset(); load_gate(sig(95.0))
+            check("load gate: hysteresis: held stays held between the resume and hold thresholds", load_gate(sig(80.0))[0] is True)
+            check("load gate: hysteresis: memory between the thresholds also keeps it held", load_gate(sig(40.0, 20.0))[0] is True)
+            check("load gate: hysteresis: held releases once every signal is clearly below", load_gate(sig(74.0, 30.0))[0] is False)
+            check("load gate: hysteresis: released, a CPU between the thresholds does not hold again", load_gate(sig(80.0))[0] is False)
+            state = read_json(load_gate_path(), {})
+            check("load gate: the held flag and reading are shared through the state file (another process reads it)",
+                  state.get("held") is False and state.get("cpu_busy") == 80.0 and state.get("mem_free") == 60.0)
+            reset(); load_gate(sig(95.0))
             check("load gate: a signal that cannot be read does not hold, and does not keep a held gate held",
-                  load_gate(lambda: {"load": None, "mem_free": None}) == (False, ""))
+                  load_gate(lambda: {"cpu_busy": None, "mem_free": None}) == (False, ""))
             reset(); check("load gate: an unreadable signal alone fails open when the other is fine", load_gate(sig(None, 50.0))[0] is False)
-            reset(); os.environ["ASD_LOAD_CACHE_S"] = "60"; load_gate(sig(1.0), t=1000.0)
+            reset(); os.environ["ASD_LOAD_CACHE_S"] = "60"; load_gate(sig(10.0), t=1000.0)
             check("load gate: a reading younger than the cache is reused, not read again",
-                  load_gate(sig(9.0), t=1030.0)[0] is False and load_gate(sig(9.0), t=1100.0)[0] is True)
+                  load_gate(sig(99.0), t=1030.0)[0] is False and load_gate(sig(99.0), t=1100.0)[0] is True)
             os.environ["ASD_LOAD_CACHE_S"] = "0"
-            reset(); os.environ["ASD_LOAD_HOLD_PER_CORE"] = "1.0"
-            check("load gate: a setting overrides the default threshold", load_gate(sig(1.5))[0] is True)
+            reset(); os.environ["ASD_CPU_BUSY_HOLD_PCT"] = "50"
+            check("load gate: a setting overrides the default threshold", load_gate(sig(60.0))[0] is True)
             os.environ["ASD_LOAD_GATE"] = "0"; reset()
             check("load gate: ASD_LOAD_GATE=0 switches it off", load_gate(sig(99.0, 1.0)) == (False, ""))
-            os.environ["ASD_LOAD_GATE"] = "1"; os.environ.pop("ASD_LOAD_HOLD_PER_CORE")
+            os.environ["ASD_LOAD_GATE"] = "1"; os.environ.pop("ASD_CPU_BUSY_HOLD_PCT")
+            # the CPU reading: busy percent between two tick samples, smoothed over time
+            check("load gate: /proc/stat counts iowait as idle and guest time once",
+                  parse_proc_stat("cpu 100 10 50 700 140 0 0 0 30 5\n") == (840, 1000))
+            check("load gate: busy percent is the non-idle share of the ticks between two samples",
+                  busy_pct((840, 1000), (890, 1200)) == 75.0 and busy_pct((840, 1000), (840, 1000)) is None
+                  and busy_pct((840, 1000), (10, 20)) is None)
+            last = {"cpu_ticks": [840, 1000], "cpu_ticks_ts": 1000.0, "cpu_busy": 25.0}
+            got = cpu_sample(last, 1060.0, 60.0, read_ticks=lambda: (890, 1200))
+            check("load gate: the average moves 1 - 1/e of the way in one time constant, and keeps the new sample",
+                  abs(got["cpu_busy"] - (25.0 + (1 - math.exp(-1)) * 50.0)) < 1e-9
+                  and got["cpu_ticks"] == [890, 1200] and got["cpu_ticks_ts"] == 1060.0)
+            for label, before in (("no previous sample", {}), ("a sample older than 5 time constants", last)):
+                ticks, naps = iter([(1000, 2000), (1010, 2100)]), []
+                got = cpu_sample(before, 5000.0, 60.0, read_ticks=lambda: next(ticks), sleep=naps.append)
+                check(f"load gate: {label} is measured over half a second, unsmoothed", got["cpu_busy"] == 90.0 and naps == [0.5])
+            check("load gate: ticks that cannot be read give no CPU signal", cpu_sample(last, 1060.0, 60.0, read_ticks=lambda: None) == {"cpu_busy": None})
             # take_slot: held then released; the cap still binds when the load is low
             root = os.path.join(tmp, "repo"); os.makedirs(root)
 
@@ -5436,18 +5526,18 @@ def selftest_load_gate(check) -> None:
                     me.ticks -= 1
                     if me.ticks <= 0:
                         me.stopping = True
-            readings = [{"load": 20.0, "mem_free": 10.0}]
+            readings = [{"cpu_busy": 98.0, "mem_free": 10.0}]
             LOAD_READER = lambda: readings[0]
             reset(); r = _R(3)
             ok = Runner.take_slot(r)  # pyright: ignore[reportArgumentType]
             evs = [c[1] for c in r.calls if c[0] == "event"]
             check("load gate: a held start waits, takes no slot, records queued with the reason",
                   ok is False and not any(c[0] == "save" and c[1].get("state") == "running" for c in r.calls)
-                  and r.state.get("state") == "queued" and str(r.state.get("held_reason")).startswith("machine load (load 20.0/core"))
+                  and r.state.get("state") == "queued" and str(r.state.get("held_reason")).startswith("machine CPU (busy 98%"))
             check("load gate: one `held:` line over several ticks", len([e for e in evs if e.startswith("held:")]) == 1)
             reset(); r = _R(99)
             def release_tick(me=r, base=_R.keepalive_tick):
-                readings[0] = {"load": 0.5, "mem_free": 80.0}
+                readings[0] = {"cpu_busy": 5.0, "mem_free": 80.0}
                 _R.keepalive_tick(me)
                 if me.ticks < 98: me.stopping = False
             r.keepalive_tick = release_tick  # pyright: ignore[reportAttributeAccessIssue]
@@ -5456,7 +5546,7 @@ def selftest_load_gate(check) -> None:
             check("load gate: once the load clears the run takes its slot, the reason is cleared, one `load released` line",
                   ok is True and r.state.get("state") == "running" and r.state.get("held_reason") is None
                   and len([e for e in evs if e.startswith("load released")]) == 1)
-            readings[0] = {"load": 0.1, "mem_free": 90.0}
+            readings[0] = {"cpu_busy": 1.0, "mem_free": 90.0}
             write_json(os.path.join(runs_dir(), "other.B-1.runner.json"), {"pid": os.getpid(), "state": "running"})
             os.environ["ASD_RUNNER_MAX_LIVE"] = "1"
             reset(); r = _R(2)
