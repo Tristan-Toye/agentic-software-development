@@ -227,6 +227,9 @@ guarded, so a fix that adds a doc comment again cannot ship it:
   the same way, before they call git.
 - All three call `strip_contract_docs.push_refusal`, and all three fail open:
   an error blocks a push only from a restored worktree.
+- The push is compared with the branch the build forked from: the nearest of
+  `origin/<branches.base>` and the batch branches on origin. Comments that a
+  batch branch already holds never block a build on it.
 
 The other scripts that push (`merge_dossier.py`, `ci_recover.py`,
 `stub_sync_pr.py`, `map_refresh_pr.py`, `land_stub.py`) push merges or
