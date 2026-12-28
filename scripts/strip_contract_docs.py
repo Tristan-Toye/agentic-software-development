@@ -620,7 +620,8 @@ def default_base(root: str) -> str:
     try:
         import branches
         own = git(root, "symbolic-ref", "-q", "--short", "HEAD")[1].strip()
-        rc, out = git(root, "for-each-ref", "--format=%(refname:lstrip=3) %(ahead-behind:HEAD)", "refs/remotes/origin")
+        rc, out = git(root, "for-each-ref", "--format=%(refname:lstrip=3) %(ahead-behind:HEAD)",
+                      f"refs/remotes/origin/{branch}", f"refs/remotes/origin/{branches.stub_prefix(root)}**")  # not every ref: each one costs a walk
         if rc != 0:  # a git older than 2.41 has no ahead-behind
             return base
         lacks = {name: int(n) for name, _, n in (line.split() for line in out.splitlines() if line.count(" ") == 2)
