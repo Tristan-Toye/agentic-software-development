@@ -608,12 +608,27 @@ def apply_edits(text: str, edits: list[Edit]) -> str:
 
 
 def default_base(root: str) -> str:
+    """The ref the build forked from: of `origin/<branches.base>` and the open batch branches on origin
+    (`delivery.stub.branch`), the one that lacks the fewest commits of HEAD. A build on a batch branch then answers for
+    its own comments only. The profile's base wins a tie; the branch's own copy on origin never counts."""
     try:
         import repo_profile
         branch = repo_profile.get(root, "branches.base")
     except Exception:  # noqa: BLE001 - the profile's own error is reported by its loader elsewhere
-        branch = "development"
-    return f"origin/{branch}"
+        return "origin/development"
+    base = f"origin/{branch}"
+    try:
+        import branches
+        own = git(root, "symbolic-ref", "-q", "--short", "HEAD")[1].strip()
+        rc, out = git(root, "for-each-ref", "--format=%(refname:lstrip=3) %(ahead-behind:HEAD)",
+                      f"refs/remotes/origin/{branch}", f"refs/remotes/origin/{branches.stub_prefix(root)}**")  # not every ref: each one costs a walk
+        if rc != 0:  # a git older than 2.41 has no ahead-behind
+            return base
+        lacks = {name: int(n) for name, _, n in (line.split() for line in out.splitlines() if line.count(" ") == 2)
+                 if name == branch or (name != own and branches.is_batch(root, name))}
+        return f"origin/{min(lacks, key=lambda n: (lacks[n], n != branch, n))}" if lacks else base
+    except Exception:  # noqa: BLE001
+        return base
 
 
 def merge_base(root: str, ref: str) -> str:
@@ -942,8 +957,8 @@ def _derive_dossier(root: str) -> str | None:
 
 def push_refusal(root: str) -> str | None:
     """The reason a push from `root` is refused, or None. Only under `contract_docs: strip_before_push`; the
-    committed HEAD is checked against the profile's base. Fails open: any error allows the push, except in a
-    worktree whose comments were restored."""
+    committed HEAD is checked against the branch the build forked from (`default_base`). Fails open: any error
+    allows the push, except in a worktree whose comments were restored."""
     try:
         if not _strip_mode(root):
             return None
@@ -1347,6 +1362,20 @@ def selftest() -> int:
             check("strip_before_push: a head with docs is refused, naming the fix",
                   "contract-docs guard" in why and "--dossier W-9" in why, why)
             check("docs_present sees the working tree", docs_present(repo) is True)
+            # A build on a batch branch answers for its own comments, not for those the batch branch already has.
+            with open(prof, "w") as fh:
+                json.dump({"contract_docs": "strip_before_push", "branches": {"base": "main", "release": None},
+                           "delivery": {"stub": {"branch": "feature/<name>", "target": "main"}}}, fh)
+            work = subprocess.run(["git", "-C", repo, "symbolic-ref", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
+            g("update-ref", "refs/remotes/origin/" + work, "HEAD")
+            check("the branch's own copy on origin is no base", default_base(repo) == "origin/main", default_base(repo))
+            check("... so its docs are still refused", push_refusal(repo) is not None)
+            g("update-ref", "refs/remotes/origin/feature/batch", "HEAD")
+            check("the batch branch it forked from is the base", default_base(repo) == "origin/feature/batch", default_base(repo))
+            check("comments the batch branch already has pass the guard", push_refusal(repo) is None)
+            g("update-ref", "refs/remotes/origin/feature/batch", "main")
+            check("a tie goes to the profile's base", default_base(repo) == "origin/main", default_base(repo))
+            check("a batch branch without the docs still refuses them", push_refusal(repo) is not None)
             g("reset", "-q", "--hard", "main")
             check("a head with no added docs passes the guard", push_refusal(repo) is None)
             check("docs_present: False on a clean tree", docs_present(repo) is False)
@@ -1446,7 +1475,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--root", default=".")
     ap.add_argument("--dossier", help="dossier ID or path: its contract surface is what is stripped")
     ap.add_argument("--all-changed", action="store_true", help="every changed source file, every symbol")
-    ap.add_argument("--base", help="the ref the build forked from (default origin/<branches.base>)")
+    ap.add_argument("--base", help="the ref the build forked from (default: the nearest of origin/<branches.base> and the batch branches)")
     ap.add_argument("--check", action="store_true", help="read the committed HEAD; exit 1 when it adds contract docs")
     ap.add_argument("--worktree-check", action="store_true", help="the same check on the working tree")
     ap.add_argument("--selftest", action="store_true")
